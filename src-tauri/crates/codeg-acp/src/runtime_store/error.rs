@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::cli::Cli;
 use super::fetch::FetchError;
-use super::install::HeldBackReason;
+use super::install::{HeldBackReason, SignatureError};
 
 /// Why a store operation failed. Local paths stay in the message.
 #[derive(Debug, thiserror::Error)]
@@ -34,8 +34,13 @@ pub enum StoreError {
         expected: u64,
         actual: u64,
     },
-    #[error("release signature: {0}")]
-    Signature(String),
+    /// The signature of the vendor's release data was not accepted.
+    #[error("{cli} {version} was not installed and nothing was changed: {reason}")]
+    Signature {
+        cli: Cli,
+        version: String,
+        reason: SignatureError,
+    },
     /// The package itself is damaged or not what it should be. A disk that
     /// can't take it is [`StoreError::Io`].
     #[error("cannot unpack the download: {0}")]

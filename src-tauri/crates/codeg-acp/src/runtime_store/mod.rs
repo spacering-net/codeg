@@ -69,7 +69,7 @@
 //! The root is [`RuntimeStore::default_root`]: `agent-runtimes/` beside the
 //! ACP binary cache, so on a server it is on the data volume.
 //!
-//! - [`RuntimeStore::install`]: resolve (Claude's release manifest, Codex's
+//! - [`RuntimeStore::install`]: resolve (Claude's signed manifest, Codex's
 //!   release JSON with GitHub as the fallback, Pi's `SHA256SUMS`) → download
 //!   → verify sha256 and size → unpack → `--version` must print the version →
 //!   rename into place → switch `active.json`. Any failure leaves the
@@ -146,8 +146,9 @@
 //!   version. The signed compatibility manifest (B10) implements it;
 //!   [`CatalogCompat`] is the catalog-only stand-in.
 //! - [`SignatureVerifier`]: the OpenPGP check of Claude's `manifest.json.sig`
-//!   against the catalog's pinned fingerprint. Without one, an install
-//!   verifies the sha256 only and its receipt says
+//!   against the catalog's pinned fingerprint (`ReleaseKey` in production).
+//!   A release that doesn't pass isn't installed ([`SignatureError`]).
+//!   Without one, an install verifies the sha256 only and its receipt says
 //!   [`SignatureState::Unchecked`].
 //!
 //! # The user's own install
@@ -172,6 +173,7 @@ mod detect;
 mod error;
 mod fetch;
 mod install;
+mod openpgp;
 mod platform;
 mod remembered;
 mod reminder;
@@ -194,8 +196,9 @@ pub use fetch::{Downloaded, Fetch, FetchError, HttpFetch, Transfer};
 pub use install::{
     claude_adapter_binaries, has_old_adapter, AdapterBinary, ClaudeChannel, HeldBackReason,
     InstallContext, InstallPhase, InstallPlan, InstallPlanRoute, InstallPrerequisite, Installed,
-    SignatureVerifier, UpgradeDecision,
+    SignatureError, SignatureVerifier, UpgradeDecision,
 };
+pub(crate) use openpgp::ReleaseKey;
 pub use platform::{Arch, Os, Platform};
 pub use remembered::Remembered;
 pub use reminder::{install_method, update_command, InstallMethod};

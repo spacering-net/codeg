@@ -38,6 +38,9 @@ portable-pty = { workspace = true }
 prost = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
+# The signature of Claude's releases (`runtime_store::openpgp`). Already in the
+# lock tree through rustls.
+ring = { version = "0.17" }
 rusqlite = { workspace = true }
 sea-orm = { workspace = true }
 semver = { workspace = true }

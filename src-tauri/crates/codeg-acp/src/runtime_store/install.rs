@@ -99,7 +99,28 @@ impl InstallPhase {
 pub trait SignatureVerifier: Send + Sync {
     /// `Ok` when `signature` is a valid signature over `data` by the key
     /// whose fingerprint is `fingerprint` (40 hex digits, spaces allowed).
-    fn verify(&self, data: &[u8], signature: &[u8], fingerprint: &str) -> Result<(), String>;
+    fn verify(
+        &self,
+        data: &[u8],
+        signature: &[u8],
+        fingerprint: &str,
+    ) -> Result<(), SignatureError>;
+}
+
+/// Why a release's signature isn't accepted. Only a mismatch is the release's
+/// fault.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SignatureError {
+    /// There is none, or something else came in its place (a sign-in page).
+    #[error("its signature could not be read ({0}); try again later or on another network")]
+    Unreadable(String),
+    /// A signature Codeg can't judge: by a key it doesn't know, as after the
+    /// vendor changed its key, or made in another way.
+    #[error("this version of Codeg cannot check its signature ({0}); update Codeg and try again")]
+    Unsupported(String),
+    /// Made with the expected key, but not for this data.
+    #[error("it is not what the vendor signed; try again later or on another network")]
+    Mismatch,
 }
 
 /// What an install works with.
@@ -908,16 +929,20 @@ impl RuntimeStore {
 }
 
 /// Whether a failed auto-upgrade install proves the release itself bad, so
-/// it isn't offered again: a complete download with another sha256, a bad
-/// signature, a damaged package, a build that ran and didn't say its version.
-/// Anything this computer or its network can cause doesn't count: release
-/// data or a length that isn't the vendor's (a sign-in page answers for it),
-/// a slow first start, a full disk.
+/// it isn't offered again: a complete download with another sha256, a
+/// signature that doesn't fit, a damaged package, a build that ran and didn't
+/// say its version. Anything this computer or its network can cause doesn't
+/// count: release data or a length that isn't the vendor's (a sign-in page
+/// answers for it), a slow first start, a full disk. Nor does a signature by
+/// a key only a newer Codeg knows.
 pub(super) fn blames_the_release(err: &StoreError) -> bool {
     matches!(
         err,
         StoreError::Checksum { .. }
-            | StoreError::Signature(_)
+            | StoreError::Signature {
+                reason: SignatureError::Mismatch,
+                ..
+            }
             | StoreError::Unpack(_)
             | StoreError::Validate { ran: true, .. }
     )
@@ -965,7 +990,8 @@ async fn resolve(
             let manifest_url = vendor::claude_manifest_url(&sources.primary, version);
             log.line(format!("manifest {manifest_url}"));
             let body = ctx.fetch.get(&manifest_url, DOCUMENT_LIMIT).await?;
-            let signature = claude_signature(&sources, version, &body, ctx).await?;
+            // Read before its signature is checked: a page that came in its
+            // place would be taken for a release the vendor didn't sign.
             let artifact = vendor::claude_artifact(
                 &sources.primary,
                 version,
@@ -973,6 +999,7 @@ async fn resolve(
                 &body,
                 ctx.platform,
             )?;
+            let signature = claude_signature(&sources, version, &body, ctx, log).await?;
             Ok(Source::Download {
                 artifact,
                 signature,
@@ -1080,22 +1107,34 @@ async fn resolve_patiently(
 }
 
 /// Checks the manifest's signature when a verifier and the catalog's key are
-/// there.
+/// there. Without a signature that fits, the release isn't installed.
 async fn claude_signature(
     sources: &ReleaseSources,
     version: &str,
     manifest: &[u8],
     ctx: &InstallContext<'_>,
+    log: &mut InstallLog,
 ) -> Result<SignatureState, StoreError> {
     let (Some(verifier), Some(fingerprint)) = (ctx.signature, sources.signing_key.as_deref())
     else {
         return Ok(SignatureState::Unchecked);
     };
     let url = vendor::claude_signature_url(&sources.primary, version);
-    let signature = ctx.fetch.get(&url, DOCUMENT_LIMIT).await?;
+    log.line(format!("signature {url}"));
+    let refused = |reason| StoreError::Signature {
+        cli: Cli::Claude,
+        version: version.to_owned(),
+        reason,
+    };
+    let signature = match ctx.fetch.get(&url, DOCUMENT_LIMIT).await {
+        Err(err @ FetchError::Status { status: 404, .. }) => {
+            return Err(refused(SignatureError::Unreadable(err.to_string())));
+        }
+        fetched => fetched?,
+    };
     verifier
         .verify(manifest, &signature, fingerprint)
-        .map_err(StoreError::Signature)?;
+        .map_err(refused)?;
     Ok(SignatureState::Verified)
 }
 

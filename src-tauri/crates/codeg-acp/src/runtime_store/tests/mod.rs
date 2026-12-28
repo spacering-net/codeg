@@ -9,6 +9,7 @@
 mod detect;
 mod fetch;
 mod install;
+mod openpgp;
 mod parsing;
 mod remembered;
 mod store;

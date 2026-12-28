@@ -37,7 +37,7 @@ use crate::runtime_store::{
     self, claude_adapter_binaries, has_old_adapter, login_shell_path, ClaudeChannel, Cli,
     CliCandidate, CliOrigin, CliVerdict, CompatPolicy, DetectRequest, Detection, Fetch, HostEnv,
     HttpFetch, InstallContext, InstallPhase, InstallPlan, InstallPlanRoute, InstallPrerequisite,
-    Platform, Remembered, Resolved, RuntimeStore, UpgradeDecision,
+    Platform, ReleaseKey, Remembered, Resolved, RuntimeStore, UpgradeDecision,
 };
 use crate::sources::{credential_fingerprint, own};
 use crate::web::event_bridge::EventEmitter;
@@ -305,7 +305,7 @@ impl NativeRuntime for RuntimeNatives {
             fetch: self.fetch.as_ref(),
             compat: &self.compat,
             platform,
-            signature: None,
+            signature: Some(&ReleaseKey::CLAUDE),
             progress: progress.as_ref(),
             cancel,
         };
@@ -353,7 +353,7 @@ impl NativeRuntime for RuntimeNatives {
             fetch: self.fetch.as_ref(),
             compat: &self.compat,
             platform,
-            signature: None,
+            signature: Some(&ReleaseKey::CLAUDE),
             progress: progress.as_ref(),
             cancel,
         };
@@ -405,7 +405,7 @@ impl NativeRuntime for RuntimeNatives {
             fetch: self.fetch.as_ref(),
             compat: &self.compat,
             platform,
-            signature: None,
+            signature: Some(&ReleaseKey::CLAUDE),
             progress: &report,
             cancel: CancellationToken::new(),
         };

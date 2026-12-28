@@ -12,6 +12,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use super::openpgp::{MANIFEST, OTHER_SIGNATURE, SIGNATURE};
 use super::*;
 use crate::runtime_store::install::{blames_the_release, sha256_bytes, unpack_blocking};
 use crate::runtime_store::vendor::ArtifactKind;
@@ -88,18 +89,19 @@ fn new_store() -> (tempfile::TempDir, RuntimeStore) {
 }
 
 struct Verifier {
-    accept: bool,
+    answer: Result<(), SignatureError>,
 }
 
 impl SignatureVerifier for Verifier {
-    fn verify(&self, _data: &[u8], signature: &[u8], fingerprint: &str) -> Result<(), String> {
+    fn verify(
+        &self,
+        _data: &[u8],
+        signature: &[u8],
+        fingerprint: &str,
+    ) -> Result<(), SignatureError> {
         assert_eq!(signature, b"sig");
         assert_eq!(fingerprint, "31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE");
-        if self.accept {
-            Ok(())
-        } else {
-            Err("bad signature".to_owned())
-        }
+        self.answer.clone()
     }
 }
 
@@ -220,7 +222,9 @@ async fn a_verified_signature_is_recorded_and_a_bad_one_stops_the_install() {
     let compat = TestCompat::tested("2.1.400");
     let progress = no_progress();
 
-    let rejecting = Verifier { accept: false };
+    let rejecting = Verifier {
+        answer: Err(SignatureError::Mismatch),
+    };
     let ctx = InstallContext {
         fetch: &fetch,
         compat: &compat,
@@ -230,13 +234,13 @@ async fn a_verified_signature_is_recorded_and_a_bad_one_stops_the_install() {
         cancel: CancellationToken::new(),
     };
     let err = store.install(cli, None, &ctx).await.unwrap_err();
-    assert!(matches!(err, StoreError::Signature(_)), "{err}");
+    assert!(matches!(err, StoreError::Signature { .. }), "{err}");
     assert!(store.active(cli).is_none());
     // The build itself was never downloaded.
     let binary_url = format!("{CLAUDE_BASE}/2.1.400/linux-x64/claude");
     assert!(!fetch.requests().contains(&binary_url));
 
-    let accepting = Verifier { accept: true };
+    let accepting = Verifier { answer: Ok(()) };
     let ctx = InstallContext {
         signature: Some(&accepting),
         ..ctx
@@ -772,6 +776,14 @@ async fn auto_upgrade_moves_to_a_released_version_and_remembers_a_failed_one() {
 /// An auto-upgrade from 2.1.300 to 2.1.400 over `fetch` that fails: why, and
 /// the versions held back from then on.
 async fn failed_upgrade(fetch: FakeFetch) -> (StoreError, Vec<String>) {
+    failed_checked_upgrade(fetch, None).await
+}
+
+/// The same with the release's signature checked by `signature`.
+async fn failed_checked_upgrade(
+    fetch: FakeFetch,
+    signature: Option<&dyn SignatureVerifier>,
+) -> (StoreError, Vec<String>) {
     let (_dir, store) = new_store();
     let cli = Cli::Claude;
     fake_install(&store, cli, "2.1.300");
@@ -783,7 +795,7 @@ async fn failed_upgrade(fetch: FakeFetch) -> (StoreError, Vec<String>) {
         fetch: &fetch,
         compat: &compat,
         platform: linux_x64(),
-        signature: None,
+        signature,
         progress: &progress,
         cancel: CancellationToken::new(),
     };
@@ -825,6 +837,104 @@ async fn a_portal_page_does_not_blame_the_release() {
         compat: &compat,
         platform: linux_x64(),
         signature: None,
+        progress: &progress,
+        cancel: CancellationToken::new(),
+    };
+    let err = store.install(Cli::Claude, None, &ctx).await.unwrap_err();
+    assert!(matches!(err, StoreError::Vendor { .. }), "{err}");
+    assert!(!blames_the_release(&err));
+}
+
+/// The release files of 2.1.358 as the vendor publishes them, up to where
+/// the download begins.
+#[tokio::test]
+async fn the_vendor_s_own_release_passes_the_signature_check() {
+    let (_dir, store) = new_store();
+    let release = format!("{CLAUDE_BASE}/2.1.358");
+    let fetch = FakeFetch::new()
+        .with(format!("{release}/manifest.json"), MANIFEST)
+        .with(format!("{release}/manifest.json.sig"), SIGNATURE);
+    let compat = TestCompat::tested("2.1.358");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: Some(&ReleaseKey::CLAUDE),
+        progress: &progress,
+        cancel: CancellationToken::new(),
+    };
+    let plan = store
+        .install_plan(Cli::Claude, None, &ctx, None)
+        .await
+        .unwrap();
+    assert_eq!(plan.source, format!("{release}/linux-x64/claude"));
+    assert!(fetch
+        .requests()
+        .contains(&format!("{release}/manifest.json.sig")));
+}
+
+/// Nothing is installed without the vendor's signature, but only one that
+/// doesn't fit the release counts against it.
+#[tokio::test]
+async fn only_a_signature_that_does_not_fit_blames_the_release() {
+    let signature = format!("{CLAUDE_BASE}/2.1.400/manifest.json.sig");
+    let binary = claude_binary("2.1.400");
+    let release = || claude_fetch("2.1.400", &binary, &binary);
+    let page = "<html>Sign in to use the hotel's Wi-Fi</html>";
+    let cases = [
+        // None published yet.
+        (release(), "HTTP 404); try again later"),
+        (release().with(&signature, page), "signature); try again later"),
+        // The vendor has a new key.
+        (
+            release().with(&signature, OTHER_SIGNATURE),
+            "32B387B6F021AEB8874228583DEF826A7DE35856); update Codeg",
+        ),
+    ];
+    for (fetch, advice) in cases {
+        let (err, held_back) = failed_checked_upgrade(fetch, Some(&ReleaseKey::CLAUDE)).await;
+        let said = err.to_string();
+        assert!(
+            said.starts_with("claude 2.1.400 was not installed and nothing was changed"),
+            "{said}"
+        );
+        assert!(said.contains(advice), "{said}");
+        assert!(held_back.is_empty(), "{said}");
+    }
+
+    // The vendor's own, but made for another release.
+    let fetch = release().with(&signature, SIGNATURE);
+    let (err, held_back) = failed_checked_upgrade(fetch, Some(&ReleaseKey::CLAUDE)).await;
+    assert!(
+        matches!(
+            err,
+            StoreError::Signature {
+                reason: SignatureError::Mismatch,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert_eq!(held_back, vec!["2.1.400"]);
+}
+
+/// A page in place of the manifest alone doesn't fit the vendor's signature
+/// either: it is told apart before.
+#[tokio::test]
+async fn a_portal_page_for_a_signed_manifest_does_not_blame_the_release() {
+    let (_dir, store) = new_store();
+    let release = format!("{CLAUDE_BASE}/2.1.358");
+    let fetch = FakeFetch::new()
+        .with(format!("{release}/manifest.json"), "<html></html>")
+        .with(format!("{release}/manifest.json.sig"), SIGNATURE);
+    let compat = TestCompat::tested("2.1.358");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: Some(&ReleaseKey::CLAUDE),
         progress: &progress,
         cancel: CancellationToken::new(),
     };
