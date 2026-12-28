@@ -107,8 +107,10 @@ def home_env(home, tmp):
 # A line for each: its id, its parent's, its command. Windows keeps the id of a
 # parent that is gone, and gives it to another process: one that is younger
 # than its child is not the parent. A conhost.exe goes with the program whose
-# console it is.
+# console it is. The module is named because PowerShell, without a cache of what
+# is in which, reads all there are to find the one command.
 WINDOWS_PROCESSES = r"""
+Import-Module "$PSHOME\Modules\CimCmdlets"
 $all = @{}
 Get-CimInstance Win32_Process | ForEach-Object { $all[$_.ProcessId] = $_ }
 foreach ($one in $all.Values) {

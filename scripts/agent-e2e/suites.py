@@ -989,9 +989,10 @@ def killed_app(r):
     conv = r.new()
     c, _ = r.connect(conv)
     r.turn(c, conv, "SAY before the kill", "a conversation starts")
+    # Before the reply, which could be over when the look is.
+    left = r.cli()
     r.streaming(c, conv, total=16 * PACE)
     r.check(r.row(conv)["status"] == "in_progress", "its row says running", r.row(conv))
-    left = r.cli()
     r.server.kill()
     r.server.wait(10)
     t = time.time()
