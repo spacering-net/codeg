@@ -1639,6 +1639,7 @@ struct CarriedOverRow {
     instance_pinned: bool,
     cut_off_at: Option<chrono::DateTime<Utc>>,
     background_work: Option<String>,
+    turn_failed: bool,
 }
 
 impl CarriedOverRow {
@@ -1697,6 +1698,7 @@ impl CarriedOverRow {
             // What was lost with it. What still runs is no part of the
             // history.
             background_work: row.cut_off_at.and(row.background_work.clone()),
+            turn_failed: row.turn_failed,
             // Carried: the preserved history belongs to the same ask, so it
             // stays under its main conversation instead of surfacing in the
             // sidebar.
