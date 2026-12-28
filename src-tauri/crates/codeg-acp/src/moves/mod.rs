@@ -134,6 +134,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{Failure, MoveActor, MoveReason, OutReason, SwitchStart};
 
+use crate::db::service::conversation_source_service::NextSource;
 use crate::driver::TurnRef;
 
 pub(crate) use self::collect::codex_provider_of;
@@ -142,9 +143,9 @@ pub use self::engine::{
     commit_pending_handoff_on_send, continue_under, move_plan, one_level_down,
     recover_agent_switches, recover_pending_moves, settle_pending_handoff, HandoffSend,
 };
-pub(crate) use self::engine::{drop_waiting_handoff, waiting_handoff};
+pub(crate) use self::engine::{drop_waiting_handoff, waiting_handoff, waits_on};
 pub use self::files::{PlannedFile, Published};
-pub(crate) use self::handoff::{without_handoff, FOOTER as HANDOFF_FOOTER};
+pub(crate) use self::handoff::{is_command, without_handoff, FOOTER as HANDOFF_FOOTER};
 pub use self::handoff::{build_handoff, estimate_tokens};
 pub use self::plan::{history_is_codeg_transcript, plan_move, transplant_supported};
 pub(crate) use self::history::said_again;
@@ -182,6 +183,9 @@ pub struct MoveOpts {
     /// conversation is refused. It gets one of its own when this is `None`, or an
     /// agent has a message under it already.
     pub first_message_id: Option<String>,
+    /// What the user wrote, where an extension made `first_message` of it for that
+    /// agent: kept on the row beside it.
+    pub first_written: Option<Vec<PromptInputBlock>>,
     /// A new session that waits on the target already was opened on what the
     /// target isn't any more: open another in its place.
     pub outdated: bool,
@@ -196,6 +200,11 @@ pub struct MoveOpts {
     pub other_model: Option<String>,
     /// What another agent starts with, beside the model.
     pub start: SwitchStart,
+    /// What was picked for the next message (`Some(None)`: nothing) when the
+    /// move was decided on. Where that is something else by now, the move is
+    /// [`Stale`](codeg_protocol::agent::MoveError::Stale). `None`: it moves
+    /// whatever is picked.
+    pub goes_by: Option<Option<NextSource>>,
     /// Whose connection a new session waits on when nobody has the
     /// conversation open ([`ResumePlan::NewSession`]).
     pub owner: Option<String>,
@@ -212,6 +221,7 @@ impl MoveOpts {
             stop_background: false,
             first_message: None,
             first_message_id: None,
+            first_written: None,
             outdated: false,
             because: None,
             failure: None,
@@ -219,6 +229,7 @@ impl MoveOpts {
             model: OnModel::AsItWas,
             other_model: None,
             start: SwitchStart::default(),
+            goes_by: None,
             owner: None,
         }
     }

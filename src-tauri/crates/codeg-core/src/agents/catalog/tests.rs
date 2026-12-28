@@ -788,6 +788,32 @@ fn the_codex_shadow_layout_never_shares_the_login() {
     }
 }
 
+/// Beside the modes, which it overrules.
+#[test]
+fn an_option_that_has_the_agent_ask_nothing_is_full_access_in_every_mode() {
+    let record: AgentRecord = {
+        let mut json: serde_json::Value = serde_json::from_str(DATA[0].1).unwrap();
+        json["permission_modes"] = serde_json::json!([["plan", "ask"]]);
+        json["full_access_option"] = serde_json::json!("allow_all");
+        serde_json::from_value(json).unwrap()
+    };
+    let level = |mode, value: Option<&str>| {
+        let set = value.map(|value| ("allow_all".to_owned(), value.to_owned()));
+        record.level_in(mode, &set.into_iter().collect())
+    };
+    assert_eq!(level(Some("plan"), None), Some(PermissionLevel::Ask));
+    assert_eq!(level(None, None), None);
+    for (on, off) in [("on", "off"), ("true", "false")] {
+        assert_eq!(level(Some("plan"), Some(on)), Some(PermissionLevel::Full));
+        assert_eq!(level(None, Some(on)), Some(PermissionLevel::Full));
+        assert_eq!(level(Some("plan"), Some(off)), Some(PermissionLevel::Ask));
+    }
+    assert_eq!(level(Some("plan"), Some("auto")), Some(PermissionLevel::Auto));
+
+    let copilot = kind_record(AgentType::Copilot);
+    assert_eq!(copilot.full_access_option.as_deref(), Some("allow_all"));
+}
+
 #[test]
 fn pi_quota_patterns_compile_and_classify() {
     let pi = kind_record(AgentType::Pi);

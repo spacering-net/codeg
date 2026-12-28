@@ -188,9 +188,14 @@ impl Stops {
             return;
         };
         let id = live.conversation_id;
-        let _ = connection.conversation.set(id);
         // Everyone else is to know at once.
         usage_limits::record_failure(&failure, Some(id), &self.emitter);
+        if !self.runtime.is_here(id, &connection.id).await {
+            // Whoever sent the message hears of it, and has it again.
+            turns.release_deferred(turn);
+            return;
+        }
+        let _ = connection.conversation.set(id);
         let alone = self.enter(id).await;
         let went_on = match self.look_at(&live, on, turns, turn, failure, how).await {
             Ok((stop, row)) => {

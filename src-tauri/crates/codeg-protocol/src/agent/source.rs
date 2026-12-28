@@ -855,6 +855,26 @@ pub struct AgentSwitchOptions {
     pub agents: Vec<AgentOption>,
 }
 
+/// The answer to the user's word on a message nobody knew the fate of
+/// (`agent_switch_settle`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSwitchSettled {
+    pub source: ConversationSource,
+    /// The message, for the one request that took it back: it is to be sent
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<SettledMessage>,
+}
+
+/// A message that was taken back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledMessage {
+    /// What it was sent under.
+    pub id: String,
+    /// The user's own words.
+    pub text: String,
+}
+
 /// Why a conversation stays with its agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1017,6 +1037,18 @@ mod tests {
             serde_json::to_value(&stop).unwrap()["answer"],
             json!({"type": "switch", "to": "codex@work"})
         );
+    }
+
+    #[test]
+    fn a_settled_switch_says_which_message_was_taken_back() {
+        let source = json!({"conversation_id": 7, "instance": "claude_code"});
+        for settled in [
+            json!({"source": source}),
+            json!({"source": source, "message": {"id": "message-1", "text": "go on"}}),
+        ] {
+            let read: AgentSwitchSettled = serde_json::from_value(settled.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&read).unwrap(), settled);
+        }
     }
 
     #[test]

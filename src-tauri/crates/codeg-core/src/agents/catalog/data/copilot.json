@@ -39,5 +39,6 @@
     ["https://agentclientprotocol.com/protocol/session-modes#agent", "ask"],
     ["https://agentclientprotocol.com/protocol/session-modes#plan", "ask"],
     ["https://agentclientprotocol.com/protocol/session-modes#autopilot", "full"]
-  ]
+  ],
+  "full_access_option": "allow_all"
 }

@@ -493,7 +493,8 @@ async fn a_kimi_turn_of_its_own_opens_on_its_first_output_and_ends_on_its_usage_
 /// doesn't queue behind it the way the composer does) ends the part on
 /// screen, and when Kimi refuses it for that turn (`turn.agent_busy`) it
 /// stays open — the rest of Kimi's turn streaming into it — and goes again
-/// once that turn's `usage_update` is through. No error is reported.
+/// once that turn's `usage_update` is through. No error is reported, and who
+/// sent it is told that it went back.
 #[tokio::test]
 async fn a_prompt_kimi_refuses_for_a_turn_of_its_own_goes_again_once_that_turn_ends() {
     let mut kimi = GrokLoop::start_for(
@@ -511,7 +512,18 @@ async fn a_prompt_kimi_refuses_for_a_turn_of_its_own_goes_again_once_that_turn_e
     kimi.until_barrier().await;
     assert_eq!(prompting_edges(&kimi.seen).len(), 1, "Kimi's turn is on screen");
 
-    kimi.prompt("hello").await;
+    let (heard, receipt) = super::connection_loop::recording_receipt(false);
+    kimi.state.write().await.turn_in_flight = true;
+    kimi.send(ConnectionCommand::Prompt {
+        blocks: vec![PromptInputBlock::Text { text: "hello".into() }],
+        user_message: None,
+        internal_suffix: Vec::new(),
+        reply_token: None,
+        receipt: Some(receipt),
+        extension_frames: Vec::new(),
+        origin: None,
+    })
+    .await;
     let end = kimi
         .until("the prompt's turn end", |e| {
             matches!(e, AcpEvent::TurnComplete { origin: TurnCompletionOrigin::Prompt, .. })
@@ -519,6 +531,14 @@ async fn a_prompt_kimi_refuses_for_a_turn_of_its_own_goes_again_once_that_turn_e
         .await;
     let seen = &kimi.seen;
     assert_eq!(kimi_prompts(&kimi), 2, "sent again after the refusal");
+    assert_eq!(
+        *heard.log.lock().unwrap(),
+        [
+            "attempted pa-op-1",
+            "put off",
+            "received pa-op-1 prompt_response"
+        ]
+    );
     assert_eq!(
         turn_origins(seen),
         [

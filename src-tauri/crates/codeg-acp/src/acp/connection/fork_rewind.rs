@@ -133,10 +133,14 @@ pub(super) async fn handle_fork_or_exit(
     // Reply protocol-level result to manager.fork_session, which will combine
     // it with the freshly-created sibling row id to produce the wire ForkResultInfo.
     let original_session_id = fork_info.original_session_id;
-    let inherited_selection = crate::models::ConversationSelection {
-        mode_id: inherited_mode_id.clone(),
-        composer_mode_id: state.read().await.composer_mode_id.clone(),
-        config_values: inherited_config_values.clone(),
+    let inherited_selection = {
+        let state = state.read().await;
+        crate::models::ConversationSelection {
+            mode_id: inherited_mode_id.clone(),
+            composer_mode_id: state.composer_mode_id.clone(),
+            picked_mode: state.picked_mode.clone(),
+            config_values: inherited_config_values.clone(),
+        }
     };
     let _ = fork_info
         .reply

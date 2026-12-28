@@ -84,7 +84,7 @@ pub(crate) fn without_handoff(text: &str) -> &str {
 }
 
 /// Whether `text` begins with a slash command: `/name`, not a path.
-pub(super) fn is_command(text: &str) -> bool {
+pub(crate) fn is_command(text: &str) -> bool {
     let word = text.split_whitespace().next().unwrap_or_default();
     let Some(name) = word.strip_prefix('/') else {
         return false;

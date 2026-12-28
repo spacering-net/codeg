@@ -10,11 +10,13 @@
 //! are down and accounts without balance ([`out`]), sessions open ([`open`]),
 //! the same model on another source ([`model_match`]). [`switch`] is the one way
 //! a conversation gets another one, and [`before`] what is looked at before
-//! each of its messages. What becomes of a conversation whose source stops
+//! each of its messages; the one that takes it to another agent is
+//! [`another_agent`]'s. What becomes of a conversation whose source stops
 //! working is [`stops`]'; what becomes of work nobody watches that has none to
 //! start on, [`start`]'s. [`terminal`] makes a source what the CLI uses in a
 //! terminal.
 
+pub(crate) mod another_agent;
 pub mod before;
 pub mod built_in;
 pub mod list;

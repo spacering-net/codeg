@@ -18,6 +18,10 @@ use crate::db::entities::conversation::ConversationKind;
 /// apart so an engine rerun never runs a tab's unsent intent as the applied
 /// mode. `config_values` round-trips what the preference replay consumes
 /// (a select's value id; `"true"`/`"false"` for a boolean).
+///
+/// `picked_mode` is the mode the user last picked in Codeg, whatever the session
+/// went to since: while it is in that mode, that is the user's own word, and not
+/// what the agent's settings come to. `None`: nobody knows of a pick.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSelection {
@@ -25,6 +29,8 @@ pub struct ConversationSelection {
     pub mode_id: Option<String>,
     #[serde(default)]
     pub composer_mode_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked_mode: Option<String>,
     #[serde(default)]
     pub config_values: std::collections::BTreeMap<String, String>,
 }

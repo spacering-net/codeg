@@ -1175,6 +1175,37 @@ async fn cancel_waiting(
     run.take_back(&record::planned_of(row), "superseded").await
 }
 
+/// What could keep the conversation of `subject` with the other agent it waits
+/// at, looked at before that is let go of; then the work beside its turns is
+/// stopped, which whoever asked for the move agreed to. The names of all that
+/// ends there.
+async fn leave_waiting(
+    conn: &DatabaseConnection,
+    runtime: &dyn MoveRuntime,
+    subject: &Subject,
+    opts: &MoveOpts,
+) -> Result<Vec<String>, MoveError> {
+    let id = subject.conversation_id;
+    if !record::is_up_to_date(conn, id, opts).await.map_err(db_failed)? {
+        return Err(MoveError::Stale);
+    }
+    let mut live = runtime.conversation_state(id).await;
+    let ending = std::mem::take(&mut live.ends_with_connection);
+    let works = !live.background_tasks.is_empty();
+    live.background_tasks.extend(ending.iter().cloned());
+    let state = ConvState {
+        row: subject.row.clone(),
+        live,
+    };
+    move_eligibility(&state, opts).map_err(|reason| MoveError::Ineligible { reason })?;
+    let mut stopped = match works {
+        true => runtime.stop_background(id).await,
+        false => Vec::new(),
+    };
+    stopped.extend(ending);
+    Ok(stopped)
+}
+
 /// Move `conversation_id` to `target` (§5B): under the conversation's lock,
 /// re-check eligibility and the facts, then execute the plan.
 ///
@@ -1199,9 +1230,12 @@ async fn cancel_waiting(
 ///   and the next message brings the handoff, or the commit is made up for by
 ///   whatever comes next.
 /// - What the agent is opened with (`opts.model`, `opts.start`) is the pick for
-///   the conversation's next message until the move is settled, so whoever
-///   commits it later finds the agent's settings there. A move that fails puts
-///   back what was picked before.
+///   the conversation's next message until the move is settled, and on the row,
+///   so whoever commits it later finds the agent's settings there. A move that
+///   fails puts back what was picked before.
+/// - An agent the conversation only waits at is left like the one it is with:
+///   nothing of it is let go of while a turn or work nobody agreed to end runs
+///   there.
 /// - [`MoveError::NotTaken`] with `sent`, and the move still pending: nobody
 ///   knows whether the agent has the message, and nothing goes on until the
 ///   user says ([`settle_pending_handoff`]). Every other error leaves the
@@ -1249,6 +1283,7 @@ async fn move_locked(
         Err(error) => return (Err(error), Parked::Nothing),
     };
     let mut before = Parked::Nothing;
+    let mut stopped = Vec::new();
     match waiting {
         Waiting::Nothing => {}
         Waiting::Unsettled(_) => return (Err(refused(RefuseReason::Other)), Parked::Nothing),
@@ -1276,6 +1311,12 @@ async fn move_locked(
                     ..outcome
                 });
             }
+            if other_agent {
+                stopped = match leave_waiting(conn, runtime, &subject, opts).await {
+                    Ok(stopped) => stopped,
+                    Err(error) => return (Err(error), Parked::Nothing),
+                };
+            }
             let goes_on = opts.expected_turn.is_some() && !other_agent;
             let pick = if row.to_instance == target.to_string() {
                 Pick::Found
@@ -1292,14 +1333,18 @@ async fn move_locked(
                         method: MoveMethod::ResumeInGroup,
                         pending: false,
                         withdrawn_requests: 0,
-                        stopped_tasks: Vec::new(),
+                        stopped_tasks: stopped,
                     }),
                     before,
                 );
             }
         }
     }
-    let (result, parked) = execute(conn, runtime, &subject, target, opts, None).await;
+    let (mut result, parked) = execute(conn, runtime, &subject, target, opts, None).await;
+    if let Ok(outcome) = &mut result {
+        stopped.append(&mut outcome.stopped_tasks);
+        outcome.stopped_tasks = stopped;
+    }
     (result, parked.after(before))
 }
 
@@ -1379,14 +1424,6 @@ async fn execute(
         opts.reason = MoveReason::HistoryRefused;
     }
 
-    // Background work: whoever asked for the move said to stop it.
-    let mut stopped = if gathered.live.background_tasks.is_empty() {
-        Vec::new()
-    } else {
-        runtime.stop_background(subject.conversation_id).await
-    };
-    stopped.extend(ending);
-
     // Step 1.
     let session_id = subject.external_id.clone().filter(|_| gathered.begun);
     let opening = Opening::of(&opts).filter(|_| other_agent && gathered.begun);
@@ -1397,10 +1434,8 @@ async fn execute(
         .and_then(|earlier| earlier.end.clone());
     let anchor = gathered.live.last_item.as_ref().map(|id| id.to_string());
     let with = other_agent.then(|| NextSource {
-        instance: target.clone(),
-        model: opts.model.value().map(str::to_owned),
         start: opts.start.clone(),
-        stops_work: opts.stop_background,
+        ..NextSource::new(target.clone(), opts.model.value().map(str::to_owned))
     });
     let (row, pick) = match record::insert_pending(
         conn,
@@ -1422,7 +1457,8 @@ async fn execute(
     )
     .await
     {
-        Ok(inserted) => inserted,
+        Ok(Some(inserted)) => inserted,
+        Ok(None) => return (Err(MoveError::Stale), Parked::Nothing),
         Err(error) => return (Err(db_failed(error)), Parked::Nothing),
     };
     let run = Run {
@@ -1455,6 +1491,14 @@ async fn execute(
         reason = ?opts.reason,
         "move started"
     );
+
+    // Background work: whoever asked for the move said to stop it.
+    let mut stopped = if gathered.live.background_tasks.is_empty() {
+        Vec::new()
+    } else {
+        runtime.stop_background(subject.conversation_id).await
+    };
+    stopped.extend(ending);
 
     // Step 2.
     let released = match runtime.release(subject.conversation_id, run.goes_on).await {
@@ -1641,9 +1685,14 @@ pub(crate) async fn waiting_handoff(
     let row = record::pending_for(conn, conversation_id)
         .await
         .map_err(db_failed)?;
-    Ok(row
-        .filter(|row| row.to_external_id.is_some() && record::fresh_method_of(row).is_some())
-        .and_then(|row| row.to_instance.parse().ok()))
+    Ok(row.as_ref().and_then(waits_on))
+}
+
+/// [`waiting_handoff`], by the conversation's pending row.
+pub(crate) fn waits_on(row: &MoveRow) -> Option<AgentInstanceId> {
+    row.to_external_id.as_ref()?;
+    record::fresh_method_of(row)?;
+    row.to_instance.parse().ok()
 }
 
 /// Roll back the session waiting for its first send, if one does: its

@@ -1325,7 +1325,9 @@ async fn the_close_cause_is_recorded_first_and_decides_what_the_open_turn_become
             assert_eq!(withdrawn, Some(CancelCause::SessionEnded));
         }
 
-        // The teardown after keeps the cause and ends Disconnected.
+        // The teardown after keeps the cause. It ends Disconnected, unless the
+        // conversation goes on at another connection: whoever closed this one
+        // says so, and that is the last of it.
         let end = ConnectionEnd {
             agent_type: AgentType::Codex,
             state: Arc::clone(&h.state),
@@ -1336,7 +1338,8 @@ async fn the_close_cause_is_recorded_first_and_decides_what_the_open_turn_become
         };
         h.shell.finish(end, result).await;
         assert_eq!(h.shell.close_cause(), Some(cause));
-        assert_eq!(h.state.read().await.status, ConnectionStatus::Disconnected);
+        let ended = h.state.read().await.status == ConnectionStatus::Disconnected;
+        assert_eq!(ended, cause == CloseCause::Disconnect);
     }
 }
 

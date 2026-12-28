@@ -216,9 +216,14 @@ impl EventProjection {
             AcpEvent::SessionStarted { .. } => {
                 Some(ExtensionEvent::SessionStarted(blank_session()))
             }
+            // Replaced: the conversation goes on with another agent, whose
+            // session starts with a `session.started` of its own.
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
-            } => Some(ExtensionEvent::SessionClosed(blank_session())),
+            }
+            | AcpEvent::ConnectionReplaced { .. } => {
+                Some(ExtensionEvent::SessionClosed(blank_session()))
+            }
             AcpEvent::Error {
                 message,
                 agent_type,
@@ -1895,7 +1900,8 @@ fn envelope_event_name(payload: &AcpEvent) -> Option<EventName> {
         AcpEvent::SessionStarted { .. } => EventName::SessionStarted,
         AcpEvent::StatusChanged {
             status: ConnectionStatus::Disconnected,
-        } => EventName::SessionClosed,
+        }
+        | AcpEvent::ConnectionReplaced { .. } => EventName::SessionClosed,
         AcpEvent::Error { .. } | AcpEvent::SessionLoadFailed { .. } => EventName::SessionError,
         AcpEvent::TurnComplete { .. } => EventName::TurnCompleted,
         AcpEvent::ToolCall { .. } => EventName::ToolCalled,
@@ -2326,6 +2332,27 @@ mod tests {
         assert_eq!(h.queued("acme.b"), Some(Vec::new()));
         assert_eq!(h.queued("acme.c"), Some(Vec::new()));
         stop(token, handles).await;
+    }
+
+    /// The conversation went on with another agent: for whoever listens to
+    /// sessions, this one closed.
+    #[test]
+    fn events_a_replaced_connection_is_a_closed_session() {
+        let replaced = envelope(
+            "conn-1",
+            AcpEvent::ConnectionReplaced {
+                by_connection_id: "conn-2".to_owned(),
+                instance: codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            },
+        );
+        assert_eq!(
+            envelope_event_name(&replaced.payload),
+            Some(EventName::SessionClosed)
+        );
+        assert!(matches!(
+            EventProjection::project_envelope(&replaced),
+            Some(ExtensionEvent::SessionClosed(_))
+        ));
     }
 
     #[tokio::test]

@@ -17,17 +17,12 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
-        // The user agreed that the background work ends with the switch.
+        // The background work the user agreed ends with the switch, by name (JSON).
         manager
             .alter_table(
                 Table::alter()
                     .table(ConversationSource::Table)
-                    .add_column(
-                        ColumnDef::new(ConversationSource::NextStopsWork)
-                            .boolean()
-                            .not_null()
-                            .default(false),
-                    )
+                    .add_column(ColumnDef::new(ConversationSource::NextStopsWork).text())
                     .to_owned(),
             )
             .await?;
@@ -38,6 +33,16 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(ConversationInstanceMove::Table)
                     .add_column(ColumnDef::new(ConversationInstanceMove::FromSelection).text())
+                    .to_owned(),
+            )
+            .await?;
+        // The same of what the agent it goes to was opened with, for when the move
+        // is committed.
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(ConversationInstanceMove::Table)
+                    .add_column(ColumnDef::new(ConversationInstanceMove::ToSelection).text())
                     .to_owned(),
             )
             .await?;
@@ -80,6 +85,15 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
+        // What the user wrote, where an extension made that message of it.
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(ConversationInstanceMove::Table)
+                    .add_column(ColumnDef::new(ConversationInstanceMove::FirstWritten).text())
+                    .to_owned(),
+            )
+            .await?;
         // The agent a turn ran on, once its conversation has left that agent;
         // NULL: the conversation's.
         manager
@@ -99,6 +113,14 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(TokenUsageTurn::Table)
                     .drop_column(TokenUsageTurn::AgentType)
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(ConversationInstanceMove::Table)
+                    .drop_column(ConversationInstanceMove::FirstWritten)
                     .to_owned(),
             )
             .await?;
@@ -131,6 +153,14 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(ConversationInstanceMove::Table)
                     .drop_column(ConversationInstanceMove::FromEnd)
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(ConversationInstanceMove::Table)
+                    .drop_column(ConversationInstanceMove::ToSelection)
                     .to_owned(),
             )
             .await?;
@@ -173,10 +203,12 @@ enum ConversationSource {
 enum ConversationInstanceMove {
     Table,
     FromSelection,
+    ToSelection,
     FromEnd,
     ToStart,
     FirstMessage,
     FirstMessageId,
+    FirstWritten,
 }
 
 #[derive(DeriveIden)]

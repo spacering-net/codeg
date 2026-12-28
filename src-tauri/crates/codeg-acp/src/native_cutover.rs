@@ -676,6 +676,7 @@ impl Change {
         let before = ConversationSelection {
             mode_id: text(mode)?,
             composer_mode_id: text(composer)?,
+            picked_mode: None,
             config_values: match fields.get(values) {
                 None | Some(Value::Null) => Default::default(),
                 Some(values) => serde_json::from_value(values.clone()).ok()?,

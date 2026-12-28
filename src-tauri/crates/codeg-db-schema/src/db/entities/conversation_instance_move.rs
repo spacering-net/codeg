@@ -86,6 +86,10 @@ pub struct Model {
     /// JSON `ConversationSelection`: the mode and options it was left with.
     #[sea_orm(column_type = "Text", nullable)]
     pub from_selection: Option<String>,
+    /// The same of what another agent was opened with, whatever is picked for the
+    /// next message since; `None`: nothing was said, or it is the same agent.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub to_selection: Option<String>,
     /// The last item the session it leaves had: where that segment ends,
     /// whatever is written into the session later. `None` on rows from before
     /// it was kept: the segment is all of the session.
@@ -101,6 +105,9 @@ pub struct Model {
     pub first_message: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub first_message_id: Option<String>,
+    /// What the user wrote, where an extension made `first_message` of it.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub first_written: Option<String>,
     pub created_at: DateTimeUtc,
     pub committed_at: Option<DateTimeUtc>,
     pub rolled_back_at: Option<DateTimeUtc>,

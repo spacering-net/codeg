@@ -4,6 +4,7 @@ use super::*;
 
 use codeg_protocol::agent::{AgentInstanceId, NoSource, PickOutcome, PickReason, ResolvedLaunch};
 
+use crate::acp::account_moves::MODE_OPTION;
 use crate::acp::connect_requests::Connected;
 #[cfg(feature = "tauri-runtime")]
 use crate::acp::connect_requests::ConnectReply;
@@ -80,6 +81,18 @@ pub struct ConnectSelection {
     pub folder_id: Option<i32>,
     /// The row's pending composer mode, restored onto the connection.
     pub composer_mode_id: Option<String>,
+    /// The mode the user picked in Codeg: what a client or a task asks for, and
+    /// of a row's own selection what that says.
+    pub picked_mode: Option<String>,
+}
+
+/// The mode among `mode_id` and `config_values`: many defaults keep it there.
+fn mode_among(
+    mode_id: Option<&String>,
+    config_values: &BTreeMap<String, String>,
+) -> Option<String> {
+    let mode = mode_id.filter(|mode| !mode.is_empty());
+    mode.or_else(|| config_values.get(MODE_OPTION)).cloned()
 }
 
 /// Resolve the selection a connect replays (codeg#1179).
@@ -111,6 +124,7 @@ pub async fn resolve_connect_selection(
     client_config_values: BTreeMap<String, String>,
 ) -> ConnectSelection {
     let client = ConnectSelection {
+        picked_mode: mode_among(client_mode_id.as_ref(), &client_config_values),
         mode_id: client_mode_id,
         config_values: client_config_values,
         row_id: None,
@@ -171,6 +185,7 @@ pub(super) async fn resolve_connect_selection_tx(
             row_id: Some(row.id),
             folder_id: Some(row.folder_id),
             composer_mode_id: stored.composer_mode_id,
+            picked_mode: stored.picked_mode,
         });
     }
     // Legacy row: no selection recorded yet.
@@ -191,6 +206,7 @@ pub(super) async fn resolve_connect_selection_tx(
             .map(|instance| instance.kind());
         if task_agent == Some(agent_type) {
             ConnectSelection {
+                picked_mode: mode_among(mode.as_ref(), &values),
                 mode_id: mode,
                 config_values: values,
                 row_id: Some(row.id),
@@ -712,6 +728,9 @@ pub async fn spawn_and_bind_conversation_selection(
         .await?;
     let connection_id = spawned.connection_id;
     let reused = spawned.reused;
+    if let Some(picked) = selection.picked_mode.filter(|_| !reused) {
+        manager.note_picked_mode(&connection_id, &picked).await;
+    }
     // Before returning, so a setter right after connect finds the binding.
     let bound = match (spawned.failure, selection.row_id) {
         (Some(failure), _) => Err(AcpError::SessionNotOpened {
@@ -882,7 +901,9 @@ pub async fn acp_set_composer_mode(
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 #[allow(clippy::too_many_arguments)]
 pub async fn acp_prompt(
-    connection_id: String,
+    // `None`: the conversation's own, by `conversation_id`. That needs none open
+    // when the message takes it to another agent.
+    connection_id: Option<String>,
     blocks: Vec<PromptInputBlock>,
     folder_id: Option<i32>,
     conversation_id: Option<i32>,
@@ -899,6 +920,7 @@ pub async fn acp_prompt(
     db: State<'_, crate::db::AppDatabase>,
     manager: State<'_, ConnectionManager>,
 ) -> Result<crate::acp::types::PromptSendOutcome, AcpError> {
+    let connection_id = manager.sends_on(connection_id, conversation_id).await?;
     let outcome = match (rewind, prompt_handle) {
         (Some(_), Some(_)) => {
             return Err(AcpError::protocol(

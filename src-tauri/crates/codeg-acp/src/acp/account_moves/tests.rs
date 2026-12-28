@@ -2,7 +2,8 @@
 //! the manager and the shell as they are, between sources whose launches exist
 //! only here. The agents are FakeDrivers, or over ACP the scripted processes of
 //! [`acp`]. What is looked at before a message is in [`before`], what clients
-//! ask for in [`commands`].
+//! ask for in [`commands`], and what goes to another agent in
+//! [`another_agent`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -33,6 +34,7 @@ use crate::sources::switch::{self, SwitchError, SwitchRequest, Switched};
 use crate::sources::testing as sources;
 
 mod acp;
+mod another_agent;
 mod before;
 mod commands;
 
@@ -69,7 +71,15 @@ fn home_var(kind: AgentType) -> Option<&'static str> {
 
 /// The sources: how each launches, where it leads and what it offers.
 struct FakeAccounts {
+    /// What runs an agent that is hosted natively.
+    factory: Arc<FakeFactory>,
+    /// What runs the other agents.
+    agents: Arc<acp::Agents>,
     launches: Mutex<HashMap<AgentInstanceId, ResolvedLaunch>>,
+    /// Those that can't start a session.
+    blocked: Mutex<HashSet<AgentInstanceId>>,
+    /// Those whose launch can't be put together any more.
+    lost: Mutex<HashSet<AgentInstanceId>>,
     /// Where one leads that isn't here can't be told.
     routes: Mutex<HashMap<AgentInstanceId, LastRoute>>,
     offers: Vec<ConfigChoice>,
@@ -110,6 +120,9 @@ impl Accounts for FakeAccounts {
         instance: &AgentInstanceId,
         _session_id: Option<&str>,
     ) -> Result<ResolvedLaunch, String> {
+        if lock(&self.lost).contains(instance) {
+            return Err(format!("{instance} is gone"));
+        }
         Ok(self.of(instance))
     }
 
@@ -117,8 +130,13 @@ impl Accounts for FakeAccounts {
         Ok(self.of(instance))
     }
 
-    fn readiness(&self, _instance: &AgentInstanceId) -> (Standing, Option<String>) {
-        (Standing::Ready, None)
+    fn readiness(&self, instance: &AgentInstanceId) -> (Standing, Option<String>) {
+        let standing = if lock(&self.blocked).contains(instance) {
+            Standing::Blocked
+        } else {
+            Standing::Ready
+        };
+        (standing, None)
     }
 
     async fn route(&self, instance: &AgentInstanceId) -> Option<LastRoute> {
@@ -127,6 +145,16 @@ impl Accounts for FakeAccounts {
 
     async fn ask_models(&self, _instance: &AgentInstanceId) -> Vec<ConfigChoice> {
         self.offers.clone()
+    }
+
+    fn seed(&self, instance: &AgentInstanceId) -> SpawnSeed {
+        let mut seed = SpawnSeed::default();
+        if home_var(instance.kind()).is_some() {
+            seed.driver = Some(self.factory.clone());
+        } else {
+            seed.scripted = Some(self.agents.scripted());
+        }
+        seed
     }
 }
 
@@ -200,18 +228,7 @@ impl Live {
 
     /// The messages of the user's shown.
     fn messages(&self) -> Vec<String> {
-        self.items()
-            .into_iter()
-            .filter_map(|item| match item.body {
-                ItemBody::UserMessage { content, .. } => Some(content),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(|block| match block {
-                UserBlock::Text { text } => Some(text),
-                _ => None,
-            })
-            .collect()
+        messages_in(self.items())
     }
 
     /// Where it was said that the conversation didn't go.
@@ -228,6 +245,22 @@ impl Live {
             })
             .collect()
     }
+}
+
+/// The messages of the user's among `items`.
+fn messages_in(items: Vec<Item>) -> Vec<String> {
+    items
+        .into_iter()
+        .filter_map(|item| match item.body {
+            ItemBody::UserMessage { content, .. } => Some(content),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|block| match block {
+            UserBlock::Text { text } => Some(text),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The file of `session` in a folder of `kind`'s.
@@ -343,14 +376,19 @@ impl Rig {
                 .map(|model| choice(model, Some(model), None))
                 .to_vec()
         };
+        let factory = FakeFactory::new(every_capability());
+        factory.offer(vec![model_config()]);
+        let agents: Arc<acp::Agents> = Arc::default();
         let accounts = Arc::new(FakeAccounts {
+            factory: Arc::clone(&factory),
+            agents: Arc::clone(&agents),
             launches: Mutex::default(),
+            blocked: Mutex::default(),
+            lost: Mutex::default(),
             routes: Mutex::default(),
             offers,
         });
         let manager = ConnectionManager::new();
-        let factory = FakeFactory::new(every_capability());
-        factory.offer(vec![model_config()]);
         let seam: Arc<dyn Accounts> = accounts.clone();
         let moves = AccountMoves::new(
             manager.clone_ref(),
@@ -365,7 +403,7 @@ impl Rig {
             db,
             folder,
             factory,
-            agents: Arc::default(),
+            agents,
             accounts,
             moves,
             home,
@@ -396,6 +434,23 @@ impl Rig {
         id
     }
 
+    /// Another agent on its own settings, whose sessions are in a folder of
+    /// their own.
+    async fn another(&self, kind: AgentType) -> AgentInstanceId {
+        let id = sources::own(&self.db, kind).await;
+        let name = format!("home-{}", kind.as_wire());
+        let env = home_var(kind).map(|var| {
+            let dir = self.dir(&name).to_string_lossy().into_owned();
+            serde_json::json!({ var: dir }).to_string()
+        });
+        agent_setting_service::update_preferences(&self.db.conn, kind, true, env)
+            .await
+            .unwrap();
+        self.accounts.add(&id);
+        self.keep_sessions_in(&id, &name);
+        id
+    }
+
     /// The agent's own settings.
     fn here(&self) -> AgentInstanceId {
         AgentInstanceId::default_for(self.kind)
@@ -415,7 +470,7 @@ impl Rig {
     }
 
     fn keep_sessions_in(&self, on: &AgentInstanceId, name: &str) {
-        let Some(var) = home_var(self.kind) else {
+        let Some(var) = home_var(on.kind()) else {
             return;
         };
         let dir = self.dir(name);
@@ -514,15 +569,10 @@ impl Rig {
         session: Option<&str>,
         conversation_id: Option<i32>,
     ) -> Live {
-        let mut seed = SpawnSeed {
+        let seed = SpawnSeed {
             conversation_id,
-            ..SpawnSeed::default()
+            ..self.accounts.seed(on)
         };
-        if home_var(self.kind).is_some() {
-            seed.driver = Some(self.factory.clone());
-        } else {
-            seed.scripted = Some(self.agents.scripted());
-        }
         let outcome = self
             .manager
             .spawn_agent_seeded(

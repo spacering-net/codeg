@@ -364,6 +364,7 @@ fn codex_modes_become_ones_the_driver_reads() {
         let sel = ConversationSelection {
             mode_id: Some(old.into()),
             composer_mode_id: Some(old.into()),
+            picked_mode: None,
             config_values: [("mode".to_string(), old.to_string())].into(),
         };
         let got = to_native(AgentType::Codex, sel);
@@ -380,6 +381,7 @@ fn what_is_not_an_old_value_stays() {
     let sel = |mode: &str| ConversationSelection {
         mode_id: Some(mode.into()),
         composer_mode_id: Some(mode.into()),
+        picked_mode: None,
         config_values: [("mode".to_string(), mode.to_string())].into(),
     };
     for (kind, mode) in [
@@ -416,6 +418,7 @@ fn the_newer_choice_wins() {
             ConversationSelection {
                 mode_id: mode.map(str::to_string),
                 composer_mode_id: composer.map(str::to_string),
+                picked_mode: None,
                 config_values: [("thought_level".to_string(), "medium".to_string())].into(),
             },
         )

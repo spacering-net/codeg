@@ -644,6 +644,10 @@ pub struct SessionState {
     /// can never overwrite a pick another surface already made.
     /// Backend-internal; not serialized.
     pub composer_mode_touched: bool,
+    /// The mode the user last picked in Codeg for this session, on this
+    /// connection or before it (`ConversationSelection::picked_mode`).
+    /// Backend-internal; not serialized.
+    pub picked_mode: Option<String>,
     /// Set by the connection's driver once its loop has ended, right before
     /// the final selection flush. From then on direct selection mutations
     /// (`acp_set_composer_mode`, `bind_selection_conversation`) are refused,
@@ -1285,6 +1289,7 @@ impl SessionState {
             admission_stopped: Arc::new(tokio::sync::Notify::new()),
             composer_mode_id: None,
             composer_mode_touched: false,
+            picked_mode: None,
             selection_finalized: false,
             last_error: None,
             session_started_tx: None,

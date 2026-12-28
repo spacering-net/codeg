@@ -1551,6 +1551,7 @@ async fn pending_row(
     )
     .await
     .unwrap()
+    .expect("it goes by no pick")
     .0
 }
 

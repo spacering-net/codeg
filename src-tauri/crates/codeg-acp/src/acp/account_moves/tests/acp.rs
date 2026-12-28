@@ -13,8 +13,12 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 
+use super::another_agent::{now_at, pick, picked, said_no, sending, talking, MESSAGE};
 use super::*;
-use crate::acp::types::EventEnvelope;
+use crate::acp::error::AcpError;
+use crate::acp::types::{EventEnvelope, PromptSendOutcome};
+use crate::commands::conversation_source::conversation_source_get_core;
+use crate::db::service::conversation_stop_service;
 use crate::driver::turn::Rest;
 
 const LIMIT: &str = "You have reached your usage limit.";
@@ -834,4 +838,148 @@ async fn a_fresh_process_that_waits_goes_with_its_connection() {
     rig.manager.disconnect(&live.connection_id).await.unwrap();
     eventually("its process ends", || next.is_gone()).await;
     is_taken_back(&rig, id).await;
+}
+
+// ── From another agent ──────────────────────────────────────────────────
+
+/// A message that takes a conversation of Claude's to an agent over ACP, which has
+/// it and didn't say so yet.
+struct OnItsWay {
+    rig: Rig,
+    id: i32,
+    to: AgentInstanceId,
+    sent: JoinHandle<Result<PromptSendOutcome, AcpError>>,
+    agent: Arc<Process>,
+}
+
+impl OnItsWay {
+    async fn new() -> Self {
+        let rig = Rig::new().await;
+        let to = rig.another(AgentType::OpenClaw).await;
+        let (live, id) = talking(&rig).await;
+        pick(&rig, id, &to).await.unwrap();
+        let sent = sending(&rig, &live);
+        // The one before it only showed that the agent starts.
+        let agent = rig.agents.process(1).await;
+        assert!(agent.prompt(0).await.iter().any(|text| text == MESSAGE));
+        Self {
+            rig,
+            id,
+            to,
+            sent,
+            agent,
+        }
+    }
+
+    /// The conversation is the agent's.
+    async fn is_there(&self) {
+        let there = now_at(&self.rig, self.id).await;
+        self.rig.agrees(&there, self.id, &self.to, FRESH).await;
+        assert_eq!(self.rig.moved(self.id).await, [MoveStatus::Committed]);
+    }
+
+    async fn is_not_known(&self) {
+        assert_eq!(self.rig.moved(self.id).await, [MoveStatus::Pending]);
+        assert_eq!(source_of(&self.rig.row(self.id).await), Ok(self.rig.here()));
+    }
+}
+
+/// What it writes may be about anything: that it has the message is what it says
+/// of that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_is_the_other_agents_once_that_answered() {
+    for fails in [false, true] {
+        let mut way = OnItsWay::new().await;
+        calm().await;
+        assert!(!way.sent.is_finished());
+
+        // From here on nobody has to send it again.
+        way.agent.says("Looking.");
+        let sent = (&mut way.sent).await.unwrap();
+        assert_eq!(sent.unwrap(), PromptSendOutcome::admitted(Some(way.id)));
+        calm().await;
+        way.is_not_known().await;
+        let (rig, id) = (&way.rig, way.id);
+        let shown = conversation_source_get_core(&rig.manager, &rig.db, id).await;
+        let shown = shown.unwrap();
+        assert_eq!((&shown.instance, &shown.unsettled), (&way.to, &None));
+        // What is picked meanwhile is for the message after.
+        pick(rig, id, &rig.here()).await.unwrap();
+
+        if fails {
+            way.agent.hits_the_limit();
+        } else {
+            way.agent.succeeds();
+        }
+        now_at(rig, id).await.settled(1).await;
+        way.is_there().await;
+        assert_eq!(picked(rig, id).await, Some(rig.here()));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_the_other_agent_sends_back_has_arrived() {
+    let mut way = OnItsWay::new().await;
+    let marked = way.agent.prompt(0).await.pop().unwrap();
+    assert_ne!(marked, MESSAGE);
+    let sends_back = |text: &str| {
+        way.agent.update(json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": text}
+        }));
+    };
+    // That may be any message.
+    sends_back(MESSAGE);
+    calm().await;
+    way.is_not_known().await;
+    assert!(!way.sent.is_finished());
+
+    sends_back(&marked);
+    let sent = (&mut way.sent).await.unwrap();
+    assert_eq!(sent.unwrap(), PromptSendOutcome::admitted(Some(way.id)));
+    way.is_there().await;
+    // Its turn runs on.
+    let there = now_at(&way.rig, way.id).await;
+    assert!(turn_in_flight(&way.rig, &there).await);
+    way.agent.succeeds();
+    there.settled(1).await;
+}
+
+/// It comes back with why, and nothing of that agent's stays with the
+/// conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_the_other_agent_answers_with_an_error_comes_back() {
+    for held in [true, false] {
+        let mut way = OnItsWay::new().await;
+        if held {
+            way.rig.watch(&now_at(&way.rig, way.id).await);
+        }
+        way.agent.hits_the_limit();
+        let (code, params) = said_no((&mut way.sent).await.unwrap());
+        assert_eq!(code, json!("source_not_switched"));
+        let why = params["message"].as_str().expect("why");
+        assert!(why.contains(LIMIT), "{why}");
+
+        let (rig, id) = (&way.rig, way.id);
+        let back = now_at(rig, id).await;
+        rig.agrees(&back, id, &rig.here(), SESSION).await;
+        assert_eq!(rig.moved(id).await, [MoveStatus::RolledBack]);
+        assert_eq!(picked(rig, id).await, Some(way.to.clone()));
+        calm().await;
+        let stop = conversation_stop_service::get(&rig.db.conn, id).await;
+        assert!(stop.unwrap().is_none(), "held: {held}");
+    }
+}
+
+/// It had the message and went without a word on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_knows_whether_an_agent_that_is_gone_had_the_message() {
+    let mut way = OnItsWay::new().await;
+    way.agent.exit.notify_one();
+    let sent = (&mut way.sent).await.unwrap();
+    assert_eq!(sent.unwrap(), PromptSendOutcome::admitted(Some(way.id)));
+    way.is_not_known().await;
+    let (rig, id) = (&way.rig, way.id);
+    let shown = conversation_source_get_core(&rig.manager, &rig.db, id).await;
+    assert_eq!(shown.unwrap().unsettled, Some(way.to.clone()));
 }

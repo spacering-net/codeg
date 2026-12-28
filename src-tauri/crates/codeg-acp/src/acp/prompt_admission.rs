@@ -99,6 +99,7 @@ use crate::acp::types::{
     AcpEvent, PromptDenial, PromptDisplayCopy, PromptHandle, PromptInputBlock, PromptReroute,
     UserMessageBlock,
 };
+use crate::models::agent::AgentType;
 use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
 
 pub use codeg_extension::hooks::{Origin, PromptKind};
@@ -855,6 +856,36 @@ pub async fn admit_prompt(
     Ok(decision)
 }
 
+/// [`admit_prompt`] for a message that takes its conversation to `agent`,
+/// which has no connection yet: the extensions are asked about the draft as it
+/// was written, for that agent, before anything changes for it.
+pub(crate) async fn admit_for_agent(
+    agent: AgentType,
+    conversation_id: i32,
+    folder_id: i32,
+    source: &PromptSource,
+    blocks: &[PromptInputBlock],
+) -> AdmissionDecision {
+    let asked = source.is_admitted()
+        && !blocks.is_empty()
+        && crate::acp::ext_bridge::is_installed();
+    let decision = if asked {
+        let context = AdmissionContext {
+            agent: agent.as_wire().into_owned(),
+            conversation_id: Some(conversation_id),
+            folder_id: Some(folder_id),
+            // Nobody has stopped a connection that is only opened for it.
+            stops: Some(0),
+        };
+        let hooks = crate::acp::ext_bridge::current().hooks.clone();
+        admit_with(hooks.as_ref(), PromptKind::Prompt, source, blocks, &context).await
+    } else {
+        AdmissionDecision::Admit(PromptAdmission::unchanged(blocks))
+    };
+    release_prompt_handles(source.supersedes());
+    decision
+}
+
 /// [`admit_with`] for a send on `conn_id`, given up as soon as the connection
 /// is stopped (plan §7.1, §7.3: stopped while admitted, nothing goes out):
 /// a stop during a slow hook chain answers [`stopped_denial`] at once rather
@@ -1404,9 +1435,10 @@ pub fn retain_pending_feedback(conn_id: &str, feedback_id: &str, admission: Prom
 }
 
 /// What a send by `handle` stands for (`acp_prompt` with `promptHandle`,
-/// `ConnectionManager::send_prompt_by_handle`): the kept admission when every
-/// activation it depends on is still current, else the kept original admitted
-/// again — as a prompt, whatever it was first admitted as. Takes the handle
+/// `ConnectionManager::send_prompt_by_handle`): the kept admission when it was
+/// for this connection's agent and every activation it depends on is still
+/// current, else the kept original admitted again — as a prompt, whatever it
+/// was first admitted as. Takes the handle
 /// under a [`HandleReservation`]: a second use is rejected, and the handle is
 /// put back if this future or the send after it is dropped before the prompt
 /// is enqueued. A handle bound to another destination (see `take_handle`),
@@ -1419,10 +1451,11 @@ pub async fn resolve_prompt_handle(
     conversation_id: Option<i32>,
     handle: &PromptHandle,
 ) -> Result<(AdmissionDecision, HandleReservation), AdmissionError> {
-    let (bound, stops) = match manager.get_state(conn_id).await {
+    let (bound, stops, agent) = match manager.get_state(conn_id).await {
         Some(state) => {
             let s = state.read().await;
-            (s.conversation_id, s.admission_cancels)
+            let agent = s.agent_type.as_wire().into_owned();
+            (s.conversation_id, s.admission_cancels, agent)
         }
         None => {
             return Err(AdmissionError::Acp(AcpError::ConnectionNotFound(
@@ -1431,8 +1464,11 @@ pub async fn resolve_prompt_handle(
         }
     };
     let kept = take_handle(handle, conn_id, bound.or(conversation_id), Instant::now())?;
+    // One that waited to go to another agent was admitted for that one.
+    let asked_for = &kept.retained.admission.context.agent;
     let reuse = !kept.always_readmit
         && kept.retained.conn_id == conn_id
+        && (asked_for.is_empty() || *asked_for == agent)
         && still_current(&kept.retained.admission);
     let reused = reuse.then(|| kept.retained.admission.clone());
     let retained = kept.retained.clone();
@@ -1460,6 +1496,19 @@ pub async fn resolve_prompt_handle(
         },
     };
     Ok((decision, reservation))
+}
+
+/// Take `handle` for a send into `conversation_id` that has its draft admitted
+/// anew: the draft as the person wrote it, and who sent it. The reservation as
+/// in [`resolve_prompt_handle`].
+pub(crate) fn reserve_prompt_handle(
+    handle: &PromptHandle,
+    conn_id: &str,
+    conversation_id: i32,
+) -> Result<(Vec<PromptInputBlock>, PromptSource, HandleReservation), AdmissionError> {
+    let kept = take_handle(handle, conn_id, Some(conversation_id), Instant::now())?;
+    let (original, source) = (kept.retained.original.clone(), kept.retained.source.clone());
+    Ok((original, source, HandleReservation { kept: Some(kept) }))
 }
 
 /// What a send by handle that a re-admission refused gives back to the

@@ -18,8 +18,9 @@ pub struct Model {
     /// JSON `SwitchStart`: what another agent starts with, picked with it.
     #[sea_orm(column_type = "Text", nullable)]
     pub next_settings: Option<String>,
-    /// The user agreed that the background work ends with the switch.
-    pub next_stops_work: bool,
+    /// JSON names: the background work the user agreed ends with the switch.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub next_stops_work: Option<String>,
     /// JSON `LastRoute`: what the last turn really ran on.
     #[sea_orm(column_type = "Text", nullable)]
     pub last_route_json: Option<String>,

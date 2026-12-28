@@ -12,6 +12,7 @@ use codeg_protocol::agent::{
 };
 
 use super::continuation::AttemptFacts;
+use crate::db::service::conversation_source_service::NextSource;
 use crate::driver::turn::TurnController;
 use crate::driver::{Dispatch, TurnRef};
 use crate::sources::model_match::ModelInUse;
@@ -48,6 +49,11 @@ pub(crate) trait StopRuntime: Send + Sync {
 
     /// The conversation the connection hosts; `None` while it has none.
     async fn conversation_on(&self, connection_id: &str) -> Option<LiveConversation>;
+
+    /// Whether the conversation is with the connection's agent, or was never with
+    /// another one: a message that took it there may still bring it back, which is
+    /// waited for.
+    async fn is_here(&self, conversation_id: i32, connection_id: &str) -> bool;
 
     /// The connection that hosts the conversation now.
     async fn live(&self, conversation_id: i32) -> Option<LiveConversation>;
@@ -116,6 +122,21 @@ pub(crate) trait StopRuntime: Send + Sync {
         &self,
         conversation_id: i32,
         on: &AgentInstanceId,
+        message: Vec<PromptInputBlock>,
+    ) -> Result<(), String>;
+
+    /// `sources::another_agent::send`: take the conversation to another agent,
+    /// picked as `to`, with `message`, unless something else than `picked` is
+    /// picked for its next message by now. A turn that is held for the user's word
+    /// ends for it, and with `stop_background` what runs in the background now.
+    /// On an error the conversation is with its agent, and the message didn't
+    /// arrive.
+    async fn send_to_agent(
+        &self,
+        conversation_id: i32,
+        to: NextSource,
+        picked: Option<NextSource>,
+        stop_background: bool,
         message: Vec<PromptInputBlock>,
     ) -> Result<(), String>;
 }

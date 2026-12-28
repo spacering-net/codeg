@@ -346,6 +346,9 @@ pub(super) struct Script {
     pub(super) interrupted: Vec<i32>,
     /// The messages that went out as turns of their own.
     pub(super) sent: Vec<(i32, AgentInstanceId, String)>,
+    /// The messages that took their conversation to another agent, and what was
+    /// picked for the next one when the user said so.
+    pub(super) sent_away: Vec<(NextSource, Option<NextSource>, String)>,
     /// Why a conversation can't be opened.
     pub(super) cannot_open: Option<String>,
 }
@@ -459,6 +462,10 @@ impl StopRuntime for FakeRuntime {
     async fn conversation_on(&self, connection_id: &str) -> Option<LiveConversation> {
         let live = self.connected(connection_id)?;
         self.live(live.conversation_id).await
+    }
+
+    async fn is_here(&self, _conversation_id: i32, _connection_id: &str) -> bool {
+        true
     }
 
     async fn live(&self, conversation_id: i32) -> Option<LiveConversation> {
@@ -625,6 +632,31 @@ impl StopRuntime for FakeRuntime {
         });
         let words = last_text(&message).unwrap_or_default().to_owned();
         self.script().sent.push((conversation_id, on.clone(), words));
+        live.send(message)
+            .map(drop)
+            .ok_or_else(|| "a turn is running".to_owned())
+    }
+
+    async fn send_to_agent(
+        &self,
+        conversation_id: i32,
+        to: NextSource,
+        picked: Option<NextSource>,
+        _stop_background: bool,
+        message: Vec<PromptInputBlock>,
+    ) -> Result<(), String> {
+        if let Some(error) = self.script().cannot_open.clone() {
+            return Err(error);
+        }
+        if let Some(left) = self.live_of(conversation_id) {
+            if let Some(open) = left.turns.status().open {
+                left.turns.release_deferred(&open.turn);
+            }
+        }
+        let live = FakeLive::new(conversation_id, to.instance.clone(), false);
+        self.host(&live);
+        let words = last_text(&message).unwrap_or_default().to_owned();
+        self.script().sent_away.push((to, picked, words));
         live.send(message)
             .map(drop)
             .ok_or_else(|| "a turn is running".to_owned())

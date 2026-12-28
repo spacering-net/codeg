@@ -53,9 +53,9 @@ use chrono::Utc;
 use codeg_history::history_events::native_call_id;
 use codeg_protocol::agent::{
     AgentEvent, AnswerOrigin, BackgroundTaskKind, CancelCause, DispatchOutcome, EventEnvelope,
-    Failure, FailureClass, Item, ItemBody, ItemId, ItemStatus, OlderCursor, Request, RequestAnswer,
-    RequestId, RequestPayload, RespondOutcome, SessionPatch, TranscriptPage, TranscriptSnapshot,
-    TurnId, TurnOrigin, UserBlock,
+    Failure, FailureClass, Item, ItemBody, ItemId, ItemStatus, MoveMethod, OlderCursor, Request,
+    RequestAnswer, RequestId, RequestPayload, RespondOutcome, SessionPatch, TranscriptPage,
+    TranscriptSnapshot, TurnId, TurnOrigin, UserBlock,
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, RwLock};
@@ -73,6 +73,7 @@ use crate::acp::rewind::{MessagePlace, Unanswered};
 use crate::acp::session_state::{SessionState, StaleCursor, Transcript};
 use crate::acp::types::{AcpEvent, ConnectionStatus};
 use crate::models::agent::AgentType;
+use crate::moves::{is_command, without_handoff};
 use crate::parsers::strip_message_frames;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
@@ -1183,6 +1184,70 @@ impl<C> ConnectionShell<C> {
         })
     }
 
+    /// The last item of the turn `turn_id`.
+    pub(crate) fn last_item_of(&self, turn_id: &TurnId) -> Option<ItemId> {
+        self.published.read(|transcript| {
+            transcript
+                .items()
+                .filter(|item| item.turn_id.as_ref() == Some(turn_id))
+                .last()
+                .map(|item| item.id.clone())
+        })
+    }
+
+    /// Whether the agent, taken back to `item_id`, would know nothing of what came
+    /// before the session it is in: the message that told it that would go. Never
+    /// in the session the conversation began in. `keeps_turn`: the turn of `item_id`
+    /// stays, as in a fork; else all of it may go, wherever in it the item is.
+    ///
+    /// In the agent's own history that message carries the handoff. Live it says
+    /// what the user wrote, and is the session's first that is no command. One that
+    /// was gone back to can have others before it, typed in a terminal: there it is
+    /// the first that Codeg sent.
+    pub(crate) fn would_forget(&self, item_id: &ItemId, keeps_turn: bool) -> bool {
+        self.published.read(|transcript| {
+            let items: Vec<&Item> = transcript.items().collect();
+            let opened = items
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(at, item)| match &item.body {
+                    ItemBody::SegmentBoundary { method, .. } if method.opens_segment() => {
+                        Some((at, *method))
+                    }
+                    _ => None,
+                });
+            let Some((start, method)) = opened else {
+                return false;
+            };
+            let Some(place) = items.iter().position(|item| item.id == *item_id) else {
+                return false;
+            };
+            let typed_first = method == MoveMethod::ResumeWithHandoff;
+            let mut first = None;
+            let mut carries = None;
+            for (at, item) in items.iter().enumerate().skip(start) {
+                let text = user_message_text(item).filter(|_| item.parent_id.is_none());
+                let Some(text) = text else {
+                    continue;
+                };
+                if without_handoff(&text) != text {
+                    carries = Some(at);
+                }
+                let sent = matches!(item.body, ItemBody::UserMessage { op_id: Some(_), .. });
+                if (sent || !typed_first) && !is_command(text.trim_start()) {
+                    first = first.or(Some(at));
+                }
+            }
+            // It may still be to come.
+            carries.or(first).is_none_or(|told| {
+                let turn = items[told].turn_id.as_ref();
+                let in_its_turn = turn.is_some() && turn == items[place].turn_id.as_ref();
+                place < told || (!keeps_turn && (place == told || in_its_turn))
+            })
+        })
+    }
+
     // ── Codeg's own sub-agents ──────────────────────────────────────────
 
     /// A child conversation the agent delegated to started or ended (`event`,
@@ -1899,10 +1964,18 @@ impl ConnectionShell {
         drop(launch_credentials);
         crate::acp::ext_launch::release_fork_credentials(conn_id);
 
-        if let Err(e) = result {
+        if let Err(e) = &result {
             tracing::warn!(target: "codeg_lib::driver::shell",
                 "[shell][{conn_id}] the connection to {agent_type} ended: {e}"
             );
+        }
+        // The conversation goes on at another connection, which its clients
+        // were told: that is the last they hear of this one.
+        if self.close_cause().is_some_and(CloseCause::continues_elsewhere) {
+            drop(state.write().await.session_started_tx.take());
+            return;
+        }
+        if let Err(e) = result {
             let code = e.failure_code().map(String::from);
             emit_with_state(
                 &state,

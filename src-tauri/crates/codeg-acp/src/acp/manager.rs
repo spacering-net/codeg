@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 use tokio::sync::Mutex;
 
@@ -19,7 +19,7 @@ use crate::acp::connection::{
     hosted, session_host, spawn_agent_connection, AgentConnection, ConnectionCommand,
     GoalControlAction, SetterOutcome, SetterReply, SteerOutcome,
 };
-use crate::acp::account_moves::AccountMoves;
+use crate::acp::account_moves::{AccountMoves, MODE_OPTION};
 use crate::acp::agent_mentions::strip_route_separator_from_prompt;
 use crate::acp::connect_requests::ConnectRequests;
 use crate::acp::error::AcpError;
@@ -44,13 +44,15 @@ use crate::db::entities::conversation::{self, ConversationKind, ConversationStat
 use crate::db::error::DbError;
 use crate::db::service::{conversation_service, conversation_source_service};
 use crate::db::AppDatabase;
-use crate::driver::shell::{asked_call, HistorySource};
+use crate::driver::shell::{asked_call, CloseCause, HistorySource};
 use crate::driver::DriverError;
 use crate::drivers::codex::pool::{CodexPool, DrainReason, ServerPlan};
 use crate::drivers::codex::session::split_launch;
 use crate::models::agent::AgentType;
-use crate::models::CutOff;
+use crate::models::{ConversationSelection, CutOff};
 use crate::moves::{copy_moves_for_fork, ForkedSession};
+use crate::native_cutover::to_native;
+use crate::sources::another_agent::{self, Draft};
 use crate::sources::before::{self, Finds};
 use crate::acp::emit::{emit_with_state, emit_with_state_gated};
 use crate::acp::feedback::FeedbackSubmitOutcome;
@@ -386,7 +388,7 @@ pub(crate) fn kill_tree_and_wait(cell: &std::sync::atomic::AtomicU32) -> bool {
 /// never land here: it would collide with a persisted transcript turn id and let
 /// id-keyed cross-client dedup suppress or hide a prompt. Used to reject an
 /// untrusted client-supplied `message_id` of that shape.
-fn is_reserved_turn_id(id: &str) -> bool {
+pub(crate) fn is_reserved_turn_id(id: &str) -> bool {
     matches!(id.strip_prefix("turn-"), Some(rest)
         if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -727,6 +729,10 @@ pub struct ConnectionManager {
     history: Arc<std::sync::OnceLock<(DatabaseConnection, PathBuf)>>,
     /// What moves a conversation to another source ([`Self::install_moves`]).
     moves: Arc<std::sync::OnceLock<Arc<AccountMoves>>>,
+    /// The latest connections a conversation left for another agent's, oldest
+    /// first, and that conversation: what still comes for one is told where it
+    /// went ([`Self::replace_connection`]). Bounded ([`REPLACED_CAP`]).
+    replaced: Arc<std::sync::Mutex<VecDeque<(String, i32)>>>,
     /// The connects clients ask for over a network, by the id they gave them.
     pub(crate) connect_requests: Arc<ConnectRequests>,
     /// The forks given up last, the oldest first: the connection each was made
@@ -735,6 +741,7 @@ pub struct ConnectionManager {
 }
 
 /// A live connection, as an account move works on it.
+#[derive(Clone)]
 pub(crate) struct LiveConnection {
     pub id: String,
     pub state: Arc<tokio::sync::RwLock<crate::acp::SessionState>>,
@@ -768,6 +775,13 @@ impl LiveConnection {
         }
     }
 }
+
+/// How many replaced connections the manager remembers.
+const REPLACED_CAP: usize = 512;
+
+/// How long a connection the conversation left may take to end before its
+/// clients are told where that went.
+const REPLACED_WAIT: Duration = Duration::from_secs(5);
 
 /// How many settled questions and plan approvals the manager remembers.
 const ANSWER_LOG_CAP: usize = 512;
@@ -960,25 +974,19 @@ fn not_while_moving(conn_id: &str) -> Result<(), AcpError> {
     Ok(())
 }
 
-/// Refuse to cut or fork at an item of a session `conversation_id` has left.
-/// Its agent may know the item still, when the conversation came back to it:
+/// Whether `item_id` is in the session `conversation_id` is in now. Its agent may
+/// know one of a session it has left still, when the conversation came back to it:
 /// what the others did in between would be gone.
 async fn in_current_segment(
     db: &DatabaseConnection,
     conversation_id: i32,
     instance: &AgentInstanceId,
     item_id: &ItemId,
-) -> Result<(), AcpError> {
+) -> bool {
     let Some(segment) = segment_of(item_id) else {
-        return Ok(());
+        return true;
     };
-    if segment == hosted::current_segment(Some(db), Some(conversation_id), instance).await {
-        return Ok(());
-    }
-    Err(AcpError::protocol(
-        "Only what came after the conversation last changed its agent or account can be edited \
-         or forked",
-    ))
+    segment == hosted::current_segment(Some(db), Some(conversation_id), instance).await
 }
 
 /// The label of the transcript segment `item_id` is in; an item that is no
@@ -1118,6 +1126,7 @@ impl ConnectionManager {
             selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
             history: Arc::default(),
             moves: Arc::default(),
+            replaced: Arc::default(),
             connect_requests: Arc::default(),
             forks_given_up: Arc::default(),
         }
@@ -1142,6 +1151,7 @@ impl ConnectionManager {
             selection: self.selection.clone(),
             history: self.history.clone(),
             moves: self.moves.clone(),
+            replaced: self.replaced.clone(),
             connect_requests: self.connect_requests.clone(),
             forks_given_up: self.forks_given_up.clone(),
         }
@@ -1232,6 +1242,7 @@ impl ConnectionManager {
             selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
             history: Arc::default(),
             moves: Arc::default(),
+            replaced: Arc::default(),
             connect_requests: Arc::default(),
             forks_given_up: Arc::default(),
         }
@@ -2078,9 +2089,7 @@ impl ConnectionManager {
         }
         let (cmd_tx, state_arc) = {
             let connections = self.connections.lock().await;
-            let conn = connections
-                .get(conn_id)
-                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+            let conn = connections.get(conn_id).ok_or_else(|| self.gone(conn_id))?;
             (conn.cmd_tx.clone(), conn.state.clone())
         };
         // Concurrency gate: reject a second prompt while a turn is already in
@@ -2128,6 +2137,18 @@ impl ConnectionManager {
             tracing::debug!(target: "codeg_lib::acp::manager", 
                 connection_id = %conn_id,
                 "[ACP] prompt rejected at the send gate: a turn is already in flight"
+            );
+            return Err(SendGateError::Busy);
+        }
+        // The conversation is on its way to another agent, with the message that
+        // takes it there: any other one is for that agent, and waits for it.
+        // Not an edited one, whose history is cut by now: it goes out, and the
+        // move, which waits for this send to be over, finds its turn.
+        let takes_it_there = host.as_ref().is_some_and(|host| host.expects_first());
+        if hold_token.is_none() && !takes_it_there && self.leaves(&s) {
+            tracing::debug!(target: "codeg_lib::acp::manager",
+                connection_id = %conn_id,
+                "[ACP] prompt rejected at the send gate: the conversation goes to another agent"
             );
             return Err(SendGateError::Busy);
         }
@@ -2190,9 +2211,7 @@ impl ConnectionManager {
         conn_id: &str,
     ) -> Result<Arc<tokio::sync::Mutex<()>>, AcpError> {
         let connections = self.connections.lock().await;
-        let conn = connections
-            .get(conn_id)
-            .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+        let conn = connections.get(conn_id).ok_or_else(|| self.gone(conn_id))?;
         Ok(conn.prompt_lock.clone())
     }
 
@@ -2212,6 +2231,10 @@ impl ConnectionManager {
         mut blocks: Vec<PromptInputBlock>,
         source: PromptSource,
     ) -> Result<PromptSendOutcome, AcpError> {
+        if let Some(id) = another_agent::leads_there(self, conn_id, None, &source).await? {
+            let draft = Draft::new(blocks, source);
+            return another_agent::send(self, id, draft, None, None).await;
+        }
         // Extensions' `prompt.before` (plan §7.3): before the prompt lock and
         // before anything is queued. Skipped outright while no extension
         // takes part in it — no input built, no lock, no await.
@@ -2498,7 +2521,6 @@ impl ConnectionManager {
             None,
             None,
             source,
-            None,
             false,
         )
         .await
@@ -2532,7 +2554,6 @@ impl ConnectionManager {
             None,
             None,
             PromptSource::user(),
-            None,
             true,
         )
         .await
@@ -2564,6 +2585,19 @@ impl ConnectionManager {
                 "extensions are off, so no prompt handle is valid".to_string(),
             ));
         }
+        // What was admitted for one agent isn't for another: the draft is.
+        let source = PromptSource::user();
+        if let Some(id) =
+            another_agent::leads_there(self, conn_id, conversation_id, &source).await?
+        {
+            let (blocks, source, reservation) =
+                prompt_admission::reserve_prompt_handle(&handle, conn_id, id)?;
+            let draft = Draft {
+                message_id: client_message_id,
+                ..Draft::new(blocks, source)
+            };
+            return another_agent::send(self, id, draft, None, Some(reservation)).await;
+        }
         // The handle is taken under a reservation that puts it back unless
         // the send consumes it — enqueued, refused, or kept under a fresh
         // handle — so neither a failure nor a caller going away mid-send
@@ -2580,7 +2614,7 @@ impl ConnectionManager {
         };
         let source = admitted.source.clone();
         let visible = admitted.visible.clone();
-        self.send_prompt_linked_full(
+        self.send_on_connection(
             db,
             conn_id,
             visible,
@@ -2597,6 +2631,7 @@ impl ConnectionManager {
                 admission: admitted,
                 reservation: Some(reservation),
             }),
+            false,
             false,
         )
         .await
@@ -2627,7 +2662,6 @@ impl ConnectionManager {
             None,
             None,
             PromptSource::assistant(),
-            None,
             false,
         )
         .await
@@ -2665,7 +2699,6 @@ impl ConnectionManager {
             Some(receipt),
             None,
             source,
-            None,
             false,
         )
         .await
@@ -2702,7 +2735,6 @@ impl ConnectionManager {
             None,
             None,
             source,
-            None,
             false,
         )
         .await
@@ -2735,14 +2767,120 @@ impl ConnectionManager {
             None,
             None,
             PromptSource::assistant(),
-            None,
             false,
         )
         .await
     }
 
+    /// Send a prompt into a conversation, or have it take the conversation to
+    /// the agent picked for it.
     #[allow(clippy::too_many_arguments)]
     async fn send_prompt_linked_full(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        delegation: Option<crate::acp::delegation::spawner::DelegationLink>,
+        client_message_id: Option<String>,
+        internal_suffix: Vec<PromptInputBlock>,
+        reply_token: Option<String>,
+        receipt: Option<crate::acp::prompt_receipt::PromptReceipt>,
+        rewind: Option<crate::acp::rewind::RewindTarget>,
+        source: PromptSource,
+        continues_cut_off: bool,
+    ) -> Result<PromptSendOutcome, AcpError> {
+        if rewind.is_some() {
+            another_agent::before_rewind(self, conn_id, conversation_id).await?;
+        } else if let Some(id) =
+            another_agent::leads_there(self, conn_id, conversation_id, &source).await?
+        {
+            let draft = Draft {
+                message_id: client_message_id,
+                internal_suffix,
+                reply_token,
+                receipt,
+                continues_cut_off,
+                ..Draft::new(blocks, source)
+            };
+            return another_agent::send(self, id, draft, None, None).await;
+        }
+        self.send_on_connection(
+            db,
+            conn_id,
+            blocks,
+            folder_id,
+            conversation_id,
+            delegation,
+            client_message_id,
+            internal_suffix,
+            reply_token,
+            receipt,
+            rewind,
+            source,
+            None,
+            continues_cut_off,
+            false,
+        )
+        .await
+    }
+
+    /// Send `draft` on `conn_id`, where its conversation is now. `there`: a
+    /// switch to another agent opened the connection for it, and nothing about
+    /// the source is looked at again.
+    #[codeg_macros::boxed_async]
+    pub(crate) async fn send_draft(
+        &self,
+        conn_id: &str,
+        folder_id: i32,
+        conversation_id: i32,
+        draft: Draft,
+        there: bool,
+    ) -> Result<PromptSendOutcome, AcpError> {
+        let moves = self
+            .moves()
+            .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+        let Draft {
+            blocks,
+            source,
+            message_id,
+            internal_suffix,
+            reply_token,
+            receipt,
+            continues_cut_off,
+            admission,
+        } = draft;
+        let blocks = match &admission {
+            Some(admitted) => admitted.visible.clone(),
+            None => blocks,
+        };
+        let prepared = admission.map(|admission| prompt_admission::PreparedSend {
+            admission,
+            reservation: None,
+        });
+        self.send_on_connection(
+            &moves.db,
+            conn_id,
+            blocks,
+            Some(folder_id),
+            Some(conversation_id),
+            None,
+            message_id,
+            internal_suffix,
+            reply_token,
+            receipt,
+            None,
+            source,
+            prepared,
+            continues_cut_off,
+            there,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_on_connection(
         &self,
         db: &AppDatabase,
         conn_id: &str,
@@ -2767,6 +2905,9 @@ impl ConnectionManager {
         // It continues a turn that was cut off: sent only when it is the one
         // to claim the conversation's mark, else `AlreadyContinued`.
         continues_cut_off: bool,
+        // The conversation was just taken where this goes: its source isn't
+        // looked at again.
+        there: bool,
     ) -> Result<PromptSendOutcome, AcpError> {
         // Reject an empty prompt up front, BEFORE any side effects: linking /
         // creating the conversation row, flipping it to InProgress, or emitting
@@ -2883,7 +3024,7 @@ impl ConnectionManager {
 
         // The source the conversation goes on with comes first, before the
         // lock a change of it takes itself.
-        let finds = if source.goes_on() {
+        let finds = if there || source.goes_on() {
             Finds::Conversation
         } else if rewind.is_some() {
             before::before_rewind(self, conn_id, conversation_id).await?;
@@ -2948,9 +3089,7 @@ impl ConnectionManager {
             launch_dir,
         ) = {
             let connections = self.connections.lock().await;
-            let conn = connections
-                .get(conn_id)
-                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+            let conn = connections.get(conn_id).ok_or_else(|| self.gone(conn_id))?;
             let (bound, in_flight, launch_dir) = {
                 let s = conn.state.read().await;
                 (
@@ -3806,7 +3945,25 @@ impl ConnectionManager {
         }
     }
 
+    /// The user picked `mode` for the session on `conn_id`, before the agent
+    /// hears of it.
+    pub(crate) async fn note_picked_mode(&self, conn_id: &str, mode: &str) {
+        let Some((state, _)) = self.get_state_and_emitter(conn_id).await else {
+            return;
+        };
+        let mut state = state.write().await;
+        // An old client still sends the adapters' ids.
+        let picked = ConversationSelection {
+            mode_id: Some(mode.to_owned()),
+            ..ConversationSelection::default()
+        };
+        if let Some(mode) = to_native(state.agent_type, picked).mode_id {
+            state.picked_mode = Some(mode);
+        }
+    }
+
     pub async fn set_mode(&self, conn_id: &str, mode_id: String) -> Result<(), AcpError> {
+        self.note_picked_mode(conn_id, &mode_id).await;
         let reply = self.setter_reply(conn_id, None).await;
         self.cmd_sender(conn_id)
             .await?
@@ -3826,6 +3983,7 @@ impl ConnectionManager {
         conn_id: &str,
         mode_id: String,
     ) -> Result<SetterOutcome, AcpError> {
+        self.note_picked_mode(conn_id, &mode_id).await;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.cmd_sender(conn_id)
             .await?
@@ -3859,6 +4017,9 @@ impl ConnectionManager {
         config_id: String,
         value_id: String,
     ) -> Result<(), AcpError> {
+        if config_id == MODE_OPTION {
+            self.note_picked_mode(conn_id, &value_id).await;
+        }
         let reply = self.setter_reply(conn_id, Some(config_id.clone())).await;
         let commands = self.cmd_sender(conn_id).await?;
         let room = commands
@@ -3924,6 +4085,9 @@ impl ConnectionManager {
         config_id: String,
         value_id: String,
     ) -> Result<SetterOutcome, AcpError> {
+        if config_id == MODE_OPTION {
+            self.note_picked_mode(conn_id, &value_id).await;
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.cmd_sender(conn_id)
             .await?
@@ -3947,7 +4111,7 @@ impl ConnectionManager {
         connections
             .get(conn_id)
             .map(|conn| conn.cmd_tx.clone())
-            .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))
+            .ok_or_else(|| self.gone(conn_id))
     }
 
     async fn await_setter_reply(
@@ -4136,7 +4300,6 @@ impl ConnectionManager {
             None,
             Some(rewind),
             PromptSource::user(),
-            None,
             false,
         )
         .await
@@ -4187,10 +4350,15 @@ impl ConnectionManager {
         let hosted = hosted::of(conn_id);
         not_while_moving(conn_id)?;
         let item_id = ItemId::new(target.item_id.as_str());
-        if let Some(conversation_id) = conversation_id {
-            in_current_segment(&db.conn, conversation_id, &instance, &item_id).await?;
-        }
         let shell = crate::driver::shell::shell_of(conn_id).ok_or(AcpError::ProcessExited)?;
+        let is_its_own = match conversation_id {
+            Some(id) => in_current_segment(&db.conn, id, &instance, &item_id).await,
+            None => true,
+        };
+        if !is_its_own || shell.would_forget(&item_id, false) {
+            let reason = crate::acp::rewind::REASON_UNAVAILABLE;
+            return Err(AcpError::RewindRefused(reason.to_string()));
+        }
         let item_cursor = shell.rewind_cursor(&item_id, &target.text)?;
         let cursor_id = if hosted.is_some() {
             Some(item_cursor)
@@ -4648,10 +4816,18 @@ impl ConnectionManager {
             hosted.reload_if_changed().await;
         }
         if let Some(turn_id) = &fork_from_turn_id {
-            let first = crate::driver::shell::shell_of(conn_id)
-                .and_then(|shell| shell.first_item_of(&TurnId::new(turn_id.as_str())));
-            if let Some(first) = first {
-                in_current_segment(&db.conn, conversation_id, &instance, &first).await?;
+            let turn_id = TurnId::new(turn_id.as_str());
+            // The fork keeps the turn.
+            let last = crate::driver::shell::shell_of(conn_id)
+                .and_then(|shell| Some((shell.last_item_of(&turn_id)?, shell)));
+            if let Some((last, shell)) = last {
+                let is_its_own = in_current_segment(&db.conn, conversation_id, &instance, &last);
+                if !is_its_own.await || shell.would_forget(&last, true) {
+                    return Err(AcpError::protocol(
+                        "Only what came after the conversation last changed its agent or account \
+                         can be forked",
+                    ));
+                }
             }
         }
         // The message the fork of an ACP conversation leaves out first.
@@ -6354,6 +6530,95 @@ impl ConnectionManager {
             opened.get_or_insert(live);
         }
         opened
+    }
+
+    /// The connection a person's message goes out on: the one its sender names,
+    /// or else the one the conversation is open on. For a conversation nobody
+    /// has open that is an id no connection has, from where only a message that
+    /// takes the conversation to another agent goes out.
+    #[codeg_macros::boxed_async]
+    pub async fn sends_on(
+        &self,
+        connection_id: Option<String>,
+        conversation_id: Option<i32>,
+    ) -> Result<String, AcpError> {
+        if let Some(connection_id) = connection_id {
+            return Ok(connection_id);
+        }
+        let id = conversation_id.ok_or_else(|| {
+            AcpError::protocol("a message needs a connection or a conversation".to_string())
+        })?;
+        Ok(match self.connection_of(id).await {
+            Some(live) => live.id,
+            None => format!("conversation-{id}"),
+        })
+    }
+
+    /// The connection `conn_id` that isn't there: the conversation it had went
+    /// on at another one, or nobody knows it.
+    fn gone(&self, conn_id: &str) -> AcpError {
+        match self.replaced(conn_id) {
+            Some(conversation_id) => AcpError::ConnectionReplaced { conversation_id },
+            None => AcpError::ConnectionNotFound(conn_id.into()),
+        }
+    }
+
+    /// The conversation that left `conn_id` for another agent's connection.
+    pub(crate) fn replaced(&self, conn_id: &str) -> Option<i32> {
+        let replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
+        let left = replaced.iter().rev().find(|(id, _)| id == conn_id);
+        left.map(|(_, conversation_id)| *conversation_id)
+    }
+
+    /// Whether the conversation of the connection of `state` is on its way to
+    /// another agent.
+    fn leaves(&self, state: &crate::acp::SessionState) -> bool {
+        let id = state
+            .conversation_id
+            .or(state.opened_conversation_id)
+            .or(state.selection_conversation_id);
+        id.zip(self.moves.get())
+            .is_some_and(|(id, moves)| moves.is_changing(id))
+    }
+
+    /// `by`, on `instance`, takes the place of `before`, whose session a move
+    /// let go of: that one ends, and the last its clients hear of it is where
+    /// the conversation went. What waited there was for its session, and is
+    /// answered as not done; no prompt did (`send_prompt_inner`).
+    pub(crate) async fn replace_connection(
+        &self,
+        before: &LiveConnection,
+        by: &str,
+        instance: AgentInstanceId,
+        conversation_id: i32,
+    ) {
+        {
+            let mut replaced = self.replaced.lock().unwrap_or_else(PoisonError::into_inner);
+            if replaced.len() == REPLACED_CAP {
+                replaced.pop_front();
+            }
+            replaced.push_back((before.id.clone(), conversation_id));
+        }
+        let host = session_host::of(&before.id);
+        let mut waited = Vec::new();
+        if let Some(host) = &host {
+            host.shell().mark_closing(CloseCause::Move);
+            waited = host.shell().take_parked();
+            host.finish_move();
+        }
+        // One that failed to open is gone already.
+        let _ = self.disconnect(&before.id).await;
+        if let Some(host) = host {
+            let _ = tokio::time::timeout(REPLACED_WAIT, host.ended()).await;
+        }
+        let told = AcpEvent::ConnectionReplaced {
+            by_connection_id: by.to_owned(),
+            instance,
+        };
+        emit_with_state(&before.state, &before.emitter, told).await;
+        for command in waited {
+            not_done(command, conversation_id);
+        }
     }
 
     /// The session of `conn_id` runs on `instance` now, on a launch of
@@ -8131,6 +8396,32 @@ fn brief_suffix(brief: Option<String>) -> Vec<PromptInputBlock> {
         .unwrap_or_default()
 }
 
+/// Answer a command that waited at a connection its conversation
+/// (`conversation_id`) left.
+fn not_done(command: ConnectionCommand, conversation_id: i32) {
+    let gone = AcpError::ConnectionReplaced { conversation_id };
+    match command {
+        ConnectionCommand::Fork { reply, .. } => {
+            let _ = reply.send(Err(gone));
+        }
+        ConnectionCommand::Steer { reply, .. } => {
+            let _ = reply.send(Err(gone));
+        }
+        ConnectionCommand::Rewind { reply, .. } => {
+            let _ = reply.send(Err(gone));
+        }
+        ConnectionCommand::SetMode { reply, .. }
+        | ConnectionCommand::SetConfigOption { reply, .. } => {
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(gone.to_string()));
+            }
+        }
+        // Nobody waits for a word on the others, or hears that they were
+        // dropped.
+        _ => {}
+    }
+}
+
 /// [`check_launch_instance`] for the conversation a connection's first prompt
 /// goes to. One made for a new conversation may say nothing of its source yet:
 /// it begins on `instance`, which was `picked` as the connection was opened.
@@ -8420,7 +8711,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
         };
         let result = self
             .manager
-            .send_prompt_linked_full(
+            .send_on_connection(
                 &self.db,
                 conn_id,
                 blocks,
@@ -8434,6 +8725,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
                 None,
                 source,
                 prepared,
+                false,
                 false,
             )
             .await

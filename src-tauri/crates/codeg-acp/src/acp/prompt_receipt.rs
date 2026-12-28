@@ -48,6 +48,10 @@ pub trait PromptReceiptSink: Send + Sync {
     async fn attempted(&self, op_id: &str) -> Result<(), String>;
     /// The agent's side confirmed this request.
     async fn received(&self, op_id: &str, via: ReceiptVia);
+    /// The agent refused the request because a turn of its own runs, and is
+    /// sent it again once that is over: what it writes meanwhile is that
+    /// turn's.
+    fn put_off(&self) {}
 }
 
 /// The receipt one prompt carries.
@@ -66,5 +70,9 @@ impl PromptReceipt {
 
     pub async fn received(&self, via: ReceiptVia) {
         self.sink.received(&self.op_id, via).await
+    }
+
+    pub fn put_off(&self) {
+        self.sink.put_off()
     }
 }

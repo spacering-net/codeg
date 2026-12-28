@@ -318,7 +318,9 @@ pub async fn acp_touch_connection(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpPromptParams {
-    pub connection_id: String,
+    /// Omitted: the conversation's own (see the Tauri command).
+    #[serde(default)]
+    pub connection_id: Option<String>,
     pub blocks: Vec<crate::acp::types::PromptInputBlock>,
     pub folder_id: Option<i32>,
     pub conversation_id: Option<i32>,
@@ -342,6 +344,10 @@ pub async fn acp_prompt(
     Json(params): Json<AcpPromptParams>,
 ) -> Result<Json<crate::acp::types::PromptSendOutcome>, AppCommandError> {
     let manager = &state.connection_manager;
+    let connection_id = manager
+        .sends_on(params.connection_id, params.conversation_id)
+        .await
+        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     let sent = match (params.rewind, params.prompt_handle) {
         (Some(_), Some(_)) => Err(AcpError::protocol(
             "a prompt handle cannot carry an edited message's rewind".to_string(),
@@ -350,7 +356,7 @@ pub async fn acp_prompt(
             manager
                 .send_prompt_linked_rewinding(
                     &state.db,
-                    &params.connection_id,
+                    &connection_id,
                     params.blocks,
                     params.folder_id,
                     params.conversation_id,
@@ -363,7 +369,7 @@ pub async fn acp_prompt(
             manager
                 .send_prompt_by_handle(
                     &state.db,
-                    &params.connection_id,
+                    &connection_id,
                     handle,
                     params.folder_id,
                     params.conversation_id,
@@ -375,7 +381,7 @@ pub async fn acp_prompt(
             manager
                 .send_prompt_continuing(
                     &state.db,
-                    &params.connection_id,
+                    &connection_id,
                     params.blocks,
                     params.folder_id,
                     params.conversation_id,
@@ -387,7 +393,7 @@ pub async fn acp_prompt(
             manager
                 .send_prompt_linked_with_message_id(
                     &state.db,
-                    &params.connection_id,
+                    &connection_id,
                     params.blocks,
                     params.folder_id,
                     params.conversation_id,
@@ -433,7 +439,7 @@ pub async fn acp_prompt(
         outcome,
         crate::acp::types::PromptSendOutcome::Admitted { .. }
     ) {
-        crate::personal_agent::note_owner_prompt(&params.connection_id, params.conversation_id);
+        crate::personal_agent::note_owner_prompt(&connection_id, params.conversation_id);
     }
     Ok(Json(outcome))
 }
@@ -1956,7 +1962,7 @@ mod tests {
         }))
         .unwrap();
 
-        assert_eq!(params.connection_id, "conn-1");
+        assert_eq!(params.connection_id.as_deref(), Some("conn-1"));
         assert_eq!(params.folder_id, Some(7));
         assert_eq!(params.client_message_id.as_deref(), Some("optimistic-1"));
         assert_eq!(params.continues_cut_off, None);
@@ -1968,6 +1974,16 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(params.continues_cut_off, Some(true));
+
+        // A conversation nobody has open, whose next message takes it to another
+        // agent.
+        let params: AcpPromptParams = serde_json::from_value(serde_json::json!({
+            "connectionId": null,
+            "blocks": [{"type": "text", "text": "go on"}],
+            "conversationId": 9
+        }))
+        .unwrap();
+        assert_eq!((params.connection_id, params.conversation_id), (None, Some(9)));
     }
 
     #[test]

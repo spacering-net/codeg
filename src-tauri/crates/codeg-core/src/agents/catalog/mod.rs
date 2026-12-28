@@ -30,6 +30,7 @@ mod tests;
 
 pub use version::Version;
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use codeg_protocol::agent::{
@@ -173,6 +174,10 @@ pub struct AgentRecord {
     /// agent's modes aren't about that, or it never asks.
     #[serde(default)]
     pub permission_modes: Vec<(String, PermissionLevel)>,
+    /// The option beside the modes that, once on, has the agent ask nothing,
+    /// whatever mode it is in; at `auto` a model decides what it asks.
+    #[serde(default)]
+    pub full_access_option: Option<String>,
     /// Which entries of a shadow home are links to its base (Codex, §5A);
     /// `None` for a kind without shadow homes.
     #[serde(default)]
@@ -451,6 +456,22 @@ impl AgentRecord {
     pub fn permission_level(&self, mode: &str) -> Option<PermissionLevel> {
         let listed = self.permission_modes.iter().find(|(id, _)| id == mode);
         listed.map(|(_, level)| *level)
+    }
+
+    /// The same of a session in `mode` with `options`, by their ids.
+    pub fn level_in(
+        &self,
+        mode: Option<&str>,
+        options: &BTreeMap<String, String>,
+    ) -> Option<PermissionLevel> {
+        let id = self.full_access_option.as_ref();
+        let value = id.and_then(|id| options.get(id));
+        let of_mode = mode.and_then(|mode| self.permission_level(mode));
+        match value.map(String::as_str) {
+            Some("on" | "true") => Some(PermissionLevel::Full),
+            Some("auto") => of_mode.max(Some(PermissionLevel::Auto)),
+            _ => of_mode,
+        }
     }
 
     /// The mode that lets the agent do the most without asking, but no more

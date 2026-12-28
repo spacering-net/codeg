@@ -2253,7 +2253,8 @@ impl PersonalAgentEngine {
             }
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected | ConnectionStatus::Error,
-            } => {
+            }
+            | AcpEvent::ConnectionReplaced { .. } => {
                 self.settle_lost_connection(id, &env.connection_id).await;
             }
             _ => {}

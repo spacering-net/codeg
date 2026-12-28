@@ -79,7 +79,7 @@ fn next(to: &AgentInstanceId, model: Option<&str>) -> Option<NextPick> {
 }
 
 /// The code of a refusal, and what comes with it.
-fn refused(asked: Result<ConversationSource, AppCommandError>) -> (Value, Value) {
+pub(super) fn refused(asked: Result<ConversationSource, AppCommandError>) -> (Value, Value) {
     let refused = asked.expect_err("it is refused");
     let params = refused.params.map(|params| *params);
     (json!(refused.code), params.unwrap_or_default())
@@ -237,9 +237,6 @@ async fn a_pick_that_cannot_be_says_why_and_changes_nothing() {
         let (code, params) = refused(change(&rig, id, &off, None, when).await);
         assert_eq!(code, json!("source_not_switched"));
         assert_eq!(params["to"], json!(off));
-        let codex = AgentInstanceId::default_for(AgentType::Codex);
-        let (code, _) = refused(change(&rig, id, &codex, None, when).await);
-        assert_eq!(code, json!("invalid_input"));
         let (code, _) = refused(change(&rig, id + 1, &there, None, when).await);
         assert_eq!(code, json!("not_found"));
     }
@@ -353,6 +350,7 @@ async fn a_conversation_says_what_it_last_ran_with() {
     let saved = crate::models::ConversationSelection {
         mode_id: Some("plan".to_owned()),
         composer_mode_id: Some("default".to_owned()),
+        picked_mode: None,
         config_values: options.clone(),
     };
     conversation_service::set_selector_state(&rig.db.conn, id, &saved)

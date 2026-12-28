@@ -4,18 +4,32 @@
 //! conversation, made by the first thing there is to remember; it goes with
 //! its conversation.
 //!
+//! Also what a switch to another agent goes by that other rows say: whether the
+//! conversation may go to one, what it last had there, and whether the message
+//! that takes it there arrived.
+//!
 //! A value this build can't read is nothing remembered, never an error: a
 //! conversation always opens.
 
 use chrono::Utc;
-use codeg_protocol::agent::{AgentInstanceId, LastRoute, PickReason, SwitchStart};
+use codeg_protocol::agent::{AgentInstanceId, CannotSwitch, LastRoute, PickReason, SwitchStart};
 use sea_orm::sea_query::{Expr, OnConflict};
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, NotSet, QueryFilter, Set};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, NotSet, PaginatorTrait, QueryFilter, QueryOrder,
+    Set,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use crate::db::entities::automation_run::{self, AutomationRunStatus};
+use crate::db::entities::conversation::{self, ConversationKind, SOURCE_PERSONAL_AGENT};
+use crate::db::entities::conversation_instance_move::{self as instance_move, MoveStatus};
 use crate::db::entities::conversation_source::{ActiveModel, Column, Entity, Model};
+use crate::db::entities::work_task::{self, WorkTaskStatus};
 use crate::db::error::DbError;
+use crate::db::service::sent_prompt_service;
+use crate::models::agent::AgentType;
+use crate::models::ConversationSelection;
 
 /// The source the next message goes out on, and what was picked with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,8 +38,8 @@ pub struct NextSource {
     pub model: Option<String>,
     /// What another agent starts with.
     pub start: SwitchStart,
-    /// The user agreed that the background work ends with the switch.
-    pub stops_work: bool,
+    /// The background work the user agreed ends with the switch, by name.
+    pub stops_work: Vec<String>,
 }
 
 impl NextSource {
@@ -34,8 +48,18 @@ impl NextSource {
             instance,
             model,
             start: SwitchStart::default(),
-            stops_work: false,
+            stops_work: Vec::new(),
         }
+    }
+
+    /// Whether the user agreed that all of `work` ends: what began since they
+    /// did isn't named.
+    pub fn may_end(&self, work: &[String]) -> bool {
+        let mut agreed = self.stops_work.clone();
+        work.iter().all(|name| {
+            let at = agreed.iter().position(|agreed| agreed == name);
+            at.map(|at| agreed.swap_remove(at)).is_some()
+        })
     }
 }
 
@@ -75,7 +99,8 @@ pub fn next_of(row: &Model) -> Option<NextSource> {
         model: row.next_model.clone(),
         start: read(row.conversation_id, "next settings", row.next_settings.as_deref())
             .unwrap_or_default(),
-        stops_work: row.next_stops_work,
+        stops_work: read(row.conversation_id, "work that ends", row.next_stops_work.as_deref())
+            .unwrap_or_default(),
     })
 }
 
@@ -138,7 +163,10 @@ pub async fn set_next<C: ConnectionTrait>(
             Some(next) => stored_start(&next.start)?,
             None => None,
         }),
-        next_stops_work: Set(next.is_some_and(|next| next.stops_work)),
+        next_stops_work: Set(write(
+            "work that ends",
+            next.map(|next| &next.stops_work).filter(|names| !names.is_empty()),
+        )?),
         ..blank(conversation_id)
     };
     let columns = [
@@ -169,7 +197,7 @@ pub async fn clear_next<C: ConnectionTrait>(
         .col_expr(Column::NextInstance, Expr::value(None::<String>))
         .col_expr(Column::NextModel, Expr::value(None::<String>))
         .col_expr(Column::NextSettings, Expr::value(None::<String>))
-        .col_expr(Column::NextStopsWork, Expr::value(false))
+        .col_expr(Column::NextStopsWork, Expr::value(None::<String>))
         .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
         .filter(Column::ConversationId.eq(conversation_id))
         .filter(Column::NextInstance.eq(next.instance.to_string()))
@@ -216,13 +244,115 @@ pub async fn picked_next<C: ConnectionTrait>(
         .await?)
 }
 
+// ---------------------------------------------------------------------------
+// Another agent
+// ---------------------------------------------------------------------------
+
+/// Why the conversation stays with its agent; `None`: it may go to another one.
+pub async fn cannot_switch<C: ConnectionTrait>(
+    conn: &C,
+    row: &conversation::Model,
+) -> Result<Option<CannotSwitch>, DbError> {
+    if row.kind == ConversationKind::Delegate {
+        return Ok(Some(CannotSwitch::SubAgent));
+    }
+    let assistants = row.kind == ConversationKind::Personal
+        || row.bot_uid.is_some()
+        || row.source.as_deref() == Some(SOURCE_PERSONAL_AGENT);
+    if assistants {
+        return Ok(Some(CannotSwitch::Assistant));
+    }
+    if row.kind == ConversationKind::Loop {
+        return Ok(Some(CannotSwitch::Other));
+    }
+    // Work that goes on by itself has its agent until it is over.
+    let tasks = work_task::Entity::find()
+        .filter(work_task::Column::ConversationId.eq(row.id))
+        .filter(work_task::Column::Status.is_in([
+            WorkTaskStatus::Queued,
+            WorkTaskStatus::Preparing,
+            WorkTaskStatus::Running,
+            WorkTaskStatus::AwaitingInput,
+            WorkTaskStatus::Merging,
+        ]))
+        .count(conn)
+        .await?;
+    let runs = automation_run::Entity::find()
+        .filter(automation_run::Column::ConversationId.eq(row.id))
+        .filter(automation_run::Column::Status.eq(AutomationRunStatus::Running))
+        .count(conn)
+        .await?;
+    Ok((tasks + runs > 0).then_some(CannotSwitch::Other))
+}
+
+/// What the conversation was left with on one of `kind`'s sources the last
+/// time: its settings, and its model there.
+pub async fn last_had<C: ConnectionTrait>(
+    conn: &C,
+    conversation_id: i32,
+    kind: AgentType,
+) -> Result<Option<(ConversationSelection, Option<String>)>, DbError> {
+    let moves = instance_move::Entity::find()
+        .filter(instance_move::Column::ConversationId.eq(conversation_id))
+        .filter(instance_move::Column::Status.eq(MoveStatus::Committed))
+        .order_by_desc(instance_move::Column::Seq)
+        .all(conn)
+        .await?;
+    let left = moves.into_iter().find(|row| {
+        let from = row.from_instance.parse::<AgentInstanceId>();
+        from.is_ok_and(|from| from.kind() == kind)
+    });
+    Ok(left.map(|row| {
+        let selection = ConversationSelection::parse(row.from_selection.as_deref());
+        (selection.unwrap_or_default(), row.from_model)
+    }))
+}
+
+/// The conversation's move that isn't settled yet.
+pub async fn pending_move<C: ConnectionTrait>(
+    conn: &C,
+    conversation_id: i32,
+) -> Result<Option<instance_move::Model>, DbError> {
+    Ok(instance_move::Entity::find()
+        .filter(instance_move::Column::ConversationId.eq(conversation_id))
+        .filter(instance_move::Column::Status.eq(MoveStatus::Pending))
+        .order_by_desc(instance_move::Column::Seq)
+        .one(conn)
+        .await?)
+}
+
+/// The source of a pending move whose message went out and wasn't heard of
+/// again. While it is on its way that says nothing yet.
+pub async fn unsettled<C: ConnectionTrait>(
+    conn: &C,
+    conversation_id: i32,
+) -> Result<Option<AgentInstanceId>, DbError> {
+    match pending_move(conn, conversation_id).await? {
+        Some(pending) => unsettled_by(conn, &pending).await,
+        None => Ok(None),
+    }
+}
+
+/// [`unsettled`], for a conversation whose pending move is `pending`.
+pub async fn unsettled_by<C: ConnectionTrait>(
+    conn: &C,
+    pending: &instance_move::Model,
+) -> Result<Option<AgentInstanceId>, DbError> {
+    let Some(message) = pending.first_message_id.as_deref() else {
+        return Ok(None);
+    };
+    let sent = sent_prompt_service::get(conn, message).await?;
+    let unknown = sent.is_some_and(|sent| sent.confirmed_at.is_none());
+    Ok(pending.to_instance.parse().ok().filter(|_| unknown))
+}
+
 #[cfg(test)]
 mod tests {
     use codeg_protocol::agent::{NewSessionRule, OutReason};
+    use sea_orm::{ActiveModelTrait, IntoActiveModel};
 
     use super::*;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
-    use crate::models::agent::AgentType;
 
     fn next(id: &str, model: Option<&str>) -> NextSource {
         NextSource::new(id.parse().expect("an id"), model.map(str::to_owned))
@@ -271,7 +401,7 @@ mod tests {
         };
         let set = NextSource {
             start,
-            stops_work: true,
+            stops_work: vec!["npm run dev".into()],
             ..next("claude_code", None)
         };
         set_next(&db.conn, id, Some(&set)).await.unwrap();
@@ -281,7 +411,7 @@ mod tests {
         assert_eq!(next_of(&row), Some(set.clone()));
         assert!(clear_next(&db.conn, id, &set).await.unwrap());
         let row = get(&db.conn, id).await.unwrap().unwrap();
-        assert_eq!((row.next_settings, row.next_stops_work), (None, false));
+        assert_eq!((row.next_settings, row.next_stops_work), (None, None));
 
         let switched = PickReason::Switched {
             from: "codex@work".parse().unwrap(),
@@ -292,6 +422,21 @@ mod tests {
         assert_eq!(next_of(&row), None);
         assert_eq!(reason_of(&row), Some(switched));
         assert_eq!(last_route_of(&row), Some(route), "untouched");
+    }
+
+    #[test]
+    fn only_the_work_that_was_named_may_end() {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let agreed = NextSource {
+            stops_work: names(&["npm run dev", "Remote Control"]),
+            ..next("codex", None)
+        };
+        assert!(agreed.may_end(&[]));
+        assert!(agreed.may_end(&names(&["npm run dev"])));
+        assert!(agreed.may_end(&names(&["Remote Control", "npm run dev"])));
+        assert!(!agreed.may_end(&names(&["npm run dev", "npm run dev"])));
+        assert!(!agreed.may_end(&names(&["npm run dev", "cargo watch"])));
+        assert!(!next("codex", None).may_end(&names(&["npm run dev"])));
     }
 
     #[tokio::test]
@@ -315,5 +460,139 @@ mod tests {
         assert_eq!(next_of(&row), None);
         assert_eq!(last_route_of(&row), None);
         assert_eq!(reason_of(&row), None);
+    }
+
+    async fn row(conn: &sea_orm::DatabaseConnection, id: i32) -> conversation::Model {
+        let row = conversation::Entity::find_by_id(id).one(conn).await;
+        row.unwrap().expect("the conversation")
+    }
+
+    #[tokio::test]
+    async fn only_what_the_user_leads_goes_to_another_agent() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/work/who").await;
+        let id = seed_conversation(&db, folder, AgentType::Codex).await;
+        let conn = &db.conn;
+        let regular = row(conn, id).await;
+        assert_eq!(cannot_switch(conn, &regular).await.unwrap(), None);
+
+        let of = |change: fn(&mut conversation::Model)| {
+            let mut other = regular.clone();
+            change(&mut other);
+            other
+        };
+        let cases = [
+            (
+                of(|row| row.kind = ConversationKind::Delegate),
+                Some(CannotSwitch::SubAgent),
+            ),
+            (
+                of(|row| row.kind = ConversationKind::Personal),
+                Some(CannotSwitch::Assistant),
+            ),
+            (
+                of(|row| row.source = Some(SOURCE_PERSONAL_AGENT.into())),
+                Some(CannotSwitch::Assistant),
+            ),
+            (
+                of(|row| row.kind = ConversationKind::Loop),
+                Some(CannotSwitch::Other),
+            ),
+            (of(|row| row.kind = ConversationKind::Chat), None),
+            (of(|row| row.kind = ConversationKind::Ask), None),
+        ];
+        for (row, expected) in cases {
+            assert_eq!(cannot_switch(conn, &row).await.unwrap(), expected, "{row:?}");
+        }
+    }
+
+    /// A move of `conversation_id` from `from` to `to`.
+    async fn add_move(
+        conn: &sea_orm::DatabaseConnection,
+        (conversation_id, seq): (i32, i32),
+        (from, to): (&str, &str),
+        status: MoveStatus,
+    ) -> instance_move::Model {
+        let selection = ConversationSelection {
+            mode_id: Some(format!("mode-{seq}")),
+            ..ConversationSelection::default()
+        };
+        instance_move::ActiveModel {
+            id: NotSet,
+            conversation_id: Set(conversation_id),
+            seq: Set(seq),
+            from_instance: Set(from.into()),
+            to_instance: Set(to.into()),
+            from_external_id: Set(Some(format!("session-{seq}"))),
+            to_external_id: Set(None),
+            from_store: Set(None),
+            to_store: Set(None),
+            method: Set("fresh_with_handoff".into()),
+            reason: Set("manual".into()),
+            actor: Set("interactive".into()),
+            status: Set(status),
+            planned_files: Set("[]".into()),
+            anchor_item: Set(None),
+            failure_code: Set(None),
+            window_id: Set(None),
+            resets_at: Set(None),
+            from_model: Set(Some(format!("model-{seq}"))),
+            to_model: Set(None),
+            carried: Set(None),
+            from_selection: Set(Some(selection.to_json())),
+            to_selection: Set(None),
+            from_end: Set(None),
+            to_start: Set(None),
+            first_message: Set(None),
+            first_message_id: Set(None),
+            first_written: Set(None),
+            created_at: Set(Utc::now()),
+            committed_at: Set(None),
+            rolled_back_at: Set(None),
+        }
+        .insert(conn)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_agent_is_met_again_with_what_it_was_left_with() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/work/left").await;
+        let id = seed_conversation(&db, folder, AgentType::Codex).await;
+        let conn = &db.conn;
+        let done = MoveStatus::Committed;
+        add_move(conn, (id, 1), ("codex", "claude_code"), done).await;
+        add_move(conn, (id, 2), ("claude_code@work", "codex"), done).await;
+        add_move(conn, (id, 3), ("claude_code", "pi"), MoveStatus::RolledBack).await;
+
+        let left = |kind| last_had(conn, id, kind);
+        let (selection, model) = left(AgentType::ClaudeCode).await.unwrap().expect("left once");
+        assert_eq!(selection.mode_id.as_deref(), Some("mode-2"));
+        assert_eq!(model.as_deref(), Some("model-2"));
+        assert!(left(AgentType::Pi).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_message_nobody_heard_of_again_leaves_its_move_unsettled() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/work/unsettled").await;
+        let id = seed_conversation(&db, folder, AgentType::Codex).await;
+        let conn = &db.conn;
+        assert_eq!(unsettled(conn, id).await.unwrap(), None);
+
+        let pair = ("codex", "claude_code");
+        let pending = add_move(conn, (id, 1), pair, MoveStatus::Pending).await;
+        assert_eq!(unsettled(conn, id).await.unwrap(), None, "it waits");
+        let mut goes_out = pending.into_active_model();
+        goes_out.first_message_id = Set(Some("m-1".into()));
+        goes_out.update(conn).await.unwrap();
+        assert_eq!(unsettled(conn, id).await.unwrap(), None, "not sent");
+
+        sent_prompt_service::note_sent(conn, "m-1", id).await.unwrap();
+        let there = Some(AgentInstanceId::default_for(AgentType::ClaudeCode));
+        assert_eq!(unsettled(conn, id).await.unwrap(), there);
+        sent_prompt_service::note_confirmed(conn, "m-1").await.unwrap();
+        assert_eq!(unsettled(conn, id).await.unwrap(), None, "it arrived");
     }
 }

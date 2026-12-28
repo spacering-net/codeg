@@ -10,7 +10,7 @@ use chrono::Utc;
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, Carried, Item, ItemBody, ItemId, ItemStatus, NoticeCode,
-    NoticeSeverity, OutReason, PickOutcome, PickReason, StopAction, SwitchStart, WhenOut,
+    NoticeSeverity, OutReason, PickOutcome, PickReason, StopAction, WhenOut,
 };
 use tokio::sync::{oneshot, Notify};
 
@@ -20,7 +20,7 @@ use super::continuation::{
 use super::engine::Stops;
 use super::row::Stop;
 use crate::acp::stderr_tail::sanitize_diagnostic;
-use crate::db::entities::conversation;
+use crate::db::entities::{conversation, conversation_source};
 use crate::db::error::DbError;
 use crate::db::service::conversation_source_service::{self, NextSource};
 use crate::db::service::conversation_stop_service::{self as rows, StopState};
@@ -183,6 +183,9 @@ pub(super) struct Acting {
     /// The answer it is acted on for.
     reply: Option<oneshot::Sender<Reply>>,
     answered: bool,
+    /// What was picked for the next message when that answer was given: a pick
+    /// made since is the newer word.
+    picked: Option<NextSource>,
     /// As in [`Answer`].
     remember: bool,
     waited: bool,
@@ -208,6 +211,7 @@ impl Acting {
             work: Arc::clone(work),
             reply: None,
             answered: false,
+            picked: None,
             remember: false,
             waited: false,
         }
@@ -239,6 +243,7 @@ impl Acting {
             work: Arc::clone(work),
             reply: None,
             answered: false,
+            picked: None,
             remember: false,
             waited: false,
         }
@@ -260,18 +265,17 @@ impl Acting {
             return self.rest(false, None).await;
         }
         let id = self.stop.conversation_id;
-        let source = conversation_source_service::get(self.stops.conn(), id)
-            .await
-            .unwrap_or_else(|error| {
-                warn(id, &error);
-                None
-            });
+        let source = self.source().await;
+        // One of another agent waits for the user's next message.
         let next = source
             .as_ref()
             .and_then(conversation_source_service::next_of)
-            .filter(|next| next.instance != self.stop.instance);
+            .filter(|next| next.instance != self.stop.instance)
+            .filter(|next| next.instance.kind() == self.stop.instance.kind());
         if let Some(next) = next.filter(|_| certain) {
-            return self.carry_on(By::Next, switch_to(next)).await;
+            let work = self.stops.runtime.background_tasks(id).await;
+            let stops = !work.is_empty() && next.may_end(&work);
+            return self.carry_on(By::Next, switch_to(next, stops)).await;
         }
         // What started the conversation names its source: only the user changes
         // that.
@@ -291,10 +295,26 @@ impl Acting {
         }
     }
 
+    async fn source(&self) -> Option<conversation_source::Model> {
+        let id = self.stop.conversation_id;
+        let source = conversation_source_service::get(self.stops.conn(), id).await;
+        source.unwrap_or_else(|error| {
+            warn(id, &error);
+            None
+        })
+    }
+
+    /// The user said what to do.
+    async fn is_answered(&mut self) {
+        self.answered = true;
+        let source = self.source().await;
+        self.picked = source.as_ref().and_then(conversation_source_service::next_of);
+    }
+
     /// Do what the user answered.
     pub(super) async fn answer(&mut self, answer: Answer, reply: oneshot::Sender<Reply>) -> bool {
         self.reply = Some(reply);
-        self.answered = true;
+        self.is_answered().await;
         self.remember = answer.remember;
         self.waited = answer.waited;
         self.carry_on(By::User, answer.action).await
@@ -306,6 +326,10 @@ impl Acting {
             return;
         }
         let kind = self.stop.instance.kind();
+        if matches!(action, StopAction::Switch { to, .. } if to.kind() != kind) {
+            // No rule takes a conversation to another agent.
+            return;
+        }
         if let Err(error) = self.stops.remember(kind, action).await {
             tracing::warn!(target: "codeg_lib::sources::stops::acting",
                 %kind, %error, "what to do next time couldn't be kept");
@@ -446,23 +470,31 @@ impl Acting {
             if let Some((turns, open)) = self.held() {
                 turns.rest(&open.turn, None);
             }
-            let (to, model, mut stop_tasks) = match &action {
+            let mut stop_tasks = false;
+            let next = match &action {
                 StopAction::Switch {
                     to,
                     model,
                     stop_background_work,
-                    ..
-                } => (to.clone(), model.clone(), *stop_background_work),
+                    start,
+                } => {
+                    stop_tasks = *stop_background_work;
+                    NextSource {
+                        start: start.clone(),
+                        ..NextSource::new(to.clone(), model.clone())
+                    }
+                }
                 StopAction::Retry => {
                     if by == By::User {
                         // They say that it works again.
                         self.stops.works_again(&self.stop.instance).await;
                     }
-                    (self.stop.instance.clone(), None, false)
+                    NextSource::new(self.stop.instance.clone(), None)
                 }
                 StopAction::Wait => return self.rest(true, None).await,
                 StopAction::Cancel => return self.give_up().await,
             };
+            let to = next.instance.clone();
             let opens = self.opens(&to).await;
             if opens && !stop_tasks {
                 match self.wait_for_background(by).await {
@@ -483,7 +515,7 @@ impl Acting {
                     Waited::Answered(answer, remember) => {
                         by = By::User;
                         self.stop.said(&answer);
-                        self.answered = true;
+                        self.is_answered().await;
                         self.remember = remember;
                         action = answer;
                         continue;
@@ -507,7 +539,7 @@ impl Acting {
                 let error = (by == By::User).then(|| SwitchError::Gone(gone).to_string());
                 return self.rest_as(gone, error).await;
             }
-            let (error, elsewhere) = match self.go(by, &to, model, stop_tasks, opens).await {
+            let (error, elsewhere) = match self.go(by, &next, stop_tasks, opens).await {
                 Ok(()) => {
                     self.remember(&action).await;
                     self.reply(true, None);
@@ -610,12 +642,11 @@ impl Acting {
     async fn go(
         &mut self,
         by: By,
-        to: &AgentInstanceId,
-        model: Option<String>,
+        next: &NextSource,
         stop_tasks: bool,
         opens: bool,
     ) -> Result<(), Fault> {
-        let message = match *to == self.stop.instance {
+        let message = match next.instance == self.stop.instance {
             true => RESET_MESSAGE,
             false => CONTINUATION_MESSAGE,
         };
@@ -629,7 +660,7 @@ impl Acting {
         self.stop.memo.evidence = Some(Evidence::Unconfirmed { absent: false });
         self.stop.memo.asked = false;
         let gone = match self.note().await {
-            Ok(()) => self.go_there(by, to, model, stop_tasks, opens, send).await,
+            Ok(()) => self.go_there(by, next, stop_tasks, opens, send).await,
             Err(fault) => Err(fault),
         };
         if !matches!(gone, Ok(()) | Err(Fault::Failed { sent: true, .. })) {
@@ -642,13 +673,15 @@ impl Acting {
     async fn go_there(
         &mut self,
         by: By,
-        to: &AgentInstanceId,
-        model: Option<String>,
+        next: &NextSource,
         stop_tasks: bool,
         opens: bool,
         send: Continuation,
     ) -> Result<(), Fault> {
-        let id = self.stop.conversation_id;
+        let (id, to) = (self.stop.conversation_id, &next.instance);
+        if to.kind() != self.stop.instance.kind() {
+            return self.go_to_agent(next.clone(), stop_tasks, send.fresh).await;
+        }
         let turn = self.held().map(|(_, open)| open.turn);
         if turn.is_none() {
             // It ended with its connection: the conversation goes on all the
@@ -665,7 +698,7 @@ impl Acting {
             let request = SwitchRequest {
                 conversation_id: id,
                 to: to.clone(),
-                model: model.clone(),
+                model: next.model.clone(),
                 reason: match by {
                     By::User | By::Next => PickReason::ByHand,
                     By::Rules => PickReason::Switched {
@@ -676,15 +709,17 @@ impl Acting {
                 expected_turn: turn.clone(),
                 // Without a turn it goes out below, and isn't told twice.
                 first_message: Some(fresh.clone()),
+                first_message_id: None,
+                first_written: None,
                 stop_background: stop_tasks,
                 failure: self.stop.failure.clone(),
                 owner: None,
-                start: SwitchStart::default(),
+                start: next.start.clone(),
+                goes_by: None,
             };
             let switched = self.switch(request).await?;
             if by == By::Next {
-                let next = NextSource::new(to.clone(), model);
-                let gone = conversation_source_service::clear_next(self.stops.conn(), id, &next);
+                let gone = conversation_source_service::clear_next(self.stops.conn(), id, next);
                 if let Err(error) = gone.await {
                     warn(id, &error);
                 }
@@ -727,6 +762,26 @@ impl Acting {
             }
             _ if turn.is_some() => Err(Fault::failed("the turn is over")),
             _ => self.send(to, message).await,
+        }
+    }
+
+    /// The user has it go on with another agent. `message` takes it there, as
+    /// one of theirs would: the held turn ends once nothing stands in the way.
+    async fn go_to_agent(
+        &self,
+        to: NextSource,
+        stop_tasks: bool,
+        message: Vec<PromptInputBlock>,
+    ) -> Result<(), Fault> {
+        let id = self.stop.conversation_id;
+        let runtime = &self.stops.runtime;
+        let picked = self.picked.clone();
+        let sent = runtime.send_to_agent(id, to, picked, stop_tasks, message).await;
+        sent.map_err(Fault::failed)?;
+        match conversation_source_service::unsettled(self.stops.conn(), id).await {
+            // Whether the message arrived is asked in its own way from here on.
+            Ok(Some(_)) => Err(Fault::Over),
+            _ => Ok(()),
         }
     }
 
@@ -783,8 +838,11 @@ impl Acting {
             Ok(switched) => return Ok(switched),
             Err(error) => error,
         };
+        // One that may have got the message is another matter: what failed then
+        // isn't said to be the source's.
         if let SwitchError::Failed {
             failure: Some(failure),
+            sent: false,
             ..
         } = &error
         {
@@ -793,9 +851,11 @@ impl Acting {
         let text = error.to_string();
         Err(match error {
             SwitchError::Busy { .. } => Fault::Busy,
-            SwitchError::TurnRunning | SwitchError::NotOpen | SwitchError::Stale => {
-                Fault::failed(text)
-            }
+            // The last one is another agent's, which isn't switched to here.
+            SwitchError::TurnRunning
+            | SwitchError::NotOpen
+            | SwitchError::Stale
+            | SwitchError::Mode { .. } => Fault::failed(text),
             SwitchError::Gone(_) => Fault::Failed {
                 error: text,
                 elsewhere: true,
@@ -842,7 +902,8 @@ impl Acting {
         match self.stops.go_on_from(&self.stop, self.folder_id, tried).await {
             Ok(found) => match found.next {
                 PickOutcome::Picked(picked) => {
-                    Some(switch_to(NextSource::new(picked.instance, picked.model)))
+                    let next = NextSource::new(picked.instance, picked.model);
+                    Some(switch_to(next, false))
                 }
                 _ => None,
             },
@@ -980,11 +1041,11 @@ pub(super) fn held(turns: &TurnController, stop: &Stop) -> Option<OpenTurn> {
     (open.deferred.is_some() && stop.is_of_turn(&open.turn.turn_id)).then_some(open)
 }
 
-fn switch_to(next: NextSource) -> StopAction {
+fn switch_to(next: NextSource, stop_background_work: bool) -> StopAction {
     StopAction::Switch {
         to: next.instance,
         model: next.model,
-        stop_background_work: next.stops_work,
+        stop_background_work,
         start: next.start,
     }
 }

@@ -740,10 +740,12 @@ async fn record_move(db: &AppDatabase, conversation_id: i32, m: Move<'_>) {
         to_model: Set(None),
         carried: Set(None),
         from_selection: Set(None),
+        to_selection: Set(None),
         from_end: Set(None),
         to_start: Set(None),
         first_message: Set(None),
         first_message_id: Set(None),
+        first_written: Set(None),
     }
     .insert(&db.conn)
     .await

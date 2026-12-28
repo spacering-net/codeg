@@ -2,6 +2,9 @@
 //! back, a source that leads somewhere else now, one that is known to be used
 //! up. The first that applies decides ([`before_message`]). A steer, another
 //! attempt of a turn and a turn that goes on after a stop are no new message.
+//! A pick of another agent isn't looked at here: that waits for the user's next
+//! message ([`super::another_agent`]), and until then everything goes by the
+//! agent the conversation is with.
 
 use std::sync::Arc;
 
@@ -57,6 +60,28 @@ pub enum SourceError {
         to: AgentInstanceId,
         message: String,
     },
+    /// Another agent started in `mode`, which nobody agreed to
+    /// ([`SwitchError::Mode`]); the conversation is where it was, and the pick
+    /// stays. `source_not_switched`, `why: "mode"`.
+    #[error("{message}")]
+    Mode {
+        to: AgentInstanceId,
+        mode: Option<String>,
+        message: String,
+    },
+    /// Nobody knows whether the message that went to `to`, another agent's,
+    /// arrived: where the conversation goes on is the user's to say first.
+    /// `source_not_switched`, `why: "unsettled"`.
+    #[error(
+        "it isn't known whether {} received the last message: choose which agent the conversation \
+         goes on with",
+        .to.kind()
+    )]
+    Unsettled { to: AgentInstanceId },
+    /// What still runs in the conversation would end with its agent, and nobody
+    /// agreed to that. `source_busy`.
+    #[error("background work is still running: {}", .tasks.join(", "))]
+    Busy { tasks: Vec<String> },
 }
 
 /// What is the matter with a source, after its name.
@@ -74,7 +99,7 @@ pub(crate) fn gone(because: &OutReason) -> &'static str {
     }
 }
 
-impl From<SourceError> for AcpError {
+impl From<SourceError> for AppCommandError {
     fn from(error: SourceError) -> Self {
         let message = error.to_string();
         let (code, params) = match error {
@@ -93,9 +118,25 @@ impl From<SourceError> for AcpError {
                 AppErrorCode::SourceNotSwitched,
                 serde_json::json!({ "to": to, "message": message }),
             ),
+            SourceError::Mode { to, mode, message } => (
+                AppErrorCode::SourceNotSwitched,
+                serde_json::json!({ "to": to, "message": message, "why": "mode", "mode": mode }),
+            ),
+            SourceError::Unsettled { to } => (
+                AppErrorCode::SourceNotSwitched,
+                serde_json::json!({ "to": to, "message": message, "why": "unsettled" }),
+            ),
+            SourceError::Busy { tasks } => {
+                (AppErrorCode::SourceBusy, serde_json::json!({ "tasks": tasks }))
+            }
         };
-        let refused = AppCommandError::new(code, message).with_params(params);
-        AcpError::NoSource(Box::new(refused))
+        AppCommandError::new(code, message).with_params(params)
+    }
+}
+
+impl From<SourceError> for AcpError {
+    fn from(error: SourceError) -> Self {
+        Self::NoSource(Box::new(error.into()))
     }
 }
 
@@ -188,6 +229,10 @@ async fn look_ahead(
     ahead.host.end_told().await;
     let lock = moves::decision_lock(id);
     let _deciding = lock.lock().await;
+    if manager.replaced(connection_id).is_some() {
+        // It went to another agent meanwhile. The send says so.
+        return Ok(Finds::Conversation);
+    }
     if ahead.is_busy().await {
         return Ok(Finds::Turn);
     }
@@ -268,7 +313,8 @@ pub(crate) async fn message_sent(manager: &ConnectionManager, connection_id: &st
 /// whose agent has a session: it may not be able to go on where it is. Returns
 /// the connection it is open on already, for a new session of it that waits
 /// there, and where its source can't be opened again: whoever joins is asked
-/// with the next message.
+/// with the next message. A pick of another agent changes nothing: that is for
+/// the next message, not for a look at the conversation.
 #[codeg_macros::boxed_async]
 pub async fn before_open(
     manager: &ConnectionManager,
@@ -278,6 +324,12 @@ pub async fn before_open(
     let Some(moves) = manager.moves() else {
         return Ok(None);
     };
+    if moves.is_changing(conversation_id) {
+        // Not after the change: the user may be asked something for it there.
+        if let Some((live, _)) = moves.hosting(conversation_id).await {
+            return Ok(Some(live.id));
+        }
+    }
     let lock = moves::decision_lock(conversation_id);
     let _deciding = lock.lock().await;
     let Ok(row) = moves.row(conversation_id).await else {
@@ -290,12 +342,19 @@ pub async fn before_open(
         return Ok(None);
     }
     if let Some((live, host)) = moves.hosting(conversation_id).await {
-        let joined = host.is_moving() || is_gone(&moves, &on, Some(row.folder_id)).await.is_some();
+        let joined = host.is_moving()
+            || host.arrives()
+            || is_gone(&moves, &on, Some(row.folder_id)).await.is_some();
         return Ok(joined.then_some(live.id));
+    }
+    if row.agent_type != on.kind().as_wire() {
+        // Nobody knows the fate of a message to another agent: until the user
+        // says, it is opened by its row.
+        return Ok(None);
     }
     if let Some(because) = is_gone(&moves, &on, Some(row.folder_id)).await {
         match moves.next(conversation_id).await {
-            Some(next) if next.instance != on => {
+            Some(next) if next.instance != on && next.instance.kind() == on.kind() => {
                 to_next(&moves, conversation_id, next, Some(owner)).await?
             }
             _ => {
@@ -389,7 +448,7 @@ async fn started_elsewhere(moves: &AccountMoves, id: i32, on: &AgentInstanceId) 
     }
 }
 
-fn not_switched(to: AgentInstanceId, error: SwitchError) -> SourceError {
+pub(super) fn not_switched(to: AgentInstanceId, error: SwitchError) -> SourceError {
     match error {
         SwitchError::Gone(because) => SourceError::Gone {
             instance: to,
@@ -441,7 +500,8 @@ impl Ahead {
             .flatten();
         let next = remembered
             .as_ref()
-            .and_then(conversation_source_service::next_of);
+            .and_then(conversation_source_service::next_of)
+            .filter(|next| next.instance.kind() == on.kind());
         if let Some(next) = next.clone().filter(|next| next.instance != on) {
             return to_next(moves, id, next, None).await;
         }
@@ -594,6 +654,7 @@ impl Ahead {
             Some(row) => moves.next(row.id).await,
             None => None,
         };
+        let next = next.filter(|next| next.instance.kind() == on.kind());
         if let (Some(row), Some(next)) = (row, next) {
             if next.instance != on || next.model.is_some() {
                 return self.start_on_next(row, next).await;

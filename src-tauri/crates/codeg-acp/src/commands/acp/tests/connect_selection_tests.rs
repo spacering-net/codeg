@@ -57,6 +57,7 @@ async fn a_stored_selection_is_replayed_alone() {
         &ConversationSelection {
             mode_id: None,
             composer_mode_id: Some("plan".into()),
+            picked_mode: Some("build".into()),
             config_values: values.clone(),
         },
     )
@@ -81,6 +82,8 @@ async fn a_stored_selection_is_replayed_alone() {
     // The row's folder rides along for `session.open.before`.
     assert_eq!(sel.folder_id, Some(folder));
     assert_eq!(sel.composer_mode_id.as_deref(), Some("plan"));
+    // Only what was saved as the user's own pick is that.
+    assert_eq!(sel.picked_mode.as_deref(), Some("build"));
 }
 
 #[tokio::test]
@@ -105,6 +108,7 @@ async fn drafts_legacy_rows_and_other_agents_fall_back_as_specified() {
     )
     .await;
     assert_eq!(sel.mode_id, mode);
+    assert_eq!(sel.picked_mode, mode, "a client's default is the user's own pick");
     assert_eq!(sel.config_values, vals);
     assert_eq!(sel.row_id, Some(conv.id));
 

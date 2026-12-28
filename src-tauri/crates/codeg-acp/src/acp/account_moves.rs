@@ -24,8 +24,14 @@
 //! send gate and goes out behind the handoff ([`AccountMoves::send_first`]),
 //! which commits the move. A connection that ends before that takes the move
 //! back with it.
+//!
+//! # Another agent
+//!
+//! A connection can't change its agent: a move to another one, and the way back
+//! when that comes to nothing, end the conversation's connection and open one in
+//! its place ([`another_agent`]). Settling goes by the row there too.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -37,10 +43,12 @@ use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, ConfigChoice, DispatchOutcome, Failure, FailureClass,
     InitialOption, InitialOptionOutcome, Item, ItemBody, ItemId, ItemStatus, LastRoute, MoveError,
-    NoticeCode, NoticeSeverity, OptionValue, ResolvedLaunch, SwitchStart,
+    NoticeCode, NoticeSeverity, OptionValue, Request, ResolvedLaunch, SwitchStart,
 };
 use sea_orm::{DatabaseConnection, EntityTrait};
+use tokio::sync::watch;
 
+use self::receipt::Word;
 use crate::acp::connection::hosted;
 use crate::acp::connection::session_host::{
     self, default_model, known_models, model_option, Opening, SessionHost,
@@ -81,8 +89,14 @@ use crate::sources::stops::delivered;
 use crate::usage_limits;
 use crate::web::event_bridge::EventEmitter;
 
+mod another_agent;
+mod one_look;
+mod receipt;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use self::another_agent::{drop_mode, Handed, MODE_OPTION};
+pub(crate) use self::one_look::OneLook;
 
 /// How long an account that has no session open may take to say which models
 /// it offers. Asking goes on behind that, for the next time.
@@ -135,6 +149,12 @@ pub(crate) trait Accounts: Send + Sync {
     /// Have `instance` say which models it offers, by opening a session of its
     /// own.
     async fn ask_models(&self, instance: &AgentInstanceId) -> Vec<ConfigChoice>;
+
+    /// What a connection a move opens on `instance` is started with beside its
+    /// launch.
+    fn seed(&self, _instance: &AgentInstanceId) -> SpawnSeed {
+        SpawnSeed::default()
+    }
 }
 
 struct RealAccounts {
@@ -275,6 +295,10 @@ pub struct AccountMoves {
     /// The conversations that couldn't go back to the source an automatic
     /// switch had left: tried once, until they are switched again.
     not_back: Mutex<HashSet<i32>>,
+    /// The conversations whose agent changes right now.
+    leaving: Mutex<HashMap<i32, another_agent::Leaving>>,
+    /// The messages they go to the next one with.
+    handed: Mutex<HashMap<i32, Handed>>,
 }
 
 /// Put moves on `manager`'s connections, for the whole process. Once, at
@@ -328,6 +352,8 @@ impl AccountMoves {
             emitter,
             accounts,
             not_back: Mutex::default(),
+            leaving: Mutex::default(),
+            handed: Mutex::default(),
         });
         manager.install_moves(Arc::clone(&account_moves));
         account_moves
@@ -397,12 +423,25 @@ impl AccountMoves {
             drop(guard);
             // It ended meanwhile, and a fresh session that waited with it.
             self.drop_waiting(conversation_id).await;
+            if self.ended_elsewhere(conversation_id).await {
+                self.open_again(conversation_id).await;
+            }
             return;
         };
-        let Some(host) = session_host::of(&live.id).filter(|host| host.is_moving()) else {
+        let Some(host) = session_host::of(&live.id)
+            .filter(|host| host.is_moving() || host.arrives())
+        else {
             return;
         };
         if let Err(error) = self.settle_on(&live, &host, conversation_id).await {
+            let kind = host.launch().instance.kind();
+            let goes_on = self.row(conversation_id).await.and_then(|row| source_of(&row));
+            if !host.arrives() && goes_on.is_ok_and(|on| on.kind() != kind) {
+                // The agent it leaves is still there, and has it back once the
+                // change is given up.
+                self.note_stopped(conversation_id, error.into());
+                return;
+            }
             tracing::warn!(target: "codeg_lib::acp::account_moves",
                 conversation_id, %error,
                 "after a move, no session could be opened: closing the connection");
@@ -444,6 +483,9 @@ impl AccountMoves {
             }
             return Ok(());
         }
+        if host.launch().instance.kind() != on.kind() {
+            return self.open_by_row(conversation_id).await;
+        }
         let was_on = host.previous_instance();
         if open && host.launch().instance != on {
             // The row went back, and what was opened couldn't be let go of.
@@ -461,7 +503,11 @@ impl AccountMoves {
             self.show_boundary(host, conversation_id, &on).await;
             show_once(host);
         }
+        let arrived = host.arrives();
         host.finish_move();
+        if arrived {
+            self.keep_selection(host, conversation_id, None).await;
+        }
         Ok(())
     }
 
@@ -674,7 +720,7 @@ impl AccountMoves {
         let sent =
             moves::commit_pending_handoff_on_send(&self.db.conn, self, conversation_id, &text)
                 .await;
-        if matches!(sent, Ok(HandoffSend::Committed(_))) {
+        if matches!(&sent, Ok(HandoffSend::Committed(outcome)) if !outcome.pending) {
             self.note_route(conversation_id, host).await;
         }
         let stays = match sent {
@@ -709,6 +755,11 @@ impl AccountMoves {
 
     /// Roll back the fresh session that waited on a connection that is gone.
     pub(crate) async fn drop_waiting(&self, conversation_id: i32) {
+        let hosting = self.hosting(conversation_id).await;
+        if hosting.is_some_and(|(_, host)| host.waits_for_first()) {
+            // It waits on another connection by now.
+            return;
+        }
         let dropped = moves::drop_waiting_handoff(&self.db.conn, self, conversation_id).await;
         if let Err(error) = dropped {
             tracing::warn!(target: "codeg_lib::acp::account_moves",
@@ -1076,11 +1127,8 @@ impl MoveRuntime for AccountMoves {
             .clone()
             .or_else(|| status.last_terminal.map(|last| last.turn));
         let (turn_requests, last_item) = host.shell().read_transcript(|transcript| {
-            let requests = transcript
-                .open_requests()
-                .iter()
-                .filter(|request| request.turn_id.is_some() && !request.outlives_turn)
-                .count();
+            let requests = transcript.open_requests().iter();
+            let requests = requests.filter(|request| ends_with_its_turn(request)).count();
             let last = transcript
                 .items()
                 .filter(|item| {
@@ -1099,7 +1147,7 @@ impl MoveRuntime for AccountMoves {
             latest_turn,
             turn_requests,
             background_tasks: host.background_tasks(),
-            ends_with_connection: Vec::new(),
+            ends_with_connection: self.ends_with(&live).await,
             native_file: native_file.filter(|check| *check == NativeFileCheck::Changed),
             last_item,
         }
@@ -1179,23 +1227,36 @@ impl MoveRuntime for AccountMoves {
         Ok(Released { withdrawn_requests })
     }
 
+    async fn saved_end(&self, conversation_id: i32) -> Option<ItemId> {
+        self.last_saved(conversation_id).await
+    }
+
     async fn resume_under(
         &self,
         conversation_id: i32,
         target: &AgentInstanceId,
         plan: ResumePlan,
         model: &OnModel,
-        _start: &SwitchStart,
+        start: &SwitchStart,
     ) -> Result<Resumed, MoveError> {
-        let host = match (self.hosting(conversation_id).await, &plan) {
-            (Some((_, host)), _) => host,
+        let hosting = self.hosting(conversation_id).await;
+        let another = self
+            .host_for_another(conversation_id, hosting.as_ref(), target, model, start)
+            .await?;
+        let host = match (another, hosting, &plan) {
+            (Some(host), ..) => host,
+            (None, Some((_, host)), _) => host,
             // Whoever opens the conversation next opens it there.
-            (None, ResumePlan::Existing { session_id, .. }) => {
+            (None, None, ResumePlan::Existing { session_id, .. }) => {
                 return Ok(Resumed {
                     session_id: session_id.clone(),
                 })
             }
-            (None, ResumePlan::NewSession { owner, .. } | ResumePlan::Returned { owner, .. }) => {
+            (
+                None,
+                None,
+                ResumePlan::NewSession { owner, .. } | ResumePlan::Returned { owner, .. },
+            ) => {
                 let owner = owner.as_deref();
                 self.open_for_fresh(conversation_id, target, owner).await?
             }
@@ -1266,6 +1327,9 @@ impl MoveRuntime for AccountMoves {
         if fresh {
             host.note_opened(&session_id);
         }
+        if host.arrives() {
+            self.has_arrived(conversation_id, &host, start).await?;
+        }
         Ok(Resumed { session_id })
     }
 
@@ -1281,17 +1345,29 @@ impl MoveRuntime for AccountMoves {
         };
         let sent = match turn {
             Some(next) => send_attempt(&host, handoff, next).await,
-            None => send_kept(&live, &host, handoff).await,
+            None => {
+                let admitted = self.admit_handed(conversation_id, &live, &host).await;
+                if let Some(outcome) = admitted {
+                    return outcome;
+                }
+                send_kept(&live, &host, handoff).await
+            }
         };
         let Sent {
             turn,
             op_id,
             outcome: mut known,
+            word,
         } = match sent {
             Ok(sent) => sent,
             Err(outcome) => return *outcome,
         };
         let turns = host.shell().turns();
+        if let Some(word) = word {
+            self.keep_word(conversation_id, word.clone());
+            let works = || self.is_at_work(conversation_id);
+            return receipt::came_of(turns, &turn, word, works).await;
+        }
         loop {
             known = delivered(turns, &turn, &op_id, known).await;
             // An ACP agent says nothing of a message until it answers it,
@@ -1340,10 +1416,11 @@ impl MoveRuntime for AccountMoves {
 
     async fn transcript_items(&self, conversation_id: i32) -> Vec<Item> {
         match self.hosting(conversation_id).await {
-            Some((_, host)) => host
+            // What another agent's connection shows isn't all of it.
+            Some((_, host)) if !host.arrives() => host
                 .shell()
                 .read_transcript(|transcript| transcript.items().cloned().collect()),
-            None => conversation_items(&self.db, &self.data_dir, conversation_id).await,
+            _ => conversation_items(&self.db, &self.data_dir, conversation_id).await,
         }
     }
 
@@ -1372,6 +1449,14 @@ struct Sent {
     turn: TurnRef,
     op_id: String,
     outcome: DispatchOutcome,
+    /// An ACP agent's on a message that takes a conversation to it: all there is
+    /// to go by.
+    word: Option<watch::Receiver<Word>>,
+}
+
+/// Whether `request` is over with the turn it belongs to.
+fn ends_with_its_turn(request: &Request) -> bool {
+    request.turn_id.is_some() && !request.outlives_turn
 }
 
 fn not_sent(why: &str) -> DispatchOutcome {
@@ -1413,6 +1498,7 @@ async fn send_attempt(
         turn,
         op_id,
         outcome,
+        word: None,
     })
 }
 
@@ -1433,6 +1519,11 @@ async fn send_kept(
         }
     }
     let turns = host.shell().turns();
+    let mut word = None;
+    if host.arrives() && !host.is_native() {
+        // A command has no handoff, and goes as it was written.
+        word = receipt::listen(&mut command, turns, !handoff.trim().is_empty());
+    }
     let before = turns.status().completed;
     if live.commands.send(command).await.is_err() {
         return Err(Box::new(not_sent("the conversation's connection ended")));
@@ -1462,6 +1553,7 @@ async fn send_kept(
             turn,
             op_id: dispatch.op_id,
             outcome: dispatch.outcome.unwrap_or(DispatchOutcome::Admitted),
+            word,
         }),
         Ok(None) | Err(_) => Err(Box::new(DispatchOutcome::Unknown)),
     }

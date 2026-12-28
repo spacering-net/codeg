@@ -11,22 +11,25 @@ use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, CredentialBinding, DispatchOutcome, Failure, FailureClass, Item,
     ItemBody, SwitchOption, UserBlock, UserMessageSource,
 };
-use sea_orm::EntityTrait;
+use sea_orm::{DatabaseConnection, EntityTrait};
 
 use super::acting::warn;
-use super::continuation::AttemptFacts;
+use super::continuation::{text, AttemptFacts};
 use super::runtime::{LiveConversation, StopRuntime};
+use crate::acp::agent_mentions;
 use crate::acp::connection::hosted::{self, Hosted};
 use crate::acp::connection::session_host::{self, SessionHost};
 use crate::acp::dialect::{dialect_for, TurnFlag};
 use crate::acp::manager::{ConnectionManager, LiveConnection};
-use crate::acp::prompt_admission::PromptSource;
+use crate::acp::prompt_admission::{self, PromptSource};
 use crate::acp::types::PromptSendOutcome;
 use crate::cli_run::CLI_OWNER_LABEL;
 use crate::db::entities::conversation;
+use crate::db::service::conversation_source_service::NextSource;
 use crate::db::AppDatabase;
 use crate::driver::{Dispatch, TurnRef};
 use crate::moves::without_handoff;
+use crate::sources::another_agent::{self, Draft};
 use crate::sources::model_match::ModelInUse;
 use crate::sources::picker::ModelsThere;
 use crate::sources::start;
@@ -42,6 +45,13 @@ const OWNER: &str = "web";
 /// doesn't hold yet.
 const HISTORY_READS: u32 = 5;
 const HISTORY_READ_INTERVAL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 300 });
+
+/// Why a message an extension changed doesn't go to another agent.
+const NOT_KEPT: &str = "the message isn't there any more as it was written, before an extension \
+                        changed it: send it again by hand";
+
+/// How often a change of agent that is under way is looked at.
+const CHANGE_LOOK: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 50 });
 
 pub(crate) struct LiveStops {
     manager: ConnectionManager,
@@ -91,6 +101,22 @@ impl StopRuntime for LiveStops {
         let live = self.manager.live_connection(connection_id).await?;
         let host = session_host::of(connection_id)?;
         Some(live_conversation(&live, &host, live.conversation_id?))
+    }
+
+    async fn is_here(&self, conversation_id: i32, connection_id: &str) -> bool {
+        let Some(host) = session_host::of(connection_id) else {
+            return false;
+        };
+        if !host.arrives() {
+            return true;
+        }
+        let Some(moves) = self.manager.moves() else {
+            return false;
+        };
+        while moves.is_changing(conversation_id) {
+            tokio::time::sleep(CHANGE_LOOK).await;
+        }
+        !host.arrives() && self.manager.live_connection(connection_id).await.is_some()
     }
 
     async fn live(&self, conversation_id: i32) -> Option<LiveConversation> {
@@ -277,6 +303,26 @@ impl StopRuntime for LiveStops {
             .map(drop)
             .map_err(|error| error.to_string())
     }
+
+    async fn send_to_agent(
+        &self,
+        conversation_id: i32,
+        mut to: NextSource,
+        picked: Option<NextSource>,
+        stop_background: bool,
+        message: Vec<PromptInputBlock>,
+    ) -> Result<(), String> {
+        if let Some(moves) = self.manager.moves().filter(|_| stop_background) {
+            to.stops_work = moves.at_work(conversation_id).await;
+        }
+        let message = as_written(&self.db.conn, conversation_id, message).await?;
+        let draft = Draft::new(message, PromptSource::user().going_on());
+        another_agent::send(&self.manager, conversation_id, draft, Some((to, picked)), None)
+            .await
+            .and_then(PromptSendOutcome::into_result)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
 }
 
 fn live_conversation(
@@ -352,6 +398,55 @@ fn own_words(mut input: Vec<PromptInputBlock>) -> Vec<PromptInputBlock> {
     input
 }
 
+/// Whether `block` came with the text of its message.
+fn is_attached(block: &PromptInputBlock) -> bool {
+    !matches!(block, PromptInputBlock::Text { .. })
+}
+
+/// `message`, which was dispatched, as its sender wrote it: what the extensions
+/// made of it and what Codeg added unseen was for the agent it went to. Where
+/// that isn't known any more, the sender has to send it again.
+async fn as_written(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    message: Vec<PromptInputBlock>,
+) -> Result<Vec<PromptInputBlock>, String> {
+    let rewritten = message.iter().find_map(|block| match block {
+        PromptInputBlock::Text { text } => agent_mentions::send_ref_ids_in(text).pop(),
+        _ => None,
+    });
+    let Some(send_id) = rewritten else {
+        let own = message.into_iter().filter_map(|block| match block {
+            PromptInputBlock::Text { text } if agent_mentions::contains_internal_frames(&text) => {
+                let text = agent_mentions::strip_internal_frames(&text);
+                (!text.trim().is_empty()).then_some(PromptInputBlock::Text { text })
+            }
+            block => Some(block),
+        });
+        return Ok(own.collect());
+    };
+    let kept = prompt_admission::load_prompt_rewrite(conn, conversation_id, &send_id)
+        .await
+        .unwrap_or_else(|error| {
+            warn(conversation_id, &error);
+            None
+        })
+        .ok_or(NOT_KEPT)?;
+    let draft = kept.original_blocks.unwrap_or_else(|| text(&kept.original_text));
+    let attached: Vec<_> = message.into_iter().filter(is_attached).collect();
+    // The kept draft has no bytes of what came with it. An extension only takes
+    // away from that: when all of it is there, each is in its place.
+    if attached.len() != draft.iter().filter(|block| is_attached(block)).count() {
+        return Err(NOT_KEPT.to_owned());
+    }
+    let mut attached = attached.into_iter();
+    let own = draft.into_iter().filter_map(|block| match block {
+        PromptInputBlock::Text { .. } => Some(block),
+        _ => attached.next(),
+    });
+    Ok(own.collect())
+}
+
 /// Whether the native session's files hold `message`, the live item of a
 /// prompt; `None` when they can't be read, or the agent never showed it.
 async fn is_recorded(hosted: &Hosted, message: Option<&Item>) -> Option<bool> {
@@ -399,8 +494,10 @@ fn user_text(item: &Item) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::continuation::text;
     use super::*;
+    use crate::acp::prompt_admission::PromptRewriteRecord;
+    use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+    use crate::models::agent::AgentType;
     use crate::moves::HANDOFF_FOOTER;
 
     #[test]
@@ -426,5 +523,53 @@ mod tests {
         let mut apart = handoff("");
         apart.extend(text("fix it"));
         assert_eq!(own_words(apart), text("fix it"));
+    }
+
+    #[tokio::test]
+    async fn another_agent_is_asked_with_what_the_user_wrote() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/as-written").await;
+        let id = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let image = |data: &str| PromptInputBlock::Image {
+            data: data.to_owned(),
+            mime_type: "image/png".to_owned(),
+            uri: None,
+        };
+        let frame = |frame: Option<String>| text(&frame.expect("a frame"));
+        let added = agent_mentions::render_extension_context_frame("acme.jira", "PROJ-1");
+        let operation = agent_mentions::render_operation_frame("op-1");
+        let hidden = [frame(added), frame(operation)].concat();
+
+        let sent = [text("fix it"), vec![image("cG5n")], hidden.clone()].concat();
+        let written = [text("fix it"), vec![image("cG5n")]].concat();
+        assert_eq!(as_written(&db.conn, id, sent).await.unwrap(), written);
+
+        // The extensions had a say in what it says, too.
+        let record = PromptRewriteRecord {
+            conversation_id: id,
+            send_id: "sr-1".to_owned(),
+            rewritten_text_sha256: String::new(),
+            original_text: "fix it".to_owned(),
+            original_blocks: Some([text("fix it"), vec![image("")]].concat()),
+            extensions: Vec::new(),
+            created_at: chrono::Utc::now(),
+        };
+        prompt_admission::record_prompt_rewrite(&db.conn, &record)
+            .await
+            .expect("it is kept");
+        let named = frame(agent_mentions::render_send_ref_frame("sr-1"));
+        let sent = |images: &[&str], named: &[PromptInputBlock]| {
+            let images: Vec<_> = images.iter().map(|&data| image(data)).collect();
+            [text("fix PROJ-1"), images, hidden.clone(), named.to_vec()].concat()
+        };
+        let whole = as_written(&db.conn, id, sent(&["cG5n"], &named)).await;
+        assert_eq!(whole.unwrap(), written);
+
+        // They took an attachment away, or nobody knows what it said: neither goes
+        // to another agent as the user's own.
+        let unknown = frame(agent_mentions::render_send_ref_frame("sr-2"));
+        for lacks in [sent(&[], &named), sent(&["cG5n"], &unknown)] {
+            assert_eq!(as_written(&db.conn, id, lacks).await, Err(NOT_KEPT.to_owned()));
+        }
     }
 }

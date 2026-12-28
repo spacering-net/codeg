@@ -14,6 +14,11 @@
 //! holds its own prompt lock, and counts as busy. A fresh session that waits
 //! for the user's next message gives the lock back for that one message
 //! ([`SessionHost::keep_first`]).
+//!
+//! Another agent's session takes a connection of its own kind
+//! ([`ConnectionManager::replace_connection`](crate::acp::manager::ConnectionManager)):
+//! it is opened there the same way, and [`SessionHost::arrives`] says so until
+//! the move is settled.
 
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
@@ -207,6 +212,10 @@ pub(super) struct Moving {
     /// The message the waiting session is opened with, until the handoff goes
     /// out ahead of it.
     first: Option<ConnectionCommand>,
+    /// The move sends that message itself: the send gate only keeps it.
+    expects_first: bool,
+    /// The conversation comes here from another agent's connection.
+    arrives: bool,
     /// The sessions moves opened here afresh: the move writes their ids to the
     /// conversation, not whoever sees them start.
     opened: HashSet<String>,
@@ -262,6 +271,10 @@ impl SessionHost {
     /// Resolves once its agent is gone, and let the session go.
     pub(crate) async fn ended(&self) {
         self.ended.cancelled().await;
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.is_cancelled()
     }
 
     fn session(&self) -> Session {
@@ -405,6 +418,17 @@ impl SessionHost {
     /// includes a fresh session waiting for the next message.
     pub(crate) fn is_moving(&self) -> bool {
         lock(&self.moving).previous.is_some()
+    }
+
+    /// The connection was opened for a conversation that comes from another
+    /// agent, and until it is with this one ([`Self::finish_move`]).
+    pub(crate) fn begin_arrival(&self) {
+        lock(&self.moving).arrives = true;
+    }
+
+    /// Whether the conversation still is another agent's.
+    pub(crate) fn arrives(&self) -> bool {
+        lock(&self.moving).arrives
     }
 
     /// Whether a move opened the native session `session_id` here afresh.
@@ -579,6 +603,8 @@ impl SessionHost {
         moving.previous = None;
         moving.waiting = None;
         moving.guard = None;
+        moving.expects_first = false;
+        moving.arrives = false;
     }
 
     /// The session a move opened afresh waits for the next message of
@@ -599,6 +625,25 @@ impl SessionHost {
         moving.guard = None;
     }
 
+    /// The move at work sends the session's first message through the send gate,
+    /// which keeps it ([`Self::take_first`]).
+    pub(crate) fn expect_first(&self) {
+        let mut moving = lock(&self.moving);
+        moving.expects_first = true;
+        moving.guard = None;
+    }
+
+    pub(crate) fn expects_first(&self) -> bool {
+        lock(&self.moving).expects_first
+    }
+
+    /// It didn't come to that.
+    pub(crate) fn forget_first(&self) {
+        let mut moving = lock(&self.moving);
+        moving.expects_first = false;
+        moving.first = None;
+    }
+
     /// Whether a fresh session waits here for the conversation's next message.
     pub(crate) fn waits_for_first(&self) -> bool {
         lock(&self.moving).waiting.is_some()
@@ -613,6 +658,10 @@ impl SessionHost {
     ) -> Option<ConnectionCommand> {
         let (moves, conversation_id) = {
             let mut moving = lock(&self.moving);
+            if std::mem::take(&mut moving.expects_first) {
+                moving.first = Some(command);
+                return None;
+            }
             let Some(waits) = moving.waiting.as_mut().filter(|waits| !waits.sending) else {
                 return Some(command);
             };

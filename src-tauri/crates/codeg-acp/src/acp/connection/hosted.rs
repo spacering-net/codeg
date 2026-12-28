@@ -1334,6 +1334,7 @@ fn initial_options(
         ConversationSelection {
             mode_id: mode.filter(|mode| !mode.is_empty()),
             composer_mode_id: None,
+            picked_mode: None,
             config_values,
         },
     );

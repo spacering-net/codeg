@@ -7,7 +7,7 @@ use sea_orm::TransactionTrait;
 use super::*;
 use crate::db::entities::{chat_channel, chat_channel_sender_context, token_usage_turn};
 use crate::db::error::DbError;
-use crate::db::service::sent_prompt_service;
+use crate::db::service::{conversation_service, sent_prompt_service};
 use crate::db::service::token_usage_service::{self, UsageFact};
 use crate::models::ConversationSelection;
 use crate::moves::handoff::{handoff, Told};
@@ -67,10 +67,12 @@ fn opened_with(opts: MoveOpts) -> MoveOpts {
     }
 }
 
+/// `mode`, which the user picked, and `options`.
 fn settings(mode: &str, options: &[(&str, &str)]) -> ConversationSelection {
     ConversationSelection {
         mode_id: Some(mode.to_owned()),
         composer_mode_id: None,
+        picked_mode: Some(mode.to_owned()),
         config_values: options
             .iter()
             .map(|(id, value)| (id.to_string(), value.to_string()))
@@ -505,6 +507,28 @@ async fn an_agent_keeps_what_it_was_opened_with_however_late_the_commit_is() {
     }
 }
 
+/// What is picked meanwhile is for the message after it, and says nothing of the
+/// agent that may have this one.
+#[tokio::test]
+async fn an_agent_keeps_its_settings_when_another_one_is_picked_meanwhile() {
+    let h = Harness::new().await;
+    let conv = claude_and_gemini(&h).await;
+    h.runtime
+        .set(|state| state.dispatch = DispatchOutcome::Unknown);
+    let message = opened_with(with_message("go on"));
+    h.move_to(conv, &own(AgentType::Gemini), message)
+        .await
+        .unwrap_err();
+    let newer = NextSource::new(own(AgentType::Pi), None);
+    h.pick(conv, Some(&newer)).await;
+    assert_eq!(h.starts_again().await, 0, "nobody knows whether it has it");
+
+    h.settle(conv, true).await.unwrap();
+    assert_eq!(h.with(conv).await, gemini("fresh-session"));
+    assert_eq!(h.selection(conv).await, as_opened());
+    assert_eq!(h.next(conv).await, Some(newer));
+}
+
 #[tokio::test]
 async fn a_switch_that_fails_leaves_the_pick_as_it_was() {
     let to = own(AgentType::Gemini);
@@ -751,6 +775,45 @@ async fn what_ends_with_the_connection_is_asked_about_only_for_another_agent() {
     assert_eq!(done.stopped_tasks, Vec::<String>::new());
 }
 
+/// The user picked something else, or nothing, while the switch was on its way.
+#[tokio::test]
+async fn a_newer_pick_is_not_written_over() {
+    let h = Harness::new().await;
+    let conv = claude_and_gemini(&h).await;
+    let to = own(AgentType::Gemini);
+    let old = NextSource::new(to.clone(), Some("pro".to_owned()));
+    h.runtime
+        .set(|state| state.live.background_tasks = vec!["npm run dev".to_owned()]);
+    let opts = MoveOpts {
+        goes_by: Some(Some(old.clone())),
+        stop_background: true,
+        ..opened_with(with_message("go on"))
+    };
+    for newer in [None, Some(NextSource::new(own(AgentType::Pi), None))] {
+        h.pick(conv, newer.as_ref()).await;
+        let moved = h.move_to(conv, &to, opts.clone()).await;
+        assert_eq!(moved, Err(MoveError::Stale));
+        assert_eq!(h.next(conv).await, newer);
+        assert!(h.rows(conv).await.is_empty());
+        assert_eq!(h.with(conv).await, claude(CLAUDE_ID));
+    }
+    assert!(!h.runtime.calls().iter().any(|call| matches!(
+        call,
+        FakeMoveCall::StopBackground(_) | FakeMoveCall::Release(_)
+    )));
+
+    h.pick(conv, Some(&old)).await;
+    let by_no_pick = MoveOpts {
+        goes_by: Some(None),
+        ..opts.clone()
+    };
+    assert_eq!(h.move_to(conv, &to, by_no_pick).await, Err(MoveError::Stale));
+    assert_eq!(h.next(conv).await.as_ref(), Some(&old));
+
+    h.move_to(conv, &to, opts).await.unwrap();
+    assert_eq!(h.next(conv).await, None);
+}
+
 // ---------------------------------------------------------------------------
 // The first message
 // ---------------------------------------------------------------------------
@@ -830,6 +893,135 @@ async fn going_back_before_the_next_message_costs_nothing() {
     assert!(h.restored(conv));
 }
 
+/// The agent it waits at is let go of once everything else is known to be agreed
+/// to, and the one it is with has what was picked to go back.
+#[tokio::test]
+async fn going_back_is_looked_at_before_the_agent_that_waits_is_let_go_of() {
+    let h = Harness::new().await;
+    let conv = claude_and_gemini(&h).await;
+    let left = settings("bypassPermissions", &[("model", "opus"), ("effort", "high")]);
+    conversation_service::set_selector_state(&h.db.conn, conv, &left)
+        .await
+        .unwrap();
+    let home = own(CLAUDE);
+    h.move_to(conv, &own(AgentType::Gemini), by_hand())
+        .await
+        .unwrap();
+    let tasks = ["npm run dev", "remote control"].map(str::to_owned);
+    h.runtime.set(|state| {
+        state.live.background_tasks = vec![tasks[0].clone()];
+        state.live.ends_with_connection = vec![tasks[1].clone()];
+    });
+    let back = NextSource {
+        start: SwitchStart {
+            mode: Some("default".to_owned()),
+            options: [("effort".to_owned(), "low".to_owned())].into(),
+            ..SwitchStart::default()
+        },
+        ..NextSource::new(home.clone(), Some("sonnet".to_owned()))
+    };
+    h.pick(conv, Some(&back)).await;
+    let before = h.runtime.calls();
+    let by = |next: &NextSource, stop_background| MoveOpts {
+        goes_by: Some(Some(next.clone())),
+        stop_background,
+        ..by_hand()
+    };
+
+    let older = NextSource::new(home.clone(), None);
+    let done = h.move_to(conv, &home, by(&older, true)).await;
+    assert_eq!(done, Err(MoveError::Stale));
+    let asked = MoveError::Ineligible {
+        reason: Ineligible::BackgroundWork {
+            tasks: tasks.to_vec(),
+        },
+    };
+    assert_eq!(h.move_to(conv, &home, by(&back, false)).await, Err(asked));
+    assert_eq!(h.runtime.calls(), before);
+    assert_eq!(h.last_move(conv).await.1, MoveStatus::Pending);
+    assert_eq!(h.next(conv).await.as_ref(), Some(&back));
+    assert_eq!(h.selection(conv).await, Some(left));
+
+    let done = h.move_to(conv, &home, by(&back, true)).await.unwrap();
+    assert_eq!(done.stopped_tasks, tasks);
+    assert_eq!(h.last_move(conv).await.1, MoveStatus::RolledBack);
+    let picked = settings("default", &[("model", "sonnet"), ("effort", "low")]);
+    assert_eq!(h.selection(conv).await, Some(picked));
+    assert_eq!(h.next(conv).await, None);
+}
+
+/// Nothing it was left in says otherwise beside that mode.
+#[tokio::test]
+async fn the_mode_picked_to_go_back_is_the_one_it_goes_on_in() {
+    const AGENT: &str = "https://agentclientprotocol.com/protocol/session-modes#agent";
+    const PLAN: &str = "https://agentclientprotocol.com/protocol/session-modes#plan";
+    let copilot = AgentType::Copilot;
+    for allows in [None, Some("auto")] {
+        let h = Harness::new().await;
+        let session = agent(&h, copilot);
+        agent(&h, AgentType::Gemini);
+        h.runtime.set(|state| {
+            state.items = went();
+            state.saved_end = Some(ItemId::new(LEFT));
+        });
+        let conv = h.conversation(copilot, Some(session)).await;
+        let left = [("mode", AGENT), ("allow_all", "on"), ("model", "gpt")];
+        conversation_service::set_selector_state(&h.db.conn, conv, &settings(AGENT, &left))
+            .await
+            .unwrap();
+        h.move_to(conv, &own(AgentType::Gemini), by_hand())
+            .await
+            .unwrap();
+
+        let back = NextSource {
+            start: SwitchStart {
+                mode: Some(PLAN.to_owned()),
+                options: allows
+                    .map(|value| ("allow_all".to_owned(), value.to_owned()))
+                    .into_iter()
+                    .collect(),
+                ..SwitchStart::default()
+            },
+            ..NextSource::new(own(copilot), None)
+        };
+        h.pick(conv, Some(&back)).await;
+        let opts = MoveOpts {
+            goes_by: Some(Some(back)),
+            ..by_hand()
+        };
+        h.move_to(conv, &own(copilot), opts).await.unwrap();
+        let mut kept = vec![("model", "gpt")];
+        kept.extend(allows.map(|value| ("allow_all", value)));
+        assert_eq!(h.selection(conv).await, Some(settings(PLAN, &kept)));
+    }
+}
+
+/// The next message takes it on to that one, which calls its models as it likes.
+#[tokio::test]
+async fn a_pick_of_another_source_of_its_agent_outlives_going_back() {
+    let h = Harness::new().await;
+    let conv = claude_and_gemini(&h).await;
+    h.move_to(conv, &own(AgentType::Gemini), by_hand())
+        .await
+        .unwrap();
+    let there = NextSource {
+        start: SwitchStart {
+            mode: Some("default".to_owned()),
+            ..SwitchStart::default()
+        },
+        ..NextSource::new(work(CLAUDE), Some("theirs".to_owned()))
+    };
+    h.pick(conv, Some(&there)).await;
+    let opts = MoveOpts {
+        goes_by: Some(Some(there.clone())),
+        ..by_hand()
+    };
+    h.move_to(conv, &own(CLAUDE), opts).await.unwrap();
+    assert_eq!(h.with(conv).await, claude(CLAUDE_ID));
+    assert_eq!(h.selection(conv).await, Some(settings("default", &[])));
+    assert_eq!(h.next(conv).await, Some(there));
+}
+
 #[tokio::test]
 async fn while_nobody_knows_whether_the_message_arrived_nothing_goes_on() {
     for dispatch in [DispatchOutcome::Unknown, DispatchOutcome::Admitted] {
@@ -839,8 +1031,14 @@ async fn while_nobody_knows_whether_the_message_arrived_nothing_goes_on() {
         let to = own(AgentType::Gemini);
         h.runtime.set(|state| state.dispatch = dispatch.clone());
         let sent = true;
+        // An extension saw it, and changed nothing.
+        let message = with_message("go on");
+        let message = MoveOpts {
+            first_written: message.first_message.clone(),
+            ..message
+        };
         assert_eq!(
-            h.move_to(conv, &to, with_message("go on")).await,
+            h.move_to(conv, &to, message).await,
             Err(MoveError::NotTaken {
                 failure: None,
                 sent
@@ -852,6 +1050,7 @@ async fn while_nobody_knows_whether_the_message_arrived_nothing_goes_on() {
         let row = h.rows(conv).await.remove(0);
         assert_eq!(row.status, MoveStatus::Pending);
         assert_eq!(row.first_message.as_deref(), Some("go on"));
+        assert_eq!(row.first_written, None);
 
         let calls = h.runtime.calls();
         for target in [&to, &own(CLAUDE)] {
@@ -1070,6 +1269,7 @@ async fn a_message_is_told_from_any_other_by_its_id() {
     let named = record::FirstMessage {
         text: "go on".to_owned(),
         id: MESSAGE.to_owned(),
+        written: None,
     };
     record::set_first_message(conn, row.id, Some(&named)).await.unwrap();
     assert_eq!(h.starts_again().await, 0);

@@ -3,7 +3,8 @@
 use codeg_history::segments::last_item;
 use codeg_protocol::agent::{
     AgentInstanceId, ConfigChoice, CredentialBinding, DispatchOutcome, Failure, FailureClass,
-    GoalAction, OptionApply, RequestAnswer, RequestId, StopReason, TurnId, UserBlock, ValueSource,
+    GoalAction, MoveMethod, MoveReason, OptionApply, RequestAnswer, RequestId, StopReason, TurnId,
+    UserBlock, ValueSource,
 };
 use sea_orm::ActiveModelTrait;
 use sea_orm::ActiveValue::Set;
@@ -15,7 +16,7 @@ use crate::acp::ext_launch::LaunchPurpose;
 use crate::acp::ext_permission::PermissionSettlement;
 use crate::acp::manager::{ConnectionManager, SpawnOutcome};
 use crate::acp::prompt_admission::PromptSource;
-use crate::acp::rewind::RewindTarget;
+use crate::acp::rewind::{RewindTarget, REASON_UNAVAILABLE};
 use crate::acp::turn_end_hold::{wait_until_settled, HoldOutcome, HoldTiming};
 use crate::acp::types::EventEnvelope;
 use crate::db::entities::conversation;
@@ -952,14 +953,145 @@ async fn what_came_before_the_last_change_is_neither_edited_nor_forked() {
         .fork_session(&db, id, None, None, Some(turn.turn_id.to_string()))
         .await
         .map(|_| ());
-    for refused in [edited, forked] {
-        let refused = refused.expect_err("not in its session").to_string();
-        assert!(refused.contains("last changed its agent"), "{refused}");
-    }
+    let edited = edited.expect_err("not in its session");
+    assert!(
+        matches!(&edited, AcpError::RewindRefused(reason) if reason == REASON_UNAVAILABLE),
+        "{edited}"
+    );
+    let forked = forked.expect_err("not in its session").to_string();
+    assert!(forked.contains("last changed its agent"), "{forked}");
     assert!(!driver.commands().iter().any(|command| matches!(
         command,
         FakeCommand::Rewind { .. } | FakeCommand::Fork { .. }
     )));
+}
+
+/// Without that message its agent would know nothing of what came before.
+#[tokio::test]
+async fn the_message_that_told_the_agent_the_past_is_neither_edited_nor_forked_before() {
+    let told = format!(
+        "This conversation continues from an earlier session (with Claude Code). {}\n\ngo on",
+        crate::moves::HANDOFF_FOOTER
+    );
+    // As the agent's history has it, and live: what Codeg sent, and what the user
+    // wrote.
+    let shown = [(told.as_str(), None), ("go on", Some("op-1"))];
+    for method in [MoveMethod::FreshWithHandoff, MoveMethod::ResumeWithHandoff] {
+        for (text, op_id) in shown {
+            let rig = Rig::new();
+            let db = fresh_in_memory_db().await;
+            let folder = seed_folder(&db, &rig.folder()).await;
+            let (live, driver) = rig.codex().await;
+            let id = live.connection_id.as_str();
+            rig.manager
+                .send_prompt_linked(&db, id, blocks("first"), Some(folder), None, None)
+                .await
+                .expect("sent, and its conversation created");
+            let turn = turn_of(&driver, 1).await;
+            let row = live.state.read().await.conversation_id.expect("linked");
+            let accounts = ["codex@work", "codex"];
+            add_move(&db.conn, row, 1, accounts, MoveStatus::Committed).await;
+
+            let boundary = ItemBody::SegmentBoundary {
+                from_instance: "codex@work".parse().unwrap(),
+                to_instance: AgentInstanceId::default_for(AgentType::Codex),
+                method,
+                reason: MoveReason::Manual,
+                because: None,
+                window: None,
+                model: None,
+            };
+            let mut items = vec![("s1:boundary", None, boundary)];
+            let mut say = |ids: [&'static str; 2],
+                           turn_id: &'static str,
+                           text: &str,
+                           op_id: Option<&str>| {
+                let message = ItemBody::UserMessage {
+                    source: UserMessageSource::Prompt,
+                    content: vec![UserBlock::Text {
+                        text: text.to_string(),
+                    }],
+                    op_id: op_id.map(str::to_string),
+                };
+                let reply = ItemBody::AssistantText {
+                    text: "Done.".to_string(),
+                };
+                items.push((ids[0], Some(turn_id), message));
+                items.push((ids[1], Some(turn_id), reply));
+            };
+            say(["s1:u1", "s1:a1"], "t-status", "/status", Some("op-0"));
+            let mut out_of_reach = vec![("s1:u1", "/status")];
+            if method == MoveMethod::ResumeWithHandoff {
+                say(["s1:u2", "s1:a2"], "t-typed", "in a terminal", None);
+                out_of_reach.push(("s1:u2", "in a terminal"));
+            }
+            say(["s1:u3", "s1:a3"], "t-told", text, op_id);
+            out_of_reach.push(("s1:u3", text));
+            // Steered into its turn, which an agent may only cut as a whole.
+            say(["s1:u4", "s1:a4"], "t-told", "and the docs", Some("op-2"));
+            out_of_reach.push(("s1:u4", "and the docs"));
+            say(["s1:u5", "s1:a5"], "t-after", "thanks", Some("op-3"));
+            let steps = items.into_iter().map(|(id, turn_id, body)| {
+                FakeStep::Emit(AgentEvent::ItemUpsert {
+                    item: Item {
+                        id: ItemId::new(id),
+                        turn_id: turn_id.map(TurnId::new),
+                        parent_id: None,
+                        status: ItemStatus::Completed,
+                        at: None,
+                        body,
+                    },
+                })
+            });
+            driver.play(steps.collect()).await;
+            end(&driver, turn).await;
+            settled(&live, 1).await;
+
+            let edit = |(item_id, text): (&str, &str)| {
+                let target = RewindTarget {
+                    item_id: item_id.to_string(),
+                    text: text.to_string(),
+                };
+                rig.manager.send_prompt_linked_rewinding(
+                    &db,
+                    id,
+                    blocks("again"),
+                    None,
+                    None,
+                    None,
+                    target,
+                )
+            };
+            for message in out_of_reach {
+                let refused = edit(message).await.map(|_| ()).expect_err(message.0);
+                assert!(
+                    matches!(&refused, AcpError::RewindRefused(why) if why == REASON_UNAVAILABLE),
+                    "{method:?}, {message:?}: {refused}"
+                );
+            }
+            let forked = rig
+                .manager
+                .fork_session(&db, id, None, None, Some("t-status".to_string()))
+                .await
+                .map(|_| ())
+                .expect_err("it would not have been told")
+                .to_string();
+            assert!(forked.contains("last changed its agent"), "{forked}");
+            let shell = live.hosted.shell();
+            let last = shell.last_item_of(&TurnId::new("t-told")).unwrap();
+            assert!(!shell.would_forget(&last, true), "a fork there keeps what it was told");
+            assert!(!driver.commands().iter().any(|command| matches!(
+                command,
+                FakeCommand::Rewind { .. } | FakeCommand::Fork { .. }
+            )));
+
+            edit(("s1:u5", "thanks")).await.expect("cut and sent");
+            let cut = driver.commands().iter().any(|command| {
+                matches!(command, FakeCommand::Rewind { before, .. } if before.as_str() == "s1:u5")
+            });
+            assert!(cut);
+        }
+    }
 }
 
 #[tokio::test]

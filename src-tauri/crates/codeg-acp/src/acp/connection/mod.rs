@@ -3856,6 +3856,9 @@ async fn run_conversation_loop(
                                         "[ACP][{conn_id}] Kimi Code is running a turn of its own; \
                                          sending the prompt again once it ends"
                                     );
+                                    if let Some(receipt) = receipt.as_ref() {
+                                        receipt.put_off();
+                                    }
                                     let since_send = std::mem::replace(
                                         &mut kimi_since_send,
                                         kimi_turn_ended.subscribe(),

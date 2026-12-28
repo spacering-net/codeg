@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use axum::{extract::Extension, routing::post, Json, Router};
 use codeg_protocol::agent::{
-    AgentInstanceId, ConversationSource, SwitchOption, SwitchStart, SwitchWhen,
+    AgentInstanceId, AgentSwitchOptions, AgentSwitchSettled, ConversationSource, SwitchOption,
+    SwitchStart, SwitchWhen,
 };
 use serde::Deserialize;
 
@@ -19,6 +20,8 @@ pub fn routes() -> Router {
         .route("/source_switch_options", post(source_switch_options))
         .route("/source_switch", post(source_switch))
         .route("/conversation_set_stays", post(conversation_set_stays))
+        .route("/agent_switch_options", post(agent_switch_options))
+        .route("/agent_switch_settle", post(agent_switch_settle))
 }
 
 #[derive(Deserialize)]
@@ -100,6 +103,36 @@ pub async fn conversation_set_stays(
         .map(Json)
 }
 
+pub async fn agent_switch_options(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ConversationParams>,
+) -> Result<Json<AgentSwitchOptions>, AppCommandError> {
+    commands::agent_switch_options_core(&state.connection_manager, params.conversation_id)
+        .await
+        .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSwitchSettleParams {
+    pub conversation_id: i32,
+    pub goes_on: bool,
+}
+
+pub async fn agent_switch_settle(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AgentSwitchSettleParams>,
+) -> Result<Json<AgentSwitchSettled>, AppCommandError> {
+    let AgentSwitchSettleParams {
+        conversation_id,
+        goes_on,
+    } = params;
+    let manager = &state.connection_manager;
+    commands::agent_switch_settle_core(manager, &state.db, conversation_id, goes_on)
+        .await
+        .map(Json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +160,15 @@ mod tests {
         }))
         .unwrap();
         assert_eq!((short.when, short.stop_background_work), (SwitchWhen::Now, None));
+    }
+
+    #[test]
+    fn the_word_on_a_switch_reads_as_the_clients_send_it() {
+        let params: AgentSwitchSettleParams = serde_json::from_value(serde_json::json!({
+            "conversationId": 7,
+            "goesOn": true
+        }))
+        .unwrap();
+        assert_eq!((params.conversation_id, params.goes_on), (7, true));
     }
 }

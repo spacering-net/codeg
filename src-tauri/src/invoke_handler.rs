@@ -1182,6 +1182,8 @@ mod conversation_source {
         crate::commands::conversation_source::source_switch_options,
         crate::commands::conversation_source::source_switch,
         crate::commands::conversation_source::conversation_set_stays,
+        crate::commands::conversation_source::agent_switch_options,
+        crate::commands::conversation_source::agent_switch_settle,
     }
 }
 

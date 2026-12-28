@@ -38,6 +38,18 @@ fn new_message_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// All the text of `message`.
+fn words_of(message: &[PromptInputBlock]) -> String {
+    let texts: Vec<&str> = message
+        .iter()
+        .filter_map(|block| match block {
+            PromptInputBlock::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    texts.join("\n")
+}
+
 /// What another agent is told first.
 pub(super) struct Opening {
     /// What tells the message from any other ([`super::First::text`]).
@@ -52,22 +64,23 @@ impl Opening {
         let id = id.map_or_else(new_message_id, str::to_owned);
         Self {
             tells: tells.to_owned(),
-            message: FirstMessage { text, id },
+            message: FirstMessage {
+                text,
+                id,
+                written: None,
+            },
         }
     }
 
     /// The first message of `opts`.
     pub(super) fn of(opts: &MoveOpts) -> Option<Self> {
         let message = opts.first_message.as_deref()?;
-        let texts: Vec<&str> = message
-            .iter()
-            .filter_map(|block| match block {
-                PromptInputBlock::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        let id = opts.first_message_id.as_deref();
-        Some(Self::new(first_text(message), texts.join("\n"), id))
+        let text = words_of(message);
+        let written = opts.first_written.as_deref().map(words_of);
+        let written = written.filter(|written| *written != text);
+        let mut opening = Self::new(first_text(message), text, opts.first_message_id.as_deref());
+        opening.message.written = written;
+        Some(opening)
     }
 
     /// It is for the CLI, which reads it only when nothing is ahead of it.

@@ -11,24 +11,34 @@ use async_trait::async_trait;
 use chrono::Utc;
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
-    AgentInstanceId, Carried, Failure, HandoffReason, Ineligible, LastRoute, MoveActor, MoveError,
-    MoveOutcome, MovePlan, MoveReason, OutReason, PickReason, RefuseReason, SwitchOption,
-    SwitchStart,
+    AgentInstanceId, AgentOption, AgentSwitchOptions, Carried, Failure, HandoffReason, Ineligible,
+    LastRoute, MoveActor, MoveError, MoveOutcome, MovePlan, MoveReason, OutReason, PickOutcome,
+    PickReason, RefuseReason, SwitchOption, SwitchStart,
 };
 use futures::future::join_all;
 
 use super::before;
 use super::picker::{self, ModelsThere, Standing};
 use super::{announce, announce_conversation_source, route};
-use crate::acp::account_moves::{opens_by_itself, source_of, AccountMoves, ModelNow, MODEL_OPTION};
+use crate::acp::account_moves::{
+    drop_mode, opens_by_itself, source_of, AccountMoves, ModelGoes, ModelNow, OneLook,
+    MODEL_OPTION,
+};
 use crate::acp::connection::session_host::SessionHost;
 use crate::acp::manager::ConnectionManager;
+use crate::acp::registry;
+use crate::acp::selection::selection_snapshot;
+use crate::agents::catalog::{self, PermissionLevel};
 use crate::app_error::AppCommandError;
 use crate::db::entities::conversation;
+use crate::db::error::DbError;
 use crate::db::service::conversation_source_service::{self, NextSource};
-use crate::db::service::{agent_instance_service, conversation_service, conversation_stop_service};
+use crate::db::service::{
+    agent_instance_service, agent_setting_service, conversation_service, conversation_stop_service,
+};
 use crate::driver::TurnRef;
 use crate::models::agent::AgentType;
+use crate::models::ConversationSelection;
 use crate::moves::{self, MoveOpts, OnModel};
 
 /// A change of a conversation's source.
@@ -46,9 +56,16 @@ pub struct SwitchRequest {
     pub expected_turn: Option<TurnRef>,
     /// What a new session is told first, and so isn't given with the
     /// conversation. With `expected_turn` it is sent right away, as the next
-    /// attempt of the held turn; without, the caller sends it next. `None`:
-    /// the conversation's next message isn't known yet.
+    /// attempt of the held turn; without, the caller sends it next. Another
+    /// agent is always sent it by the switch, which is only over when the agent
+    /// has it (`AccountMoves::hand`). `None`: the conversation's next message
+    /// isn't known yet.
     pub first_message: Option<Vec<PromptInputBlock>>,
+    /// The id `first_message` is sent under.
+    pub first_message_id: Option<String>,
+    /// What the user wrote, where an extension made `first_message` of it for
+    /// another agent.
+    pub first_written: Option<Vec<PromptInputBlock>>,
     /// Stop the background work still running, instead of refusing for it.
     pub stop_background: bool,
     /// What ended the turn that goes on there; by hand, the answer to its stop.
@@ -58,6 +75,10 @@ pub struct SwitchRequest {
     pub owner: Option<String>,
     /// What another agent starts with.
     pub start: SwitchStart,
+    /// What was picked for the next message (`Some(None)`: nothing) when the
+    /// switch was decided on: once something else is, it is
+    /// [`SwitchError::Stale`]. `None`: it goes there whatever is picked.
+    pub goes_by: Option<Option<NextSource>>,
 }
 
 impl SwitchRequest {
@@ -71,10 +92,13 @@ impl SwitchRequest {
             reason,
             expected_turn: None,
             first_message: None,
+            first_message_id: None,
+            first_written: None,
             stop_background: false,
             failure: None,
             owner: None,
             start: SwitchStart::default(),
+            goes_by: None,
         }
     }
 }
@@ -106,6 +130,11 @@ pub enum SwitchError {
     /// Something else happened to the conversation meanwhile.
     #[error("the conversation went on meanwhile")]
     Stale,
+    /// Another agent started in `mode`, which isn't known to ask at least as
+    /// much as the one before did, and nobody agreed to that. `None`: it
+    /// doesn't say which one it is in.
+    #[error("{}", mode_not_agreed(.mode.as_deref()))]
+    Mode { mode: Option<String> },
     #[error("{message}")]
     Failed {
         message: String,
@@ -114,6 +143,26 @@ pub enum SwitchError {
         /// The agent may have got the first message.
         sent: bool,
     },
+}
+
+fn mode_not_agreed(mode: Option<&str>) -> String {
+    match mode {
+        Some(mode) => format!(
+            "the agent starts in the mode {mode}, which may do more without asking than the one \
+             before"
+        ),
+        None => "the agent doesn't say what it does without asking".to_owned(),
+    }
+}
+
+/// Whether going on with `to` takes the conversation, which goes on with `on`
+/// now, to another agent or back from one: that ends its connection.
+pub(crate) fn changes_agent(
+    row: &conversation::Model,
+    on: &AgentInstanceId,
+    to: &AgentInstanceId,
+) -> bool {
+    on.kind() != to.kind() || row.agent_type != to.kind().as_wire()
 }
 
 /// Change a conversation's source. Never ends a stop itself: who moves the
@@ -183,6 +232,19 @@ pub async fn options(
     }
 }
 
+/// How the conversation would go on with each other agent that is turned on.
+/// Starts nothing.
+#[codeg_macros::boxed_async]
+pub async fn agent_options(
+    manager: &ConnectionManager,
+    conversation_id: i32,
+) -> Result<AgentSwitchOptions, AppCommandError> {
+    match manager.moves() {
+        Some(moves) => moves.agent_options(conversation_id).await,
+        None => Ok(AgentSwitchOptions::default()),
+    }
+}
+
 /// The model a conversation runs on, on other sources.
 pub struct ConversationModel {
     conversation_id: i32,
@@ -214,7 +276,7 @@ impl SwitchError {
         Self::failed("Codeg is still starting up")
     }
 
-    fn failed(message: impl ToString) -> Self {
+    pub(crate) fn failed(message: impl ToString) -> Self {
         Self::Failed {
             message: message.to_string(),
             failure: None,
@@ -260,6 +322,43 @@ impl From<MoveError> for SwitchError {
             Ineligible::Archived => Self::failed("the conversation is archived"),
             _ => Self::failed("the conversation can't be switched now"),
         }
+    }
+}
+
+/// What a conversation starts with on another agent.
+struct Begins {
+    /// The agent's value; `None`: whatever it starts new sessions with.
+    model: Option<String>,
+    /// Without a mode: none is known that does no more without asking.
+    start: SwitchStart,
+}
+
+/// How much the user lets an agent of `kind` do without asking, where they set
+/// that for the switch. A mode nobody knows the level of speaks for itself only.
+fn level_set(kind: AgentType, start: &SwitchStart) -> Option<PermissionLevel> {
+    let mode = start.mode.as_deref();
+    catalog::record(kind)
+        .and_then(|record| record.level_in(mode, &start.options))
+        .or(mode.map(|_| PermissionLevel::Ask))
+}
+
+/// Whether the conversation of `row` may come back to its agent, in the mode it
+/// was left in, from another one that does `level` without asking: that is to be
+/// no more than there, unless the user said that any will do.
+fn may_come_back(
+    row: &conversation::Model,
+    start: &SwitchStart,
+    level: PermissionLevel,
+) -> Result<(), SwitchError> {
+    if level == PermissionLevel::Full || start.unlisted_ok {
+        return Ok(());
+    }
+    let left = ConversationSelection::parse(row.selector_state.as_deref()).unwrap_or_default();
+    let does = catalog::record(source_of(row)?.kind())
+        .and_then(|record| record.level_in(left.mode_id.as_deref(), &left.config_values));
+    match does {
+        Some(does) if does <= level => Ok(()),
+        _ => Err(SwitchError::Mode { mode: left.mode_id }),
     }
 }
 
@@ -380,39 +479,62 @@ impl AccountMoves {
             reason,
             expected_turn,
             first_message,
+            first_message_id,
+            first_written,
             stop_background,
             failure,
             owner,
             start,
+            goes_by,
         } = request;
         let conn = &self.db.conn;
-        if let Some((_, host)) = self.hosting(conversation_id).await {
+        let row = self.row(conversation_id).await?;
+        let on = source_of(&row)?;
+        let in_use = self.in_use(&row).await?;
+        let leaves = changes_agent(&row, &in_use, &to);
+        let mut unopened = None;
+        if let Some((live, host)) = self.hosting(conversation_id).await {
             // Its model is the session's own only from then on. One that hasn't
             // opened can't let go of anything: what asked would wait for the
             // answer it waits for, and the conversation with it.
             let opened = opens_by_itself(&host).await;
             if !opened && host.shell().close_cause().is_none() {
-                return Err(SwitchError::NotOpen);
+                if !leaves {
+                    return Err(SwitchError::NotOpen);
+                }
+                unopened = Some((live, host));
             }
         }
-        let row = self.row(conversation_id).await?;
-        let on = source_of(&row)?;
-        let folder = Some(row.folder_id);
-        match picker::gone(&self.db, &self.data_dir, &to, folder).await {
-            Ok(None) => {}
-            Ok(Some(because)) => return Err(SwitchError::Gone(because)),
-            Err(error) => return Err(SwitchError::failed(error)),
-        }
-        if self.accounts.readiness(&to).0 == Standing::SignedOut {
-            return Err(SwitchError::Gone(OutReason::SignedOut));
-        }
+        self.can_take(&to, Some(row.folder_id)).await?;
 
         let same = to == on;
+        let another = leaves && !same;
         let changed = same && self.leads_elsewhere(conversation_id, &on).await;
-        let in_use = self.in_use(&row).await?;
         let now = self.model_now(conversation_id, &in_use).await;
+        let picked = model.filter(|model| !model.is_empty());
+        // How much its agent does without asking, and may do there.
+        let level = if leaves {
+            self.level_now(&row, &in_use).await
+        } else {
+            PermissionLevel::Ask
+        };
+        let set = level_set(to.kind(), &start);
+        if leaves && same && set.is_none() {
+            may_come_back(&row, &start, level)?;
+        }
+        let may = set.unwrap_or(level);
+        let mut start = start;
         let goes = if same && !changed {
             None
+        } else if another {
+            // It has models of its own.
+            let begins = self.begins_there(conversation_id, &to, level, start).await;
+            let begins = begins.map_err(SwitchError::failed)?;
+            start = begins.start;
+            Some(ModelGoes {
+                value: begins.model,
+                same: false,
+            })
         } else {
             Some(self.model_on(conversation_id, &now, &to).await)
         };
@@ -421,7 +543,6 @@ impl AccountMoves {
             Some(goes) => goes.value.clone().filter(|_| goes.same),
             None => now.value.clone(),
         };
-        let picked = model.filter(|model| !model.is_empty());
         let on_model = match (&picked, goes) {
             (Some(model), _) => OnModel::Only(model.clone()),
             (None, Some(goes)) => OnModel::Choice(goes.value),
@@ -459,29 +580,37 @@ impl AccountMoves {
             expected_turn,
             stop_background,
             first_message,
+            first_message_id,
+            first_written,
             outdated,
             because,
             failure,
             from_model: now.value,
             other_model: opened.clone().filter(|model| kept.as_ref() != Some(model)),
             model: on_model,
-            start: start.clone(),
+            start,
+            goes_by,
             owner,
             ..MoveOpts::new(move_reason)
         };
-        let outcome = moves::continue_under(conn, self, conversation_id, &to, opts).await?;
+        let outcome = if leaves {
+            self.change_agent(&row, &to, may, unopened, opts).await?
+        } else {
+            moves::continue_under(conn, self, conversation_id, &to, opts).await?
+        };
 
         if !same {
             self.may_go_back(conversation_id);
         }
         if reason.by_hand() {
-            let kept = if outcome.pending {
+            let kept = if leaves {
+                // The move has seen to what it went by. Anything else was picked
+                // since, or is for a message of the user's.
+                Ok(())
+            } else if outcome.pending {
                 // It is on it once the next message went out there. The pick
                 // outlives the connection that waits for that.
-                let pick = NextSource {
-                    start,
-                    ..NextSource::new(to.clone(), picked)
-                };
+                let pick = NextSource::new(to.clone(), picked);
                 conversation_source_service::set_next(conn, conversation_id, Some(&pick)).await
             } else if let Some(next) = next {
                 conversation_source_service::clear_next(conn, conversation_id, &next)
@@ -502,6 +631,22 @@ impl AccountMoves {
         }
         announce_conversation_source(&self.emitter, conversation_id);
         Ok(self.switched(conversation_id, outcome, opened).await)
+    }
+
+    /// Whether `to` can be used in the folder at all.
+    pub(crate) async fn can_take(
+        &self,
+        to: &AgentInstanceId,
+        folder_id: Option<i32>,
+    ) -> Result<(), SwitchError> {
+        let gone = picker::gone(&self.db, &self.data_dir, to, folder_id).await;
+        if let Some(because) = gone.map_err(SwitchError::failed)? {
+            return Err(SwitchError::Gone(because));
+        }
+        if self.accounts.readiness(to).0 == Standing::SignedOut {
+            return Err(SwitchError::Gone(OutReason::SignedOut));
+        }
+        Ok(())
     }
 
     async fn carry_less(
@@ -584,6 +729,145 @@ impl AccountMoves {
             tracing::warn!(target: "codeg_lib::sources::switch",
                 conversation_id, %error, "the conversation's model wasn't saved");
         }
+    }
+
+    /// How much the conversation's agent does without asking, on `on`: in the
+    /// mode picked for the next message, else the one it is in. One nobody can
+    /// tell counts as asking, and so does one that asks nothing which the user
+    /// didn't pick in Codeg: what the agent's own settings come to may leave out
+    /// what they say beside it.
+    async fn level_now(&self, row: &conversation::Model, on: &AgentInstanceId) -> PermissionLevel {
+        let open = self
+            .hosting(row.id)
+            .await
+            .filter(|(_, host)| host.is_open() && host.launch().instance.kind() == on.kind());
+        let selection = match open {
+            Some((live, _)) => selection_snapshot(&*live.state.read().await),
+            // The session is opened in what is saved.
+            None => ConversationSelection::parse(row.selector_state.as_deref()).unwrap_or_default(),
+        };
+        let next = selection.composer_mode_id.as_deref();
+        let (mode, picked) = (
+            next.or(selection.mode_id.as_deref()),
+            next.or(selection.picked_mode.as_deref()),
+        );
+        let level = catalog::record(on.kind()).and_then(|record| {
+            let level = record.level_in(mode, &selection.config_values)?;
+            let theirs = picked.and_then(|picked| record.permission_level(picked));
+            (level < PermissionLevel::Full || theirs == Some(level)).then_some(level)
+        });
+        level.unwrap_or(PermissionLevel::Ask)
+    }
+
+    /// What the conversation starts with on `to`, another agent's: what was
+    /// picked (`start`), else what it last had there, in a mode that does no
+    /// more without asking than `level`.
+    async fn begins_there(
+        &self,
+        conversation_id: i32,
+        to: &AgentInstanceId,
+        level: PermissionLevel,
+        start: SwitchStart,
+    ) -> Result<Begins, DbError> {
+        let conn = &self.db.conn;
+        let had = conversation_source_service::last_had(conn, conversation_id, to.kind()).await?;
+        let (selection, model) = had.unwrap_or_default();
+        let record = catalog::record(to.kind());
+        let mut options = selection.config_values;
+        options.remove(MODEL_OPTION);
+        drop_mode(to.kind(), &mut options);
+        options.extend(start.options);
+        let within = || Some(record?.mode_within(level)?.to_owned());
+        Ok(Begins {
+            model,
+            start: SwitchStart {
+                mode: start.mode.or_else(within),
+                unlisted_ok: start.unlisted_ok,
+                options,
+            },
+        })
+    }
+
+    async fn agent_options(
+        &self,
+        conversation_id: i32,
+    ) -> Result<AgentSwitchOptions, AppCommandError> {
+        let conn = &self.db.conn;
+        let unknown = |error: MoveError| AppCommandError::task_execution_failed(error.to_string());
+        let row = self.row(conversation_id).await.map_err(unknown)?;
+        if let Some(refused) = conversation_source_service::cannot_switch(conn, &row).await? {
+            return Ok(AgentSwitchOptions {
+                refused: Some(refused),
+                agents: Vec::new(),
+            });
+        }
+        let on = self.in_use(&row).await.map_err(unknown)?;
+        let level = self.level_now(&row, &on).await;
+        let look = OneLook::new(self);
+        let there = registry::all_acp_agents();
+        let mut agents = Vec::new();
+        for setting in agent_setting_service::list(conn).await? {
+            let kind = serde_json::from_str::<AgentType>(&setting.agent_type).ok();
+            let other = kind.filter(|kind| *kind != on.kind() && there.contains(kind));
+            if let Some(kind) = other.filter(|_| setting.enabled) {
+                agents.push(self.agent_option(&row, kind, level, &look).await?);
+            }
+        }
+        Ok(AgentSwitchOptions {
+            refused: None,
+            agents,
+        })
+    }
+
+    /// How the conversation, whose agent does `level` without asking, would go
+    /// on with `agent`.
+    async fn agent_option(
+        &self,
+        row: &conversation::Model,
+        agent: AgentType,
+        level: PermissionLevel,
+        look: &OneLook<'_>,
+    ) -> Result<AgentOption, AppCommandError> {
+        let (db, conn) = (&self.db, &self.db.conn);
+        let picked = picker::preview(db, &self.data_dir, agent, Some(row.folder_id)).await?;
+        let instance = match picked {
+            PickOutcome::Picked(picked) => picked.instance,
+            _ => {
+                return Ok(AgentOption {
+                    agent,
+                    instance: None,
+                    carried: None,
+                    start: SwitchStart::default(),
+                    model: None,
+                    asks_mode: false,
+                })
+            }
+        };
+        let begins = self
+            .begins_there(row.id, &instance, level, SwitchStart::default())
+            .await?;
+        let model = match begins.model {
+            Some(model) => Some(model),
+            None => agent_instance_service::get_row(conn, &instance)
+                .await?
+                .and_then(|row| row.default_model),
+        };
+        let carried = if before::has_session(row) {
+            let on_model = OnModel::Choice(model.clone());
+            let plan = moves::move_plan(conn, look, row.id, &instance, &on_model).await;
+            plan.ok().as_ref().and_then(carried_in)
+        } else {
+            // There is nothing to leave behind.
+            Some(Carried::Native)
+        };
+        Ok(AgentOption {
+            agent,
+            instance: Some(instance),
+            carried,
+            asks_mode: begins.start.mode.is_none() && level < PermissionLevel::Full,
+            start: begins.start,
+            model,
+        })
     }
 
     async fn options(

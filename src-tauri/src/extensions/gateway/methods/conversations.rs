@@ -848,6 +848,7 @@ fn launch_selection(model: Option<String>, mode: Option<String>) -> Option<Conve
     Some(ConversationSelection {
         mode_id: mode,
         composer_mode_id: None,
+        picked_mode: None,
         config_values,
     })
 }

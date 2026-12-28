@@ -1,9 +1,11 @@
 //! The source a conversation runs on, and changing it: the menu beside the
-//! model's, over `sources::switch`.
+//! model's, over `sources::switch`. Another agent's is only noted here, for the
+//! user's next message (`sources::another_agent`).
 
 use codeg_protocol::agent::{
-    AgentInstanceId, ConversationSettings, ConversationSource, MoveError, NextPick, PickReason,
-    SwitchOption, SwitchStart, SwitchWhen,
+    AgentInstanceId, AgentSwitchOptions, AgentSwitchSettled, CannotSwitch, ConversationSettings,
+    ConversationSource, MoveError, NextPick, PickReason, SettledMessage, SwitchOption, SwitchStart,
+    SwitchWhen,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -19,7 +21,7 @@ use crate::db::service::conversation_source_service::{self, NextSource};
 use crate::db::AppDatabase;
 use crate::models::ConversationSelection;
 use crate::moves;
-use crate::sources::before::{gone, has_session};
+use crate::sources::before::{gone, has_session, SourceError};
 use crate::sources::stops::{self, MenuPick};
 use crate::sources::switch::{self, SwitchError, SwitchRequest};
 use crate::sources::{announce, announce_conversation_source, picker, route};
@@ -32,6 +34,12 @@ fn failed(error: MoveError) -> AppCommandError {
 fn not_switched(to: &AgentInstanceId, message: String) -> AppCommandError {
     let params = serde_json::json!({ "to": to, "message": message });
     AppCommandError::new(AppErrorCode::SourceNotSwitched, message).with_params(params)
+}
+
+fn is_busy(tasks: Vec<String>) -> AppCommandError {
+    let params = serde_json::json!({ "tasks": tasks });
+    let message = SwitchError::Busy { tasks }.to_string();
+    AppCommandError::new(AppErrorCode::SourceBusy, message).with_params(params)
 }
 
 async fn row_of(
@@ -76,7 +84,17 @@ pub async fn conversation_source_get_core(
     conversation_id: i32,
 ) -> Result<ConversationSource, AppCommandError> {
     let row = row_of(&db.conn, conversation_id).await?;
+    let home = source_of(&row).map_err(failed)?;
     let instance = in_use(manager, &db.conn, &row).await?;
+    let changing = manager
+        .moves()
+        .is_some_and(|moves| moves.is_changing(conversation_id));
+    let unsettled = if changing {
+        // Its message is on the way: that is soon known.
+        None
+    } else {
+        conversation_source_service::unsettled(&db.conn, conversation_id).await?
+    };
     let remembered = conversation_source_service::get(&db.conn, conversation_id).await?;
     let next = remembered
         .as_ref()
@@ -87,7 +105,7 @@ pub async fn conversation_source_get_core(
             model: next.model,
             start: next.start,
         });
-    let reason = if has_session(&row) && source_of(&row).map_err(failed)? != instance {
+    let reason = if has_session(&row) && home != instance {
         // Only a pick by hand waits for the next message.
         Some(PickReason::ByHand)
     } else {
@@ -101,6 +119,9 @@ pub async fn conversation_source_get_core(
         }
         None => None,
     };
+    // Another agent's say nothing of this one, until the conversation is its.
+    let selection = ConversationSelection::parse(row.selector_state.as_deref())
+        .filter(|_| home.kind() == instance.kind());
     Ok(ConversationSource {
         conversation_id,
         instance,
@@ -108,14 +129,12 @@ pub async fn conversation_source_get_core(
         reason,
         stays: row.instance_pinned,
         gone,
-        settings: ConversationSelection::parse(row.selector_state.as_deref()).map(|selection| {
-            ConversationSettings {
-                mode: selection.mode_id,
-                next_mode: selection.composer_mode_id,
-                options: selection.config_values,
-            }
+        settings: selection.map(|selection| ConversationSettings {
+            mode: selection.mode_id,
+            next_mode: selection.composer_mode_id,
+            options: selection.config_values,
         }),
-        unsettled: None,
+        unsettled,
     })
 }
 
@@ -147,6 +166,16 @@ pub async fn source_switch_options_core(
         .filter(|id| on != own || Some(id) != same.as_ref())
         .collect();
     switch::options(manager, conversation_id, &targets).await
+}
+
+/// How the conversation would go on with each other agent that is turned on, in
+/// the order of the agents list.
+#[codeg_macros::boxed_async]
+pub async fn agent_switch_options_core(
+    manager: &ConnectionManager,
+    conversation_id: i32,
+) -> Result<AgentSwitchOptions, AppCommandError> {
+    switch::agent_options(manager, conversation_id).await
 }
 
 /// The model to use on `to` from now on for the one it lacks, when that is what
@@ -185,10 +214,74 @@ async fn keep_instead(
     }
 }
 
+/// Note `next`, another agent's source, for the user's next message: until that
+/// goes out nothing changes. The agent the conversation of `row` is with takes
+/// back the pick of another one. No lock: a switch that is at work looks at the
+/// pick once more before it sends anything.
+async fn pick_agent(
+    moves: &AccountMoves,
+    row: &conversation::Model,
+    on: &AgentInstanceId,
+    next: NextSource,
+) -> Result<(), AppCommandError> {
+    let (conn, id, to) = (&moves.db.conn, row.id, &next.instance);
+    let picked = moves.next(id).await;
+    if to == on && picked.as_ref().is_some_and(|picked| picked.instance == *to) {
+        // It waits there for that message already.
+        return Ok(());
+    }
+    let home = source_of(row).map_err(failed)?;
+    let next = if has_session(row) && home == *to && on.kind() == to.kind() {
+        None
+    } else {
+        // From another agent it always may go back to its own with its next message.
+        let goes_back = has_session(row) && home.kind() == to.kind();
+        let refused = if goes_back {
+            None
+        } else {
+            conversation_source_service::cannot_switch(conn, row).await?
+        };
+        match refused {
+            None => {}
+            Some(CannotSwitch::SubAgent) => {
+                return Err(AppCommandError::invalid_input(
+                    "a subagent's conversation goes with its parent",
+                ))
+            }
+            Some(CannotSwitch::Assistant) => {
+                return Err(AppCommandError::invalid_input(
+                    "an assistant's profile says which agent it runs on",
+                ))
+            }
+            Some(_) => {
+                return Err(AppCommandError::invalid_input(
+                    "work that goes on by itself keeps its agent until it is over",
+                ))
+            }
+        }
+        let folder = Some(row.folder_id);
+        if let Some(because) = picker::gone(&moves.db, &moves.data_dir, to, folder).await? {
+            return Err(not_switched(to, format!("the connection {}", gone(&because))));
+        }
+        if on.kind() != to.kind() {
+            let tasks = moves.at_work(id).await;
+            if !next.may_end(&tasks) {
+                return Err(is_busy(tasks));
+            }
+        }
+        Some(next)
+    };
+    if picked != next {
+        conversation_source_service::set_next(conn, id, next.as_ref()).await?;
+        announce_conversation_source(&moves.emitter, id);
+    }
+    Ok(())
+}
+
 /// Have the conversation go on with `to`: at once, or with its next message
 /// while a turn runs or before its first one. One that is stopped goes on as
 /// its card would have it. The source it is on takes back what was picked for
-/// the next one.
+/// the next one. Another agent's always waits for the user's next message.
 #[allow(clippy::too_many_arguments)]
 #[codeg_macros::boxed_async]
 pub async fn source_switch_core(
@@ -206,21 +299,40 @@ pub async fn source_switch_core(
     let moves = manager.moves().ok_or_else(|| {
         AppCommandError::task_execution_failed("Codeg is still starting up".to_owned())
     })?;
+    let model = model.filter(|model| !model.is_empty());
+    let next = NextSource {
+        start: start.clone(),
+        // What the user agrees to end is what runs now.
+        stops_work: match stop_background_work {
+            true => moves.at_work(conversation_id).await,
+            false => Vec::new(),
+        },
+        ..NextSource::new(to.clone(), model.clone())
+    };
+    let sent = conversation_source_service::unsettled(conn, conversation_id).await?;
+    // While a message is on its way to another agent, what is picked is for the one
+    // after it.
+    if sent.is_some() && !moves.is_changing(conversation_id) {
+        // Nobody knows whether it arrived, unless that was just found out.
+        drop(moves::decision_lock(conversation_id).lock().await);
+        let sent = conversation_source_service::unsettled(conn, conversation_id).await?;
+        if let Some(to) = sent {
+            return Err(SourceError::Unsettled { to }.into());
+        }
+    }
     let row = row_of(conn, conversation_id).await?;
-    if row.agent_type != to.kind().as_wire() {
-        return Err(AppCommandError::invalid_input(format!(
-            "{to} is not a connection of this conversation's agent"
-        )));
+    let on = in_use(manager, conn, &row).await?;
+    if switch::changes_agent(&row, &on, &to) || moves.is_changing(conversation_id) {
+        pick_agent(&moves, &row, &on, next).await?;
+        return conversation_source_get_core(manager, db, conversation_id).await;
     }
     if row.kind == ConversationKind::Delegate {
         return Err(AppCommandError::invalid_input(
             "a subagent's conversation goes with its parent",
         ));
     }
-    let model = model.filter(|model| !model.is_empty());
     if when == SwitchWhen::Now {
         // Before the lock, which opening the conversation again takes.
-        let on = in_use(manager, conn, &row).await?;
         let instead = instead_of(&moves, conversation_id, &on, &to, model.as_ref()).await;
         let picked =
             stops::picked(conversation_id, &to, model.clone(), stop_background_work).await?;
@@ -237,6 +349,12 @@ pub async fn source_switch_core(
     let deciding = lock.lock().await;
     let row = row_of(conn, conversation_id).await?;
     let on = in_use(manager, conn, &row).await?;
+    if switch::changes_agent(&row, &on, &to) {
+        // It went to another agent meanwhile.
+        drop(deciding);
+        pick_agent(&moves, &row, &on, next).await?;
+        return conversation_source_get_core(manager, db, conversation_id).await;
+    }
     if to == on {
         let picked = moves.next(conversation_id).await.map(|next| next.instance);
         // What waits there for the next message stays picked. So does what a
@@ -263,39 +381,73 @@ pub async fn source_switch_core(
     let mut switched = false;
     if when == SwitchWhen::Now && has_session(&row) && !running {
         let request = SwitchRequest {
-            model: model.clone(),
+            model,
             stop_background: stop_background_work,
-            start: start.clone(),
+            start,
             ..SwitchRequest::new(conversation_id, to.clone(), PickReason::ByHand)
         };
         match switch::switch(manager, request).await {
             Ok(_) => switched = true,
             // One began meanwhile, or it waits for an answer first.
             Err(SwitchError::TurnRunning | SwitchError::NotOpen) => {}
-            Err(SwitchError::Busy { tasks }) => {
-                let message = SwitchError::Busy {
-                    tasks: tasks.clone(),
-                }
-                .to_string();
-                let params = serde_json::json!({ "tasks": tasks });
-                return Err(AppCommandError::new(AppErrorCode::SourceBusy, message)
-                    .with_params(params));
-            }
+            Err(SwitchError::Busy { tasks }) => return Err(is_busy(tasks)),
             Err(error) => return Err(not_switched(&to, error.to_string())),
         }
     }
     if !switched {
-        let next = NextSource {
-            start,
-            stops_work: stop_background_work,
-            ..NextSource::new(to.clone(), model)
-        };
         conversation_source_service::set_next(conn, conversation_id, Some(&next)).await?;
         announce_conversation_source(emitter, conversation_id);
     }
     drop(deciding);
     keep_instead(conn, emitter, &to, instead).await;
     conversation_source_get_core(manager, db, conversation_id).await
+}
+
+/// The user's word on a message to another agent nobody knows the fate of
+/// (`ConversationSource::unsettled`): the conversation goes on there
+/// (`goes_on`), or with the agent it was with, and is opened with that one. The
+/// request that took the message back has it in its answer.
+#[codeg_macros::boxed_async]
+pub async fn agent_switch_settle_core(
+    manager: &ConnectionManager,
+    db: &AppDatabase,
+    conversation_id: i32,
+    goes_on: bool,
+) -> Result<AgentSwitchSettled, AppCommandError> {
+    let moves = manager.moves().ok_or_else(|| {
+        AppCommandError::task_execution_failed("Codeg is still starting up".to_owned())
+    })?;
+    // On a task of its own: a client that goes away in the middle leaves nothing
+    // half done.
+    let settled = tokio::spawn(async move {
+        let lock = moves::decision_lock(conversation_id);
+        let _deciding = lock.lock().await;
+        let conn = &moves.db.conn;
+        let pending = conversation_source_service::pending_move(conn, conversation_id).await?;
+        let Some(pending) = pending else {
+            // Someone else said so already.
+            return Ok(None);
+        };
+        if conversation_source_service::unsettled_by(conn, &pending).await?.is_none() {
+            return Ok(None);
+        }
+        moves
+            .settle_change(conversation_id, goes_on)
+            .await
+            .map_err(failed)?;
+        let text = pending.first_written.or(pending.first_message);
+        let sent = pending.first_message_id.zip(text);
+        let message = sent.filter(|_| !goes_on).map(|(id, text)| SettledMessage {
+            id,
+            text: moves::without_handoff(&text).to_owned(),
+        });
+        Ok::<_, AppCommandError>(message)
+    });
+    let message = settled.await.map_err(|error| {
+        AppCommandError::task_execution_failed(format!("settling the switch stopped: {error}"))
+    })??;
+    let source = conversation_source_get_core(manager, db, conversation_id).await?;
+    Ok(AgentSwitchSettled { source, message })
 }
 
 /// "Don't switch this conversation automatically", and its undoing. No
@@ -379,4 +531,24 @@ pub async fn conversation_set_stays(
     app: tauri::AppHandle,
 ) -> Result<(), AppCommandError> {
     conversation_set_stays_core(&db, &EventEmitter::from_app(&app), conversation_id, stays).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn agent_switch_options(
+    conversation_id: i32,
+    manager: tauri::State<'_, ConnectionManager>,
+) -> Result<AgentSwitchOptions, AppCommandError> {
+    agent_switch_options_core(&manager, conversation_id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn agent_switch_settle(
+    conversation_id: i32,
+    goes_on: bool,
+    manager: tauri::State<'_, ConnectionManager>,
+    db: tauri::State<'_, AppDatabase>,
+) -> Result<AgentSwitchSettled, AppCommandError> {
+    agent_switch_settle_core(&manager, &db, conversation_id, goes_on).await
 }

@@ -412,7 +412,8 @@ impl Tracker {
         let id = envelope.connection_id.as_str();
         if let AcpEvent::StatusChanged {
             status: ConnectionStatus::Disconnected,
-        } = &envelope.payload
+        }
+        | AcpEvent::ConnectionReplaced { .. } = &envelope.payload
         {
             self.connections.remove(id);
             return None;

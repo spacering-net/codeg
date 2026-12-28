@@ -332,9 +332,9 @@ async fn the_loop_s_turns_are_the_transcript_s() {
 
 /// A receipt that records what the connection told it, refusing the send
 /// when `refuse`.
-struct RecordingReceipt {
+pub(super) struct RecordingReceipt {
     refuse: bool,
-    log: std::sync::Mutex<Vec<String>>,
+    pub(super) log: std::sync::Mutex<Vec<String>>,
 }
 
 #[async_trait::async_trait]
@@ -354,9 +354,13 @@ impl crate::acp::prompt_receipt::PromptReceiptSink for RecordingReceipt {
             .unwrap()
             .push(format!("received {op_id} {}", via.as_str()));
     }
+
+    fn put_off(&self) {
+        self.log.lock().unwrap().push("put off".to_owned());
+    }
 }
 
-fn recording_receipt(
+pub(super) fn recording_receipt(
     refuse: bool,
 ) -> (Arc<RecordingReceipt>, crate::acp::prompt_receipt::PromptReceipt) {
     let sink = Arc::new(RecordingReceipt {

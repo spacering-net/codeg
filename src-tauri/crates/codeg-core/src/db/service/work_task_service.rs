@@ -2857,6 +2857,7 @@ pub async fn freeze_outgoing_task_conversation<C: ConnectionTrait>(
     let (agent, mode_id, config_values) = resolve_agent_config(txn, task.folder_id, &cfg).await?;
     let selection = if agent.as_deref().map(agent_pick_kind) == Some(conv.agent_type.as_str()) {
         crate::models::ConversationSelection {
+            picked_mode: mode_id.clone(),
             mode_id,
             composer_mode_id: None,
             config_values,

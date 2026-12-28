@@ -1914,12 +1914,16 @@ impl<'a> Host<'a> {
                                 // Before the caller hears of it: its session
                                 // is known by then.
                                 shell.published.fed().await;
-                                let composer_mode_id = state.read().await.composer_mode_id.clone();
+                                let (composer_mode_id, picked_mode) = {
+                                    let state = state.read().await;
+                                    (state.composer_mode_id.clone(), state.picked_mode.clone())
+                                };
                                 let _ = reply.send(Ok(ForkProtocolResult {
                                     forked_session_id: session_id.clone(),
                                     original_session_id,
                                     inherited_selection: ConversationSelection {
                                         composer_mode_id,
+                                        picked_mode,
                                         ..selection
                                     },
                                 }));

@@ -23,6 +23,7 @@ use super::testing::{
 use super::{MenuPick, CONTINUATION_MESSAGE, RESET_MESSAGE};
 use crate::db::service::agent_instance_service::{self, InstancePatch, NewInstance};
 use crate::db::service::agent_setting_service::{self, ProviderBindingColumns};
+use crate::db::service::conversation_source_service::{self, NextSource};
 use crate::db::service::model_provider_service;
 use crate::models::agent::AgentType;
 use crate::models::model_provider::ProviderProtocol;
@@ -695,6 +696,30 @@ async fn an_answer_that_may_have_arrived_is_not_carried_out_again() {
     live.ends_with(&failure).await;
 }
 
+/// It got as far as the agent: that the source is down is no longer what is
+/// known of it.
+#[tokio::test]
+async fn a_source_that_may_have_got_the_message_is_not_passed_over() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    let goes_down = |sent| SwitchError::Failed {
+        message: "it broke off".to_owned(),
+        failure: Some(Box::new(down())),
+        sent,
+    };
+    let live = stage.open(ONE).await;
+    live.plays([Play::Fails(limit(None))]);
+    live.say("fix it");
+    let stop = stage.asks(&live).await;
+    stage.script().refusals.extend([goes_down(true)]);
+    assert!(!stage.answer(&stop, switch(TWO)).await.done);
+    assert_eq!(why_out(&stage, TWO).await, None);
+
+    let again = stage.asks(&live).await;
+    stage.script().refusals.extend([goes_down(false)]);
+    assert!(!stage.answer(&again, switch(TWO)).await.done);
+    assert_eq!(why_out(&stage, TWO).await, Some(OutReason::ServiceDown));
+}
+
 #[tokio::test]
 async fn an_answer_that_breaks_off_can_be_given_again() {
     let stage = Stage::new(&[ONE, TWO]).await;
@@ -782,6 +807,149 @@ async fn only_an_answer_that_was_carried_out_is_remembered() {
     assert_eq!(live.end().await, went_well(2));
     stage.is_over(&live).await;
     assert_eq!(when_out().await, WhenOut::SwitchInOrder);
+}
+
+// ── Another agent ───────────────────────────────────────────────────────
+
+/// A source of an agent the conversations aren't with.
+async fn elsewhere(stage: &Stage) -> AgentInstanceId {
+    sources::add(&stage.db, AgentType::Codex, "stops-elsewhere").await
+}
+
+/// The user's next message takes the conversation there, not the one that
+/// stopped.
+#[tokio::test]
+async fn an_agent_picked_for_the_next_message_does_not_take_over() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    let next = NextSource::new(elsewhere(&stage).await, None);
+    let live = stage.open(ONE).await;
+    conversation_source_service::set_next(&stage.db.conn, live.conversation_id, Some(&next))
+        .await
+        .unwrap();
+    live.plays([Play::Fails(limit(None))]);
+    live.say("fix it");
+    stage.asks(&live).await;
+    assert!(stage.script().switches.is_empty());
+    assert!(stage.has_next(&live).await);
+
+    // The rules stay with the agent it is with.
+    stage.when_out(WhenOut::SwitchInOrder).await;
+    let live = stage.open(ONE).await;
+    conversation_source_service::set_next(&stage.db.conn, live.conversation_id, Some(&next))
+        .await
+        .unwrap();
+    live.plays([Play::Fails(limit(None))]);
+    live.say("fix it");
+    assert_eq!(live.end().await, went_well(2));
+    assert_eq!(stage.on(&live).await, id(TWO));
+    assert!(stage.has_next(&live).await);
+    assert!(stage.script().sent_away.is_empty());
+}
+
+/// The turn that stopped ends as it did, and its message goes there, once.
+/// That is no rule for the next time.
+#[tokio::test]
+async fn an_answer_can_take_it_to_another_agent() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    let when_out = || async {
+        let policy = agent_instance_service::policy_of(&stage.db.conn, KIND).await;
+        policy.unwrap().when_out
+    };
+    let before = when_out().await;
+    let to = NextSource {
+        start: SwitchStart {
+            mode: Some("read-only".to_owned()),
+            ..SwitchStart::default()
+        },
+        ..NextSource::new(elsewhere(&stage).await, Some("gpt".to_owned()))
+    };
+    let failure = limit(None);
+    let live = stage.open(ONE).await;
+    live.plays([Play::Fails(failure.clone())]);
+    live.say("fix it");
+    let stop = stage.asks(&live).await;
+    let action = StopAction::Switch {
+        to: to.instance.clone(),
+        model: to.model.clone(),
+        stop_background_work: false,
+        start: to.start.clone(),
+    };
+    assert!(stage.answer_all(&stop, action, true, Vec::new()).await[0].done);
+    live.ends_with(&failure).await;
+    stage.is_over(&live).await;
+    assert_eq!(live.sent().len(), 1);
+    let there = stage.live(live.conversation_id).expect("it is open");
+    assert_eq!(there.end().await, went_well(1));
+    assert_eq!(there.said(), [(to.instance.clone(), "fix it".to_owned())]);
+    assert_eq!(stage.script().sent_away, [(to, None, "fix it".to_owned())]);
+    assert!(stage.script().switches.is_empty());
+    assert_eq!(when_out().await, before);
+}
+
+/// It waits for what runs in the background, and a pick made meanwhile is newer.
+#[tokio::test]
+async fn an_answer_goes_by_what_was_picked_when_it_was_given() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    let pick = |id: i32, next: Option<NextSource>| {
+        let conn = stage.db.conn.clone();
+        async move {
+            conversation_source_service::set_next(&conn, id, next.as_ref())
+                .await
+                .unwrap()
+        }
+    };
+    let to = NextSource::new(elsewhere(&stage).await, None);
+    let action = StopAction::Switch {
+        to: to.instance.clone(),
+        model: None,
+        stop_background_work: false,
+        start: SwitchStart::default(),
+    };
+    for before in [None, Some(NextSource::new(to.instance.clone(), Some("gpt".to_owned())))] {
+        let live = stage.open(ONE).await;
+        let id = live.conversation_id;
+        pick(id, before.clone()).await;
+        stage.script().tasks.insert(id, vec!["dev server".to_owned()]);
+        live.plays([Play::Fails(limit(None))]);
+        live.say("fix it");
+        let stop = stage.asks(&live).await;
+        assert!(stage.answer(&stop, action.clone()).await.done);
+        stage.waits_for_tasks(&live).await;
+        let since = NextSource::new(to.instance.clone(), Some("newer".to_owned()));
+        pick(id, Some(since)).await;
+        assert!(stage.script().sent_away.is_empty());
+        stage.script().tasks.clear();
+        stage.is_over(&live).await;
+        let sent = std::mem::take(&mut stage.script().sent_away);
+        assert_eq!(sent, [(to.clone(), before, "fix it".to_owned())]);
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_take_it_leaves_the_card_with_the_reason() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    let action = StopAction::Switch {
+        to: elsewhere(&stage).await,
+        model: None,
+        stop_background_work: false,
+        start: SwitchStart::default(),
+    };
+    let live = stage.open(ONE).await;
+    live.plays([Play::Fails(limit(None))]);
+    live.say("fix it");
+    let stop = stage.asks(&live).await;
+    stage.script().cannot_open = Some("it isn't installed".to_owned());
+    let answer = stage.answer(&stop, action).await;
+    assert!(!answer.done);
+    assert_eq!(answer.error.as_deref(), Some("it isn't installed"));
+    let again = stage.asks(&live).await;
+    assert_eq!(again.error, answer.error);
+    assert!(live.completed().is_empty());
+
+    // Nothing was sent: it goes on here all the same.
+    assert!(stage.answer(&again, switch(TWO)).await.done);
+    assert_eq!(live.end().await, went_well(2));
+    assert_eq!(stage.on(&live).await, id(TWO));
 }
 
 // ── The menu ────────────────────────────────────────────────────────────

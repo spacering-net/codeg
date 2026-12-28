@@ -160,7 +160,7 @@ pub enum AcpError {
     /// Nothing was sent or opened: what the conversation's agent runs on is the
     /// user's to choose first. Clients get the error inside as it is, on both
     /// transports, and ask by its code (`source_gone`, `source_ask`,
-    /// `no_source`, `source_not_switched`).
+    /// `no_source`, `source_not_switched`, `source_busy`).
     #[error("{0}")]
     NoSource(Box<AppCommandError>),
 }
@@ -229,6 +229,7 @@ impl AcpError {
                 AppErrorCode::SourceGone => "source_gone",
                 AppErrorCode::SourceAsk => "source_ask",
                 AppErrorCode::SourceNotSwitched => "source_not_switched",
+                AppErrorCode::SourceBusy => "source_busy",
                 _ => "no_source",
             }),
             Self::SessionNotOpened { .. } | Self::Protocol(_) => None,

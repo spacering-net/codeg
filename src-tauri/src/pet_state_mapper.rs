@@ -174,7 +174,8 @@ impl PetGlobalState {
                 // reset).
                 AcpEvent::StatusChanged {
                     status: ConnectionStatus::Disconnected,
-                } => {
+                }
+                | AcpEvent::ConnectionReplaced { .. } => {
                     self.delegation_children.remove(conn);
                     self.pending_permissions.retain(|_, cid| cid != conn);
                     self.pending_asks.retain(|_, cid| cid != conn);
@@ -196,15 +197,11 @@ impl PetGlobalState {
                     self.erroring.insert(conn.clone());
                     self.prompting.remove(conn);
                 }
-                ConnectionStatus::Disconnected => {
-                    self.prompting.remove(conn);
-                    self.erroring.remove(conn);
-                    self.pending_permissions.retain(|_, cid| cid != conn);
-                    self.pending_asks.retain(|_, cid| cid != conn);
-                    self.agents_at_work.remove(conn);
-                    self.failed.remove(conn);
-                }
+                ConnectionStatus::Disconnected => self.forget(conn),
             },
+            // The conversation went on with another agent: the last thing this
+            // connection says.
+            AcpEvent::ConnectionReplaced { .. } => self.forget(conn),
             AcpEvent::Error { .. } => {
                 self.erroring.insert(conn.clone());
             }
@@ -258,6 +255,16 @@ impl PetGlobalState {
                 self.apply_ask(conn, payload);
             }
         }
+    }
+
+    /// Drop everything known of a connection that has ended.
+    fn forget(&mut self, conn: &str) {
+        self.prompting.remove(conn);
+        self.erroring.remove(conn);
+        self.pending_permissions.retain(|_, cid| cid != conn);
+        self.pending_asks.retain(|_, cid| cid != conn);
+        self.agents_at_work.remove(conn);
+        self.failed.remove(conn);
     }
 
     /// Book a question or plan approval asked or settled on `conn`; `false`
@@ -370,6 +377,7 @@ fn is_acp_event_relevant(payload: &AcpEvent) -> bool {
             | AcpEvent::PlanApprovalResolved { .. }
             | AcpEvent::TurnComplete { .. }
             | AcpEvent::BackgroundWorkEnded { .. }
+            | AcpEvent::ConnectionReplaced { .. }
             | AcpEvent::ConversationStatusChanged { .. }
             // Tracked so a sub-agent's connection can be filtered out of
             // ambient state (it must not make the pet look "running" when the
@@ -1366,6 +1374,7 @@ mod tests {
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
             },
+            replaced(),
         ] {
             let mut s = PetGlobalState::default();
             s.apply(&delegation_started("parent", "child"));
@@ -1378,6 +1387,33 @@ mod tests {
                 "an unanswered child permission must not survive {terminal:?}"
             );
         }
+    }
+
+    fn replaced() -> AcpEvent {
+        AcpEvent::ConnectionReplaced {
+            by_connection_id: "next".into(),
+            instance: codeg_protocol::agent::AgentInstanceId::default_for(
+                crate::models::agent::AgentType::Codex,
+            ),
+        }
+    }
+
+    #[test]
+    fn a_connection_left_for_another_agent_leaves_nothing_behind() {
+        let mut s = PetGlobalState::default();
+        s.apply(&env(
+            "c1",
+            AcpEvent::Error {
+                message: "x".into(),
+                agent_type: "claude_code".into(),
+                code: None,
+                details: None,
+                terminal: false,
+            },
+        ));
+        assert_eq!(compute_pet_state(&s), PetState::Failed);
+        s.apply(&env("c1", replaced()));
+        assert_eq!(compute_pet_state(&s), PetState::Idle);
     }
 
     #[test]
@@ -1417,6 +1453,7 @@ mod tests {
                 conversation_id: 1,
                 status: ConversationStatus::PendingReview,
             },
+            replaced(),
         ];
         for ev in &accepted {
             assert!(
