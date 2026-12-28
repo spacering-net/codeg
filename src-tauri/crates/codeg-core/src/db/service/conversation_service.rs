@@ -608,8 +608,9 @@ fn not_stopped() -> Condition {
 /// `cancelled`, and what ran behind one ([`set_background_work`]) is lost.
 /// Returns the rows it changed. Only sound when no other runtime was alive at
 /// `started` (`runtime_lock::alone_since`). The user's own conversations active
-/// in the last [`CUT_OFF_OFFER`] are marked cut off with it
-/// ([`may_be_continued`]); a turn of another one failed, as nobody stopped it.
+/// in the last [`CUT_OFF_OFFER`] are marked cut off ([`may_be_continued`]), at
+/// the time they were last active: a mark is always from the run that ended with
+/// it. A turn of another one failed, as nobody stopped it.
 ///
 /// No turn ended just now, so nothing says one did: the [`TurnEndSink`] isn't
 /// told, `updated_at` stays, and the `turn_ended_at` the trigger stamps is put
@@ -620,7 +621,7 @@ pub async fn cancel_left_running(
     started: chrono::DateTime<Utc>,
 ) -> Result<Vec<i32>, DbError> {
     use sea_orm::sea_query::Expr;
-    use sea_orm::TransactionTrait;
+    use sea_orm::{ExprTrait, TransactionTrait};
 
     let left_running = Condition::all()
         .add(conversation::Column::Status.eq(conversation::ConversationStatus::InProgress))
@@ -657,9 +658,20 @@ pub async fn cancel_left_running(
         .into_tuple()
         .all(&txn)
         .await?;
+    // The quit that ended the run may have got to it, and says when that was.
+    let not_marked_since = Condition::any()
+        .add(conversation::Column::CutOffAt.is_null())
+        .add(
+            Expr::col(conversation::Column::CutOffAt)
+                .lt(Expr::col(conversation::Column::UpdatedAt)),
+        );
     conversation::Entity::update_many()
-        .col_expr(conversation::Column::CutOffAt, Expr::value(started))
+        .col_expr(
+            conversation::Column::CutOffAt,
+            Expr::col(conversation::Column::UpdatedAt),
+        )
         .filter(left_behind)
+        .filter(not_marked_since)
         // A turn the user stopped isn't taken up again for what ran behind it.
         .filter(not_stopped())
         .filter(conversation::Column::UpdatedAt.gte(started - CUT_OFF_OFFER))
@@ -837,6 +849,84 @@ pub async fn put_back_cut_off(
         .exec(conn)
         .await?;
     Ok(written.rows_affected > 0)
+}
+
+/// [`put_back_cut_off`] for a mark that was held for a while: not once a
+/// message has gone out since `turn_ended_at` was read
+/// ([`is_untouched_since`]).
+pub async fn return_cut_off(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    cut_off: &CutOff,
+    turn_ended_at: Option<i64>,
+) -> Result<bool, DbError> {
+    if !is_untouched_since(conn, conversation_id, turn_ended_at).await? {
+        return Ok(false);
+    }
+    put_back_cut_off(conn, conversation_id, cut_off).await
+}
+
+/// Whether nobody has sent the conversation a message since its `turn_ended_at`
+/// was read: no turn runs, and none has ended. A turn the agent began by itself
+/// is no message, and leaves both as they are.
+pub async fn is_untouched_since(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    turn_ended_at: Option<i64>,
+) -> Result<bool, DbError> {
+    let row = conversation::Entity::find_by_id(conversation_id)
+        .filter(conversation::Column::DeletedAt.is_null())
+        .one(conn)
+        .await?;
+    Ok(row.is_some_and(|row| {
+        row.status != conversation::ConversationStatus::InProgress
+            && row.turn_ended_at == turn_ended_at
+    }))
+}
+
+/// A turn ended well in a conversation that is marked cut off, and nothing it
+/// left running was lost: there is nothing to continue any more. Not in one
+/// whose turn was cut off itself, which reads `cancelled`: a turn the agent
+/// begins on its own doesn't finish that one. `updated_at` stays.
+pub async fn drop_cut_off(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let dropped = conversation::Entity::update_many()
+        .col_expr(
+            conversation::Column::CutOffAt,
+            Expr::value(None::<chrono::DateTime<Utc>>),
+        )
+        .col_expr(
+            conversation::Column::BackgroundWork,
+            Expr::value(None::<String>),
+        )
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::CutOffAt.is_not_null())
+        .filter(not_stopped())
+        .exec(conn)
+        .await?;
+    Ok(dropped.rows_affected > 0)
+}
+
+/// The conversations marked cut off at `since` or later that are the user's to
+/// continue ([`may_be_continued`]), the one that was active last first; `only`
+/// this one if it is among them.
+pub async fn cut_off_since(
+    conn: &DatabaseConnection,
+    since: chrono::DateTime<Utc>,
+    only: Option<i32>,
+) -> Result<Vec<conversation::Model>, DbError> {
+    use sea_orm::QueryTrait;
+    Ok(conversation::Entity::find()
+        .filter(conversation::Column::CutOffAt.gte(since))
+        .filter(may_be_continued())
+        .apply_if(only, |found, id| found.filter(conversation::Column::Id.eq(id)))
+        .order_by_desc(conversation::Column::UpdatedAt)
+        .order_by_desc(conversation::Column::Id)
+        .all(conn)
+        .await?)
 }
 
 /// Observer of a turn's end: told the id of a conversation whose
@@ -6478,12 +6568,13 @@ mod tests {
         let folder = seed_folder(&db, "/tmp/codeg-boot-repair-mark").await;
         let started = Utc::now();
         let mut ids = Vec::new();
+        let days_ago = |days| started - chrono::Duration::days(days);
         for days in [6, 8] {
             let conv = create(&db.conn, folder, AgentType::Codex, None, None).await;
             let id = conv.expect("create").id;
             conversation::ActiveModel {
                 id: Set(id),
-                updated_at: Set(started - chrono::Duration::days(days)),
+                updated_at: Set(days_ago(days)),
                 ..Default::default()
             }
             .update(&db.conn)
@@ -6496,10 +6587,160 @@ mod tests {
         assert_eq!(repaired.len(), 2);
         let recent = get_by_id(&db.conn, ids[0]).await.expect("row");
         assert_eq!(recent.status, "cancelled");
-        assert_eq!(recent.cut_off_at, Some(started));
+        // It was cut off some time after that, not at this start.
+        assert_eq!(recent.cut_off_at, Some(days_ago(6)));
         let old = get_by_id(&db.conn, ids[1]).await.expect("row");
         assert_eq!(old.status, "cancelled");
         assert_eq!(old.cut_off_at, None);
+    }
+
+    /// A quit marks before it closes anything, so the row may still read as
+    /// running at the next start. A mark from before the turn that a crash then
+    /// cut off is renewed.
+    #[tokio::test]
+    async fn the_repair_leaves_a_quits_mark_and_renews_an_older_one() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-boot-repair-marked").await;
+        for (after_the_mark, kept) in [(-1, true), (1, false)] {
+            let conv = create(&db.conn, folder, AgentType::Codex, None, None).await;
+            let id = conv.expect("create").id;
+            let at = Utc::now() - chrono::Duration::hours(2);
+            assert!(mark_cut_off(&db.conn, id, at).await.expect("mark"));
+            let active = at + chrono::Duration::minutes(after_the_mark);
+            conversation::ActiveModel {
+                id: Set(id),
+                updated_at: Set(active),
+                ..Default::default()
+            }
+            .update(&db.conn)
+            .await
+            .expect("active");
+            cancel_left_running(&db.conn, Utc::now()).await.expect("repair");
+            let row = raw_row(&db.conn, id).await;
+            assert_eq!(row.status, conversation::ConversationStatus::Cancelled);
+            assert!(!row.turn_failed);
+            assert_eq!(row.cut_off_at, Some(if kept { at } else { active }));
+        }
+    }
+
+    /// Only a turn that ended well takes a mark away, and not that of a turn
+    /// that was cut off itself.
+    #[tokio::test]
+    async fn a_mark_is_dropped_unless_the_turn_itself_was_cut_off() {
+        use codeg_protocol::agent::BackgroundTaskKind;
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let folder = seed_folder(&db, "/tmp/codeg-cut-off-dropped").await;
+        let work = [BackgroundWork::new(BackgroundTaskKind::Agent, "Review")];
+        // Running still, as a quit finds it; over; over and failed; cut off.
+        for (status, failed, dropped) in [
+            (InProgress, false, true),
+            (PendingReview, false, true),
+            (Cancelled, true, true),
+            (Cancelled, false, false),
+        ] {
+            let conv = create(conn, folder, AgentType::ClaudeCode, None, None).await;
+            let id = conv.expect("create").id;
+            assert!(!drop_cut_off(conn, id).await.expect("not marked"));
+            set_background_work(conn, id, &work).await.expect("work");
+            let cut_off = CutOff {
+                at: Utc::now(),
+                lost: work.to_vec(),
+            };
+            assert!(put_back_cut_off(conn, id, &cut_off).await.expect("mark"));
+            conversation::ActiveModel {
+                id: Set(id),
+                status: Set(status.clone()),
+                turn_failed: Set(failed),
+                ..Default::default()
+            }
+            .update(conn)
+            .await
+            .expect("status");
+            let before = raw_row(conn, id).await;
+            assert_eq!(drop_cut_off(conn, id).await.expect("drop"), dropped, "{status:?}");
+            let after = raw_row(conn, id).await;
+            assert_eq!(after.cut_off_at.is_none(), dropped);
+            assert_eq!(after.background_work.is_none(), dropped);
+            assert_eq!(after.updated_at, before.updated_at);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mark_that_was_held_goes_back_unless_a_message_went_out() {
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let folder = seed_folder(&db, "/tmp/codeg-cut-off-held").await;
+        let id = create(conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        left_running(conn, id, 1).await;
+        cancel_left_running(conn, Utc::now()).await.expect("repair");
+        let ended = raw_row(conn, id).await.turn_ended_at;
+        let held = take_cut_off(conn, id).await.expect("take").expect("marked");
+
+        // Taken, and nothing happened: a turn of the agent's own is no message.
+        update_status(conn, id, PendingReview).await.expect("the agent's own");
+        assert!(is_untouched_since(conn, id, ended).await.expect("look"));
+        assert!(return_cut_off(conn, id, &held, ended).await.expect("back"));
+        assert_eq!(raw_row(conn, id).await.cut_off_at, Some(held.at));
+
+        take_cut_off(conn, id).await.expect("take").expect("marked");
+        update_status(conn, id, InProgress).await.expect("a message");
+        assert!(!return_cut_off(conn, id, &held, ended).await.expect("its turn runs"));
+        update_status(conn, id, PendingReview).await.expect("its turn ends");
+        assert!(!is_untouched_since(conn, id, ended).await.expect("look"));
+        assert!(!return_cut_off(conn, id, &held, ended).await.expect("it is over"));
+        assert_eq!(raw_row(conn, id).await.cut_off_at, None);
+    }
+
+    /// What goes on by itself comes from here: the user's own conversations, the
+    /// one active last first, and none that has an owner of its own.
+    #[tokio::test]
+    async fn those_cut_off_since_are_the_users_and_the_latest_come_first() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let folder = seed_folder(&db, "/tmp/codeg-cut-off-since").await;
+        let now = Utc::now();
+        let mut ids = Vec::new();
+        for (marked, active) in [(3, 4), (1, 2), (1, 1)] {
+            let conv = create(conn, folder, AgentType::Codex, None, None).await;
+            let id = conv.expect("create").id;
+            conversation::ActiveModel {
+                id: Set(id),
+                cut_off_at: Set(Some(now - chrono::Duration::hours(marked))),
+                updated_at: Set(now - chrono::Duration::hours(active)),
+                ..Default::default()
+            }
+            .update(conn)
+            .await
+            .expect("mark");
+            ids.push(id);
+        }
+        // Marked before it got an owner.
+        for (_, id) in not_the_users(&db, folder).await {
+            conversation::ActiveModel {
+                id: Set(id),
+                cut_off_at: Set(Some(now)),
+                ..Default::default()
+            }
+            .update(conn)
+            .await
+            .expect("mark");
+        }
+        let since = now - chrono::Duration::hours(2);
+        for (only, expected) in [
+            (None, vec![ids[2], ids[1]]),
+            (Some(ids[1]), vec![ids[1]]),
+            (Some(ids[0]), vec![]),
+        ] {
+            let found = cut_off_since(conn, since, only).await.expect("since");
+            let found: Vec<i32> = found.into_iter().map(|row| row.id).collect();
+            assert_eq!(found, expected);
+        }
     }
 
     /// One running conversation of every kind that never offers to continue.
@@ -6653,7 +6894,7 @@ mod tests {
         let repaired = cancel_left_running(&db.conn, started).await.expect("repair");
         assert_eq!(repaired.len(), 1 + others.len());
         let own = raw_row(&db.conn, own).await;
-        assert_eq!((own.cut_off_at, own.turn_failed), (Some(started), false));
+        assert_eq!((own.cut_off_at, own.turn_failed), (Some(own.updated_at), false));
         for (what, id) in others {
             let row = raw_row(&db.conn, id).await;
             assert_eq!(row.status, conversation::ConversationStatus::Cancelled);
@@ -6747,10 +6988,11 @@ mod tests {
             rows.push(get_by_id(&db.conn, id).await.expect("row"));
         }
         let failed = rows.pop().expect("the failed one");
-        assert_eq!(failed.cut_off_at, Some(started));
+        let yesterday = Some(started - chrono::Duration::days(1));
+        assert_eq!(failed.cut_off_at, yesterday);
         assert_eq!(failed.background_work, work);
         assert!(failed.turn_failed, "the turn itself wasn't cut off");
-        assert_eq!(rows[0].cut_off_at, Some(started));
+        assert_eq!(rows[0].cut_off_at, yesterday);
         assert_eq!(rows[0].status, "pending_review");
         assert_eq!(rows[0].background_work, work);
         for row in &rows[1..] {
@@ -6769,7 +7011,7 @@ mod tests {
         // That message was refused: what was lost is named again.
         assert!(put_back_cut_off(&db.conn, id, &taken).await.expect("back"));
         let row = get_by_id(&db.conn, id).await.expect("row");
-        assert_eq!((row.cut_off_at, row.background_work), (Some(started), work.to_vec()));
+        assert_eq!((row.cut_off_at, row.background_work), (yesterday, work.to_vec()));
     }
 
     /// A conversation whose session changes under it leaves the mark with the

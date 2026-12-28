@@ -52,6 +52,8 @@ vi.mock("@/lib/api", () => ({
     behavior,
     tray_available: true,
   })),
+  getContinueAfterRestart: vi.fn(async () => false),
+  setContinueAfterRestart: vi.fn(async () => {}),
 }))
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))

@@ -492,7 +492,7 @@ impl Stops {
     }
 
     /// Wait until the next conversation may go on with `instance`.
-    pub(super) async fn take_turn_on(&self, instance: &AgentInstanceId) {
+    pub(crate) async fn take_turn_on(&self, instance: &AgentInstanceId) {
         let wait = self.slot(instance) - self.runtime.now();
         if let Ok(wait) = wait.to_std() {
             tokio::time::sleep(wait).await;

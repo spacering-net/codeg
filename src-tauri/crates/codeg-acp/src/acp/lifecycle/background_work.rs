@@ -1,16 +1,21 @@
 //! What runs behind a conversation once its turn has ended, kept on its row
 //! (`conversation.background_work`), and the "finished" a turn's end held back
-//! for it (`TurnComplete::agents_at_work`).
+//! for it (`TurnComplete::agents_at_work`). A turn that ended well also takes
+//! away the offer to continue that a quit or a crash left
+//! (`conversation.cut_off_at`), unless there is something to continue still.
 
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use sea_orm::DatabaseConnection;
 use tokio::time::Instant;
 
-use super::ConnHandle;
+use super::{turn_end_status, ConnHandle};
+use crate::acp::connection::session_host::turn_in_flight;
 use crate::acp::emit::emit_with_state_built;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{AcpEvent, ConnectionStatus};
+use crate::db::entities::conversation::ConversationStatus;
 use crate::db::error::DbError;
 use crate::db::service::conversation_service;
 use crate::models::BackgroundWork;
@@ -47,17 +52,46 @@ fn ends_it(event: &AcpEvent) -> bool {
     )
 }
 
+/// Whether a turn ended, and well.
+fn ended_well(event: &AcpEvent) -> bool {
+    let AcpEvent::TurnComplete {
+        stop_reason,
+        failure,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    turn_end_status(stop_reason, failure.as_deref()) == Some(ConversationStatus::PendingReview)
+}
+
 /// One connection's part of it.
-#[derive(Default)]
 pub(super) struct BehindTheTurn {
+    /// When it began: a mark set since is a quit's.
+    since: DateTime<Utc>,
     /// What this connection last wrote on the row.
     written: Option<Vec<BackgroundWork>>,
     /// The next write goes out even with nothing new.
     again: bool,
+    /// A turn ended well since the last write, and none runs.
+    ended_well: bool,
     /// The last turn's end was held back.
     held: bool,
     /// When that is told, unless the agent goes on before.
     tell_at: Option<Instant>,
+}
+
+impl Default for BehindTheTurn {
+    fn default() -> Self {
+        Self {
+            since: Utc::now(),
+            written: None,
+            again: false,
+            ended_well: false,
+            held: false,
+            tell_at: None,
+        }
+    }
 }
 
 impl BehindTheTurn {
@@ -83,7 +117,12 @@ impl BehindTheTurn {
             // message goes on with it: it may say something else.
             self.again = true;
         }
-        let work = handle.0.read().await.background_work();
+        let work = {
+            let state = handle.0.read().await;
+            // A turn of the agent's own may end as a message waits for its turn.
+            self.ended_well = ended_well(event) && !turn_in_flight(&state);
+            state.background_work()
+        };
         if self.held && !work.iter().any(BackgroundWork::is_awaited) {
             // The row goes on waiting as well: a turn of the agent's own is
             // about to run, or the end is told in a moment.
@@ -145,7 +184,14 @@ impl BehindTheTurn {
         if !self.again && self.written.as_ref() == Some(&work) {
             return;
         }
-        let Some(conversation) = handle.0.read().await.conversation_id else {
+        let conversation = {
+            let state = handle.0.read().await;
+            // Opened, and no message sent yet: what runs here isn't on the row,
+            // but the agent may have dealt with what was lost.
+            let opened = self.ended_well.then(|| state.known_conversation_id());
+            state.conversation_id.or(opened.flatten())
+        };
+        let Some(conversation) = conversation else {
             return;
         };
         match self.save(work, conversation, db, manager, handle).await {
@@ -177,16 +223,22 @@ impl BehindTheTurn {
         manager: &ConnectionManager,
         (state, _): &ConnHandle,
     ) -> Result<bool, DbError> {
-        let (conn_id, kind) = {
+        let (conn_id, kind, is_linked) = {
             let state = state.read().await;
-            (state.connection_id.clone(), state.agent_type)
+            let is_linked = state.conversation_id.is_some();
+            (state.connection_id.clone(), state.agent_type, is_linked)
         };
         let (speaks, _held) = manager.hold_say(db, conversation, &conn_id, kind).await?;
         if speaks {
+            let settled = std::mem::take(&mut self.ended_well)
+                && self.settle_mark(db, conversation, &work).await?;
+            if !is_linked {
+                return Ok(settled);
+            }
             let changed = conversation_service::set_background_work(db, conversation, &work).await?;
             self.written = Some(work);
             self.again = false;
-            return Ok(changed);
+            return Ok(settled || changed);
         }
         let written = std::mem::take(self).written.unwrap_or_default();
         if written.is_empty() {
@@ -197,6 +249,24 @@ impl BehindTheTurn {
             return Ok(false);
         }
         conversation_service::set_background_work(db, conversation, &[]).await
+    }
+
+    /// A turn ended well: nothing is left to continue of what was cut off
+    /// before. A quit that has marked the conversation since takes `work`, which
+    /// the turn left running, along with it: that stays offered.
+    async fn settle_mark(
+        &self,
+        db: &DatabaseConnection,
+        conversation: i32,
+        work: &[BackgroundWork],
+    ) -> Result<bool, DbError> {
+        if !work.is_empty() {
+            let row = conversation_service::get_by_id(db, conversation).await?;
+            if row.cut_off_at.is_some_and(|at| at >= self.since) {
+                return Ok(false);
+            }
+        }
+        conversation_service::drop_cut_off(db, conversation).await
     }
 }
 
@@ -456,6 +526,120 @@ mod tests {
         assert!(taken.expect("taken").is_some());
         stage.turn_ends("end_turn").await;
         assert!(stage.behind_it().await.is_empty());
+    }
+
+    /// The offer to continue is on the row, with a sub-agent that was lost, since
+    /// `at`. `status` is what its last turn left there.
+    async fn cut_off(stage: &Stage, status: ConversationStatus, at: DateTime<Utc>) {
+        use crate::db::entities::conversation;
+        use sea_orm::{ActiveModelTrait, Set};
+        let lost = [BackgroundWork::new(BackgroundTaskKind::Agent, "Review")];
+        conversation::ActiveModel {
+            id: Set(stage.conversation),
+            status: Set(status),
+            cut_off_at: Set(Some(at)),
+            background_work: Set(BackgroundWork::to_json(&lost)),
+            ..Default::default()
+        }
+        .update(&stage.db.conn)
+        .await
+        .expect("cut off");
+    }
+
+    /// The agent begins a turn by itself, and it ends.
+    async fn runs_its_own_turn(stage: &mut Stage, failure: Option<&str>) {
+        {
+            let mut state = stage.handle.0.write().await;
+            assert!(state.begin_agent_initiated_turn());
+        }
+        if let Some(failure) = failure {
+            let record = json!({ "type": "session_failure", "record": {
+                "id": "f1", "revision": 1, "category": "other", "severity": "error",
+                "title": failure,
+            }});
+            stage.hear(serde_json::from_value(record).expect("a failure")).await;
+        }
+        stage.turn_ends("end_turn").await;
+    }
+
+    /// Opened again, the agent hears by itself that a sub-agent of its was lost,
+    /// and answers that. There is nothing more to say about it. Nobody has sent it
+    /// a message since.
+    #[tokio::test]
+    async fn the_agents_own_turn_after_lost_work_takes_the_offer_away() {
+        let before = Utc::now() - chrono::Duration::minutes(1);
+        for (status, failure, offered) in [
+            (ConversationStatus::PendingReview, None, false),
+            (ConversationStatus::PendingReview, Some("Overloaded"), true),
+            // The turn itself was cut off: a word on the sub-agent doesn't
+            // finish that.
+            (ConversationStatus::Cancelled, None, true),
+        ] {
+            let mut stage = Stage::new().await;
+            {
+                let mut state = stage.handle.0.write().await;
+                state.opened_conversation_id = state.conversation_id.take();
+            }
+            cut_off(&stage, status.clone(), before).await;
+            runs_its_own_turn(&mut stage, failure).await;
+            let row = stage.row().await;
+            assert_eq!(row.cut_off_at.is_some(), offered, "{status:?} {failure:?}");
+            assert_eq!(row.background_work.is_empty(), !offered);
+        }
+    }
+
+    /// What that turn starts runs; it wasn't lost.
+    #[tokio::test]
+    async fn work_of_the_agents_own_turn_is_not_what_was_lost() {
+        let mut stage = Stage::new().await;
+        let before = Utc::now() - chrono::Duration::minutes(1);
+        cut_off(&stage, ConversationStatus::PendingReview, before).await;
+        stage.task("shell", "running").await;
+        assert_eq!(stage.behind_it().await, ["Review"]);
+        runs_its_own_turn(&mut stage, None).await;
+        assert_eq!(stage.row().await.cut_off_at, None);
+        assert_eq!(stage.behind_it().await, ["the shell"]);
+    }
+
+    /// A quit marks the turns that run before it closes anything. One that ends
+    /// by itself in that moment wasn't cut off; what it leaves running is.
+    #[tokio::test]
+    async fn a_turn_that_ends_well_as_codeg_quits_is_not_offered() {
+        for (stop_reason, leaves, offered) in [
+            ("end_turn", false, false),
+            ("end_turn", true, true),
+            ("cancelled", false, true),
+        ] {
+            let mut stage = Stage::new().await;
+            stage.handle.0.write().await.turn_in_flight = true;
+            if leaves {
+                stage.task("agent", "running").await;
+            }
+            let (db, id) = (stage.db.conn.clone(), stage.conversation);
+            let marked = conversation_service::mark_cut_off(&db, id, Utc::now()).await;
+            assert!(marked.expect("mark"));
+            stage.turn_ends(stop_reason).await;
+            let row = stage.row().await;
+            assert_eq!(row.cut_off_at.is_some(), offered, "{stop_reason}, leaves: {leaves}");
+            assert_eq!(row.background_work.len(), usize::from(leaves));
+        }
+    }
+
+    /// A message was admitted while the agent ran a turn of its own, and that one
+    /// ends: the message's turn is still to come, and the quit cut it off.
+    #[tokio::test]
+    async fn the_end_of_the_turn_before_says_nothing_of_the_one_that_was_cut_off() {
+        let mut stage = Stage::new().await;
+        {
+            let mut state = stage.handle.0.write().await;
+            assert!(state.begin_agent_initiated_turn());
+            state.turn_in_flight = true;
+        }
+        let (db, id) = (stage.db.conn.clone(), stage.conversation);
+        let marked = conversation_service::mark_cut_off(&db, id, Utc::now()).await;
+        assert!(marked.expect("mark"));
+        stage.turn_ends("end_turn").await;
+        assert!(stage.row().await.cut_off_at.is_some());
     }
 
     /// Another sub-agent started as the end was about to be told, and its

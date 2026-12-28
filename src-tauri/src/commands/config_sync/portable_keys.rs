@@ -71,6 +71,10 @@ pub const FORBIDDEN_PREFERENCE_KEYS: &[&str] = &[
     crate::readiness::BINARY_SETTINGS_KEY,
     crate::source_conversion::DONE_KEY,
     crate::source_conversion::AGENTS_DONE_KEY,
+    // Work that starts by itself is this computer's own decision, and how its
+    // last run ended says nothing about another's.
+    crate::commands::after_restart::CONTINUE_KEY,
+    crate::commands::after_restart::LAST_KEY,
     "github_accounts",
     "chat_event_webhooks",
     "git_settings",

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
     AgentEvent, CancelCause, ConfigOption, DispatchOutcome, Failure, FailureClass, GoalAction,
     InitialOption, InitialOptionOutcome, InitialOptionResult, ItemId, OptionValue, Request,
@@ -176,6 +177,7 @@ struct FakeState {
     waiting: HashMap<RequestId, oneshot::Sender<RequestAnswer>>,
     close_held: Option<oneshot::Receiver<()>>,
     closed: bool,
+    went_on: bool,
 }
 
 impl FakeDriver {
@@ -252,6 +254,11 @@ impl FakeDriver {
         let (let_go, held) = oneshot::channel();
         self.lock().close_held = Some(held);
         let_go
+    }
+
+    /// Somebody else went on with the session: `went_on_since` says so.
+    pub fn goes_on_elsewhere(&self) {
+        self.lock().went_on = true;
     }
 
     /// The next `call` fails with `error` (its script stays queued). For
@@ -625,6 +632,15 @@ impl AgentDriver for FakeDriver {
             let _ = held.await;
         }
         Ok(())
+    }
+
+    async fn went_on_since(
+        &self,
+        fence: Fence,
+        _since: DateTime<Utc>,
+    ) -> Result<bool, DriverError> {
+        self.check_fence(fence)?;
+        Ok(self.lock().went_on)
     }
 
     async fn exited(&self, fence: Fence) -> Failure {

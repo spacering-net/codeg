@@ -3,7 +3,8 @@
 //! only here. The agents are FakeDrivers, or over ACP the scripted processes of
 //! [`acp`]. What is looked at before a message is in [`before`], what clients
 //! ask for in [`commands`], what goes to another agent in [`another_agent`],
-//! and what is known of a message whose answer got lost in [`delivery`].
+//! what is known of a message whose answer got lost in [`delivery`], and what
+//! goes on by itself after a restart in [`after_restart`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -34,6 +35,7 @@ use crate::sources::switch::{self, SwitchError, SwitchRequest, Switched};
 use crate::sources::testing as sources;
 
 mod acp;
+mod after_restart;
 mod another_agent;
 mod before;
 mod commands;

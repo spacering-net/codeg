@@ -1120,15 +1120,17 @@ const ACCESS_METADATA_PREFIXES: &[&str] = &["web_service_", "relay_srn_"];
 
 /// `app_metadata` keys about this computer itself, carried with the access
 /// settings: where its onboarding stands, which program each agent runs
-/// (paths on this disk), and whether its relays are reached through its
-/// proxy. A key this computer has no value for is dropped from
-/// the restored database, so what the backup's computer decided never applies
-/// here: onboarding classifies the database again, the programs are
-/// detected, and relays follow the proxy settings.
+/// (paths on this disk), whether its relays are reached through its proxy, and
+/// whether its conversations go on by themselves after a restart. A key this
+/// computer has no value for is dropped from the restored database, so what the
+/// backup's computer decided never applies here: onboarding classifies the
+/// database again, the programs are detected, relays follow the proxy settings,
+/// and conversations only offer to continue.
 const COMPUTER_METADATA_KEYS: &[&str] = &[
     crate::db::service::onboarding_service::ONBOARDING_STATE_KEY,
     crate::readiness::BINARY_SETTINGS_KEY,
     crate::db::service::relay_service::RELAY_USE_PROXY_KEY,
+    crate::commands::after_restart::CONTINUE_KEY,
 ];
 
 /// `tokens.json` entries carried the same way (codeg-server; the desktop keeps
@@ -1498,9 +1500,16 @@ fn write_access_rows(db: &Path, state: &AccessState) -> rusqlite::Result<()> {
 
 /// What waited to begin or go on by itself when the backup was made may have
 /// done so since, and would do its work twice. A conversation asks the user
-/// instead; a run that hadn't begun ends as interrupted, as any run without a
-/// connection does at the start; a board task stays to-do without a time.
+/// instead, and one that was cut off only offers to continue, as no run before
+/// is known of; a run that hadn't begun ends as interrupted, as any run without
+/// a connection does at the start; a board task stays to-do without a time.
 fn ask_about_waiting(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    if table_exists(conn, "app_metadata")? {
+        conn.execute(
+            "DELETE FROM app_metadata WHERE key = ?1",
+            [crate::commands::after_restart::LAST_KEY],
+        )?;
+    }
     if table_exists(conn, "conversation_stop")? {
         conn.execute(
             "UPDATE conversation_stop SET state = 'asking' WHERE state = 'waiting'",

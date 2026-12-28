@@ -16276,5 +16276,10 @@
     "dontSend": "Não enviar",
     "changeKeyOf": "Trocar a chave de {name}",
     "noKeyWorks": "{agent} não tem nenhuma chave que funcione"
+  },
+  "AfterRestartSettings": {
+    "title": "Continuar as conversas após uma reinicialização",
+    "description": "Quando o Codeg inicia de novo após uma atualização, uma falha ou uma reinicialização do computador, os agentes que estavam trabalhando continuam de onde pararam. Suas contas são usadas normalmente. Desativado: cada conversa oferece a opção de continuar.",
+    "saveFailed": "Falha ao salvar: {message}"
   }
 }

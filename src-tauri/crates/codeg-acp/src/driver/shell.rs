@@ -49,7 +49,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::SystemTime;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use codeg_history::history_events::native_call_id;
 use codeg_protocol::agent::{
     AgentEvent, AnswerOrigin, BackgroundTaskKind, CancelCause, DispatchOutcome, EventEnvelope,
@@ -1361,6 +1361,19 @@ impl<C> ConnectionShell<C> {
             // Not delivered, or the delivery panicked (its guard settled it).
             Ok(false) | Err(_) => RespondOutcome::Gone,
         })
+    }
+
+    /// [`AgentDriver::went_on_since`] of the hosted session. Nothing is known of
+    /// an ACP agent that goes on by itself.
+    pub(crate) async fn went_on_since(&self, since: DateTime<Utc>) -> Result<bool, DriverError> {
+        if !self.is_hosting() {
+            return Ok(false);
+        }
+        let fence = self.current();
+        match self.driver_for(fence) {
+            Some(driver) => driver.went_on_since(fence, since).await,
+            None => Err(DriverError::Closed),
+        }
     }
 
     /// Tell the hosted agent the title its session goes by now (the user

@@ -515,7 +515,7 @@ mod group_11 {
 /// `crate::commands::app_update`, `crate::commands::project_boot`,
 /// `crate::commands::system_settings`, `crate::commands::logging`, `crate::commands::delegation`,
 /// `crate::commands::mcp_service`, `crate::commands::feedback`, `crate::commands::question`,
-/// `crate::commands::session_info`
+/// `crate::commands::session_info`, `crate::commands::after_restart`
 mod group_12 {
     command_group! {
         crate::commands::app_update::app_update_state,
@@ -559,6 +559,8 @@ mod group_12 {
         crate::commands::question::set_question_settings,
         crate::commands::session_info::get_session_info_settings,
         crate::commands::session_info::set_session_info_settings,
+        crate::commands::after_restart::get_continue_after_restart,
+        crate::commands::after_restart::set_continue_after_restart,
     }
 }
 

@@ -1,6 +1,5 @@
 //! The live side of the stops, over the connection manager.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,10 +35,6 @@ use crate::sources::start;
 use crate::sources::switch::{self, SwitchError, SwitchRequest, Switched};
 use crate::usage_limits::{self, Exhaustion};
 use crate::web::event_bridge::EventEmitter;
-
-/// Who a conversation is opened for that nobody has open: no window, which
-/// would take it along as it closes.
-const OWNER: &str = "web";
 
 /// How often, and how far apart, the native history is read for a prompt it
 /// doesn't hold yet.
@@ -270,23 +265,15 @@ impl StopRuntime for LiveStops {
         message: Vec<PromptInputBlock>,
     ) -> Result<(), String> {
         let folder_id = self.row(conversation_id).await?.folder_id;
-        let connection_id = match self.manager.connection_of(conversation_id).await {
-            Some(live) => live.id,
-            None => {
-                start::open_again(
-                    &self.manager,
-                    &self.db,
-                    &self.data_dir,
-                    conversation_id,
-                    on,
-                    OWNER,
-                    self.emitter.clone(),
-                    None,
-                    BTreeMap::new(),
-                )
-                .await?
-            }
-        };
+        let connection_id = start::take_or_open(
+            &self.manager,
+            &self.db,
+            &self.data_dir,
+            conversation_id,
+            on,
+            self.emitter.clone(),
+        )
+        .await?;
         self.manager
             .send_prompt_linked_with_message_id(
                 &self.db,
@@ -504,7 +491,7 @@ mod tests {
     fn a_run_of_the_cli_has_nobody_to_ask() {
         assert!(has_no_card(CLI_OWNER_LABEL));
         assert!(!has_no_card("main"));
-        assert!(!has_no_card(OWNER));
+        assert!(!has_no_card(start::OWNER));
     }
 
     /// What a new session was told of the conversation isn't told again to the

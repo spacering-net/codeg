@@ -2313,6 +2313,16 @@ export async function updateSystemCloseBehaviorSettings(
   })
 }
 
+/** Whether conversations Codeg's end cut off go on by themselves at its next
+ *  start. */
+export async function getContinueAfterRestart(): Promise<boolean> {
+  return getTransport().call("get_continue_after_restart")
+}
+
+export async function setContinueAfterRestart(enabled: boolean): Promise<void> {
+  return getTransport().call("set_continue_after_restart", { enabled })
+}
+
 /**
  * Answer an open close prompt. The backend holds a "a prompt is up" flag that
  * only this call clears, so every dismissal path — including Cancel and the

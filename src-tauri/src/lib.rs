@@ -1007,6 +1007,13 @@ mod tauri_app {
                     &app.state::<db::AppDatabase>().conn,
                     alone_since,
                 ));
+                // What the run before says of it is read next (mirrored in
+                // `bin/codeg_server.rs`).
+                tauri::async_runtime::block_on(codeg_acp::sources::after_restart::begin(
+                    &app.state::<ConnectionManager>(),
+                    &app.state::<db::AppDatabase>().conn,
+                    alone_since,
+                ));
 
                 // "Experimental: Extensions", read once (mirrored in
                 // `bin/codeg_server.rs`): before anything that asks it — the
@@ -1771,7 +1778,9 @@ mod tauri_app {
 
                 // Conversations that wait for their connection go on, once
                 // the work a restart interrupted is settled: one that goes on
-                // before would be taken for part of it.
+                // before would be taken for part of it. Then those the restart
+                // cut off, if the user wants that.
+                let connections = app.state::<ConnectionManager>().clone_ref();
                 tauri::async_runtime::spawn(async move {
                     if let Some(engine) = automations {
                         engine.booted().await;
@@ -1780,6 +1789,7 @@ mod tauri_app {
                         host.booted().await;
                     }
                     codeg_acp::sources::stops::start().await;
+                    codeg_acp::sources::after_restart::start(&connections).await;
                 });
 
                 // OS `codeg://` URLs. Register the listener after the DB is

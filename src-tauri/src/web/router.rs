@@ -1566,6 +1566,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/update_system_terminal_settings",
             post(handlers::system_settings::update_system_terminal_settings),
         )
+        .route(
+            "/get_continue_after_restart",
+            post(handlers::after_restart::get_continue_after_restart),
+        )
+        .route(
+            "/set_continue_after_restart",
+            post(handlers::after_restart::set_continue_after_restart),
+        )
         // ─── Logging ───
         .route(
             "/get_log_settings",

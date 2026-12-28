@@ -16276,5 +16276,10 @@
     "dontSend": "보내지 않기",
     "changeKeyOf": "{name}의 키 변경",
     "noKeyWorks": "{agent}에서 사용할 수 있는 키가 없습니다"
+  },
+  "AfterRestartSettings": {
+    "title": "다시 시작한 후 대화 이어가기",
+    "description": "업데이트, 비정상 종료 또는 컴퓨터 재시작 후 Codeg가 다시 시작되면 작업 중이던 에이전트가 멈춘 곳부터 이어서 합니다. 계정 사용량은 평소처럼 소모됩니다. 끄면 각 대화에 '계속' 버튼이 표시됩니다.",
+    "saveFailed": "저장 실패: {message}"
   }
 }

@@ -13,9 +13,11 @@
 //! each of its messages; the one that takes it to another agent is
 //! [`another_agent`]'s. What becomes of a conversation whose source stops
 //! working is [`stops`]'; what becomes of work nobody watches that has none to
-//! start on, [`start`]'s. [`terminal`] makes a source what the CLI uses in a
+//! start on, [`start`]'s. [`after_restart`] has the conversations go on that a
+//! restart of Codeg cut off. [`terminal`] makes a source what the CLI uses in a
 //! terminal.
 
+pub mod after_restart;
 pub(crate) mod another_agent;
 pub mod before;
 pub mod built_in;

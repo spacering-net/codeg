@@ -16276,5 +16276,10 @@
     "dontSend": "Ne pas l’envoyer",
     "changeKeyOf": "Changer la clé de {name}",
     "noKeyWorks": "{agent} n’a aucune clé qui fonctionne"
+  },
+  "AfterRestartSettings": {
+    "title": "Continuer les conversations après un redémarrage",
+    "description": "Quand Codeg redémarre après une mise à jour, un plantage ou un redémarrage de l’ordinateur, les agents qui travaillaient reprennent là où ils s’étaient arrêtés. Vos comptes sont utilisés comme d’habitude. Désactivé : chaque conversation propose de continuer.",
+    "saveFailed": "Échec de l’enregistrement : {message}"
   }
 }

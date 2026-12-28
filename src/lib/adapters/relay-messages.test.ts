@@ -3,6 +3,7 @@ import { resolve } from "node:path"
 
 import { describe, expect, it } from "vitest"
 
+import enMessages from "@/i18n/messages/en.json"
 import { parseItem, type Item, type UserBlock } from "@/lib/agent-contract"
 import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 
@@ -88,6 +89,24 @@ describe("ownContentOf", () => {
     expect(ownContentOf(content)).toEqual({ content: [], continued: true })
   })
 
+  it("knows the message sent after a restart, whatever was lost", () => {
+    for (const name of ["restart", "restart_work"]) {
+      const { content } = fixture(name)
+      expect(ownContentOf(content)).toEqual({ content: [], continued: true })
+      expect(ownContentOf([text(HANDOFF), ...content]).continued).toBe(true)
+    }
+  })
+
+  it("leaves the user's own Continue theirs", () => {
+    const { message, messageTasks } = enMessages.Folder.chat.cutOffTurn
+    for (const own of [message, messageTasks]) {
+      expect(ownContentOf([text(own)])).toEqual({
+        content: [text(own)],
+        continued: false,
+      })
+    }
+  })
+
   it("keeps the user's message after a handoff, in one text or two", () => {
     for (const handoff of [HANDOFF, ...FROM_ANOTHER_AGENT]) {
       for (const content of [
@@ -143,14 +162,19 @@ describe("carriesHandoff", () => {
   })
 })
 
-describe("a message Codeg sent to go on after a usage limit", () => {
+describe("a message Codeg sent to go on", () => {
   it("is a divider, and not one of the user's messages", () => {
-    for (const message of [CONTINUATION_MESSAGE, RESET_MESSAGE]) {
-      const messages = adapt([text(message)])
+    for (const content of [
+      [text(CONTINUATION_MESSAGE)],
+      [text(RESET_MESSAGE)],
+      fixture("restart").content,
+      fixture("restart_work").content,
+    ]) {
+      const messages = adapt(content)
       expect(messages.map((m) => [m.role, m.content])).toEqual([
         ["system", [{ type: "continuation" }]],
       ])
-      expect(turns([text(message)])).toEqual([])
+      expect(turns(content)).toEqual([])
     }
   })
 

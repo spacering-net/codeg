@@ -16276,5 +16276,10 @@
     "dontSend": "先不傳送",
     "changeKeyOf": "修改 {name} 的金鑰",
     "noKeyWorks": "{agent} 沒有可用的金鑰"
+  },
+  "AfterRestartSettings": {
+    "title": "重新啟動後接著做",
+    "description": "更新、當機或電腦重新開機後，Codeg 再次啟動時，當時在工作的智能體會從停下的地方接著做，照常使用你的帳號額度。關閉時，每個對話只顯示「繼續」按鈕。",
+    "saveFailed": "儲存失敗：{message}"
   }
 }

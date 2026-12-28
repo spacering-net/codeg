@@ -42,6 +42,7 @@ import type { AvailableTerminalShells, TerminalShellOption } from "@/lib/types"
 import { usePlatform } from "@/hooks/use-platform"
 import { relaunchApp } from "@/lib/updater"
 import { toErrorMessage } from "@/lib/app-error"
+import { AfterRestartSettingsSection } from "@/components/settings/after-restart-settings"
 import { CloseBehaviorSettingsSection } from "@/components/settings/close-behavior-settings"
 import { DesktopNotificationSettingsSection } from "@/components/settings/desktop-notification-settings"
 import { MentionPanelSettingsSection } from "@/components/settings/mention-panel-settings"
@@ -520,6 +521,8 @@ export function GeneralSettings() {
         <MentionPanelSettingsSection />
 
         <CloseBehaviorSettingsSection />
+
+        <AfterRestartSettingsSection />
 
         {/* "How Codeg gets my attention", adjacent on purpose: a banner in
             the OS notification centre, the window's own taskbar entry or Dock

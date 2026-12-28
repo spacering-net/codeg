@@ -1,4 +1,5 @@
 pub mod acp;
+pub mod after_restart;
 pub mod agent_auth;
 pub mod agent_readiness;
 pub mod agent_trust;

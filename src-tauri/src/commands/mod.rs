@@ -12,6 +12,8 @@ pub use codeg_acp::commands::transcript;
 /// An agent's own skills on the Skills page and in the composer menus,
 /// through the skills engine (both runtimes).
 pub use codeg_harness::commands::agent_skills;
+/// "Continue conversations after a restart" (both runtimes).
+pub use codeg_core::commands::after_restart;
 #[cfg(feature = "tauri-runtime")]
 pub mod app_update;
 pub mod assistants;

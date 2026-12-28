@@ -5,7 +5,8 @@
  * running which ended with it: what happened, and a way to go on. "Continue"
  * sends an ordinary user message, in the user's language, that names what was
  * lost and asks the agent to check what already took effect first. Nothing is
- * ever sent without that click.
+ * sent without that click, unless Codeg was told to go on by itself after a
+ * restart (`after-restart-settings.tsx`), which then takes the mark first.
  *
  * The backend marks such a conversation (`cut_off_at`) where going on is the
  * person's to decide, and the next message to it, whoever sends it, takes the

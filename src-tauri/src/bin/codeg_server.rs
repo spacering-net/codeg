@@ -512,6 +512,13 @@ async fn async_main(
         alone_since,
     )
     .await;
+    // What the run before says of it is read next (mirrors lib.rs setup).
+    codeg_acp::sources::after_restart::begin(
+        &state.connection_manager,
+        &state.db.conn,
+        alone_since,
+    )
+    .await;
     state
         .connection_manager
         .install_chat_channel(state.chat_channel_manager.clone_ref());
@@ -828,7 +835,9 @@ async fn async_main(
     }
 
     // Conversations that wait for their connection go on (mirrors lib.rs
-    // setup), once the work a restart interrupted is settled.
+    // setup), once the work a restart interrupted is settled; then those the
+    // restart cut off, if the user wants that.
+    let connections = state.connection_manager.clone_ref();
     tokio::spawn(async move {
         if let Some(engine) = automations {
             engine.booted().await;
@@ -837,6 +846,7 @@ async fn async_main(
             host.booted().await;
         }
         codeg_acp::sources::stops::start().await;
+        codeg_acp::sources::after_restart::start(&connections).await;
     });
 
     // Config-sync uploader (mirrors lib.rs setup): sleeps a minute, then

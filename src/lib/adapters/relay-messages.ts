@@ -1,13 +1,14 @@
 /**
  * What Codeg itself puts in a prompt when a conversation goes on after its
- * connection stopped working, or with another agent. None of it is the user's:
- * the transcript shows the messages that ask the agent to go on as a divider
- * and leaves the handoff out, live and from the agent's own history.
+ * connection stopped working or Codeg was restarted, or with another agent.
+ * None of it is the user's: the transcript shows the messages that ask the
+ * agent to go on as a divider and leaves the handoff out, live and from the
+ * agent's own history.
  *
- * All are fixed on the Rust side (`sources::stops::{CONTINUATION_MESSAGE,
- * RESET_MESSAGE}`, `moves::handoff`), which checks them against the same
- * fixtures (`item.user_message_continuation.json`,
- * `item.user_message_reset.json`) as this file's test.
+ * All are fixed on the Rust side (`sources::stops::continuation`,
+ * `moves::handoff`), which checks them against the same fixtures
+ * (`item.user_message_{continuation,reset,restart,restart_work}.json`) as this
+ * file's test.
  */
 
 import type { UserBlock } from "@/lib/agent-contract"
@@ -19,6 +20,24 @@ export const CONTINUATION_MESSAGE =
 /** Asks the agent to go on where it was, once that works again. */
 export const RESET_MESSAGE =
   "The service can be used again. Continue from where you stopped. Do not repeat work that is already finished."
+
+/** How the message begins that asks the agent to go on after Codeg was
+ *  restarted. What else it says is for the agent, the work that was lost
+ *  included. */
+const RESTART_STARTS = [
+  "Codeg was restarted, and your last turn was cut off.",
+  "Codeg was restarted, and background work of this conversation ended with it.",
+]
+
+/** Whether Codeg sent `text` to have the agent go on. */
+function asksToGoOn(text: string): boolean {
+  const own = text.trim()
+  return (
+    own === CONTINUATION_MESSAGE ||
+    own === RESET_MESSAGE ||
+    RESTART_STARTS.some((start) => own.startsWith(start))
+  )
+}
 
 /** The conversation so far, or since the session was left, ahead of the first
  *  message there. Who had it before comes after this. */
@@ -59,7 +78,7 @@ export function ownContentOf(content: UserBlock[]): OwnContent {
       continue
     }
     const text = withoutHandoff(block.text)
-    if ([CONTINUATION_MESSAGE, RESET_MESSAGE].includes(text.trim())) {
+    if (asksToGoOn(text)) {
       continued = true
       changed = true
       continue

@@ -1,5 +1,6 @@
 //! `commands` in this crate: the parts of it that live here, and re-exports of the parts below (the module's own file is in codeg).
 
+pub mod after_restart;
 pub mod config_sync;
 pub mod conversation_ops;
 pub mod ext_workspace;

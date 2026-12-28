@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::ExitStatus;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
@@ -712,6 +712,34 @@ pub(crate) fn live_pids() -> Vec<u32> {
     live().iter().copied().collect()
 }
 
+/// How many [`Ending`] there are.
+static ENDING: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::channel(0).0);
+
+/// Held while a driver brings what its CLI runs to an end before it closes it,
+/// where a CLI killed in the middle of that does harm: a host's shutdown gives
+/// it a little longer ([`none_ending`]).
+pub struct Ending(());
+
+pub fn ending() -> Ending {
+    ENDING.send_modify(|count| *count += 1);
+    Ending(())
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        ENDING.send_modify(|count| *count -= 1);
+    }
+}
+
+/// Wait until there is no [`Ending`], for `within` at most.
+pub(crate) async fn none_ending(within: Duration) {
+    let mut ending = ENDING.subscribe();
+    let none = async {
+        let _ = ending.wait_for(|count| *count == 0).await;
+    };
+    let _ = tokio::time::timeout(within, none).await;
+}
+
 /// What the reaper task has seen of the child.
 #[derive(Debug, Clone, Copy)]
 enum ExitState {
@@ -1064,6 +1092,24 @@ mod tests {
         let truncated = append_limited_utf8(&mut output, "A中文B", 5);
         assert!(truncated);
         assert_eq!(output, "文B");
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_waits_a_little_for_what_is_being_ended() {
+        let held = ending();
+        let before = std::time::Instant::now();
+        let within = Duration::from_millis(40);
+        none_ending(within).await;
+        assert!(before.elapsed() >= within);
+
+        // The tests around it end theirs in a moment, too.
+        let within = Duration::from_secs(60);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            drop(held);
+        });
+        let waited = tokio::time::timeout(within, none_ending(within * 2)).await;
+        assert!(waited.is_ok());
     }
 
     #[test]

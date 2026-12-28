@@ -111,7 +111,7 @@ impl BackgroundWork {
 
 /// A conversation a quit or a crash cut off: `conversation.cut_off_at`, with
 /// what ran behind it and is lost.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CutOff {
     pub at: DateTime<Utc>,
     pub lost: Vec<BackgroundWork>,

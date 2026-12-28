@@ -16276,5 +16276,10 @@
     "dontSend": "No enviarlo",
     "changeKeyOf": "Cambiar la clave de {name}",
     "noKeyWorks": "{agent} no tiene ninguna clave que funcione"
+  },
+  "AfterRestartSettings": {
+    "title": "Continuar las conversaciones tras un reinicio",
+    "description": "Cuando Codeg vuelve a iniciarse tras una actualización, un fallo o un reinicio del ordenador, los agentes que estaban trabajando siguen donde se quedaron. Usa tus cuentas como siempre. Desactivado: cada conversación ofrece continuar.",
+    "saveFailed": "No se pudo guardar: {message}"
   }
 }

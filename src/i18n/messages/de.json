@@ -16276,5 +16276,10 @@
     "dontSend": "Nicht senden",
     "changeKeyOf": "Schlüssel von {name} ändern",
     "noKeyWorks": "{agent} hat keinen Schlüssel, der funktioniert"
+  },
+  "AfterRestartSettings": {
+    "title": "Unterhaltungen nach einem Neustart fortsetzen",
+    "description": "Startet Codeg nach einem Update, einem Absturz oder einem Neustart des Computers wieder, machen die Agenten, die gerade gearbeitet haben, dort weiter, wo sie aufgehört haben. Das nutzt deine Konten wie gewohnt. Aus: Jede Unterhaltung bietet „Weiter“ an.",
+    "saveFailed": "Speichern fehlgeschlagen: {message}"
   }
 }

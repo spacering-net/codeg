@@ -16276,5 +16276,10 @@
     "dontSend": "Don’t send it",
     "changeKeyOf": "Change the key of {name}",
     "noKeyWorks": "{agent} has no key that works"
+  },
+  "AfterRestartSettings": {
+    "title": "Continue conversations after a restart",
+    "description": "When Codeg starts again after an update, a crash or a restart of the computer, the agents that were working go on where they stopped. This uses your accounts as usual. Off: each conversation offers to continue.",
+    "saveFailed": "Failed to save: {message}"
   }
 }

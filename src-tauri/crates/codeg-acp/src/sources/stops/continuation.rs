@@ -11,6 +11,8 @@ use codeg_protocol::agent::DispatchOutcome;
 use serde::{Deserialize, Serialize};
 
 use crate::driver::turn::DispatchRecord;
+use crate::models::conversation::BackgroundWork;
+use crate::moves::without_handoff;
 
 /// The message that asks the agent to go on with another source. A fixed text:
 /// the transcript shows a message that is exactly this one as a divider, not as
@@ -24,6 +26,48 @@ they are available, including for subagents.";
 /// again. As fixed as [`CONTINUATION_MESSAGE`].
 pub const RESET_MESSAGE: &str = "The service can be used again. Continue from where you stopped. \
 Do not repeat work that is already finished.";
+
+/// How the message begins that asks the agent to go on after Codeg was
+/// restarted ([`after_restart`]): in a turn that was cut off, or for the work
+/// behind one. The transcript knows it by this, whatever follows.
+const TURN_CUT_OFF: &str = "Codeg was restarted, and your last turn was cut off.";
+const WORK_CUT_OFF: &str =
+    "Codeg was restarted, and background work of this conversation ended with it.";
+
+/// The message that asks the agent to go on after Codeg was restarted, with what
+/// ran behind the conversation and is lost.
+pub(crate) fn after_restart(turn_cut_off: bool, lost: &[BackgroundWork]) -> String {
+    let begins = if turn_cut_off { TURN_CUT_OFF } else { WORK_CUT_OFF };
+    let mut message = format!(
+        "{begins} Before you repeat a step that changes something, check whether it already took \
+         effect or is still running. If an approval was open when Codeg stopped, its result may \
+         read as a refusal: ask again. What the user had refused before stays refused. If you were \
+         waiting for an answer, ask for it again. Then finish the rest."
+    );
+    if !lost.is_empty() {
+        message.push_str("\n\nThis ran in the background and ended with it:");
+        for work in lost {
+            message.push_str("\n- ");
+            message.push_str(&work.name);
+        }
+    }
+    message
+}
+
+/// Whether Codeg sent `text` to have the agent go on: nothing the user said.
+pub(crate) fn asks_to_go_on(text: &str) -> bool {
+    let own = without_handoff(text).trim();
+    [CONTINUATION_MESSAGE, RESET_MESSAGE].contains(&own)
+        || [TURN_CUT_OFF, WORK_CUT_OFF].iter().any(|begins| own.starts_with(begins))
+}
+
+/// What the user sent of one text of a prompt; `None` when Codeg sent it
+/// (`ownContentOf` in `relay-messages.ts`).
+pub(crate) fn own_text(text: &str) -> Option<&str> {
+    let own = without_handoff(text);
+    let codegs = asks_to_go_on(own) || (own.is_empty() && !text.is_empty());
+    (!codegs).then_some(own)
+}
 
 /// What the live side knows of a failed attempt.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -188,7 +232,9 @@ fn confirmable(mut input: Vec<PromptInputBlock>, message: &str) -> Vec<PromptInp
 
 #[cfg(test)]
 mod tests {
-    use codeg_protocol::agent::{Failure, FailureClass, Item, ItemBody, UserBlock};
+    use codeg_protocol::agent::{
+        BackgroundTaskKind, Failure, FailureClass, Item, ItemBody, UserBlock,
+    };
 
     use super::*;
 
@@ -351,12 +397,26 @@ mod tests {
                 ))
             };
         }
+        let lost = [
+            BackgroundWork::new(BackgroundTaskKind::Agent, "Review the parser"),
+            BackgroundWork::new(BackgroundTaskKind::Shell, "pnpm dev"),
+        ];
+        let restarted = after_restart(true, &[]);
+        let work_lost = after_restart(false, &lost);
         for (fixture, message) in [
             (
                 fixture!("item.user_message_continuation.json"),
                 CONTINUATION_MESSAGE,
             ),
             (fixture!("item.user_message_reset.json"), RESET_MESSAGE),
+            (
+                fixture!("item.user_message_restart.json"),
+                restarted.as_str(),
+            ),
+            (
+                fixture!("item.user_message_restart_work.json"),
+                work_lost.as_str(),
+            ),
         ] {
             let item: Item = serde_json::from_str(fixture).unwrap();
             let ItemBody::UserMessage { content, .. } = item.body else {
@@ -366,6 +426,20 @@ mod tests {
                 text: message.to_owned(),
             };
             assert_eq!(content.last(), Some(&known));
+            assert_eq!(own_text(message), None);
+        }
+    }
+
+    #[test]
+    fn a_message_of_the_users_stays_theirs() {
+        for text in [
+            "",
+            "Go on",
+            "Why was Codeg restarted, and your last turn was cut off.",
+            // What the button sends: the user pressed it.
+            "Codeg was restarted and the last turn was cut off. Before repeating anything, check.",
+        ] {
+            assert_eq!(own_text(text), Some(text));
         }
     }
 

@@ -1,6 +1,7 @@
 //! `commands` in this crate: the parts of it that live here, and re-exports of the parts below (the module's own file is in codeg).
 
 pub mod acp;
+pub use codeg_core::commands::after_restart;
 pub mod agent_auth;
 pub mod agent_readiness;
 pub mod agent_trust;

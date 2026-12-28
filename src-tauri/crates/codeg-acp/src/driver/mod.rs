@@ -433,6 +433,19 @@ pub trait AgentDriver: Send + Sync {
         std::future::pending().await
     }
 
+    /// Whether the session that is open went on without Codeg since `since`,
+    /// when Codeg was cut off in it: its turn ended after all, or somebody else
+    /// ran it, as an agent does that goes on by itself with what was
+    /// interrupted. An error is "it can't be told". Default: no agent but Codeg
+    /// goes on with a session.
+    async fn went_on_since(
+        &self,
+        _fence: Fence,
+        _since: DateTime<Utc>,
+    ) -> Result<bool, DriverError> {
+        Ok(false)
+    }
+
     /// Give the session `title` (the user renamed the conversation), where
     /// the agent keeps one of its own.
     async fn set_title(&self, _fence: Fence, _title: &str) -> Result<(), DriverError> {

@@ -477,6 +477,9 @@ pub enum HandshakeFlag {
     /// The agent reads the MCP servers from its own config file
     /// (`agent_reads_own_mcp_config`).
     ReadsOwnMcpConfig,
+    /// The agent opens none of its sessions again: what is said in one after a
+    /// restart starts from nothing.
+    OpensNoSessionAgain,
 }
 
 // ---------------------------------------------------------------------------
@@ -1763,6 +1766,7 @@ mod tests {
             HandshakeFlag::NoGoalControls,
             HandshakeFlag::NoWireMcp,
             HandshakeFlag::ReadsOwnMcpConfig,
+            HandshakeFlag::OpensNoSessionAgain,
         ] {
             assert!(!d.handshake_flag(flag, launch.agent, Some(&init)), "{flag:?}");
             assert!(!d.handshake_flag(flag, AgentType::Cline, None), "{flag:?}");

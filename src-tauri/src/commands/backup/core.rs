@@ -758,6 +758,9 @@ mod tests {
             apply_pending_restore_with_paths, finish_restored_access, stage_restore_core,
         };
         use crate::agents::resolver::managed_home_dir;
+        use crate::commands::after_restart::{
+            get_continue_after_restart_core, set_continue_after_restart_core, LAST_KEY,
+        };
         use crate::db::service::agent_instance_service::{self, NewInstance};
         use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
         use crate::db::service::{app_metadata_service, onboarding_service, relay_service};
@@ -837,6 +840,10 @@ mod tests {
         relay_service::set_relay_use_proxy(&db.conn, true)
             .await
             .unwrap();
+        set_continue_after_restart_core(&db.conn, true).await.unwrap();
+        app_metadata_service::upsert_value(&db.conn, LAST_KEY, "there")
+            .await
+            .unwrap();
         sign_in(src_dir.path(), &work, "there");
 
         let dest = src_dir.path().join("backup.codeg.zip");
@@ -871,6 +878,9 @@ mod tests {
                 .await
                 .unwrap();
             relay_service::set_relay_use_proxy(&here.conn, false)
+                .await
+                .unwrap();
+            app_metadata_service::upsert_value(&here.conn, LAST_KEY, "here")
                 .await
                 .unwrap();
             snapshot_db_to(&here.conn, &live_db).await.unwrap();
@@ -936,14 +946,13 @@ mod tests {
         let onboarding = onboarding_service::load_or_init(&restored).await.unwrap();
         assert!(!onboarding.state.done);
         assert_eq!(onboarding.state.step, OnboardingStep::History);
-        assert_eq!(
-            app_metadata_service::get_value(&restored, BINARY_SETTINGS_KEY)
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("here")
-        );
+        // Nothing goes on by itself for what either's last run left.
+        for (key, expected) in [(BINARY_SETTINGS_KEY, Some("here")), (LAST_KEY, None)] {
+            let value = app_metadata_service::get_value(&restored, key).await.unwrap();
+            assert_eq!(value.as_deref(), expected, "{key}");
+        }
         assert!(!relay_service::get_relay_use_proxy(&restored).await.unwrap());
+        assert!(!get_continue_after_restart_core(&restored).await.unwrap());
         assert_eq!(std::fs::read_to_string(own_sign_in).unwrap(), "here");
     }
 

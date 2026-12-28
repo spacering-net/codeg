@@ -10,10 +10,11 @@
 //! agent, which outlives this process. What the agent says of it
 //! ([`crate::acp::prompt_receipt`]) and what becomes of its turn confirm it, or
 //! take it off again when the agent certainly doesn't have it. Only what a client
-//! sends is found here ([`PromptSource::by_client`]): assistants, board tasks and
-//! turns that go on after a stop keep their own books, and so does the message
-//! that takes a conversation to another agent ([`crate::moves`]), in the same
-//! table.
+//! sends is found here ([`PromptSource::by_client`]), and what has a conversation
+//! go on by itself after a restart ([`crate::sources::after_restart`]):
+//! assistants, board tasks and turns that go on after a stop keep their own books,
+//! and so does the message that takes a conversation to another agent
+//! ([`crate::moves`]), in the same table.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -366,6 +367,50 @@ impl ConnectionManager {
         Ok(changing || first.as_deref() != Some(sent.client_message_id.as_str()))
     }
 
+    /// Send `message`, which has a conversation go on by itself after a restart,
+    /// where it is open now: the same as a person's "Continue", but nothing about
+    /// the source is looked at again, and no pick is followed. Under an `id` that
+    /// is on record already it isn't sent.
+    pub(crate) async fn send_going_on(
+        &self,
+        db: &AppDatabase,
+        id: String,
+        connection_id: String,
+        message: Vec<PromptInputBlock>,
+        folder_id: i32,
+        conversation_id: i32,
+    ) -> Result<PromptSendOutcome, AcpError> {
+        let manager = self.clone_ref();
+        let db = AppDatabase {
+            conn: db.conn.clone(),
+        };
+        let by = id.clone();
+        let send = || async move {
+            let going_on = async move {
+                let on_record = sent_prompt_service::get(&db.conn, &by).await;
+                if on_record.map_err(unreadable)?.is_some() {
+                    return Ok(PromptSendOutcome::AlreadyContinued);
+                }
+                manager
+                    .send_prompt_continuing(
+                        &db,
+                        &connection_id,
+                        message,
+                        Some(folder_id),
+                        Some(conversation_id),
+                        Some(by),
+                        PromptSource::user().going_on().by_client(),
+                    )
+                    .await
+            };
+            // What went out is on record.
+            let (outcome, kept) = (going_on.await, false);
+            Came { outcome, kept }
+        };
+        let sent = self.send_requests.sends.ask(&id, send);
+        told(sent).await.unwrap_or_else(stopped)
+    }
+
     /// The record is asked first: before the connection is looked for, which may
     /// be gone by now, and before an edited message cuts the history once more.
     async fn send_unless_sent(
@@ -453,6 +498,7 @@ impl ConnectionManager {
                     folder_id,
                     conversation_id,
                     client_message_id,
+                    PromptSource::user().by_client(),
                 )
                 .await?
             }

@@ -36,11 +36,14 @@
 //! - **One-shot sessions** are none of OpenCode's ([`one_shot`]).
 //! - **Closing** interrupts what runs and waits for its end before the server is
 //!   stopped ([`server`] says why).
+//! - **After Codeg was cut off** ([`elsewhere`]) the user's own OpenCode may have
+//!   gone on with the session.
 //! - **Messages written outside Codeg** are noticed without a server ([`store`]).
 
 pub mod background;
 pub mod client;
 pub mod commands;
+mod elsewhere;
 pub mod events;
 pub mod goal;
 pub mod items;
@@ -67,6 +70,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
     DispatchOutcome, Failure, GoalAction, ItemId, OptionValue, RequestAnswer, RequestId,
     ResolvedLaunch, SessionCapabilities, SetterOutcome, SteerOutcome,
@@ -90,6 +94,7 @@ use self::types::{
 };
 use crate::acp::opencode_source::Limit;
 use crate::agents::catalog;
+use crate::driver::process::ending;
 use crate::driver::{
     AgentDriver, Compacting, Dispatch, DriverContext, DriverError, DriverFactory, Fence, Forked,
     Forking, Goals, Initialized, OpenSession, ResumeSession, Rewinding, SessionOpened, Steering,
@@ -326,6 +331,7 @@ impl Live {
     /// Interrupt what runs, wait for its end, and stop the server ([`server`]
     /// says why in this order).
     async fn close(&self) {
+        let _ending = ending();
         let shared = &self.shared;
         shared.lock().closing = true;
         if tokio::time::timeout(CLOSE_WAIT, self.quiet()).await.is_err() {
@@ -607,6 +613,16 @@ impl AgentDriver for OpenCodeDriver {
             (None, None) => {}
         }
         Ok(())
+    }
+
+    async fn went_on_since(
+        &self,
+        fence: Fence,
+        since: DateTime<Utc>,
+    ) -> Result<bool, DriverError> {
+        let live = self.live(fence)?;
+        let session = live.shared.session();
+        elsewhere::went_on_since(live.shared.api.as_ref(), &session, since).await
     }
 
     async fn exited(&self, fence: Fence) -> Failure {

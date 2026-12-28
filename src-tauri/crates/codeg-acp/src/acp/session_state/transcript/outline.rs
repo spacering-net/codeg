@@ -34,8 +34,7 @@ use codeg_protocol::agent::{
 };
 
 use super::{StaleCursor, Transcript};
-use crate::moves::without_handoff;
-use crate::sources::stops::{CONTINUATION_MESSAGE, RESET_MESSAGE};
+use crate::sources::stops::own_text;
 
 impl Transcript {
     /// The turns before `cursor`, all of them, with their items cut down to
@@ -123,15 +122,6 @@ impl Transcript {
             .as_ref()
             .is_some_and(|parent| self.index.contains_key(parent))
     }
-}
-
-/// What the user sent of one text of a prompt; `None` when Codeg sent it
-/// (`ownContentOf` in `relay-messages.ts`).
-fn own_text(text: &str) -> Option<&str> {
-    let own = without_handoff(text);
-    let codegs = [CONTINUATION_MESSAGE, RESET_MESSAGE].contains(&own.trim())
-        || (own.is_empty() && !text.is_empty());
-    (!codegs).then_some(own)
 }
 
 /// Whether the transcript shows a message as the user's: not one Codeg sent

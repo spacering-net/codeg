@@ -52,7 +52,7 @@ use codeg_protocol::agent::{
 };
 use tokio::sync::broadcast;
 
-pub(crate) use self::continuation::last_text;
+pub(crate) use self::continuation::{after_restart, asks_to_go_on, last_text, own_text};
 pub use self::continuation::{CONTINUATION_MESSAGE, RESET_MESSAGE};
 pub(crate) use self::delivery::delivered;
 pub(crate) use self::engine::MenuPick;

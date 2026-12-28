@@ -98,6 +98,38 @@ pub async fn at_once(
     }
 }
 
+/// Who a conversation is opened for that nobody has open: no window, which
+/// would take it along as it closes.
+pub(crate) const OWNER: &str = "web";
+
+/// The connection a conversation is open on, or one it is opened again on, for
+/// nobody ([`OWNER`]).
+pub(crate) async fn take_or_open(
+    manager: &ConnectionManager,
+    db: &AppDatabase,
+    data_dir: &Path,
+    conversation_id: i32,
+    on: &AgentInstanceId,
+    emitter: EventEmitter,
+) -> Result<String, String> {
+    if let Some(live) = manager.connection_of(conversation_id).await {
+        return Ok(live.id);
+    }
+    let (mode_id, config_values) = (None, BTreeMap::new());
+    open_again(
+        manager,
+        db,
+        data_dir,
+        conversation_id,
+        on,
+        OWNER,
+        emitter,
+        mode_id,
+        config_values,
+    )
+    .await
+}
+
 /// Open a conversation again on `on`, where it is, for work of `owner`'s that
 /// goes on in it after a restart. Returns the connection.
 #[allow(clippy::too_many_arguments)]

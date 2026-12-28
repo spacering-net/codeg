@@ -40,6 +40,7 @@ use crate::acp::types::{
     AcpEvent, AgentOptionsSnapshot, ConfigStaleKind, ConnectionInfo, ConnectionStatus,
     ForkResultInfo, PermissionAnswerOrigin, PromptCapabilitiesInfo, PromptInputBlock,
 };
+use crate::commands::after_restart::ThisRun;
 use crate::commands::history_transcript::ConversationHistory;
 use crate::db::entities::conversation::{self, ConversationKind, ConversationStatus};
 use crate::db::error::DbError;
@@ -55,6 +56,7 @@ use crate::moves::{copy_moves_for_fork, ForkedSession};
 use crate::native_cutover::to_native;
 use crate::sources::another_agent::{self, Draft};
 use crate::sources::before::{self, Finds};
+use crate::sources::stops::{asks_to_go_on, own_text};
 use crate::acp::emit::{emit_with_state, emit_with_state_gated};
 use crate::acp::feedback::FeedbackSubmitOutcome;
 use crate::acp::fork_moves::CameBack;
@@ -81,6 +83,10 @@ const USER_PROMPT_PREVIEW_MAX_CHARS: usize = 500;
 /// make the agent's death gentler — the graceful path ends in the same
 /// `kill_tree`.
 const DISCONNECT_ALL_GRACE: Duration = Duration::from_millis(500);
+
+/// How much longer a quit gives a CLI whose turn is being brought to its end
+/// (`driver::process::ending`).
+const DISCONNECT_ALL_ENDS: Duration = Duration::from_secs(3);
 
 /// How long a quit waits for the conversations it cuts off to be marked. Only
 /// a stuck database takes this long.
@@ -398,14 +404,14 @@ pub(crate) fn is_reserved_turn_id(id: &str) -> bool {
 /// the `Text` blocks of a user prompt. Joins the (trimmed, non-empty) text
 /// blocks with a space and caps the kept text at `USER_PROMPT_PREVIEW_MAX_CHARS`
 /// chars (a `...` marker is appended past the cap). Returns `None` when the
-/// prompt carries no text (e.g. image-only) — the notification fires for text
-/// messages only.
+/// prompt carries no text of the user's (e.g. image-only, or Codeg's word to the
+/// agent to go on) — the notification fires for text messages only.
 fn user_prompt_text_preview(blocks: &[PromptInputBlock]) -> Option<String> {
     let joined = blocks
         .iter()
         .filter_map(|b| match b {
             PromptInputBlock::Text { text } => {
-                let t = text.trim();
+                let t = own_text(text)?.trim();
                 (!t.is_empty()).then_some(t)
             }
             _ => None,
@@ -741,6 +747,9 @@ pub struct ConnectionManager {
     /// The forks given up last, the oldest first: the connection each was made
     /// on, and its session ([`Self::give_up_fork`]).
     pub(crate) forks_given_up: Arc<std::sync::Mutex<VecDeque<(String, String)>>>,
+    /// What this run of Codeg writes down for the next one
+    /// ([`Self::install_this_run`]).
+    this_run: Arc<std::sync::OnceLock<Arc<ThisRun>>>,
 }
 
 /// A live connection, as an account move works on it.
@@ -1140,6 +1149,7 @@ impl ConnectionManager {
             connect_requests: Arc::default(),
             send_requests: Arc::default(),
             forks_given_up: Arc::default(),
+            this_run: Arc::default(),
         }
     }
 
@@ -1166,6 +1176,7 @@ impl ConnectionManager {
             connect_requests: self.connect_requests.clone(),
             send_requests: self.send_requests.clone(),
             forks_given_up: self.forks_given_up.clone(),
+            this_run: self.this_run.clone(),
         }
     }
 
@@ -1258,6 +1269,7 @@ impl ConnectionManager {
             connect_requests: Arc::default(),
             send_requests: Arc::default(),
             forks_given_up: Arc::default(),
+            this_run: Arc::default(),
         }
     }
 
@@ -2543,11 +2555,13 @@ impl ConnectionManager {
         .await
     }
 
-    /// Send a person's message that continues the turn codeg went away in the
-    /// middle of (`conversation.cut_off_at`): as
+    /// Send a message that continues the turn codeg went away in the middle of
+    /// (`conversation.cut_off_at`), a person's or one that has the conversation
+    /// go on by itself ([`crate::sources::after_restart`]): as
     /// [`Self::send_prompt_linked_with_message_id`], but only the first one to
     /// come goes out. Any after it is [`PromptSendOutcome::AlreadyContinued`]
     /// and sends nothing, also while the first one's turn still runs.
+    #[allow(clippy::too_many_arguments)]
     #[codeg_macros::boxed_async]
     pub async fn send_prompt_continuing(
         &self,
@@ -2557,6 +2571,7 @@ impl ConnectionManager {
         folder_id: Option<i32>,
         conversation_id: Option<i32>,
         client_message_id: Option<String>,
+        source: PromptSource,
     ) -> Result<PromptSendOutcome, AcpError> {
         self.send_prompt_linked_full(
             db,
@@ -2570,7 +2585,7 @@ impl ConnectionManager {
             None,
             None,
             None,
-            PromptSource::user().by_client(),
+            source,
             true,
         )
         .await
@@ -3718,8 +3733,12 @@ impl ConnectionManager {
         // Seed an unlocked title from the first prompt so the sidebar is not
         // "Untitled" while the agent is still working. Native ACP titles
         // (session_info_update) replace this later via refresh_auto_title.
-        // Delegation children are already seeded at row create.
-        let first_prompt_title = if delegation.is_none() {
+        // Delegation children are already seeded at row create, and Codeg's word
+        // to the agent to go on names nothing.
+        let goes_on = blocks
+            .iter()
+            .any(|block| matches!(block, PromptInputBlock::Text { text } if asks_to_go_on(text)));
+        let first_prompt_title = if delegation.is_none() && !goes_on {
             delegation_child_title_seed(&blocks)
         } else {
             None
@@ -6076,7 +6095,8 @@ impl ConnectionManager {
     /// quit doesn't have, and the Codex app-server connections share is no
     /// single one's. Those are read from the set of live ones their spawner
     /// keeps (`driver::process::live_pids`), as late and for the same reasons.
-    /// They are swept with no connection left, too.
+    /// They are swept with no connection left, too. One that would go on with a
+    /// turn it was killed in gets up to [`DISCONNECT_ALL_ENDS`] more to end it.
     ///
     /// Only processes Codeg spawned (and their descendants) are touched;
     /// `child_pid == 0` (never spawned, already finished, a native driver's, or
@@ -6131,6 +6151,7 @@ impl ConnectionManager {
 
         // Grace window: let the drivers unwind and run their own cleanup.
         tokio::time::sleep(DISCONNECT_ALL_GRACE).await;
+        crate::driver::process::none_ending(DISCONNECT_ALL_ENDS).await;
 
         // Backstop: hard-kill whatever is still running. Runs on a blocking
         // thread so the synchronous `kill_tree` doesn't stall the async runtime
@@ -6175,7 +6196,8 @@ impl ConnectionManager {
     /// is closed: the teardown settles those turns as cancelled and that work
     /// as stopped, and then nothing tells them from what the user stopped. A
     /// turn waiting for an answer is open too; one whose source stopped working
-    /// is its stop's (`sources::stops`). Never longer than
+    /// is its stop's (`sources::stops`). The next start learns with it that this
+    /// run ended with a quit ([`ThisRun::quits`]). Never longer than
     /// [`MARK_CUT_OFF_WITHIN`]: a quit does not hang on it.
     async fn mark_cut_off(&self) {
         let Some(db) = self.selection.db().cloned() else {
@@ -6183,6 +6205,15 @@ impl ConnectionManager {
         };
         let manager = self.clone_ref();
         let marking = tokio::spawn(async move {
+            // First: no conversation goes on by itself from here on.
+            if let Some(run) = manager.this_run() {
+                if let Err(e) = run.quits().await {
+                    tracing::warn!(target: "codeg_lib::acp::manager",
+                        error = %e,
+                        "[manager] the next start will take this quit for a crash"
+                    );
+                }
+            }
             let live: Vec<_> = manager
                 .connections
                 .lock()
@@ -6530,6 +6561,17 @@ impl ConnectionManager {
 
     pub(crate) fn moves(&self) -> Option<Arc<AccountMoves>> {
         self.moves.get().cloned()
+    }
+
+    /// Install what this run writes down for the next one. Called once, by
+    /// `sources::after_restart`; never where another runtime has the database
+    /// too.
+    pub(crate) fn install_this_run(&self, run: ThisRun) {
+        let _ = self.this_run.set(Arc::new(run));
+    }
+
+    pub(crate) fn this_run(&self) -> Option<Arc<ThisRun>> {
+        self.this_run.get().cloned()
     }
 
     /// `conn_id` was opened for a new conversation on the source `reason`
@@ -11263,6 +11305,7 @@ mod tests {
                 Some(folder_id),
                 Some(cid),
                 None,
+                PromptSource::user(),
             )
         };
 
@@ -11299,6 +11342,7 @@ mod tests {
                 Some(folder_id),
                 Some(cid),
                 None,
+                PromptSource::user(),
             )
             .await;
         assert!(matches!(busy, Err(AcpError::TurnInProgress)), "{busy:?}");
@@ -11406,6 +11450,17 @@ mod tests {
             .map(|work| work.name.as_str())
             .collect();
         assert_eq!(lost, ["pnpm test"]);
+    }
+
+    #[tokio::test]
+    async fn a_quit_is_told_to_the_next_start() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let mgr = ConnectionManager::new();
+        mgr.install_selection_db(db.conn.clone());
+        let begin = || ThisRun::begin(&db.conn, chrono::Utc::now());
+        mgr.install_this_run(begin().await.expect("this run"));
+        mgr.disconnect_all_with(Vec::new).await;
+        assert!(begin().await.expect("the next one").after_a_quit());
     }
 
     #[tokio::test]
@@ -12085,6 +12140,17 @@ mod tests {
             uri: None,
         }];
         assert!(user_prompt_text_preview(&img).is_none());
+    }
+
+    /// The channels are told of what the user says, and of nothing Codeg sends.
+    #[test]
+    fn user_prompt_text_preview_is_none_for_what_codeg_sends_to_go_on() {
+        use crate::sources::stops::{after_restart, CONTINUATION_MESSAGE, RESET_MESSAGE};
+        let restarted = after_restart(true, &[]);
+        for text in [CONTINUATION_MESSAGE, RESET_MESSAGE, restarted.as_str()] {
+            let block = PromptInputBlock::Text { text: text.into() };
+            assert!(user_prompt_text_preview(&[block]).is_none());
+        }
     }
 
     #[test]

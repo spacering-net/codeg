@@ -16276,5 +16276,10 @@
     "dontSend": "先不发送",
     "changeKeyOf": "修改 {name} 的密钥",
     "noKeyWorks": "{agent} 没有可用的密钥"
+  },
+  "AfterRestartSettings": {
+    "title": "重启后接着做",
+    "description": "更新、崩溃或电脑重启后，Codeg 再次启动时，当时在干活的智能体会从停下的地方接着做，照常使用你的账号额度。关闭时，每个会话只显示「继续」按钮。",
+    "saveFailed": "保存失败：{message}"
   }
 }
