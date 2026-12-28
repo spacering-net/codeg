@@ -55,25 +55,29 @@ async fn row_of(
         })
 }
 
-/// The source the conversation goes on with: where a new session of it waits,
-/// else the one it is written on. One that hasn't begun is on the one it was
-/// opened on.
+/// The conversation, and the source it goes on with: where a new session of it
+/// waits, else the one it is written on. One that hasn't begun is on the one it
+/// was opened on.
 async fn in_use(
     manager: &ConnectionManager,
     conn: &DatabaseConnection,
-    row: &conversation::Model,
-) -> Result<AgentInstanceId, AppCommandError> {
-    if !has_session(row) {
+    conversation_id: i32,
+) -> Result<(conversation::Model, AgentInstanceId), AppCommandError> {
+    // Read before the conversation: once that session has its first message, it
+    // waits no more, and the conversation is written on its source.
+    let waiting = moves::waiting_handoff(conn, conversation_id).await.map_err(failed)?;
+    let row = row_of(conn, conversation_id).await?;
+    if !has_session(&row) {
         let live = manager.connection_of(row.id).await;
         if let Some(host) = live.and_then(|live| session_host::of(&live.id)) {
-            return Ok(host.launch().instance);
+            return Ok((row, host.launch().instance));
         }
     }
-    let waiting = moves::waiting_handoff(conn, row.id).await.map_err(failed)?;
-    match waiting {
-        Some(waiting) => Ok(waiting),
-        None => source_of(row).map_err(failed),
-    }
+    let on = match waiting {
+        Some(waiting) => waiting,
+        None => source_of(&row).map_err(failed)?,
+    };
+    Ok((row, on))
 }
 
 /// What the conversation runs on.
@@ -83,9 +87,8 @@ pub async fn conversation_source_get_core(
     db: &AppDatabase,
     conversation_id: i32,
 ) -> Result<ConversationSource, AppCommandError> {
-    let row = row_of(&db.conn, conversation_id).await?;
+    let (row, instance) = in_use(manager, &db.conn, conversation_id).await?;
     let home = source_of(&row).map_err(failed)?;
-    let instance = in_use(manager, &db.conn, &row).await?;
     let changing = manager
         .moves()
         .is_some_and(|moves| moves.is_changing(conversation_id));
@@ -149,8 +152,7 @@ pub async fn source_switch_options_core(
     let Some(moves) = manager.moves() else {
         return Ok(Vec::new());
     };
-    let row = row_of(&db.conn, conversation_id).await?;
-    let on = in_use(manager, &db.conn, &row).await?;
+    let (row, on) = in_use(manager, &db.conn, conversation_id).await?;
     let kind = on.kind();
     // The list shows the agent's own settings and the source that is the same
     // as one.
@@ -320,8 +322,7 @@ pub async fn source_switch_core(
             return Err(SourceError::Unsettled { to }.into());
         }
     }
-    let row = row_of(conn, conversation_id).await?;
-    let on = in_use(manager, conn, &row).await?;
+    let (row, on) = in_use(manager, conn, conversation_id).await?;
     if switch::changes_agent(&row, &on, &to) || moves.is_changing(conversation_id) {
         pick_agent(&moves, &row, &on, next).await?;
         return conversation_source_get_core(manager, db, conversation_id).await;
@@ -347,8 +348,7 @@ pub async fn source_switch_core(
     }
     let lock = moves::decision_lock(conversation_id);
     let deciding = lock.lock().await;
-    let row = row_of(conn, conversation_id).await?;
-    let on = in_use(manager, conn, &row).await?;
+    let (row, on) = in_use(manager, conn, conversation_id).await?;
     if switch::changes_agent(&row, &on, &to) {
         // It went to another agent meanwhile.
         drop(deciding);
