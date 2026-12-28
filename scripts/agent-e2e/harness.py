@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -232,6 +233,36 @@ class Run:
         if status != 200:
             raise RuntimeError(f"{command}: {status} {str(answer)[:500]}")
         return answer
+
+    def webhook(self):
+        """A webhook for what Codeg announces; the kinds of it so far, in order."""
+        heard = []
+
+        class Hook(BaseHTTPRequestHandler):
+            def do_POST(self):
+                heard.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["event"])
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Hook)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        hook = {"url": f"http://127.0.0.1:{server.server_port}/", "enabled": True}
+        self.must("set_chat_event_webhooks", {"webhooks": [hook]})
+        return heard
+
+    def announced(self, heard, since, kind, what):
+        """After the first `since` of `heard`, a turn's end was announced as
+        `kind`, once."""
+
+        def ends():
+            return [k for k in heard[since:] if k in ("turn_complete", "error")]
+
+        until(ends, 10)
+        time.sleep(1)  # a second one
+        self.check(ends() == [kind], what, ends())
 
     def llm_log(self, arg=None):
         """What reached the model, all of it or the requests for `arg`."""

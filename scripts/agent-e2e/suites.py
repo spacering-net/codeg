@@ -28,6 +28,7 @@ def ids(r, transcript):
 
 def basics(r):
     r.setup()
+    heard = r.webhook()
     conv = r.new()
     c, s = r.connect(conv)
     for o in s.get("config_options") or []:
@@ -35,6 +36,7 @@ def basics(r):
         r.say("option", o.get("id"), "=", kind.get("current_value"))
 
     r.turn(c, conv, "SAY hello there", "a turn completes")
+    r.announced(heard, 0, "turn_complete", "and is announced as finished")
     replies = [i for i in r.snap(c)["items"] if i.get("type") != "user_message"]
     r.check("hello there" in json.dumps(replies), "its reply is shown", [brief(i) for i in replies])
     if r.agent == "codex":
@@ -71,10 +73,11 @@ def basics(r):
     r.check(not r.notices(c, "agent_restarted"), "without restarting the agent")
     r.turn(c, conv, "SAY after stop", "the next message works after a stop")
 
-    n = len(r.snap(c)["turns"]) + 1
+    n, since = len(r.snap(c)["turns"]) + 1, len(heard)
     r.prompt(c, conv, "FAIL 400")
     end = r.settled(c, n, 60)
     r.check(end and (end.get("failure") or end["stop_reason"] != "end_turn"), "a refused request is reported", end)
+    r.announced(heard, since, "error", "and announced as an error, once")
     r.turn(c, conv, "SAY after failure", "the next message works after a failure")
 
     time.sleep(1.5)
@@ -92,6 +95,7 @@ def basics(r):
     got = r.llm_log("resumed")
     r.check(got and got[-1]["messages"] > 6, "the CLI still has the old context", got[-1:])
 
+    since = len(heard)
     r.streaming(c, conv, 1)
     r.signal(r.cli(), signal.SIGKILL)
     t = time.time()
@@ -104,6 +108,7 @@ def basics(r):
         return turns[-1].get("stop_reason")
 
     r.check(until(told, 20), f"a killed CLI ends the turn ({time.time() - t:.1f}s)")
+    r.announced(heard, since, "error", "and is announced as an error, once")
     c = r.reopen(conv)
     r.turn(c, conv, "SAY back again", "the conversation goes on after a crash")
 
