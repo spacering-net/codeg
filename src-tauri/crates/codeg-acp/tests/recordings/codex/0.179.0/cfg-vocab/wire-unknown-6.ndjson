@@ -1,0 +1,1 @@
+{"seq": 1, "ts_ms": 10500, "dir": "stderr", "line": "Error: unknown configuration field `codeg_unknown_key` for -c/--config. Use a dedicated flag or set the key in config.toml."}

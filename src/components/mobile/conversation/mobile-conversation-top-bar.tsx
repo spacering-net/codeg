@@ -65,12 +65,12 @@ const ICON_BUTTON = MOBILE_ICON_BUTTON
 
 /**
  * A conversation's header on the phone: back, its title (where it is — the
- * project and branch — is the input box's to show), "files & changes" (a drawer from the side, its terminal
- * one of its tabs), and "⋯" — new conversation here, rename, pin, mark
- * completed, export, delete (the desktop header's menu and the panel's export, which a phone
- * cannot right-click for; the session details are the first tab of "files &
- * changes"). A draft has the same buttons, its "⋯" off until its first
- * message makes it a conversation.
+ * project and branch — is the input box's to show), "files & changes" (a
+ * drawer from the side, its terminal one of its tabs), and "⋯" — new
+ * conversation here, rename, pin, mark completed, export, delete (the desktop
+ * header's menu and the panel's export, which a phone cannot right-click for;
+ * the session details are the first tab of "files & changes"). A draft has the
+ * same buttons, its "⋯" off until its first message makes it a conversation.
  */
 export function MobileConversationTopBar({
   tab,

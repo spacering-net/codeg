@@ -1,7 +1,8 @@
 /**
  * The live activity row above the composer: the running turn's figures, and
  * the "N running" chip for work that outlives the turn — so the row stays
- * after the turn ends while any of that work still runs.
+ * after the turn ends while any of that work still runs. And the account a
+ * sub-agent's session is read on, as the thread tells its parts.
  *
  * Renders the real `MessageListView` against the runtime store, with the
  * virtual list stubbed out.
@@ -12,23 +13,26 @@ import { NextIntlClientProvider } from "next-intl"
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { LiveMessage } from "@/contexts/acp-connections-context"
 import enMessages from "@/i18n/messages/en.json"
-import type {
-  AsyncTaskRecord,
-  DbConversationDetail,
-  MessageTurn,
-} from "@/lib/types"
+import type { Item } from "@/lib/agent-contract"
+import type { AsyncTaskRecord } from "@/lib/types"
+import { resetConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import {
-  resetConversationRuntimeStore,
-  useConversationRuntimeStore,
-  type ConversationRuntimeSession,
-} from "@/stores/conversation-runtime-store"
+  applyFixtureEvents,
+  completeTurnEvents,
+  fixtureTranscript,
+  replyItem,
+  runtimeSession,
+  seedRuntimeSessions,
+  userItem,
+} from "./__fixtures__/runtime-session"
 import type { ThreadRenderItem } from "./message-list-view"
+import type { TurnAgent } from "./turn-agent-context"
 
 const { rendered } = vi.hoisted(() => ({
   rendered: {
     rows: [] as { key: string; item: ThreadRenderItem }[],
+    thread: null as TurnAgent | null,
   },
 }))
 
@@ -42,8 +46,6 @@ vi.mock("@/stores/personal-agent-roster-store", async (importOriginal) => ({
 }))
 vi.mock("@/lib/api", () => ({
   getFolderConversation: vi.fn(() => new Promise(() => {})),
-  getFolderConversationTurns: vi.fn(),
-  getFolderConversationOutline: vi.fn(() => new Promise(() => {})),
   readFileBase64: vi.fn(),
   readWorkspaceFileBase64: vi.fn(),
 }))
@@ -80,9 +82,18 @@ vi.mock("@/components/chat/agent-plan-overlay", async (importOriginal) => ({
 vi.mock("@/components/chat/sub-agent-overlay", () => ({
   SubAgentOverlay: () => null,
 }))
-vi.mock("@/components/message/session-viewer-host", () => ({
-  SessionViewerHost: ({ children }: { children: ReactNode }) => <>{children}</>,
-}))
+vi.mock("@/components/message/session-viewer-host", async () => {
+  const { useEffect } = await import("react")
+  const { useTurnAgent } = await import("./turn-agent-context")
+  function SessionViewerHost({ children }: { children: ReactNode }) {
+    const thread = useTurnAgent()
+    useEffect(() => {
+      rendered.thread = thread
+    })
+    return <>{children}</>
+  }
+  return { SessionViewerHost }
+})
 vi.mock("@/components/message/selection-action-bubble", () => ({
   SelectionActionBubble: () => null,
 }))
@@ -106,83 +117,35 @@ vi.mock("@/lib/browser/use-page-handoff-name", () => ({
 import { MessageListView, type LiveRunsSource } from "./message-list-view"
 
 const CID = 41
+const TURN = "turn-1"
 const at = (n: number) => new Date(1_700_000_000_000 + n * 1000).toISOString()
 
-const TURNS: MessageTurn[] = [
-  {
-    id: "u1",
-    role: "user",
-    blocks: [{ type: "text", text: "Run the tests" }],
-    timestamp: at(1),
-  },
-]
+const REPLY = replyItem("a1", TURN, "Running them now. All 48 pass.")
 
-function detail(): DbConversationDetail {
-  return {
-    summary: {
-      id: CID,
-      folder_id: 1,
-      agent_type: "claude_code",
-      title: "t",
-      title_locked: false,
-      status: "in_progress",
-      kind: "regular",
-      model: null,
-      git_branch: null,
-      external_id: "ext-41",
-      message_count: TURNS.length,
-      child_count: 0,
-      created_at: at(0),
-      updated_at: at(1),
-      pinned_at: null,
-    },
-    turns: TURNS,
-    session_stats: null,
-  }
+/**
+ * The conversation with its one prompt. `reply` makes its turn the running
+ * one, with that much of the reply in; without, the turn has ended. `empty`
+ * leaves the history unloaded.
+ */
+function seed(opts: { empty?: boolean; reply?: Item[] } = {}): void {
+  const user = { ...userItem("u1", TURN, "Run the tests"), at: at(1) }
+  seedRuntimeSessions(
+    runtimeSession(CID, {
+      externalId: "ext-41",
+      transcript: opts.empty
+        ? null
+        : opts.reply
+          ? fixtureTranscript(
+              [{ turn_id: TURN, attempt: 1 }],
+              [user, ...opts.reply.map((item) => ({ ...item, at: at(2) }))]
+            )
+          : fixtureTranscript(
+              [{ turn_id: TURN, attempt: 1, stop_reason: "end_turn" }],
+              [user]
+            ),
+    })
+  )
 }
-
-const LIVE: LiveMessage = {
-  id: "live-7",
-  role: "assistant",
-  content: [{ type: "text", text: "Running them now. All 48 pass." }],
-  startedAt: Date.parse(at(2)),
-}
-
-function seed(opts: { empty?: boolean } = {}): void {
-  const session: ConversationRuntimeSession = {
-    conversationId: CID,
-    externalId: "ext-41",
-    dbConversationId: CID,
-    detail: opts.empty ? null : detail(),
-    detailLoading: false,
-    detailError: null,
-    acpLoadError: null,
-    localTurns: [],
-    backgroundTurns: [],
-    pendingBackgroundSettlements: [],
-    pendingCancelledTurnReports: null,
-    optimisticTurns: [],
-    liveMessage: null,
-    syncState: "idle",
-    activeTurnToken: null,
-    lastTurnOwned: false,
-    liveOwnsActiveTurn: false,
-    delegationKickoffText: null,
-    sessionStats: null,
-    historyAssistantBaseline: null,
-    batchBoundaryIndex: null,
-    batchBoundaryPrefixHash: null,
-    loadingOlderTurns: false,
-    olderTurnsPrependEpoch: 0,
-    pendingOutOfTurnContent: false,
-    pendingCleanup: false,
-  }
-  useConversationRuntimeStore.setState({
-    byConversationId: new Map([[CID, session]]),
-  })
-}
-
-const actions = () => useConversationRuntimeStore.getState().actions
 
 const NO_RUNS: LiveRunsSource = {
   connectionId: "conn-1",
@@ -230,6 +193,7 @@ const chip = (count: number) =>
 beforeEach(() => {
   resetConversationRuntimeStore()
   rendered.rows = []
+  rendered.thread = null
 })
 
 afterEach(() => {
@@ -240,20 +204,14 @@ afterEach(() => {
 
 describe("MessageListView: the live activity row", () => {
   it("shows the running turn's figures, with no chip while nothing else runs", () => {
-    seed()
-    act(() => {
-      actions().setLiveMessage(CID, LIVE, true)
-    })
+    seed({ reply: [REPLY] })
     render(view({ connStatus: "prompting", liveRuns: NO_RUNS }))
     expect(timer()).not.toBeNull()
     expect(screen.queryByRole("button", { name: /running/ })).toBeNull()
   })
 
   it("stays after the turn ends while work it left still runs, the chip alone on it", () => {
-    seed()
-    act(() => {
-      actions().setLiveMessage(CID, LIVE, true)
-    })
+    seed({ reply: [REPLY] })
     const running = { ...NO_RUNS, asyncTasks: [SHELL] }
     const { rerender } = render(
       view({ connStatus: "prompting", liveRuns: running })
@@ -262,7 +220,7 @@ describe("MessageListView: the live activity row", () => {
     expect(chip(1)).not.toBeNull()
 
     act(() => {
-      actions().completeTurn(CID)
+      applyFixtureEvents(CID, ...completeTurnEvents(TURN, "a1"))
     })
     rerender(view({ connStatus: "connected", liveRuns: running }))
     expect(chip(1)).not.toBeNull()
@@ -295,17 +253,14 @@ describe("MessageListView: the live activity row", () => {
             } as CSSStyleDeclaration)
           : computed(element, pseudo)
     )
-    seed()
-    act(() => {
-      actions().setLiveMessage(CID, LIVE, true)
-    })
+    seed({ reply: [REPLY] })
     const { rerender } = render(
       view({ connStatus: "prompting", liveRuns: NO_RUNS })
     )
     expect(timer()).not.toBeNull()
 
-    // The status flips first; the panel promotes the reply (`completeTurn`)
-    // from an effect after, so the live message is still in the store here.
+    // The status flips first; the turn's own end arrives after, so the
+    // transcript still holds it running here.
     rerender(view({ connStatus: "connected", liveRuns: NO_RUNS }))
     expect(timer()).toBeNull()
     expect(document.querySelector(".slide-slot")).toBeNull()
@@ -350,41 +305,127 @@ describe("MessageListView: the live activity row", () => {
     }
   )
 
-  it("counts the streaming reply's sub-agents still at work", () => {
-    seed()
-    act(() => {
-      actions().setLiveMessage(
-        CID,
+  it("reads a background sub-agent's row off its launch card, however the agent names the call", async () => {
+    const call = "seg:grok:s:tool:call-1"
+    const base = { turn_id: TURN, status: "in_progress" as const }
+    seed({
+      reply: [
         {
-          ...LIVE,
-          content: [
+          ...base,
+          id: call,
+          // A background launch settles at once.
+          status: "completed",
+          type: "tool_call",
+          name: "spawn_subagent",
+          canonical: "subagent",
+          input: { subagent_type: "explore", description: "map repo" },
+          output: "Subagent started in background.\nsubagent_id: sub-1",
+          subagent_ref: `${call}:subagent`,
+        },
+        {
+          ...base,
+          id: `${call}:subagent`,
+          type: "subagent",
+          agent: "explore",
+          child_session_id: "sub-1",
+          progress: { tool_calls: 6, turns: 2 },
+        },
+        {
+          ...base,
+          id: "seg:grok:s:task:sub-1",
+          parent_id: call,
+          type: "background_task",
+          task_id: "sub-1",
+          kind: "other",
+          name: "map repo",
+          tool_call: call,
+        },
+      ],
+    })
+    act(() => applyFixtureEvents(CID, ...completeTurnEvents(TURN)))
+    render(
+      view({
+        connStatus: "connected",
+        liveRuns: {
+          ...NO_RUNS,
+          backgroundTasks: [
             {
-              type: "tool_call",
-              info: {
-                tool_call_id: "agent-1",
-                title: "Agent",
-                kind: "other",
-                status: "in_progress",
-                content: null,
-                raw_input: JSON.stringify({
-                  subagent_type: "Explore",
-                  description: "Find the flaky test",
-                  prompt: "…",
-                }),
-                raw_output_chunks: [],
-                raw_output_total_bytes: 0,
-                locations: null,
-                meta: null,
-                images: [],
-              },
+              task_id: "sub-1",
+              kind: "agent",
+              tool_use_id: "call-1",
+              description: "map repo",
+              started_at_ms: 1_000,
             },
           ],
         },
-        true
-      )
+      })
+    )
+    await userEvent.click(chip(1)!)
+    expect(await screen.findByText("explore: map repo")).toBeVisible()
+    expect(screen.getByText(/6 tool calls · 2 turns/)).toBeVisible()
+  })
+
+  it("counts the streaming reply's sub-agents still at work", () => {
+    seed({
+      reply: [
+        {
+          id: "agent-1",
+          turn_id: TURN,
+          status: "in_progress",
+          type: "tool_call",
+          name: "Agent",
+          canonical: "subagent",
+          title: "Agent",
+          kind: "other",
+          input: {
+            subagent_type: "Explore",
+            description: "Find the flaky test",
+            prompt: "…",
+          },
+        },
+      ],
     })
     render(view({ connStatus: "prompting", liveRuns: NO_RUNS }))
     expect(timer()).not.toBeNull()
     expect(chip(1)).not.toBeNull()
+  })
+})
+
+describe("MessageListView: a sub-agent's account", () => {
+  it("is the one its part of the conversation ran on", () => {
+    const launch = (id: string, turnId: string): Item => ({
+      id,
+      turn_id: turnId,
+      status: "completed",
+      type: "tool_call",
+      name: "Agent",
+      canonical: "subagent",
+    })
+    const transcript = fixtureTranscript(
+      [
+        { turn_id: "t1", attempt: 1, stop_reason: "end_turn" },
+        { turn_id: "t2", attempt: 1, stop_reason: "end_turn" },
+      ],
+      [
+        userItem("u1", "t1", "Look around"),
+        launch("agent-1", "t1"),
+        {
+          id: "s0:move:1",
+          status: "completed",
+          type: "segment_boundary",
+          from_instance: "claude_code@work",
+          to_instance: "claude_code@home",
+          method: "fresh_with_handoff",
+          reason: "manual",
+        },
+        userItem("u2", "t2", "And again"),
+        launch("agent-2", "t2"),
+      ]
+    )
+    transcript.session = { instance: "claude_code@home" }
+    seedRuntimeSessions(runtimeSession(CID, { transcript }))
+    render(view({ connStatus: "connected", liveRuns: NO_RUNS }))
+    expect(rendered.thread?.accountOf?.("agent-1")).toBe("claude_code@work")
+    expect(rendered.thread?.accountOf?.("agent-2")).toBe("claude_code@home")
   })
 })

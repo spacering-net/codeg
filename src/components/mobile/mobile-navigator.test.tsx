@@ -106,6 +106,34 @@ describe("useMobileNavigator", () => {
     expect(window.history.length).toBe(length)
   })
 
+  it("goes up a Settings page's levels one at a time when opened cold", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=settings&v=settings&s=agents&sub=codex%2Fcodex%40work"
+    )
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=settings&v=settings&s=agents&sub=codex")
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=settings&v=settings&s=agents")
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=settings")
+  })
+
+  it("leaves a Settings page at once where its levels are side by side", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=settings&v=settings&s=agents&sub=codex"
+    )
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("wide"),
+    })
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=settings")
+  })
+
   it("leaves nothing of a screen opened cold behind, its closed drawer's entry included", async () => {
     window.history.replaceState(null, "", "/mobile?tab=settings&v=conv&id=7")
     const { result } = renderHook(useMobileNavigator, { wrapper })

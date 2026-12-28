@@ -1,0 +1,13 @@
+{
+  "id": "claude_code",
+  "source_type": "own",
+  "enabled": true,
+  "auto_use": true,
+  "in_terminal": true,
+  "host": "open.bigmodel.cn",
+  "key_hint": "a1b2",
+  "found_in": {
+    "type": "file",
+    "path": "/Users/me/.claude/settings.json"
+  }
+}

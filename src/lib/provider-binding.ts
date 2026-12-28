@@ -1,9 +1,9 @@
 /**
  * Which agents can use a model provider, and in which wire formats.
  *
- * Mirrors `src-tauri/src/acp/provider_binding.rs` (`binding_protocols`): a
- * provider holds one base URL per format it serves, and an agent binds it in
- * one of the formats it talks. Keep the two tables in step.
+ * Mirrors `binding_protocols` of the Rust module `acp::provider_binding`: a
+ * provider holds one base URL per format it serves, and a source of it talks
+ * one of the formats its agent does. Keep the two tables in step.
  */
 
 import type {
@@ -17,7 +17,7 @@ const BINDING_PROTOCOLS: Partial<
   Record<AgentType, readonly ProviderProtocol[]>
 > = {
   claude_code: ["anthropic_messages"],
-  // codeg's `[model_providers.codeg]` is always `wire_api = "responses"`.
+  // Codex talks to every provider but its own with `wire_api = "responses"`.
   codex: ["openai_responses"],
   gemini: ["gemini"],
   // `agy acp` sends every model call to `AGY_LLM_GATEWAY_URL` once it is set,
@@ -28,6 +28,15 @@ const BINDING_PROTOCOLS: Partial<
   // deepseek-acp's official route speaks DeepSeek's Anthropic-compatible
   // Messages API at `DEEPSEEK_BASE_URL`.
   deepseek: ["anthropic_messages"],
+  // Both have a client for each. Chat Completions last: it is the one that
+  // carries the least of a model's thinking.
+  open_code: [
+    "openai_responses",
+    "anthropic_messages",
+    "gemini",
+    "openai_chat",
+  ],
+  pi: ["openai_responses", "anthropic_messages", "gemini", "openai_chat"],
 }
 
 /** The formats `agent` can talk to a provider in, most preferred first. */

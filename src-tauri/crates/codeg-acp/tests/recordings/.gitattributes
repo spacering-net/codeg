@@ -1,0 +1,2 @@
+# Recorded wire traffic and session files must stay byte-exact (LF) on every checkout.
+* -text

@@ -7,6 +7,7 @@
   "list.empty.step2": "扫描它显示的二维码，或填入地址和访问令牌。",
   "list.plaintext": "未加密",
   "list.version": "Codeg {version}",
+  "list.privacy": "隐私政策",
   "list.more": "{name} 的更多操作",
   "list.rename": "重命名",
   "list.remove": "移除",

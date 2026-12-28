@@ -47,6 +47,12 @@ pub mod capability {
     pub const OUTPUT_SCHEMA: &str = "output_schema";
 }
 
+/// The error code `cli_run_start` answers with, to a caller that said it
+/// [`waits`](StartRequest::waits), while every connection the run may use is
+/// used up. Not a failure: the runtime starts the run once one is back, and the
+/// same request says how it stands.
+pub const WAITING_FOR_CONNECTION: &str = "waiting_for_connection";
+
 /// The exit code of `codeg-cli result` for a run that has not settled within
 /// its `--wait`. Not a result's: the run was not cancelled, it goes on.
 pub const STILL_RUNNING_EXIT_CODE: i32 = 6;
@@ -131,7 +137,8 @@ pub struct StartRequest {
     pub run_id: String,
     /// A path on the RUNTIME's machine, absolute there.
     pub workspace: String,
-    /// Agent wire slug (`claude_code`, `custom:<id>`, …).
+    /// Agent wire slug (`claude_code`, `custom:<id>`, …), or one of the agent's
+    /// connections (`codex@work`, `codex@own` for its own settings).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Assistant id or name.
@@ -168,6 +175,10 @@ pub struct StartRequest {
     /// (`--output-schema`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<serde_json::Value>,
+    /// The caller knows the answer [`WAITING_FOR_CONNECTION`] and asks again.
+    /// For one that doesn't, a run that would have to wait fails.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
 }
 
 /// The worktree a run was given (`--worktree`): where it is, and its branch.
@@ -372,6 +383,10 @@ pub struct AutomationRunState {
     pub run_id: i32,
     /// `running`, `succeeded`, `failed`, `cancelled` or `skipped`.
     pub status: String,
+    /// A running one waits until then (RFC 3339) for a connection to be usable
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_until: Option<String>,
     pub conversation_id: Option<i32>,
     pub link: Option<String>,
     /// The work task an `enqueue_task` automation queued: its run is over

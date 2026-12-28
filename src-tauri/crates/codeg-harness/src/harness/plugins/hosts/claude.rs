@@ -13,14 +13,10 @@
 //! session has it). An entry's name is the one in the plugin's own Claude
 //! manifest — the name Claude Code knows it by (`<name>@codeg-harness`).
 //!
-//! **Which Claude.** Codeg's sessions run the claude-agent-acp wrapper, and
-//! the wrapper runs the Claude Code its SDK ships (P3 step 0), so the
-//! commands go through it — `claude-agent-acp --cli plugin …`, resolved the
-//! way a session's launch resolves the wrapper — and its version is that
-//! Claude Code's (`claudeCodeVersion` of the SDK package beside the
-//! wrapper; when `CLAUDE_CODE_EXECUTABLE` names another CLI, or the package
-//! cannot be found, `--cli --version`). Without the wrapper, the user's own
-//! `claude`. A plugin installed by either loads in the other's sessions.
+//! **Which Claude.** The `claude` a session of the agent's default account
+//! runs (the user's copy or Codeg's own, as its settings pick), so the
+//! version judged here is the one that loads the plugin. It is the one
+//! detection read from it, else it is asked with `--version`.
 //!
 //! **Commands** (every one safe to repeat): install = `plugin marketplace
 //! add <root>`, then `plugin install <name>@codeg-harness --scope user`;
@@ -42,9 +38,7 @@ use std::time::Duration;
 use semver::Version;
 use serde_json::{Map, Value};
 
-use crate::acp::npm_package as npm;
 use crate::acp::opencode_config;
-use crate::acp::registry::CLAUDE_AGENT_ACP_PACKAGE;
 use crate::commands::mcp_engine::lock::{self as mcp_lock, McpWriteGuard};
 use crate::commands::mcp_engine::plugin_gate;
 use crate::harness::mcp::model::Reason;
@@ -54,35 +48,20 @@ use super::super::switches::AdapterSwitches;
 pub use super::shared::MARKETPLACE;
 use super::shared::{
     cli_of, command_cwd, env_dir, manifest_name, plugin_key, relative_source, remove_path,
-    revision_dir, root_arg, same_dir, source_text, system_programs, Layout, Marketplace,
+    revision_dir, root_arg, same_dir, source_text, Layout, Locate, Marketplace,
 };
 use super::{
-    codes, failure, printed_version, CliVia, Detect, HostAdapter, HostCli, HostCx, HostEnv, HostId,
-    HostPlugin, HostRunner, HostVerify, ProcessRunner, COMMAND_TIMEOUT,
+    codes, failure, os_args, printed_version, Detect, HostAdapter, HostCli, HostCx, HostEnv,
+    HostId, HostPlugin, HostRunner, HostVerify, ProcessRunner, COMMAND_TIMEOUT, VERSION_TIMEOUT,
 };
 
 const LAYOUT: Layout = Layout::Claude;
 /// Where a plugin keeps its Claude manifest when the install info names
 /// none.
 const DEFAULT_MANIFEST: &str = ".claude-plugin/plugin.json";
-const SDK_PACKAGE: &str = "@anthropic-ai/claude-agent-sdk";
-/// Set, it names the CLI the wrapper runs instead of its SDK's.
-const EXECUTABLE_VAR: &str = "CLAUDE_CODE_EXECUTABLE";
 const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 /// Under the agent's own overrides: no update check from a plugin command.
 const COMMAND_DEFAULTS: &[(&str, &str)] = &[("DISABLE_AUTOUPDATER", "1")];
-
-/// Where the wrapper and the native CLI are found.
-#[derive(Debug, Clone)]
-enum Locate {
-    /// As a session's launch finds them.
-    System,
-    #[cfg(all(test, unix))]
-    Fixed {
-        wrapper: Option<PathBuf>,
-        native: Option<PathBuf>,
-    },
-}
 
 pub struct ClaudeAdapter {
     runner: Arc<dyn HostRunner>,
@@ -102,28 +81,36 @@ impl ClaudeAdapter {
     pub fn new() -> Self {
         Self {
             runner: Arc::new(ProcessRunner),
-            locate: Locate::System,
+            locate: Locate::Session(AgentType::ClaudeCode),
             mcp_lock: mcp_lock::default_lock_path(),
             mcp_lock_wait: mcp_lock::LOCK_WAIT,
             timeout: COMMAND_TIMEOUT,
         }
     }
 
-    /// With `runner`, these programs and this MCP lock: for tests.
+    /// With `runner`, this `claude` and this MCP lock: for tests.
     #[cfg(all(test, unix))]
     pub fn sandboxed(
         runner: Arc<dyn HostRunner>,
-        wrapper: Option<PathBuf>,
-        native: Option<PathBuf>,
+        program: Option<PathBuf>,
         mcp_lock: PathBuf,
     ) -> Self {
         Self {
             runner,
-            locate: Locate::Fixed { wrapper, native },
+            locate: Locate::Fixed(program, None),
             mcp_lock,
             mcp_lock_wait: Duration::from_millis(500),
             timeout: Duration::from_secs(20),
         }
+    }
+
+    /// As if detection had read `version` from the program.
+    #[cfg(all(test, unix))]
+    pub fn knowing(mut self, version: &str) -> Self {
+        if let Locate::Fixed(_, known) = &mut self.locate {
+            *known = Version::parse(version).ok();
+        }
+        self
     }
 
     #[cfg(all(test, unix))]
@@ -132,42 +119,26 @@ impl ClaudeAdapter {
         self
     }
 
-    /// The wrapper Codeg's sessions run, and the user's own `claude`.
-    async fn programs(&self) -> (Option<PathBuf>, Option<PathBuf>) {
-        match &self.locate {
-            Locate::System => system_programs(AgentType::ClaudeCode).await,
-            #[cfg(all(test, unix))]
-            Locate::Fixed { wrapper, native } => (wrapper.clone(), native.clone()),
-        }
-    }
-
-    /// The version of the Claude Code `cli` runs.
+    /// The version `cli` prints.
     async fn version_of(&self, cli: &HostCli, env: &HostEnv) -> Result<Version, String> {
-        if cli.via == CliVia::Wrapper && env.var(EXECUTABLE_VAR).is_none() {
-            let wrapper = cli.program.clone();
-            if let Ok(Some(version)) =
-                tokio::task::spawn_blocking(move || bundled_version(&wrapper)).await
-            {
-                return Ok(version);
-            }
-        }
         // Any folder that is there: nothing is resolved against it.
         let cwd = if env.home.is_dir() {
             env.home.clone()
         } else {
             std::env::temp_dir()
         };
+        let timeout = self.timeout.min(VERSION_TIMEOUT);
         let outcome = self
             .runner
             .run(
                 &cli.program,
-                &cli.args(&["--version"]),
+                &os_args(&["--version"]),
                 &env.with_defaults(COMMAND_DEFAULTS),
                 &cwd,
-                self.timeout,
+                timeout,
             )
             .await;
-        if let Some(reason) = failure("--version", self.timeout, &outcome) {
+        if let Some(reason) = failure("--version", timeout, &outcome) {
             return Err(reason.detail.unwrap_or(reason.code));
         }
         outcome
@@ -190,7 +161,7 @@ impl ClaudeAdapter {
             .runner
             .run(
                 &cli.program,
-                &cli.args(args),
+                &os_args(args),
                 &cx.env.with_defaults(COMMAND_DEFAULTS),
                 &cwd,
                 self.timeout,
@@ -257,23 +228,13 @@ impl HostAdapter for ClaudeAdapter {
     }
 
     async fn detect(&self, env: &HostEnv, switches: &AdapterSwitches) -> Detect {
-        let (wrapper, native) = self.programs().await;
-        let cli = match (wrapper, native) {
-            (Some(program), _) => Some(HostCli {
-                program,
-                prefix: vec!["--cli".to_string()],
-                via: CliVia::Wrapper,
-            }),
-            (None, Some(program)) => Some(HostCli {
-                program,
-                prefix: Vec::new(),
-                via: CliVia::Native,
-            }),
-            (None, None) => None,
-        };
-        let version = match &cli {
-            Some(cli) => self.version_of(cli, env).await,
-            None => Err("not installed".to_string()),
+        let (cli, version) = match self.locate.find().await {
+            Some((cli, Some(version))) => (Some(cli), Ok(version)),
+            Some((cli, None)) => {
+                let version = self.version_of(&cli, env).await;
+                (Some(cli), version)
+            }
+            None => (None, Err("not installed".to_string())),
         };
         let mut detect = Detect::judge(HostId::Claude, cli, version, switches);
         if let (true, Err(reason)) = (detect.supported, config_dir_of(env)) {
@@ -480,14 +441,6 @@ fn config_dir_of(env: &HostEnv) -> Result<PathBuf, Reason> {
 
 fn config_dir(cx: &HostCx<'_>) -> Result<PathBuf, Reason> {
     config_dir_of(cx.env)
-}
-
-/// The Claude Code that the wrapper's SDK ships: `claudeCodeVersion` of
-/// the SDK package the wrapper requires.
-fn bundled_version(wrapper: &Path) -> Option<Version> {
-    let package = npm::package_dir_for_command(wrapper, CLAUDE_AGENT_ACP_PACKAGE)?;
-    let sdk = npm::resolve_from(&package, SDK_PACKAGE)?;
-    Version::parse(npm::field(&sdk, "claudeCodeVersion")?.trim()).ok()
 }
 
 /// What Claude Code's own files say, read without changing them.

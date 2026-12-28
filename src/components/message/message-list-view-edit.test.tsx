@@ -17,12 +17,14 @@ import {
   DEFAULT_SHORTCUTS,
   writeShortcutSettings,
 } from "@/lib/keyboard-shortcuts"
-import type { DbConversationDetail, MessageTurn } from "@/lib/types"
+import { resetConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import {
-  resetConversationRuntimeStore,
-  useConversationRuntimeStore,
-  type ConversationRuntimeSession,
-} from "@/stores/conversation-runtime-store"
+  fixtureTranscript,
+  replyItem,
+  runtimeSession,
+  seedRuntimeSessions,
+  userItem,
+} from "./__fixtures__/runtime-session"
 import type { ThreadRenderItem } from "./message-list-view"
 
 const link = vi.hoisted(() => ({ down: false }))
@@ -38,8 +40,6 @@ vi.mock("@/stores/personal-agent-roster-store", async (importOriginal) => ({
 }))
 vi.mock("@/lib/api", () => ({
   getFolderConversation: vi.fn(() => new Promise(() => {})),
-  getFolderConversationTurns: vi.fn(),
-  getFolderConversationOutline: vi.fn(() => new Promise(() => {})),
   readFileBase64: vi.fn(),
   readWorkspaceFileBase64: vi.fn(),
 }))
@@ -102,86 +102,24 @@ vi.mock("@/lib/browser/use-page-handoff-name", () => ({
 import { MessageListView } from "./message-list-view"
 
 const CID = 43
-const at = (n: number) => new Date(1_700_000_000_000 + n * 1000).toISOString()
-
-const TURNS: MessageTurn[] = [
-  {
-    id: "u1",
-    role: "user",
-    blocks: [{ type: "text", text: "Hello" }],
-    timestamp: at(1),
-  },
-  {
-    id: "a1",
-    role: "assistant",
-    blocks: [{ type: "text", text: "Hi." }],
-    timestamp: at(2),
-  },
-  {
-    id: "u2",
-    role: "user",
-    blocks: [{ type: "text", text: "Run the tests" }],
-    timestamp: at(3),
-    agent_message_id: "agent-u2",
-  },
-]
-
-function detail(): DbConversationDetail {
-  return {
-    summary: {
-      id: CID,
-      folder_id: 1,
-      agent_type: "claude_code",
-      title: "t",
-      title_locked: false,
-      status: "in_progress",
-      kind: "regular",
-      model: null,
-      git_branch: null,
-      external_id: "ext-43",
-      message_count: TURNS.length,
-      child_count: 0,
-      created_at: at(0),
-      updated_at: at(1),
-      pinned_at: null,
-    },
-    turns: TURNS,
-    session_stats: null,
-  }
-}
 
 function seed(): void {
-  const session: ConversationRuntimeSession = {
-    conversationId: CID,
-    externalId: "ext-43",
-    dbConversationId: CID,
-    detail: detail(),
-    detailLoading: false,
-    detailError: null,
-    acpLoadError: null,
-    localTurns: [],
-    backgroundTurns: [],
-    pendingBackgroundSettlements: [],
-    pendingCancelledTurnReports: null,
-    optimisticTurns: [],
-    liveMessage: null,
-    syncState: "idle",
-    activeTurnToken: null,
-    lastTurnOwned: false,
-    liveOwnsActiveTurn: false,
-    delegationKickoffText: null,
-    sessionStats: null,
-    historyAssistantBaseline: null,
-    batchBoundaryIndex: null,
-    batchBoundaryPrefixHash: null,
-    loadingOlderTurns: false,
-    olderTurnsPrependEpoch: 0,
-    pendingOutOfTurnContent: false,
-    pendingCleanup: false,
-  }
-  useConversationRuntimeStore.setState({
-    byConversationId: new Map([[CID, session]]),
-  })
+  seedRuntimeSessions(
+    runtimeSession(CID, {
+      externalId: "ext-43",
+      transcript: fixtureTranscript(
+        [
+          { turn_id: "t1", attempt: 1, stop_reason: "end_turn" },
+          { turn_id: "t2", attempt: 1, stop_reason: "end_turn" },
+        ],
+        [
+          userItem("u1", "t1", "Hello"),
+          replyItem("a1", "t1", "Hi.", "completed"),
+          userItem("u2", "t2", "Run the tests"),
+        ]
+      ),
+    })
+  )
 }
 
 beforeEach(() => {

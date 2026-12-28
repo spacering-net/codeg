@@ -1109,6 +1109,36 @@ pub async fn update_folder_default_agent_core(
     Ok(detail)
 }
 
+/// Limit a folder to `ids` of an agent's sources; none = no limit. Returns the
+/// folder the limits are kept on: the repository, for a worktree.
+#[codeg_macros::boxed_async]
+pub async fn folder_set_source_limits_core(
+    emitter: &EventEmitter,
+    db: &AppDatabase,
+    folder_id: i32,
+    kind: crate::models::agent::AgentType,
+    ids: Vec<codeg_protocol::agent::AgentInstanceId>,
+) -> Result<FolderDetail, AppCommandError> {
+    let detail = folder_service::set_source_limits(&db.conn, folder_id, kind, &ids)
+        .await
+        .map_err(|err| match err {
+            DbError::Validation(message) => AppCommandError::invalid_input(message),
+            err => err.into(),
+        })?
+        .ok_or_else(|| AppCommandError::not_found("Folder not found"))?;
+    // Only one in the workspace: an upsert puts a closed folder back in the
+    // sidebar.
+    if let Some(open) = folder_service::get_open_folder_by_id(&db.conn, detail.id)
+        .await
+        .map_err(AppCommandError::from)?
+    {
+        emit_folder_upsert(emitter, open);
+    }
+    // Which source a conversation opens on here is another one now.
+    crate::web::event_bridge::emit_sources_changed(emitter, kind);
+    Ok(detail)
+}
+
 // ---------------------------------------------------------------------------
 // Tauri command wrappers (thin shims over _core)
 // ---------------------------------------------------------------------------
@@ -1310,6 +1340,18 @@ pub async fn update_folder_default_agent(
         default_agent_type,
     )
     .await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn folder_set_source_limits(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
+    folder_id: i32,
+    kind: crate::models::agent::AgentType,
+    ids: Vec<codeg_protocol::agent::AgentInstanceId>,
+) -> Result<FolderDetail, AppCommandError> {
+    folder_set_source_limits_core(&EventEmitter::from_app(&app), &db, folder_id, kind, ids).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -7174,6 +7216,7 @@ mod tests {
                 path: "/home/me/repo-automation-3-run-9".to_string(),
                 git_branch: Some("automation/3/run-9".to_string()),
                 default_agent_type: None,
+                source_limits: Default::default(),
                 last_opened_at: chrono::Utc::now(),
                 sort_order: 0,
                 color: "inherit".to_string(),
@@ -8683,6 +8726,7 @@ mod tests {
                 folder_id: wt_folder.id,
                 conversation_id: Some(conv.id),
                 agent_type: AgentType::ClaudeCode,
+                agent_instance: None,
                 position: 0,
                 is_active: true,
                 is_pinned: false,
@@ -9009,10 +9053,14 @@ branch refs/heads/main";
         let mut rx = broadcaster.subscribe();
         let emitter = EventEmitter::test_web_only(broadcaster.clone());
 
-        let set =
-            update_folder_default_agent_core(&emitter, &db, entry.id, Some(AgentType::ClaudeCode))
-                .await
-                .expect("set agent");
+        let set = update_folder_default_agent_core(
+            &emitter,
+            &db,
+            entry.id,
+            Some(AgentType::ClaudeCode),
+        )
+        .await
+        .expect("set agent");
         assert_eq!(set.default_agent_type, Some(AgentType::ClaudeCode));
         // The default is the last layer a work task inherits, and the boards
         // resolve it live — so the change has to reach them (web clients
@@ -9032,6 +9080,139 @@ branch refs/heads/main";
                 .expect("clearing should nudge too")
                 .payload["kind"],
             "settings"
+        );
+    }
+
+    fn sources(ids: &[&str]) -> Vec<codeg_protocol::agent::AgentInstanceId> {
+        ids.iter()
+            .map(|id| id.parse().expect("a valid instance id"))
+            .collect()
+    }
+
+    /// A limit names one agent's sources; the others stay free, and an empty
+    /// list lifts it.
+    #[tokio::test]
+    async fn a_folders_source_limits_are_set_and_lifted() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let db = fresh_in_memory_db().await;
+        let folder = add_folder_to_history_core(&db, "/work/limited".into())
+            .await
+            .expect("add")
+            .id;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+        assert!(get_folder_core(&db, folder)
+            .await
+            .unwrap()
+            .source_limits
+            .is_empty());
+
+        // The agent's own settings are one of its sources; a repeat is one.
+        let set = folder_set_source_limits_core(
+            &emitter,
+            &db,
+            folder,
+            AgentType::Codex,
+            sources(&["codex@work", "codex", "codex@work"]),
+        )
+        .await
+        .expect("set limits");
+        assert_eq!(
+            set.source_limits,
+            std::collections::BTreeMap::from([(
+                AgentType::Codex,
+                sources(&["codex@work", "codex"])
+            )])
+        );
+        let evt = rx.try_recv().expect("the limits should reach every client");
+        assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(
+            evt.payload["folder"]["source_limits"],
+            serde_json::json!({ "codex": ["codex@work", "codex"] })
+        );
+        let evt = rx.try_recv().expect("what is picked here is another one");
+        assert_eq!(evt.channel, crate::web::event_bridge::SOURCES_CHANGED_EVENT);
+        assert_eq!(evt.payload["kind"], "codex");
+        assert_eq!(
+            folder_service::source_limits_for(&db.conn, folder, AgentType::Codex)
+                .await
+                .unwrap(),
+            Some(sources(&["codex@work", "codex"]))
+        );
+        assert_eq!(
+            folder_service::source_limits_for(&db.conn, folder, AgentType::ClaudeCode)
+                .await
+                .unwrap(),
+            None
+        );
+
+        let lifted =
+            folder_set_source_limits_core(&emitter, &db, folder, AgentType::Codex, Vec::new())
+                .await
+                .expect("lift limits");
+        assert!(lifted.source_limits.is_empty());
+        assert_eq!(
+            folder_service::source_limits_for(&db.conn, folder, AgentType::Codex)
+                .await
+                .unwrap(),
+            None
+        );
+
+        // A source of another agent is refused.
+        assert!(folder_set_source_limits_core(
+            &emitter,
+            &db,
+            folder,
+            AgentType::Codex,
+            sources(&["claude_code@team"]),
+        )
+        .await
+        .is_err());
+    }
+
+    /// A worktree goes by its repository's limits, set through either folder,
+    /// also once the repository itself is out of the workspace.
+    #[tokio::test]
+    async fn a_worktree_uses_its_repositorys_source_limits() {
+        let db = fresh_in_memory_db().await;
+        let repo = add_folder_to_history_core(&db, "/work/repo".into())
+            .await
+            .expect("add")
+            .id;
+        let worktree = folder_service::add_folder_with_parent(&db.conn, "/work/repo-wt", Some(repo))
+            .await
+            .expect("add worktree")
+            .id;
+        let emitter = EventEmitter::test_web_only(Arc::new(
+            crate::web::event_bridge::WebEventBroadcaster::new(),
+        ));
+
+        let set = folder_set_source_limits_core(
+            &emitter,
+            &db,
+            worktree,
+            AgentType::Codex,
+            sources(&["codex@work"]),
+        )
+        .await
+        .expect("set limits");
+        assert_eq!(set.id, repo);
+        assert!(get_folder_core(&db, worktree)
+            .await
+            .unwrap()
+            .source_limits
+            .is_empty());
+
+        folder_service::soft_delete_folder(&db.conn, repo)
+            .await
+            .expect("remove the repository");
+        assert_eq!(
+            folder_service::source_limits_for(&db.conn, worktree, AgentType::Codex)
+                .await
+                .unwrap(),
+            Some(sources(&["codex@work"]))
         );
     }
 

@@ -898,7 +898,7 @@ describe("relay directory", () => {
     expect(sockets).toHaveLength(1)
   })
 
-  it("keeps only https nodes under the page's parent domain", () => {
+  it("keeps only https nodes, whatever their domain", () => {
     const doc = directory([
       [
         "jp",
@@ -907,7 +907,7 @@ describe("relay directory", () => {
           { id: "plain", url: `http://plain.${PARENT}` },
           { id: "ws", url: `wss://ws.${PARENT}` },
           { id: "far", url: "https://far.other.example" },
-          { id: "glued", url: `https://glued${PARENT}` },
+          { id: "port", url: "https://port.other.example:8443" },
           { id: "path", url: `https://path.${PARENT}/x` },
           { id: "upper", url: `https://UPPER.${PARENT}` },
           node("jp-1"),
@@ -918,6 +918,8 @@ describe("relay directory", () => {
     expect(directoryRelays(doc, PAGE_HOST)).toEqual([
       { id: "srn-cn-1", url: `https://cn-1.${PARENT}` },
       { id: "srn-jp-1", url: `https://jp-1.${PARENT}` },
+      { id: "srn-far", url: "https://far.other.example" },
+      { id: "srn-port", url: "https://port.other.example:8443" },
     ])
   })
 
@@ -927,9 +929,15 @@ describe("relay directory", () => {
     expect(relays).toHaveLength(64)
   })
 
-  it("needs a page host under a parent domain", () => {
-    const doc = directory([["cn", [node("cn-1")]]])
-    expect(directoryRelays(doc, `${TEST_HOST_ID}.example`)).toEqual([])
+  it("puts the page's region first under any page domain", () => {
+    const doc = {
+      regions: [
+        { shellDomain: `jp.${PARENT}`, nodes: [node("jp-1")] },
+        { shellDomain: "relay.example", nodes: [node("cn-1")] },
+      ],
+    }
+    const relays = directoryRelays(doc, `${TEST_HOST_ID}.relay.example`)
+    expect(relays.map((r) => r.id)).toEqual(["srn-cn-1", "srn-jp-1"])
     expect(directoryRelays(null, PAGE_HOST)).toEqual([])
   })
 })

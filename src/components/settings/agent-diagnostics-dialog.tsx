@@ -15,6 +15,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { AgentBinaryDiagnostics } from "@/components/settings/agents/install/agent-binary-diagnostics"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -27,6 +28,11 @@ import {
 import { cn, copyTextToClipboard } from "@/lib/utils"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { acpEnvDiagnostics } from "@/lib/api"
+import {
+  formatAgentInstanceId,
+  parseAgentInstanceId,
+  type AgentInstanceId,
+} from "@/lib/agent-contract"
 import type { AgentDiagnosticsReport, AgentType, DiagLevel } from "@/lib/types"
 
 export interface AgentDiagnosticsDialogProps {
@@ -34,6 +40,14 @@ export interface AgentDiagnosticsDialogProps {
   onOpenChange: (open: boolean) => void
   /** Agent to focus the report on. Omit for a base environment report. */
   agentType?: AgentType
+  /**
+   * The agent instance whose binaries to list; defaults to `agentType`'s
+   * default instance. With neither, the report covers the environment only.
+   */
+  instance?: AgentInstanceId
+  /** The connection of the conversation it is opened from: the report then
+   *  says what that one is at, too. */
+  connectionId?: string
 }
 
 const LEVEL_DOT: Record<DiagLevel, string> = {
@@ -78,7 +92,7 @@ const VERDICT_CODES = [
   "terminal_only_path",
   "npm_prefix_timeout",
   "node_too_old",
-  // Adapter agents (Claude Code, Codex): the vendor CLI is not what codeg
+  // ZCode, driven through an adapter package: the vendor CLI is not what codeg
   // launches, so "not installed" needs a different explanation.
   "adapter_missing_native_present",
   "adapter_missing",
@@ -88,6 +102,11 @@ type VerdictCode = (typeof VERDICT_CODES)[number]
 
 const isKnownVerdict = (code: string): code is VerdictCode =>
   (VERDICT_CODES as readonly string[]).includes(code)
+
+/** The agent kind an instance id belongs to. */
+function kindOf(instance: AgentInstanceId): AgentType {
+  return parseAgentInstanceId(instance)?.kind ?? instance
+}
 
 /** The one-line "likely cause" banner, colored + iconed by severity. */
 function VerdictBanner({ level, label }: { level: DiagLevel; label: string }) {
@@ -109,23 +128,31 @@ export function AgentDiagnosticsDialog({
   open,
   onOpenChange,
   agentType,
+  instance,
+  connectionId,
 }: AgentDiagnosticsDialogProps) {
   const t = useTranslations("DiagnosticsSettings")
   const [report, setReport] = useState<AgentDiagnosticsReport | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Bumped by "Run again", so the binaries are looked at again too.
+  const [runs, setRuns] = useState(0)
+
+  const target =
+    instance ?? (agentType ? formatAgentInstanceId(agentType) : undefined)
+  const kind = agentType ?? (instance ? kindOf(instance) : undefined)
 
   const run = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      setReport(await acpEnvDiagnostics(agentType))
+      setReport(await acpEnvDiagnostics(kind, connectionId))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setLoading(false)
     }
-  }, [agentType])
+  }, [kind, connectionId])
 
   // Run once each time the dialog opens; clear when it closes.
   useEffect(() => {
@@ -144,9 +171,14 @@ export function AgentDiagnosticsDialog({
   const verdictLabel = (code: string, fallback: string): string =>
     isKnownVerdict(code)
       ? t(`verdict.${code}`, {
-          agent: agentType ? getAgentLabel(agentType) : "",
+          agent: kind ? getAgentLabel(kind) : "",
         })
       : fallback
+
+  const rerun = () => {
+    setRuns((n) => n + 1)
+    void run()
+  }
 
   const onCopy = async () => {
     if (!report) return
@@ -163,7 +195,11 @@ export function AgentDiagnosticsDialog({
           <DialogDescription>{t("description")}</DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[60vh] min-h-[8rem] overflow-y-auto pr-1">
+        <div className="max-h-[60vh] min-h-[8rem] space-y-3 overflow-y-auto pr-1">
+          {target && (
+            <AgentBinaryDiagnostics instance={target} reloadToken={runs} />
+          )}
+
           {loading && (
             <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -216,7 +252,7 @@ export function AgentDiagnosticsDialog({
                             </span>
                             <span
                               className={cn(
-                                "break-all font-mono text-2xs",
+                                "break-all whitespace-pre-wrap font-mono text-2xs",
                                 LEVEL_TEXT[check.status]
                               )}
                             >
@@ -249,7 +285,7 @@ export function AgentDiagnosticsDialog({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void run()}
+            onClick={rerun}
             disabled={loading}
           >
             <RefreshCw

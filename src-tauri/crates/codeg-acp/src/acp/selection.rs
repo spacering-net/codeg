@@ -22,6 +22,7 @@ use std::sync::{Arc, OnceLock};
 use sea_orm::DatabaseConnection;
 use tokio::sync::{Mutex, MutexGuard, RwLock};
 
+use crate::acp::connection::hosted;
 use crate::acp::error::AcpError;
 use crate::acp::session_state::SessionState;
 use crate::acp::types::AcpEvent;
@@ -45,14 +46,32 @@ pub struct SelectionPersister {
 
 /// The mode a session currently runs with.
 fn applied_mode(s: &SessionState) -> Option<String> {
+    if let Some(hosted) = hosted::of(&s.connection_id) {
+        return hosted.selection().mode_id;
+    }
     s.modes
         .as_ref()
         .map(|m| m.current_mode_id.clone())
         .or_else(|| s.current_mode.clone())
 }
 
+/// Whether the session's options are its own by now, and not still being
+/// established: a natively hosted session opens with them.
+fn settled(s: &SessionState) -> bool {
+    match hosted::of(&s.connection_id) {
+        Some(hosted) => hosted.is_open(),
+        None => s.selectors_ready && !s.selectors_settling,
+    }
+}
+
 /// What the row stores for this state.
 pub fn selection_snapshot(s: &SessionState) -> ConversationSelection {
+    if let Some(hosted) = hosted::of(&s.connection_id) {
+        return ConversationSelection {
+            composer_mode_id: s.composer_mode_id.clone(),
+            ..hosted.selection()
+        };
+    }
     ConversationSelection {
         mode_id: applied_mode(s),
         composer_mode_id: s.composer_mode_id.clone(),
@@ -68,8 +87,7 @@ pub fn selection_snapshot(s: &SessionState) -> ConversationSelection {
 /// be cleared: only outside an establishment, so a fork's handshake default
 /// that happens to equal the pick never clears it.
 fn composer_pick_reached(s: &SessionState) -> bool {
-    s.selectors_ready
-        && !s.selectors_settling
+    settled(s)
         && s.composer_mode_id.is_some()
         && s.composer_mode_id == applied_mode(s)
 }
@@ -165,10 +183,9 @@ impl SelectionPersister {
         let mut owners = self.owners.lock().await;
         let (finalized, snapshot) = {
             let s = state.read().await;
-            let settled = s.selectors_ready && !s.selectors_settling;
             (
                 s.selection_finalized,
-                settled.then(|| selection_snapshot(&s)),
+                settled(&s).then(|| selection_snapshot(&s)),
             )
         };
         if !finalized {
@@ -209,7 +226,7 @@ impl SelectionPersister {
         let (row, should_clear) = {
             let s = state.read().await;
             let row = s.conversation_id.or(s.selection_conversation_id);
-            if !s.selectors_ready || s.selectors_settling {
+            if !settled(&s) {
                 return;
             }
             (row, composer_pick_reached(&s))
@@ -237,7 +254,7 @@ impl SelectionPersister {
         // Fresh read AFTER the reconciliation.
         let snapshot = {
             let s = state.read().await;
-            if !s.selectors_ready || s.selectors_settling {
+            if !settled(&s) {
                 return;
             }
             if s.conversation_id.or(s.selection_conversation_id) != Some(row) {
@@ -261,8 +278,7 @@ impl SelectionPersister {
         let (row, snapshot) = {
             let s = state.read().await;
             let row = s.conversation_id.or(s.selection_conversation_id);
-            let settled = s.selectors_ready && !s.selectors_settling;
-            (row, settled.then(|| selection_snapshot(&s)))
+            (row, settled(&s).then(|| selection_snapshot(&s)))
         };
         let Some(row) = row else {
             return;

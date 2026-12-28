@@ -18,6 +18,7 @@ use std::time::Duration;
 use sea_orm::DatabaseConnection;
 use tokio::sync::{broadcast, mpsc};
 
+use crate::acp::connection::hosted;
 use crate::acp::delegation::broker::{DelegationBroker, DelegationMatchKey};
 use crate::acp::delegation_shape::{
     code_mode_call_site, find_delegation_args, is_js_word_at, matching_close, skip_js_string,
@@ -40,6 +41,9 @@ use crate::acp::emit::emit_with_state;
 use crate::web::event_bridge::EventEmitter;
 use tokio::sync::RwLock;
 
+mod background_work;
+use background_work::BehindTheTurn;
+
 /// Per-connection worker queue depth. Sized for the **filtered** event set
 /// only (see `is_lifecycle_relevant`) — high-frequency events (ContentDelta,
 /// ToolCall*, PermissionRequest) are dropped at the dispatcher and never
@@ -51,7 +55,8 @@ use tokio::sync::RwLock;
 /// events the conversation's stored selection follows — SessionModes,
 /// ModeChanged, SessionConfigOptions, SelectorsReady, ComposerModeChanged —
 /// which arrive per establishment or per pick.) `ToolApproval` is one per
-/// answered permission card, so it is paced by a person.
+/// answered permission card, so it is paced by a person. Background work
+/// (AsyncTask, BackgroundActivity) says when it starts, ends and reports.
 const WORKER_QUEUE_CAPACITY: usize = 64;
 
 /// Whether an event needs to reach the per-connection worker. Mirrors the
@@ -91,7 +96,7 @@ fn is_lifecycle_relevant(event: &AcpEvent) -> bool {
                 status: ConnectionStatus::Disconnected
             }
             | AcpEvent::Error { .. }
-    )
+    ) || background_work::changes_it(event)
 }
 
 /// Whether this event starts or ends a prompt that BLOCKS the agent until a
@@ -361,7 +366,10 @@ pub async fn handle_event(
                 let snap = state_arc.read().await;
                 (snap.conversation_id, snap.agent_type)
             };
-            if let Some(cid) = conversation_id {
+            // A session an account move opened afresh is the move's to write,
+            // once it commits.
+            let moving = hosted::moves_write(&envelope.connection_id, session_id);
+            if let Some(cid) = conversation_id.filter(|_| !moving) {
                 // Guarded bind: the row may already be bound to a DIFFERENT
                 // session. That is legitimate for a fork (which has already
                 // inserted the sibling holding the outgoing id, so this is a
@@ -460,6 +468,9 @@ pub async fn handle_event(
             }
             if claimed {
                 write_turn_status(db_conn, &state_arc, &emitter, cid, stop_reason).await?;
+            }
+            if *origin == TurnCompletionOrigin::Prompt {
+                manager.put_back_refused_cut_off(&envelope.connection_id).await;
             }
 
             // If this conversation was spawned by a delegation, resolve the
@@ -627,8 +638,9 @@ fn child_turn_outcome(
 ) -> DelegationOutcome {
     // A turn that failed but ended `end_turn` anyway, its failure told as a
     // terminal AIR `sessionFailure` (`SessionState::last_turn_error`): the
-    // parent hears the agent's words, not an empty success.
-    if let ("end_turn", Some(error)) = (stop_reason, turn_error) {
+    // parent hears the agent's words, not an empty success. So it does when
+    // the agent went in the middle of the turn, having said why.
+    if let ("end_turn" | "rejected", Some(error)) = (stop_reason, turn_error) {
         return DelegationOutcome::from_err(
             DelegationError::SubagentRuntimeError(error),
             Some(conversation_id),
@@ -1489,7 +1501,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(raw)).expect("key parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "smoke test");
         assert_eq!(key.working_dir.as_deref(), Some("/tmp"));
@@ -1548,7 +1562,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(nested)).expect("nested key parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "t");
         assert_eq!(key.working_dir.as_deref(), Some("/w"));
@@ -1576,7 +1592,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(&double)).expect("double-encoded parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "double");
     }
@@ -1613,7 +1631,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(&raw)).expect("code-mode key parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "帮我 review\n第二行");
         assert_eq!(key.working_dir.as_deref(), Some("/tmp/w"));
@@ -1992,7 +2012,9 @@ mod delegation_title_tests {
         assert_eq!(key.task, "t");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
     }
 
@@ -2036,7 +2058,9 @@ mod delegation_title_tests {
         assert_eq!(key.task, "plain");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
 
         // A same-named key nested in a sub-object is invisible to the MCP
@@ -2052,7 +2076,9 @@ mod delegation_title_tests {
         assert_eq!(key.task, "real");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         let nested_rev = r#"tools["codeg-mcp"].delegate_to_agent({ agent_type: "codex", task: `real`, meta: { task: `decoy`, agent_type: "zzz" } })"#;
         let raw = serde_json::json!({ "code": nested_rev }).to_string();
@@ -2169,7 +2195,9 @@ mod delegation_registration_tests {
 
     fn codex_key(task: &str) -> DelegationMatchKey {
         DelegationMatchKey {
-            target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex),
+            target: crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            ),
             task: task.to_string(),
             working_dir: None,
         }
@@ -2671,7 +2699,7 @@ mod delegation_registration_tests {
 /// receiver from DB-write latency — a slow SQLite write on connection A no
 /// longer blocks events for connection B from being drained off the
 /// broadcast buffer (the prior failure mode that pushed `lagged_count`).
-async fn connection_worker_loop(
+pub(crate) async fn connection_worker_loop(
     connection_id: String,
     db: DatabaseConnection,
     manager: ConnectionManager,
@@ -2698,7 +2726,21 @@ async fn connection_worker_loop(
     // find nothing. The driver's own final flush covers a connection removed
     // before this worker saw any event.
     let mut selection_handle: Option<(Arc<RwLock<SessionState>>, EventEmitter)> = None;
-    while let Some(envelope_arc) = rx.recv().await {
+    let mut behind = BehindTheTurn::default();
+    loop {
+        let received = tokio::select! {
+            biased;
+            received = rx.recv() => received,
+            () = behind.finished() => {
+                if let Some(handle) = selection_handle.as_ref() {
+                    behind.tell(&db, handle).await;
+                }
+                continue;
+            }
+        };
+        let Some(envelope_arc) = received else {
+            break;
+        };
         let envelope: &EventEnvelope = envelope_arc.as_ref();
         if selection_handle.is_none() {
             selection_handle = manager.get_state_and_emitter(&connection_id).await;
@@ -2728,6 +2770,11 @@ async fn connection_worker_loop(
                     .await;
             }
         }
+        // Before the turn's status, so the row never reads as finished in
+        // between.
+        if let Some(handle) = selection_handle.as_ref() {
+            behind.note(&envelope.payload, &db, handle).await;
+        }
         match &envelope.payload {
             AcpEvent::ConversationLinked {
                 conversation_id, ..
@@ -2738,7 +2785,11 @@ async fn connection_worker_loop(
             | AcpEvent::ModeChanged { .. }
             | AcpEvent::SessionConfigOptions { .. }
             | AcpEvent::SelectorsReady
-            | AcpEvent::ComposerModeChanged { .. } => {}
+            | AcpEvent::ComposerModeChanged { .. }
+            | AcpEvent::AsyncTask { .. }
+            | AcpEvent::BackgroundActivity { .. }
+            | AcpEvent::DelegationStarted { .. }
+            | AcpEvent::DelegationChildRunning { .. } => {}
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
             } => {
@@ -2996,6 +3047,7 @@ mod tests {
         crate::acp::connection::AgentConnection {
             id: id.to_string(),
             agent_type: AgentType::ClaudeCode,
+            instance: codeg_protocol::agent::AgentInstanceId::default_for(AgentType::ClaudeCode),
             owner_window_label: "test-window".to_string(),
             cmd_tx: tx,
             handshake: tokio_util::sync::CancellationToken::new(),
@@ -3443,6 +3495,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3478,6 +3532,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3543,6 +3599,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3616,6 +3674,8 @@ mod tests {
                 connection_id: "c1".to_string(),
                 payload: AcpEvent::TurnComplete {
                     origin: Default::default(),
+                    agents_at_work: false,
+                    failure: None,
                     session_id: "ext-1".into(),
                     stop_reason: stop_reason.into(),
                     agent_type: "open_code".into(),
@@ -3657,6 +3717,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "claude_code".into(),
@@ -3694,6 +3756,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3944,7 +4008,11 @@ mod tests {
         let env = EventEnvelope {
             seq: 1,
             connection_id: "c1".to_string(),
-            payload: AcpEvent::ContentDelta { text: "hi".into(), parent_tool_use_id: None },
+            payload: AcpEvent::ContentDelta {
+                text: "hi".into(),
+                parent_tool_use_id: None,
+                message_id: None,
+            },
         };
         handle_event(&db.conn, &mgr, &env, None, None)
             .await
@@ -3979,6 +4047,8 @@ mod tests {
         }));
         assert!(is_lifecycle_relevant(&AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
+            failure: None,
             session_id: "s".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -4017,12 +4087,27 @@ mod tests {
             mode_id: None,
             explicit: false,
         }));
+        // What runs behind the conversation follows these.
+        let task = |delta: serde_json::Value| -> AcpEvent {
+            serde_json::from_value(serde_json::json!({ "type": "async_task", "delta": delta }))
+                .expect("a delta")
+        };
+        assert!(is_lifecycle_relevant(&task(
+            serde_json::json!({ "task_id": "t", "spawned": true })
+        )));
+        assert!(is_lifecycle_relevant(&task(
+            serde_json::json!({ "task_id": "t", "spawned": false, "state": "completed" })
+        )));
 
         // Rejected (worker no-ops on these — must not enter the queue):
         assert!(!is_lifecycle_relevant(&AcpEvent::ContentDelta {
             text: "x".into(),
             parent_tool_use_id: None,
+            message_id: None,
         }));
+        assert!(!is_lifecycle_relevant(&task(
+            serde_json::json!({ "task_id": "t", "spawned": false, "summary": "Reading" })
+        )));
         assert!(!is_lifecycle_relevant(&AcpEvent::StatusChanged {
             status: ConnectionStatus::Connected,
         }));
@@ -4104,6 +4189,8 @@ mod tests {
         // Other event arms must never trigger teardown.
         assert!(!is_dispatcher_terminal(&AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
+            failure: None,
             session_id: "s".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -4191,6 +4278,7 @@ mod tests {
                 payload: AcpEvent::ContentDelta {
                     text: format!("delta {i}"),
                     parent_tool_use_id: None,
+                    message_id: None,
                 },
             }));
         }
@@ -4257,6 +4345,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-final".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4344,6 +4434,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-dropped".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4397,6 +4489,7 @@ mod tests {
                 parent_tool_use_id: "toolu_1".into(),
                 delegation_call_id: "call-1".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -4411,6 +4504,8 @@ mod tests {
             connection_id: "gone-child".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "codex".into(),
@@ -4465,6 +4560,8 @@ mod tests {
                 connection_id: "gone".to_string(),
                 payload: AcpEvent::TurnComplete {
                     origin: Default::default(),
+                    agents_at_work: false,
+                    failure: None,
                     session_id: "s".into(),
                     stop_reason: "end_turn".into(),
                     agent_type: "claude_code".into(),
@@ -4539,6 +4636,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-200".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4619,6 +4718,7 @@ mod tests {
             parent_conversation_id: 1,
             parent_tool_use_id: format!("tu-{child_conn_id}"),
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             task: "do x".into(),
             working_dir: None,
             requested_working_dir: None,

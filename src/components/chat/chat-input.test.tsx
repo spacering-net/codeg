@@ -64,6 +64,13 @@ function renderComposer(onPointerDown: () => void, onContextMenu: () => void) {
 }
 
 describe("ChatInput event containment", () => {
+  it("is the dock a theme's welcome page measures", () => {
+    renderComposer(vi.fn(), vi.fn())
+    expect(
+      screen.getByTestId("agent-icon").closest("[data-bottom-dock]")
+    ).not.toBeNull()
+  })
+
   it("keeps a touch press from arming the conversation panel's long-press menu", () => {
     const onPointerDown = vi.fn()
     const onContextMenu = vi.fn()

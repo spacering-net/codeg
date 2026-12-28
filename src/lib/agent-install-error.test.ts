@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest"
 
-import { getInstallErrorHintKey } from "./agent-install-error"
+import {
+  getInstallErrorHintKey,
+  isInstallCancelled,
+} from "./agent-install-error"
 
 describe("getInstallErrorHintKey", () => {
   it("maps the real Volta 'could not remove directory' error to the file-lock key", () => {
@@ -38,5 +41,15 @@ describe("getInstallErrorHintKey", () => {
     "",
   ])("returns undefined for non-lock errors: %s", (msg) => {
     expect(getInstallErrorHintKey(msg)).toBeUndefined()
+  })
+})
+
+describe("isInstallCancelled", () => {
+  it("tells a stopped install from a failed one", () => {
+    // As `acp_prepare_npx_agent` answers it.
+    expect(
+      isInstallCancelled("ACP protocol error: the install was cancelled")
+    ).toBe(true)
+    expect(isInstallCancelled("the download failed: timed out")).toBe(false)
   })
 })

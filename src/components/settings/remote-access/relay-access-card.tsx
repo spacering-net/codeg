@@ -4,8 +4,9 @@
 // right here, then a switch; expanded, its region, its account and whether
 // the account's devices need confirming), each
 // self-hosted relay on a row of its own, and the row that adds one from the
-// link it prints — plus the "Advanced" section, resetting this computer's
-// remote access identity. Relay access as a whole is on while any of these
+// link it prints — plus the "Advanced" section: whether relays are reached
+// through the network proxy, and resetting this computer's remote access
+// identity. Relay access as a whole is on while any of these
 // relays is switched on; there is no switch of its own.
 
 import { useState } from "react"
@@ -13,6 +14,7 @@ import {
   ChevronRight,
   KeyRound,
   Loader2,
+  Network,
   Pencil,
   Plus,
   Server,
@@ -35,6 +37,7 @@ import {
   addOwnRelay,
   removeOwnRelay,
   resetRelayIdentity,
+  setRelayUseProxy,
   updateOwnRelay,
 } from "@/lib/remote-access/api"
 import type { RelayLinkStatus, RelayStatus } from "@/lib/remote-access/types"
@@ -660,8 +663,81 @@ function AddOwnRelayForm({
   )
 }
 
-/** "Advanced": this computer's remote access identity, and resetting it. */
-export function IdentitySection({ refresh }: { refresh: () => Promise<void> }) {
+/** "Advanced": how relays are reached, and — once this computer has one —
+ *  its remote access identity. */
+export function AdvancedSection({
+  status,
+  refresh,
+}: {
+  status: RelayStatus
+  refresh: () => Promise<void>
+}) {
+  const t = useTranslations("RemoteAccessSettings.advanced")
+  return (
+    <Section title={t("title")}>
+      <RelayProxyRow useProxy={status.useProxy} refresh={refresh} />
+      {status.hostId ? <IdentityRow refresh={refresh} /> : null}
+    </Section>
+  )
+}
+
+/** Whether every relay is reached through the network proxy of the System
+ *  settings, or directly. */
+function RelayProxyRow({
+  useProxy,
+  refresh,
+}: {
+  useProxy: boolean
+  refresh: () => Promise<void>
+}) {
+  const t = useTranslations("RemoteAccessSettings.advanced")
+  const lt = useLooseT()
+  const [busy, setBusy] = useState(false)
+  const tokenConfirm = useSharedTokenConfirm()
+
+  const change = async (next: boolean) => {
+    setBusy(true)
+    try {
+      await tokenConfirm.run((...o) => setRelayUseProxy(next, ...o))
+    } catch (e) {
+      if (!isSharedTokenCancel(e)) {
+        toast.error(relayCommandErrorMessage(e, lt))
+      }
+    } finally {
+      await refresh()
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <ItemRow
+        icon={
+          <IconBox>
+            <Network className="size-[18px]" aria-hidden="true" />
+          </IconBox>
+        }
+        title={t("useProxy")}
+        line={t("useProxyHint")}
+        controls={
+          <>
+            <Slot />
+            <Switch
+              checked={useProxy}
+              disabled={busy}
+              onCheckedChange={(next) => void change(next)}
+              aria-label={t("useProxy")}
+            />
+          </>
+        }
+      />
+      {tokenConfirm.dialog}
+    </>
+  )
+}
+
+/** This computer's remote access identity, and resetting it. */
+function IdentityRow({ refresh }: { refresh: () => Promise<void> }) {
   const t = useTranslations("RemoteAccessSettings.advanced")
   const lt = useLooseT()
   const [confirming, setConfirming] = useState(false)
@@ -684,7 +760,7 @@ export function IdentitySection({ refresh }: { refresh: () => Promise<void> }) {
   }
 
   return (
-    <Section title={t("title")}>
+    <>
       <ItemRow
         icon={
           <IconBox>
@@ -717,6 +793,6 @@ export function IdentitySection({ refresh }: { refresh: () => Promise<void> }) {
         onConfirm={() => void reset()}
       />
       {tokenConfirm.dialog}
-    </Section>
+    </>
   )
 }

@@ -1,0 +1,1 @@
+{"seq": 1, "ts_ms": 12205, "dir": "stderr", "line": "Error: unknown configuration field `model_providers.*.codeg_unknown` for -c/--config. Use a dedicated flag or set the key in config.toml."}

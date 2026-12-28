@@ -1,8 +1,18 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import {
+  testKinds,
+  testSource,
+} from "@/components/agents/source-picker/test-fixtures"
 import enMessages from "@/i18n/messages/en.json"
+import type { KindSources } from "@/lib/agent-contract"
+import {
+  rememberAgentOptions,
+  resetKnownAgentOptionsForTest,
+} from "@/lib/known-agent-options"
 import { saveConfigPreference } from "@/lib/selector-prefs-storage"
 import type {
   AgentOptionsSnapshot,
@@ -10,6 +20,7 @@ import type {
   PromptDraft,
   SessionConfigOptionInfo,
 } from "@/lib/types"
+import { refreshSources } from "@/stores/sources-store"
 
 import {
   askConfigOptions,
@@ -42,6 +53,8 @@ vi.mock("@/components/chat/agent-selector", () => ({
   ),
 }))
 const probeCalls: Array<{ agent: AgentType; model: string | null }> = []
+/** The source the last probe asked. */
+let probedSource: string | null = null
 // What the probe answers, per agent; a missing agent is still probing.
 let probeSnapshots: Partial<Record<AgentType, AgentOptionsSnapshot>> = {}
 // Models whose re-probe hasn't answered: the previous model's snapshot is
@@ -52,8 +65,11 @@ vi.mock("@/components/automations/use-agent-options", () => ({
     agent: AgentType,
     _folder: unknown,
     _enabled: boolean,
-    values: Record<string, string> | null
+    values: Record<string, string> | null,
+    _alsoApply: unknown,
+    source: string | null
   ) => {
+    probedSource = source
     probeCalls.push({ agent, model: values?.model ?? null })
     const snapshot = probeSnapshots[agent] ?? null
     return {
@@ -67,6 +83,18 @@ vi.mock("@/components/automations/use-agent-options", () => ({
       ensure: () => Promise.resolve(null),
     }
   },
+}))
+
+// The sources the pickers offer: none unless a test says.
+let sources: KindSources[] = []
+vi.mock("@/lib/api/sources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(async () => sources),
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  subscribe: vi.fn(() => Promise.resolve(() => {})),
+  onTransportReconnect: () => null,
 }))
 
 function select(
@@ -115,7 +143,8 @@ const draft: PromptDraft = {
 }
 
 function renderComposer(
-  onSubmit = vi.fn<(d: PromptDraft, p: unknown) => boolean>(() => true)
+  onSubmit = vi.fn<(d: PromptDraft, p: unknown) => boolean>(() => true),
+  source?: string
 ) {
   render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
@@ -123,6 +152,7 @@ function renderComposer(
         selection="some text"
         mention={{ conversationId: 7, label: "Main" }}
         defaultAgentType="claude_code"
+        defaultAgentInstance={source}
         live={live}
         defaultPath="/repo"
         onSubmit={onSubmit}
@@ -154,6 +184,7 @@ function pickOption(id: string, value: string) {
 describe("SelectionAskComposer", () => {
   beforeEach(() => {
     localStorage.clear()
+    resetKnownAgentOptionsForTest()
     inputProps = {}
     probeCalls.length = 0
     staleModels.clear()
@@ -164,6 +195,63 @@ describe("SelectionAskComposer", () => {
         toggle,
       ]),
     }
+  })
+
+  it("goes by the rules once the conversation's source is gone", async () => {
+    const OWN = testSource("claude_code")
+    sources = testKinds(OWN, testSource("claude_code@work", "Work"))
+    try {
+      await refreshSources()
+      const onSubmit = renderComposer(undefined, "claude_code@work")
+      expect(probedSource).toBe("claude_code@work")
+      expect(
+        screen.getByRole("combobox", { name: "Connection" })
+      ).toHaveTextContent("Work")
+
+      sources = testKinds(OWN)
+      await act(() => refreshSources())
+      expect(probedSource).toBeNull()
+      send()
+      expect(onSubmit.mock.calls[0]?.[1]).toMatchObject({
+        agentInstance: null,
+      })
+    } finally {
+      sources = []
+      await act(() => refreshSources())
+    }
+  })
+
+  it("asks on the one picked for it", async () => {
+    const user = userEvent.setup()
+    sources = testKinds(
+      testSource("claude_code"),
+      testSource("claude_code@work", "Work")
+    )
+    try {
+      await refreshSources()
+      const onSubmit = renderComposer(undefined, "claude_code@work")
+      await user.click(screen.getByRole("combobox", { name: "Connection" }))
+      await user.click(await screen.findByRole("option", { name: "Automatic" }))
+      expect(probedSource).toBeNull()
+      send()
+      expect(onSubmit.mock.calls[0]?.[1]).toMatchObject({
+        agentInstance: null,
+      })
+    } finally {
+      sources = []
+      await act(() => refreshSources())
+    }
+  })
+
+  it("leaves another agent's source to its rules, and keeps the conversation's own", () => {
+    const onSubmit = renderComposer(undefined, "claude_code@work")
+    fireEvent.click(screen.getByText("pick codex"))
+    expect(probedSource).toBeNull()
+    fireEvent.click(screen.getByText("pick claude"))
+    send()
+    expect(onSubmit.mock.calls[0]?.[1]).toMatchObject({
+      agentInstance: "claude_code@work",
+    })
   })
 
   it("starts on the conversation's agent, with a new conversation's settings", () => {
@@ -182,6 +270,7 @@ describe("SelectionAskComposer", () => {
     send()
     expect(onSubmit).toHaveBeenCalledWith(draft, {
       agentType: "claude_code",
+      agentInstance: null,
       modeId: null,
       configValues: { model: "opus", mode: "default", fast: "false" },
     })
@@ -229,6 +318,76 @@ describe("SelectionAskComposer", () => {
     expect(onSubmit.mock.calls[0][1]).toMatchObject({
       configValues: { model: "sonnet" },
     })
+  })
+
+  it("shows what the agent offered before until it answers, and runs with that", () => {
+    rememberAgentOptions(
+      "claude_code",
+      "claude_code",
+      {
+        modes: [],
+        options: [select("model", "opus", ["opus", "sonnet"]), toggle],
+      },
+      {
+        folder: "/repo",
+        values: { mode: null, options: { model: "sonnet", fast: "true" } },
+      }
+    )
+    probeSnapshots = {}
+    const onSubmit = renderComposer()
+    const shown = () =>
+      (inputProps.configOptions as SessionConfigOptionInfo[]).map(
+        (option) => option.kind.current_value
+      )
+    expect(shown()).toEqual(["sonnet", true])
+    send()
+    expect(onSubmit.mock.calls[0][1]).toHaveProperty("configValues", {
+      model: "sonnet",
+      fast: "true",
+    })
+
+    pickOption("model", "opus")
+    expect(shown()).toEqual(["opus", true])
+    send()
+    expect(onSubmit.mock.calls[1][1]).toHaveProperty("configValues", {
+      model: "opus",
+      fast: "true",
+    })
+  })
+
+  it("says no value that it knows from another folder only", () => {
+    rememberAgentOptions(
+      "claude_code",
+      "claude_code",
+      {
+        modes: [],
+        options: [select("model", "opus", ["opus", "sonnet"]), toggle],
+      },
+      {
+        folder: "/elsewhere",
+        values: { mode: null, options: { model: "sonnet", fast: "true" } },
+      }
+    )
+    probeSnapshots = {}
+    const onSubmit = renderComposer()
+    const options = inputProps.configOptions as SessionConfigOptionInfo[]
+    expect(options.map((o) => [o.id, o.kind.current_value])).toEqual([
+      ["model", ""],
+    ])
+    send()
+    expect(onSubmit.mock.calls[0][1]).toHaveProperty("configValues", {})
+  })
+
+  it("waits for no settings of an agent known to have none", () => {
+    rememberAgentOptions(
+      "claude_code",
+      "claude_code",
+      { modes: [], options: [] },
+      { folder: "/repo", values: { mode: null, options: {} } }
+    )
+    probeSnapshots = {}
+    renderComposer()
+    expect(inputProps.configOptionsLoading).toBe(false)
   })
 
   it("keeps the agent's prompt capabilities through a model re-probe", () => {
@@ -286,6 +445,7 @@ describe("SelectionAskComposer", () => {
     send()
     expect(onSubmit.mock.calls[0][1]).toEqual({
       agentType: "codex",
+      agentInstance: null,
       modeId: null,
       configValues: { model: "gpt-6.2" },
     })

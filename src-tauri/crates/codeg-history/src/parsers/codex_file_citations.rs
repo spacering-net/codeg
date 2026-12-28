@@ -66,7 +66,7 @@ pub fn render_file_citations<'a>(text: &'a str, cwd: &str) -> Cow<'a, str> {
 
 /// Which of Node's `path` flavors resolves a citation: the adapter runs on
 /// the same host as codeg, so the host's.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum PathRules {
     Posix,
     Win32,
@@ -102,63 +102,111 @@ fn render_with<'a>(text: &'a str, cwd: &str, rules: PathRules) -> Cow<'a, str> {
     if !text.contains(CITATION_NAME) {
         return Cow::Borrowed(text);
     }
-    let text_units: Vec<u16> = text.encode_utf16().collect();
-    let cwd_units: Vec<u16> = cwd.encode_utf16().collect();
-    let mut output: Vec<u16> = Vec::with_capacity(text_units.len());
-    // Length of the backtick run that opened the current code span or fence;
-    // 0 outside code.
-    let mut code_run = 0usize;
-    let mut index = 0usize;
-    while index < text_units.len() {
-        let unit = text_units[index];
-        // A backtick run opens or closes a code span or fence; citations in
-        // code stay as written.
-        if unit == BACKTICK {
-            let mut end = index;
-            while end < text_units.len() && text_units[end] == BACKTICK {
-                end += 1;
-            }
-            // A run that ends the text is held back by the adapter's stream
-            // and flushed as written.
-            if end == text_units.len() {
-                break;
-            }
-            let run = end - index;
-            if code_run == 0 {
-                code_run = run;
-            } else if code_run == run {
-                code_run = 0;
-            }
-            output.extend_from_slice(&text_units[index..end]);
-            index = end;
-            continue;
+    let mut stream = FileCitationStream::new(rules);
+    let mut output = stream.push(text, cwd);
+    output.push_str(&stream.flush());
+    Cow::Owned(output)
+}
+
+/// The rewrite over a message that arrives in deltas: the adapter's
+/// `FileCitationStream`.
+#[derive(Debug, Clone)]
+pub(super) struct FileCitationStream {
+    rules: PathRules,
+    /// Text that may still become a citation, or a backtick run that may go
+    /// on.
+    pending: Vec<u16>,
+    /// The unit before `pending`.
+    previous: Option<u16>,
+    /// Length of the backtick run that opened the current code span or fence;
+    /// 0 outside code.
+    code_run: usize,
+}
+
+impl Default for FileCitationStream {
+    fn default() -> Self {
+        Self::new(PathRules::host())
+    }
+}
+
+impl FileCitationStream {
+    fn new(rules: PathRules) -> Self {
+        Self {
+            rules,
+            pending: Vec::new(),
+            previous: None,
+            code_run: 0,
         }
-        // A citation starts at the first `:` of a run, outside code; `\:`
-        // escapes it.
-        let before = index.checked_sub(1).map(|at| text_units[at]);
-        let citation =
-            if unit == COLON && code_run == 0 && before != Some(COLON) && before != Some(BACKSLASH)
-            {
-                parse_citation(&text_units, index)
-            } else {
-                Parse::NotCitation
-            };
-        match citation {
-            // Unfinished at the end of the text: the stream would wait for
-            // more, and its flush sends the rest as written.
-            Parse::Partial => break,
-            Parse::Citation { path, end } => {
-                output.extend(markdown_file_link(&path, &cwd_units, rules));
+    }
+
+    /// What can be shown now that `delta` came, complete citations as links.
+    pub(super) fn push(&mut self, delta: &str, cwd: &str) -> String {
+        let mut text = std::mem::take(&mut self.pending);
+        text.extend(delta.encode_utf16());
+        let mut output: Vec<u16> = Vec::with_capacity(text.len());
+        let mut index = 0usize;
+        while index < text.len() {
+            let unit = text[index];
+            // A backtick run opens or closes a code span or fence; citations
+            // in code stay as written.
+            if unit == BACKTICK {
+                let mut end = index;
+                while end < text.len() && text[end] == BACKTICK {
+                    end += 1;
+                }
+                // The next delta may lengthen a run that ends the text.
+                if end == text.len() {
+                    break;
+                }
+                let run = end - index;
+                if self.code_run == 0 {
+                    self.code_run = run;
+                } else if self.code_run == run {
+                    self.code_run = 0;
+                }
+                output.extend_from_slice(&text[index..end]);
                 index = end;
                 continue;
             }
-            Parse::NotCitation => {}
+            // A citation starts at the first `:` of a run, outside code; `\:`
+            // escapes it.
+            let before = match index.checked_sub(1) {
+                Some(at) => Some(text[at]),
+                None => self.previous,
+            };
+            let citation = if unit == COLON
+                && self.code_run == 0
+                && before != Some(COLON)
+                && before != Some(BACKSLASH)
+            {
+                parse_citation(&text, index)
+            } else {
+                Parse::NotCitation
+            };
+            match citation {
+                Parse::Partial => break,
+                Parse::Citation { path, end } => {
+                    let cwd: Vec<u16> = cwd.encode_utf16().collect();
+                    output.extend(markdown_file_link(&path, &cwd, self.rules));
+                    index = end;
+                    continue;
+                }
+                Parse::NotCitation => {}
+            }
+            output.push(unit);
+            index += 1;
         }
-        output.push(unit);
-        index += 1;
+        if let Some(last) = index.checked_sub(1) {
+            self.previous = Some(text[last]);
+        }
+        self.pending = text.split_off(index);
+        String::from_utf16_lossy(&output)
     }
-    output.extend_from_slice(&text_units[index..]);
-    Cow::Owned(String::from_utf16_lossy(&output))
+
+    /// The text held back, as written, once the message is complete.
+    pub(super) fn flush(&mut self) -> String {
+        String::from_utf16_lossy(&std::mem::take(&mut self.pending))
+    }
 }
 
 enum Parse {

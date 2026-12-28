@@ -13,6 +13,7 @@ import {
   Sparkles,
   type LucideIcon,
 } from "lucide-react"
+import { SourceRow } from "@/components/agents/source-picker"
 import {
   AgentSelect,
   OptionBlock,
@@ -58,6 +59,7 @@ import {
   setCommitMessageSettings,
   setPrTextSettings,
 } from "@/lib/api"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import type {
@@ -348,6 +350,8 @@ function CommitMessageSettingsBody({
   // Whether a specific agent writes the messages; off follows the session.
   const [pinned, setPinned] = useState(false)
   const [agentType, setAgentType] = useState<AgentType | null>(null)
+  /** The source fixed for the agent; `null`: picked by its rules. */
+  const [fixedSource, setFixedSource] = useState<AgentInstanceId | null>(null)
   const [selection, setSelection] =
     useState<AssistantSelection>(EMPTY_SELECTION)
   /** The user changed the agent or any option. */
@@ -381,6 +385,7 @@ function CommitMessageSettingsBody({
         setSource(isGlobal || own != null ? "custom" : "global")
         setPinned(settings.agent != null)
         setAgentType(settings.agent?.agent_type ?? null)
+        setFixedSource(settings.agent?.agent_instance ?? null)
         setSelection(selectionFromOptions(settings.agent?.agent_options))
         setFlags({ ...generator.defaults.flags, ...settings.flags })
         setInstructions(settings.instructions)
@@ -413,6 +418,7 @@ function CommitMessageSettingsBody({
 
   const { gate, probe } = useRequiredOptionsGate({
     agentType: loaded && editing && pinned ? agentType : null,
+    source: fixedSource,
     selection,
     unavailable: agentUnavailable,
   })
@@ -461,6 +467,8 @@ function CommitMessageSettingsBody({
   const pickAgent = (next: AgentType) => {
     if (next === agentType) return
     setAgentType(next)
+    // Another agent is picked for by its own rules.
+    setFixedSource(null)
     setAgentTouched(true)
     // Every option is the new agent's to pick from scratch.
     setSelection(EMPTY_SELECTION)
@@ -502,17 +510,15 @@ function CommitMessageSettingsBody({
         triggerRefs.current.get(stillMissing[0].id)?.focus()
         return { ok: false }
       }
-      return {
-        ok: true,
-        agent: buildAgentConfig({
-          agentType,
-          agentLabel: getAgentLabel(agentType) ?? agentType,
-          rows: gate.rows,
-          selection,
-          modeLabel: tm("modeLabel"),
-          booleanLabels,
-        }),
-      }
+      const agent = buildAgentConfig({
+        agentType,
+        agentLabel: getAgentLabel(agentType) ?? agentType,
+        rows: gate.rows,
+        selection,
+        modeLabel: tm("modeLabel"),
+        booleanLabels,
+      })
+      return { ok: true, agent: { ...agent, agent_instance: fixedSource } }
     }
     if (
       savedAgent &&
@@ -523,7 +529,10 @@ function CommitMessageSettingsBody({
     ) {
       // The options cannot be checked right now and were not touched: the
       // rest saves, the saved selection stays as it was.
-      return { ok: true, agent: savedAgent }
+      return {
+        ok: true,
+        agent: { ...savedAgent, agent_instance: fixedSource },
+      }
     }
     setSubmitError(
       gate.kind === "error"
@@ -703,6 +712,12 @@ function CommitMessageSettingsBody({
                           disabled={saving}
                         />
                       }
+                    />
+                    <SourceRow
+                      kind={agentType}
+                      value={fixedSource}
+                      onChange={setFixedSource}
+                      disabled={saving}
                     />
                     {agentType !== null ? (
                       <RequiredOptionsSection

@@ -2,7 +2,7 @@
 
 import { Suspense } from "react"
 import { useTranslations } from "next-intl"
-import { AcpAgentSettings } from "@/components/settings/acp-agent-settings"
+import { AcpAgentSettings } from "@/components/settings/agents/page/agent-settings-page"
 
 export default function SettingsAgentsPage() {
   const t = useTranslations("SettingsPages")

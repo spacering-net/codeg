@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - hd/failed-full2
   pull_request:
 
 env:
@@ -230,7 +231,7 @@ jobs:
         # compile coverage here; Linux/macOS desktop and Windows server cells
         # run the executable test suites.
         working-directory: src-tauri
-        run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.os == 'windows-latest' && matrix.mode == 'desktop') && '--no-run' || '' }}
+        run: cargo test --no-fail-fast ${{ matrix.cargo_args }} ${{ (matrix.os == 'windows-latest' && matrix.mode == 'desktop') && '--no-run' || '' }}
 
       - name: cargo clippy
         # Clippy on each (os, mode) cell — desktop covers tauri-only code

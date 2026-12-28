@@ -1,95 +1,44 @@
 use super::*;
-use crate::acp::codex_catalog_commit::tests::{native_body, serve, Env, AUTH, NATIVE_INTENT};
+use crate::acp::codex_catalog_commit::tests::{
+    native_body, panel_toml, serve, Env, AUTH, NATIVE_INTENT,
+};
 use crate::acp::codex_catalog_commit::{AUTH_REL, CONFIG_REL};
+use crate::acp::codex_model_catalog as catalog;
+use crate::acp::codex_source_catalog::tests::{provider_id_of, provider_source};
 use crate::db::test_helpers::fresh_in_memory_db;
+use crate::web::event_bridge::WebEventBroadcaster;
 use serde_json::json;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 const CUSTOMS: &str = r#"{"customs":[{"slug":"gw/x","base":"gpt-5.6-sol"}],"default":"gw/x"}"#;
 
-async fn codex_db() -> AppDatabase {
-    let db = fresh_in_memory_db().await;
-    agent_setting_service::ensure_defaults(
-        &db.conn,
-        &[agent_setting_service::AgentDefaultInput {
-            agent_type: AgentType::Codex,
-            registry_id: crate::acp::registry::registry_id_for(AgentType::Codex).to_string(),
-            default_sort_order: 0,
-        }],
-    )
-    .await
-    .unwrap();
-    db
+/// What the page's requests work on, in a sandbox.
+struct Page {
+    db: AppDatabase,
+    home: PathBuf,
+    data_dir: PathBuf,
+    env: Env,
 }
 
-/// A provider serving the Responses endpoint at `url`. `model` is what the
-/// Codex binding will hold for it: kept on the row's legacy `model` column
-/// until [`bind`] copies it onto the binding, where codex reads it.
-async fn add_provider(db: &AppDatabase, url: &str, key: &str, model: Option<&str>) -> i32 {
-    use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
-    let row = model_provider_service::create(
-        &db.conn,
-        model_provider_service::ProviderFields {
-            name: "relay".into(),
-            api_key: key.into(),
-            endpoints: vec![crate::models::model_provider::ProviderEndpoint {
-                protocol: crate::models::model_provider::ProviderProtocol::OpenaiResponses,
-                base_url: url.into(),
-            }],
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    let id = row.id;
-    let mut active = row.into_active_model();
-    active.model = Set(model.map(str::to_string));
-    active.update(&db.conn).await.unwrap();
-    id
-}
+impl Page {
+    async fn new() -> Self {
+        let env = Env::new();
+        Self {
+            db: fresh_in_memory_db().await,
+            home: env.home(),
+            data_dir: env.dir.path().join("data"),
+            env,
+        }
+    }
 
-async fn bind(db: &AppDatabase, provider: Option<i32>) {
-    let model = match provider {
-        Some(id) => model_provider_service::get_by_id(&db.conn, id)
-            .await
-            .unwrap()
-            .and_then(|row| row.model),
-        None => None,
-    };
-    agent_setting_service::update(
-        &db.conn,
-        AgentType::Codex,
-        agent_setting_service::AgentSettingsUpdate {
-            enabled: true,
-            env_json: None,
-            binding: agent_setting_service::ProviderBindingColumns {
-                provider_id: provider,
-                protocol: provider.map(|_| "openai_responses".to_string()),
-                model,
-            },
-        },
-    )
-    .await
-    .unwrap();
-}
-
-/// The bound model list changes (on the row, and on the binding when bound).
-async fn set_provider_model(db: &AppDatabase, id: i32, model: &str) {
-    use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
-    let row = model_provider_service::get_by_id(&db.conn, id)
-        .await
-        .unwrap()
-        .unwrap();
-    let mut active = row.into_active_model();
-    active.model = Set(Some(model.to_string()));
-    active.update(&db.conn).await.unwrap();
-    let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
-        .await
-        .unwrap()
-        .unwrap();
-    if setting.model_provider_id == Some(id) {
-        let mut active = setting.into_active_model();
-        active.model_provider_model = Set(Some(model.to_string()));
-        active.update(&db.conn).await.unwrap();
+    fn cx(&self) -> PageCx<'_> {
+        PageCx {
+            db: &self.db,
+            home: &self.home,
+            data_dir: &self.data_dir,
+            cache: &self.env.cache,
+        }
     }
 }
 
@@ -111,6 +60,7 @@ fn inline(base: &str, key: &str) -> CodexCatalogRequestParams {
         key_source: KeySource::Inline {
             api_key: key.into(),
         },
+        source: None,
         config_toml: None,
         format: None,
     }
@@ -141,6 +91,15 @@ fn key_sources_arrive_tagged_with_camel_case_fields() {
     }))
     .unwrap();
     assert_eq!(params.format, Some(CatalogFormat::OpenaiList));
+    assert_eq!(params.source, None);
+    let params: CodexCatalogRequestParams = serde_json::from_value(json!({
+        "baseUrl": "https://r/v1",
+        "keySource": {"kind": "provider", "providerId": 4},
+        "source": "codex@work",
+    }))
+    .unwrap();
+    let work = AgentInstanceId::new(AgentType::Codex, "work").unwrap();
+    assert_eq!(params.source, Some(work));
 }
 
 #[test]
@@ -157,145 +116,13 @@ fn catalog_errors_carry_their_code_through_the_save_commands() {
 }
 
 #[tokio::test]
-async fn a_bound_providers_endpoint_key_and_list_reach_codex() {
-    let env = Env::new();
-    let db = codex_db().await;
-    let (base, _hits) = serve(vec![(200, native_body(&["r1", "r2"]))]).await;
-    env.write(
-        CONFIG_REL,
-        "# mine\nmodel_provider = \"codeg\"\n\n[model_providers.codeg]\nrequires_openai_auth = false\n\n[model_providers.codeg.http_headers]\nx-openai-actor-authorization = \"ext\"\n",
-    );
-    let id = add_provider(&db, &base, "sk-p", Some(NATIVE_INTENT)).await;
-    bind(&db, Some(id)).await;
-
-    let done = commit_user_change_at(
-        &db,
-        &env.home(),
-        &env.cache,
-        &CodexUserChange::reapply(FetchPolicy::IfNeeded),
-    )
-    .await
-    .unwrap();
-    assert!(done.fetch_error.is_none());
-    let config = env.read(CONFIG_REL).unwrap();
-    assert!(config.starts_with("# mine\n"), "{config}");
-    let parts = commit::codeg_provider_parts(&config).unwrap();
-    assert_eq!(parts.base_url, base);
-    // The user's own choices on the provider survive a bind.
-    assert!(config.contains("requires_openai_auth = false"));
-    assert!(config.contains("x-openai-actor-authorization = \"ext\""));
-    assert_eq!(
-        commit::auth_api_key(&env.read(AUTH_REL).unwrap()).as_deref(),
-        Some("sk-p")
-    );
-    assert_eq!(env.catalog_slugs(), ["r1", "r2"]);
-    let meta = env.meta();
-    assert_eq!(meta.binding(), Binding::Provider(id));
-    assert_eq!(env.read(catalog::SOURCE_REL).unwrap(), NATIVE_INTENT);
-
-    // Nothing left to apply; the provider changing its list in the database
-    // (config-sync, say) is.
-    let status = status_at(&db, &env.home()).await.unwrap();
-    assert!(!status.pending_local_changes);
-    assert!(status.publishes_catalog);
-    set_provider_model(&db, id, CUSTOMS).await;
-    assert!(
-        status_at(&db, &env.home())
-            .await
-            .unwrap()
-            .pending_local_changes
-    );
-}
-
-/// A bound provider without a key of its own must not have the key already
-/// in auth.json (the user's, for another endpoint) sent to its `/models`.
-#[tokio::test]
-async fn a_keyless_bound_provider_never_borrows_the_panels_key() {
-    let env = Env::new();
-    let db = codex_db().await;
-    let (base, hits) = serve(vec![(200, native_body(&["r1"]))]).await;
-    let personal = r#"{"OPENAI_API_KEY":"sk-personal","tokens":{"keep":"me"}}"#;
-    env.write(AUTH_REL, personal);
-    env.write(CONFIG_REL, "model_provider = \"codeg\"\n");
-    let id = add_provider(&db, &base, "  ", Some(NATIVE_INTENT)).await;
-    bind(&db, Some(id)).await;
-
-    for fetch in [FetchPolicy::IfNeeded, FetchPolicy::Force] {
-        let e = commit_user_change_at(
-            &db,
-            &env.home(),
-            &env.cache,
-            &CodexUserChange::reapply(fetch),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(e.code, "missing_api_key");
-    }
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert_eq!(env.read(AUTH_REL).unwrap(), personal);
-    assert_eq!(
-        env.read(CONFIG_REL).unwrap(),
-        "model_provider = \"codeg\"\n"
-    );
-
-    // Without a provider source there is nothing to fetch: the bind goes on.
-    set_provider_model(&db, id, CUSTOMS).await;
-    commit_user_change_at(
-        &db,
-        &env.home(),
-        &env.cache,
-        &CodexUserChange::reapply(FetchPolicy::IfNeeded),
-    )
-    .await
-    .unwrap();
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn a_bound_providers_model_decides_the_root_model() {
-    let env = Env::new();
-    let db = codex_db().await;
-    env.write(CONFIG_REL, "model = \"old\"\n");
-    let reapply = CodexUserChange::reapply(FetchPolicy::IfNeeded);
-    // No model at all: codex's own list, and its own default.
-    let id = add_provider(&db, "https://relay.test/v1", "sk-p", None).await;
-    bind(&db, Some(id)).await;
-    commit_user_change_at(&db, &env.home(), &env.cache, &reapply)
-        .await
-        .unwrap();
-    let config: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
-    assert!(config.get("model").is_none());
-    assert!(config.get("model_catalog_json").is_none());
-    assert_eq!(config["model_provider"].as_str(), Some("codeg"));
-
-    // A legacy plain slug is a custom model of its own, and the default.
-    set_provider_model(&db, id, "gw/legacy").await;
-    commit_user_change_at(&db, &env.home(), &env.cache, &reapply)
-        .await
-        .unwrap();
-    let config: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
-    assert_eq!(config["model"].as_str(), Some("gw/legacy"));
-    assert_eq!(
-        config["model_catalog_json"].as_str(),
-        Some(catalog::CATALOG_REL)
-    );
-    assert_eq!(env.catalog_slugs()[0], "gw/legacy");
-}
-
-#[tokio::test]
 async fn a_panel_save_publishes_its_intent_and_refuses_hand_edits_of_managed_keys() {
     let env = Env::new();
-    let db = codex_db().await;
     let toml = "model_provider = \"codeg\"\n\n[model_providers.codeg]\nbase_url = \"https://relay.test/v1\"\n";
     env.write(CONFIG_REL, toml);
-    commit_user_change_at(
-        &db,
-        &env.home(),
-        &env.cache,
-        &panel_save(CUSTOMS, toml, toml),
-    )
-    .await
-    .unwrap();
+    commit_user_change_at(&env.home(), &env.cache, &panel_save(CUSTOMS, toml, toml))
+        .await
+        .unwrap();
     let written = env.read(CONFIG_REL).unwrap();
     assert!(written.contains("model_catalog_json = \"codeg-model-catalog.json\""));
     assert!(written.contains("model = \"gw/x\""));
@@ -304,7 +131,6 @@ async fn a_panel_save_publishes_its_intent_and_refuses_hand_edits_of_managed_key
     // The raw editor changed root `model` while codeg manages it.
     let edited = written.replace("model = \"gw/x\"", "model = \"other\"");
     let e = commit_user_change_at(
-        &db,
         &env.home(),
         &env.cache,
         &panel_save(CUSTOMS, &edited, &written),
@@ -316,13 +142,44 @@ async fn a_panel_save_publishes_its_intent_and_refuses_hand_edits_of_managed_key
 
     // Cleared: codex's own list again, the user's model choice is theirs.
     let mine = written.replace("model = \"gw/x\"", "model = \"mine\"");
-    commit_user_change_at(&db, &env.home(), &env.cache, &panel_save("", &mine, &mine))
+    commit_user_change_at(&env.home(), &env.cache, &panel_save("", &mine, &mine))
         .await
         .unwrap();
     let released = env.read(CONFIG_REL).unwrap();
     assert!(!released.contains("model_catalog_json"), "{released}");
     assert!(released.contains("model = \"mine\""));
     assert!(env.read(catalog::SOURCE_REL).is_none());
+}
+
+/// The raw editor moves the provider: the list address of the settings, which
+/// that editor doesn't show, doesn't get the key it has now.
+#[tokio::test]
+async fn a_provider_moved_in_the_raw_editor_loses_its_list_address() {
+    let env = Env::new();
+    let (lists, lists_hits) = serve(vec![(200, native_body(&["a1"]))]).await;
+    let (moved, _) = serve(vec![(200, native_body(&["b1"]))]).await;
+    let list_url = format!("{lists}/models");
+    let intent = json!({"customs": [], "catalog": {"url": list_url, "format": "native"}});
+    let toml = panel_toml("https://old.test/v1");
+    env.write(CONFIG_REL, &toml);
+    let save = panel_save(&intent.to_string(), &toml, &toml);
+    commit_user_change_at(&env.home(), &env.cache, &save)
+        .await
+        .unwrap();
+    assert_eq!(env.catalog_slugs(), ["a1"]);
+
+    let written = env.read(CONFIG_REL).unwrap();
+    let edited = written.replace("https://old.test/v1", &moved);
+    let save = CodexUserChange {
+        panel_intent: None,
+        ..panel_save("", &edited, &written)
+    };
+    commit_user_change_at(&env.home(), &env.cache, &save)
+        .await
+        .unwrap();
+    assert_eq!(env.catalog_slugs(), ["b1"]);
+    assert!(!env.read(catalog::SOURCE_REL).unwrap().contains(&list_url));
+    assert_eq!(lists_hits.load(Ordering::SeqCst), 1);
 }
 
 /// The preview says what a save would set codeg's keys to, and writes
@@ -373,91 +230,160 @@ async fn a_preview_shows_the_managed_keys_a_save_would_set_and_writes_nothing() 
     assert_eq!(preview.warnings, ["no_provider_list"]);
 }
 
-#[tokio::test]
-async fn the_panels_key_cannot_fetch_a_bound_providers_list() {
-    let env = Env::new();
-    let db = codex_db().await;
-    let id = add_provider(&db, "https://relay.test/v1", "sk-p", None).await;
-    bind(&db, Some(id)).await;
-    let params = CodexCatalogRequestParams {
-        key_source: KeySource::CodexAuth,
-        ..inline("https://relay.test/v1", "")
-    };
-    let e = fetch_at(&db, &env.home(), &env.cache, &params)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, "key_source_not_allowed");
-    // Without a key nothing is sent at all.
-    bind(&db, None).await;
-    let e = fetch_at(&db, &env.home(), &env.cache, &params)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, "missing_api_key");
-}
-
+/// The CLI's own settings: the address and the key codex itself uses, and the
+/// list published for them.
 #[tokio::test]
 async fn a_fetched_list_is_cached_for_its_request_and_published_by_the_save() {
-    let env = Env::new();
-    let db = codex_db().await;
+    let page = Page::new().await;
+    let (cx, env) = (page.cx(), &page.env);
     let (base, hits) = serve(vec![(200, native_body(&["r1", "r2"]))]).await;
-    let view = fetch_at(&db, &env.home(), &env.cache, &inline(&base, "sk-test"))
-        .await
-        .unwrap();
-    assert_eq!(view.format, CatalogFormat::Native);
-    assert_eq!(view.counts.total, 2);
-    assert_eq!(view.host, "127.0.0.1");
-
-    let cached = cached_at(&db, &env.home(), &env.cache, &inline(&base, "sk-test"))
-        .await
-        .unwrap();
-    assert_eq!(cached.catalog.unwrap().request_seq, view.request_seq);
-    // Another key is another request.
-    let other = cached_at(&db, &env.home(), &env.cache, &inline(&base, "sk-other"))
-        .await
-        .unwrap();
-    assert_eq!(other.mismatch, Some("none"));
-    let nothing = published_at(&db, &env.home(), &inline(&base, "sk-test"))
-        .await
-        .unwrap();
-    assert_eq!(nothing.mismatch, Some("none"));
-
-    // The save right after uses the fetch instead of asking again.
-    let toml =
-        format!("model_provider = \"codeg\"\n\n[model_providers.codeg]\nbase_url = \"{base}\"\n");
-    env.write(CONFIG_REL, &toml);
-    commit_user_change_at(
-        &db,
-        &env.home(),
-        &env.cache,
-        &panel_save(NATIVE_INTENT, &toml, &toml),
-    )
-    .await
-    .unwrap();
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(env.catalog_slugs(), ["r1", "r2"]);
     let params = CodexCatalogRequestParams {
         key_source: KeySource::CodexAuth,
         ..inline(&base, "")
     };
-    let published = published_at(&db, &env.home(), &params).await.unwrap();
+    // Without a key nothing is sent at all.
+    let e = fetch_at(&cx, &params).await.unwrap_err();
+    assert_eq!(e.code, "missing_api_key");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    let toml = panel_toml(&base);
+    env.write(CONFIG_REL, &toml);
+    env.write(AUTH_REL, AUTH);
+    let view = fetch_at(&cx, &params).await.unwrap();
+    assert_eq!(view.format, CatalogFormat::Native);
+    assert_eq!(view.counts.total, 2);
+    assert_eq!(view.host, "127.0.0.1");
+    let cached = cached_at(&cx, &params).await.unwrap();
+    assert_eq!(cached.catalog.unwrap().request_seq, view.request_seq);
+    // Another key, typed into the draft's entry, is another request.
+    let other_key = CodexCatalogRequestParams {
+        config_toml: Some(format!("{toml}experimental_bearer_token = \"sk-other\"\n")),
+        ..params.clone()
+    };
+    let other = cached_at(&cx, &other_key).await.unwrap();
+    assert_eq!(other.mismatch, Some("none"));
+    let nothing = published_at(&cx, &params).await.unwrap();
+    assert_eq!(nothing.mismatch, Some("none"));
+
+    // The save right after uses the fetch instead of asking again.
+    let save = panel_save(NATIVE_INTENT, &toml, &toml);
+    commit_user_change_at(cx.home, cx.cache, &save)
+        .await
+        .unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(env.catalog_slugs(), ["r1", "r2"]);
+    let published = published_at(&cx, &params).await.unwrap();
     assert_eq!(published.catalog.unwrap().counts.total, 2);
+    let other = published_at(&cx, &other_key).await.unwrap();
+    assert_eq!(other.mismatch, Some("request"));
     let other_shape = CodexCatalogRequestParams {
         format: Some(CatalogFormat::OpenaiList),
         ..params
     };
-    assert_eq!(
-        published_at(&db, &env.home(), &other_shape)
-            .await
-            .unwrap()
-            .mismatch,
-        Some("format")
-    );
+    let other = published_at(&cx, &other_shape).await.unwrap();
+    assert_eq!(other.mismatch, Some("format"));
+
+    let status = own_status_at(cx.home).await.unwrap();
+    assert!(status.publishes_catalog);
+    assert!(status.source.is_some());
+    assert_eq!(status.foreign_provider, None);
+}
+
+/// A list fetched while a source is being added — its key typed in, nothing
+/// saved yet — is there for the source, and codex's own home is not touched.
+#[tokio::test]
+async fn a_list_fetched_for_a_source_being_added_is_there_for_it() {
+    let page = Page::new().await;
+    let cx = page.cx();
+    let (base, hits) = serve(vec![(200, native_body(&["r1", "r2"]))]).await;
+    let view = fetch_at(&cx, &inline(&base, "sk-a")).await.unwrap();
+    assert_eq!(view.counts.total, 2);
+
+    let id = provider_source(&page.db, "work", &base, Some("sk-a"), Some(NATIVE_INTENT)).await;
+    let provider_id = provider_id_of(&page.db, &id).await;
+    let of_source = |api_key: Option<&str>| CodexCatalogRequestParams {
+        key_source: KeySource::Provider {
+            provider_id,
+            api_key: api_key.map(str::to_string),
+        },
+        source: Some(id.clone()),
+        ..inline(&base, "")
+    };
+    let cached = cached_at(&cx, &of_source(None)).await.unwrap();
+    assert_eq!(cached.catalog.unwrap().request_seq, view.request_seq);
+    let nothing = published_at(&cx, &of_source(None)).await.unwrap();
+    assert_eq!(nothing.mismatch, Some("none"));
+
+    let never = FetchPolicy::Never;
+    source_catalog::refresh(cx.db, cx.data_dir, &id, Origin::Prelaunch, never, cx.cache)
+        .await
+        .unwrap();
+    let published = published_at(&cx, &of_source(None)).await.unwrap();
+    assert_eq!(published.catalog.unwrap().counts.total, 2);
+    // A key typed into the dialog goes before the stored one.
+    let typed = published_at(&cx, &of_source(Some("sk-b"))).await.unwrap();
+    assert_eq!(typed.mismatch, Some("request"));
+    // The stored one is for the provider's own hosts.
+    let elsewhere = CodexCatalogRequestParams {
+        base_url: "https://other.test/v1".into(),
+        ..of_source(None)
+    };
+    let e = fetch_at(&cx, &elsewhere).await.unwrap_err();
+    assert_eq!(e.code, "missing_api_key");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(std::fs::read_dir(cx.home).unwrap().count(), 0);
+
+    let gone = CodexCatalogRequestParams {
+        key_source: KeySource::Provider {
+            provider_id: provider_id + 1,
+            api_key: None,
+        },
+        ..inline(&base, "")
+    };
+    let e = fetch_at(&cx, &gone).await.unwrap_err();
+    assert_eq!(e.code, "provider_not_found");
+}
+
+/// "Refresh now" of a source asks its endpoint, tells the lists of sources
+/// when that changed something, and says why when the endpoint did not answer.
+#[tokio::test]
+async fn a_source_is_refreshed_and_described_by_itself() {
+    let page = Page::new().await;
+    let cx = page.cx();
+    let (base, _hits) = serve(vec![(200, native_body(&["r1"])), (500, "down".into())]).await;
+    let id = provider_source(&page.db, "work", &base, Some("sk-a"), Some(NATIVE_INTENT)).await;
+    let before = status_of(cx.db, cx.data_dir, &id).await.unwrap();
+    assert!(!before.publishes_catalog && before.source.is_some());
+
+    let broadcaster = Arc::new(WebEventBroadcaster::new());
+    let emitter = EventEmitter::test_web_only(broadcaster.clone());
+    let mut events = broadcaster.subscribe();
+    let error = refresh_source_at(cx.db, cx.data_dir, cx.cache, &emitter, &id)
+        .await
+        .unwrap();
+    assert!(error.is_none(), "{error:?}");
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.channel, crate::sources::SOURCES_CHANGED_EVENT);
+    let status = status_of(cx.db, cx.data_dir, &id).await.unwrap();
+    assert!(status.publishes_catalog);
+    assert!(status.refresh.last_attempt_at.is_some() && status.refresh.last_error.is_none());
+    // It has nothing to do with what is published for the CLI's own settings.
+    let own = own_status_at(cx.home).await.unwrap();
+    assert!(own.meta.is_none() && own.source.is_none());
+    assert_eq!(own.refresh.last_attempt_at, None);
+
+    let error = refresh_source_at(cx.db, cx.data_dir, cx.cache, &emitter, &id)
+        .await
+        .unwrap();
+    assert_eq!(error.unwrap().code, "http_status");
+    assert!(events.try_recv().is_err());
+    let status = status_of(cx.db, cx.data_dir, &id).await.unwrap();
+    assert!(status.publishes_catalog && status.refresh.last_error.is_some());
 }
 
 #[tokio::test]
 async fn an_openai_list_says_which_template_each_id_would_use() {
-    let env = Env::new();
-    let db = codex_db().await;
+    let page = Page::new().await;
     let body = json!({"object": "list", "data": [
         {"id": "gpt-5.5"},
         {"id": "gpt-5.5-mini-preview"},
@@ -465,7 +391,7 @@ async fn an_openai_list_says_which_template_each_id_would_use() {
     ]})
     .to_string();
     let (base, _hits) = serve(vec![(200, body)]).await;
-    let view = fetch_at(&db, &env.home(), &env.cache, &inline(&base, "sk-test"))
+    let view = fetch_at(&page.cx(), &inline(&base, "sk-test"))
         .await
         .unwrap();
     assert_eq!(view.format, CatalogFormat::OpenaiList);
@@ -475,72 +401,4 @@ async fn an_openai_list_says_which_template_each_id_would_use() {
     assert_eq!(kind(1), "prefix");
     assert_eq!(kind(2), "compat");
     assert_eq!(ids[2].context_window, Some(200000));
-}
-
-/// Saving preferences (enabled, env, native files) keeps a bound provider
-/// bound, and its row keeps deciding codex's endpoint and key.
-#[tokio::test]
-async fn saving_preferences_keeps_the_provider_bound() {
-    let env = Env::new();
-    let db = codex_db().await;
-    let id = add_provider(&db, "https://relay.test/v1", "sk-p", Some(CUSTOMS)).await;
-    bind(&db, Some(id)).await;
-    // The coordinator writes the configured CODEX_HOME; point it here.
-    temp_env::async_with_vars([("CODEX_HOME", Some(env.home()))], async {
-        crate::commands::acp::acp_update_agent_preferences_core(
-            AgentType::Codex,
-            true,
-            std::collections::BTreeMap::new(),
-            None,
-            None,
-            Some("model_provider = \"codeg\"\n".into()),
-            &db,
-            &crate::web::event_bridge::EventEmitter::Noop,
-        )
-        .await
-        .unwrap();
-    })
-    .await;
-    let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(setting.model_provider_id, Some(id));
-    assert!(setting.enabled);
-    let config = env.read(CONFIG_REL).unwrap();
-    assert_eq!(
-        commit::codeg_provider_parts(&config).unwrap().base_url,
-        "https://relay.test/v1"
-    );
-    assert_eq!(
-        commit::auth_api_key(&env.read(AUTH_REL).unwrap()).as_deref(),
-        Some("sk-p")
-    );
-}
-
-/// The preferences write is one UPDATE without the provider column, so it
-/// can never put back a binding a bind replaced.
-#[tokio::test]
-async fn a_preferences_write_never_touches_the_binding() {
-    let db = codex_db().await;
-    let a = add_provider(&db, "https://a.test/v1", "sk-a", None).await;
-    let b = add_provider(&db, "https://b.test/v1", "sk-b", None).await;
-    for bound in [Some(a), Some(b), None] {
-        bind(&db, bound).await;
-        agent_setting_service::update_preferences(
-            &db.conn,
-            AgentType::Codex,
-            false,
-            Some("{}".into()),
-        )
-        .await
-        .unwrap();
-        let now = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(now.model_provider_id, bound);
-        assert!(!now.enabled);
-        assert_eq!(now.env_json.as_deref(), Some("{}"));
-    }
 }

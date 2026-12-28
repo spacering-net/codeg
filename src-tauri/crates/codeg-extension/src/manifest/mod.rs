@@ -18,6 +18,7 @@
 //!   newtypes every contribution uses ([`PackagePath`], [`ContributionId`],
 //!   [`IconRef`], [`PackageVersion`], [`VersionRange`]);
 //! - [`contributes`]: every contribution type;
+//! - [`theme_decor`]: what a theme may add to its colors;
 //! - [`theme`]: UI themes and terminal color schemes with their strict value
 //!   syntax;
 //! - [`keybinding`]: the keyboard shortcut syntax;
@@ -28,12 +29,15 @@ pub mod contributes;
 pub mod keybinding;
 pub mod mounts;
 pub mod theme;
+pub mod theme_decor;
 pub mod validate;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -69,6 +73,7 @@ pub use theme::{
     TerminalColors, TerminalThemeContribution, ThemeContribution, ThemeTokens, TERMINAL_COLOR_KEYS,
     THEME_TOKENS,
 };
+pub use theme_decor::{drawing_schema, DecorDrawings, ThemeDecor, ThemeDecorError, DECOR_PARTS};
 pub use validate::{
     load_linked_folder, load_package, parse_manifest, parse_manifest_value, validate_manifest,
     validate_package, AgentIssue, ExtensionLimits, HostCompat, IssueSeverity, LoadedFolder,
@@ -634,6 +639,36 @@ impl PackagePath {
             out.push(segment);
         }
         out
+    }
+
+    /// The bytes of the file in the package at `root`, at most `limit` of them.
+    /// A link that leads out of the package is refused. Blocking file I/O.
+    ///
+    /// # Errors
+    ///
+    /// Why there are none, in words.
+    pub fn read(&self, root: &Path, limit: u64) -> Result<Vec<u8>, String> {
+        let within =
+            fs::canonicalize(root).map_err(|error| format!("{}: {error}", root.display()))?;
+        let file = fs::canonicalize(self.to_path(root)).map_err(|error| error.to_string())?;
+        if !file.starts_with(&within) {
+            return Err("it leads outside the package".to_owned());
+        }
+        let metadata = fs::metadata(&file).map_err(|error| error.to_string())?;
+        if !metadata.is_file() {
+            return Err("it is not a file".to_owned());
+        }
+        if metadata.len() > limit {
+            return Err(format!("it is {} bytes, more than {limit}", metadata.len()));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(&file)
+            .and_then(|handle| handle.take(limit.saturating_add(1)).read_to_end(&mut bytes))
+            .map_err(|error| error.to_string())?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+            return Err(format!("it is more than {limit} bytes"));
+        }
+        Ok(bytes)
     }
 
     /// Whether the path lies inside the directory `dir` (a `/`-separated

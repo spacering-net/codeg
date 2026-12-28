@@ -532,7 +532,11 @@ function DrawerContent({
             // the sheet comes down by its grabber.
             data-base-ui-swipe-ignore={tallSheet ? "" : undefined}
             className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-hidden overscroll-contain rounded-[inherit] transition-opacity duration-300 ease-[cubic-bezier(0.45,1.005,0,1.005)] select-text group-data-nested-drawer-open/drawer-popup:opacity-0 group-data-nested-drawer-swiping/drawer-popup:opacity-100 group-data-swiping/drawer-popup:select-none"
+              "flex min-h-0 flex-1 flex-col overflow-hidden overscroll-contain rounded-[inherit] transition-opacity duration-300 ease-[cubic-bezier(0.45,1.005,0,1.005)] select-text group-data-nested-drawer-open/drawer-popup:opacity-0 group-data-nested-drawer-swiping/drawer-popup:opacity-100 group-data-swiping/drawer-popup:select-none",
+              // What a drag scrolls is looked for from the HTML element
+              // touched. From inside an icon Base UI finds nothing, and a
+              // list dragged by one moved the sheet instead.
+              phoneSheet && !tallSheet && "[&_svg]:pointer-events-none"
             )}
           >
             {/* Nested layers portal into the popup rather than the body, so a

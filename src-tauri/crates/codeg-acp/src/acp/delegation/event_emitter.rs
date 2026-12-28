@@ -32,12 +32,16 @@
 
 use async_trait::async_trait;
 use std::sync::Arc;
+use tokio::sync::RwLock;
 
 use crate::acp::delegation::types::AssistantRef;
-use crate::acp::manager::ConnectionManager;
-use crate::acp::types::{AcpEvent, DelegationResultSummary};
-use crate::models::AgentType;
 use crate::acp::emit::emit_with_state;
+use crate::acp::manager::ConnectionManager;
+use crate::acp::session_state::SessionState;
+use crate::acp::types::{AcpEvent, DelegationResultSummary};
+use crate::driver::shell::shell_of;
+use crate::models::AgentType;
+use crate::web::event_bridge::EventEmitter;
 
 /// Capability the broker uses to publish `AcpEvent::DelegationCompleted`
 /// against the parent connection's event stream.
@@ -146,6 +150,21 @@ pub struct ConnectionManagerEventEmitter {
     pub manager: Arc<ConnectionManager>,
 }
 
+/// `event`, on the parent's stream and, first, in the transcript its clients
+/// render: an ACP connection's makes the item from the event itself, one a
+/// driver hosts is told.
+async fn publish(
+    parent_connection_id: &str,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    event: AcpEvent,
+) {
+    if let Some(shell) = shell_of(parent_connection_id) {
+        shell.tell_delegation(&event);
+    }
+    emit_with_state(state, emitter, event).await;
+}
+
 #[async_trait]
 impl DelegationEventEmitter for ConnectionManagerEventEmitter {
     #[allow(clippy::too_many_arguments)]
@@ -167,23 +186,19 @@ impl DelegationEventEmitter for ConnectionManagerEventEmitter {
         else {
             return;
         };
-        emit_with_state(
-            &state_arc,
-            &emitter,
-            AcpEvent::DelegationStarted {
-                parent_connection_id: parent_connection_id.to_string(),
-                parent_tool_use_id: parent_tool_use_id.to_string(),
-                child_connection_id: child_connection_id.to_string(),
-                child_conversation_id,
-                agent_type,
-                task_preview: task_preview.to_string(),
-                task_id: task_id.to_string(),
-                assistant_id: assistant.map(|a| a.id),
-                assistant_name: assistant.map(|a| a.name.clone()),
-                bot_uid: assistant.and_then(|a| a.bot_uid.clone()),
-            },
-        )
-        .await;
+        let event = AcpEvent::DelegationStarted {
+            parent_connection_id: parent_connection_id.to_string(),
+            parent_tool_use_id: parent_tool_use_id.to_string(),
+            child_connection_id: child_connection_id.to_string(),
+            child_conversation_id,
+            agent_type,
+            task_preview: task_preview.to_string(),
+            task_id: task_id.to_string(),
+            assistant_id: assistant.map(|a| a.id),
+            assistant_name: assistant.map(|a| a.name.clone()),
+            bot_uid: assistant.and_then(|a| a.bot_uid.clone()),
+        };
+        publish(parent_connection_id, &state_arc, &emitter, event).await;
     }
 
     async fn emit_completed(
@@ -203,22 +218,18 @@ impl DelegationEventEmitter for ConnectionManagerEventEmitter {
         else {
             return;
         };
-        emit_with_state(
-            &state_arc,
-            &emitter,
-            AcpEvent::DelegationCompleted {
-                parent_connection_id: parent_connection_id.to_string(),
-                parent_tool_use_id: parent_tool_use_id.to_string(),
-                child_connection_id: child_connection_id.to_string(),
-                child_conversation_id,
-                agent_type,
-                result,
-                assistant_id: assistant.map(|a| a.id),
-                assistant_name: assistant.map(|a| a.name.clone()),
-                bot_uid: assistant.and_then(|a| a.bot_uid.clone()),
-            },
-        )
-        .await;
+        let event = AcpEvent::DelegationCompleted {
+            parent_connection_id: parent_connection_id.to_string(),
+            parent_tool_use_id: parent_tool_use_id.to_string(),
+            child_connection_id: child_connection_id.to_string(),
+            child_conversation_id,
+            agent_type,
+            result,
+            assistant_id: assistant.map(|a| a.id),
+            assistant_name: assistant.map(|a| a.name.clone()),
+            bot_uid: assistant.and_then(|a| a.bot_uid.clone()),
+        };
+        publish(parent_connection_id, &state_arc, &emitter, event).await;
     }
 
     async fn emit_child_running(

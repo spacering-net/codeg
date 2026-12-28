@@ -68,7 +68,7 @@ use super::super::ctx::is_valid_install_name;
 use super::super::switches::AdapterSwitches;
 use super::shared::{env_dir, read_json_file, revision_dir};
 use super::{
-    codes, CliVia, Detect, HostAdapter, HostCli, HostCx, HostEnv, HostId, HostPlugin, HostVerify,
+    codes, Detect, HostAdapter, HostCli, HostCx, HostEnv, HostId, HostPlugin, HostVerify,
 };
 
 /// Set, it is OpenCode's config folder.
@@ -263,11 +263,7 @@ impl HostAdapter for OpenCodeAdapter {
     async fn detect(&self, env: &HostEnv, switches: &AdapterSwitches) -> Detect {
         let (program, version) = self.installed().await;
         // Nothing is ever run: the binary only says which OpenCode it is.
-        let cli = program.map(|program| HostCli {
-            program,
-            prefix: Vec::new(),
-            via: CliVia::Native,
-        });
+        let cli = program.map(|program| HostCli { program });
         let mut detect = Detect::judge(HostId::OpenCode, cli, version, switches);
         if let (true, Err(reason)) = (detect.supported, config_dir_of(env)) {
             detect.supported = false;

@@ -413,6 +413,31 @@ describe("device token exchange", () => {
     expect(localStorage.getItem("codeg_token")).toBe("cdt_new")
   })
 
+  it("does not register again while its device token still works", async () => {
+    localStorage.setItem("codeg_token", "cdt_mine")
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 })
+    vi.stubGlobal("fetch", fetchMock)
+    await signInWithAccessToken("shared")
+    expect(localStorage.getItem("codeg_token")).toBe("cdt_mine")
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe("/api/health")
+    expect(init.headers).toMatchObject({ Authorization: "Bearer cdt_mine" })
+  })
+
+  it("registers anew when its device was removed", async () => {
+    localStorage.setItem("codeg_token", "cdt_removed")
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, status: 401 })
+        .mockResolvedValue(registered("cdt_new"))
+    )
+    await signInWithAccessToken("shared")
+    expect(localStorage.getItem("codeg_token")).toBe("cdt_new")
+  })
+
   it("sends a removed device back to the token login", () => {
     const location = { ...window.location, pathname: "/workspace", href: "" }
     vi.stubGlobal("location", location)

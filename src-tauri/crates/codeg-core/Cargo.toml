@@ -28,6 +28,7 @@ chrono = { workspace = true }
 chrono-tz = { workspace = true }
 cron = { workspace = true }
 dirs = { workspace = true }
+ed25519-dalek = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
 iana-time-zone = { workspace = true }
@@ -39,8 +40,10 @@ regex = { workspace = true }
 reqwest = { workspace = true }
 sea-orm = { workspace = true }
 sea-orm-migration = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_yaml = { workspace = true }
 sha2 = { workspace = true }
 tauri = { workspace = true, optional = true }
 thiserror = { workspace = true }
@@ -62,6 +65,7 @@ mac-notification-sys = { workspace = true }
 objc2 = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+junction = { workspace = true }
 windows-sys = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

@@ -1,0 +1,13 @@
+{
+  "request_id": "trust:codex:/work/app:hooks",
+  "response_route": "not_resumable",
+  "type": "approval",
+  "subject": "hooks",
+  "title": "Hooks need review",
+  "path": "/work/app",
+  "entries": ["pre_tool_use: ./scripts/guard.sh"],
+  "options": [
+    { "option_id": "trust", "label": "Trust hooks" },
+    { "option_id": "skip", "label": "Run without hooks" }
+  ]
+}

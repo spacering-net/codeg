@@ -279,7 +279,7 @@ fn task_doc(t: &work_task::Model, bot: Option<i32>) -> Vec<NewDoc> {
         agent_type: config
             .get("agent_type")
             .and_then(Value::as_str)
-            .map(str::to_string),
+            .map(|pick| crate::db::service::work_task_service::agent_pick_kind(pick).to_string()),
         title: Some(t.title.clone()),
         body,
         weight: 2,
@@ -714,8 +714,8 @@ pub async fn read_rows(db: &AppDatabase, index: &HistoryIndex) {
 }
 
 /// Index one conversation as parsed — while the owner has conversations
-/// searched. A transcript that came back with no turns at all (gone,
-/// unreadable) keeps what was found in it before.
+/// searched. A transcript that came back with no turns at all or without one
+/// of its sessions (gone, unreadable) keeps what was found in it before.
 pub async fn index_session(
     db: &AppDatabase,
     index: &HistoryIndex,
@@ -735,13 +735,13 @@ pub async fn index_session(
     {
         return;
     }
-    let res =
-        if detail.turns.is_empty() && store::has_docs(conn, SESSION, id).await.unwrap_or(false) {
-            store::stamp_session(conn, id, updated_at).await
-        } else {
-            let docs = session_docs(detail, makers.of(id, &detail.summary.kind));
-            store::replace_session(conn, id, updated_at, docs).await
-        };
+    let lost = detail.incomplete || detail.turns.is_empty();
+    let res = if lost && store::has_docs(conn, SESSION, id).await.unwrap_or(false) {
+        store::stamp_session(conn, id, updated_at).await
+    } else {
+        let docs = session_docs(detail, makers.of(id, &detail.summary.kind));
+        store::replace_session(conn, id, updated_at, docs).await
+    };
     if let Err(e) = res {
         tracing::debug!(target: "codeg_lib::personal_agent::history", "[personal_agent] history: conversation {id} not indexed: {e}");
     }

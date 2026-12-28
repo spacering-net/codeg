@@ -80,7 +80,7 @@ async fn the_list_has_one_row_per_plugin_with_each_host_checked_read_only() {
     assert_eq!(gemini.skills, MEMBERS.map(String::from).to_vec());
     assert!(gemini.verify.is_none());
     // Read-only: no host command ran.
-    assert!(fx.take_log().is_empty());
+    assert!(fx.take_whole_log().is_empty());
 
     // What does not match the record shows, per host and per plugin.
     let market = fx.plugins().root.join(".claude-plugin/marketplace.json");
@@ -96,7 +96,7 @@ async fn the_list_has_one_row_per_plugin_with_each_host_checked_read_only() {
         vec![hosts::codes::MARKETPLACE_SOURCE_MISMATCH]
     );
     assert_eq!(codes_of(&rows[0].problems), vec![codes::REVISION_MODIFIED]);
-    assert!(fx.take_log().is_empty());
+    assert!(fx.take_whole_log().is_empty());
 
     // Switched off, suspended: not checked; the reason is on the row.
     fx.edit_entry(|entry| {
@@ -307,8 +307,7 @@ async fn the_startup_recovers_the_plugin_journals_before_the_skills() {
         )
         .await;
     let request = fx.request(&plan);
-    let cut = tokio::time::timeout(Duration::from_secs(5), fx.install_with(&slow, request)).await;
-    assert!(cut.is_err(), "the install should still be running");
+    fx.cut_midway(fx.install_with(&slow, request)).await;
     assert_eq!(fx.journals().len(), 1);
 
     let (skills, plugins) = (fx.skills().clone(), fx.plugins().clone());
@@ -384,7 +383,7 @@ async fn an_agent_whose_settings_cannot_be_read_is_never_reached_with_a_guessed_
     assert_eq!(partly.needs_repair, vec![CLAUDE], "{partly:?}");
     let claude = partly.hosts.iter().find(|h| h.agent == CLAUDE).unwrap();
     assert_eq!(codes_of(&claude.issues), vec![codes::ENV_UNREADABLE]);
-    assert!(fx.take_log().is_empty());
+    assert!(fx.take_whole_log().is_empty());
     // Kept, with its files, for the repair once the settings read again.
     assert!(fx.host(CLAUDE).repair.as_ref().unwrap().uninstalling);
     assert!(fx.revision_dir(1).is_dir());
@@ -410,8 +409,7 @@ async fn a_start_after_a_restore_with_waiting_journals_marks_what_it_rolls_back_
         )
         .await;
     let request = fx.request(&plan);
-    let cut = tokio::time::timeout(Duration::from_secs(5), fx.install_with(&slow, request)).await;
-    assert!(cut.is_err(), "the install should still be running");
+    fx.cut_midway(fx.install_with(&slow, request)).await;
     let ops = fx.plugins().root.join(".ops");
     fs::write(ops.join("op-0.json"), "{ not json").unwrap();
     // As the restore leaves it: the operations that came with the backup.
@@ -471,8 +469,7 @@ async fn a_restores_mark_leaves_the_rollback_of_any_other_operation_as_it_was() 
         )
         .await;
     let request = fx.request(&plan);
-    let cut = tokio::time::timeout(Duration::from_secs(5), fx.install_with(&slow, request)).await;
-    assert!(cut.is_err(), "the install should still be running");
+    fx.cut_midway(fx.install_with(&slow, request)).await;
     // A restore's mark for another operation, still waiting.
     let ops = fx.plugins().root.join(".ops");
     fs::write(ops.join("op-0.json"), "{ not json").unwrap();

@@ -60,6 +60,27 @@ vi.mock("./composer/rich-composer", async (importOriginal) => {
   return { ...actual, RichComposer: Captured }
 })
 
+// Its own suite renders the connection's chip; here only that the composer has
+// it, and with what.
+vi.mock("@/components/chat/source-menu", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/chat/source-menu")>()),
+  SourceMenuChip: ({
+    menu,
+    blocked,
+  }: {
+    menu: { value: string | null; locked: boolean }
+    blocked?: boolean
+  }) => (
+    <div
+      data-testid="source-chip"
+      data-blocked={blocked}
+      data-locked={menu.locked}
+    >
+      {menu.value}
+    </div>
+  ),
+}))
+
 // Mock the data hooks / platform so MessageInput mounts without hitting the
 // backend. The reference-search provider and slash sources are all empty: this
 // is a wiring smoke test (does the RichComposer-based input mount and reflect
@@ -244,6 +265,7 @@ import {
   COMPOSER_TEXT_LINE,
   COMPOSER_TEXT_OPEN,
 } from "./composer/composer-frame"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const CAPS: PromptCapabilitiesInfo = {
   image: true,
@@ -324,6 +346,10 @@ describe("MessageInput (RichComposer integration)", () => {
     // The same box paints the text I-beam across its blank chrome (see the
     // `.codeg-composer-chrome` rule in globals.css).
     expect(card.className).toContain("codeg-composer-chrome")
+    // A theme's look lies on it, and what a theme lays along its top on the
+    // box around it.
+    expect(decorPartOf(card, "composer")).toBe(card)
+    expect(card.closest('[data-decor-part="composer-box"]')).not.toBeNull()
     expect(firePointer(card, "pointerdown", "mouse")).toBe(false)
   })
 
@@ -1167,6 +1193,55 @@ describe("MessageInput mid-turn send with no queue", () => {
     expect(toast.info).not.toHaveBeenCalled()
     expect(composerHandle.current?.getText()).toBe("")
   })
+
+  it("asks for something to run on, and sends what it holds by then", async () => {
+    const onSend = vi.fn()
+    const onSendHeld = vi.fn<(send: () => void) => void>()
+    const { view, editor } = await mountWithDraft({
+      onSend,
+      onSendHeld,
+      disabled: true,
+    })
+    // There is something to press: it is the way to be asked.
+    fireEvent.click(screen.getByTitle(MI.send))
+    pressEnter(editor)
+    expect(onSendHeld).toHaveBeenCalledTimes(2)
+    expect(onSend).not.toHaveBeenCalled()
+    expect(composerHandle.current?.getText()).toBe("12")
+
+    act(() => {
+      const end = editor.state.doc.content.size - 1
+      editor.commands.insertContentAt(end, "3")
+    })
+    view.rerender(tree({ onSend }))
+    act(() => onSendHeld.mock.lastCall?.[0]())
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend.mock.calls[0][0]).toMatchObject({ displayText: "123" })
+    expect(composerHandle.current?.getText()).toBe("")
+  })
+
+  it("asks for nothing while there is nothing to send, or no link", async () => {
+    const onSendHeld = vi.fn()
+    render(tree({ onSendHeld, disabled: true }))
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+    expect(screen.getByTitle(MI.send)).toBeDisabled()
+    pressEnter(composerHandle.current!.getEditor()!)
+    expect(onSendHeld).not.toHaveBeenCalled()
+    cleanup()
+
+    link.down = true
+    try {
+      const { editor } = await mountWithDraft({ onSendHeld, disabled: true })
+      expect(screen.getByTitle(MI.send)).toBeDisabled()
+      pressEnter(editor)
+      expect(onSendHeld).not.toHaveBeenCalled()
+    } finally {
+      link.down = false
+    }
+  })
 })
 
 // The sidebar's "add to session" drops a session mention — the same reference the
@@ -1228,6 +1303,19 @@ describe("MessageInput session-mention attach", () => {
     const at = text.indexOf(link)
     expect(text.slice(0, at)).toContain("hello")
     expect(text.slice(at + link.length)).toContain("world")
+  })
+
+  it("tells the sender whether a composer took it", async () => {
+    await mountWithEditor()
+    const conversation = summary(42, "Fix auth")
+    const took: boolean[] = []
+    act(() => {
+      took.push(emitAttachSessionToSession({ tabId: "tab-1", conversation }))
+      // There already: nothing to add, and nothing left to do.
+      took.push(emitAttachSessionToSession({ tabId: "tab-1", conversation }))
+      took.push(emitAttachSessionToSession({ tabId: "tab-2", conversation }))
+    })
+    expect(took).toEqual([true, true, false])
   })
 
   it("falls back to #id for an untitled conversation", async () => {
@@ -1528,6 +1616,26 @@ describe("MessageInput selector loading placeholder", () => {
     )
   })
 
+  it("reads the agent's name at once for one known to have no settings", async () => {
+    // Its session is still coming up, but there is nothing to wait for.
+    const { container } = renderInput({
+      agentType: "claude_code",
+      agentPicker: {
+        onSelect: vi.fn(),
+        locked: false,
+        error: null,
+        noneEnabled: false,
+      },
+      commandsLoading: true,
+    })
+    await waitFor(() =>
+      expect(container.querySelector('[role="textbox"]')).not.toBeNull()
+    )
+    const chip = screen.getByRole("button", { name: SETTINGS })
+    expect(chip).toHaveTextContent("Claude Code")
+    expect(chip.querySelector('[data-slot="skeleton"]')).toBeNull()
+  })
+
   it("renders no selector affordance at all when nothing is loading or known", async () => {
     // The pre-fix steady state: an agent with neither modes nor config options
     // must not grow a placeholder that never resolves.
@@ -1730,6 +1838,9 @@ describe("MessageInput slash menu while the agent connects", () => {
       expect(within(menu).getByText("/compact")).toBeInTheDocument()
     )
     expect(within(menu).queryByText(LOADING)).toBeNull()
+    const row = within(menu).getByText("/compact")
+    expect(decorPartOf(row, "menu")).not.toBeNull()
+    expect(decorPartOf(row, "menuItem", "active")).not.toBeNull()
   })
 
   // The wait has two legs — the transport connecting, then the session
@@ -3372,7 +3483,11 @@ describe("MessageInput composer box sizing (#746)", () => {
 })
 
 describe("MessageInput one line ⇄ open", () => {
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    dictation.current = null
+    folderPickerVisible.mockReturnValue(false)
+  })
 
   const shapeOf = (container: HTMLElement) =>
     container
@@ -3423,6 +3538,63 @@ describe("MessageInput one line ⇄ open", () => {
     expect(shapeOf(container)).toBe("open")
     const editorRoot = container.querySelector(".codeg-composer")!
     expect(editorRoot.className).toContain(COMPOSER_TEXT_OPEN)
+  })
+
+  it("has the connection's chip below the box, once the agent has two", async () => {
+    folderPickerVisible.mockReturnValue(true)
+    const picker = {
+      onSelect: vi.fn(),
+      locked: false,
+      error: null,
+      noneEnabled: false,
+    }
+    const { container, rerender } = renderInput({
+      agentType: "claude_code",
+      agentPicker: picker,
+    })
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    expect(screen.queryByTestId("source-chip")).toBeNull()
+
+    const withSource = () => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          agentType="claude_code"
+          agentPicker={{
+            ...picker,
+            source: {
+              conversationId: null,
+              value: "claude_code@work",
+              next: null,
+              nextGone: null,
+              reason: { type: "by_hand" },
+              gone: null,
+              stays: false,
+              limits: null,
+              locked: false,
+              onDraftPick: vi.fn(),
+            },
+            sourceBlocked: true,
+          }}
+        />
+      </NextIntlClientProvider>
+    )
+    rerender(withSource())
+    const chip = screen.getByTestId("source-chip")
+    expect(chip).toHaveTextContent("claude_code@work")
+    expect(chip).toHaveAttribute("data-blocked", "true")
+    expect(
+      container.querySelector("[data-composer-shape]")!.contains(chip)
+    ).toBe(false)
+    expect(chip).toHaveAttribute("data-locked", "false")
+
+    // What is dictated goes to the one it was begun with.
+    dictation.current = fakeVoice({ phase: "recording" })
+    rerender(withSource())
+    expect(chip).toHaveAttribute("data-locked", "true")
   })
 
   it("sits the settings chip between the extension buttons and send", async () => {

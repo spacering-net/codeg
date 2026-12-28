@@ -45,6 +45,8 @@ export type Screen =
       deviceName: string
       /** This browser cannot keep a pairing past a reload. */
       storageVolatile: boolean
+      /** The address that pairs in the Codeg app instead, on a phone. */
+      appLink: string | null
       install: InstallOffer | null
       onSubmit: (deviceName: string) => void
       onCancel: () => void
@@ -76,6 +78,8 @@ export type Screen =
       /** The Shell keeps retrying by itself. */
       retrying: boolean
       actions: Action[]
+      /** The address that pairs in the Codeg app, where this browser cannot. */
+      appLink?: string | null
       /** A further line under the actions. */
       note?: string | null
     }
@@ -407,6 +411,7 @@ export class ShellView {
           t("pair.body"),
           this.volatileWarning(screen.storageVolatile),
           this.pairForm(screen),
+          screen.appLink ? this.openInApp(screen.appLink) : null,
           screen.install
             ? this.installGuide(screen.hostName, screen.install.onCopy)
             : null
@@ -509,6 +514,7 @@ export class ShellView {
           t(keys.title),
           body,
           retrying,
+          screen.appLink ? this.openInApp(screen.appLink) : null,
           this.actions(screen.actions),
           note
         )
@@ -551,6 +557,16 @@ export class ShellView {
       screen.onSubmit(input.value)
     })
     return form
+  }
+
+  /** A link, not a button with a script: only a tapped link opens the app. */
+  private openInApp(href: string): HTMLElement {
+    const link = h("a", {
+      class: "btn btn-secondary",
+      text: this.t("pair.openInApp"),
+      attrs: { href, rel: "noreferrer" },
+    })
+    return h("div", { class: "actions" }, link)
   }
 
   /** "Paste a pairing link": what a Home Screen app pairs with. */

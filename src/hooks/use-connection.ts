@@ -1,27 +1,23 @@
 "use client"
 
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { PromptRewindTarget } from "@/lib/api"
+import { sourceArgument } from "@/contexts/acp/connection"
 import {
   useAcpActions,
   useConnectionStore,
-  getCachedSelectors,
   type ClaudeApiRetryState,
   type ConnectErrorInfo,
   type ConnectionState,
-  type PendingPermission,
   type PendingUserMessage,
-  type PendingQuestion,
 } from "@/contexts/acp-connections-context"
 import type {
   AgentType,
   AvailableCommandInfo,
   ConfigStaleKind,
   ConnectionStatus,
-  PendingPlanApprovalState,
-  PendingQuestionState,
   PromptCapabilitiesInfo,
-  QuestionAnswer,
   RemoteControlInfo,
   SessionConfigOptionInfo,
   AsyncTaskRecord,
@@ -83,14 +79,19 @@ export interface UseConnectionReturn {
   composerModeId: string | null
   /** True while a draft's first send is being admitted: selectors disabled. */
   selectorsLocked: boolean
-  hasCachedSelectors: boolean
   sessionId: string | null
   /** The working directory the live connection was established with (null when
    *  not connected). Lets callers detect a connection that is mid-reconnect to a
    *  different cwd and avoid acting on the stale one. */
   connectedWorkingDir: string | null
+  /** The source picked by hand a draft's connection was asked for; absent or
+   *  `null` without a pick. See `ConnectionState.agentInstance`. */
+  agentInstance?: AgentInstanceId | null
   modes: SessionModeStateInfo | null
   configOptions: SessionConfigOptionInfo[] | null
+  /** A pick shows in them that the agent has yet to answer: what it offers
+   *  beside it may still change. */
+  optionsUnanswered: boolean
   availableCommands: AvailableCommandInfo[] | null
   /** The prompt the agent predicts the user will send next, offered by the
    *  empty composer (Tab fills it in), or `null`. See
@@ -99,15 +100,11 @@ export interface UseConnectionReturn {
   /** Claude Code's Remote Control while it is on, or `null`. See
    *  `ConnectionState.remoteControl`. */
   remoteControl: RemoteControlInfo | null
-  pendingPermission: PendingPermission | null
   pendingUserMessage: PendingUserMessage | null
-  /** Feedback-note ids this turn's live message adopted as mid-turn user turns
+  /** Feedback-note ids the running turn adopted as mid-turn user messages
    *  (native steering). The notes list drops their strips so one message shows
    *  in exactly one place. `[]` when nothing was steered. */
   steeredMessageIds: string[]
-  pendingQuestion: PendingQuestion | null
-  pendingAskQuestion: PendingQuestionState | null
-  pendingPlanApproval: PendingPlanApprovalState | null
   claudeApiRetry: ClaudeApiRetryState | null
   /** AIR typed session failure table (active + resolved; see
    *  `lib/session-failures.ts`). `[]` when the connection has none. */
@@ -120,6 +117,8 @@ export interface UseConnectionReturn {
    *  to the live ones. `[]` when the connection has none. */
   asyncTasks: AsyncTaskRecord[]
   error: string | null
+  /** See `ConnectionState.errorCode`; null while there is no `error`. */
+  errorCode?: string | null
   loadError: string | null
   /** Runnable recovery for `loadError` (today `codex unarchive <id>`), or
    *  null when the failure has none. Carried separately from the localized
@@ -154,7 +153,9 @@ export interface UseConnectionReturn {
     agentType: AgentType,
     workingDir?: string,
     sessionId?: string,
-    conversationId?: number
+    conversationId?: number,
+    /** See `AcpActionsValue.connect`. */
+    agentInstance?: AgentInstanceId
   ) => Promise<void>
   disconnect: (onlyIfIdle?: boolean) => Promise<void>
   /** Restart the session (disconnect + resume same sessionId) so it picks up
@@ -172,6 +173,9 @@ export interface UseConnectionReturn {
       rewind?: PromptRewindTarget | null
       /** A held prompt's handle, sent instead of `blocks`. */
       promptHandle?: PromptHandle | null
+      /** The message continues a turn that Codeg's closing cut off: it goes
+       *  out only if nobody has continued it yet. */
+      continuesCutOff?: boolean
       /** See `AcpActions.sendPrompt`. */
       onDispatch?: () => void
     }
@@ -181,7 +185,7 @@ export interface UseConnectionReturn {
     configId: string,
     valueId: string,
     opts?: { saveAsDefault?: boolean }
-  ) => Promise<void>
+  ) => Promise<boolean>
   setComposerMode: (
     modeId: string | null,
     opts?: { initial?: boolean }
@@ -189,8 +193,6 @@ export interface UseConnectionReturn {
   beginFirstSend: () => number
   releaseFirstSend: (token: number) => void
   cancel: () => Promise<void>
-  respondPermission: (requestId: string, optionId: string) => Promise<void>
-  answerQuestion: (questionId: string, answer: QuestionAnswer) => Promise<void>
 }
 
 function derive(conn: ConnectionState | undefined) {
@@ -201,24 +203,15 @@ function derive(conn: ConnectionState | undefined) {
 // ConnectionState fields that change at streaming frequency but are NOT part of
 // `UseConnectionReturn` (no consumer renders them), so a change to one of these
 // alone must NOT re-render this hook's consumers:
-//   - `liveMessage`: the accumulating assistant message (per STREAM_BATCH),
-//     rendered from the conversation-runtime store instead.
 //   - `lastAppliedSeq`: the seq-dedup cursor, advanced by EVENT_APPLIED after
-//     EVERY accepted envelope — so without excluding it a `content_delta` token
-//     would still churn the snapshot and re-render the keep-alive panel per event.
+//     EVERY accepted envelope — so without excluding it a streamed token would
+//     still churn the snapshot and re-render the keep-alive panel per event.
+// (The streamed transcript itself is not connection state: it lives in the
+// conversation-runtime store, see `bindTranscriptView`.)
 const CONN_NON_RENDER_KEYS = new Set<keyof ConnectionState>([
-  "liveMessage",
   "lastAppliedSeq",
-  // Out-of-turn tool-call registry: read only inside the reducer (permission
-  // enrichment); no useConnection consumer renders it, and it can churn per
-  // background tool event.
-  "outOfTurnToolCalls",
-  // Read from the store at event time by the out-of-turn notice; never
-  // rendered.
+  // Read from the store at event time; never rendered.
   "hasPrompted",
-  // A stopped turn with its late reports folded in: handed to the runtime
-  // store by the connection dispatch, never rendered from here.
-  "cancelledTurn",
 ])
 
 // Shallow-equal two connection snapshots for RENDER purposes: equal iff every
@@ -269,12 +262,11 @@ export function useConnection(contextKey: string): UseConnectionReturn {
     (cb: () => void) => store.subscribeKey(contextKey, cb),
     [store, contextKey]
   )
-  // Keep the snapshot reference STABLE across streaming-only changes (liveMessage
-  // and the lastAppliedSeq dedup cursor) so this hook — and its consumers,
-  // notably the keep-alive conversation panel — do NOT re-render on every
-  // streaming token. The live message reaches the UI via the conversation-runtime
-  // store (mirrored there by the connection dispatch; see
-  // `registerLiveMessageSink`), so no useConnection consumer renders it. A
+  // Keep the snapshot reference STABLE across streaming-only changes (the
+  // lastAppliedSeq dedup cursor) so this hook — and its consumers, notably the
+  // keep-alive conversation panel — do NOT re-render on every streaming token.
+  // The streamed transcript reaches the UI via the conversation-runtime store
+  // (see `bindTranscriptView`), so no useConnection consumer renders it. A
   // per-instance cache recomputes the stable snapshot only when a render-relevant
   // field changes; a contextKey change resets it.
   const cacheRef = useRef<{
@@ -293,7 +285,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
     if (raw === cache.raw) return cache.stable
     cache.raw = raw
     if (connRenderEqual(cache.stable, raw)) {
-      // Only internal streaming state (liveMessage / lastAppliedSeq) changed →
+      // Only internal streaming state (lastAppliedSeq) changed →
       // keep the previous reference so consumers don't re-render per token.
       return cache.stable
     }
@@ -335,31 +327,28 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const composerModeId = connection?.composerModeId ?? null
   const selectorsLocked = connection?.selectorsLocked ?? false
   const sessionId = connection?.sessionId ?? null
-  const cached = connection?.agentType
-    ? getCachedSelectors(connection.agentType)
-    : null
-  const hasCachedSelectors = cached !== null
   const connectedWorkingDir = connection?.workingDir ?? null
-  const modes = connection?.modes ?? cached?.modes ?? null
-  const configOptions =
-    connection?.configOptions ?? cached?.configOptions ?? null
+  const agentInstance = connection?.agentInstance ?? null
+  const modes = connection?.modes ?? null
+  const configOptions = connection?.configOptions ?? null
+  const optionsUnanswered = connection?.agentConfigOptions != null
   const availableCommands = connection?.availableCommands ?? null
   const promptSuggestion = connection?.promptSuggestion ?? null
   const remoteControl = connection?.remoteControl ?? null
-  const pendingPermission = connection?.pendingPermission ?? null
   const pendingUserMessage = connection?.pendingUserMessage ?? null
   const steeredMessageIds =
     connection?.steeredMessageIds ?? EMPTY_STEERED_MESSAGE_IDS
-  const pendingQuestion = connection?.pendingQuestion ?? null
-  const pendingAskQuestion = connection?.pendingAskQuestion ?? null
-  const pendingPlanApproval = connection?.pendingPlanApproval ?? null
   const claudeApiRetry = connection?.claudeApiRetry ?? null
   const sessionFailures = connection?.sessionFailures ?? EMPTY_SESSION_FAILURES
   const toolApprovals = connection?.toolApprovals ?? EMPTY_TOOL_APPROVALS
   const asyncTasks = connection?.asyncTasks ?? EMPTY_ASYNC_TASKS
   const error = connection?.error ?? null
-  const loadError = connection?.loadError ?? null
-  const loadErrorCommand = connection?.loadErrorCommand ?? null
+  const errorCode = error === null ? null : (connection?.errorCode ?? null)
+  // A session refused before the key had an entry: the failed connect keeps it.
+  const refused = connection ? undefined : connectError?.loadFailure
+  const loadError = connection?.loadError ?? refused?.message ?? null
+  const loadErrorCommand =
+    connection?.loadErrorCommand ?? refused?.command ?? null
   const configStale = connection?.configStale ?? false
   const configStaleKind = connection?.configStaleKind ?? null
   const configStaleDismissed = connection?.configStaleDismissed ?? false
@@ -374,14 +363,16 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       agentType: AgentType,
       workingDir?: string,
       sessionId?: string,
-      conversationId?: number
+      conversationId?: number,
+      agentInstance?: AgentInstanceId
     ) =>
       actions.connect(
         contextKey,
         agentType,
         workingDir,
         sessionId,
-        conversationId
+        conversationId,
+        ...sourceArgument(agentInstance)
       ),
     [actions, contextKey]
   )
@@ -406,6 +397,8 @@ export function useConnection(contextKey: string): UseConnectionReturn {
         clientMessageId?: string | null
         rewind?: PromptRewindTarget | null
         promptHandle?: PromptHandle | null
+        /** Goes out only if nobody has continued the cut-off turn yet. */
+        continuesCutOff?: boolean
         onDispatch?: () => void
       }
     ) => actions.sendPrompt(contextKey, blocks, opts),
@@ -444,18 +437,6 @@ export function useConnection(contextKey: string): UseConnectionReturn {
     [actions, contextKey]
   )
 
-  const respondPermission = useCallback(
-    (requestId: string, optionId: string) =>
-      actions.respondPermission(contextKey, requestId, optionId),
-    [actions, contextKey]
-  )
-
-  const answerQuestion = useCallback(
-    (questionId: string, answer: QuestionAnswer) =>
-      actions.answerQuestion(contextKey, questionId, answer),
-    [actions, contextKey]
-  )
-
   const reapplyConfig = useCallback(
     () => actions.reapplyConfig(contextKey),
     [actions, contextKey]
@@ -479,25 +460,23 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       selectorsReady,
       composerModeId,
       selectorsLocked,
-      hasCachedSelectors,
       sessionId,
       connectedWorkingDir,
+      agentInstance,
       modes,
       configOptions,
+      optionsUnanswered,
       availableCommands,
       promptSuggestion,
       remoteControl,
-      pendingPermission,
       pendingUserMessage,
       steeredMessageIds,
-      pendingQuestion,
-      pendingAskQuestion,
-      pendingPlanApproval,
       claudeApiRetry,
       sessionFailures,
       toolApprovals,
       asyncTasks,
       error,
+      errorCode,
       loadError,
       loadErrorCommand,
       configStale,
@@ -518,8 +497,6 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       beginFirstSend,
       releaseFirstSend,
       cancel,
-      respondPermission,
-      answerQuestion,
     }),
     [
       connectionId,
@@ -533,25 +510,23 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       selectorsReady,
       composerModeId,
       selectorsLocked,
-      hasCachedSelectors,
       sessionId,
       connectedWorkingDir,
+      agentInstance,
       modes,
       configOptions,
+      optionsUnanswered,
       availableCommands,
       promptSuggestion,
       remoteControl,
-      pendingPermission,
       pendingUserMessage,
       steeredMessageIds,
-      pendingQuestion,
-      pendingAskQuestion,
-      pendingPlanApproval,
       claudeApiRetry,
       sessionFailures,
       toolApprovals,
       asyncTasks,
       error,
+      errorCode,
       loadError,
       loadErrorCommand,
       configStale,
@@ -572,8 +547,6 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       beginFirstSend,
       releaseFirstSend,
       cancel,
-      respondPermission,
-      answerQuestion,
     ]
   )
 }

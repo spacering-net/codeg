@@ -34,6 +34,7 @@ use core_foundation::string::{CFString, CFStringRef};
 type AXError = i32;
 const AX_SUCCESS: AXError = 0;
 const AX_FAILURE: AXError = -25200;
+const AX_ATTRIBUTE_UNSUPPORTED: AXError = -25205;
 const AX_NO_VALUE: AXError = -25212;
 
 /// How long one question to an application may take before it counts as no
@@ -146,13 +147,17 @@ pub async fn focused_and_main(pid: u32) -> (Option<u64>, Option<u64>) {
 /// first title sits on the menu bar — `0` is the Apple menu, `1` the
 /// application menu — whether every title on the way was found, once each,
 /// the command's keyboard shortcut, as a key and the menu's modifier mask,
-/// when it has one, and whether it is turned on, when it says.
+/// when it has one, and whether it is turned on, when it says. Where a title
+/// was not found, `titles` are the ones there, for the agent to pick from: a
+/// closed menu is not in a snapshot. Empty for a menu that fills itself only
+/// once opened.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MenuTarget {
     pub bar_index: Option<usize>,
     pub reached: bool,
     pub shortcut: Option<(String, i64)>,
     pub enabled: Option<bool>,
+    pub titles: Vec<String>,
 }
 
 /// The longest the walk through an application's menus may take, however
@@ -212,6 +217,9 @@ fn menu_target_now(pid: u32, path: &[String]) -> MenuTarget {
     };
     let items = elements(&bar, "AXChildren").unwrap_or_default();
     let Some(index) = only_titled(&items, first, deadline) else {
+        // Not the Apple menu's, nor the application menu's: neither is one
+        // to choose from.
+        out.titles = titles(items.get(2..).unwrap_or_default(), deadline);
         return out;
     };
     out.bar_index = Some(index);
@@ -219,6 +227,7 @@ fn menu_target_now(pid: u32, path: &[String]) -> MenuTarget {
     for title in rest {
         let children = menu_children(&current, deadline);
         let Some(next) = only_titled(&children, title, deadline) else {
+            out.titles = titles(&children, deadline);
             return out;
         };
         current = children[next].clone();
@@ -228,20 +237,189 @@ fn menu_target_now(pid: u32, path: &[String]) -> MenuTarget {
     }
     out.reached = true;
     out.enabled = flag(&current, "AXEnabled");
-    let key = attribute(&current, "AXMenuItemCmdChar")
+    out.shortcut = shortcut(&current);
+    out
+}
+
+/// A menu item's keyboard shortcut: its key and the menu's modifier mask.
+fn shortcut(item: &CFType) -> Option<(String, i64)> {
+    let key = attribute(item, "AXMenuItemCmdChar")
         .ok()
         .and_then(|v| v.downcast_into::<CFString>())
         .map(|key| key.to_string())
-        .filter(|key| !key.trim().is_empty());
-    if let Some(key) = key {
-        let mask = attribute(&current, "AXMenuItemCmdModifiers")
-            .ok()
-            .and_then(|v| v.downcast_into::<CFNumber>())
-            .and_then(|n| n.to_i64())
-            .unwrap_or(0);
-        out.shortcut = Some((key, mask));
+        .filter(|key| !key.trim().is_empty())?;
+    let mask = attribute(item, "AXMenuItemCmdModifiers")
+        .ok()
+        .and_then(|v| v.downcast_into::<CFNumber>())
+        .and_then(|n| n.to_i64())
+        .unwrap_or(0);
+    Some((key, mask))
+}
+
+/// The titles of `items`, those that have one, as `deadline` leaves time for.
+fn titles(items: &[CFType], deadline: std::time::Instant) -> Vec<String> {
+    items
+        .iter()
+        .take_while(|_| std::time::Instant::now() < deadline)
+        .filter_map(|item| attribute(item, "AXTitle").ok()?.downcast_into::<CFString>())
+        .map(|title| title.to_string().trim().to_string())
+        .filter(|title| !title.is_empty())
+        .collect()
+}
+
+/// What `pid`'s menus say of the command they give ⌘S alone to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveCommand {
+    On,
+    Off,
+    /// No command has it, or there are no menus.
+    Absent,
+    /// The menus could not all be read, or not in time.
+    Unread,
+}
+
+/// Find the command `pid`'s menus give ⌘S alone to, as the driver does before
+/// it chooses it: through every menu but the Apple menu and two levels of
+/// submenus, the first one turned on, or else one that is off.
+pub async fn save_command(pid: u32) -> SaveCommand {
+    tokio::task::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + MENU_WALK;
+        let Some(app) = application(pid) else {
+            return SaveCommand::Unread;
+        };
+        let bar = match said(&app, "AXMenuBar") {
+            Ok(Some(bar)) => bar,
+            Ok(None) => return SaveCommand::Absent,
+            Err(_) => return SaveCommand::Unread,
+        };
+        bound(&bar);
+        let Ok(menus) = said_elements(&bar, "AXChildren") else {
+            return SaveCommand::Unread;
+        };
+        let mut seen = SaveCommand::Absent;
+        for (index, menu) in menus.iter().enumerate() {
+            if index == 0 && text(menu, "AXTitle").as_deref() == Ok("Apple") {
+                continue;
+            }
+            seen = seen.or(save_under(menu, 0, deadline));
+            if seen == SaveCommand::On {
+                break;
+            }
+        }
+        seen
+    })
+    .await
+    .unwrap_or(SaveCommand::Unread)
+}
+
+impl SaveCommand {
+    /// What two parts of the menus come to together: a command that is on
+    /// wins, and short of one, a part that could not be read may hold it.
+    fn or(self, other: Self) -> Self {
+        let weight = |of| match of {
+            Self::On => 3,
+            Self::Unread => 2,
+            Self::Off => 1,
+            Self::Absent => 0,
+        };
+        if weight(other) > weight(self) {
+            other
+        } else {
+            self
+        }
     }
-    out
+}
+
+/// [`save_command`] under `menu`, `depth` submenus down.
+fn save_under(menu: &CFType, depth: usize, deadline: std::time::Instant) -> SaveCommand {
+    let Ok(children) = said_elements(menu, "AXChildren") else {
+        return SaveCommand::Unread;
+    };
+    let mut seen = SaveCommand::Absent;
+    let mut items = Vec::new();
+    for child in children {
+        let inside = match text(&child, "AXRole") {
+            Ok(role) if role == "AXMenu" => said_elements(&child, "AXChildren"),
+            Ok(_) => Ok(vec![child]),
+            Err(e) => Err(e),
+        };
+        match inside {
+            Ok(inside) => items.extend(inside),
+            Err(_) => seen = SaveCommand::Unread,
+        }
+    }
+    for item in items {
+        if seen == SaveCommand::On {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return seen.or(SaveCommand::Unread);
+        }
+        seen = seen.or(save_at(&item, depth, deadline).unwrap_or(SaveCommand::Unread));
+    }
+    seen
+}
+
+/// [`save_command`] at one item, and under it where it has no shortcut of its
+/// own; an error where the item would not say.
+fn save_at(
+    item: &CFType,
+    depth: usize,
+    deadline: std::time::Instant,
+) -> Result<SaveCommand, AXError> {
+    let key = text(item, "AXMenuItemCmdChar")?;
+    if key.is_empty() {
+        // An untitled one is a separator; the driver passes it by too.
+        return Ok(if depth < 2 && !text(item, "AXTitle")?.is_empty() {
+            save_under(item, depth + 1, deadline)
+        } else {
+            SaveCommand::Absent
+        });
+    }
+    if !key.eq_ignore_ascii_case("s") {
+        return Ok(SaveCommand::Absent);
+    }
+    // ⌘ alone is written as no modifiers.
+    let modifiers = said(item, "AXMenuItemCmdModifiers")?
+        .and_then(|v| v.downcast_into::<CFNumber>())
+        .and_then(|n| n.to_i64());
+    if modifiers.unwrap_or(0) != 0 {
+        return Ok(SaveCommand::Absent);
+    }
+    let enabled = said(item, "AXEnabled")?
+        .and_then(|v| yes(&v))
+        .unwrap_or(true);
+    Ok(if enabled {
+        SaveCommand::On
+    } else {
+        SaveCommand::Off
+    })
+}
+
+/// One attribute's value; `None` where the element has none, or knows of no
+/// such attribute. An error where it would not say.
+fn said(element: &CFType, name: &'static str) -> Result<Option<CFType>, AXError> {
+    match attribute(element, name) {
+        Ok(value) => Ok(Some(value)),
+        Err(AX_NO_VALUE | AX_ATTRIBUTE_UNSUPPORTED) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`said`], as text: empty where there is none.
+fn text(element: &CFType, name: &'static str) -> Result<String, AXError> {
+    Ok(said(element, name)?
+        .and_then(|v| v.downcast_into::<CFString>())
+        .map(|t| t.to_string())
+        .unwrap_or_default())
+}
+
+/// [`said`], as the elements an attribute lists: none where there is none.
+fn said_elements(element: &CFType, name: &'static str) -> Result<Vec<CFType>, AXError> {
+    match elements(element, name) {
+        Err(AX_NO_VALUE | AX_ATTRIBUTE_UNSUPPORTED) => Ok(Vec::new()),
+        said => said,
+    }
 }
 
 /// A menu item's items, the untitled menu AppKit puts between them seen
@@ -424,9 +602,13 @@ fn attribute(element: &CFType, name: &'static str) -> Result<CFType, AXError> {
     Ok(unsafe { CFType::wrap_under_create_rule(value) })
 }
 
-/// A yes-or-no attribute. Some applications answer with a number.
+/// A yes-or-no attribute.
 fn flag(element: &CFType, name: &'static str) -> Option<bool> {
-    let value = attribute(element, name).ok()?;
+    yes(&attribute(element, name).ok()?)
+}
+
+/// A yes or no. Some applications answer with a number.
+fn yes(value: &CFType) -> Option<bool> {
     if let Some(yes) = value.downcast::<CFBoolean>() {
         return Some(yes.into());
     }

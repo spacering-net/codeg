@@ -54,6 +54,7 @@ import {
 } from "./mobile-navigator"
 import { MOBILE_TAB_BAR_INSET, MobileTabBar } from "./mobile-tab-bar"
 import { MobileTabRail } from "./mobile-tab-rail"
+import { sourceSub } from "./settings/agents/agent-levels"
 import { MobileSettingsScreen } from "./settings/mobile-settings-screen"
 import { MobileSettingsSectionScreen } from "./settings/mobile-settings-section-screen"
 import { useKeyboardInset } from "./use-keyboard-inset"
@@ -114,23 +115,24 @@ export function MobileShell() {
  * "Open Settings" while the phone UI is here (`openSettingsWindow`, and a
  * page leading to another): there is no Settings window to open, so the
  * page is pushed over what is shown — back returns to it — with the agent
- * asked for opened on the agents page. A page the phone leaves out (the
- * keyboard shortcuts), one hidden here or one it does not know opens the
- * Settings tab itself.
+ * asked for (or one of its connections) opened on the agents page. A page the
+ * phone leaves out (the keyboard shortcuts), one hidden here or one it does
+ * not know opens the Settings tab itself.
  */
 function MobileSettingsOpener() {
   const { push, switchTab } = useMobileNavActions()
   useEffect(() => {
-    return setMobileSettingsOpener(({ section, agentType }) => {
+    return setMobileSettingsOpener(({ section, agentType, source }) => {
       const id = phoneSettingsSectionOf(section ?? null)
       if (id === null) {
         switchTab("settings")
         return
       }
+      const agent = id === "agents" ? agentType || null : null
       push({
         v: "settings",
         section: id,
-        sub: id === "agents" ? agentType || null : null,
+        sub: agent && source ? sourceSub(agent, source) : agent,
       })
     })
   }, [push, switchTab])

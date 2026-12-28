@@ -58,6 +58,9 @@ export interface ServerUpdateStatus {
   runtime: string
   restartDelayMs: number
   rollbackAvailable: boolean
+  /** A previous version is kept, but it can't open the database since this
+   * version changed it. Absent on servers that predate it. */
+  rollbackBlocked?: boolean
   liveProgress?: boolean
   /** Why an in-place update can't run on this server although the platform
    * supports one — the error the update itself would fail with, e.g. an

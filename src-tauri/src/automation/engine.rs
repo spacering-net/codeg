@@ -16,30 +16,38 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use chrono::Utc;
+use codeg_acp::sources::picker::{PickFor, PickRequest};
+use codeg_acp::sources::start::{self, Start};
+use codeg_acp::sources::stops::{self, StopOwners};
+use codeg_protocol::agent::{AgentInstanceId, Picked, StopOwner};
 use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::manager::ConnectionManager;
 use crate::acp::turn_end_hold;
 use crate::acp::types::TurnCompletionOrigin;
-use crate::acp::types::{AcpEvent, EventEnvelope, PromptInputBlock};
+use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope, PromptInputBlock};
 use crate::acp::InternalEventBus;
-use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
-use crate::commands::conversations::{create_conversation_core_from, emit_conversation_upsert};
+use crate::commands::acp::{resolve_for_spawn, verify_agent_installed};
+use crate::commands::conversations::{create_conversation_core_on, emit_conversation_upsert};
 use crate::commands::folders::{
     emit_folder_upsert, get_folder_core, git_checkout, git_is_clean, git_list_branches,
     git_worktree_add_at, open_worktree_folder_core, resolve_worktree_folder_core,
 };
 use crate::db::entities::conversation::{self, ConversationStatus};
-use crate::db::service::{automation_service, conversation_service};
+use crate::db::service::conversation_stop_service::{self, StopState};
+use crate::db::service::{
+    automation_service, conversation_service, conversation_source_service,
+};
 use crate::db::AppDatabase;
 use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
 use crate::models::{
-    AgentType, AutomationConfig, AutomationInfo, AutomationRunStatus, IsolationMode,
+    AgentPick, AgentType, AutomationConfig, AutomationInfo, AutomationRunStatus, IsolationMode,
 };
 use crate::web::event_bridge::{
     emit_event, AutomationChange, EventEmitter, AUTOMATION_CHANGED_EVENT,
@@ -110,12 +118,17 @@ pub struct AutomationEngine {
     /// waiter settles the run once that work is done, and drops the entry only
     /// after that settle.
     held: Arc<Mutex<HashMap<String, HeldRun>>>,
+    /// What the agent of a run's connection said its turn failed on: such a
+    /// turn can end as `end_turn` (a usage limit, a refused key).
+    failures: Mutex<HashMap<String, String>>,
     /// Per-automation fire lock. Serializes the overlap-check + run-row insert (and
     /// the whole launch) so a manual run-now, a scheduled fire, and a double-click
     /// can't all pass `has_active_run` and start duplicate concurrent runs.
     automation_locks: Arc<Mutex<HashMap<i32, Arc<Mutex<()>>>>>,
     /// Serializes git checkout for `shared_in_root` runs on the same root folder.
     root_locks: Arc<Mutex<HashMap<i32, Arc<Mutex<()>>>>>,
+    /// Whether the runs a restart interrupted are settled ([`Self::booted`]).
+    booted: watch::Sender<bool>,
     /// Held for the engine's lifetime: an exclusive advisory lock on the DB's
     /// sidecar lock file. The engine is only ever built while holding this lock
     /// (see [`build_engine`]), so its mere existence proves this process is the
@@ -178,8 +191,10 @@ pub fn build_engine(
         data_dir,
         index: Arc::new(Mutex::new(HashMap::new())),
         held: Arc::new(Mutex::new(HashMap::new())),
+        failures: Mutex::new(HashMap::new()),
         automation_locks: Arc::new(Mutex::new(HashMap::new())),
         root_locks: Arc::new(Mutex::new(HashMap::new())),
+        booted: watch::Sender::new(false),
         _engine_lock: engine_lock,
     });
     let _ = ENGINE.set(engine.clone());
@@ -252,8 +267,9 @@ fn acquire_engine_ownership(data_dir: &Path) -> Ownership {
 /// `bin/codeg_server.rs` via `tokio::spawn`).
 pub async fn run_automation_engine(engine: Arc<AutomationEngine>) {
     // Boot recovery: a fresh process has no live connections, so any run still
-    // `running` in the DB is an interruption — fail it (never re-fire here). This
-    // force-fails EVERY `running` row, which is only correct when this process is
+    // `running` in the DB is an interruption — fail it (never re-fire here) —
+    // but for the ones that wait for their connection. This force-fails EVERY
+    // other `running` row, which is only correct when this process is
     // the sole engine on the DB. That holds here: the engine is built only while
     // holding the exclusive data-dir lock (see `build_engine`), so a process
     // sharing the data dir never reaches this point against another's live runs.
@@ -262,6 +278,7 @@ pub async fn run_automation_engine(engine: Arc<AutomationEngine>) {
         Ok(_) => {}
         Err(e) => tracing::warn!("[automation] boot reconcile error: {e}"),
     }
+    engine.booted.send_replace(true);
 
     let mut rx = engine.bus.subscribe();
     let mut reconcile = delay_interval(RECONCILE_INTERVAL_SECS);
@@ -308,6 +325,16 @@ pub async fn run_automation_engine(engine: Arc<AutomationEngine>) {
                         Err(e) => tracing::warn!("[automation] claim {id}: {e}"),
                     }
                 }
+                // The runs that waited for their connection to be back.
+                let begin = automation_service::list_postponed_due(&engine.db.conn, Utc::now())
+                    .await
+                    .unwrap_or_default();
+                for run in begin {
+                    let eng = engine.clone();
+                    tokio::spawn(async move {
+                        eng.begin_postponed(run.id, run.automation_id).await;
+                    });
+                }
             }
             _ = prune.tick() => {
                 if let Err(e) =
@@ -327,6 +354,12 @@ fn delay_interval(secs: u64) -> tokio::time::Interval {
 }
 
 impl AutomationEngine {
+    /// Until the runs a restart interrupted are settled. A conversation of a
+    /// run goes on only after that: the run would be taken for one of them.
+    pub async fn booted(&self) {
+        let _ = self.booted.subscribe().wait_for(|done| *done).await;
+    }
+
     // ── fire ────────────────────────────────────────────────────────────────
 
     /// Fire one run of `automation_id`. Records the run row, launches the agent,
@@ -339,6 +372,9 @@ impl AutomationEngine {
         trigger: &str,
         scheduled_for: Option<chrono::DateTime<Utc>>,
     ) -> Result<i32, String> {
+        if trigger == "schedule" {
+            self.end_waiting_run(automation_id).await;
+        }
         // Serialize every fire of this automation: the overlap check + run-row
         // insert below is otherwise a check-then-act race that a manual run-now
         // racing a scheduled fire (or a double-click) defeats, starting two runs.
@@ -375,26 +411,112 @@ impl AutomationEngine {
             run_id: run.id,
         });
 
-        match self.launch(&auto, run.id).await {
-            Ok(()) => Ok(run.id),
+        self.launch_or_fail(&auto, run.id).await?;
+        Ok(run.id)
+    }
+
+    async fn launch_or_fail(&self, auto: &AutomationInfo, run_id: i32) -> Result<(), String> {
+        let launched = self.launch(auto, run_id).await;
+        if let Err(e) = &launched {
+            self.fail_run(run_id, auto.id, e).await;
+        }
+        launched
+    }
+
+    /// Settle a run as failed and say so. `false` when it had ended.
+    async fn fail_run(&self, run_id: i32, automation_id: i32, error: &str) -> bool {
+        let settled = automation_service::settle_run(
+            &self.db.conn,
+            run_id,
+            AutomationRunStatus::Failed,
+            None,
+            Some(error.to_string()),
+            None,
+        )
+        .await
+        .unwrap_or(false);
+        if settled {
+            self.emit(AutomationChange::RunSettled {
+                automation_id,
+                run_id,
+                status: "failed".to_string(),
+            });
+        }
+        settled
+    }
+
+    /// A run that still waits for its connection when the next one is due ends:
+    /// it holds none up.
+    async fn end_waiting_run(&self, automation_id: i32) {
+        let conn = &self.db.conn;
+        let Ok(Some(run)) = automation_service::active_run(conn, automation_id).await else {
+            return;
+        };
+        let stop = match run.conversation_id {
+            Some(id) => conversation_stop_service::get(conn, id).await.ok().flatten(),
+            None => None,
+        };
+        // One that is taken is going on right now.
+        let stopped = stop.is_some_and(|stop| stop.state != StopState::Taken);
+        if run.waits_until.is_none() && !stopped {
+            return;
+        }
+        let why = "still waiting for its connection when the next run was due";
+        if self.fail_run(run.id, automation_id, why).await {
+            self.tear_down(run.id, automation_id).await;
+        }
+    }
+
+    /// Begin a run that waited for its connection.
+    async fn begin_postponed(&self, run_id: i32, automation_id: i32) {
+        let fire_lock = self.fire_lock(automation_id).await;
+        let _fire_guard = fire_lock.lock().await;
+        let begins =
+            automation_service::begin_postponed(&self.db.conn, run_id, Utc::now()).await;
+        if !matches!(begins, Ok(true)) {
+            return; // ended meanwhile
+        }
+        self.emit(AutomationChange::Upsert { id: automation_id });
+        match automation_service::get(&self.db.conn, automation_id).await {
+            Ok(auto) => {
+                if let Err(e) = self.launch_or_fail(&auto, run_id).await {
+                    tracing::info!("[automation] postponed run {run_id}: {e}");
+                }
+            }
             Err(e) => {
-                let _ = automation_service::settle_run(
-                    &self.db.conn,
-                    run.id,
-                    AutomationRunStatus::Failed,
-                    None,
-                    Some(e.clone()),
-                    None,
-                )
-                .await;
-                self.emit(AutomationChange::RunSettled {
-                    automation_id,
-                    run_id: run.id,
-                    status: "failed".to_string(),
-                });
-                Err(e)
+                self.fail_run(run_id, automation_id, &e.to_string()).await;
             }
         }
+    }
+
+    /// The source a run starts on. `None`: every one it may use is used up,
+    /// and the run begins once one is back ([`Self::begin_postponed`]).
+    async fn source_for(
+        &self,
+        auto: &AutomationInfo,
+        run_id: i32,
+        kind: AgentType,
+    ) -> Result<Option<Picked>, String> {
+        let request = PickRequest {
+            kind,
+            folder_id: auto.root_folder_id,
+            for_whom: PickFor::Background,
+            fixed: auto.agent_instance.as_ref(),
+        };
+        let (at, why) = match start::start(&self.db, &self.data_dir, request).await {
+            Start::On(picked) => return Ok(Some(picked)),
+            Start::Not { why } => return Err(why),
+            Start::Later { at, why } => (at, why),
+        };
+        if auto.next_run_at.is_some_and(|next| next <= at) {
+            return Err(format!("{why} The next run is due before that."));
+        }
+        automation_service::postpone_run(&self.db.conn, run_id, at)
+            .await
+            .map_err(|e| e.to_string())?;
+        tracing::info!("[automation] run {run_id} waits until {at}: {why}");
+        self.emit(AutomationChange::Upsert { id: auto.id });
+        Ok(None)
     }
 
     /// Fire an enqueue-task automation: create a todo work task carrying the
@@ -410,24 +532,7 @@ impl AutomationEngine {
         let folder_id = auto
             .root_folder_id
             .ok_or_else(|| "automation has no target folder".to_string())?;
-        let task_cfg = crate::models::WorkTaskConfig {
-            prompt_blocks: cfg.prompt_blocks.clone(),
-            display_text: cfg.display_text.clone(),
-            agent_type: Some(auto.agent_type.clone()),
-            mode_id: cfg.mode_id.clone(),
-            config_values: cfg.config_values.clone(),
-            label_snapshot: cfg.label_snapshot.clone(),
-            deliverable: None,
-            // An automation's own branch never applies to an enqueued task
-            // (the editor blanks it for this mode), so the task branches from
-            // the project folder's checkout like any unspecified one.
-            base_branch: None,
-            executor_name: None,
-            // The automation's captured tuple is the task's own.
-            agent_config_frozen: true,
-            branch_hint: None,
-            branch_suffix: None,
-        };
+        let task_cfg = enqueued_task_config(&auto.agent_type, auto.agent_instance.as_ref(), cfg);
         let draft = crate::models::WorkTaskDraft {
             folder_id,
             title: first_chars(&auto.name, 80),
@@ -478,6 +583,11 @@ impl AutomationEngine {
         if blocks.is_empty() {
             return Err("prompt is empty".to_string());
         }
+        // Before a worktree is made: a run that waits has none yet.
+        let Some(picked) = self.source_for(auto, run_id, agent_type).await? else {
+            return Ok(());
+        };
+        let instance = picked.instance;
 
         let cwd = self.resolve_cwd(auto, run_id).await?;
 
@@ -492,7 +602,7 @@ impl AutomationEngine {
 
         // Recompute env from current settings (never snapshotted); hard-fail
         // visibly if the agent is disabled or not installed.
-        let runtime_env = build_session_runtime_env(&self.db, agent_type, None, &self.data_dir)
+        let launch = resolve_for_spawn(&self.db, &instance, None, &self.data_dir)
             .await
             .map_err(|e| e.to_string())?;
         verify_agent_installed(agent_type)
@@ -527,10 +637,10 @@ impl AutomationEngine {
             .manager
             .spawn_agent(
                 crate::acp::ext_launch::LaunchPurpose::Session,
-                agent_type,
+                instance.clone(),
                 Some(cwd.working_dir.clone()),
                 None,
-                runtime_env,
+                launch,
                 "automation".to_string(),
                 self.emitter.clone(),
                 cfg.mode_id.clone(),
@@ -550,10 +660,12 @@ impl AutomationEngine {
         let title = first_chars(&auto.name, 80);
         let conversation_id =
             // An automation run's: said with the extensions' `conversation.created`.
-            match create_conversation_core_from(
+            // Written on the source it runs on: it is resumed there.
+            match create_conversation_core_on(
                 &self.db.conn,
                 cwd.folder_id,
                 agent_type,
+                Some(&instance),
                 Some(title),
                 Some(codeg_extension::hooks::Origin::Automation),
             )
@@ -572,6 +684,19 @@ impl AutomationEngine {
         if let Err(e) = conversation_service::lock_title(&self.db.conn, conversation_id).await {
             tracing::warn!(
                 "[automation] run {run_id}: could not lock conversation {conversation_id} title: {e}"
+            );
+        }
+
+        if let Err(e) = conversation_source_service::set_reason(
+            &self.db.conn,
+            conversation_id,
+            Some(&picked.reason),
+        )
+        .await
+        {
+            tracing::warn!(
+                "[automation] run {run_id}: could not keep why conversation {conversation_id} \
+                 is on its connection: {e}"
             );
         }
 
@@ -858,6 +983,7 @@ impl AutomationEngine {
     // ── completion ────────────────────────────────────────────────────────────
 
     async fn on_event(self: &Arc<Self>, env: &EventEnvelope) {
+        self.note_failure(env).await;
         let AcpEvent::TurnComplete { origin, stop_reason, .. } = &env.payload else {
             return;
         };
@@ -884,7 +1010,8 @@ impl AutomationEngine {
             return;
         }
         let summary = self.capture_summary(&conn_id).await;
-        if let Some(timing) = turn_end_hold::HoldTiming::from_env() {
+        let failed = self.failures.lock().await.contains_key(&conn_id);
+        if let Some(timing) = turn_end_hold::HoldTiming::from_env().filter(|_| !failed) {
             if let Some(probe) =
                 turn_end_hold::should_hold(&self.manager, &conn_id, stop_reason).await
             {
@@ -902,6 +1029,37 @@ impl AutomationEngine {
         }
         self.settle_turn(&conn_id, run_id, automation_id, stop_reason, summary)
             .await;
+    }
+
+    /// Keep what a run's turn failed on, until the agent moves on from it.
+    async fn note_failure(&self, env: &EventEnvelope) {
+        match &env.payload {
+            AcpEvent::SessionFailure { record }
+                if record.severity == "error" && !record.resolved =>
+            {
+                if self.index.lock().await.contains_key(&env.connection_id) {
+                    let mut said = vec![record.title.trim()];
+                    said.extend(record.details.as_deref().map(str::trim));
+                    said.retain(|text| !text.is_empty());
+                    said.dedup();
+                    let what = match said.is_empty() {
+                        true => format!("agent stopped: {}", record.category),
+                        false => said.join(": "),
+                    };
+                    let mut failures = self.failures.lock().await;
+                    failures.insert(env.connection_id.clone(), what);
+                }
+            }
+            AcpEvent::StatusChanged {
+                status: ConnectionStatus::Prompting,
+            }
+            | AcpEvent::ContentDelta { .. }
+            | AcpEvent::Thinking { .. }
+            | AcpEvent::ToolCall { .. } => {
+                self.failures.lock().await.remove(&env.connection_id);
+            }
+            _ => {}
+        }
     }
 
     /// Hold a run whose turn ended with work still going (see
@@ -972,12 +1130,8 @@ impl AutomationEngine {
         stop_reason: &str,
         summary: Option<String>,
     ) {
-        let (status, status_str) = classify_stop_reason(stop_reason);
-        let error = if status == AutomationRunStatus::Failed {
-            Some(format!("agent stopped: {stop_reason}"))
-        } else {
-            None
-        };
+        let failure = self.failures.lock().await.remove(conn_id);
+        let (status, status_str, error) = outcome_of(stop_reason, failure);
 
         let settled = automation_service::settle_run(
             &self.db.conn,
@@ -1036,6 +1190,19 @@ impl AutomationEngine {
         let now = Utc::now();
 
         for run in active {
+            // It begins, or goes on, once its connection is back; a restart or
+            // a sweep may have closed its session meanwhile.
+            if automation_service::run_waits(&self.db.conn, &run)
+                .await
+                .unwrap_or(true)
+            {
+                if let Some(conn_id) = owned.get(&run.id) {
+                    if self.manager.get_state_and_emitter(conn_id).await.is_none() {
+                        self.index.lock().await.remove(conn_id);
+                    }
+                }
+                continue;
+            }
             if let Some(conn_id) = owned.get(&run.id) {
                 // We own this run; `on_event` settles it authoritatively (with the
                 // real stop_reason). Leave it alone while its connection is live —
@@ -1172,6 +1339,18 @@ impl AutomationEngine {
             });
         }
 
+        self.tear_down(run_id, automation_id).await;
+        Ok(())
+    }
+
+    /// Stop what a settled run still has going: its live turn, its connection,
+    /// the wait for its connection to be back.
+    async fn tear_down(&self, run_id: i32, automation_id: i32) {
+        // Before the lock below: going on with a stopped conversation takes it.
+        if let Some(conversation) = self.conversation_of(run_id).await {
+            stops::moved_on(conversation).await;
+        }
+
         // Serialize the teardown with launch. `run_automation` holds this
         // automation's fire_lock across its entire inline `launch()` (including
         // `send_prompt`), so taking it here forces the connection teardown to run
@@ -1185,11 +1364,7 @@ impl AutomationEngine {
 
         // Re-read under the lock: a launch that has since finished may have
         // attached the conversation after the snapshot above.
-        let conversation_id = run_by_id(&self.db.conn, run_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|r| r.conversation_id);
+        let conversation_id = self.conversation_of(run_id).await;
 
         // Stop the live turn and drop the index entry / connection.
         let conn_id = {
@@ -1214,7 +1389,14 @@ impl AutomationEngine {
                 self.cancel_conversation(conv_id).await;
             }
         }
-        Ok(())
+    }
+
+    async fn conversation_of(&self, run_id: i32) -> Option<i32> {
+        run_by_id(&self.db.conn, run_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|run| run.conversation_id)
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
@@ -1283,6 +1465,119 @@ impl AutomationEngine {
     }
 }
 
+#[async_trait]
+impl StopOwners for AutomationEngine {
+    fn owns(&self, owner: &StopOwner) -> bool {
+        matches!(owner, StopOwner::AutomationRun { .. })
+    }
+
+    async fn go_on(
+        &self,
+        owner: &StopOwner,
+        conversation_id: i32,
+        on: &AgentInstanceId,
+        message: &str,
+    ) -> Result<bool, String> {
+        let StopOwner::AutomationRun { run_id, .. } = owner else {
+            return Ok(false);
+        };
+        let run_id = *run_id;
+        let Some(run) = run_by_id(&self.db.conn, run_id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(false);
+        };
+        let automation_id = run.automation_id;
+        // A cancel, or the next run, waits for the message to be out.
+        let fire_lock = self.fire_lock(automation_id).await;
+        let _fire_guard = fire_lock.lock().await;
+        if run_no_longer_running(&self.db.conn, run_id).await {
+            return Ok(false);
+        }
+        let auto = match automation_service::get(&self.db.conn, automation_id).await {
+            Ok(auto) => auto,
+            Err(e) => {
+                self.fail_run(run_id, automation_id, &e.to_string()).await;
+                self.cancel_conversation(conversation_id).await;
+                return Ok(false);
+            }
+        };
+        let cfg: AutomationConfig =
+            serde_json::from_value(auto.config).map_err(|e| format!("bad config: {e}"))?;
+        let conversation = conversation_service::get_by_id(&self.db.conn, conversation_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let conn_id = start::open_again(
+            &self.manager,
+            &self.db,
+            &self.data_dir,
+            conversation_id,
+            on,
+            "automation",
+            self.emitter.clone(),
+            cfg.mode_id,
+            cfg.config_values,
+        )
+        .await?;
+        // Before the message, as in `launch`: its turn can end at once.
+        self.index
+            .lock()
+            .await
+            .insert(conn_id.clone(), (run_id, automation_id));
+        let _ = automation_service::attach_run_runtime(
+            &self.db.conn,
+            run_id,
+            None,
+            Some(conn_id.clone()),
+            None,
+        )
+        .await;
+        // The last look before the message, as in `launch`: opening it took
+        // a while, and a cancel then found no connection to stop.
+        if run_no_longer_running(&self.db.conn, run_id).await {
+            self.index.lock().await.remove(&conn_id);
+            let _ = self.manager.disconnect(&conn_id).await;
+            self.cancel_conversation(conversation_id).await;
+            return Ok(false);
+        }
+        let sent = self
+            .manager
+            .send_prompt_linked_with_message_id(
+                &self.db,
+                &conn_id,
+                vec![PromptInputBlock::Text {
+                    text: message.to_string(),
+                }],
+                Some(conversation.folder_id),
+                Some(conversation_id),
+                None,
+                None,
+                crate::acp::prompt_admission::PromptSource::automation().going_on(),
+            )
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
+        if let Err(e) = sent {
+            self.index.lock().await.remove(&conn_id);
+            let _ = self.manager.disconnect(&conn_id).await;
+            return Err(e.to_string());
+        }
+        Ok(true)
+    }
+
+    async fn gave_up(&self, owner: &StopOwner, conversation_id: i32, failure: &str) {
+        let StopOwner::AutomationRun { run_id, .. } = owner else {
+            return;
+        };
+        let Ok(Some(run)) = run_by_id(&self.db.conn, *run_id).await else {
+            return;
+        };
+        if self.fail_run(run.id, run.automation_id, failure).await {
+            self.cancel_conversation(conversation_id).await;
+        }
+    }
+}
+
 async fn run_by_id(
     conn: &sea_orm::DatabaseConnection,
     run_id: i32,
@@ -1308,6 +1603,43 @@ fn parse_agent_type(s: &str) -> Result<AgentType, String> {
         .map_err(|_| format!("unknown agent type: {s}"))
 }
 
+/// The task an enqueue-task automation files: its captured prompt and
+/// tuple, frozen as the task's own, on what the automation runs on.
+fn enqueued_task_config(
+    agent_type: &str,
+    agent_instance: Option<&AgentInstanceId>,
+    cfg: &AutomationConfig,
+) -> crate::models::WorkTaskConfig {
+    crate::models::WorkTaskConfig {
+        prompt_blocks: cfg.prompt_blocks.clone(),
+        display_text: cfg.display_text.clone(),
+        agent_type: Some(task_agent_pick(agent_type, agent_instance)),
+        mode_id: cfg.mode_id.clone(),
+        config_values: cfg.config_values.clone(),
+        label_snapshot: cfg.label_snapshot.clone(),
+        deliverable: None,
+        // An automation's own branch never applies to an enqueued task
+        // (the editor blanks it for this mode), so the task branches from
+        // the project folder's checkout like any unspecified one.
+        base_branch: None,
+        executor_name: None,
+        // The automation's captured tuple is the task's own.
+        agent_config_frozen: true,
+        branch_hint: None,
+        branch_suffix: None,
+    }
+}
+
+/// What an enqueued task freezes, in the board's own text form; an agent
+/// codeg does not know is kept as written, for the task to refuse when it
+/// starts.
+fn task_agent_pick(agent_type: &str, agent_instance: Option<&AgentInstanceId>) -> String {
+    match parse_agent_type(agent_type) {
+        Ok(agent) => AgentPick::new(agent, agent_instance.cloned()).to_string(),
+        Err(_) => agent_type.to_owned(),
+    }
+}
+
 /// `end_turn` → succeeded; explicit cancel → cancelled; everything else
 /// (refusal / max_tokens / max_turn_requests / empty / unknown) → failed.
 fn classify_stop_reason(stop_reason: &str) -> (AutomationRunStatus, &'static str) {
@@ -1315,6 +1647,25 @@ fn classify_stop_reason(stop_reason: &str) -> (AutomationRunStatus, &'static str
         "end_turn" => (AutomationRunStatus::Succeeded, "succeeded"),
         "cancelled" => (AutomationRunStatus::Cancelled, "cancelled"),
         _ => (AutomationRunStatus::Failed, "failed"),
+    }
+}
+
+/// How a run ended: by its turn's stop reason, or `failure`, what the agent
+/// said it failed on.
+fn outcome_of(
+    stop_reason: &str,
+    failure: Option<String>,
+) -> (AutomationRunStatus, &'static str, Option<String>) {
+    let (status, name) = classify_stop_reason(stop_reason);
+    match (status, failure) {
+        (AutomationRunStatus::Succeeded | AutomationRunStatus::Failed, Some(failure)) => {
+            (AutomationRunStatus::Failed, "failed", Some(failure))
+        }
+        (AutomationRunStatus::Failed, None) => {
+            let error = format!("agent stopped: {stop_reason}");
+            (AutomationRunStatus::Failed, name, Some(error))
+        }
+        (status, _) => (status, name, None),
     }
 }
 
@@ -1406,6 +1757,207 @@ fn short_suffix(run_id: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeg_acp::sources::testing as sources;
+
+    /// An enqueued task is frozen on what its automation runs on: the source
+    /// fixed for it, or the agent by the rules.
+    #[test]
+    fn an_enqueued_task_runs_on_what_its_automation_does() {
+        let cfg = AutomationConfig {
+            display_text: "nightly".into(),
+            ..Default::default()
+        };
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        let own = AgentInstanceId::default_for(AgentType::Codex);
+        for (agent_type, fixed, stored) in [
+            ("codex", Some(&work), "codex@work"),
+            ("codex", Some(&own), "codex@own"),
+            ("codex", None, "codex"),
+            // A source of another agent fixes nothing.
+            ("claude_code", Some(&work), "claude_code"),
+            ("gone", Some(&work), "gone"),
+        ] {
+            let task = enqueued_task_config(agent_type, fixed, &cfg);
+            assert_eq!(task.agent_type.as_deref(), Some(stored));
+            assert!(task.agent_config_frozen);
+        }
+    }
+
+    const KIND: AgentType = AgentType::ClaudeCode;
+
+    /// An engine on a database of its own, and an automation that runs in a
+    /// folder that isn't there: a run that gets a connection fails on that.
+    async fn engine_with(
+        cron: Option<&str>,
+        fixed: Option<&AgentInstanceId>,
+    ) -> (tempfile::TempDir, AutomationEngine, i32) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let folder = crate::db::test_helpers::seed_folder(&db, "/nowhere/at-all").await;
+        let draft = crate::models::AutomationDraft {
+            name: "nightly".into(),
+            enabled: true,
+            trigger_kind: match cron {
+                Some(_) => crate::models::TriggerKind::Schedule,
+                None => crate::models::TriggerKind::Manual,
+            },
+            cron: cron.map(str::to_owned),
+            timezone: "UTC".into(),
+            agent_type: KIND.as_wire().into_owned(),
+            agent_instance: None,
+            root_folder_id: Some(folder),
+            isolation: IsolationMode::SharedInRoot,
+            branch: Some("work".into()),
+            is_remote_branch: false,
+            config: serde_json::json!({
+                "display_text": "do it",
+                "prompt_blocks": [{ "type": "text", "text": "do it" }],
+            }),
+        };
+        let auto = automation_service::create(&db.conn, draft).await.unwrap();
+        let conn = db.conn.clone();
+        let lock = dir.path().join("lock");
+        let engine = AutomationEngine {
+            db,
+            manager: ConnectionManager::new(),
+            emitter: EventEmitter::Noop,
+            bus: Arc::new(InternalEventBus::new(Arc::default())),
+            data_dir: dir.path().to_path_buf(),
+            index: Arc::default(),
+            held: Arc::default(),
+            failures: Mutex::default(),
+            automation_locks: Arc::default(),
+            root_locks: Arc::default(),
+            booted: watch::Sender::new(false),
+            _engine_lock: std::fs::File::create(lock).unwrap(),
+        };
+        if let Some(fixed) = fixed {
+            // Written as it is: whether the connection is there is the test's.
+            let row = crate::db::entities::automation::Entity::find_by_id(auto.id)
+                .one(&conn)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut row = row.into_active_model();
+            row.agent_instance = Set(Some(fixed.to_string()));
+            row.update(&conn).await.unwrap();
+        }
+        (dir, engine, auto.id)
+    }
+
+    async fn last_run(
+        engine: &AutomationEngine,
+        automation: i32,
+    ) -> crate::models::AutomationRunInfo {
+        let runs = automation_service::list_runs(&engine.db.conn, automation, 1)
+            .await
+            .unwrap();
+        runs.into_iter().next().expect("a run")
+    }
+
+    /// The run got a connection: what fails it is its folder.
+    fn started(run: &crate::models::AutomationRunInfo) -> bool {
+        run.status == AutomationRunStatus::Failed
+            && !run.error.as_deref().unwrap_or_default().contains("connection")
+    }
+
+    #[tokio::test]
+    async fn a_run_without_a_connection_ends_with_the_reason() {
+        let (_dir, engine, id) = engine_with(None, None).await;
+        let error = engine.run_automation(id, "manual", None).await.unwrap_err();
+        assert!(error.contains("has no connection yet"), "{error}");
+        let run = last_run(&engine, id).await;
+        assert_eq!(run.status, AutomationRunStatus::Failed);
+        assert_eq!(run.error, Some(error));
+
+        sources::add(&engine.db, KIND, "work").await;
+        let _ = engine.run_automation(id, "manual", None).await;
+        assert!(started(&last_run(&engine, id).await));
+    }
+
+    #[tokio::test]
+    async fn a_run_on_a_fixed_connection_takes_no_other() {
+        let fixed: AgentInstanceId = "claude_code@fixed".parse().unwrap();
+        let (_dir, engine, id) = engine_with(None, Some(&fixed)).await;
+        sources::add(&engine.db, KIND, "other").await;
+        let error = engine.run_automation(id, "manual", None).await.unwrap_err();
+        assert!(error.contains("was removed"), "{error}");
+
+        sources::add(&engine.db, KIND, "fixed").await;
+        let _ = engine.run_automation(id, "manual", None).await;
+        assert!(started(&last_run(&engine, id).await));
+
+        sources::turn_off(&engine.db, &fixed).await;
+        let error = engine.run_automation(id, "manual", None).await.unwrap_err();
+        assert!(error.contains("is turned off"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_run_waits_for_its_connection_and_begins_when_it_is_back() {
+        let (dir, engine, id) = engine_with(None, None).await;
+        let source = sources::add(&engine.db, KIND, "work").await;
+        let until = sources::take_down(&engine.db, dir.path(), &source).await;
+        let run = engine.run_automation(id, "manual", None).await.unwrap();
+        let waits = last_run(&engine, id).await;
+        assert_eq!(waits.status, AutomationRunStatus::Running);
+        assert_eq!(waits.waits_until, Some(until));
+
+        // Neither a sweep nor a restart ends it, and it isn't started twice.
+        engine.reconcile_once().await;
+        automation_service::boot_reconcile_interrupted(&engine.db.conn)
+            .await
+            .unwrap();
+        assert!(engine.run_automation(id, "manual", None).await.is_err());
+        let conn = &engine.db.conn;
+        let waiting = automation_service::get_run(conn, run).await.unwrap().unwrap();
+        assert_eq!(waiting.status, AutomationRunStatus::Running);
+
+        // Not back yet at the time: it waits on. Back: it begins.
+        automation_service::postpone_run(conn, run, Utc::now()).await.unwrap();
+        engine.begin_postponed(run, id).await;
+        let still = automation_service::get_run(conn, run).await.unwrap().unwrap();
+        assert_eq!(still.waits_until, Some(until));
+        sources::bring_back(&engine.db, dir.path(), &source).await;
+        automation_service::postpone_run(conn, run, Utc::now()).await.unwrap();
+        engine.begin_postponed(run, id).await;
+        let begun = automation_service::get_run(conn, run).await.unwrap().unwrap();
+        assert!(started(&begun), "{begun:?}");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_wait_never_begins() {
+        let (dir, engine, id) = engine_with(None, None).await;
+        let source = sources::add(&engine.db, KIND, "work").await;
+        sources::take_down(&engine.db, dir.path(), &source).await;
+        let run = engine.run_automation(id, "manual", None).await.unwrap();
+        engine.cancel_run(run).await.unwrap();
+        sources::bring_back(&engine.db, dir.path(), &source).await;
+        engine.begin_postponed(run, id).await;
+        assert_eq!(last_run(&engine, id).await.status, AutomationRunStatus::Cancelled);
+    }
+
+    /// A wait holds no scheduled run up: one that would reach past the next
+    /// ends at once, one that is still there when the next is due ends then.
+    #[tokio::test]
+    async fn a_wait_ends_when_the_next_run_is_due() {
+        let (dir, engine, id) = engine_with(Some("* * * * *"), None).await;
+        let source = sources::add(&engine.db, KIND, "work").await;
+        sources::take_down(&engine.db, dir.path(), &source).await;
+        let error = engine.run_automation(id, "schedule", None).await.unwrap_err();
+        assert!(error.contains("The next run is due before that."), "{error}");
+
+        automation_service::set_enabled(&engine.db.conn, id, false).await.unwrap();
+        let first = engine.run_automation(id, "manual", None).await.unwrap();
+        let second = engine.run_automation(id, "schedule", None).await.unwrap();
+        let conn = &engine.db.conn;
+        let ended = automation_service::get_run(conn, first).await.unwrap().unwrap();
+        assert_eq!(ended.status, AutomationRunStatus::Failed);
+        assert_eq!(
+            ended.error.as_deref(),
+            Some("still waiting for its connection when the next run was due")
+        );
+        assert_eq!(last_run(&engine, id).await.id, second);
+    }
 
     #[test]
     fn classify_stop_reason_maps_outcomes() {
@@ -1414,6 +1966,21 @@ mod tests {
         assert_eq!(classify_stop_reason("refusal").1, "failed");
         assert_eq!(classify_stop_reason("max_tokens").1, "failed");
         assert_eq!(classify_stop_reason("").1, "failed");
+    }
+
+    /// A turn that failed can end as `end_turn`; its run failed, with what the
+    /// agent said.
+    #[test]
+    fn a_failure_the_agent_told_fails_the_run() {
+        let told = || Some("Usage limit reached".to_string());
+        let (status, wire, error) = outcome_of("end_turn", told());
+        assert_eq!((status, wire), (AutomationRunStatus::Failed, "failed"));
+        assert_eq!(error, told());
+        let (status, _, error) = outcome_of("refusal", None);
+        assert_eq!(status, AutomationRunStatus::Failed);
+        assert_eq!(error.as_deref(), Some("agent stopped: refusal"));
+        assert_eq!(outcome_of("cancelled", told()).2, None);
+        assert_eq!(outcome_of("end_turn", None).1, "succeeded");
     }
 
     #[test]

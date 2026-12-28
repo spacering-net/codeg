@@ -99,6 +99,9 @@ pub struct RelayStatus {
     pub srn: RelaySrnAccount,
     pub links: Vec<RelayLinkStatus>,
     pub max_own_relays: u32,
+    /// Whether this computer reaches its relays through its proxy settings
+    /// (`false`: always directly).
+    pub use_proxy: bool,
     pub online_devices: u32,
     pub pairing: Option<RelayPairing>,
     /// Present even while SpaceRing is off, so the region dialog shown when
@@ -310,6 +313,7 @@ mod tests {
             },
             links: vec![link()],
             max_own_relays: 5,
+            use_proxy: true,
             online_devices: 1,
             pairing: Some(RelayPairing {
                 link: "https://relay.codeg.app/#pair=x".into(),
@@ -370,6 +374,7 @@ mod tests {
                     "tier": "free", "region": null, "shell": true
                 }],
                 "maxOwnRelays": 5,
+                "useProxy": true,
                 "onlineDevices": 1,
                 "pairing": {
                     "link": "https://relay.codeg.app/#pair=x",

@@ -345,18 +345,21 @@ impl PersonalAgentEngine {
                     (from, to)
                 }
             } else if let Some(rest) = c.key.strip_prefix("bot.") {
-                let (from, to, p) = self.plan_bot_item(rest, &c.value).await?;
+                let (from, to, p) = Box::pin(self.plan_bot_item(rest, &c.value)).await?;
                 picked = p;
+                if matches!(rest.rsplit_once('.'), Some((_, "brain" | "work_agent"))) {
+                    op = super::engine::source_left_out_op(&c.value, &to);
+                }
                 (from, to)
             } else if c.key == format!("own.{BRAIN_ITEM}") {
                 let row = own.as_ref().ok_or("set the assistant up first")?;
                 let from = super::engine::brain_of(row).ok_or("set the assistant up first")?;
-                let (to, p) = self.plan_brain(&from, &c.value).await?;
+                let (to, p) = Box::pin(self.plan_brain(&from, &c.value)).await?;
+                let to = super::engine::keep_source(to, &c.value, Some(&from));
                 picked = (!p.is_empty()).then_some(p);
-                (
-                    serde_json::to_value(&from).map_err(|e| e.to_string())?,
-                    serde_json::to_value(&to).map_err(|e| e.to_string())?,
-                )
+                let to = serde_json::to_value(&to).map_err(|e| e.to_string())?;
+                op = super::engine::source_left_out_op(&c.value, &to);
+                (serde_json::to_value(&from).map_err(|e| e.to_string())?, to)
             } else if let Some(item) = c.key.strip_prefix("own.") {
                 if !OWN_ITEMS.contains(&item) {
                     return Err(format!("no setting `{item}`"));
@@ -474,7 +477,7 @@ impl PersonalAgentEngine {
         let skill_changed = applied
             .iter()
             .any(|a| a.key == "prefs.cards" || a.key == "own.skill_enabled");
-        self.write_settings_now(applied).await?;
+        Box::pin(self.write_settings_now(applied)).await?;
         if projects_changed && !applied.iter().any(|a| is_account(&a.key)) {
             for b in svc::list_bots(&self.db.conn).await.unwrap_or_default() {
                 self.emit_for(b.id, PersonalAgentChange::Agent);
@@ -720,7 +723,10 @@ impl PersonalAgentEngine {
         for a in applied {
             match current.iter().find(|c| c.key == a.key) {
                 // Still what the change made it: back it goes.
-                Some(c) if c.from == a.to => back.push(Applied {
+                Some(c)
+                    if super::engine::comparable(&c.from) == super::engine::comparable(&a.to) =>
+                {
+                    back.push(Applied {
                     undo: true,
                     // The projects go back only while still what the change
                     // made them, checked as they are written.
@@ -735,7 +741,8 @@ impl PersonalAgentEngine {
                         _ => c.op.clone(),
                     },
                     ..c.clone()
-                }),
+                    })
+                }
                 // Already back where it was: nothing to do.
                 None => {}
                 Some(_) => kept.push(a.key.clone()),

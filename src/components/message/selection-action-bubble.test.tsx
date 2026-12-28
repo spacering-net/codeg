@@ -22,6 +22,7 @@ vi.mock("sonner", () => ({
 
 import { SelectionActionBubble } from "./selection-action-bubble"
 import enMessages from "@/i18n/messages/en.json"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 // The container's box. jsdom does no layout, so every rect the component reads
 // is stubbed: the container via Element.prototype, the selection via the fake
@@ -282,7 +283,9 @@ describe("SelectionActionBubble", () => {
         "hello"
       )
       selectionChanged()
-      const initialTop = screen.getByRole("toolbar").style.top
+      const toolbar = screen.getByRole("toolbar")
+      expect(decorPartOf(toolbar, "menu")).toBe(toolbar)
+      const initialTop = toolbar.style.top
       rerender(<Harness isVisible={false} />)
       readRect.mockClear()
       readRect.mockReturnValue({ ...SELECTION_RECT, top: 240, bottom: 260 })

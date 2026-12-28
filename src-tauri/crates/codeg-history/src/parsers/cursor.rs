@@ -6,6 +6,8 @@ use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
+use super::acp_native::{agent_turn_opener, message_from_turn, KnownTurns};
+use crate::history_events::{events_from_messages, AgentEvent, NativeIds};
 use crate::models::{
     AgentType, ContentBlock, ConversationDetail, ConversationSummary, MessageTurn, TurnRole,
 };
@@ -19,6 +21,14 @@ use crate::parsers::{
 /// so one noisy command can't bloat a conversation detail payload.
 const CURSOR_TOOL_OUTPUT_CAP: usize = 100_000;
 const CURSOR_TOOL_INPUT_CAP: usize = 8_000;
+
+/// The id given to a tool call the store recorded without its own
+/// `tool_call_id` (field 57), for the call and its result: this prefix, the
+/// turn's place in the store, the step's place in the turn and the call's
+/// block index in the turn, `cursor-tool-<turn>-<step>-<block>`. The turn keeps
+/// two turns' calls apart, so `relocate_orphaned_tool_results` never takes one
+/// turn's result for another's.
+const CURSOR_SYNTHETIC_TOOL_ID_PREFIX: &str = "cursor-tool-";
 
 /// `agent.v1.SimulatedMsgReason` value for background task completion wake-ups
 /// (`cursor-agent` 2026.12.15-99da7c2). Other simulated reasons (such as
@@ -171,7 +181,7 @@ impl CursorParser {
     }
 
     fn build_summary(&self, chat_dir: &Path, chat_id: &str) -> Option<ConversationSummary> {
-        let conn = open_store(&chat_dir.join("store.db"))?;
+        let conn = BlobStore::open(&chat_dir.join("store.db"), &CURSOR_LAYOUT)?;
         let meta = read_chat_meta(&conn)?;
         // Sub-agent transcripts are children of a main chat; only top-level
         // chats are listed (mirrors the other parsers).
@@ -208,8 +218,15 @@ impl CursorParser {
         ))
     }
 
-    fn build_detail(&self, chat_dir: &Path, chat_id: &str) -> Option<ConversationDetail> {
-        let conn = open_store(&chat_dir.join("store.db"))?;
+    /// The conversation, and the ids of the assistant turns in it that answer a
+    /// background task's completion: turns Cursor started by itself, whose
+    /// simulated user message is hidden (see [`classify_user_message`]).
+    fn build_detail(
+        &self,
+        chat_dir: &Path,
+        chat_id: &str,
+    ) -> Option<(ConversationDetail, HashSet<String>)> {
+        let conn = BlobStore::open(&chat_dir.join("store.db"), &CURSOR_LAYOUT)?;
         let meta = read_chat_meta(&conn)?;
         let state = meta
             .latest_root_blob_id
@@ -274,12 +291,29 @@ impl CursorParser {
             message_turn_count(&turns),
         );
 
-        Some(ConversationDetail {
+        let continuations = sources
+            .iter()
+            .filter(|s| s.kind == CursorTurnKind::BackgroundCompletion)
+            .filter_map(|s| s.assistant_idx)
+            .map(|a_idx| turns[a_idx].id.clone())
+            .collect();
+        let detail = ConversationDetail {
             summary,
             turns,
             session_stats,
             transcript_watermark: None,
-        })
+        };
+        Some((detail, continuations))
+    }
+
+    /// [`Self::build_detail`] of a conversation id.
+    fn detail_of(
+        &self,
+        conversation_id: &str,
+    ) -> Result<(ConversationDetail, HashSet<String>), ParseError> {
+        self.find_chat_dir(conversation_id)
+            .and_then(|chat_dir| self.build_detail(&chat_dir, conversation_id))
+            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))
     }
 
     /// Locate the directory matching `conversation_id`: the flat
@@ -339,11 +373,46 @@ impl AgentParser for CursorParser {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
-        let chat_dir = self
-            .find_chat_dir(conversation_id)
-            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
-        self.build_detail(&chat_dir, conversation_id)
-            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))
+        self.detail_of(conversation_id).map(|(detail, _)| detail)
+    }
+
+    /// The turns `get_conversation` builds from the store's records, one
+    /// message each (the blob DAG has no flat message list to expose), named
+    /// by [`NativeIds`]: a tool call goes by its `tool_call_id` (field 57), the
+    /// `cursor-tool-<turn>-<step>-<block>` id given to one stored without it, or
+    /// the `cursor-shell-<n>` id of a `!` shell turn's card, all unique;
+    /// anything else by its position, `m:cursor-turn-<n>:<block>` (blobs are
+    /// content-addressed, so two identical steps share a blob id and it names
+    /// no single item). The store keeps no stop reason, so every turn ends the
+    /// default way. The reply to a background task's completion is a turn of
+    /// the agent's own (origin `Agent`), opened by an event-only marker in place
+    /// of the hidden notification.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let (detail, continuations) = self.detail_of(conversation_id)?;
+        let mut hooks = KnownTurns::default();
+        let mut messages = Vec::with_capacity(detail.turns.len() + continuations.len());
+        for turn in detail.turns {
+            if continuations.contains(&turn.id) {
+                let opener = format!("{}-wake", turn.id);
+                hooks.agent_openers.insert(opener.clone());
+                messages.push(agent_turn_opener(opener, turn.timestamp));
+            }
+            messages.push(message_from_turn(turn));
+        }
+        Ok(events_from_messages(
+            AgentType::Cursor,
+            segment,
+            conversation_id,
+            &messages,
+            &NativeIds {
+                kind: AgentType::Cursor,
+            },
+            &hooks,
+        ))
     }
 }
 
@@ -388,7 +457,7 @@ fn summary_from(
     }
 }
 
-fn ms_to_utc(ms: u64) -> Option<DateTime<Utc>> {
+pub(super) fn ms_to_utc(ms: u64) -> Option<DateTime<Utc>> {
     Utc.timestamp_millis_opt(i64::try_from(ms).ok()?).single()
 }
 
@@ -397,12 +466,12 @@ fn ms_to_utc(ms: u64) -> Option<DateTime<Utc>> {
 /// [`build_turns`]'s visibility rules without decoding tool payloads or
 /// base64-encoding images, and stops probing a turn's steps as soon as one
 /// renderable step is found.
-struct TurnHeaderSummary {
-    message_count: u32,
-    first_user_text: Option<String>,
+pub(super) struct TurnHeaderSummary {
+    pub(super) message_count: u32,
+    pub(super) first_user_text: Option<String>,
 }
 
-fn scan_turn_headers(conn: &Connection, state: &DecodedState) -> TurnHeaderSummary {
+pub(super) fn scan_turn_headers(conn: &BlobStore, state: &DecodedState) -> TurnHeaderSummary {
     let mut message_count = 0u32;
     let mut first_user_text: Option<String> = None;
 
@@ -414,7 +483,7 @@ fn scan_turn_headers(conn: &Connection, state: &DecodedState) -> TurnHeaderSumma
             if let Some(user_ref) = wire::first_bytes(&agent_turn, 1) {
                 let msg = read_user_message(conn, &user_ref);
                 let user_meta = decode_user_meta(&msg);
-                if classify_user_message(&user_meta) == CursorTurnKind::UserPrompt {
+                if conn.classify(&user_meta) == CursorTurnKind::UserPrompt {
                     let visible_text = decode_user_text(conn, &msg)
                         .as_deref()
                         .and_then(visible_user_text_without_internal_frames);
@@ -453,19 +522,18 @@ fn scan_turn_headers(conn: &Connection, state: &DecodedState) -> TurnHeaderSumma
     }
 }
 
-fn blob_is_non_empty(conn: &Connection, id: &[u8]) -> bool {
-    conn.query_row(
-        "SELECT length(data) FROM blobs WHERE id = ?1 AND typeof(data) = 'blob'",
-        [hex_encode(id)],
-        |row| row.get::<_, i64>(0),
-    )
-    .is_ok_and(|len| len > 0)
+fn blob_is_non_empty(conn: &BlobStore, id: &[u8]) -> bool {
+    conn.db
+        .query_row(conn.layout.blob_len, [conn.blob_key(id)], |row| {
+            row.get::<_, i64>(0)
+        })
+        .is_ok_and(|len| len > 0)
 }
 
 /// Lightweight mirror of [`decode_user_images`] for list summaries: checks
 /// whether any image attachment resolves to a non-empty blob without reading
 /// or base64-encoding the image bytes.
-fn has_user_images(conn: &Connection, msg: &[u8]) -> bool {
+fn has_user_images(conn: &BlobStore, msg: &[u8]) -> bool {
     for (no, val) in wire::Fields::new(msg) {
         if no != 3 {
             continue;
@@ -492,7 +560,7 @@ fn has_user_images(conn: &Connection, msg: &[u8]) -> bool {
 /// True when `agent_turn` holds at least one step [`decode_step`] would project
 /// into a visible `ContentBlock`. Stops at the first hit so listing does not
 /// walk hundreds of steps per turn.
-fn agent_turn_has_visible_steps(conn: &Connection, agent_turn: &[u8]) -> bool {
+fn agent_turn_has_visible_steps(conn: &BlobStore, agent_turn: &[u8]) -> bool {
     for (no, val) in wire::Fields::new(agent_turn) {
         if no != 2 {
             continue;
@@ -531,42 +599,92 @@ fn step_has_visible_content(step: &[u8]) -> bool {
 
 /// Chat metadata from `meta["0"]` (hex-encoded UTF-8 JSON).
 #[derive(Default)]
-struct ChatMeta {
-    name: Option<String>,
-    created_at_ms: Option<u64>,
-    last_used_model: Option<String>,
-    latest_root_blob_id: Option<Vec<u8>>,
-    is_subagent: bool,
+pub(super) struct ChatMeta {
+    pub(super) name: Option<String>,
+    pub(super) created_at_ms: Option<u64>,
+    pub(super) last_used_model: Option<String>,
+    pub(super) latest_root_blob_id: Option<Vec<u8>>,
+    pub(super) is_subagent: bool,
 }
 
-fn open_store(path: &Path) -> Option<Connection> {
-    // Prefer a read-only handle — codeg never mutates cursor's stores.
-    if let Some(conn) =
-        try_open_store(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-    {
-        return Some(conn);
+/// Where a blob store keeps things. Grok 2.x runs on Cursor's agent host and
+/// writes the same `agent.v1` DAG into tables of its own
+/// (`parsers::grok::agent_host`), so the decoding below serves both.
+pub(super) struct StoreLayout {
+    /// Fails on a handle that cannot read this layout.
+    probe: &'static str,
+    /// The blob with key `?1`, and its length.
+    blob: &'static str,
+    blob_len: &'static str,
+    /// What comes before the hex id in a blob's key.
+    key_prefix: &'static str,
+    /// Whether every simulated user message is hidden, whatever its reason
+    /// (see [`BlobStore::classify`]).
+    hides_every_simulated_message: bool,
+}
+
+/// `store.db` of cursor-agent.
+const CURSOR_LAYOUT: StoreLayout = StoreLayout {
+    probe: "SELECT count(*) FROM meta",
+    blob: "SELECT data FROM blobs WHERE id = ?1",
+    blob_len: "SELECT length(data) FROM blobs WHERE id = ?1 AND typeof(data) = 'blob'",
+    key_prefix: "",
+    hides_every_simulated_message: false,
+};
+
+/// `session.sqlite` of the agent host Grok 2.x runs on. Grok marks each prompt
+/// it wrote itself `hideFromScrollback` on the wire, whatever the reason (3 for
+/// a finished background task, 31 for a goal it goes on with).
+pub(super) const AGENT_HOST_LAYOUT: StoreLayout = StoreLayout {
+    probe: "SELECT count(*) FROM ItemTable",
+    blob: "SELECT value FROM cursorDiskKV WHERE key = ?1",
+    blob_len: "SELECT length(value) FROM cursorDiskKV WHERE key = ?1 AND typeof(value) = 'blob'",
+    key_prefix: "agentKv:blob:",
+    hides_every_simulated_message: true,
+};
+
+/// An open blob store.
+pub(super) struct BlobStore {
+    pub(super) db: Connection,
+    layout: &'static StoreLayout,
+}
+
+impl BlobStore {
+    pub(super) fn open(path: &Path, layout: &'static StoreLayout) -> Option<Self> {
+        // Prefer a read-only handle — codeg never mutates the CLI's stores.
+        // The CLI keeps live stores in WAL mode with most data in `-wal`; after a
+        // CLI crash the wal-index can need recovery, which a read-only connection
+        // is not allowed to run (SQLITE_READONLY_RECOVERY). Fall back to a
+        // read-write handle (no CREATE) — recovery rebuilds the index without
+        // altering database content, exactly as the CLI's own next open would.
+        Self::try_open(path, layout, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .or_else(|| Self::try_open(path, layout, OpenFlags::SQLITE_OPEN_READ_WRITE))
     }
-    // The CLI keeps live stores in WAL mode with most data in `-wal`; after a
-    // CLI crash the wal-index can need recovery, which a read-only connection
-    // is not allowed to run (SQLITE_READONLY_RECOVERY). Fall back to a
-    // read-write handle (no CREATE) — recovery rebuilds the index without
-    // altering database content, exactly as the CLI's own next open would.
-    try_open_store(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-}
 
-fn try_open_store(path: &Path, flags: OpenFlags) -> Option<Connection> {
-    let conn = Connection::open_with_flags(path, flags).ok()?;
-    // The CLI may hold the store open while codeg lists sessions; give reads a
-    // short grace period instead of failing on a transient lock.
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(200));
-    // Opening is lazy — probe so a handle that cannot actually read (stale WAL
-    // index, foreign schema) reports failure here instead of yielding no rows.
-    conn.query_row("SELECT count(*) FROM meta", [], |row| row.get::<_, i64>(0))
-        .ok()?;
-    Some(conn)
+    fn try_open(path: &Path, layout: &'static StoreLayout, access: OpenFlags) -> Option<Self> {
+        let db =
+            Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+        // The CLI may hold the store open while codeg lists sessions; give reads a
+        // short grace period instead of failing on a transient lock.
+        let _ = db.busy_timeout(std::time::Duration::from_millis(200));
+        // Opening is lazy — probe so a handle that cannot actually read (stale WAL
+        // index, foreign schema) reports failure here instead of yielding no rows.
+        db.query_row(layout.probe, [], |row| row.get::<_, i64>(0))
+            .ok()?;
+        Some(Self { db, layout })
+    }
+
+    fn blob_key(&self, id: &[u8]) -> String {
+        format!("{}{}", self.layout.key_prefix, hex_encode(id))
+    }
+
+    /// [`classify_user_message`] by this store's rule.
+    fn classify(&self, meta: &UserMessageMeta) -> CursorTurnKind {
+        if self.layout.hides_every_simulated_message && meta.is_simulated_msg == Some(true) {
+            return CursorTurnKind::BackgroundCompletion;
+        }
+        classify_user_message(meta)
+    }
 }
 
 /// Sidecar `meta.json` beside an ACP session's `store.db`
@@ -598,8 +716,9 @@ fn read_sidecar_meta(chat_dir: &Path) -> SidecarMeta {
     }
 }
 
-fn read_chat_meta(conn: &Connection) -> Option<ChatMeta> {
+fn read_chat_meta(conn: &BlobStore) -> Option<ChatMeta> {
     let raw: String = conn
+        .db
         .query_row("SELECT value FROM meta WHERE key = '0'", [], |row| {
             row.get(0)
         })
@@ -646,13 +765,12 @@ fn json_ms(v: Option<&Value>) -> Option<u64> {
         .and_then(|dt| u64::try_from(dt.timestamp_millis()).ok())
 }
 
-fn read_blob(conn: &Connection, id: &[u8]) -> Option<Vec<u8>> {
-    conn.query_row(
-        "SELECT data FROM blobs WHERE id = ?1",
-        [hex_encode(id)],
-        |row| row.get::<_, Vec<u8>>(0),
-    )
-    .ok()
+pub(super) fn read_blob(conn: &BlobStore, id: &[u8]) -> Option<Vec<u8>> {
+    conn.db
+        .query_row(conn.layout.blob, [conn.blob_key(id)], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })
+        .ok()
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -663,7 +781,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn hex_decode(s: &str) -> Option<Vec<u8>> {
+pub(super) fn hex_decode(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) || s.is_empty() {
         return None;
     }
@@ -677,7 +795,7 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
 // Minimal protobuf wire-format reader (varint / length-delimited / fixed).
 // ---------------------------------------------------------------------------
 
-mod wire {
+pub(super) mod wire {
     pub enum Val<'a> {
         Varint(u64),
         Fixed64(u64),
@@ -925,12 +1043,12 @@ struct TurnTiming {
 }
 
 #[derive(Default)]
-struct DecodedState {
-    turn_blob_ids: Vec<Vec<u8>>,
-    used_tokens: Option<u64>,
-    max_tokens: Option<u64>,
+pub(super) struct DecodedState {
+    pub(super) turn_blob_ids: Vec<Vec<u8>>,
+    pub(super) used_tokens: Option<u64>,
+    pub(super) max_tokens: Option<u64>,
     repo_path: Option<String>,
-    git_branch: Option<String>,
+    pub(super) git_branch: Option<String>,
     timings: Vec<TurnTiming>,
     started_ms: Option<u64>,
     workspace_uris: Vec<String>,
@@ -942,7 +1060,7 @@ struct DecodedState {
 impl DecodedState {
     /// Workspace path, best source first: the tracked git repo, then any
     /// recorded workspace URI, then a shell call's working directory.
-    fn workspace_path(&self) -> Option<String> {
+    pub(super) fn workspace_path(&self) -> Option<String> {
         if let Some(repo) = &self.repo_path {
             return Some(repo.clone());
         }
@@ -957,7 +1075,7 @@ impl DecodedState {
 }
 
 /// Decode `agent.v1.ConversationStateStructure` (the DAG root).
-fn decode_state(buf: &[u8]) -> DecodedState {
+pub(super) fn decode_state(buf: &[u8]) -> DecodedState {
     let mut state = DecodedState::default();
     for (no, val) in wire::Fields::new(buf) {
         match no {
@@ -1021,13 +1139,13 @@ fn decode_state(buf: &[u8]) -> DecodedState {
 /// Resolve a turn's user-message reference into the raw `UserMessage` bytes.
 /// `user_ref` is normally a blob id; fall back to treating it as an inline
 /// `UserMessage` if the blob is absent (defensive dual-path).
-fn read_user_message(conn: &Connection, user_ref: &[u8]) -> Vec<u8> {
+fn read_user_message(conn: &BlobStore, user_ref: &[u8]) -> Vec<u8> {
     read_blob(conn, user_ref).unwrap_or_else(|| user_ref.to_vec())
 }
 
 /// User prompt text from a decoded `UserMessage`: `text` (1), else the
 /// large-text blob (`text_blob_id`, 18), else `rich_text` (8).
-fn decode_user_text(conn: &Connection, msg: &[u8]) -> Option<String> {
+fn decode_user_text(conn: &BlobStore, msg: &[u8]) -> Option<String> {
     let text = wire::first_str(msg, 1).filter(|s| !s.is_empty());
     if text.is_some() {
         return text;
@@ -1053,7 +1171,7 @@ fn decode_user_text(conn: &Connection, msg: &[u8]) -> Option<String> {
 /// for the `ContentBlock::Image` wire shape the frontend renders. Non-image
 /// mimes, unresolvable blob ids, and malformed entries are skipped — an
 /// attachment we can't decode must not sink the turn's text.
-fn decode_user_images(conn: &Connection, msg: &[u8]) -> Vec<ContentBlock> {
+fn decode_user_images(conn: &BlobStore, msg: &[u8]) -> Vec<ContentBlock> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let mut out = Vec::new();
     for (no, val) in wire::Fields::new(msg) {
@@ -1121,7 +1239,7 @@ fn decode_user_meta(msg: &[u8]) -> UserMessageMeta {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CursorTurnKind {
+pub(super) enum CursorTurnKind {
     UserPrompt,
     BackgroundCompletion,
     ShellCommand,
@@ -1263,14 +1381,17 @@ impl StepClock {
 /// turn boundary distinct from Codeg's projected `turns` slice so
 /// [`apply_turn_timing_journal`] never conflates an omitted user message or a
 /// follow-up continuation with the preceding prompt's own assistant turn.
-struct CursorTurnSource {
-    kind: CursorTurnKind,
+pub(super) struct CursorTurnSource {
+    pub(super) kind: CursorTurnKind,
+    /// The turn's own record (`AgentConversationTurnStructure`), for what only
+    /// Grok's host writes into it. Empty for a `!` shell turn.
+    pub(super) record: Vec<u8>,
     /// Whether `UserMessage.is_simulated_msg == Some(true)` (true for both
     /// hidden background notifications and visible simulated IDE actions, so
     /// title selection and journal pairing stay decoupled from bubble display).
     is_simulated: bool,
-    user_idx: Option<usize>,
-    assistant_idx: Option<usize>,
+    pub(super) user_idx: Option<usize>,
+    pub(super) assistant_idx: Option<usize>,
     root_clocked: bool,
     message_started_ms: Option<u64>,
     run_clock: TurnRunClock,
@@ -1320,9 +1441,9 @@ impl CursorTurnSource {
     }
 }
 
-struct BuiltTurns {
-    turns: Vec<MessageTurn>,
-    sources: Vec<CursorTurnSource>,
+pub(super) struct BuiltTurns {
+    pub(super) turns: Vec<MessageTurn>,
+    pub(super) sources: Vec<CursorTurnSource>,
 }
 
 /// Build codeg turns from the DAG: one User + one Assistant `MessageTurn` per
@@ -1331,7 +1452,7 @@ struct BuiltTurns {
 /// user prompt and emit only their Assistant `MessageTurn` when they carry
 /// visible steps; `!`-shell turns render as a user command turn plus an
 /// assistant turn holding the terminal card.
-fn build_turns(conn: &Connection, state: &DecodedState, meta: &ChatMeta) -> BuiltTurns {
+pub(super) fn build_turns(conn: &BlobStore, state: &DecodedState, meta: &ChatMeta) -> BuiltTurns {
     let mut turns: Vec<MessageTurn> = Vec::new();
     let mut sources: Vec<CursorTurnSource> = Vec::new();
     let mut logged_simulated_reasons: HashSet<u64> = HashSet::new();
@@ -1359,7 +1480,7 @@ fn build_turns(conn: &Connection, state: &DecodedState, meta: &ChatMeta) -> Buil
                 .as_deref()
                 .map(decode_user_meta)
                 .unwrap_or_default();
-            let kind = classify_user_message(&user_meta);
+            let kind = conn.classify(&user_meta);
             if let Some(reason) = (user_meta.is_simulated_msg == Some(true)
                 && kind == CursorTurnKind::UserPrompt)
                 .then_some(user_meta.simulated_msg_reason)
@@ -1495,6 +1616,7 @@ fn build_turns(conn: &Connection, state: &DecodedState, meta: &ChatMeta) -> Buil
 
             sources.push(CursorTurnSource {
                 kind,
+                record: agent_turn,
                 is_simulated: user_meta.is_simulated_msg == Some(true),
                 user_idx,
                 assistant_idx,
@@ -1581,6 +1703,7 @@ fn build_turns(conn: &Connection, state: &DecodedState, meta: &ChatMeta) -> Buil
             });
             sources.push(CursorTurnSource {
                 kind: CursorTurnKind::ShellCommand,
+                record: Vec::new(),
                 is_simulated: false,
                 user_idx: Some(user_idx),
                 assistant_idx: Some(assistant_idx),
@@ -2162,9 +2285,10 @@ fn fold_step_clock(step: &[u8], clock: &mut StepClock) {
     }
 }
 
-/// Decode one `ConversationStep` into content blocks.
+/// Decode one `ConversationStep` into content blocks: the `step_idx`-th step
+/// of the store's `native_turn_idx`-th turn.
 fn decode_step(
-    conn: &Connection,
+    conn: &BlobStore,
     step: &[u8],
     state: &DecodedState,
     native_turn_idx: usize,
@@ -2312,7 +2436,7 @@ struct DecodedTool {
 
 /// Decode one `agent.v1.ToolCall` into a ToolUse + ToolResult block pair.
 fn decode_tool_call(
-    conn: &Connection,
+    conn: &BlobStore,
     body: &[u8],
     state: &DecodedState,
     native_turn_idx: usize,
@@ -2338,7 +2462,12 @@ fn decode_tool_call(
     let Some(tool) = tool else { return };
     let id = tool_call_id
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("cursor-tool-{native_turn_idx}-{step_idx}-{}", blocks.len()));
+        .unwrap_or_else(|| {
+            format!(
+                "{CURSOR_SYNTHETIC_TOOL_ID_PREFIX}{native_turn_idx}-{step_idx}-{}",
+                blocks.len()
+            )
+        });
     blocks.push(ContentBlock::ToolUse {
         tool_use_id: Some(id.clone()),
         tool_name: tool.name,
@@ -2361,7 +2490,7 @@ fn decode_tool_call(
 /// Per-variant decode. `args` is field 1, `result` field 2 on every
 /// `agent.v1.<X>ToolCall` message.
 fn decode_tool_variant(
-    conn: &Connection,
+    conn: &BlobStore,
     field_no: u32,
     name: &str,
     payload: &[u8],
@@ -2753,7 +2882,7 @@ fn bounded_json_preview_ref(value: &Value) -> Option<String> {
 /// string values are truncated (structure preserved) and the per-string cap
 /// halves until the whole serialized preview fits, so downstream `JSON.parse`
 /// (e.g. the delegation card) always succeeds. Mirrors the Grok parser.
-fn bounded_json_preview(value: &Value) -> Option<String> {
+pub(super) fn bounded_json_preview(value: &Value) -> Option<String> {
     if value.is_null() {
         return None;
     }
@@ -4778,7 +4907,10 @@ mod tests {
     /// history as named cards rather than vanishing.
     #[test]
     fn a_newer_tool_variant_reaches_the_history() {
-        let conn = Connection::open_in_memory().unwrap();
+        let conn = BlobStore {
+            db: Connection::open_in_memory().unwrap(),
+            layout: &CURSOR_LAYOUT,
+        };
         let state = DecodedState::default();
         for (no, name) in [
             (81, "generate_video"),
@@ -4808,6 +4940,251 @@ mod tests {
                 other => panic!("ToolCall field {no} decoded to {other:?}"),
             }
         }
+    }
+
+    // ── read_events ─────────────────────────────────────────────────────────
+
+    /// The turn ids in stream order, checking that every `turn.started` is
+    /// closed by one `turn.completed` of the same turn before the next opens.
+    fn turn_ids(events: &[AgentEvent]) -> Vec<String> {
+        let mut open: Option<String> = None;
+        let mut ids = Vec::new();
+        for event in events {
+            match event {
+                AgentEvent::TurnStarted { turn_id, .. } => {
+                    assert!(open.is_none(), "turn {turn_id} opened inside {open:?}");
+                    open = Some(turn_id.to_string());
+                    ids.push(turn_id.to_string());
+                }
+                AgentEvent::TurnCompleted { turn_id, .. } => {
+                    assert_eq!(open.take().as_deref(), Some(turn_id.as_str()));
+                }
+                _ => {}
+            }
+        }
+        assert!(open.is_none(), "turn {open:?} never completed");
+        ids
+    }
+
+    fn upserted(events: &[AgentEvent]) -> Vec<&codeg_protocol::agent::Item> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `(item id, output)` of every tool call item.
+    fn tool_call_items(events: &[AgentEvent]) -> Vec<(String, Option<String>)> {
+        upserted(events)
+            .into_iter()
+            .filter_map(|item| match &item.body {
+                codeg_protocol::agent::ItemBody::ToolCall(call) => {
+                    Some((item.id.to_string(), call.output.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn read_events_opens_and_closes_one_turn_per_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (chats, chat_id) = build_fixture(tmp.path());
+        let events = CursorParser::with_base_dir(chats)
+            .read_events(&chat_id, "seg")
+            .unwrap();
+        assert_eq!(turn_ids(&events).len(), 1, "{events:#?}");
+        let ends: Vec<codeg_protocol::agent::StopReason> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnCompleted { stop_reason, .. } => Some(*stop_reason),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [codeg_protocol::agent::StopReason::EndTurn]);
+    }
+
+    #[test]
+    fn read_events_ids_are_the_same_on_every_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (chats, chat_id) = build_fixture(tmp.path());
+        let parser = CursorParser::with_base_dir(chats);
+        let first = parser.read_events(&chat_id, "seg").unwrap();
+        let second = parser.read_events(&chat_id, "seg").unwrap();
+        assert_eq!(first, second);
+
+        let ids: Vec<String> = upserted(&first)
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect();
+        let distinct: HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "every item once: {ids:?}");
+        assert!(ids.iter().all(|id| id.starts_with("seg:")), "{ids:?}");
+        // The reply's text goes by its place in the turn.
+        assert!(
+            ids.iter().any(|id| id.ends_with(":m:cursor-turn-1:1")),
+            "{ids:?}"
+        );
+    }
+
+    #[test]
+    fn read_events_folds_each_tool_result_into_its_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (chats, chat_id) = build_fixture(tmp.path());
+        let events = CursorParser::with_base_dir(chats)
+            .read_events(&chat_id, "seg")
+            .unwrap();
+        // The prompt, the thinking, the text and three calls; the three
+        // results are no items of their own.
+        assert_eq!(upserted(&events).len(), 6, "{events:#?}");
+        let calls = tool_call_items(&events);
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        for (call, native) in calls.iter().zip(["tc-shell-1", "tc-edit-1", "tc-mcp-1"]) {
+            assert!(call.0.ends_with(&format!(":tool:{native}")), "{calls:?}");
+        }
+        assert_eq!(calls[0].1.as_deref(), Some("build ok"));
+        assert!(
+            calls[2].1.as_deref().is_some_and(|out| out.contains("task_id=42")),
+            "{calls:?}"
+        );
+    }
+
+    /// One `[user text → shell call stored without field 57, its result →
+    /// assistant text]` DAG turn.
+    fn put_anonymous_tool_turn(
+        store: &mut StoreBuilder,
+        user_text: &str,
+        stdout: &str,
+        exit_code: u64,
+    ) -> Vec<u8> {
+        let mut user_msg = Vec::new();
+        field_str(1, user_text, &mut user_msg);
+        let user_id = store.put_blob(&user_msg);
+
+        let mut shell_args = Vec::new();
+        field_str(1, &format!("echo {user_text}"), &mut shell_args);
+        let mut shell_success = Vec::new();
+        field_varint(3, exit_code, &mut shell_success);
+        field_str(5, stdout, &mut shell_success);
+        let mut shell_result = Vec::new();
+        field_bytes(1, &shell_success, &mut shell_result);
+        let mut shell_call = Vec::new();
+        field_bytes(1, &shell_args, &mut shell_call);
+        field_bytes(2, &shell_result, &mut shell_call);
+        let mut tool = Vec::new();
+        field_bytes(1, &shell_call, &mut tool);
+        let mut step_tool = Vec::new();
+        field_bytes(2, &tool, &mut step_tool);
+        let step_tool_id = store.put_blob(&step_tool);
+
+        let mut assistant = Vec::new();
+        field_str(1, "好了。", &mut assistant);
+        let mut step_text = Vec::new();
+        field_bytes(1, &assistant, &mut step_text);
+        let step_text_id = store.put_blob(&step_text);
+
+        let mut agent_turn = Vec::new();
+        field_bytes(1, &user_id, &mut agent_turn);
+        for id in [&step_tool_id, &step_text_id] {
+            field_bytes(2, id, &mut agent_turn);
+        }
+        let mut turn = Vec::new();
+        field_bytes(1, &agent_turn, &mut turn);
+        store.put_blob(&turn)
+    }
+
+    /// Both turns open with a call stored without a `tool_call_id`. Each
+    /// call's synthetic id names its store turn, so each keeps its own result
+    /// (output and exit code) in the detail and in the events, instead of the
+    /// first turn's result being moved into the second.
+    #[test]
+    fn calls_without_a_tool_call_id_keep_their_own_results() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-anon-1");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+        let turn_a = put_anonymous_tool_turn(&mut store, "one", "one ok", 0);
+        let turn_b = put_anonymous_tool_turn(&mut store, "two", "two broke", 3);
+        let mut state = Vec::new();
+        field_bytes(8, &turn_a, &mut state);
+        field_bytes(8, &turn_b, &mut state);
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-anon-1",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+        let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
+
+        let detail = parser.get_conversation("acp-anon-1").unwrap();
+        assert_eq!(detail.turns.len(), 4);
+        let results: Vec<Vec<_>> = [1_usize, 3]
+            .into_iter()
+            .map(|turn| {
+                detail.turns[turn]
+                    .blocks
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::ToolResult {
+                            tool_use_id: Some(id),
+                            output_preview,
+                            exit_code,
+                            ..
+                        } => Some((id.clone(), output_preview.clone(), *exit_code)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            results,
+            vec![
+                vec![(
+                    "cursor-tool-0-0-0".to_string(),
+                    Some("one ok".to_string()),
+                    Some(0)
+                )],
+                vec![(
+                    "cursor-tool-1-0-0".to_string(),
+                    Some("two broke".to_string()),
+                    Some(3)
+                )],
+            ]
+        );
+
+        let events = parser.read_events("acp-anon-1", "seg").unwrap();
+        assert_eq!(turn_ids(&events).len(), 2, "{events:#?}");
+        let calls: Vec<(String, Option<String>, Option<i32>)> = upserted(&events)
+            .into_iter()
+            .filter_map(|item| match &item.body {
+                codeg_protocol::agent::ItemBody::ToolCall(call) => Some((
+                    item.id.to_string(),
+                    call.output.clone(),
+                    call.exit_code,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].0.ends_with(":tool:cursor-tool-0-0-0"), "{calls:?}");
+        assert_eq!(calls[0].1.as_deref(), Some("one ok"));
+        assert_eq!(calls[0].2, Some(0));
+        assert!(calls[1].0.ends_with(":tool:cursor-tool-1-0-0"), "{calls:?}");
+        assert_eq!(calls[1].1.as_deref(), Some("two broke"));
+        assert_eq!(calls[1].2, Some(3));
+        assert_eq!(parser.read_events("acp-anon-1", "seg").unwrap(), events);
+    }
+
+    #[test]
+    fn read_events_of_a_missing_conversation_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = CursorParser::with_base_dir(tmp.path().join("chats"))
+            .read_events("nope", "seg")
+            .unwrap_err();
+        assert!(matches!(err, ParseError::ConversationNotFound(_)));
     }
 
     // -- background task completion & timing invariants ---------------------
@@ -5020,6 +5397,70 @@ mod tests {
 
         let parser = CursorParser::with_base_dir(tmp.path().join("chats"));
         assert!(parser.list_conversations().unwrap().is_empty());
+    }
+
+    /// The reply to a background task's completion is a turn the agent started
+    /// itself: `read_events` opens it as one, with no user item, instead of
+    /// folding it into the prompt's turn. A completion that drew nothing opens
+    /// none.
+    #[test]
+    fn read_events_opens_an_agent_turn_for_a_background_continuation() {
+        use codeg_protocol::agent::{ItemBody, TurnOrigin};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let session_dir = tmp.path().join("acp-sessions").join("acp-bg-events");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = StoreBuilder::create(&session_dir.join("store.db"));
+
+        let u0 = encode_user_msg_with_meta("运行复测", None, None, Some(1_784_000_010_000));
+        let a0 = put_text_step(&mut store, "已启动复测。", None, None);
+        let t0 = put_agent_turn(&mut store, &u0, &[a0], None);
+        let mut state = Vec::new();
+        field_bytes(8, &t0, &mut state);
+        for reply in [None, Some("复测通过。")] {
+            let sim = encode_user_msg_with_meta(
+                SAMPLE_BG_NOTIFICATION_XML,
+                Some(true),
+                Some(SIMULATED_REASON_BACKGROUND_TASK_COMPLETION),
+                Some(1_784_000_100_000),
+            );
+            let steps: Vec<Vec<u8>> = reply
+                .map(|text| put_text_step(&mut store, text, None, None))
+                .into_iter()
+                .collect();
+            let turn = put_agent_turn(&mut store, &sim, &steps, None);
+            field_bytes(8, &turn, &mut state);
+        }
+        let root_id = store.put_blob(&state);
+        store.put_meta(&serde_json::json!({
+            "agentId": "acp-bg-events",
+            "latestRootBlobId": hex_encode(&root_id),
+            "createdAt": 1_784_000_000_000_u64,
+        }));
+
+        let events = CursorParser::with_base_dir(tmp.path().join("chats"))
+            .read_events("acp-bg-events", "seg")
+            .unwrap();
+        assert_eq!(turn_ids(&events).len(), 2, "{events:#?}");
+        let origins: Vec<TurnOrigin> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnStarted { origin, .. } => Some(*origin),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(origins, [TurnOrigin::Prompt, TurnOrigin::Agent]);
+        let bodies: Vec<&ItemBody> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(&item.body),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bodies.len(), 3, "{bodies:?}");
+        assert!(matches!(bodies[0], ItemBody::UserMessage { .. }));
+        assert!(matches!(bodies[1], ItemBody::AssistantText { text } if text == "已启动复测。"));
+        assert!(matches!(bodies[2], ItemBody::AssistantText { text } if text == "复测通过。"));
     }
 
     /// Background continuations with steps emit only `TurnRole::Assistant`

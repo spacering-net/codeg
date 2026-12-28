@@ -99,8 +99,32 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 - **`parsers/`** — 每个智能体一个解析器（在 `crates/codeg-history/src/parsers/`，根包重导出）
 - **`commands/`** — 业务逻辑，`_core` 函数供两种模式共用，`#[tauri::command]` 函数仅桌面模式
 - **`web/`** — Axum HTTP API + WebSocket + 静态文件服务 + 认证中间件
-- **`acp/`** — Agent Client Protocol 连接管理
+- **`driver/`、`drivers/`** — 智能体连接的公共运行时，以及 Claude Code、Codex、Pi 的原生驱动（见下文「智能体连接」）
+- **`acp/`** — 走 Agent Client Protocol 的其他智能体（含自定义智能体），以及所有智能体共用的连接管理（`acp/manager.rs`）、委派、会话状态
 - **`db/`** — SeaORM + SQLite（entities 与 migration 在 `crates/codeg-db-schema`）
+
+### 智能体连接（`crates/codeg-acp/src/`）
+
+**两条路，一种结果。** Claude Code、Codex、Pi 由 `drivers/{claude,codex,pi}` 直接驱动各自的 CLI；其余智能体走 `acp/connection`，各自的怪癖写在 `acp/dialect/<智能体>.rs`，公共代码里不按 `AgentType` 分支。两条路都产出 `codeg-protocol` 的 `agent/` 契约（事件、条目、请求、选项、失败）：
+
+- **对话只有一种形状：条目**（`codeg_protocol::agent::Item`）。原生驱动直接发条目，ACP 帧经 `acp/items` 转成条目，历史由 `codeg-history` 的 `history_events` 转成 id 相同的条目。实时与历史必须一致：改一边就要改另一边，id 规则在 `codeg-history/src/item_ids/`。
+- **契约的 TypeScript 镜像**在 `src/lib/agent-contract/`，两边改动要同步（`codeg-protocol/tests/fixtures` 供两边测试共用）。
+- **`driver/` 的分工**：`shell`（一个连接的生命周期、命令队列、发布事件流、信任卡片）、`turn`（唯一决定并发布回合起止的地方）、`broker`（唯一持有未回答请求的地方，先答者生效）、`registry`（哪些智能体由原生驱动承载）。驱动只报告协议事实，不自己判定回合结束，也不留存请求。每次调用和事件都带连接代次 `Fence`，过期的丢弃。
+- **CLI 协议里没有的斜杠命令由驱动应答**（`drivers/codex/commands.rs`、`drivers/pi/commands.rs`、`drivers/claude/mcp_command.rs`）：回复是本回合的一条消息，派发结果为 `Handled`；其余 `/词` 原样交给 CLI。
+- **测试进程不注册原生驱动**：默认全部走 ACP 路径，要测驱动时显式传入（`driver::fake`，录制的协议帧在 `codeg-acp/tests/recordings`）。
+
+**智能体的固定资料**（协议、最低与推荐版本、主目录变量、账号方式、登录方式、能力、设置分区）在 `codeg-core/src/agents/catalog/data/*.json`，读这里，不要新写按 `AgentType` 的 `match`。
+
+**接入方式（代码里叫 source）。** 一个智能体用谁的额度运行，是它有序列表里的一项，即 `agent_instance` 的一行：id 为 `<kind>`（`own`：它在终端里自己的设置）或 `<kind>@<slug>`（`login` 登录或厂商密钥、`provider` 模型供应商、`built_in` CLI 自带的服务）；`account_mode` 决定会话存在哪个文件夹。移除只写 `removed_at`，旧会话还要认得它。会话的 `agent_instance` 为空表示按规则选。凡是要知道「用哪个登录、哪个主目录」的地方都传 `AgentInstanceId`，不要只传 `AgentType`；启动、登录、额度、设置页都经 `codeg-core/src/agents/resolver.rs` 解析成 `ResolvedLaunch`，不要自己拼环境变量。地址和密钥只在接入方式或模型供应商上，不写进 `agent_setting`。共享历史由 `history_group.rs`、`shadow_home.rs` 处理；v0.60.0 及以前的设置由 `source_conversion.rs` 一次性转换。
+
+围绕它们的模块：
+
+- **`runtime_store/`** — 查找、安装、升级、回滚三个原生 CLI；**`readiness/`** — 每个接入方式能否启动、差哪一步，前端只读它的快照；它还定时升级 Codeg 自己安装的副本（`spawn_upgrade_loop`，只升级正在使用的，运行中的会话保持原版本）
+- **`agent_auth/`** — 应用内登录；**`trust/`** — 工作区信任，只读写智能体自己的文件，Codeg 不另存名单
+- **`sources/`** — 接入方式：选用（`picker.rs`，唯一一处）、换（`switch.rs`，唯一一处；搬会话由 **`moves/`** 做）、用不了时怎么办（`stops/`：每个停下的会话是 `conversation_stop` 的一行，重启后还在；同一个逻辑回合里换另一个、等恢复、或者问人）。会话的 `instance_pinned`（「留在此接入方式」）只挡自动切换
+- **`native_cutover.rs`** — 适配器时代保存的程序路径与选项的一次性转换；再改选项 id 时要考虑它、旧备份和配置同步的导入
+
+上游协议变化由 `scripts/agent-schema-diff/`（CI 定时）比对，说明见其中的 README。真 CLI 的端到端检查在 `scripts/agent-e2e/`（改动驱动时在 CI 跑，每天再用最新版 CLI 跑一次）；改了驱动、账号搬移或安装，就在那里补对应场景。
 
 ### 前端（`src/`）
 
@@ -108,6 +132,7 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 
 - **`transport/`** — Transport 抽象层（自动检测 Tauri/Web 环境切换 `invoke()`/`fetch()`）
 - **`adapters/`** — AI 响应到组件渲染的适配器
+- **`agent-contract/`** — 智能体契约（`codeg_protocol::agent`）的 TypeScript 镜像
 - **`types.ts`** — Rust 模型的 TypeScript 镜像
 - **`api.ts`** — 主 API 客户端
 - **`tauri.ts`** — Tauri API 封装

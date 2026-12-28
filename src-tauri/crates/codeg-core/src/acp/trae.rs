@@ -82,7 +82,8 @@ fn distribution_runs_trae(distribution: &AgentDistribution) -> bool {
         AgentDistribution::Npx { cmd, .. }
         | AgentDistribution::Binary { cmd, .. }
         | AgentDistribution::Uvx { cmd, .. }
-        | AgentDistribution::System { cmd, .. } => cmd,
+        | AgentDistribution::System { cmd, .. }
+        | AgentDistribution::Native { cmd } => cmd,
     };
     let trimmed = command.trim();
     let basename = Path::new(trimmed)

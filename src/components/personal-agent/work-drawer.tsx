@@ -226,7 +226,6 @@ function ConversationWork({
         assistantName: now.assistantName,
         botUid: null,
       }}
-      kickoffTask={now.prompt}
       headerActions={
         <>
           <ActivityReturnButton />

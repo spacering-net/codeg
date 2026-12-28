@@ -19,8 +19,9 @@ import {
   type AttachSessionToSessionDetail,
 } from "@/lib/session-attachment-events"
 import type { DbConversationSummary } from "@/lib/types"
-import type { BlockingPromptKind } from "@/lib/blocking-prompts"
+import type { AttentionKind } from "@/lib/conversation-attention"
 import enMessages from "@/i18n/messages/en.json"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 import {
   resetAssistantsStore,
   useAssistantsStore,
@@ -397,7 +398,11 @@ describe("SidebarConversationCard running badge", () => {
 })
 
 describe("SidebarConversationCard awaiting-answer mark", () => {
-  function renderCard(c: DbConversationSummary, awaiting?: BlockingPromptKind) {
+  function renderCard(
+    c: DbConversationSummary,
+    awaiting?: AttentionKind,
+    waitsUntil?: string
+  ) {
     return renderWithIntl(
       <SidebarConversationCard
         conversation={c}
@@ -409,6 +414,7 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
         onDelete={onDelete}
         onStatusChange={onStatusChange}
         awaiting={awaiting ?? null}
+        waitsUntil={waitsUntil}
       />
     )
   }
@@ -438,11 +444,12 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
     expect(view.queryByTitle("Running")).toBeNull()
   })
 
-  it("marks all three waits with one bare Hand, reason only in title and sr-only", () => {
+  it("marks every wait with one bare Hand, reason only in title and sr-only", () => {
     for (const [kind, label] of [
       ["permission", "Needs your permission"],
       ["question", "Needs your answer"],
       ["plan", "Needs your approval"],
+      ["source", "Asks how to go on"],
     ] as const) {
       const view = renderCard({ ...conv(2), status: "in_progress" }, kind)
       const mark = markOf(view, label)
@@ -454,7 +461,7 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
       const icons = mark.querySelectorAll("svg")
       expect(icons).toHaveLength(1)
       const glyph = icons[0].getAttribute("class") ?? ""
-      // 三种等待共用同一个 Hand，不再按种类换图形。
+      // 几种等待共用同一个 Hand，不再按种类换图形。
       expect(glyph.split(/\s+/)).toContain("lucide-hand")
       expect(glyph).toContain("h-3.5")
       expect(glyph).toContain("w-3.5")
@@ -520,6 +527,21 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
     )
     const dot = container.querySelector("[data-attention]")
     expect(dot?.getAttribute("data-attention")).toBe("plan")
+  })
+
+  it("says when a stopped one goes on by itself, instead of spinning", () => {
+    const until = new Date(Date.now() + 2 * 3_600_000).toISOString()
+    const view = renderCard(
+      { ...conv(1), status: "in_progress" },
+      undefined,
+      until
+    )
+    const mark = view.container.querySelector("[data-slot='waits-until']")
+    expect(mark?.getAttribute("title")).toMatch(/^Continues by itself at /)
+    expect(mark && visibleText(mark as HTMLElement)).toMatch(/\d:\d\d/)
+    expect(view.queryByTitle("Running")).toBeNull()
+    // Nobody has to do anything.
+    expect(view.container.querySelector("[data-attention]")).toBeNull()
   })
 
   it("leaves a healthy running session exactly as it was", () => {
@@ -1222,6 +1244,20 @@ describe("SidebarConversationCard unread icon", () => {
     expect(legacy.queryByTitle("Unread")).toBeNull()
   })
 
+  it("comes only once the sub-agents the turn left at work have ended", () => {
+    const left = (id: number, kind: "agent" | "shell") =>
+      renderCard({ ...done(id, null), background_work: [{ kind, name: "n" }] })
+    const waiting = left(1, "agent")
+    expect(waiting.getByTitle("Waiting for background tasks")).toBeTruthy()
+    expect(waiting.queryByTitle("Unread")).toBeNull()
+    expect(waiting.container.querySelector(".animate-spin")).toBeNull()
+    waiting.unmount()
+    // A command may run for good.
+    const finished = left(2, "shell")
+    expect(finished.queryByTitle("Waiting for background tasks")).toBeNull()
+    expect(finished.getByTitle("Unread")).toBeTruthy()
+  })
+
   it("leaves it off a running conversation and a sub-session", () => {
     const running = renderCard({ ...done(1, null), status: "in_progress" })
     expect(running.queryByTitle("Unread")).toBeNull()
@@ -1229,4 +1265,28 @@ describe("SidebarConversationCard unread icon", () => {
     const child = renderCard({ ...done(2, null), parent_id: 1 })
     expect(child.queryByTitle("Unread")).toBeNull()
   })
+})
+
+it("is a chosen row to a theme while it is the open one", () => {
+  const found = (isSelected: boolean) => {
+    const { getByText, unmount } = renderWithIntl(
+      <div className="sidebar-island">
+        <SidebarConversationCard
+          conversation={conv(1)}
+          isSelected={isSelected}
+          timeLabel=""
+          onSelect={onSelect}
+          onDoubleClick={onDoubleClick}
+          onRename={onRename}
+          onDelete={onDelete}
+          onStatusChange={onStatusChange}
+        />
+      </div>
+    )
+    const row = decorPartOf(getByText("conv-1"), "row")
+    unmount()
+    return row !== null
+  }
+  expect(found(true)).toBe(true)
+  expect(found(false)).toBe(false)
 })

@@ -1,0 +1,19 @@
+{
+  "codex": { "baseline": "0.180.0" },
+  "claude": {
+    "package": "@anthropic-ai/claude-agent-sdk",
+    "baseline": "0.3.358"
+  },
+  "pi": {
+    "package": "@earendil-works/pi-coding-agent",
+    "baseline": "1.11.0",
+    "ai_package": "@earendil-works/pi-ai",
+    "ai_baseline": "1.11.0"
+  },
+  "acp": { "package": "@agentclientprotocol/sdk", "baseline": "2.15.0" },
+  "dsh": {
+    "package": "@deepseek-ai/dsh-sdk-protocol",
+    "dist_tag": "next",
+    "baseline": "0.3.0-rc.4"
+  }
+}

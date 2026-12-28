@@ -17,6 +17,7 @@
 import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { AlreadyContinuedError } from "@/lib/extensions/acp-compat"
 import { TurnBusyError } from "@/lib/turn-busy"
 
 const toastError = vi.fn()
@@ -63,16 +64,27 @@ vi.mock("@/hooks/use-connection", () => ({
     setMode: vi.fn().mockResolvedValue(undefined),
     setConfigOption: vi.fn().mockResolvedValue(undefined),
     cancel: vi.fn().mockResolvedValue(undefined),
-    respondPermission: vi.fn().mockResolvedValue(undefined),
     modes: null,
     configOptions: null,
-    hasCachedSelectors: true,
     isViewer: false,
     backgroundOutstanding: 0,
     asyncTasks: [],
     remoteControl: null,
     delegatedChildren: [],
   }),
+}))
+
+const refreshed = vi.hoisted(() => ({
+  sources: vi.fn(),
+  conversation: vi.fn(),
+}))
+vi.mock("@/stores/sources-store", async (orig) => ({
+  ...(await orig<typeof import("@/stores/sources-store")>()),
+  refreshSources: refreshed.sources,
+}))
+vi.mock("@/stores/conversation-source-store", async (orig) => ({
+  ...(await orig<typeof import("@/stores/conversation-source-store")>()),
+  refreshConversationSource: refreshed.conversation,
 }))
 
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
@@ -84,12 +96,13 @@ function draft() {
   }
 }
 
-function renderLifecycle() {
+function renderLifecycle(conversationId?: number) {
   return renderHook(() =>
     useConnectionLifecycle({
       contextKey: "ctx-1",
       agentType: "claude_code",
       isActive: true,
+      conversationId,
     })
   )
 }
@@ -165,6 +178,48 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
     consoleError.mockRestore()
   })
 
+  it("raises no toast for a caller that shows the failure itself", async () => {
+    const error = { code: "http_error", message: "HTTP 413" }
+    sendPrompt.mockRejectedValue(error)
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const onSendFailed = vi.fn()
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft(), null, {
+        onSendFailed,
+        showsSendFailure: true,
+      })
+      await flush()
+    })
+
+    expect(toastError).not.toHaveBeenCalled()
+    expect(onSendFailed).toHaveBeenCalledExactlyOnceWith(error)
+    consoleError.mockRestore()
+  })
+
+  it("raises no toast when it is refused for what the conversation runs on", async () => {
+    const error = {
+      code: "source_gone",
+      message: "gone",
+      params: { instance: "claude_code@work", because: "removed" },
+    }
+    sendPrompt.mockRejectedValue(error)
+    const onSendFailed = vi.fn()
+
+    const { result } = renderLifecycle(5)
+    await act(async () => {
+      result.current.handleSend(draft(), null, { onSendFailed })
+      await flush()
+    })
+
+    expect(toastError).not.toHaveBeenCalled()
+    expect(onSendFailed).toHaveBeenCalledExactlyOnceWith(error)
+    // What the composer says of it is read again.
+    expect(refreshed.sources).toHaveBeenCalledWith("claude_code")
+    expect(refreshed.conversation).toHaveBeenCalledWith(5)
+  })
+
   it("routes TurnBusyError to onTurnInProgress with no toast and no onSendFailed", async () => {
     sendPrompt.mockRejectedValue(new TurnBusyError())
     const onTurnInProgress = vi.fn()
@@ -180,6 +235,30 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
     })
 
     expect(onTurnInProgress).toHaveBeenCalledTimes(1)
+    expect(onSendFailed).not.toHaveBeenCalled()
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("is no failure when somebody else continued the cut-off turn first", async () => {
+    sendPrompt.mockRejectedValue(new AlreadyContinuedError())
+    const onAlreadyContinued = vi.fn()
+    const onSendFailed = vi.fn()
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft(), null, {
+        continuesCutOff: true,
+        onAlreadyContinued,
+        onSendFailed,
+      })
+      await flush()
+    })
+
+    expect(sendPrompt).toHaveBeenCalledWith(
+      draft().blocks,
+      expect.objectContaining({ continuesCutOff: true })
+    )
+    expect(onAlreadyContinued).toHaveBeenCalledTimes(1)
     expect(onSendFailed).not.toHaveBeenCalled()
     expect(toastError).not.toHaveBeenCalled()
   })

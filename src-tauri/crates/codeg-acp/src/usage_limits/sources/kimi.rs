@@ -28,7 +28,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_OAUTH_HOST: &str = "https://auth.kimi.com";
 const DEFAULT_BASE_URL: &str = "https://api.kimi.com/coding/v1";
 /// The provider Kimi Code's own sign-in feeds (`[providers."managed:kimi-code"]`).
-const MANAGED_PROVIDER: &str = "managed:kimi-code";
+pub(crate) const MANAGED_PROVIDER: &str = "managed:kimi-code";
 /// The gate token codeg seeds for an API-key setup (`commands::acp`,
 /// `seed_kimi_synthetic_credential_at`). It is never a login and never sent.
 const SYNTHETIC_ACCESS_TOKEN: &str = "codeg-local-gate";
@@ -340,6 +340,19 @@ async fn current_login(
         }
     }
     Ok(pick_login(found))
+}
+
+/// Whether a sign-in the CLI would use is stored at `location`; the variable
+/// (or `config.toml`) that sends its traffic elsewhere as the error.
+pub(crate) fn has_login(
+    location: &KimiLocation,
+    config_toml: Option<&str>,
+) -> Result<bool, String> {
+    let deployments = resolve_deployments(location, config_toml)?;
+    Ok(deployments.iter().any(|deployment| {
+        std::fs::read_to_string(location.slot_path(deployment))
+            .is_ok_and(|raw| parse_credentials(&raw).is_some())
+    }))
 }
 
 /// The fingerprint of the login at `location` now.

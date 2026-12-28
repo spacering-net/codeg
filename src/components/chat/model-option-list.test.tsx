@@ -59,6 +59,7 @@ vi.mock("@/components/ui/scroll-area", () => ({
 }))
 
 import { ModelOptionList } from "./model-option-list"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 import type { ModelOptionGroup } from "@/lib/model-config-groups"
 
 const GROUPS: ModelOptionGroup[] = [
@@ -192,9 +193,9 @@ describe("ModelOptionList", () => {
   it("opens with the cursor on the current value, not the first row", () => {
     const { onSelect } = renderList({ currentValue: "openai/gpt-4o" })
     const input = screen.getByRole("combobox")
-    expect(input.getAttribute("aria-activedescendant")).toBe(
-      screen.getByRole("option", { name: /gpt-4o/ }).id
-    )
+    const cursor = screen.getByRole("option", { name: /gpt-4o/ })
+    expect(input.getAttribute("aria-activedescendant")).toBe(cursor.id)
+    expect(decorPartOf(cursor, "menuItem", "active")).toBe(cursor)
     // Enter right away keeps the current model instead of jumping to the top.
     fireEvent.keyDown(input, { key: "Enter" })
     expect(onSelect).toHaveBeenCalledWith("openai/gpt-4o")

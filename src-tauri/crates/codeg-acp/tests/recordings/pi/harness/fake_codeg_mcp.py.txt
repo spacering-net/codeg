@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Tiny stdio MCP server standing in for codeg-mcp in Pi live checks.
+
+Newline-delimited JSON-RPC 2.0 on stdin/stdout, stdlib only. Exposes two
+tools with codeg-mcp's real names so Pi declares them as mcp__codeg__<name>.
+"""
+import json
+import sys
+
+TOOLS = [
+    {
+        "name": "get_session_info",
+        "description": "Return information about the current Codeg session.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "check_user_feedback",
+        "description": "Return pending user feedback for the current Codeg session.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+]
+
+
+def reply(msg_id, result=None, error=None):
+    out = {"jsonrpc": "2.0", "id": msg_id}
+    if error is not None:
+        out["error"] = error
+    else:
+        out["result"] = result
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+
+
+def main():
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            continue
+        method = msg.get("method")
+        msg_id = msg.get("id")
+        if msg_id is None:
+            continue  # notifications (initialized, cancelled, ...)
+        if method == "initialize":
+            params = msg.get("params") or {}
+            reply(msg_id, {
+                "protocolVersion": params.get("protocolVersion", "2025-06-18"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "codeg-fake", "version": "0.0.1"},
+            })
+        elif method == "ping":
+            reply(msg_id, {})
+        elif method == "tools/list":
+            reply(msg_id, {"tools": TOOLS})
+        elif method == "tools/call":
+            name = (msg.get("params") or {}).get("name")
+            if name == "get_session_info":
+                text = json.dumps({"ok": "codeg-session-ok", "agent": "pi"})
+            elif name == "check_user_feedback":
+                text = json.dumps({"feedback": []})
+            else:
+                reply(msg_id, error={"code": -32602, "message": "unknown tool %s" % name})
+                continue
+            reply(msg_id, {"content": [{"type": "text", "text": text}], "isError": False})
+        else:
+            reply(msg_id, error={"code": -32601, "message": "method not found: %s" % method})
+
+
+if __name__ == "__main__":
+    main()

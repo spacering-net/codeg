@@ -49,12 +49,17 @@ import {
   type DelegationContextValue,
 } from "@/contexts/delegation-context"
 import enMessages from "@/i18n/messages/en.json"
-import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import {
+  adaptTimelineTurn,
+  type AdaptedContentPart,
+} from "@/lib/adapters/ai-elements-adapter"
+import type { Item } from "@/lib/agent-contract"
 import { parseInput as parseDelegationInput } from "@/lib/delegation-card"
 import {
-  inferLiveToolName,
   normalizeToolName,
+  toolRenderName,
 } from "@/lib/tool-call-normalization"
+import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 
 // The delegation row reads its binding from the delegation provider and the
 // child's live state from the connections store; outside the workspace tree
@@ -91,29 +96,64 @@ function renderParts(parts: AdaptedContentPart[]) {
   return result
 }
 
+/** The parts a turn holding these items draws, adapted the way the message
+ *  list adapts it. */
+function partsOf(items: Item[]): AdaptedContentPart[] {
+  const view: TimelineTurnView = {
+    key: "t1",
+    turn: { turn_id: "t1", attempt: 1 },
+    items,
+    live: false,
+  }
+  return adaptTimelineTurn(view, {
+    text: {
+      attachedResources: "Attached resources",
+      toolCallFailed: "Tool call failed",
+      pageHandoffName: () => "page",
+    },
+  }).flatMap((message) => message.content)
+}
+
 const BUILD_OUTPUT =
   "$ next build\n⚠ Warning: Next.js inferred your workspace root\n▲ Next.js 16.1.7\n"
 
 describe("Antigravity run_command renders as a terminal", () => {
+  /** agy's terminal call as the transcript holds it: the tool's own name,
+   *  its argument envelope verbatim, and the `shell` family the backend
+   *  gave it. */
+  const terminalCall = (
+    name: string,
+    input: Record<string, unknown>,
+    output: string
+  ): Item => ({
+    id: "call_3080861",
+    turn_id: "t1",
+    type: "tool_call",
+    status: "completed",
+    name,
+    canonical: "shell",
+    input,
+    output,
+  })
+
   it("reads the trajectory's PascalCase arguments", () => {
     // What `parsers/antigravity.rs` stores: the tool's own name plus the
     // model's argument envelope, verbatim.
-    const { container } = renderParts([
-      {
-        type: "tool-call",
-        toolCallId: "call_3080861",
-        toolName: "run_command",
-        input: JSON.stringify({
-          CommandLine: "pnpm build",
-          Cwd: "/Users/x/work/my-app",
-          WaitMsBeforeAsync: 10000,
-          toolAction: "Running pnpm build",
-          toolSummary: "Build project",
-        }),
-        state: "output-available",
-        output: `$ pnpm build\n${BUILD_OUTPUT}`,
-      },
-    ])
+    const { container } = renderParts(
+      partsOf([
+        terminalCall(
+          "run_command",
+          {
+            CommandLine: "pnpm build",
+            Cwd: "/Users/x/work/my-app",
+            WaitMsBeforeAsync: 10000,
+            toolAction: "Running pnpm build",
+            toolSummary: "Build project",
+          },
+          `$ pnpm build\n${BUILD_OUTPUT}`
+        ),
+      ])
+    )
 
     expect(screen.getByText("pnpm build")).toBeInTheDocument()
     expect(container.textContent).toContain("Next.js 16.1.7")
@@ -128,26 +168,25 @@ describe("Antigravity run_command renders as a terminal", () => {
     // The live shape: `command_line`/`working_dir` in, and the six-key
     // camelCase+snake_case result dict `_exec_tool_raw_output` builds out
     // (the duplicate keys are upstream's, "needed for Jetbrains").
-    const { container } = renderParts([
-      {
-        type: "tool-call",
-        toolCallId: "call_3080861",
-        toolName: "bash",
-        input: JSON.stringify({
-          command_line: "pnpm build",
-          working_dir: "/Users/x/work/my-app",
-        }),
-        state: "output-available",
-        output: JSON.stringify({
-          commandLine: "pnpm build",
-          workingDir: "/Users/x/work/my-app",
-          exitCode: 0,
-          exit_code: 0,
-          combinedOutput: BUILD_OUTPUT,
-          formatted_output: BUILD_OUTPUT,
-        }),
-      },
-    ])
+    const { container } = renderParts(
+      partsOf([
+        terminalCall(
+          "bash",
+          {
+            command_line: "pnpm build",
+            working_dir: "/Users/x/work/my-app",
+          },
+          JSON.stringify({
+            commandLine: "pnpm build",
+            workingDir: "/Users/x/work/my-app",
+            exitCode: 0,
+            exit_code: 0,
+            combinedOutput: BUILD_OUTPUT,
+            formatted_output: BUILD_OUTPUT,
+          })
+        ),
+      ])
+    )
 
     expect(screen.getByText("pnpm build")).toBeInTheDocument()
     expect(container.textContent).toContain("Next.js 16.1.7")
@@ -158,11 +197,11 @@ describe("Antigravity run_command renders as a terminal", () => {
 })
 
 describe("Antigravity file tools render as edits, not sub-agents", () => {
-  // agy 1.5.20's live edit_file as the backend forwards it: agy's own title
-  // and `{}` rawOutput, the PascalCase arguments rewritten into the Edit
-  // card's keys (`canonical_file_tool_input`). In a checkout whose path has
-  // an `agent` segment it used to render as a "Sub-agent starting…" card
-  // with `{}` under it.
+  // agy 1.5.20's live edit_file as the transcript carries it: agy's own title
+  // and `{}` output, the PascalCase arguments rewritten into the Edit card's
+  // keys (`canonical_file_tool_input`), and the `edit` family the backend
+  // gave it. In a checkout whose path has an `agent` segment it used to
+  // render as a "Sub-agent starting…" card with `{}` under it.
   const PATH = "/Users/x/work/weiquan-agent/app/providers/deepseek.py"
   const TITLE = "File weiquan-agent/app/providers/deepseek.py"
   const INPUT = JSON.stringify({
@@ -176,11 +215,14 @@ describe("Antigravity file tools render as edits, not sub-agents", () => {
       {
         type: "tool-call",
         toolCallId: "18f2eaf5-fbbe-4dd2-ae32-464f555f6fe4",
-        toolName: inferLiveToolName({
-          title: TITLE,
-          kind: "edit",
-          rawInput: INPUT,
+        toolName: toolRenderName({
+          name: "edit_file",
+          canonical: "edit",
+          input: INPUT,
         }),
+        nativeName: "edit_file",
+        canonical: "edit",
+        displayTitle: TITLE,
         input: INPUT,
         state: "output-available",
         output: "{}",
@@ -199,11 +241,14 @@ describe("Antigravity file tools render as edits, not sub-agents", () => {
       {
         type: "tool-call",
         toolCallId: "18f2eaf5-fbbe-4dd2-ae32-464f555f6fe4",
-        toolName: inferLiveToolName({
-          title: TITLE,
-          kind: "edit",
-          rawInput: "{}",
+        toolName: toolRenderName({
+          name: "edit_file",
+          canonical: "edit",
+          input: "{}",
         }),
+        nativeName: "edit_file",
+        canonical: "edit",
+        displayTitle: TITLE,
         input: "{}",
         state: "output-available",
         output: "{}",

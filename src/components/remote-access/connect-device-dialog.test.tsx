@@ -132,6 +132,7 @@ function relayStatus(overrides: Partial<RelayStatus> = {}): RelayStatus {
     srn: { signedIn: true, needsScope: false, displayName: "me" },
     links: [link()],
     maxOwnRelays: 5,
+    useProxy: true,
     clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,
@@ -853,7 +854,9 @@ describe("ConnectDeviceDialog", () => {
       await act(async () =>
         emit("direct-pairing://approval-requested", directApproval("d"))
       )
-      expect(relayApi.startDirectPairing).toHaveBeenLastCalledWith(holder, 1)
+      await waitFor(() =>
+        expect(relayApi.startDirectPairing).toHaveBeenLastCalledWith(holder, 1)
+      )
     })
 
     it("does not hold a code while direct access is off", async () => {

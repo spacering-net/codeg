@@ -64,6 +64,10 @@ describe("drawer on the phone", () => {
         ?.hasAttribute("data-base-ui-swipe-ignore")
     ).toBe(false)
     expect(el.querySelector("[data-slot=drawer-swipe-handle]")).not.toBeNull()
+    // A drag that starts on an icon scrolls the list the icon is in.
+    expect(el.querySelector("[data-slot=drawer-content]")?.className).toContain(
+      "[&_svg]:pointer-events-none"
+    )
   })
 
   it("leaves the desktop's drawers as they are", async () => {

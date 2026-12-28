@@ -10,8 +10,7 @@
 //! rendered above the composer — the SAME shape as the `ask_user_question` bridge
 //! ([`crate::acp::question`]) and the permission dialog: a pending request is
 //! captured onto [`crate::acp::session_state::SessionState`] (in-memory, turn
-//! scoped, carried on `to_snapshot()` so a mid-turn attach re-renders the card),
-//! and the blocked ext request is answered once the user picks an action.
+//! scoped), and the blocked ext request is answered once the user picks an action.
 //!
 //! Three outcomes exist (per Grok's binary + `~/.grok/docs/user-guide/19-plan-mode.md`):
 //!   * **Approve** — leave plan mode and start implementing.
@@ -58,11 +57,8 @@ pub const MAX_PLAN_MARKDOWN_CHARS: usize = 262_144;
 pub const MAX_FEEDBACK_CHARS: usize = 16_384;
 
 /// The pending (awaiting-decision) plan approval stored on
-/// `SessionState.pending_plan_approval` and carried on `to_snapshot()` so a
-/// client attaching mid-turn (cold attach, reconnect, another window) re-renders
-/// the approval card even though the one-shot `PlanApprovalRequest` event won't
-/// replay for it. At most one is pending per connection (the agent is blocked in
-/// its `exit_plan_mode` tool call).
+/// `SessionState.pending_plan_approval`. At most one is pending per connection
+/// (the agent is blocked in its `exit_plan_mode` tool call).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingPlanApprovalState {
     /// Backend-minted correlation key for the answer (NOT Grok's toolCallId).

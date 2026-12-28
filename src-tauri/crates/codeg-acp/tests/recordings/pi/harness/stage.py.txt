@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Stage raw runs into the recordings layout and write case.md files.
+
+Output: /NDLIVE/staged/<ver>/<case>/ (raw paths; scrub.py
+runs afterwards). Usage: python3 -I stage.py
+"""
+import ast
+import json
+import os
+import re
+import shutil
+
+ROOT = "/NDLIVE"
+RUNS = ROOT + "/runs"
+OUT = ROOT + "/staged"
+
+ENV_NOTE = ("Every process was launched with a clean environment (no inherited variables). "
+            "`PI_CODING_AGENT_DIR` points at a disposable agent dir holding a copy of a static "
+            "`api_key` auth entry, the provider's `models.json` and a minimal `settings.json` "
+            "(`defaultProvider`, `defaultModel` = `gpt-5.6-sol`, `defaultThinkingLevel` = `off`). "
+            "Proxy variables were passed through. The gateway is an `openai-responses` provider "
+            "named `gs`; its URL is scrubbed to `https://gateway.invalid`.")
+
+WIRE_NOTE = ("`wire*.ndjson`: one record per line, `{seq, ts_ms, dir, line}`; `dir` is `c2a` "
+             "(client to Pi, stdin), `a2c` (Pi stdout) or `stderr`; `ts_ms` counts from the case "
+             "start and is shared by all wire files of the case. Closing stdin is not a frame; "
+             "the time it happened is listed under Exits. The driver, the test extensions and the "
+             "MCP stand-in are in `../../harness/` (`.txt` suffix so repo tooling ignores them).")
+
+D = {}
+
+
+def case(ver, name, title, steps, look, files=None):
+    D[(ver, name)] = {"title": title, "steps": steps, "look": look, "files": files}
+
+
+for v in ("1.10.0", "1.5.1"):
+    case(v, "resume", "Resume an existing conversation by absolute path",
+         ["`seed` process: new session with `--session-dir <D> --session-id <uuid>`; `get_state` "
+          "(file not yet on disk); one prompt; `get_state`; close stdin.",
+          "`main` process: `--session-dir <D> --session <abs file>`; `get_state`; one prompt; "
+          "`get_state`; close stdin."],
+         ["`get_state.sessionFile`/`sessionId`/`model` in `main` equal the seed's (no new file; "
+          "the same file grows from 6 to 8 lines).",
+          "The resumed process appends no new `system` message when the prompt and tools are unchanged.",
+          "Every `prompt` carries `streamingBehavior` (§16.4); it is ignored while idle."])
+    case(v, "fork", "RPC `fork`/`get_tree` and a fresh-process `--fork <file> --session-id <uuid>`",
+         ["`main`: new session, prompts `alpha` and `beta`; `get_fork_messages`; `get_tree`; "
+          "`fork{entryId}` on the `beta` user entry; `get_state`; `get_tree`; close stdin.",
+          "`fresh-fork`: `--session-dir <D> --fork <seed file> --session-id <uuid2>`; `get_state`; "
+          "prompt `gamma`; `get_state`; close stdin."],
+         ["RPC `fork` returns `{text, cancelled:false}`, rebinds to a new file in `--session-dir` "
+          "whose header id is a fresh UUIDv7 and has `parentSession`; it holds the branch before "
+          "the forked user message.",
+          "`--fork` + `--session-id` gives exactly `<uuid2>`, copies the whole active branch, "
+          "keeps `parentSession`, and emits no stderr warning.",
+          "Entry ids are copied unchanged into forks, so the same entry id exists in several files."])
+    case(v, "interrupted-stream", "Stop mid-stream with `clear_queue` then `abort`",
+         ["One process; prompt that streams a long answer; after the first text delta: "
+          "`clear_queue`, `abort`; `get_state`; close stdin."],
+         ["`agent_settled{aborted:true}`; the last assistant `message_end` has `stopReason:\"aborted\"` "
+          "**and** an `errorMessage` (\"stream ended before a terminal response event\").",
+          "The partial assistant text is persisted in the transcript with `stopReason:\"aborted\"`.",
+          "`abort`'s response arrives after `agent_settled`."])
+    case(v, "shutdown-mid-stream", "Close stdin (the only trigger) while the model is streaming",
+         ["One process; long streaming prompt; after the first delta close stdin; wait for exit."],
+         ["Pi exits with rc 0 within tens of ms; **no** `agent_end`/`agent_settled` is emitted on stdout.",
+          "The transcript still gets the partial assistant message with `stopReason:\"aborted\"`."])
+    case(v, "auth-login", "`pi auth login` in a PTY (aborted before entering anything)",
+         ["PTY `pi auth login --help` (wire.ndjson).",
+          "PTY `pi auth login anthropic --no-browser`; wait 8 s; send Ctrl-C (wire.anthropic-no-browser.ndjson).",
+          "PTY `pi auth login` with no provider (wire.no-provider.ndjson).",
+          "1.10.0 only: PTY `pi auth login anthropic` without `--no-browser` (this opens the system browser once; "
+          "wire.anthropic-browser-flag-absent.ndjson).",
+          "Not recorded as wire: the same command with piped stdio prints "
+          "`\"pi auth login <provider> [--api-key] [--no-browser]\" requires an interactive terminal` and exits 1; "
+          "`pi auth check --provider gs --json --no-refresh` prints `{\"status\":\"ready\",\"provider\":\"gs\",\"authType\":\"api_key\"}` and exits 0."],
+         ["In PTY wires `a2c` lines are raw terminal text (ANSI kept) and `c2a` are keystrokes.",
+          "`--no-browser` for Anthropic picks \"Copy code login (headless)\" and prompts "
+          "`Paste the code Anthropic shows after you sign in: (code#state):`; Ctrl-C prints `Login cancelled.` and exits 1.",
+          "OAuth `state`/`code_challenge` values are redacted.",
+          "An aborted login leaves `auth.json` = `{}` and `models-store.json` = `{}` in the agent dir."])
+
+V = "1.10.0"
+case(V, "repeated-prompt", "The same prompt text twice in one session",
+     ["One process; prompt `Reply with exactly: ok` twice; `get_state`; close stdin."],
+     ["Two user entries with identical text and distinct entry ids / timestamps."])
+case(V, "permission", "One approval request answered (extension `confirm`)",
+     ["One process with `-e codeg-ext.ts` and `CODEG_LIVE_PERMISSION=1`: the extension's `tool_call` "
+      "hook calls `ctx.ui.confirm(\"__codeg_permission__\", <JSON payload with nonce>)`; the client "
+      "answers `{confirmed:true}`; the bash tool runs; the turn completes."],
+     ["`extension_ui_request{method:\"confirm\"}` arrives **after** `tool_execution_start` for that call "
+      "(the `tool_call` hook runs inside tool execution) and before any `tool_execution_update`; the payload's "
+      "`toolCallId` is the composite `call_…|fc_…` id.",
+      "Pi has no native approvals; this is the only approval path (R3)."])
+case(V, "failure", "A turn that fails: invalid API key (HTTP 401)",
+     ["Separate disposable agent dir whose `gs` key is a bogus value; one prompt; close stdin."],
+     ["`prompt` is accepted (`disposition:\"started\"`); the failure only appears as the assistant "
+      "`message_end` with `stopReason:\"error\"`, `errorMessage:\"gs API error (401): {…INVALID_API_KEY…}\"`, "
+      "then `agent_settled{aborted:false}`. No `auto_retry_*` events.",
+      "User message and error assistant message are both persisted."])
+case(V, "failure-invalid-model", "A turn that fails: model declared in models.json but rejected by the gateway (404)",
+     ["Agent dir whose default model is `gpt-5.5` (declared locally, not served by the gateway); "
+      "`set_model` to an unknown id; one prompt; close stdin."],
+     ["`set_model` to a model not in the catalog fails synchronously: `Model not found: gs/definitely-not-in-catalog`.",
+      "The turn fails with `stopReason:\"error\"`, `errorMessage:\"gs API error (404): {…model_not_found…}\"`; no retries."])
+case(V, "bash-execution", "User shell command (`bash` RPC) persisted as a `bashExecution` message",
+     ["`bash{command:\"echo codeg-bash-ok\"}`; `bash{command:\"echo excluded-output\", excludeFromContext:true}`; "
+      "a prompt asking what the first command printed; close stdin."],
+     ["Transcript: two `{type:\"message\", message:{role:\"bashExecution\", command, output, exitCode, cancelled, truncated[, excludeFromContext]}}` "
+      "entries, written **before** the first `system` message (the M0 parser fix).",
+      "Each `bash` streams one `bash_execution_update` (carrying the command's request id) before its response; "
+      "the response carries the full output."])
+case(V, "compact", "Manual `compact` RPC",
+     ["Agent dir with `compaction.keepRecentTokens: 1`; prompts `one`, `two`; `compact`; `get_state`; prompt `three`."],
+     ["`compaction_start{reason:\"manual\"}` / `compaction_end{aborted:false, willRetry:false}`; the response has "
+      "`summary, firstKeptEntryId, tokensBefore, estimatedTokensAfter, usage, details`.",
+      "Transcript `compaction` entry; the next prompt's context starts from it."])
+case(V, "compact-nothing-to-compact", "Manual `compact` on a tiny session (default settings)",
+     ["One prompt; `compact`; `get_state`; one more prompt."],
+     ["`compact` fails with `Nothing to compact (session too small)`; `compaction_end` carries "
+      "`errorMessage:\"Compaction failed: …\"`."])
+case(V, "extension", "Codeg-style `-e` extension: MCP server registered with `exposure:\"direct\"` plus dialogs",
+     ["`-e codeg-ext.ts` (imports runtime values from `@earendil-works/pi-coding-agent` and `typebox`; registers "
+      "tool `codeg_ping`, MCP server `codeg` = a stdlib Python stand-in for codeg-mcp with tools "
+      "`get_session_info`/`check_user_feedback`, commands `/codeg-tools` and `/codeg-ui`).",
+      "`get_state`, `get_commands`; `/codeg-tools` (reports `pi.getActiveTools()` via notify); `/codeg-ui` "
+      "(select → `beta`, input → `typed-text`, editor → `edited-text`, confirm → `false`, setStatus, notify); "
+      "a prompt that calls `mcp__codeg__get_session_info`."],
+     ["Active tools include `mcp__codeg__get_session_info` and `mcp__codeg__check_user_feedback`; the model calls one.",
+      "Extension commands return `disposition:\"handled\"` after their dialogs finish.",
+      "stderr: `Warning: No project session found with id '<uuid>'; creating a new session with that id.` "
+      "is printed for every new `--session-id`."])
+case(V, "standalone-extension-load", "Standalone (Bun-compiled) binary loads a `-e` TypeScript extension",
+     ["Release asset `pi-darwin-arm64.tar.gz` (SHA-256 checked against the release `SHA256SUMS`); "
+      "`--mode rpc --no-session -e codeg-ext.ts` with `PI_OFFLINE=1`; `get_state`, `get_commands`, "
+      "`/codeg-tools`, `/codeg-ui`; no model call."],
+     ["`session_start` notify reports `runtimeImports=true` (host modules resolved through the binary's virtual modules).",
+      "MCP tools from `registerMcpServer` are active in the standalone build too."])
+case(V, "streaming-behavior", "`streamingBehavior` on `prompt` while idle and while streaming",
+     ["Idle prompt with `streamingBehavior:\"steer\"`; long streaming prompt; while streaming: prompt without "
+      "`streamingBehavior`, prompt with `followUp`, prompt with `steer`; `clear_queue`; `abort`."],
+     ["Idle + `steer` → `disposition:\"started\"` (ignored when idle).",
+      "Busy without it → `success:false`, `Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.`",
+      "Busy with it → `disposition:\"queued\"` + `queue_update`; `clear_queue` returns both texts; nothing runs after `abort`."])
+case(V, "stop-during-tool", "Stop (`clear_queue` + `abort`) while a bash tool is running",
+     ["Prompt that runs `sleep 8; echo done`; after `tool_execution_start`: `clear_queue`, `abort`."],
+     ["`tool_execution_end{isError:true}` with `Command aborted`; then Pi emits a synthetic empty assistant "
+      "message `stopReason:\"aborted\"`, `errorMessage:\"This operation was aborted\"`; `agent_settled{aborted:true}`.",
+      "So on 1.10.0 the last assistant stopReason is `aborted`, not `toolUse`."])
+case(V, "shutdown-during-tool", "Close stdin while a bash tool is running",
+     ["Prompt that runs `sleep 20; echo done`; after `tool_execution_start` close stdin."],
+     ["Exit within tens of ms, rc 0, no stdout events after the close; the transcript gets the toolResult "
+      "(`Command aborted`, `isError:true`) and an empty aborted assistant message."])
+case(V, "pi-acp-era-resume", "Native resume of a pi-acp-era conversation (synthetic file) with the Codeg extension",
+     ["`transcript/main-input/` is a synthetic session in pi-acp's shape: default per-cwd folder, header id = filename "
+      "uuid, a `system` message declaring only `read,bash,edit,write`, a user message in pi-acp's prompt form "
+      "(`[Context] file://…`), an assistant reply, a pi-acp auto-title `session_info`.",
+      "`main`: `--session-dir <D> --session <file> -e codeg-ext.ts`; `get_state`; `/codeg-tools`; a prompt calling "
+      "`mcp__codeg__get_session_info`. `transcript/main/` is the file afterwards.",
+      "`removed-codeg`: same, but the input transcript added and then removed `mcp__codeg__get_session_info` "
+      "(`toolsRemoved`); only `get_state` + `/codeg-tools`, no model call."],
+     ["After resume the active tools include `mcp__codeg__*` in both variants (even after an explicit `toolsRemoved`).",
+      "On the first request Pi appends a `system` patch: `toolsAdded` = full new loadout incl. `mcp__codeg__*`, "
+      "`toolsRemoved` = the old built-ins; the call succeeds.",
+      "Pi appends a `thinking_level_change` on resume when the file has none; no `model_change` (model came from the last assistant message)."])
+case(V, "p1-other-agent-dir", "R8 P1: resume by path under a different `PI_CODING_AGENT_DIR`",
+     ["`main`: instance B (own agent dir, own `--session-dir <D_B>`) opens A's file with `--session <A path>`; one prompt.",
+      "`transplant`: A's file copied into `<D_B>`; B resumes the copy with `--session <copy>`; one prompt."],
+     ["(i) `get_state.sessionFile` stays A's path and B **appends to A's file** (8 → 10 lines); `<D_B>` is not created.",
+      "(ii) the copy resumes with the same header id; A's file is untouched. `transcript/A` and `transcript/B` hold the two files."])
+case(V, "p4-shared-session-dir", "R8 P4: B keeps its own agent dir but shares A's session dir",
+     ["`main`: B with `PI_CODING_AGENT_SESSION_DIR=<D_A>` and `--session-dir <D_A>` starts a new session; one prompt.",
+      "`b-resume-a`: B resumes a session A created, from `<D_A>`; one prompt.",
+      "`a-resume-b`: A resumes B's new session; `get_entries`; no prompt."],
+     ["B's new file lands in `<D_A>`; B's agent dir gets no new session file; A reads B's session and vice versa.",
+      "Auth, settings and trust stay in each instance's own agent dir."])
+case(V, "resume-model-fallback", "Resume when the session's provider no longer exists (provider renamed `gs` → `gs2`)",
+     ["A copy of the `resume` session placed in an agent dir whose only provider is `gs2` (same endpoint and key); "
+      "`get_state`; one prompt."],
+     ["stderr `Warning: Could not restore model gs/gpt-5.6-sol. Using gs2/gpt-5.6-sol`; `get_state.model` = `gs2/gpt-5.6-sol`.",
+      "Pi appends **no** `model_change` entry: only a `system` patch of the `model` section, and the new assistant "
+      "message names `provider:\"gs2\"`."])
+case(V, "stderr-diagnostics", "stderr `Warning:`/`Error:` lines (no model calls)",
+     ["`main`: `enabledModels: [\"no-such-model-*\"]`.",
+      "`broken-models-json`: an extra provider entry that fails the models.json schema.",
+      "`missing-extension`: `-e` pointing at a file that does not exist."],
+     ["Unmatched `enabledModels` → one `Warning:` line; Pi runs normally.",
+      "Invalid models.json → multi-line warning (indented continuation lines, a blank line, `File: …`) and **all** "
+      "custom providers dropped: `get_state.model` = `unknown/unknown`, no available models.",
+      "Missing `-e` extension → `Error: Failed to load extension …` + `Hint: …` and **exit 1 before any stdout record**."])
+case(V, "trust-undecided", "No trust flag in an undecided folder with `.pi/settings.json` + `.pi/extensions/`",
+     ["Folder with `.pi/settings.json` (`steeringMode`/`followUpMode` = `all`) and a project extension registering "
+      "`/proj-cmd`. Six processes (`--no-session`, no model calls): no flag (`main`), `--approve`, `--no-approve`, "
+      "saved `true` in trust.json + no flag, saved `false` + no flag, saved `false` + `--approve`."],
+     ["No flag + undecided: first response in ~0.2 s, no hang, no stderr, project settings and extension **not** loaded.",
+      "Saved decisions are honoured without a flag; `--approve` overrides a saved `false`.",
+      "RPC never writes trust.json."])
+case(V, "trust-extension-prompt", "Can a CLI `-e` extension ask the trust question over RPC?",
+     ["`-e trust-ext.ts` whose `project_trust` handler asks `ctx.ui.select` with the five native options when `ctx.hasUI`."],
+     ["No `extension_ui_request` is ever emitted: in RPC the trust context has `hasUI:false` "
+      "(`dist/main.js:693`), so the handler returns `undecided` and the folder stays untrusted."])
+
+
+def spawns(notes):
+    out = []
+    for line in notes.get("steps", []):
+        m = re.search(r"spawn (\S+): argv=(\[.*?\]) cwd=(\S+) env_names=(\[.*\])$", line)
+        if m:
+            out.append((m.group(1), ast.literal_eval(m.group(2)), m.group(3), ast.literal_eval(m.group(4))))
+    return out
+
+
+def write_case_md(dst, ver, name, notes):
+    d = D[(ver, name)]
+    lines = ["# Pi %s — %s" % (ver, d["title"]), ""]
+    cli = "Pi %s (`@earendil-works/pi-coding-agent`, npm)" % ver
+    if name == "standalone-extension-load":
+        cli = "Pi 1.10.0 standalone release binary `pi-darwin-arm64`"
+    lines += ["- CLI: " + cli, "- Model: `gs/gpt-5.6-sol`, thinking `off` (unless a step says otherwise)", ""]
+    lines += ["## Environment", "", ENV_NOTE, ""]
+    sp = spawns(notes)
+    if sp:
+        lines += ["## Processes", ""]
+        for label, argv, cwd, env in sp:
+            wire = "wire.ndjson" if label == "main" else "wire.%s.ndjson" % label
+            lines.append("- `%s` → `%s`" % (label, wire))
+            lines.append("  - argv: `pi %s`" % " ".join(argv))
+            lines.append("  - cwd: `%s`" % cwd)
+            lines.append("  - env names: %s" % ", ".join("`%s`" % e for e in env))
+        lines.append("")
+    lines += ["## Steps", ""] + ["%d. %s" % (i + 1, s) for i, s in enumerate(d["steps"])] + [""]
+    lines += ["## What to look at", ""] + ["- " + s for s in d["look"]] + [""]
+    ex = notes.get("exits")
+    if ex:
+        lines += ["## Exits (stdin closed, no signal)", ""]
+        for label, e in ex.items():
+            lines.append("- `%s`: rc %s, %.3f s after stdin close, SIGKILL needed: %s, process group left: %s" % (
+                label, e["rc"], e["seconds_after_stdin_close"], e["sigkill"], e["group_alive_after_leader_exit"]))
+        lines.append("")
+    lines += ["## Files", "", WIRE_NOTE,
+              "`transcript/`: the session files Pi wrote (copied after the case), byte-exact apart from scrubbing.", ""]
+    with open(os.path.join(dst, "case.md"), "w") as f:
+        f.write("\n".join(lines))
+
+
+def main():
+    if os.path.exists(OUT):
+        shutil.rmtree(OUT)
+    plan = []
+    for ver in ("1.10.0", "1.5.1"):
+        for name in sorted(os.listdir(os.path.join(RUNS, ver))):
+            plan.append((os.path.join(RUNS, ver, name), ver, name))
+    plan.append((os.path.join(RUNS, "standalone-1.10.0", "extension-load"), "1.10.0", "standalone-extension-load"))
+    for src, ver, name in plan:
+        if (ver, name) not in D:
+            raise SystemExit("no description for %s/%s" % (ver, name))
+        dst = os.path.join(OUT, ver, name)
+        os.makedirs(dst)
+        for fn in os.listdir(src):
+            p = os.path.join(src, fn)
+            if fn.startswith("wire") and fn.endswith(".ndjson"):
+                shutil.copy2(p, dst)
+            elif fn == "transcript" and os.listdir(p):
+                shutil.copytree(p, os.path.join(dst, "transcript"))
+        notes = json.load(open(os.path.join(src, "notes.json")))
+        write_case_md(dst, ver, name, notes)
+    h = os.path.join(OUT, "harness")
+    os.makedirs(h)
+    for rel in ("pilive.py", "stage.py", "fake_codeg_mcp.py", "ext/codeg-ext.ts", "ext/trust-ext.ts"):
+        shutil.copy2(os.path.join(ROOT, "tools", rel), os.path.join(h, os.path.basename(rel) + ".txt"))
+    print("staged %d cases" % len(plan))
+
+
+if __name__ == "__main__":
+    main()

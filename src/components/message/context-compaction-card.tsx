@@ -1,26 +1,21 @@
 "use client"
 
 /**
- * codex-acp #288 (v1.1.3+): the context-compaction lifecycle arrives as an ACP
- * `tool_call` tagged with `_meta.contextCompaction` — NOT under the `codex`
- * namespace, unlike codex's other `_meta` extensions. Through 1.2.x the tag is
- * the boolean `true`; 1.3.0 (#396) replaces it with the versioned object
- * `{version: 1, …}` on a claude-aligned lifecycle (kind "think", title
- * "Compact conversation", in_progress → completed sharing one `toolCallId`)
- * whose schema reserves optional `trigger`/`preTokens`/`postTokens`/
- * `durationMs`/`error` fields — 1.3.0 emits none of them yet. Grok's
- * `auto_compact_completed` bridge keeps synthesizing the boolean shape with
- * top-level `tokensBefore`/`tokensAfter`, so the delta label reads both
- * namings.
- *
- * claude-agent-acp 0.75.0 (#991) adopted the same versioned shape and is the
- * first adapter to fill every reserved field, so this card's full label —
- * counts, duration and trigger together — is only reachable there today.
+ * A context compaction reaches the transcript as an `unmodelled` item: its
+ * frame is the compaction's own name (`context_compaction`) and its payload
+ * keeps the agent's record of it, which the adapter hands this card as the
+ * part's `contextCompaction` meta. That record is the boolean `true` for the
+ * older adapters, or the versioned object `{version: 1, …}` with optional
+ * `trigger`/`preTokens`/`postTokens`/`durationMs`/`error` fields; grok's
+ * keeps the boolean with top-level `tokensBefore`/`tokensAfter` beside it, so
+ * the delta label reads both namings. Only some adapters fill every field, so
+ * the full label — counts, duration and trigger together — is not always
+ * reachable.
  *
  * Rendered as a centered, chrome-less divider (a horizontal rule flanking a
  * token-delta label) so it reads as a conversation boundary marker — "context
- * was compacted here" — not a real tool call. Recognition is by `_meta`, so it
- * works for the live stream and DB/snapshot reloads. In history a compaction
+ * was compacted here" — not a real tool call. The live stream and a reload
+ * carry the same item, so it draws the same either way. In history a compaction
  * between replies is hoisted to a dedicated standalone timeline item (see
  * `message-list-view`'s `"compaction"` render kind) so it sits BETWEEN turns
  * rather than folding into the preceding assistant reply; one the agent ran
@@ -106,11 +101,11 @@ function formatDuration(durationMs: number | null): string | null {
 interface Props {
   state?: ToolCallState
   /**
-   * ACP tool-call `_meta`. grok stamps top-level `tokensBefore`/`tokensAfter`
-   * next to its boolean marker; codex 1.3.0+ nests reserved fields inside the
-   * versioned `contextCompaction` object (`preTokens`/`postTokens`/
-   * `durationMs`/`trigger`/`error`). Every field may be absent — 1.3.0 sends
-   * the bare `{version: 1}` — and the card then renders exactly as before.
+   * The compaction's record (the part's meta). grok's has top-level
+   * `tokensBefore`/`tokensAfter` next to its boolean marker; the versioned
+   * `contextCompaction` object nests its fields inside (`preTokens`/
+   * `postTokens`/`durationMs`/`trigger`/`error`). Every field may be absent —
+   * a bare `{version: 1}` — and the card then renders the plain divider.
    */
   meta?: Record<string, unknown> | null
   /**

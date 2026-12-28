@@ -1,0 +1,18 @@
+{
+  "fork": "none",
+  "rewind": "none",
+  "compact": false,
+  "steering": "queue",
+  "steering_accepts_attachments": false,
+  "goal": false,
+  "async_tasks": false,
+  "prompt": { "image": false, "audio": false, "embedded_context": false },
+  "mcp_delivery": "none",
+  "reads_own_mcp_config": false,
+  "own_titles": false,
+  "approval_enforcement": "codeg",
+  "reports_rate_limits": false,
+  "context_usage": "none",
+  "resumes_after_background_work": false,
+  "out_of_turn_activity": false
+}

@@ -1,5 +1,5 @@
-//! Which limits an agent draws on (plan §5): its own subscription, the
-//! balance of the model provider it is bound to, or none codeg can read.
+//! Which limits a launch draws on: the agent's own subscription, the balance
+//! of the model provider it runs on, or none codeg can read.
 //!
 //! The rule is to show a subscription only when the traffic is known to go
 //! through the subscription login. Anything that may route it elsewhere — an
@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::acp::connection::AntigravityCachedAuth;
+use crate::agents::resolver::{CLAUDE_KEY_VARS, CLAUDE_PROVIDER_SWITCH_VARS, CODEX_KEY_VARS};
 use crate::models::agent::AgentType;
 
 use super::model::{NotApplicable, UsageSource};
@@ -71,12 +72,15 @@ impl EffectiveEnv {
     }
 }
 
-/// A bound model provider, as `provider_binding::resolve` gives it.
+/// The model provider a launch runs on, its address the one the agent is
+/// given (`acp::provider_binding`).
 #[derive(Clone)]
 pub struct BindingView {
     pub provider_id: i32,
     pub provider_name: String,
     pub base_url: String,
+    /// The provider's own key, empty when it has none: never the placeholder
+    /// the agent is given then.
     pub api_key: String,
 }
 
@@ -153,7 +157,7 @@ pub fn decide(
         AgentType::Antigravity => antigravity_ownership(env, disk.antigravity_cache.as_ref()),
         // Phase 2 (§6.2): the env rules here; what needs the agent's own
         // files (Kimi's config, Gemini's settings, a login at all) is checked
-        // where the location is read (`service::discover_agent`).
+        // where the location is read (`service::account_of`).
         AgentType::KimiCode => unless(sources::kimi::not_subscription(env), UsageSource::Kimi),
         AgentType::Grok => unless(sources::grok::not_subscription(env), UsageSource::Grok),
         AgentType::Cursor => unless(sources::cursor::not_subscription(env), UsageSource::Cursor),
@@ -176,11 +180,6 @@ fn unless(reason: Option<NotApplicable>, source: UsageSource) -> Ownership {
 
 fn provider_ownership(binding: &BindingView) -> Ownership {
     let name = binding.provider_name.clone();
-    if binding.api_key.trim().is_empty() {
-        return Ownership::NotApplicable(NotApplicable::ProviderWithoutKey {
-            provider_name: name,
-        });
-    }
     let Ok(url) = url::Url::parse(binding.base_url.trim()) else {
         return Ownership::NotApplicable(NotApplicable::ProviderWithoutBalance {
             provider_name: name,
@@ -196,6 +195,11 @@ fn provider_ownership(binding: &BindingView) -> Ownership {
             provider_name: name,
         });
     };
+    if binding.api_key.trim().is_empty() {
+        return Ownership::NotApplicable(NotApplicable::ProviderWithoutKey {
+            provider_name: name,
+        });
+    }
     // The key goes only where it may (§10): a provider configured over plain
     // HTTP or on another port gets no request at all.
     if url.scheme() != "https" || url.port().is_some() {
@@ -227,11 +231,7 @@ fn api_key(var: &str) -> Ownership {
 
 /// paseo `claude-usage-source` `shouldSuppressLocalClaudeAuth`.
 fn claude_ownership(env: &EffectiveEnv) -> Ownership {
-    for var in [
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-    ] {
+    for &var in CLAUDE_KEY_VARS {
         if env.non_blank(var) {
             return api_key(var);
         }
@@ -242,11 +242,7 @@ fn claude_ownership(env: &EffectiveEnv) -> Ownership {
             return api_key("ANTHROPIC_BASE_URL");
         }
     }
-    for var in [
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-    ] {
+    for &var in CLAUDE_PROVIDER_SWITCH_VARS {
         if switched_on(env.get(var)) {
             return api_key(var);
         }
@@ -260,7 +256,7 @@ fn claude_ownership(env: &EffectiveEnv) -> Ownership {
 /// config file's. A lone `OPENAI_API_KEY` does not count (codex ignores it for
 /// a ChatGPT login).
 fn codex_ownership(env: &EffectiveEnv, config_toml: Option<&str>) -> Ownership {
-    for var in ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"] {
+    for &var in CODEX_KEY_VARS {
         if env.non_blank(var) {
             return api_key(var);
         }
@@ -629,12 +625,15 @@ mod tests {
                 provider_name: "P".into()
             })
         );
-        assert_eq!(
-            decide_with(&binding("https://dashscope.aliyuncs.com/x", "k")),
-            Ownership::NotApplicable(NotApplicable::ProviderWithoutBalance {
-                provider_name: "P".into()
-            })
-        );
+        // One with no balance to read has none, key or no key.
+        for key in ["k", ""] {
+            assert_eq!(
+                decide_with(&binding("https://dashscope.aliyuncs.com/x", key)),
+                Ownership::NotApplicable(NotApplicable::ProviderWithoutBalance {
+                    provider_name: "P".into()
+                })
+            );
+        }
     }
 
     #[test]

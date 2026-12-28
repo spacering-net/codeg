@@ -1,13 +1,29 @@
 import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import {
+  FIXTURE_CONNECTION,
+  fixtureTranscript,
+  replyItem,
+  userItem,
+} from "@/components/message/__fixtures__/runtime-session"
+import type {
+  Item,
+  OlderCursor,
+  TranscriptPage,
+  TranscriptSnapshot,
+  TurnSummary,
+} from "@/lib/agent-contract"
 import type { DbConversationDetail, MessageTurn } from "@/lib/types"
-import { extendPrefixFingerprint, FNV_SEED_HEX } from "@/lib/turn-window"
+import { FNV_SEED_HEX } from "@/lib/turn-window"
 import type { ConversationRuntimeSession } from "@/stores/conversation-runtime-store"
 
 const h = vi.hoisted(() => ({
   sessions: new Map<number, unknown>(),
   getFolderConversation: vi.fn(),
+  getTranscriptSnapshot: vi.fn(),
+  getTranscriptPage: vi.fn(),
+  getTranscriptItem: vi.fn(),
   exportAsMarkdown: vi.fn(),
 }))
 
@@ -19,6 +35,13 @@ vi.mock("@/contexts/task-context", () => ({
 vi.mock("@/lib/use-export-labels", () => ({ useExportLabels: () => ({}) }))
 vi.mock("@/lib/api", () => ({
   getFolderConversation: h.getFolderConversation,
+}))
+vi.mock("@/lib/api/transcript", () => ({
+  getTranscriptSnapshot: h.getTranscriptSnapshot,
+  getTranscriptPage: h.getTranscriptPage,
+  getTranscriptItem: h.getTranscriptItem,
+  isStaleTranscriptCursor: (err: unknown) =>
+    (err as { stale?: boolean } | null)?.stale === true,
 }))
 vi.mock("@/lib/export-conversation", () => ({
   exportAsMarkdown: h.exportAsMarkdown,
@@ -37,7 +60,7 @@ const ROW_ID = 42
 const DRAFT_ID = -7
 
 /** `u…` is a prompt, anything else a reply; the text is the id's first two
- *  characters, so `r1` and `r1-live` are one reply under two names. */
+ *  characters. */
 const turn = (id: string): MessageTurn => ({
   id,
   role: id.startsWith("u") ? "user" : "assistant",
@@ -46,37 +69,200 @@ const turn = (id: string): MessageTurn => ({
 })
 const detailOf = (...ids: string[]) =>
   ({ summary: { id: ROW_ID }, turns: ids.map(turn) }) as DbConversationDetail
-/** Where a batch of new turns starts, after the history `ids`. */
-const batchAfter = (...ids: string[]) => ({
-  batchBoundaryIndex: ids.length,
-  batchBoundaryPrefixHash: extendPrefixFingerprint(FNV_SEED_HEX, ids.map(turn)),
-})
 /** The fields that make a detail a tail window starting at `offset`. */
 const windowAt = (offset: number) => ({
   turns_offset: offset,
   turns_total: offset + 2,
   prefix_hash: FNV_SEED_HEX,
 })
+const ended = (turnId: string): TurnSummary => ({
+  turn_id: turnId,
+  attempt: 1,
+  stop_reason: "end_turn",
+})
+/** The transcript the store holds for a conversation `FIXTURE_CONNECTION`
+ *  follows; the export reads its own. */
+const followed = () =>
+  fixtureTranscript([ended("t9")], [userItem("u9", "t9", "u9")])
 const sessionOf = (session: Partial<ConversationRuntimeSession>) => ({
   dbConversationId: null,
   detail: null,
-  localTurns: [],
-  backgroundTurns: [],
-  pendingOutOfTurnContent: false,
-  batchBoundaryIndex: null,
-  batchBoundaryPrefixHash: null,
+  transcript: null,
   ...session,
 })
+/** A saved conversation `FIXTURE_CONNECTION` follows. */
+const followedSession = () =>
+  sessionOf({ detail: detailOf("x1"), transcript: followed() })
+const WHOLE = ["u1", "r1", "u2", "c2", "u3", "c3"]
 
-async function exportedTurns(runtimeId?: number) {
+/** A finished tool call `id` in turn `turnId`, its payload left out when
+ *  `output` is absent (as a snapshot trims it). */
+const toolItem = (id: string, turnId: string, output?: string): Item => ({
+  id,
+  turn_id: turnId,
+  status: "completed",
+  type: "tool_call",
+  name: "tool",
+  canonical: "other",
+  ...(output === undefined ? {} : { input: { q: id }, output }),
+})
+const cursor = (before: number): OlderCursor => ({
+  before,
+  prefix_hash: FNV_SEED_HEX,
+})
+
+async function exportedTurnsWhole(
+  runtimeId?: number
+): Promise<MessageTurn[] | undefined> {
   const { result } = renderHook(() => useConversationExport(ROW_ID, runtimeId))
   await act(() => result.current.exportMarkdown())
-  return h.exportAsMarkdown.mock.calls[0]?.[0].turns.map(
-    (t: MessageTurn) => t.id
-  )
+  return h.exportAsMarkdown.mock.calls[0]?.[0].turns
 }
 
-describe("useConversationExport", () => {
+async function exportedTurns(runtimeId?: number) {
+  return (await exportedTurnsWhole(runtimeId))?.map((t) => t.id)
+}
+
+/** Whether the export failed: nothing saved, the failure logged. */
+async function exportFails(runtimeId?: number): Promise<boolean> {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+  const turns = await exportedTurns(runtimeId)
+  const failed =
+    turns === undefined &&
+    !h.exportAsMarkdown.mock.calls.length &&
+    logged.mock.calls.length > 0
+  logged.mockRestore()
+  return failed
+}
+
+describe("useConversationExport: a conversation a connection follows", () => {
+  // The newest round in the snapshot, two older pages behind it; a call in
+  // the snapshot and one in the first page come trimmed.
+  const SNAPSHOT: TranscriptSnapshot = {
+    seq: 9,
+    turns: [ended("t3")],
+    items: [
+      userItem("u3", "t3", "u3"),
+      toolItem("c3", "t3"),
+      replyItem("r3", "t3", "r3", "completed"),
+    ],
+    trimmed: ["c3"],
+    session: {},
+    older: cursor(2),
+  }
+  const PAGE_2: TranscriptPage = {
+    seq: 9,
+    turns: [ended("t2")],
+    items: [
+      userItem("u2", "t2", "u2"),
+      toolItem("c2", "t2"),
+      replyItem("r2", "t2", "r2", "completed"),
+    ],
+    trimmed: ["c2"],
+    older: cursor(1),
+  }
+  const PAGE_1: TranscriptPage = {
+    seq: 9,
+    turns: [ended("t1")],
+    items: [
+      userItem("u1", "t1", "u1"),
+      replyItem("r1", "t1", "r1", "completed"),
+    ],
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    h.sessions.clear()
+    h.exportAsMarkdown.mockResolvedValue("saved")
+    h.getFolderConversation.mockResolvedValue(detailOf("x1"))
+    h.getTranscriptSnapshot.mockResolvedValue(SNAPSHOT)
+    h.getTranscriptPage.mockImplementation(
+      async (_: string, at: OlderCursor) => (at.before === 2 ? PAGE_2 : PAGE_1)
+    )
+    h.getTranscriptItem.mockImplementation(async (_: string, id: string) =>
+      toolItem(id, `t${id[1]}`, `${id} read back`)
+    )
+  })
+
+  it("exports the whole transcript, its trimmed calls read back", async () => {
+    const session = followedSession()
+    h.sessions.set(ROW_ID, session)
+
+    const turns = await exportedTurnsWhole()
+    // A reply is one message, named after its first item.
+    expect(turns?.map((t) => t.id)).toEqual(WHOLE)
+    expect(JSON.stringify(turns?.[3])).toContain("c2 read back")
+    expect(JSON.stringify(turns?.[5])).toContain("c3 read back")
+    expect(h.getTranscriptSnapshot).toHaveBeenCalledWith(FIXTURE_CONNECTION)
+    expect(h.getTranscriptPage.mock.calls).toEqual([
+      [FIXTURE_CONNECTION, cursor(2)],
+      [FIXTURE_CONNECTION, cursor(1)],
+    ])
+    expect(h.getTranscriptItem).toHaveBeenCalledTimes(2)
+    // The saved record is not read, and the store's session is left as is.
+    expect(h.getFolderConversation).not.toHaveBeenCalled()
+    expect(h.sessions.get(ROW_ID)).toBe(session)
+    expect(session.transcript).toEqual(followed())
+  })
+
+  it("exports a running turn as far as it has got", async () => {
+    h.getTranscriptSnapshot.mockResolvedValue({
+      seq: 4,
+      turns: [ended("t1"), { turn_id: "t2", attempt: 1 }],
+      items: [
+        userItem("u1", "t1", "u1"),
+        replyItem("r1", "t1", "r1", "completed"),
+        userItem("u2", "t2", "u2"),
+        replyItem("r2", "t2", "half a reply", "in_progress"),
+      ],
+      session: {},
+    } satisfies TranscriptSnapshot)
+    h.sessions.set(
+      DRAFT_ID,
+      sessionOf({ dbConversationId: ROW_ID, transcript: followed() })
+    )
+
+    const turns = await exportedTurnsWhole(DRAFT_ID)
+    expect(turns?.map((t) => t.id)).toEqual(["u1", "r1", "u2", "r2"])
+    expect(JSON.stringify(turns?.[3])).toContain("half a reply")
+    // A draft-started tab has no detail: the row gives the summary.
+    expect(h.getFolderConversation).toHaveBeenCalledWith(ROW_ID, {
+      tailTurns: 1,
+    })
+    expect(h.getTranscriptPage).not.toHaveBeenCalled()
+  })
+
+  it("starts over once when a cursor went stale", async () => {
+    h.getTranscriptPage.mockRejectedValueOnce({ stale: true })
+    h.sessions.set(ROW_ID, followedSession())
+
+    expect(await exportedTurns()).toEqual(WHOLE)
+    expect(h.getTranscriptSnapshot).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    [
+      "a page",
+      () => h.getTranscriptPage.mockRejectedValue(new Error("offline")),
+    ],
+    [
+      "a stale cursor twice",
+      () => h.getTranscriptPage.mockRejectedValue({ stale: true }),
+    ],
+    [
+      "a trimmed call",
+      () => h.getTranscriptItem.mockRejectedValue(new Error("offline")),
+    ],
+    ["a trimmed call gone", () => h.getTranscriptItem.mockResolvedValue(null)],
+  ])("fails, saving nothing, when %s can't be read", async (_, fail) => {
+    fail()
+    h.sessions.set(ROW_ID, followedSession())
+
+    expect(await exportFails()).toBe(true)
+  })
+})
+
+describe("useConversationExport: a conversation no connection follows", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     h.sessions.clear()
@@ -84,150 +270,19 @@ describe("useConversationExport", () => {
     h.getFolderConversation.mockResolvedValue(detailOf("u1", "r1", "u2", "r2"))
   })
 
-  it("exports a tab that started as a draft from its saved row", async () => {
-    h.getFolderConversation.mockResolvedValue(detailOf("u1", "r1"))
+  it("reads the whole record, not the loaded detail without the replies", async () => {
     h.sessions.set(
-      DRAFT_ID,
+      ROW_ID,
       sessionOf({
-        dbConversationId: ROW_ID,
-        localTurns: [turn("u1-live"), turn("r1-live")],
-        ...batchAfter(),
+        detail: detailOf("u1", "r1"),
+        transcript: { ...followed(), connectionId: null },
       })
     )
 
-    expect(await exportedTurns(DRAFT_ID)).toEqual(["u1", "r1"])
+    expect(await exportedTurns()).toEqual(["u1", "r1", "u2", "r2"])
     expect(h.getFolderConversation).toHaveBeenCalledWith(ROW_ID)
+    expect(h.getTranscriptSnapshot).not.toHaveBeenCalled()
   })
-
-  it("includes turns completed after the detail was loaded", async () => {
-    h.sessions.set(
-      ROW_ID,
-      sessionOf({
-        detail: detailOf("u1", "r1"),
-        localTurns: [turn("u2-live"), turn("r2-live")],
-        ...batchAfter("u1", "r1"),
-      })
-    )
-
-    expect(await exportedTurns()).toEqual(["u1", "r1", "u2", "r2"])
-  })
-
-  it.each([
-    ["nothing of the new round", ["u1", "r1"]],
-    ["the new prompt alone", ["u1", "r1", "u2"]],
-    ["the reply's first part", ["u1", "r1", "u2", "p2"]],
-  ])("keeps the newest reply when the file holds %s", async (_, onDisk) => {
-    h.getFolderConversation.mockResolvedValue(detailOf(...onDisk))
-    h.sessions.set(
-      ROW_ID,
-      sessionOf({
-        detail: detailOf("u1", "r1"),
-        localTurns: [turn("u2-live"), turn("r2-live")],
-        ...batchAfter("u1", "r1"),
-      })
-    )
-
-    expect(await exportedTurns()).toEqual(["u1", "r1", "u2-live", "r2-live"])
-  })
-
-  it("keeps the file's turns when its history was rewritten", async () => {
-    h.getFolderConversation.mockResolvedValue(detailOf("r3", "u4"))
-    h.sessions.set(
-      ROW_ID,
-      sessionOf({
-        detail: detailOf("u1", "r1"),
-        localTurns: [turn("u2-live"), turn("r2-live")],
-        ...batchAfter("u1", "r1"),
-      })
-    )
-
-    expect(await exportedTurns()).toEqual(["r3", "u4"])
-  })
-
-  it("includes a turn that completes while the file is read", async () => {
-    const session = { detail: detailOf("u1", "r1"), ...batchAfter("u1", "r1") }
-    h.sessions.set(
-      ROW_ID,
-      sessionOf({
-        ...session,
-        detail: { ...session.detail, ...windowAt(1) },
-      })
-    )
-    h.getFolderConversation.mockImplementation(async () => {
-      h.sessions.set(
-        ROW_ID,
-        sessionOf({
-          ...session,
-          localTurns: [turn("u2-live"), turn("r2-live")],
-        })
-      )
-      return detailOf("u1", "r1", "u2")
-    })
-
-    expect(await exportedTurns()).toEqual(["u1", "r1", "u2-live", "r2-live"])
-  })
-
-  it.each([
-    ["shown", { backgroundTurns: [{ turn: turn("x2"), watermark: 1 }] }],
-    ["not shown yet", { pendingOutOfTurnContent: true }],
-  ])("never drops an out-of-turn reply %s", async (_, state) => {
-    // The file has it, and is still missing the reply to the newest prompt.
-    h.getFolderConversation.mockResolvedValue(detailOf("u1", "r1", "x2", "u3"))
-    h.sessions.set(
-      ROW_ID,
-      sessionOf({
-        detail: detailOf("u1", "r1"),
-        localTurns: [turn("u3-live"), turn("r3-live")],
-        ...batchAfter("u1", "r1"),
-        ...state,
-      })
-    )
-
-    expect(await exportedTurns()).toEqual(["u1", "r1", "x2", "u3"])
-  })
-
-  it.each([
-    [
-      "shown beside the detail",
-      { backgroundTurns: [{ turn: turn("r2"), watermark: 1 }] },
-    ],
-    ["not shown yet", { pendingOutOfTurnContent: true }],
-  ])("reads the file for out-of-turn replies %s", async (_, state) => {
-    h.sessions.set(
-      ROW_ID,
-      sessionOf({ detail: detailOf("u1", "r1"), ...state })
-    )
-
-    expect(await exportedTurns()).toEqual(["u1", "r1", "u2", "r2"])
-  })
-
-  it.each([
-    [
-      "with the turns completed since",
-      { localTurns: [turn("u2-live"), turn("r2-live")] },
-      ["u1", "r1", "u2-live", "r2-live"],
-    ],
-    [
-      "beside an out-of-turn reply",
-      { pendingOutOfTurnContent: true },
-      ["u1", "r1"],
-    ],
-  ])(
-    "exports what is loaded when the file is gone, %s",
-    async (_, state, ids) => {
-      h.getFolderConversation.mockResolvedValue(detailOf())
-      h.sessions.set(
-        ROW_ID,
-        sessionOf({
-          detail: detailOf("u1", "r1"),
-          ...batchAfter("u1", "r1"),
-          ...state,
-        })
-      )
-
-      expect(await exportedTurns()).toEqual(ids)
-    }
-  )
 
   it("fails rather than export an empty file for a part of a chat", async () => {
     h.getFolderConversation.mockResolvedValue(detailOf())
@@ -235,18 +290,7 @@ describe("useConversationExport", () => {
       ROW_ID,
       sessionOf({ detail: { ...detailOf("u2", "r2"), ...windowAt(2) } })
     )
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
 
-    expect(await exportedTurns()).toBeUndefined()
-    expect(h.exportAsMarkdown).not.toHaveBeenCalled()
-    expect(logged).toHaveBeenCalled()
-    logged.mockRestore()
-  })
-
-  it("uses the loaded detail when nothing was added since", async () => {
-    h.sessions.set(ROW_ID, sessionOf({ detail: detailOf("u1", "r1") }))
-
-    expect(await exportedTurns()).toEqual(["u1", "r1"])
-    expect(h.getFolderConversation).not.toHaveBeenCalled()
+    expect(await exportFails()).toBe(true)
   })
 })

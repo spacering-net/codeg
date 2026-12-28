@@ -1,0 +1,12 @@
+{
+  "id": "seg0:notice:1",
+  "status": "completed",
+  "type": "notice",
+  "severity": "warning",
+  "text": "The conversation couldn't go on with claude_code@work: signed out.",
+  "code": "not_switched",
+  "params": {
+    "to": "claude_code@work",
+    "error": "signed out"
+  }
+}

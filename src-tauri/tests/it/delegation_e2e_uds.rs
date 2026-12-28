@@ -744,6 +744,7 @@ fn reviewer_assistant() -> codeg_lib::acp::delegation::assistants::DelegatableAs
         name: "Reviewer".into(),
         persona: "Reviews diffs".into(),
         agent_type: AgentType::Codex,
+        agent_instance: None,
         agent_options: codeg_lib::acp::delegation::types::AgentDelegationDefaults {
             mode_id: Some("read-only".into()),
             config_values: [
@@ -791,7 +792,8 @@ async fn end_to_end_uds_assistant_delegation() {
                 codeg_lib::acp::delegation::types::AgentDelegationDefaults {
                     mode_id: Some("auto".into()),
                     config_values: [("sandbox".to_string(), "read-only".to_string())].into(),
-                },
+                }
+                .into(),
             )]
             .into(),
             ..DelegationConfig::default()
@@ -845,6 +847,7 @@ async fn end_to_end_uds_assistant_delegation() {
         features: CompanionFeatures::parse(Some("delegation")),
         custom_agents: Vec::new(),
         disabled_agents: Vec::new(),
+        agent_instances: Vec::new(),
         assistant_support: Default::default(),
         result_schema: Default::default(),
     };

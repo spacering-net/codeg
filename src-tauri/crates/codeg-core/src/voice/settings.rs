@@ -8,7 +8,7 @@ use super::types::{
     PolishSettings, VoiceError, VoiceErrorCode, VoiceSettings, VoiceTerm, MAX_TERMS,
     MAX_TERM_CHARS, MAX_TERM_HEARD,
 };
-use crate::db::service::app_metadata_service;
+use crate::db::service::{agent_instance_service, app_metadata_service};
 
 /// `app_metadata` key.
 pub const SETTINGS_KEY: &str = "voice_input";
@@ -45,7 +45,12 @@ pub async fn save(
     conn: &DatabaseConnection,
     settings: VoiceSettings,
 ) -> Result<VoiceSettings, VoiceError> {
-    let settings = tidy(settings);
+    let mut settings = tidy(settings);
+    if let Some(agent) = settings.polish.agent.as_mut() {
+        agent_instance_service::let_go_if_removed(conn, &mut agent.agent_instance)
+            .await
+            .map_err(not_saved)?;
+    }
     let raw = serde_json::to_string(&settings).map_err(not_saved)?;
     app_metadata_service::upsert_value(conn, SETTINGS_KEY, &raw)
         .await
@@ -134,7 +139,7 @@ fn tidy_polish(mut polish: PolishSettings) -> PolishSettings {
     let instructions = polish.instructions.trim();
     polish.instructions = instructions.chars().take(MAX_INSTRUCTIONS_CHARS).collect();
     let agreed = polish.agent.as_ref().is_some_and(|agent| {
-        polish.consented_agent.as_deref() == Some(&*agent.agent_type.as_wire())
+        polish.consented_agent.as_deref() == Some(agent.pick().to_string().as_str())
     });
     polish.enabled = polish.enabled && agreed;
     polish
@@ -249,5 +254,25 @@ mod tests {
             assert_eq!(tidied.consented_agent.as_deref(), consented);
         }
         assert!(!tidy_polish(polish("no_such_agent", Some("no_such_agent"))).enabled);
+    }
+
+    #[test]
+    fn a_yes_is_for_one_source_of_the_agent_or_by_the_rules() {
+        let on_source = |source: &str, consented: &str| {
+            let mut settings = polish("codex", Some(consented));
+            let agent = settings.agent.as_mut().expect("an agent");
+            agent.agent_instance = Some(source.parse().expect("a source"));
+            tidy_polish(settings).enabled
+        };
+        assert!(on_source("codex@work", "codex@work"));
+        assert!(on_source("codex", "codex@own"));
+        for (source, consented) in [
+            ("codex@work", "codex"),
+            ("codex@work", "codex@own"),
+            ("codex", "codex"),
+        ] {
+            assert!(!on_source(source, consented), "{source} {consented}");
+        }
+        assert!(!tidy_polish(polish("codex", Some("codex@work"))).enabled);
     }
 }

@@ -36,6 +36,7 @@ import {
   type CustomTheme,
   type TokenOverrides,
 } from "@/lib/custom-style"
+import { sanitizeThemeDecor, type ThemeDecor } from "@/lib/theme-decor"
 import {
   getExtensionsEnabled,
   isExtensionsSwitchKnown,
@@ -171,6 +172,18 @@ export function themeContributionTokens(theme: ThemeContribution): CustomTheme {
   })
 }
 
+/** Which modes an extension theme styles: any checked token, or a decor. */
+export function themeContributionStyles(theme: ThemeContribution): {
+  light: boolean
+  dark: boolean
+} {
+  const tokens = themeContributionTokens(theme)
+  return {
+    light: Object.keys(tokens.light).length > 0 || Boolean(theme.decor?.light),
+    dark: Object.keys(tokens.dark).length > 0 || Boolean(theme.decor?.dark),
+  }
+}
+
 /**
  * The one set of overrides `applyTokenOverrides` gets: the extension theme,
  * then the user's own custom tokens on top (deltas D78). Either side alone
@@ -199,8 +212,7 @@ export interface ExtensionThemeChoice {
   extensionTitle: string
   /** The theme's `primary` per mode, checked, for the picker's swatch. */
   swatch: { light: string | null; dark: string | null }
-  /** Which modes it styles (any checked token); in the other, Codeg's own
-   *  colors stay. */
+  /** Which modes it styles; in the other, Codeg's own colors stay. */
   styles: { light: boolean; dark: boolean }
 }
 
@@ -221,10 +233,7 @@ export function offeredThemes(
           light: tokens.light.primary ?? null,
           dark: tokens.dark.primary ?? null,
         },
-        styles: {
-          light: Object.keys(tokens.light).length > 0,
-          dark: Object.keys(tokens.dark).length > 0,
-        },
+        styles: themeContributionStyles(contribution),
       }
     }
   )
@@ -250,6 +259,9 @@ export interface ExtensionThemeCacheEntry {
   key: string
   light: TokenOverrides
   dark: TokenOverrides
+  /** Not for the first frame: applied once the provider mounts, before the
+   *  extensions have been read. */
+  decor?: ThemeDecor
 }
 
 /** The first-paint cache's share for this window's backend: `local`, or
@@ -279,7 +291,13 @@ function parseCacheEntry(value: unknown): ExtensionThemeCacheEntry | null {
     light: strictTokens(entry.light),
     dark: strictTokens(entry.dark),
   })
-  return { key: entry.key, light: tokens.light, dark: tokens.dark }
+  const decor = sanitizeThemeDecor(entry.decor)
+  return {
+    key: entry.key,
+    light: tokens.light,
+    dark: tokens.dark,
+    ...(decor && { decor }),
+  }
 }
 
 function parseCacheRecord(raw: string | null): Record<string, unknown> {
@@ -444,15 +462,36 @@ export function lookupExtensionTheme(
   if (choice === null) return LOOKUP_ABSENT
   if (!contributionsSettled(state, switchedOff)) return LOOKUP_PENDING
   if (!state.enabled) return LOOKUP_ABSENT
-  const theme = findContribution(state.extensions, choice, (e) => e.themes)
+  const theme = findContribution(state.extensions, choice, (extension) =>
+    extension.themes.map((theme) => ({
+      ...theme,
+      drawings: extension.drawings,
+    }))
+  )
   if (!theme) return LOOKUP_ABSENT
   const tokens = themeContributionTokens(theme)
   const entry: ExtensionThemeCacheEntry = {
     key: choice,
     light: tokens.light,
     dark: tokens.dark,
+    // Checked where the lookup is read (`parseCacheEntry`).
+    ...(theme.decor && { decor: withDrawings(theme.decor, theme.drawings) }),
   }
   return JSON.stringify(entry)
+}
+
+/** A manifest's decor with its drawings instead of the files they are in. One
+ *  that could not be read is left out, and refused as an unknown name. */
+function withDrawings(
+  decor: NonNullable<ThemeContribution["decor"]>,
+  drawings: ExtensionContributions["drawings"]
+): ThemeDecor {
+  if (!decor.art) return decor as ThemeDecor
+  const art = Object.entries(decor.art).map(([name, file]) => [
+    name,
+    drawings?.[file],
+  ])
+  return { ...decor, art: Object.fromEntries(art) } as ThemeDecor
 }
 
 /** {@link lookupExtensionTheme}'s answer, read. */
@@ -472,6 +511,14 @@ export function readExtensionThemeLookup(
   }
 }
 
+/** A theme as it is applied: its token values, and its decor if it has one. */
+export type AppliedExtensionTheme = CustomTheme & { decor?: ThemeDecor }
+
+function appliedTheme(entry: ExtensionThemeCacheEntry): AppliedExtensionTheme {
+  const { light, dark, decor } = entry
+  return { light, dark, ...(decor && { decor }) }
+}
+
 /**
  * The token values to apply for a choice: the store's answer once settled
  * (`null` when the extension or its theme is away: the default theme), the
@@ -481,14 +528,12 @@ export function extensionThemeToApply(
   resolution: ExtensionThemeResolution,
   choice: string | null,
   cached: ExtensionThemeCacheEntry | null
-): CustomTheme | null {
+): AppliedExtensionTheme | null {
   if (resolution.settled) {
-    return resolution.entry
-      ? { light: resolution.entry.light, dark: resolution.entry.dark }
-      : null
+    return resolution.entry ? appliedTheme(resolution.entry) : null
   }
   if (choice === null || !cached || cached.key !== choice) return null
-  return { light: cached.light, dark: cached.dark }
+  return appliedTheme(cached)
 }
 
 /** What AppearanceProvider needs of the extension theme. */
@@ -496,8 +541,9 @@ export interface ExtensionThemeState {
   /** The chosen key (kept while its extension is away), or `null`. */
   choice: string | null
   setChoice: (key: string | null) => void
-  /** The values to merge under the user's own tokens, or `null`: none. */
-  tokens: CustomTheme | null
+  /** The values to merge under the user's own tokens, with the theme's
+   *  decor, or `null`: none. */
+  tokens: AppliedExtensionTheme | null
 }
 
 /**

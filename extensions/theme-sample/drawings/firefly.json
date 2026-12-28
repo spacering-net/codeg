@@ -1,0 +1,18 @@
+{
+  "box": [16, 16],
+  "shapes": [
+    {
+      "d": "M1 8a7 7 0 1 0 14 0a7 7 0 1 0 -14 0Z",
+      "fill": {
+        "type": "radial",
+        "at": [8, 8],
+        "radius": 7,
+        "stops": [
+          { "color": "#f6eeb0", "at": 0 },
+          { "color": "#e8d06a66", "at": 35 },
+          { "color": "#e8d06a00", "at": 100 }
+        ]
+      }
+    }
+  ]
+}

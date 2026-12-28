@@ -144,6 +144,17 @@ pub fn time(value: Option<&Value>) -> Option<DateTime<Utc>> {
     }
 }
 
+/// The claims of a JWT. Read locally, never verified: they only label an
+/// account and key its figures.
+pub(crate) fn jwt_claims(token: &str) -> Option<Value> {
+    use base64::Engine;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// Capitalized plan id: `plus` → `Plus`, `pro` → `Pro`.
 pub fn title_case(text: &str) -> Option<String> {
     let trimmed = text.trim();

@@ -11,9 +11,14 @@ import {
   Plus,
   Save,
   Trash2,
+  Undo2,
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { OutdatedNotice } from "@/components/settings/agents/page/save-row"
+import { useTextDraft } from "@/components/settings/agents/page/text-drafts"
+import { SettingCard, SettingGroup } from "@/components/shared/setting-card"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -122,23 +127,6 @@ export function pruneRoute(
   return next
 }
 
-function sameRoutes(
-  draft: DeepSeekProviderRoute[],
-  stored: DeepSeekProviderRoute[]
-): boolean {
-  if (draft.length !== stored.length) return false
-  return draft.every((route, index) => {
-    const other = stored[index]
-    return (
-      pruneRoute(route).id === other.id &&
-      pruneRoute(route).displayName === other.displayName &&
-      pruneRoute(route).apiKeyEnv === other.apiKeyEnv &&
-      pruneRoute(route).api === other.api &&
-      pruneRoute(route).baseURL === other.baseURL
-    )
-  })
-}
-
 /**
  * Editor for the DeepSeek Harness **provider routes**:
  * `llm-pi-ai.providers` in the bridge's own
@@ -156,8 +144,21 @@ function sameRoutes(
  */
 export function DeepSeekProviderRoutesEditor() {
   const t = useTranslations("DeepSeekProviderEditor")
+  const tPage = useTranslations("AcpAgentSettings")
   const [state, setState] = useState<DeepSeekProviderRoutes | null>(null)
-  const [draft, setDraft] = useState<DeepSeekProviderRoute[]>([])
+  // Held with the page's other unsaved text: a section that closes takes
+  // nothing with it, and the page asks before it is left.
+  const held = useTextDraft(
+    "deepseek",
+    "deepseek-routes",
+    JSON.stringify(state?.routes ?? [])
+  )
+  const draft = useMemo(
+    () => JSON.parse(held.text) as DeepSeekProviderRoute[],
+    [held.text]
+  )
+  const setDraft = (next: DeepSeekProviderRoute[]) =>
+    held.setText(JSON.stringify(next))
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [expanded, setExpanded] = useState<number | null>(null)
@@ -165,7 +166,6 @@ export function DeepSeekProviderRoutesEditor() {
   const refresh = useCallback(async () => {
     const next = await loadDeepSeekProviderRoutes()
     setState(next)
-    setDraft(next.routes)
     // Rows are keyed by position; an expanded index only means anything
     // against the list it was opened on.
     setExpanded(null)
@@ -177,7 +177,6 @@ export function DeepSeekProviderRoutesEditor() {
       .then((next) => {
         if (!alive) return
         setState(next)
-        setDraft(next.routes)
       })
       .catch((error) => {
         console.error("[DeepSeek] load provider routes failed", error)
@@ -191,19 +190,24 @@ export function DeepSeekProviderRoutesEditor() {
   }, [])
 
   const issue = useMemo(() => validateDeepSeekProviderRoutes(draft), [draft])
-  const changed = useMemo(
-    () => !!state && !sameRoutes(draft, state.routes),
-    [state, draft]
-  )
   // Saving is also offered when the stored routes are ones the agent refuses:
   // the repair can be invisible here (a duplicated id, a bad protocol), and
   // without this the notice would ask for a fix the Save button would not let
   // the user write back.
   const canSave =
-    !!state && !state.error && !issue && !saving && (changed || !!state.invalid)
+    !!state &&
+    !state.error &&
+    !issue &&
+    !saving &&
+    (held.dirty || !!state.invalid)
 
   const patch = (index: number, next: DeepSeekProviderRoute) =>
-    setDraft((prev) => prev.map((entry, i) => (i === index ? next : entry)))
+    setDraft(draft.map((entry, i) => (i === index ? next : entry)))
+
+  const discard = () => {
+    held.discard()
+    setExpanded(null)
+  }
 
   const handleSave = async () => {
     if (!canSave) return
@@ -211,6 +215,7 @@ export function DeepSeekProviderRoutesEditor() {
     try {
       await updateDeepSeekProviderRoutes(draft.map(pruneRoute))
       await refresh()
+      held.saved(held.text)
       toast.success(t("toastSaved"))
     } catch (error) {
       console.error("[DeepSeek] save provider routes failed", error)
@@ -229,6 +234,7 @@ export function DeepSeekProviderRoutesEditor() {
     try {
       await updateDeepSeekProviderRoutes(null)
       await refresh()
+      held.discard()
       toast.success(t("toastCleared"))
     } catch (error) {
       console.error("[DeepSeek] clear provider routes failed", error)
@@ -281,38 +287,34 @@ export function DeepSeekProviderRoutesEditor() {
 
   const addProvider = () => {
     if (!addableProvider) return
-    setDraft((prev) => [...prev, { id: addableProvider.id }])
+    setDraft([...draft, { id: addableProvider.id }])
     setExpanded(null)
   }
 
   return (
-    <div className="space-y-3 rounded-md border bg-muted/10 p-3">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <label className="text-xs font-medium">{t("title")}</label>
-          <p className="mt-1 text-2xs text-muted-foreground">
-            {t("description")}
-          </p>
-        </div>
-        {state?.configured && (
-          <span className="shrink-0 rounded-4xl border px-2 py-0.5 text-2xs text-muted-foreground">
+    <SettingGroup
+      title={t("title")}
+      description={t("description")}
+      control={
+        state?.configured ? (
+          <Badge variant="outline" className="text-muted-foreground">
             {t("configuredBadge", { count: state.routes.length })}
-          </span>
-        )}
-      </div>
-
+          </Badge>
+        ) : null
+      }
+    >
       {loading ? (
-        <p className="flex items-center gap-1.5 py-2 text-2xs text-muted-foreground">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <p className="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
+          <Loader2 className="size-3.5 animate-spin" />
           {t("loading")}
         </p>
       ) : !state ? (
-        <p className="rounded-md border border-dashed px-3 py-3 text-center text-2xs text-muted-foreground">
+        <p className="rounded-xl border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
           {t("loadFailed")}
         </p>
       ) : state.error ? (
-        <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-2xs text-amber-500">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <div className="min-w-0 space-y-1">
             <p>{t("unreadable")}</p>
             <p className="break-all font-mono opacity-80">{state.error}</p>
@@ -326,8 +328,8 @@ export function DeepSeekProviderRoutesEditor() {
       ) : (
         <>
           {state.invalid && (
-            <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-2xs text-amber-500">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
               <div className="min-w-0 space-y-1">
                 <p>{t("invalidStored")}</p>
                 <p className="break-all font-mono opacity-80">
@@ -338,17 +340,17 @@ export function DeepSeekProviderRoutesEditor() {
           )}
 
           {draft.length === 0 ? (
-            <p className="rounded-md border border-dashed px-3 py-3 text-center text-2xs text-muted-foreground">
+            <p className="rounded-xl border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
               {t("empty")}
             </p>
           ) : (
-            <div className="space-y-2">
+            <SettingCard>
               {draft.map((route, index) => {
                 const id = route.id.trim()
                 const envPlaceholder =
                   piProviderEnvName(id) ?? t("placeholderApiKeyEnv")
                 return (
-                  <div key={index} className="rounded-md border p-2">
+                  <div key={index} className="p-3">
                     <div className="flex items-start gap-2">
                       <div className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
                         <Select
@@ -404,11 +406,11 @@ export function DeepSeekProviderRoutesEditor() {
                         disabled={saving}
                         onClick={() => {
                           setExpanded(null)
-                          setDraft((prev) => prev.filter((_, i) => i !== index))
+                          setDraft(draft.filter((_, i) => i !== index))
                         }}
                         aria-label={t("remove")}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="size-3.5" />
                       </Button>
                     </div>
 
@@ -420,15 +422,15 @@ export function DeepSeekProviderRoutesEditor() {
                       className="mt-1.5 flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
                     >
                       {expanded === index ? (
-                        <ChevronDown className="h-3 w-3" />
+                        <ChevronDown className="size-3" />
                       ) : (
-                        <ChevronRight className="h-3 w-3" />
+                        <ChevronRight className="size-3" />
                       )}
                       {t("advanced")}
                     </button>
 
                     {expanded === index && (
-                      <div className="mt-2 space-y-2 border-t pt-2">
+                      <div className="mt-3 space-y-3">
                         <div className="space-y-1">
                           <Label className="text-2xs font-medium text-muted-foreground">
                             {t("fieldDisplayName")}
@@ -516,42 +518,56 @@ export function DeepSeekProviderRoutesEditor() {
                   </div>
                 )
               })}
-            </div>
+            </SettingCard>
           )}
 
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="h-7 text-xs"
             disabled={saving || !addableProvider}
             onClick={addProvider}
           >
-            <Plus className="mr-1 h-3.5 w-3.5" />
+            <Plus className="size-3.5" />
             {t("addProvider")}
           </Button>
 
           {issue && (
-            <p className="text-2xs text-destructive">{issueMessage(issue)}</p>
+            <p className="text-xs text-destructive">{issueMessage(issue)}</p>
           )}
 
-          <p className="flex items-start gap-1.5 text-2xs text-muted-foreground">
-            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+            <Info className="mt-0.5 size-3.5 shrink-0" />
             {t("hintApiKeyEnv")}
           </p>
 
           {state.source && state.source !== state.path && (
-            <p className="break-all text-2xs text-muted-foreground">
+            <p className="break-all text-xs text-muted-foreground">
               {t("importedHint")}{" "}
               <span className="font-mono opacity-80">{state.source}</span>
             </p>
           )}
-          <p className="break-all text-2xs text-muted-foreground">
+          <p className="break-all text-xs text-muted-foreground">
             {t("storedHint")}{" "}
             <span className="font-mono opacity-80">{state.path}</span>
           </p>
 
-          <div className="flex justify-end gap-2">
+          {held.outdated && !saving ? (
+            <OutdatedNotice onLoad={discard} />
+          ) : null}
+          <div className="flex flex-wrap justify-end gap-2">
+            {held.dirty && !saving ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={discard}
+                className="gap-1.5"
+              >
+                <Undo2 className="size-3.5" />
+                {tPage("saveBar.discard")}
+              </Button>
+            ) : null}
             {state.configured && (
               <Button
                 type="button"
@@ -561,7 +577,7 @@ export function DeepSeekProviderRoutesEditor() {
                 disabled={saving}
                 className="gap-1.5"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="size-3.5" />
                 {t("clear")}
               </Button>
             )}
@@ -574,12 +590,12 @@ export function DeepSeekProviderRoutesEditor() {
             >
               {saving ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="size-3.5 animate-spin" />
                   {t("saving")}
                 </>
               ) : (
                 <>
-                  <Save className="h-3.5 w-3.5" />
+                  <Save className="size-3.5" />
                   {t("save")}
                 </>
               )}
@@ -587,6 +603,6 @@ export function DeepSeekProviderRoutesEditor() {
           </div>
         </>
       )}
-    </div>
+    </SettingGroup>
   )
 }

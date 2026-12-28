@@ -1,0 +1,8 @@
+{
+  "seq": 12,
+  "connection_id": "conn-1",
+  "type": "request.resolved",
+  "request_id": "jsonrpc:41/approval:2",
+  "answer": { "type": "option", "option_id": "accept" },
+  "origin": { "type": "cli_policy", "run_id": "run-77" }
+}

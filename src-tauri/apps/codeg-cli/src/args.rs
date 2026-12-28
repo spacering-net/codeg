@@ -430,9 +430,10 @@ pub struct RunArgs {
     #[arg(value_name = "PROMPT")]
     pub prompt_arg: Option<String>,
 
-    /// The agent to run: claude_code, codex, … (`codeg-cli agents`). Each -a
-    /// and -A is a run of its own: `-a codex -a claude_code` runs the prompt
-    /// twice.
+    /// The agent to run: claude_code, codex, … (`codeg-cli agents`), or one of
+    /// its connections: `codex@work`, `codex@own` for its own settings. Each
+    /// -a and -A is a run of its own: `-a codex -a claude_code` runs the
+    /// prompt twice.
     #[arg(short = 'a', long, value_name = "SLUG", action = clap::ArgAction::Append)]
     pub agent: Vec<String>,
 

@@ -4,6 +4,7 @@ use serde::{ser::SerializeStruct, Serialize, Serializer};
 use tokio::sync::broadcast;
 
 use crate::acp::internal_bus::{EventBusMetrics, InternalEventBus};
+use crate::models::agent::AgentType;
 
 /// Broadcast-delivered event.
 ///
@@ -571,6 +572,29 @@ pub enum WorkTaskChange {
 /// broadcast — clients not showing the dashboard simply ignore it.
 pub const TOKEN_USAGE_SYNC_PROGRESS_EVENT: &str = "token-usage-sync://progress";
 
+/// Emitted after what a kind of agent can run on changed: its sources, how they
+/// are picked, what its own settings hold, or which of them a folder allows;
+/// payload [`SourcesChanged`]. The frontend's name of it is in
+/// `src/lib/api/sources.ts`.
+pub const SOURCES_CHANGED_EVENT: &str = "sources-changed";
+
+/// Payload for [`SOURCES_CHANGED_EVENT`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourcesChanged {
+    /// The kind, its `AgentType` wire form.
+    pub kind: String,
+}
+
+pub fn emit_sources_changed(emitter: &EventEmitter, kind: AgentType) {
+    emit_event(
+        emitter,
+        SOURCES_CHANGED_EVENT,
+        SourcesChanged {
+            kind: kind.as_wire().into_owned(),
+        },
+    );
+}
+
 /// Unified event emission: serializes the payload exactly once and dispatches
 /// the shared `Arc<Value>` to both the Tauri webview and the web broadcaster.
 pub fn emit_event(emitter: &EventEmitter, event: &str, payload: impl Serialize) {
@@ -678,6 +702,7 @@ mod tests {
                     path: "/home/me/repo".to_string(),
                     git_branch: Some("main".to_string()),
                     default_agent_type: None,
+                    source_limits: Default::default(),
                     last_opened_at: chrono::Utc::now(),
                     sort_order: 0,
                     color: "inherit".to_string(),
@@ -792,6 +817,7 @@ mod tests {
                 color: "teal".to_string(),
             },
             agent_type: AgentType::Codex,
+            agent_instance: None,
             agent_options: selection(None, &[]),
             label_snapshot: AssistantLabelSnapshot::default(),
             instructions: String::new(),

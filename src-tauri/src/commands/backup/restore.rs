@@ -1118,6 +1118,19 @@ const ACCESS_TABLES: &[&str] = &[
 /// and region (`relay_srn_*`).
 const ACCESS_METADATA_PREFIXES: &[&str] = &["web_service_", "relay_srn_"];
 
+/// `app_metadata` keys about this computer itself, carried with the access
+/// settings: where its onboarding stands, which program each agent runs
+/// (paths on this disk), and whether its relays are reached through its
+/// proxy. A key this computer has no value for is dropped from
+/// the restored database, so what the backup's computer decided never applies
+/// here: onboarding classifies the database again, the programs are
+/// detected, and relays follow the proxy settings.
+const COMPUTER_METADATA_KEYS: &[&str] = &[
+    crate::db::service::onboarding_service::ONBOARDING_STATE_KEY,
+    crate::readiness::BINARY_SETTINGS_KEY,
+    crate::db::service::relay_service::RELAY_USE_PROXY_KEY,
+];
+
 /// `tokens.json` entries carried the same way (codeg-server; the desktop keeps
 /// them in the OS keychain, which a restore leaves alone): the relay identity
 /// the paired devices know, the push key their subscriptions are bound to,
@@ -1127,12 +1140,12 @@ const ACCESS_SECRET_PREFIX: &str = "secret:relay-";
 /// The first bytes of every SQLite database file.
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
-/// This computer's access state, as read before the restore replaced the
-/// database and the secret store.
+/// This computer's access state and [`COMPUTER_METADATA_KEYS`], as read
+/// before the restore replaced the database and the secret store.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct AccessState {
-    /// The rows of each access table the database had, and its access keys
-    /// of `app_metadata` under that name.
+    /// The rows of each access table the database had, and its keys of
+    /// `app_metadata` that are kept, under that name.
     tables: std::collections::BTreeMap<String, AccessRows>,
     /// The access entries of the secret store; empty without one.
     secrets: std::collections::BTreeMap<String, String>,
@@ -1356,13 +1369,28 @@ fn table_columns(conn: &rusqlite::Connection, table: &str) -> rusqlite::Result<V
     names.collect()
 }
 
-/// `WHERE` condition matching the access keys of `app_metadata`, over the
-/// parameters [`ACCESS_METADATA_PREFIXES`].
-fn access_metadata_filter() -> String {
-    (1..=ACCESS_METADATA_PREFIXES.len())
-        .map(|n| format!("substr(key, 1, length(?{n})) = ?{n}"))
+/// `WHERE` condition matching the `app_metadata` keys a restore keeps this
+/// computer's values of, over the parameters [`kept_metadata_params`].
+fn kept_metadata_filter() -> String {
+    let prefixes = ACCESS_METADATA_PREFIXES.len();
+    let all = prefixes + COMPUTER_METADATA_KEYS.len();
+    (1..=all)
+        .map(|n| {
+            if n <= prefixes {
+                format!("substr(key, 1, length(?{n})) = ?{n}")
+            } else {
+                format!("key = ?{n}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(" OR ")
+}
+
+fn kept_metadata_params() -> impl Iterator<Item = &'static str> {
+    ACCESS_METADATA_PREFIXES
+        .iter()
+        .chain(COMPUTER_METADATA_KEYS)
+        .copied()
 }
 
 fn select_rows<P: rusqlite::Params>(
@@ -1416,14 +1444,11 @@ fn read_access_tables(db: &Path, state: &mut AccessState) -> rusqlite::Result<()
         }
     }
     if table_exists(&conn, "app_metadata")? {
-        let sql = format!(
-            "SELECT * FROM app_metadata WHERE {}",
-            access_metadata_filter()
-        );
+        let sql = format!("SELECT * FROM app_metadata WHERE {}", kept_metadata_filter());
         let rows = select_rows(
             &conn,
             &sql,
-            rusqlite::params_from_iter(ACCESS_METADATA_PREFIXES),
+            rusqlite::params_from_iter(kept_metadata_params()),
         )?;
         state.tables.insert("app_metadata".to_string(), rows);
     }
@@ -1433,7 +1458,8 @@ fn read_access_tables(db: &Path, state: &mut AccessState) -> rusqlite::Result<()
 /// Replaces the access rows of the (migrated) database at `db` with
 /// `state`'s, in one transaction. The database's own row ids are kept (the
 /// subscriptions and `last_relay_id` name them), except in `app_metadata`,
-/// whose rows the backup's other keys number.
+/// whose rows the backup's other keys number. What waited in the backup
+/// doesn't go on by itself ([`ask_about_waiting`]).
 fn write_access_rows(db: &Path, state: &AccessState) -> rusqlite::Result<()> {
     let mut conn = rusqlite::Connection::open(db)?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
@@ -1447,8 +1473,8 @@ fn write_access_rows(db: &Path, state: &AccessState) -> rusqlite::Result<()> {
     let has_metadata = table_exists(&tx, "app_metadata")?;
     if has_metadata {
         tx.execute(
-            &format!("DELETE FROM app_metadata WHERE {}", access_metadata_filter()),
-            rusqlite::params_from_iter(ACCESS_METADATA_PREFIXES),
+            &format!("DELETE FROM app_metadata WHERE {}", kept_metadata_filter()),
+            rusqlite::params_from_iter(kept_metadata_params()),
         )?;
     }
     // This computer's, parents first.
@@ -1466,7 +1492,32 @@ fn write_access_rows(db: &Path, state: &AccessState) -> rusqlite::Result<()> {
             }
         }
     }
+    ask_about_waiting(&tx)?;
     tx.commit()
+}
+
+/// What waited to begin or go on by itself when the backup was made may have
+/// done so since, and would do its work twice. A conversation asks the user
+/// instead; a run that hadn't begun ends as interrupted, as any run without a
+/// connection does at the start; a board task stays to-do without a time.
+fn ask_about_waiting(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    if table_exists(conn, "conversation_stop")? {
+        conn.execute(
+            "UPDATE conversation_stop SET state = 'asking' WHERE state = 'waiting'",
+            [],
+        )?;
+    }
+    if table_exists(conn, "automation_run")? {
+        conn.execute("UPDATE automation_run SET waits_until = NULL", [])?;
+    }
+    if table_exists(conn, "work_task")? {
+        conn.execute(
+            "UPDATE work_task SET scheduled_at = NULL, failure_reason = NULL, last_error = NULL \
+             WHERE status = 'todo' AND failure_reason = ?1",
+            [crate::db::service::work_task_service::WAITS_FOR_LIMIT],
+        )?;
+    }
+    Ok(())
 }
 
 /// Inserts `rows` into `table`, in the columns both have but `skip`.
@@ -2484,6 +2535,138 @@ mod tests {
         );
         // Nothing left to do at the next start.
         finish_restored_access(data_dir).unwrap();
+    }
+
+    /// Onboarding and the agents' programs are this computer's: its values
+    /// stay, and a value only the backup has is dropped, not taken over.
+    #[test]
+    fn a_restore_takes_no_onboarding_or_agent_programs_from_the_backup() {
+        for (live, expected) in [
+            (
+                &[
+                    ("onboarding_state", "here"),
+                    ("agent_binary_settings", "here"),
+                    ("theme", "dark"),
+                ][..],
+                &[
+                    "agent_binary_settings=here",
+                    "onboarding_state=here",
+                    "theme=light",
+                ][..],
+            ),
+            (&[][..], &["theme=light"][..]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let data_dir = dir.path();
+            let live_db = data_dir.join(crate::db::database_file_name());
+            access_db(&live_db, "kept", live);
+            let staging = data_dir.join(STAGING_DIR).join("op1");
+            access_db(
+                &staging.join(DB_STAGING_DIR).join(DB_STAGING_NAME),
+                "removed-since",
+                &[
+                    ("onboarding_state", "there"),
+                    ("agent_binary_settings", "there"),
+                    ("theme", "light"),
+                ],
+            );
+            write_marker(data_dir, &staging, &[]);
+            let roots = LiveRoots::rooted_at(&dir.path().join("live"));
+            apply_pending_restore_with_paths(data_dir, &roots).unwrap();
+            finish_restored_access(data_dir).unwrap();
+            assert_eq!(
+                strings(
+                    &live_db,
+                    "SELECT key || '=' || value FROM app_metadata ORDER BY key"
+                ),
+                expected
+            );
+        }
+    }
+
+    /// What waited when the backup was made may be long done.
+    #[test]
+    fn what_waited_in_the_backup_does_not_go_on_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        let live_db = data_dir.join(crate::db::database_file_name());
+        access_db(&live_db, "kept", &[]);
+        let staging = data_dir.join(STAGING_DIR).join("op1");
+        let staged_db = staging.join(DB_STAGING_DIR).join(DB_STAGING_NAME);
+        access_db(&staged_db, "removed-since", &[]);
+        rusqlite::Connection::open(&staged_db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE conversation_stop (conversation_id INTEGER PRIMARY KEY, \
+                 state TEXT NOT NULL); \
+                 INSERT INTO conversation_stop VALUES (1, 'waiting'), (2, 'asking'), \
+                 (3, 'taken'); \
+                 CREATE TABLE automation_run (id INTEGER PRIMARY KEY, status TEXT NOT NULL, \
+                 waits_until TEXT); \
+                 INSERT INTO automation_run VALUES (1, 'running', '2026-12-26T12:00:00Z'); \
+                 CREATE TABLE work_task (id INTEGER PRIMARY KEY, status TEXT NOT NULL, \
+                 failure_reason TEXT, last_error TEXT, scheduled_at TEXT); \
+                 INSERT INTO work_task VALUES \
+                 (1, 'todo', 'waits_for_limit', 'used up', '2026-12-26T12:00:00Z'), \
+                 (2, 'todo', NULL, NULL, '2026-12-27T08:00:00Z'), \
+                 (3, 'failed', 'agent_error', 'it broke', NULL);",
+            )
+            .unwrap();
+        write_marker(data_dir, &staging, &[]);
+        let roots = LiveRoots::rooted_at(&dir.path().join("live"));
+        apply_pending_restore_with_paths(data_dir, &roots).unwrap();
+        finish_restored_access(data_dir).unwrap();
+        assert_eq!(
+            strings(
+                &live_db,
+                "SELECT state FROM conversation_stop ORDER BY conversation_id"
+            ),
+            ["asking", "asking", "taken"]
+        );
+        // The start ends a running run that waits for nothing.
+        assert_eq!(
+            strings(&live_db, "SELECT status || ':' || (waits_until IS NULL) FROM automation_run"),
+            ["running:1"]
+        );
+        // What the user planned stays planned, and a failure keeps its words.
+        assert_eq!(
+            strings(
+                &live_db,
+                "SELECT status || ':' || coalesce(failure_reason, '') || ':' || \
+                 coalesce(last_error, '') || ':' || coalesce(scheduled_at, '') \
+                 FROM work_task ORDER BY id"
+            ),
+            [
+                "todo:::",
+                "todo:::2026-12-27T08:00:00Z",
+                "failed:agent_error:it broke:"
+            ]
+        );
+    }
+
+    /// That this computer's agents were converted to sources says nothing of
+    /// the backup's: it brings its own word, and one from before has none, so
+    /// that the next start converts them.
+    #[test]
+    fn a_restore_leaves_an_older_backup_to_be_converted_to_sources() {
+        let done = crate::source_conversion::DONE_KEY;
+        for (backup, expected) in [(&[][..], 0), (&[(done, "done")][..], 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let data_dir = dir.path();
+            let live_db = data_dir.join(crate::db::database_file_name());
+            access_db(&live_db, "kept", &[(done, "done")]);
+            let staging = data_dir.join(STAGING_DIR).join("op1");
+            let staged_db = staging.join(DB_STAGING_DIR).join(DB_STAGING_NAME);
+            access_db(&staged_db, "removed-since", backup);
+            write_marker(data_dir, &staging, &[]);
+            let roots = LiveRoots::rooted_at(&dir.path().join("live"));
+            apply_pending_restore_with_paths(data_dir, &roots).unwrap();
+            finish_restored_access(data_dir).unwrap();
+            assert_eq!(
+                strings(&live_db, "SELECT value FROM app_metadata").len(),
+                expected
+            );
+        }
     }
 
     /// A backup from before relay access existed has none of its tables. The

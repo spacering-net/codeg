@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""Drive the official `opencode acp` (2.6.6) over stdio and record every frame.
+
+Usage: python3 -I oclive.py <case> [<case> ...]
+Cases: resume fork repeated-prompt interrupted-stream
+
+Each case gets its own disposable home under ROOT/home-<case>/ and its own
+project dir ROOT/ws/<case>/; raw recordings go to ROOT/runs/<case>/.
+wire*.ndjson: {"seq","ts_ms","dir","line"}, ts_ms from the case start, shared
+by every process of the case. The gateway URL and key are read from the Codex
+config at launch and handed to the child only through its environment
+(`{env:...}` in opencode.json); they are never written to disk or printed.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gwenv import gateway  # noqa: E402
+
+ROOT = "/NDLIVE"
+BIN = ROOT + "/cli-2.6.6/opencode"
+MODEL = os.environ.get("NDLIVE_MODEL", "gpt-5.6-sol")
+PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+              "https_proxy", "http_proxy", "all_proxy", "no_proxy")
+PROMPT_TIMEOUT = 240
+NDLIVE_EFFORT = os.environ.get("NDLIVE_EFFORT", "high")
+
+
+def setup_home(home, extra_models=()):
+    for d in (".config/opencode", ".local/share", ".local/state", ".cache"):
+        os.makedirs(os.path.join(home, d), exist_ok=True)
+    cfg = {
+        "model": "gw/" + MODEL,
+        "share": "disabled",
+        "update": "disable",
+        "providers": {
+            "gw": {
+                "name": "Gateway",
+                "package": "@opencode/ai/providers/openai-compatible/responses",
+                "settings": {"baseURL": "{env:NDLIVE_GW_URL}", "apiKey": "{env:NDLIVE_GW_KEY}"},
+                "models": {
+                    MODEL: {
+                        "name": MODEL,
+                        "limit": {"context": 200000, "output": 32000},
+                        "capabilities": {"reasoning": {"supported": True, "effort": ["low", "medium", "high"]}},
+                    }
+                },
+            }
+        },
+    }
+    for name in extra_models:
+        cfg["providers"]["gw"]["models"][name] = {"name": name, "limit": {"context": 200000, "output": 32000}}
+    with open(os.path.join(home, ".config/opencode/opencode.json"), "w") as f:
+        json.dump(cfg, f, indent=2)
+
+
+def setup_project(proj):
+    os.makedirs(proj, exist_ok=True)
+    with open(os.path.join(proj, "hello.txt"), "w") as f:
+        f.write("banana split\nsecond line\n")
+    if not os.path.isdir(os.path.join(proj, ".git")):
+        env = {"HOME": proj, "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"}
+        for cmd in (["git", "init", "-q"], ["git", "add", "-A"],
+                    ["git", "-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+                     "commit", "-qm", "init"]):
+            subprocess.run(cmd, cwd=proj, env=env, check=True)
+
+
+class Recorder:
+    def __init__(self, outdir):
+        self.outdir = outdir
+        os.makedirs(outdir, exist_ok=True)
+        self.t0 = time.time()
+        self.lock = threading.Lock()
+        self.files = {}
+        self.seqs = {}
+
+    def write(self, wire, direction, line):
+        with self.lock:
+            if wire not in self.files:
+                self.files[wire] = open(os.path.join(self.outdir, wire), "w")
+                self.seqs[wire] = 0
+            self.seqs[wire] += 1
+            rec = {"seq": self.seqs[wire], "ts_ms": int((time.time() - self.t0) * 1000),
+                   "dir": direction, "line": line}
+            self.files[wire].write(json.dumps(rec, ensure_ascii=False) + "\n")
+            self.files[wire].flush()
+
+    def now_ms(self):
+        return int((time.time() - self.t0) * 1000)
+
+    def close(self):
+        for f in self.files.values():
+            f.close()
+
+
+class Agent:
+    def __init__(self, rec, wire, home, cwd, notes):
+        self.rec, self.wire, self.home, self.cwd, self.notes = rec, wire, home, cwd, notes
+        url, key = gateway()
+        env = {
+            "HOME": home,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "TERM": "xterm-256color",
+            "LANG": "en_US.UTF-8",
+            "XDG_CONFIG_HOME": home + "/.config",
+            "XDG_DATA_HOME": home + "/.local/share",
+            "XDG_STATE_HOME": home + "/.local/state",
+            "XDG_CACHE_HOME": home + "/.cache",
+            "TMPDIR": ROOT + "/tmp/",
+            "NDLIVE_GW_URL": url,
+            "NDLIVE_GW_KEY": key,
+        }
+        for name in PROXY_VARS:
+            if name in os.environ:
+                env[name] = os.environ[name]
+        os.makedirs(ROOT + "/tmp", exist_ok=True)
+        self.env_names = sorted(env)
+        self.argv = ["opencode", "acp"]
+        self.p = subprocess.Popen([BIN, "acp"], cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.cond = threading.Condition()
+        self.responses = {}
+        self.frames = []
+        self.next_id = 0
+        threading.Thread(target=self._read_out, daemon=True).start()
+        threading.Thread(target=self._read_err, daemon=True).start()
+        notes.append({"process": wire, "argv": self.argv, "cwd": cwd, "env_names": self.env_names,
+                      "start_ms": rec.now_ms()})
+
+    # -- io
+    def _send(self, obj):
+        self.rec.write(self.wire, "c2a", obj)
+        self.p.stdin.write((json.dumps(obj) + "\n").encode())
+        self.p.stdin.flush()
+
+    def _read_err(self):
+        for raw in self.p.stderr:
+            self.rec.write(self.wire, "stderr", raw.decode("utf-8", "replace").rstrip("\n"))
+
+    def _read_out(self):
+        for raw in self.p.stdout:
+            text = raw.decode("utf-8", "replace").rstrip("\n")
+            try:
+                msg = json.loads(text)
+            except ValueError:
+                self.rec.write(self.wire, "a2c", text)
+                continue
+            self.rec.write(self.wire, "a2c", msg)
+            if isinstance(msg, dict) and "method" in msg and "id" in msg:
+                self._answer(msg)
+                continue
+            with self.cond:
+                if isinstance(msg, dict) and "id" in msg and "method" not in msg:
+                    self.responses[msg["id"]] = msg
+                else:
+                    self.frames.append(msg)
+                self.cond.notify_all()
+        with self.cond:
+            self.cond.notify_all()
+
+    def _answer(self, msg):
+        method, rid, params = msg["method"], msg["id"], msg.get("params") or {}
+        if method == "session/request_permission":
+            options = params.get("options") or []
+            pick = next((o for o in options if o.get("kind") == "allow_once"), options[0] if options else None)
+            result = {"outcome": {"outcome": "selected", "optionId": pick["optionId"]}} if pick else \
+                {"outcome": {"outcome": "cancelled"}}
+            self._send({"jsonrpc": "2.0", "id": rid, "result": result})
+        elif method == "fs/read_text_file":
+            try:
+                with open(params["path"]) as f:
+                    content = f.read()
+                self._send({"jsonrpc": "2.0", "id": rid, "result": {"content": content}})
+            except OSError as err:
+                self._send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": str(err)}})
+        elif method == "elicitation/create":
+            self._send({"jsonrpc": "2.0", "id": rid, "result": {"action": "decline"}})
+        else:
+            self._send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}})
+
+    # -- rpc
+    def send_request(self, method, params):
+        rid = self.next_id
+        self.next_id += 1
+        self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        return rid
+
+    def wait(self, rid, timeout=PROMPT_TIMEOUT):
+        deadline = time.time() + timeout
+        with self.cond:
+            while rid not in self.responses:
+                left = deadline - time.time()
+                if left <= 0 or self.p.poll() is not None:
+                    raise RuntimeError("no response to %s (exit %s)" % (rid, self.p.poll()))
+                self.cond.wait(min(left, 1.0))
+            return self.responses[rid]
+
+    def request(self, method, params, timeout=PROMPT_TIMEOUT):
+        resp = self.wait(self.send_request(method, params), timeout)
+        if "error" in resp:
+            print("  %s -> error %s" % (method, json.dumps(resp["error"])[:300]))
+        return resp
+
+    def notify(self, method, params):
+        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def wait_frame(self, pred, start=0, timeout=PROMPT_TIMEOUT):
+        deadline = time.time() + timeout
+        with self.cond:
+            while True:
+                for i in range(start, len(self.frames)):
+                    if pred(self.frames[i]):
+                        return i
+                left = deadline - time.time()
+                if left <= 0 or self.p.poll() is not None:
+                    raise RuntimeError("frame not seen")
+                self.cond.wait(min(left, 1.0))
+
+    def initialize(self):
+        return self.request("initialize", {
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": True, "writeTextFile": True},
+                "terminal": True,
+                "elicitation": {"form": {}},
+                "_meta": {"opencode/child-session-updates": True},
+            },
+            "clientInfo": {"name": "ndlive-probe", "version": "0.0.0"},
+        }, timeout=60)
+
+    def new_session(self):
+        r = self.request("session/new", {"cwd": self.cwd, "mcpServers": []}, timeout=120)
+        sid = r["result"]["sessionId"]
+        # An effort variant turns on reasoning summaries (`variant.ts`, `responsesEffort`).
+        self.request("session/set_config_option", {"sessionId": sid, "configId": "effort", "value": NDLIVE_EFFORT},
+                     timeout=60)
+        return sid
+
+    def prompt(self, sid, text):
+        r = self.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text}]})
+        print("  prompt %r -> %s" % (text[:40], json.dumps(r.get("result", r.get("error")))[:200]))
+        return r
+
+    def close(self):
+        t = self.rec.now_ms()
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        killed = False
+        try:
+            rc = self.p.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            self.p.terminate()
+            try:
+                rc = self.p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+                rc = self.p.wait()
+                killed = True
+        for n in self.notes:
+            if n["process"] == self.wire:
+                n.update({"stdin_closed_ms": t, "exit_ms": self.rec.now_ms(), "rc": rc, "sigkill": killed})
+        time.sleep(0.5)
+
+
+def is_update(kind):
+    def pred(m):
+        return (isinstance(m, dict) and m.get("method") == "session/update"
+                and (m.get("params") or {}).get("update", {}).get("sessionUpdate") == kind)
+    return pred
+
+
+def fresh(case, extra_models=()):
+    home = ROOT + "/home-" + case
+    proj = ROOT + "/ws/" + case
+    out = ROOT + "/runs/" + case
+    for d in (home, proj, out):
+        if os.path.exists(d):
+            shutil.rmtree(d)
+    setup_home(home, extra_models)
+    setup_project(proj)
+    return home, proj, out
+
+
+def dump_db(home, out):
+    subprocess.run([sys.executable, "-I", ROOT + "/tools/dumpdb.py", home, out + "/transcript"], check=True)
+
+
+def save_notes(out, notes, extra):
+    with open(out + "/notes.json", "w") as f:
+        json.dump({"processes": notes, **extra}, f, indent=2)
+
+
+# ---------------------------------------------------------------- cases
+
+def case_resume():
+    home, proj, out = fresh("resume")
+    rec, notes, extra = Recorder(out), [], {}
+    a = Agent(rec, "wire.seed.ndjson", home, proj, notes)
+    a.initialize()
+    sid = a.new_session()
+    extra["session"] = sid
+    a.prompt(sid, "Use your read tool to read hello.txt. Then reply with only the number of vowels in the whole file.")
+    a.close()
+    b = Agent(rec, "wire.ndjson", home, proj, notes)
+    b.initialize()
+    b.request("session/load", {"sessionId": sid, "cwd": proj, "mcpServers": []}, timeout=120)
+    b.prompt(sid, "Reply with exactly: ok")
+    b.close()
+    c = Agent(rec, "wire.resume.ndjson", home, proj, notes)
+    c.initialize()
+    c.request("session/resume", {"sessionId": sid, "cwd": proj, "mcpServers": []}, timeout=120)
+    c.prompt(sid, "Reply with exactly: ok again")
+    c.close()
+    rec.close()
+    dump_db(home, out)
+    save_notes(out, notes, extra)
+
+
+def case_fork():
+    home, proj, out = fresh("fork")
+    rec, notes, extra = Recorder(out), [], {}
+    a = Agent(rec, "wire.ndjson", home, proj, notes)
+    a.initialize()
+    sid = a.new_session()
+    extra["session"] = sid
+    a.prompt(sid, "Use your read tool to read hello.txt. Then reply with only the number of vowels in the whole file.")
+    r = a.request("session/fork", {"sessionId": sid, "cwd": proj, "mcpServers": []}, timeout=120)
+    fid = r.get("result", {}).get("sessionId")
+    extra["fork"] = fid
+    if fid:
+        a.prompt(fid, "Reply with exactly: beta")
+    a.close()
+    if fid:
+        b = Agent(rec, "wire.load-fork.ndjson", home, proj, notes)
+        b.initialize()
+        b.request("session/load", {"sessionId": fid, "cwd": proj, "mcpServers": []}, timeout=120)
+        b.close()
+    rec.close()
+    dump_db(home, out)
+    save_notes(out, notes, extra)
+
+
+def case_repeated():
+    home, proj, out = fresh("repeated-prompt")
+    rec, notes, extra = Recorder(out), [], {}
+    a = Agent(rec, "wire.ndjson", home, proj, notes)
+    a.initialize()
+    sid = a.new_session()
+    extra["session"] = sid
+    q = ("A bat and a ball cost 1.10 in total; the bat costs 1.00 more than the ball. "
+         "Work it out, then reply with only the ball's price.")
+    a.prompt(sid, q)
+    a.prompt(sid, q)
+    a.close()
+    b = Agent(rec, "wire.load.ndjson", home, proj, notes)
+    b.initialize()
+    b.request("session/load", {"sessionId": sid, "cwd": proj, "mcpServers": []}, timeout=120)
+    b.close()
+    rec.close()
+    dump_db(home, out)
+    save_notes(out, notes, extra)
+
+
+def case_interrupted():
+    home, proj, out = fresh("interrupted-stream")
+    rec, notes, extra = Recorder(out), [], {}
+    a = Agent(rec, "wire.ndjson", home, proj, notes)
+    a.initialize()
+    sid = a.new_session()
+    extra["session"] = sid
+    # 1. Stop while the answer text streams.
+    start = len(a.frames)
+    rid = a.send_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text":
+          "Write the numbers from one to two hundred in English words, separated by commas. No other text."}]})
+    a.wait_frame(is_update("agent_message_chunk"), start)
+    time.sleep(0.4)
+    extra["cancel_text_ms"] = rec.now_ms()
+    a.notify("session/cancel", {"sessionId": sid})
+    print("  cancel text ->", json.dumps(a.wait(rid).get("result"))[:200])
+    # 2. Stop while a shell command runs.
+    start = len(a.frames)
+    rid = a.send_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text":
+          "Run this exact shell command with your shell tool and report its output: sleep 25; echo finished"}]})
+
+    def tool_running(m):
+        u = (m.get("params") or {}).get("update", {}) if isinstance(m, dict) else {}
+        return u.get("sessionUpdate") in ("tool_call", "tool_call_update") and u.get("status") == "in_progress"
+    a.wait_frame(tool_running, start)
+    time.sleep(1.5)
+    extra["cancel_tool_ms"] = rec.now_ms()
+    a.notify("session/cancel", {"sessionId": sid})
+    print("  cancel tool ->", json.dumps(a.wait(rid).get("result"))[:200])
+    # 3. A normal turn afterwards.
+    a.prompt(sid, "Reply with exactly: done")
+    a.close()
+    b = Agent(rec, "wire.load.ndjson", home, proj, notes)
+    b.initialize()
+    b.request("session/load", {"sessionId": sid, "cwd": proj, "mcpServers": []}, timeout=120)
+    b.close()
+    rec.close()
+    dump_db(home, out)
+    save_notes(out, notes, extra)
+
+
+def case_failure():
+    home, proj, out = fresh("failure", extra_models=("gpt-ndlive-missing",))
+    rec, notes, extra = Recorder(out), [], {}
+    a = Agent(rec, "wire.ndjson", home, proj, notes)
+    a.initialize()
+    sid = a.new_session()
+    extra["session"] = sid
+    a.request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "gw/gpt-ndlive-missing"},
+              timeout=60)
+    rid = a.send_request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Reply with exactly: hi"}]})
+    try:
+        print("  failing prompt ->", json.dumps(a.wait(rid, timeout=90))[:300])
+    except RuntimeError:
+        a.notify("session/cancel", {"sessionId": sid})
+        print("  failing prompt hung; cancelled ->", json.dumps(a.wait(rid, timeout=30))[:300])
+    a.request("session/set_config_option", {"sessionId": sid, "configId": "model", "value": "gw/" + MODEL}, timeout=60)
+    a.prompt(sid, "Reply with exactly: hi")
+    a.close()
+    b = Agent(rec, "wire.load.ndjson", home, proj, notes)
+    b.initialize()
+    b.request("session/load", {"sessionId": sid, "cwd": proj, "mcpServers": []}, timeout=120)
+    b.close()
+    rec.close()
+    dump_db(home, out)
+    save_notes(out, notes, extra)
+
+
+CASES = {"resume": case_resume, "fork": case_fork, "repeated-prompt": case_repeated,
+         "interrupted-stream": case_interrupted, "failure": case_failure}
+
+
+
+def case_probe_reasoning():
+    home, proj, out = fresh("probe-reasoning")
+    rec, notes, extra = Recorder(out), [], {}
+    a = Agent(rec, "wire.ndjson", home, proj, notes)
+    a.initialize()
+    sid = a.new_session()
+    a.request("session/set_config_option", {"sessionId": sid, "configId": "effort", "value": NDLIVE_EFFORT}, timeout=60)
+    a.prompt(sid, "A bat and a ball cost 1.10 in total; the bat costs 1.00 more than the ball. "
+                  "Work it out, then reply with only the ball's price.")
+    a.close()
+    rec.close()
+    dump_db(home, out)
+    save_notes(out, notes, extra)
+
+
+CASES["probe-reasoning"] = case_probe_reasoning
+
+
+if __name__ == "__main__":
+    for name in sys.argv[1:]:
+        print("== case", name)
+        CASES[name]()

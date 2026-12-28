@@ -3,11 +3,15 @@ import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import { resetClock } from "@/lib/usage-limits/format"
 import {
   DelegationStatusWord,
   delegationStepStatus,
   StatusBadge,
 } from "./delegation-status-badge"
+
+const UNTIL = "2099-12-28T09:00:00Z"
+const clock = () => resetClock(Date.parse(UNTIL), Date.now(), "en")
 
 function renderBadge(props: Parameters<typeof StatusBadge>[0]) {
   return render(
@@ -39,6 +43,15 @@ describe("StatusBadge", () => {
       expect(container.querySelector("svg.animate-spin")).toBeNull()
       unmount()
     }
+  })
+
+  it("shows when one at its usage limit goes on, and why in the tooltip", () => {
+    const { container } = renderBadge({ status: "running", pausedUntil: UNTIL })
+    const words = `usage limit, continues ${clock()}`
+    expect(container.querySelector("[title]")).toHaveAttribute("title", words)
+    expect(container.querySelector("[title] > span")?.textContent).toBe(clock())
+    // It stands still.
+    expect(container.querySelector(".animate-spin")).toBeNull()
   })
 })
 
@@ -77,6 +90,13 @@ describe("DelegationStatusWord", () => {
     unmount()
     renderWord({ status: "running" })
     expect(screen.getByTestId("word")).toHaveTextContent(/^running$/)
+  })
+
+  it("says until when a usage limit holds it, and no clock", () => {
+    renderWord({ status: "running", clock: "1:05", pausedUntil: UNTIL })
+    expect(screen.getByTestId("word").textContent).toBe(
+      `usage limit, continues ${clock()}`
+    )
   })
 })
 

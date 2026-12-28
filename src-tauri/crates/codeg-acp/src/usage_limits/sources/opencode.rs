@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use crate::models::agent::AgentType;
@@ -94,6 +95,12 @@ impl OpenCodeLocation {
             inline_auth: env.get("OPENCODE_AUTH_CONTENT").map(str::to_string),
             env_key: secret("OPENCODE_API_KEY"),
         })
+    }
+
+    /// Inline auth that is not JSON is ignored, as OpenCode ignores it.
+    fn inline(&self) -> Option<Value> {
+        let raw = self.inline_auth.as_deref()?;
+        serde_json::from_str::<Value>(raw).ok().filter(Value::is_object)
     }
 
     pub fn auth_file(&self) -> PathBuf {
@@ -178,43 +185,55 @@ pub fn stored_key(value: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The selected `opencode` and `opencode-go` keys in the database, in that
-/// order. A database that is missing, locked or of another shape has none.
-fn stored_keys(path: &Path) -> Vec<String> {
-    use rusqlite::{Connection, OpenFlags, OptionalExtension};
-
+/// The database at `path`, to read: `None` when it is missing.
+fn open(path: &Path) -> Option<Connection> {
     if !path.is_file() {
-        return Vec::new();
+        return None;
     }
-    let Ok(conn) = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).ok()?;
+    let _ = conn.busy_timeout(DB_BUSY_TIMEOUT);
+    Some(conn)
+}
+
+/// The value of the credential selected for `integration`. A database that is
+/// locked or of another shape has none.
+fn selected(conn: &Connection, integration: &str) -> Option<String> {
+    conn.query_row(SELECTED_CREDENTIAL, [integration], |row| row.get(0))
+        .optional()
+        .ok()
+        .flatten()
+}
+
+/// The selected `opencode` and `opencode-go` keys in the database, in that
+/// order.
+fn stored_keys(path: &Path) -> Vec<String> {
+    let Some(conn) = open(path) else {
         return Vec::new();
     };
-    let _ = conn.busy_timeout(DB_BUSY_TIMEOUT);
     ["opencode", GO_INTEGRATION]
         .into_iter()
-        .filter_map(|integration| {
-            let value: Option<String> = conn
-                .query_row(SELECTED_CREDENTIAL, [integration], |row| row.get(0))
-                .optional()
-                .ok()
-                .flatten();
-            stored_key(&value?)
-        })
+        .filter_map(|integration| stored_key(&selected(&conn, integration)?))
         .collect()
+}
+
+/// Whether OpenCode has a credential of its own for the provider `id`: it
+/// takes that one before the key in its config.
+pub fn has_credential(location: &OpenCodeLocation, id: &str) -> bool {
+    match location.inline() {
+        Some(document) => document.get(id).is_some(),
+        None => location
+            .database
+            .as_deref()
+            .and_then(open)
+            .is_some_and(|conn| selected(&conn, id).is_some()),
+    }
 }
 
 /// Every key OpenCode could serve Go with, in the order they are tried,
 /// without duplicates.
 async fn read_keys(location: &OpenCodeLocation) -> Vec<String> {
-    // Inline auth that is not JSON is ignored, as OpenCode ignores it.
-    let inline = location
-        .inline_auth
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .filter(Value::is_object);
+    let inline = location.inline();
     let mut keys = Vec::new();
     // Inline auth overrides local credentials, the Console's included.
     if inline.is_none() {
@@ -645,6 +664,8 @@ mod tests {
         // auth.json's key repeats the database's and the env key stands
         // behind auth.json's, so neither is added.
         assert_eq!(read_keys(&location).await, ["console", "go-db"]);
+        assert!(has_credential(&location, "openai"));
+        assert!(!has_credential(&location, "gw"));
 
         std::fs::remove_file(data.join("auth.json")).unwrap();
         assert_eq!(read_keys(&location).await, ["console", "go-db", "from-env"]);
@@ -659,6 +680,8 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(read_keys(&inline).await, ["inline"]);
+        assert!(has_credential(&inline, "opencode-go"));
+        assert!(!has_credential(&inline, "openai"));
         // Inline auth that is not JSON is ignored.
         let broken = OpenCodeLocation::from_env(&env(&[
             ("XDG_DATA_HOME", data_home),

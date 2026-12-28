@@ -2083,8 +2083,13 @@ describe("the five groups (5.1)", () => {
           request_id: "p1",
           // Its title just its command again (a shell call's often is).
           tool_call: {
+            id: "call-1",
+            status: "pending",
+            type: "tool_call",
+            name: "Bash",
+            canonical: "shell",
             title: "`rm -rf build`",
-            raw_input: { command: "rm -rf build" },
+            input: { command: "rm -rf build" },
           },
           options: [
             { option_id: "allow", name: "Allow", kind: "allow_once" },

@@ -43,7 +43,17 @@ vi.mock("@/lib/voice/capture", async (original) => ({
 }))
 
 const api = vi.hoisted(() => ({ listModelProviders: vi.fn() }))
-vi.mock("@/lib/api", () => api)
+vi.mock("@/lib/api", () => ({}))
+vi.mock("@/lib/api/model-providers", () => api)
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: async () => [
+    testSources("codex", [
+      testSource("codex"),
+      testSource("codex@work", "Work"),
+    ]),
+  ],
+}))
 const push = vi.hoisted(() => vi.fn())
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }))
@@ -65,6 +75,10 @@ vi.mock("./polish-agent-dialog", () => ({
 
 vi.setConfig({ testTimeout: 20_000 })
 
+import {
+  testSource,
+  testSources,
+} from "@/components/agents/source-picker/test-fixtures"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
 import { readVoiceDevicePrefs } from "@/lib/voice/device-prefs"
@@ -637,6 +651,33 @@ describe("polishing", () => {
         enabled: true,
         agent: { agent_type: "claude_code" },
         consentedAgent: "claude_code",
+      })
+    )
+  })
+
+  it("asks again before another source of the agent takes over", async () => {
+    settings.polish = {
+      ...settings.polish,
+      enabled: true,
+      agent: agent("codex", "Codex"),
+      consentedAgent: "codex",
+    }
+    picked.agent = { ...agent("codex", "Codex"), agent_instance: "codex@work" }
+    const user = userEvent.setup()
+    await mount()
+    await user.click(button("Agent and model"))
+    await user.click(button("Pick it"))
+    const dialog = await screen.findByRole("alertdialog")
+    await waitFor(() =>
+      expect(dialog).toHaveTextContent("Send dictated text to Codex · Work?")
+    )
+    expect(voice.voiceSetSettings).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole("button", { name: "Turn on" }))
+    await waitFor(() =>
+      expect(settings.polish).toMatchObject({
+        enabled: true,
+        agent: { agent_type: "codex", agent_instance: "codex@work" },
+        consentedAgent: "codex@work",
       })
     )
   })

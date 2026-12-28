@@ -1,6 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { Virtualizer, type VirtualizerHandle } from "virtua"
@@ -47,6 +54,7 @@ import {
   FolderHeaderRow,
   SessionRow,
   isSessionSelectable,
+  recentSessionKeys,
   sessionKey,
 } from "./import-sessions-rows"
 
@@ -77,16 +85,57 @@ interface ScanAgentProgress {
   sessionCount: number
 }
 
+/** How an import stands, for a caller that has its buttons. */
+export interface ImportProgress {
+  phase: Phase
+  /** How many sessions the scan found that can be imported. */
+  importable: number
+  selected: number
+  importSelected: () => void
+}
+
 interface ImportSessionsWindowProps {
   focusPath: string | null
-  onClose: () => void
+  onClose?: () => void
+  /** Shown as a part of the caller's page, which has a footer of its own for
+   *  Import and for leaving: told how it stands, whenever that changes. The
+   *  buttons for them are left out here, and so are the margins. */
+  onProgress?: (progress: ImportProgress) => void
+  /** Checks the new sessions active within this many days once a scan is
+   *  in (onboarding's default); without it nothing starts checked. */
+  preselectRecentDays?: number
+}
+
+/** A phase with one thing in the middle; it scrolls where it doesn't fit. */
+function Centered({
+  className,
+  children,
+}: {
+  className?: string
+  children: ReactNode
+}) {
+  return (
+    <ScrollArea className="h-full">
+      <div
+        className={cn(
+          "flex min-h-full flex-col items-center justify-center gap-4 p-8",
+          className
+        )}
+      >
+        {children}
+      </div>
+    </ScrollArea>
+  )
 }
 
 export function ImportSessionsWindow({
   focusPath,
   onClose,
+  onProgress,
+  preselectRecentDays,
 }: ImportSessionsWindowProps) {
   const t = useTranslations("ImportSessions")
+  const embedded = onProgress !== undefined
 
   const [phase, setPhase] = useState<Phase>("scanning")
   const [scan, setScan] = useState<ScanResult | null>(null)
@@ -128,6 +177,9 @@ export function ImportSessionsWindow({
       if (scanGen.current !== gen) return
       setScan(result)
       setPhase("ready")
+      if (preselectRecentDays !== undefined) {
+        setSelected(recentSessionKeys(result.folders, preselectRecentDays))
+      }
       if (focusPath && !focusAppliedRef.current) {
         focusAppliedRef.current = true
         const target = normalizePathLoose(focusPath)
@@ -174,7 +226,7 @@ export function ImportSessionsWindow({
       setScanError(toErrorMessage(err))
       setPhase("error")
     }
-  }, [focusPath])
+  }, [focusPath, preselectRecentDays])
 
   // Re-scan from a user action: reset to the clean scanning state first.
   const runScan = useCallback(() => {
@@ -440,6 +492,15 @@ export function ImportSessionsWindow({
     }
   }, [scan, selected, includeDeleted, t])
 
+  useEffect(() => {
+    onProgress?.({
+      phase,
+      importable: selectableTotal,
+      selected: selectedCount,
+      importSelected: () => void handleImport(),
+    })
+  }, [onProgress, phase, selectableTotal, selectedCount, handleImport])
+
   const handleContinue = useCallback(() => {
     setImportResult(null)
     focusAppliedRef.current = true
@@ -451,7 +512,7 @@ export function ImportSessionsWindow({
   // ── Render ──────────────────────────────────────────────────────────────
   if (phase === "scanning") {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
+      <Centered>
         <div className="flex items-center gap-2 text-sm font-medium">
           <Loader2 className="h-4 w-4 animate-spin" />
           {t("scanningTitle")}
@@ -483,13 +544,13 @@ export function ImportSessionsWindow({
             )
           })}
         </div>
-      </div>
+      </Centered>
     )
   }
 
   if (phase === "error") {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 p-8">
+      <Centered className="gap-3">
         <TriangleAlert className="h-6 w-6 text-destructive" />
         <p className="text-sm font-medium">{t("scanFailed")}</p>
         {scanError && (
@@ -501,7 +562,7 @@ export function ImportSessionsWindow({
           <RefreshCw className="h-3.5 w-3.5" />
           {t("retry")}
         </Button>
-      </div>
+      </Centered>
     )
   }
 
@@ -518,7 +579,7 @@ export function ImportSessionsWindow({
     const hasFailures =
       importResult.failed > 0 || importResult.errors.length > 0
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
+      <Centered>
         {hasFailures ? (
           <TriangleAlert className="h-7 w-7 text-destructive" />
         ) : (
@@ -549,11 +610,13 @@ export function ImportSessionsWindow({
             <RefreshCw className="h-3.5 w-3.5" />
             {t("continueImport")}
           </Button>
-          <Button size="sm" onClick={onClose}>
-            {t("close")}
-          </Button>
+          {embedded ? null : (
+            <Button size="sm" onClick={onClose}>
+              {t("close")}
+            </Button>
+          )}
         </div>
-      </div>
+      </Centered>
     )
   }
 
@@ -562,108 +625,120 @@ export function ImportSessionsWindow({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-border/50 px-3 py-2">
-        <Input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={t("searchPlaceholder")}
-          className="h-8 w-56 text-xs"
-          disabled={busy}
-        />
-        <Select
-          value={agentFilter}
-          onValueChange={(value) => setAgentFilter(value as AgentType | "all")}
-          disabled={busy}
-        >
-          <SelectTrigger className="h-8 w-40 text-xs" size="sm">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all" className="text-xs">
-              {t("allAgents")}
-            </SelectItem>
-            {ALL_AGENT_TYPES.map((agent) => (
-              <SelectItem key={agent} value={agent} className="text-xs">
-                <span className="flex items-center gap-1.5">
-                  <AgentIcon agentType={agent} className="h-3.5 w-3.5" />
-                  {getAgentLabel(agent)}
-                </span>
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Switch
-            checked={onlyImportable}
-            onCheckedChange={setOnlyImportable}
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border/50 px-3 py-2",
+          embedded && "px-0"
+        )}
+      >
+        <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-2">
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t("searchPlaceholder")}
+            className="h-8 min-w-0 flex-1 text-xs"
             disabled={busy}
           />
-          {t("onlyImportable")}
-        </label>
-        <label
-          className="flex items-center gap-1.5 text-xs text-muted-foreground"
-          title={t("includeDeletedHint")}
-        >
-          <Switch
-            // The opt-in survives a re-scan (it is the user's standing intent,
-            // and a re-scan clears the selection anyway), but a scan that finds
-            // nothing deleted has nothing to opt into — show it off rather than
-            // on-but-disabled. Behaviour is identical either way: with no
-            // deleted rows, the flag cannot select anything.
-            checked={includeDeleted && deletedTotal > 0}
-            onCheckedChange={toggleIncludeDeleted}
-            disabled={busy || deletedTotal === 0}
-          />
-          {deletedTotal > 0
-            ? t("includeDeletedWithCount", { count: deletedTotal })
-            : t("includeDeleted")}
-        </label>
-        <div className="flex-1" />
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          disabled={busy || filteredFolders.length === 0}
-          onClick={toggleCollapseAll}
-          aria-label={allCollapsed ? t("expandAll") : t("collapseAll")}
-          title={allCollapsed ? t("expandAll") : t("collapseAll")}
-        >
-          {allCollapsed ? (
-            <ChevronsUpDown className="h-3.5 w-3.5" />
-          ) : (
-            <ChevronsDownUp className="h-3.5 w-3.5" />
-          )}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-8 text-xs"
-          disabled={busy || allVisibleImportableKeys.length === 0}
-          onClick={() => setSelected(new Set(allVisibleImportableKeys))}
-        >
-          {t("selectAll")}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-8 text-xs"
-          disabled={busy || selectedCount === 0}
-          onClick={() => setSelected(new Set())}
-        >
-          {t("clearSelection")}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-8 text-xs"
-          disabled={busy}
-          onClick={() => {
-            focusAppliedRef.current = true
-            runScan()
-          }}
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          {t("rescan")}
-        </Button>
+          <Select
+            value={agentFilter}
+            onValueChange={(value) =>
+              setAgentFilter(value as AgentType | "all")
+            }
+            disabled={busy}
+          >
+            <SelectTrigger className="h-8 w-40 shrink-0 text-xs" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all" className="text-xs">
+                {t("allAgents")}
+              </SelectItem>
+              {ALL_AGENT_TYPES.map((agent) => (
+                <SelectItem key={agent} value={agent} className="text-xs">
+                  <span className="flex items-center gap-1.5">
+                    <AgentIcon agentType={agent} className="h-3.5 w-3.5" />
+                    {getAgentLabel(agent)}
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex flex-[1_1_28rem] flex-wrap items-center gap-x-4 gap-y-2">
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Switch
+              checked={onlyImportable}
+              onCheckedChange={setOnlyImportable}
+              disabled={busy}
+            />
+            {t("onlyImportable")}
+          </label>
+          <label
+            className="flex items-center gap-1.5 text-xs text-muted-foreground"
+            title={t("includeDeletedHint")}
+          >
+            <Switch
+              // The opt-in survives a re-scan (it is the user's standing intent,
+              // and a re-scan clears the selection anyway), but a scan that finds
+              // nothing deleted has nothing to opt into — show it off rather than
+              // on-but-disabled. Behaviour is identical either way: with no
+              // deleted rows, the flag cannot select anything.
+              checked={includeDeleted && deletedTotal > 0}
+              onCheckedChange={toggleIncludeDeleted}
+              disabled={busy || deletedTotal === 0}
+            />
+            {deletedTotal > 0
+              ? t("includeDeletedWithCount", { count: deletedTotal })
+              : t("includeDeleted")}
+          </label>
+          <div className="ms-auto flex flex-wrap items-center justify-end gap-1">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              disabled={busy || filteredFolders.length === 0}
+              onClick={toggleCollapseAll}
+              aria-label={allCollapsed ? t("expandAll") : t("collapseAll")}
+              title={allCollapsed ? t("expandAll") : t("collapseAll")}
+            >
+              {allCollapsed ? (
+                <ChevronsUpDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronsDownUp className="h-3.5 w-3.5" />
+              )}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 text-xs"
+              disabled={busy || allVisibleImportableKeys.length === 0}
+              onClick={() => setSelected(new Set(allVisibleImportableKeys))}
+            >
+              {t("selectAll")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 text-xs"
+              disabled={busy || selectedCount === 0}
+              onClick={() => setSelected(new Set())}
+            >
+              {t("clearSelection")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 text-xs"
+              disabled={busy}
+              onClick={() => {
+                focusAppliedRef.current = true
+                runScan()
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {t("rescan")}
+            </Button>
+          </div>
+        </div>
       </div>
 
       {/* List */}
@@ -680,7 +755,11 @@ export function ImportSessionsWindow({
           </div>
         ) : (
           <ScrollArea
-            className="h-full px-2 py-1.5"
+            className={cn(
+              "h-full px-2 py-1.5",
+              // The rows keep to the caller's column, the scrollbar beside it.
+              embedded && "-mx-3 px-3"
+            )}
             onViewportRef={handleViewportRef}
           >
             {viewportEl ? (
@@ -734,7 +813,12 @@ export function ImportSessionsWindow({
       </div>
 
       {/* Footer */}
-      <div className="flex items-center gap-3 border-t border-border/50 px-3 py-2">
+      <div
+        className={cn(
+          "flex items-center gap-3 border-t border-border/50 px-3 py-2",
+          embedded && "px-0"
+        )}
+      >
         {scan && (
           <span className="text-xs text-muted-foreground">
             {t("summaryCounts", {
@@ -758,21 +842,30 @@ export function ImportSessionsWindow({
         >
           {t("selectedCount", { count: selectedCount })}
         </span>
-        <Button size="sm" variant="outline" disabled={busy} onClick={onClose}>
-          {t("close")}
-        </Button>
-        <Button
-          size="sm"
-          disabled={busy || selectedCount === 0}
-          onClick={() => void handleImport()}
-        >
-          {busy ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Download className="h-3.5 w-3.5" />
-          )}
-          {busy ? t("importing") : t("importSelected")}
-        </Button>
+        {embedded ? null : (
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={onClose}
+            >
+              {t("close")}
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy || selectedCount === 0}
+              onClick={() => void handleImport()}
+            >
+              {busy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {busy ? t("importing") : t("importSelected")}
+            </Button>
+          </>
+        )}
       </div>
     </div>
   )

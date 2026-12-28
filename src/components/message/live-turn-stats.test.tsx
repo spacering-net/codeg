@@ -3,107 +3,173 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
-import { extractLiveEditStats, LiveTurnStats } from "./live-turn-stats"
-import type {
-  LiveContentBlock,
-  LiveMessage,
-} from "@/contexts/acp-connections-context"
+import type { Item, ToolCanonical } from "@/lib/agent-contract"
+import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
+import {
+  extractLiveEditStats,
+  LiveTurnStats,
+  speedSampleOf,
+} from "./live-turn-stats"
 
 // --- fixtures --------------------------------------------------------------
 
-let toolIdCounter = 0
+let itemCounter = 0
+/** Every fixture item starts at the epoch, where the turn's clock starts. */
+const AT0 = new Date(0).toISOString()
 
-// A completed tool_call block with a deliberately NON-classifying title/kind
-// ("tool"), so the tool is classified purely by `raw_input` shape. This means a
-// regression in input-shape detection can't be masked by a title/kind fallback.
-function toolBlock(rawInput: string): LiveContentBlock {
-  toolIdCounter += 1
+// A finished call of the family the backend gave it, with a deliberately
+// non-descript name ("tool"), so the stats follow the family and the input
+// alone — a name rule can't mask a regression.
+function call(
+  canonical: ToolCanonical,
+  input: unknown,
+  extra: Partial<Extract<Item, { type: "tool_call" }>> = {}
+): Item {
+  itemCounter += 1
   return {
+    id: `tc-${itemCounter}`,
+    turn_id: "t1",
+    at: AT0,
     type: "tool_call",
-    info: {
-      tool_call_id: `tc-${toolIdCounter}`,
-      title: "tool",
-      kind: "tool",
-      status: "completed",
-      content: null,
-      raw_input: rawInput,
-      raw_output_chunks: [],
-      raw_output_total_bytes: 0,
-      locations: null,
-      meta: null,
-      images: [],
-    },
+    status: "completed",
+    name: "tool",
+    canonical,
+    input,
+    ...extra,
   }
 }
 
-function textBlock(text: string): LiveContentBlock {
-  return { type: "text", text }
+function text(value: string): Item {
+  itemCounter += 1
+  return {
+    id: `x-${itemCounter}`,
+    turn_id: "t1",
+    at: AT0,
+    type: "assistant_text",
+    status: "in_progress",
+    text: value,
+  }
 }
 
-function msg(content: LiveContentBlock[]): LiveMessage {
-  return { id: "m1", role: "assistant", content, startedAt: 0 }
+function reasoning(value: string): Item {
+  itemCounter += 1
+  return {
+    id: `r-${itemCounter}`,
+    turn_id: "t1",
+    at: AT0,
+    type: "reasoning",
+    status: "in_progress",
+    text: value,
+  }
 }
 
-// `{content, file_path}` → classified as "write"; additions = line count.
-const writeInput = (content: string, filePath: string) =>
-  JSON.stringify({ content, file_path: filePath })
+function turn(items: Item[], key = "t1"): TimelineTurnView {
+  return { key, turn: { turn_id: key, attempt: 1 }, items, live: true }
+}
 
-// A minimal codex-style patch → classified as "apply_patch".
+const writeInput = (content: string, filePath: string) => ({
+  content,
+  file_path: filePath,
+})
+
+// A minimal codex-style patch: an `apply_patch` call's input is the patch.
 const applyPatch = (body: string) => `*** Begin Patch\n${body}\n*** End Patch`
 
 // --- tests -----------------------------------------------------------------
 
 describe("extractLiveEditStats", () => {
   it("counts a write tool's added lines and file", () => {
-    const stats = extractLiveEditStats(
-      msg([toolBlock(writeInput("a\nb\nc", "x.ts"))])
-    )
+    const stats = extractLiveEditStats([
+      call("write", writeInput("a\nb\nc", "x.ts")),
+    ])
     expect(stats).toEqual({ files: 1, additions: 3, deletions: 0 })
   })
 
   it("counts an apply_patch tool's added lines and file", () => {
-    const stats = extractLiveEditStats(
-      msg([toolBlock(applyPatch("*** Add File: new.ts\n+alpha\n+beta"))])
-    )
+    const stats = extractLiveEditStats([
+      call("edit", applyPatch("*** Add File: new.ts\n+alpha\n+beta"), {
+        name: "apply_patch",
+      }),
+    ])
     expect(stats).toEqual({ files: 1, additions: 2, deletions: 0 })
   })
 
   it("dedupes files and sums line counts across blocks", () => {
-    const stats = extractLiveEditStats(
-      msg([
-        toolBlock(writeInput("a", "same.ts")),
-        toolBlock(writeInput("b\nc", "same.ts")),
-      ])
-    )
+    const stats = extractLiveEditStats([
+      call("write", writeInput("a", "same.ts")),
+      call("write", writeInput("b\nc", "same.ts")),
+    ])
     expect(stats).toEqual({ files: 1, additions: 3, deletions: 0 })
   })
 
+  it("takes a call's structured changes over its input", () => {
+    const stats = extractLiveEditStats([
+      call(
+        "edit",
+        { file_path: "ignored.ts", old_string: "a", new_string: "b" },
+        {
+          changes: [
+            {
+              op: "update",
+              path: "src/a.ts",
+              hunks: [
+                {
+                  old_start: 1,
+                  old_lines: 1,
+                  new_start: 1,
+                  new_lines: 2,
+                  lines: ["-a", "+b", "+c"],
+                },
+              ],
+            },
+          ],
+        }
+      ),
+    ])
+    expect(stats).toEqual({ files: 1, additions: 2, deletions: 1 })
+  })
+
   it("ignores non-edit blocks", () => {
-    const stats = extractLiveEditStats(
-      msg([textBlock("hello"), toolBlock('{"command":"ls"}')])
-    )
+    const stats = extractLiveEditStats([
+      text("hello"),
+      call("shell", { command: "ls" }),
+    ])
     expect(stats).toEqual({ files: 0, additions: 0, deletions: 0 })
   })
 
   it("returns a stable result when called repeatedly (cache hit)", () => {
-    const message = msg([toolBlock(writeInput("a\nb", "x.ts"))])
-    const first = extractLiveEditStats(message)
-    const second = extractLiveEditStats(message)
+    const items = [call("write", writeInput("a\nb", "x.ts"))]
+    const first = extractLiveEditStats(items)
+    const second = extractLiveEditStats(items)
     expect(second).toEqual(first)
     expect(first).toEqual({ files: 1, additions: 2, deletions: 0 })
   })
 
-  it("reuses a cached block's contribution when it reappears in a new message", () => {
-    // The reducer preserves an unchanged block's reference across streaming
-    // tokens, so the same block object shows up in successive messages. The
-    // per-block cache must still aggregate it correctly alongside new blocks.
-    const shared = toolBlock(writeInput("a\nb\nc", "x.ts"))
-    const before = extractLiveEditStats(msg([shared]))
+  it("reuses a cached call's contribution when it reappears in a new turn", () => {
+    // The transcript keeps an unchanged item's object across streaming
+    // deltas, so the same item shows up in successive views. The per-item
+    // cache must still aggregate it correctly alongside new calls.
+    const shared = call("write", writeInput("a\nb\nc", "x.ts"))
+    const before = extractLiveEditStats([shared])
     expect(before).toEqual({ files: 1, additions: 3, deletions: 0 })
 
-    const added = toolBlock(writeInput("p\nq", "z.ts"))
-    const after = extractLiveEditStats(msg([shared, added]))
+    const added = call("write", writeInput("p\nq", "z.ts"))
+    const after = extractLiveEditStats([shared, added])
     expect(after).toEqual({ files: 2, additions: 5, deletions: 0 })
+  })
+})
+
+describe("speedSampleOf", () => {
+  it("takes the root agent's text and reasoning alone, in order", () => {
+    const sample = speedSampleOf(
+      turn([
+        reasoning("think"),
+        call("write", writeInput("a", "x.ts")),
+        { ...text("child"), parent_id: "tc-1" },
+        text("answer"),
+      ])
+    )
+    expect(sample).toEqual({ id: "t1", texts: ["think", "answer"] })
   })
 })
 
@@ -119,13 +185,13 @@ describe("LiveTurnStats", () => {
   it("opens on the time, with no mark or word for what the agent is doing", () => {
     vi.useFakeTimers()
     vi.setSystemTime(65_000)
-    for (const content of [
-      [{ type: "thinking", text: "Checking the logs" } as LiveContentBlock],
-      [textBlock("Writing the fix")],
+    for (const items of [
+      [reasoning("Checking the logs")],
+      [text("Writing the fix")],
     ]) {
       const view = render(
         <NextIntlClientProvider locale="en" messages={enMessages}>
-          <LiveTurnStats message={msg(content)} />
+          <LiveTurnStats turn={turn(items)} />
         </NextIntlClientProvider>
       )
       const row = view.container.firstElementChild!.firstElementChild!
@@ -143,11 +209,11 @@ describe("LiveTurnStats", () => {
   it("suspends the elapsed timer while paused and catches up on resume", () => {
     vi.useFakeTimers()
     vi.setSystemTime(10_000)
-    const message = msg([textBlock("Working on it")])
+    const running = turn([text("Working on it")])
 
     const view = render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <LiveTurnStats message={message} paused />
+        <LiveTurnStats turn={running} paused />
       </NextIntlClientProvider>
     )
     expect(view.container.textContent).toBe("10s")
@@ -159,7 +225,7 @@ describe("LiveTurnStats", () => {
 
     view.rerender(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <LiveTurnStats message={message} paused={false} />
+        <LiveTurnStats turn={running} paused={false} />
       </NextIntlClientProvider>
     )
     act(() => {

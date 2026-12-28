@@ -6,6 +6,7 @@ import { ArrowLeft, Globe, Wand2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { AgentSelector } from "@/components/chat/agent-selector"
+import { SourceSelect, sourceOfKind } from "@/components/agents/source-picker"
 import {
   RichComposer,
   type RichComposerHandle,
@@ -95,6 +96,12 @@ export function AutomationEditor({
   const [agentType, setAgentType] = useState<AgentType>(
     automation?.agent_type ?? "claude_code"
   )
+  // The source fixed for its runs; `null`: picked by the rules at each run.
+  const [sourcePick, setSourcePick] = useState(
+    automation?.agent_instance ?? null
+  )
+  // Read against the agent shown, which may be a substitute for the saved one.
+  const source = sourceOfKind(agentType, sourcePick)
   // Mirrors the composer's plain text for live validation; the authoritative
   // value is read from the editor ref at submit (so a prefilled edit validates
   // even before the user types — defaultText applies without firing onChange).
@@ -152,11 +159,16 @@ export function AutomationEditor({
     () =>
       `automation:${automation && "id" in automation ? automation.id : randomUUID()}`
   )
-  const folderName = folders.find((f) => f.id === folderId)?.name
+  // Its limits count, also while the project isn't open in the workspace.
+  const voiceFolder = useAppWorkspaceStore((s) =>
+    folderId === null ? undefined : s.getFolder(folderId)
+  )
+  const folderName = voiceFolder?.name
   const voice = useComposerVoice({
     editorRef,
     ownerKey: voiceOwner,
     hints: folderName ? [folderName] : [],
+    folderPath: voiceFolder?.path ?? null,
   })
   useVoiceShortcut(voice, composerBoxRef)
 
@@ -198,7 +210,9 @@ export function AutomationEditor({
     agentType,
     folderPath,
     true,
-    configValues
+    configValues,
+    [],
+    source
   )
   const booleanLabels = useBooleanOptionLabels()
   const invocations = useComposerInvocations({
@@ -314,6 +328,7 @@ export function AutomationEditor({
         cron: trigger === "schedule" ? cron.trim() : null,
         timezone,
         agent_type: persistedAgentType,
+        agent_instance: sourceOfKind(persistedAgentType, sourcePick),
         root_folder_id: folderId,
         isolation: enqueue ? "worktree_per_run" : isolation,
         branch:
@@ -376,19 +391,39 @@ export function AutomationEditor({
       />
 
       {/* Agent pill — above the composer box, as on the new-conversation screen */}
-      <div className="flex">
+      <div className="flex flex-wrap items-center gap-2">
         <AgentSelector
           defaultAgentType={agentType}
           onSelect={(a) => {
             // Switching agents changes the option universe — reset overrides.
             userChoseAgentRef.current = true
             setAgentType(a)
+            if (a !== agentType) setSourcePick(null)
             setModeId(null)
             setConfigValues({})
           }}
           // A system substitution (saved agent unavailable) updates the type but
           // must NOT be treated as a user choice that wipes the saved config.
           onFallback={setAgentType}
+        />
+        <SourceSelect
+          kind={agentType}
+          value={source}
+          onChange={(next) => {
+            // A source of the substitute shown picks that agent, as the agent
+            // list would have.
+            if (
+              !userChoseAgentRef.current &&
+              automation &&
+              automation.agent_type !== agentType
+            ) {
+              userChoseAgentRef.current = true
+              setModeId(null)
+              setConfigValues({})
+            }
+            setSourcePick(next)
+          }}
+          className="w-auto max-w-56"
         />
       </div>
 

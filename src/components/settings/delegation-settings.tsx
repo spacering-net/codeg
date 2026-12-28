@@ -6,9 +6,10 @@
  *
  *   * "General" — feature kill switch + chain depth limit. Persisted as
  *     `delegation.enabled` / `delegation.depth_limit` on the Rust side.
- *   * "Agent defaults" — per-agent overrides (mode + config_values) that
- *     codeg-mcp uses when spawning a subagent for a `delegate_to_agent`
- *     call. Persisted as `delegation.agent_defaults` (one JSON blob).
+ *   * "Agent defaults" — per-agent overrides (connection, mode and
+ *     config_values) that codeg-mcp uses when spawning a subagent for a
+ *     `delegate_to_agent` call. Persisted as `delegation.agent_defaults`
+ *     (one JSON blob).
  *   * "Assistants" — the user's assistants. Each change is written at once,
  *     so the section's save bar does not apply to (and is hidden on) it.
  *
@@ -18,8 +19,7 @@
  *
  * Mounted under `/settings/collaboration` above the in-conversation tools,
  * because delegation is a global feature — not per-agent — and doesn't belong
- * inside the 7,800-line `acp-agent-settings.tsx` that powers
- * `/settings/agents`.
+ * on `/settings/agents`.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -53,27 +53,28 @@ import {
 import { toErrorMessage } from "@/lib/app-error"
 import { subscribe } from "@/lib/platform"
 import { DELEGATION_SETTINGS_CHANGED_EVENT } from "@/lib/types"
-import type { AgentDelegationDefaults, AgentType } from "@/lib/types"
+import type { AgentType, DelegationAgentDefaults } from "@/lib/types"
 import { openPersonalAgentPage } from "@/lib/personal-agent-open"
 import { DelegationAgentDefaultsPanel } from "./delegation-agent-defaults"
 
 type DelegationTab = "general" | "agentDefaults"
 
+/** Whether two sets of defaults say the same: an entry with neither options
+ *  nor a source fixed is no entry. */
 function sameDefaults(
-  a: Partial<Record<AgentType, AgentDelegationDefaults>>,
-  b: Partial<Record<AgentType, AgentDelegationDefaults>>
+  a: Partial<Record<AgentType, DelegationAgentDefaults>>,
+  b: Partial<Record<AgentType, DelegationAgentDefaults>>
 ): boolean {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<AgentType>
   for (const key of keys) {
     const x = a[key]
     const y = b[key]
-    if (!x || !y) {
-      if (x || y) return false
-      continue
+    if ((x?.agent_instance ?? null) !== (y?.agent_instance ?? null)) {
+      return false
     }
-    if ((x.mode_id ?? null) !== (y.mode_id ?? null)) return false
-    const xv = x.config_values ?? {}
-    const yv = y.config_values ?? {}
+    if ((x?.mode_id ?? null) !== (y?.mode_id ?? null)) return false
+    const xv = x?.config_values ?? {}
+    const yv = y?.config_values ?? {}
     const ids = new Set([...Object.keys(xv), ...Object.keys(yv)])
     for (const id of ids) if (xv[id] !== yv[id]) return false
   }
@@ -105,7 +106,7 @@ export function DelegationSettingsSection() {
   const [depth, setDepth] = useState<number>(1)
   const [cacheMb, setCacheMb] = useState<number>(DEFAULT_CACHE_MB)
   const [agentDefaults, setAgentDefaults] = useState<
-    Partial<Record<AgentType, AgentDelegationDefaults>>
+    Partial<Record<AgentType, DelegationAgentDefaults>>
   >({})
   const [loadError, setLoadError] = useState<string | null>(null)
   // Enabled agents whose per-agent sandbox switch withholds the delegation

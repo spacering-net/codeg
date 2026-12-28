@@ -1,0 +1,11 @@
+{"seq":0,"ts_ms":751,"dir":"c2a","line":{"id":"codeg-1","type":"get_state"}}
+{"seq":1,"ts_ms":1123,"dir":"stderr","line":"Warning: models.json error: Invalid models.json schema:"}
+{"seq":2,"ts_ms":1123,"dir":"stderr","line":"  - providers.broken.models.0.id: must have required properties id"}
+{"seq":3,"ts_ms":1123,"dir":"stderr","line":""}
+{"seq":4,"ts_ms":1123,"dir":"stderr","line":"File: /NDLIVE/home-diag-broken/agent/models.json"}
+{"seq":5,"ts_ms":1123,"dir":"stderr","line":"Warning: No models available. Use /login to log into a provider via OAuth or API key. See:"}
+{"seq":6,"ts_ms":1123,"dir":"stderr","line":"  /NDLIVE/cli-1.10.0/node_modules/@earendil-works/pi-coding-agent/docs/providers.md"}
+{"seq":7,"ts_ms":1123,"dir":"stderr","line":"  /NDLIVE/cli-1.10.0/node_modules/@earendil-works/pi-coding-agent/docs/models.md"}
+{"seq":8,"ts_ms":1135,"dir":"a2c","line":{"id":"codeg-1","type":"response","command":"get_state","success":true,"data":{"model":{"id":"unknown","name":"unknown","api":"unknown","provider":"unknown","baseUrl":"","reasoning":false,"input":[],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":0,"maxTokens":0},"thinkingLevel":"off","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionId":"01a29866-6f26-7029-9dbe-bdb38b6e540c","autoCompactionEnabled":true,"messageCount":0,"pendingMessageCount":0}}}
+{"seq":9,"ts_ms":1135,"dir":"c2a","line":{"id":"codeg-2","type":"get_available_models"}}
+{"seq":10,"ts_ms":1135,"dir":"a2c","line":{"id":"codeg-2","type":"response","command":"get_available_models","success":true,"data":{"models":[]}}}

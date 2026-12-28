@@ -9,8 +9,8 @@
 //!   proxy uses for transfer progress (`remote_proxy.rs` reads
 //!   `response.content_length()`); compressing them would strip it, waste CPU
 //!   re-compressing already-compressed archives, and break progress display.
-//!   An allowlist keeps every `application/octet-stream` / `application/zip`
-//!   response untouched by construction.
+//!   They carry the file's own content type, so what marks them is their
+//!   `Content-Disposition`: no response with one is compressed.
 //! - `text/event-stream` (the office-watch SSE proxy) must never be
 //!   compressed: a custom `compress_when` REPLACES tower-http's default
 //!   predicate — which is what normally excludes SSE — so the exclusion has
@@ -34,6 +34,12 @@ impl Predicate for CompressibleContentType {
     where
         B: http_body::Body,
     {
+        if response
+            .headers()
+            .contains_key(http::header::CONTENT_DISPOSITION)
+        {
+            return false;
+        }
         let mime = response
             .headers()
             .get(http::header::CONTENT_TYPE)
@@ -89,6 +95,16 @@ mod tests {
         ] {
             assert!(p.should_compress(&response_with_content_type(ct)), "{ct}");
         }
+    }
+
+    #[test]
+    fn downloads_are_not_compressed_whatever_their_type() {
+        let mut response = response_with_content_type("text/plain");
+        response.headers_mut().insert(
+            http::header::CONTENT_DISPOSITION,
+            http::HeaderValue::from_static("attachment; filename=\"a.txt\""),
+        );
+        assert!(!CompressibleContentType.should_compress(&response));
     }
 
     #[test]

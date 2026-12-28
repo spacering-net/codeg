@@ -1,4 +1,5 @@
 pub use codeg_protocol::models::agent;
+pub mod agent_pick;
 pub mod assistant;
 pub mod automation;
 pub mod background;
@@ -22,6 +23,7 @@ pub mod token_usage;
 pub mod work_task;
 
 pub use agent::AgentType;
+pub use agent_pick::AgentPick;
 pub use assistant::{
     AssistantAgentConfig, AssistantAvatar, AssistantDraft, AssistantInfo, AssistantLabelSnapshot,
     AssistantOptionKind, AssistantOptionLabel, AssistantPatch, AssistantRunSnapshot,
@@ -34,9 +36,8 @@ pub use canvas::{CanvasBoard, CanvasBoardSummary, CanvasMutation, CanvasNode, Ca
 #[allow(unused_imports)]
 pub use chat_channel::{ChannelStatusInfo, ChatChannelInfo, ChatChannelMessageLogInfo};
 pub use conversation::{
-    AgentConversationCount, AgentStats, ConversationBranchTag, ConversationDetail,
-    ConversationSelection,
-    ConversationOutline, ConversationSummary, ConversationTagDetail, ConversationTurnsPage,
+    AgentConversationCount, AgentStats, BackgroundWork, ConversationBranchTag, ConversationDetail,
+    ConversationSelection, ConversationSummary, ConversationTagDetail, CutOff,
     DbConversationDetail, DbConversationSummary, FolderInfo, ImportFolderOutcome, ImportResult,
     ImportSelectedResult, ScanFolder, ScanResult, ScanSession, ScanSessionStatus,
     SelectedSessionKey, SessionStats, SidebarData,
@@ -62,9 +63,9 @@ pub use token_usage::{
 pub use work_task::{
     FollowUpIntent, WorkTaskBackgroundWait, WorkTaskChangedFile, WorkTaskConfig, WorkTaskDraft,
     WorkTaskEventInfo, WorkTaskExtOrigin, WorkTaskExtSource, WorkTaskFolderSettings, WorkTaskInfo,
-    WorkTaskMergeOp, WorkTaskMergeState, WorkTaskPreflight, WorkTaskQueuedMerge, WorkTaskSource,
-    WorkTaskStatus, WorkTaskTemplateDraft, WorkTaskTemplateInfo, WorkTaskUncommittedFile,
-    DELIVERABLE_REPORT, STAGE_PROMPT_ALL,
+    WorkTaskLimitWait, WorkTaskMergeOp, WorkTaskMergeState, WorkTaskPreflight, WorkTaskQueuedMerge,
+    WorkTaskSource, WorkTaskStatus, WorkTaskTemplateDraft, WorkTaskTemplateInfo,
+    WorkTaskUncommittedFile, DELIVERABLE_REPORT, STAGE_PROMPT_ALL,
 };
 #[cfg(feature = "tauri-runtime")]
 pub use system::{

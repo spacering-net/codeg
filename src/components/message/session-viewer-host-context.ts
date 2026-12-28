@@ -14,6 +14,7 @@
 import { createContext, useContext } from "react"
 
 import type { DelegationCardSource } from "@/hooks/use-delegation-card-model"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { AgentType } from "@/lib/types"
 
 /** A sub-agent delegated with `delegate_to_agent`, viewed through its child
@@ -30,6 +31,12 @@ export interface AgentSessionRequest {
   kind: "agentSession"
   sessionId: string
   agentType: AgentType
+  /** The source `sessionId` is kept on; absent for the agent's own
+   *  settings. */
+  instance?: AgentInstanceId
+  /** The child's conversation, when it has a row of its own: its transcript
+   *  is read by it. Absent, it is read by `sessionId`. */
+  conversationId?: number | null
   subagentType?: string | null
   description?: string | null
   /**

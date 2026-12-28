@@ -1,0 +1,43 @@
+{
+  "request_id": "elicit:3",
+  "turn_id": "turn-1",
+  "response_route": "live",
+  "type": "form",
+  "server": "github",
+  "message": "Create the issue with these details",
+  "fields": [
+    {
+      "key": "title",
+      "title": "Title",
+      "required": true,
+      "type": "text",
+      "min_length": 3,
+      "max_length": 120
+    },
+    { "key": "email", "type": "text", "format": "email", "default": "me@example.invalid" },
+    {
+      "key": "priority",
+      "description": "1 is highest",
+      "type": "number",
+      "integer": true,
+      "minimum": 1,
+      "maximum": 5,
+      "default": 3
+    },
+    { "key": "public", "type": "boolean", "default": false },
+    {
+      "key": "kind",
+      "type": "choice",
+      "choices": [{ "value": "bug", "title": "Bug" }, { "value": "feature" }],
+      "default": "bug"
+    },
+    {
+      "key": "labels",
+      "type": "choices",
+      "choices": [{ "value": "ui" }, { "value": "backend" }],
+      "min_items": 1,
+      "max_items": 2,
+      "default": ["ui"]
+    }
+  ]
+}

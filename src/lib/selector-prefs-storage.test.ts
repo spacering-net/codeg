@@ -31,6 +31,14 @@ describe("selector-prefs-storage", () => {
     })
   })
 
+  it("goes by the mode picked among the options, not by an older one", () => {
+    seed({ codex: { modeId: "read-only", configValues: { mode: "auto" } } })
+    expect(getSavedPrefsForConnect("codex")).toEqual({
+      modeId: null,
+      configValues: { mode: "auto" },
+    })
+  })
+
   it("reports nothing for an agent with no saved prefs", () => {
     expect(getSavedPrefsForConnect("grok")).toEqual({
       modeId: null,

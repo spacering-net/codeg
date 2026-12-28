@@ -1,7 +1,7 @@
 "use client"
 
 import type { ConversationFolderPickerOverride } from "@/components/chat/conversation-context-bar"
-import { memo } from "react"
+import { memo, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import type {
   AgentType,
@@ -46,9 +46,14 @@ interface ChatInputProps {
   agentType?: AgentType | null
   /** Pass-through: see `MessageInput.agentPicker`. */
   agentPicker?: ComposerAgentPicker | null
+  /** What stands over the box: why its agent can't run, the messages that
+   *  didn't go through. Keep it stable between renders. */
+  notices?: ReactNode
   availableCommands?: AvailableCommandInfo[] | null
   /** Pass-through: see `MessageInput.promptSuggestion`. */
   promptSuggestion?: string | null
+  /** Pass-through: see `MessageInput.onSendHeld`. */
+  onSendHeld?: (send: () => void) => void
   attachmentTabId?: string | null
   /** Pass-through: see `MessageInput`. */
   folderPickerOverride?: ConversationFolderPickerOverride
@@ -133,8 +138,10 @@ export const ChatInput = memo(function ChatInput({
   onConfigOptionChange,
   agentType,
   agentPicker,
+  notices,
   availableCommands,
   promptSuggestion,
+  onSendHeld,
   attachmentTabId,
   folderPickerOverride,
   draftStorageKey,
@@ -204,6 +211,7 @@ export const ChatInput = memo(function ChatInput({
         if (event.pointerType !== "mouse") event.stopPropagation()
       }}
     >
+      {notices}
       {queue &&
         queue.length > 0 &&
         onQueueReorder &&
@@ -243,6 +251,7 @@ export const ChatInput = memo(function ChatInput({
         agentPicker={agentPicker}
         availableCommands={availableCommands}
         promptSuggestion={promptSuggestion}
+        onSendHeld={onSendHeld}
         commandsLoading={commandsLoading}
         attachmentTabId={attachmentTabId}
         folderPickerOverride={folderPickerOverride}

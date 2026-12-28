@@ -230,7 +230,7 @@ impl Conn {
 
     async fn events(&self) -> broadcast::Receiver<Arc<EventEnvelope>> {
         let state = self.mgr.get_state(&self.id).await.expect("registered");
-        let stream = state.read().await.event_stream();
+        let stream = state.read().await.in_process_stream();
         stream.subscribe()
     }
 
@@ -443,7 +443,7 @@ async fn admission_runs_before_any_state_change() {
             None,
             Some("optimistic-edit".into()),
             codeg_acp::acp::rewind::RewindTarget {
-                agent_message_id: "u1".into(),
+                item_id: "u1".into(),
                 text: "original".into(),
             },
         )
@@ -1614,7 +1614,7 @@ async fn admission_edited_resend_is_admitted_before_the_rewind() {
                 None,
                 Some("optimistic-edit".into()),
                 codeg_acp::acp::rewind::RewindTarget {
-                    agent_message_id: "u1".into(),
+                    item_id: "u1".into(),
                     text: "original".into(),
                 },
             )

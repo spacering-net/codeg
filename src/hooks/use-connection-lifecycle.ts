@@ -2,11 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { sourceArgument } from "@/contexts/acp/connection"
 import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useTaskContext } from "@/contexts/task-context"
 import { useConnection, type UseConnectionReturn } from "@/hooks/use-connection"
-import { extractAppCommandError } from "@/lib/app-error"
+import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import { notify } from "@/lib/notify"
+import { parseSourceError } from "@/lib/source-error"
 import {
   isConnectionBusy,
   type ConnectionWork,
@@ -15,12 +17,16 @@ import { TurnBusyError } from "@/lib/turn-busy"
 import { ConversationMovedError } from "@/lib/conversation-moved"
 import { RewindRefusedError } from "@/lib/rewind-refused"
 import {
+  AlreadyContinuedError,
   heldPromptOf,
   PromptDeniedError,
   type HeldPrompt,
 } from "@/lib/extensions/acp-compat"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { PromptRewindTarget } from "@/lib/api"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { refreshConversationSource } from "@/stores/conversation-source-store"
+import { refreshSources } from "@/stores/sources-store"
 import {
   type AgentType,
   type PromptDraft,
@@ -31,6 +37,12 @@ import { getAgentLabel } from "@/lib/custom-agents"
 interface UseConnectionLifecycleOptions {
   contextKey: string
   agentType: AgentType
+  /**
+   * The source picked by hand for a draft; `undefined` to have one picked by
+   * the rules. A conversation with a row always runs on the one its row names,
+   * so it matters only until then.
+   */
+  agentInstance?: AgentInstanceId
   isActive: boolean
   workingDir?: string
   sessionId?: string
@@ -70,8 +82,9 @@ interface UseConnectionLifecycleOptions {
 
 export interface UseConnectionLifecycleReturn {
   conn: UseConnectionReturn
-  modeLoading: boolean
-  configOptionsLoading: boolean
+  /** A session is on its way that will say what the agent can be set to. */
+  selectorsPending: boolean
+  /** One is there, but isn't ready to be sent to. */
   selectorsLoading: boolean
   autoConnectError: string | null
   handleFocus: () => void
@@ -110,6 +123,12 @@ export interface UseConnectionLifecycleReturn {
        * deterministic failure would otherwise retry forever.
        */
       onSendFailed?: (error: unknown) => void
+      /** The caller shows such a failure itself (the composer's "not sent"
+       *  list), so no toast is raised for it. */
+      showsSendFailure?: boolean
+      /** Called right before the prompt goes to the backend: a failure before
+       *  that means it certainly never left. */
+      onDispatch?: () => void
       /** Send this held prompt's handle instead of `draft` (a queued row an
        *  extension already admitted; plan §7.3). */
       promptHandle?: PromptHandle | null
@@ -125,17 +144,22 @@ export interface UseConnectionLifecycleReturn {
        * prompt: nothing changed, the caller gives the draft back and says why.
        */
       onPromptDenied?: (error: PromptDeniedError) => void
+      /** The message continues a turn that Codeg's closing cut off: it goes
+       *  out only if nobody has continued it yet. */
+      continuesCutOff?: boolean
+      /** Called when somebody had: nothing was sent, and it is no error. */
+      onAlreadyContinued?: () => void
     }
   ) => Promise<void>
   /** `saveAsDefault`: the pick also becomes the new-conversation default —
-   *  only for an explicit pick in a draft (codeg#1179). */
+   *  only for an explicit pick in a draft (codeg#1179). Resolves to `false`
+   *  when no connection of this agent was there to take it. */
   handleSetConfigOption: (
     configId: string,
     valueId: string,
     opts?: { saveAsDefault?: boolean }
-  ) => void
+  ) => Promise<boolean>
   handleCancel: () => void
-  handleRespondPermission: (requestId: string, optionId: string) => void
   /**
    * A prompt this surface sent is still being admitted — the extensions'
    * `prompt.before` hooks run before the agent's turn starts, so the
@@ -175,19 +199,34 @@ export function shouldDisconnectOnUnmount(
   return !isConnectionBusy(args)
 }
 
-function normalizeErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
-}
-
 function isExpectedConnectError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
+  if (parseSourceError(error)) return true
   return (error as { alerted?: unknown }).alerted === true
+}
+
+/**
+ * Whether a connect or a message was refused for what the conversation runs
+ * on. The composer says so by what the sources say, not by the error, so they
+ * are read again.
+ */
+function refusedForSource(
+  error: unknown,
+  agentType: AgentType,
+  conversationId: number | undefined
+): boolean {
+  if (!parseSourceError(error)) return false
+  void refreshSources(agentType)
+  if (conversationId !== undefined) {
+    void refreshConversationSource(conversationId)
+  }
+  return true
 }
 
 export function useConnectionLifecycle({
   contextKey,
   agentType,
+  agentInstance,
   isActive,
   workingDir,
   sessionId,
@@ -211,19 +250,14 @@ export function useConnectionLifecycle({
     setMode: connSetMode,
     setConfigOption: connSetConfigOption,
     cancel: connCancel,
-    respondPermission: connRespondPermission,
     modes,
     configOptions,
-    hasCachedSelectors,
   } = conn
   const isInteractiveStatus = status === "connected" || status === "prompting"
   const hasSelectorsData = modes !== null || configOptions !== null
   const effectiveSelectorsReady = selectorsReady || hasSelectorsData
   const selectorTaskIdRef = useRef<string | null>(null)
-  // Visual-only loading indicators for selector chips.
-  // Skip loading indicators when we have cached selectors — even if the
-  // cache contains no modes/configOptions (the agent simply doesn't have
-  // them), we already know what to show and don't need a loading state.
+  // Visual only: whether the selector chips are worth waiting for.
   // `preparing` is the leg BEFORE `connecting`, when the caller is still
   // resolving what to connect to; the selectors are just as unknown there, and
   // leaving it out is what made an opening conversation show a bare composer.
@@ -231,14 +265,13 @@ export function useConnectionLifecycle({
     preparing ||
     status === "connecting" ||
     (isInteractiveStatus && !effectiveSelectorsReady)
-  const modeLoading = !hasCachedSelectors && selectorsPending
-  const configOptionsLoading = !hasCachedSelectors && selectorsPending
   // Gate for send button: block until the backend session is fully
   // initialized (selectorsReady from the real backend event, not cache).
   const selectorsLoading = isInteractiveStatus && !selectorsReady
   const [lastAutoConnectError, setLastAutoConnectError] = useState<{
     contextKey: string
     agentType: AgentType
+    agentInstance: AgentInstanceId | undefined
     message: string
   } | null>(null)
 
@@ -307,11 +340,11 @@ export function useConnectionLifecycle({
   // Auto-connect when tab becomes active and workingDir is available.
   // Depends on isActive + workingDir + agentType so that connections wait
   // for folder info to load (workingDir transitions from undefined →
-  // folder.path), and so that changing folders or agents on an already-
-  // connected tab triggers a reconnect. The context's connect() dedups
-  // same-param calls and disconnects+reconnects when workingDir or
-  // agentType differs. Status changes must NOT re-trigger this to avoid
-  // infinite reconnect loops on transient errors.
+  // folder.path), and so that changing folders, agents or a draft's source
+  // on an already-connected tab triggers a reconnect. The context's connect()
+  // dedups same-param calls and disconnects+reconnects when workingDir,
+  // agentType or the source differs. Status changes must NOT re-trigger this
+  // to avoid infinite reconnect loops on transient errors.
   useEffect(() => {
     if (!isActive) return
     if (!workingDir) return
@@ -321,7 +354,8 @@ export function useConnectionLifecycle({
         agentType,
         workingDir,
         sessionIdRef.current,
-        conversationIdRef.current
+        conversationIdRef.current,
+        ...sourceArgument(agentInstance)
       )
       .then(() => {
         if (!cancelled) {
@@ -329,11 +363,17 @@ export function useConnectionLifecycle({
         }
       })
       .catch((e: unknown) => {
-        if (!cancelled) {
+        const refused = refusedForSource(
+          e,
+          agentType,
+          conversationIdRef.current
+        )
+        if (!cancelled && !refused) {
           setLastAutoConnectError({
             contextKey: contextKeyRef.current,
             agentType,
-            message: normalizeErrorMessage(e),
+            agentInstance,
+            message: toErrorMessage(e),
           })
         }
         if (!isExpectedConnectError(e)) {
@@ -343,7 +383,7 @@ export function useConnectionLifecycle({
     return () => {
       cancelled = true
     }
-  }, [isActive, workingDir, agentType])
+  }, [isActive, workingDir, agentType, agentInstance])
 
   // Status-bar task for the two legs that precede a usable session:
   //   "preparing"  — the caller is resolving what to connect to (see `preparing`)
@@ -520,17 +560,23 @@ export function useConnectionLifecycle({
     touchActivity(contextKey)
     if (!status || status === "disconnected" || status === "error") {
       setLastAutoConnectError(null)
-      connConnect(agentType, workingDir, sessionId, conversationId).catch(
-        (e: unknown) => {
-          if (!isExpectedConnectError(e)) {
-            console.error("[ConnLifecycle] connect:", e)
-          }
+      connConnect(
+        agentType,
+        workingDir,
+        sessionId,
+        conversationId,
+        ...sourceArgument(agentInstance)
+      ).catch((e: unknown) => {
+        refusedForSource(e, agentType, conversationId)
+        if (!isExpectedConnectError(e)) {
+          console.error("[ConnLifecycle] connect:", e)
         }
-      )
+      })
     }
   }, [
     isActive,
     agentType,
+    agentInstance,
     workingDir,
     sessionId,
     conversationId,
@@ -561,7 +607,8 @@ export function useConnectionLifecycle({
     status === "connected" || status === "prompting"
       ? null
       : lastAutoConnectError?.contextKey === contextKey &&
-          lastAutoConnectError.agentType === agentType
+          lastAutoConnectError.agentType === agentType &&
+          lastAutoConnectError.agentInstance === agentInstance
         ? lastAutoConnectError.message
         : publishedConnectError
           ? (publishedConnectError.detail ?? publishedConnectError.title)
@@ -574,8 +621,8 @@ export function useConnectionLifecycle({
   const [sendsInFlight, setSendsInFlight] = useState(0)
   const admitting = sendsInFlight > 0 && status === "connected"
 
-  // sendPrompt, connCancel, connRespondPermission are stable (depend
-  // only on actions + contextKey), so these callbacks are effectively stable.
+  // sendPrompt and connCancel are stable (depend only on actions +
+  // contextKey), so these callbacks are effectively stable.
   const handleSend = useCallback(
     (
       draft: PromptDraft,
@@ -589,9 +636,13 @@ export function useConnectionLifecycle({
         onNotSent?: () => void
         onTurnInProgress?: () => void
         onSendFailed?: (error: unknown) => void
+        showsSendFailure?: boolean
+        onDispatch?: () => void
         promptHandle?: PromptHandle | null
         onRerouted?: (held: HeldPrompt) => void
         onPromptDenied?: (error: PromptDeniedError) => void
+        continuesCutOff?: boolean
+        onAlreadyContinued?: () => void
       }
     ) => {
       touchActivity(contextKey)
@@ -602,6 +653,7 @@ export function useConnectionLifecycle({
       let dispatched = false
       const onDispatch = () => {
         dispatched = true
+        opts?.onDispatch?.()
         setSendsInFlight((count) => count + 1)
       }
       // Returned (handled: it never rejects) so a draft's first send can hold
@@ -639,6 +691,10 @@ export function useConnectionLifecycle({
           opts.onPromptDenied(e)
           return
         }
+        if (e instanceof AlreadyContinuedError) {
+          opts?.onAlreadyContinued?.()
+          return
+        }
         if (e instanceof TurnBusyError) {
           // A turn was already in flight on the connection (another
           // co-controlling client, or a "prompting" status this client hadn't
@@ -668,21 +724,28 @@ export function useConnectionLifecycle({
           onSendFailed?.(e)
           return
         }
+        if (refusedForSource(e, agentType, conversationIdRef.current)) {
+          onSendFailed?.(e)
+          return
+        }
         console.error("[ConnLifecycle] sendPrompt:", e)
         // The composer already cleared itself (sends are fire-and-forget), so
         // without a toast a failed send — an oversized body 413'd by the
         // server, a hydration failure, a network drop — looks like the message
         // simply vanished. Surface the failure; prefer the structured backend
         // message over a bare stringification.
-        const appError = extractAppCommandError(e)
-        const message =
-          appError?.message ??
-          (e instanceof Error ? e.message : String(e ?? "unknown error"))
-        notify({
-          level: "error",
-          key: `send-failed:${contextKey}`,
-          title: t("errors.sendPromptFailed", { error: message }),
-        })
+        // A caller that shows it itself, with the message, needs no toast.
+        if (!opts?.showsSendFailure) {
+          const appError = extractAppCommandError(e)
+          const message =
+            appError?.message ??
+            (e instanceof Error ? e.message : String(e ?? "unknown error"))
+          notify({
+            level: "error",
+            key: `send-failed:${contextKey}`,
+            title: t("errors.sendPromptFailed", { error: message }),
+          })
+        }
         // Let the caller settle its optimistic state (roll back the phantom
         // user turn, drop out of awaiting_persist so the queue keeps
         // flushing). Runs after the toast so the state rollback can't hide
@@ -690,7 +753,7 @@ export function useConnectionLifecycle({
         onSendFailed?.(e)
       })
     },
-    [connSetMode, sendPrompt, contextKey, touchActivity, t]
+    [agentType, connSetMode, sendPrompt, contextKey, touchActivity, t]
   )
 
   const handleCancel = useCallback(() => {
@@ -703,43 +766,33 @@ export function useConnectionLifecycle({
     (configId: string, valueId: string, opts?: { saveAsDefault?: boolean }) => {
       // The connection here still belongs to another agent (a draft mid-switch,
       // or one whose new pick could not connect), so the options on screen are
-      // the selected agent's cached ones. Applying the edit would hand the
+      // the selected agent's remembered ones. Applying the edit would hand the
       // other agent a value from a list that isn't its own, and file it under
-      // that agent's saved preferences. Dropped, as an edit is when there is
+      // that agent's saved preferences. Not taken, as an edit is when there is
       // no connection here at all.
-      if (connAgentType != null && connAgentType !== agentType) return
+      if (connAgentType != null && connAgentType !== agentType) {
+        return Promise.resolve(false)
+      }
       touchActivity(contextKey)
-      connSetConfigOption(configId, valueId, opts).catch((e: unknown) =>
-        console.error("[ConnLifecycle] setConfigOption:", e)
+      return connSetConfigOption(configId, valueId, opts).catch(
+        (e: unknown) => {
+          console.error("[ConnLifecycle] setConfigOption:", e)
+          return true
+        }
       )
     },
     [agentType, connAgentType, connSetConfigOption, contextKey, touchActivity]
   )
 
-  // Handed back, so the card can hold the request in flight and show a
-  // failure on itself (it waits on the promise); still logged here.
-  const handleRespondPermission = useCallback(
-    (requestId: string, optionId: string): Promise<void> => {
-      touchActivity(contextKey)
-      return connRespondPermission(requestId, optionId).catch((e: unknown) => {
-        console.error("[ConnLifecycle] respondPermission:", e)
-        throw e
-      })
-    },
-    [connRespondPermission, contextKey, touchActivity]
-  )
-
   return {
     conn,
-    modeLoading,
-    configOptionsLoading,
+    selectorsPending,
     selectorsLoading,
     autoConnectError,
     handleFocus,
     handleSend,
     handleSetConfigOption,
     handleCancel,
-    handleRespondPermission,
     admitting,
   }
 }

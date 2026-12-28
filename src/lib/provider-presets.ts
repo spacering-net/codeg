@@ -12,6 +12,7 @@
  * them before a release that changes this list.
  */
 
+import type { Billing } from "@/lib/agent-contract"
 import type { ProviderEndpoint } from "@/lib/types"
 
 export type ProviderPresetRegion = "cn" | "global"
@@ -24,6 +25,9 @@ export interface ProviderPreset {
   endpoints: ProviderEndpoint[]
   /** Where the vendor hands out API keys. */
   keysUrl: string
+  /** How it charges. Absent: its address takes a plan's key as well as one
+   *  that is paid by use, so only the user knows. */
+  billing?: Billing
 }
 
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
@@ -34,6 +38,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
       { protocol: "anthropic_messages", baseUrl: "https://api.anthropic.com" },
     ],
     keysUrl: "https://console.anthropic.com/settings/keys",
+    billing: "metered",
   },
   {
     id: "openai",
@@ -43,6 +48,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
       { protocol: "openai_chat", baseUrl: "https://api.openai.com/v1" },
     ],
     keysUrl: "https://platform.openai.com/api-keys",
+    billing: "metered",
   },
   {
     id: "gemini",
@@ -58,6 +64,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
       },
     ],
     keysUrl: "https://aistudio.google.com/apikey",
+    billing: "metered",
   },
   {
     id: "deepseek",
@@ -70,6 +77,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
       { protocol: "openai_chat", baseUrl: "https://api.deepseek.com/v1" },
     ],
     keysUrl: "https://platform.deepseek.com/api_keys",
+    billing: "metered",
   },
   {
     id: "moonshot-cn",
@@ -83,6 +91,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
       { protocol: "openai_chat", baseUrl: "https://api.moonshot.cn/v1" },
     ],
     keysUrl: "https://platform.moonshot.cn/console/api-keys",
+    billing: "metered",
   },
   {
     id: "moonshot",
@@ -96,6 +105,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
       { protocol: "openai_chat", baseUrl: "https://api.moonshot.ai/v1" },
     ],
     keysUrl: "https://platform.moonshot.ai/console/api-keys",
+    billing: "metered",
   },
   {
     id: "zhipu",
@@ -141,6 +151,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
       },
     ],
     keysUrl: "https://bailian.console.aliyun.com/?tab=model#/api-key",
+    billing: "metered",
   },
   {
     id: "qwen",
@@ -158,6 +169,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     ],
     keysUrl:
       "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key",
+    billing: "metered",
   },
   {
     id: "minimax-cn",
@@ -195,6 +207,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
       { protocol: "openai_chat", baseUrl: "https://openrouter.ai/api/v1" },
     ],
     keysUrl: "https://openrouter.ai/keys",
+    billing: "metered",
   },
   {
     id: "siliconflow-cn",
@@ -204,6 +217,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
       { protocol: "openai_chat", baseUrl: "https://api.siliconflow.cn/v1" },
     ],
     keysUrl: "https://cloud.siliconflow.cn/account/ak",
+    billing: "metered",
   },
   {
     id: "siliconflow",
@@ -213,6 +227,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
       { protocol: "openai_chat", baseUrl: "https://api.siliconflow.com/v1" },
     ],
     keysUrl: "https://cloud.siliconflow.com/account/ak",
+    billing: "metered",
   },
 ]
 

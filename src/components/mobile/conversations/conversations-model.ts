@@ -99,6 +99,7 @@ export function buildConversationsSections({
   allFolders,
   openFolderIds,
   filter,
+  readThrough,
 }: {
   items: readonly InboxItem[]
   conversations: readonly DbConversationSummary[]
@@ -107,6 +108,8 @@ export function buildConversationsSections({
    *  out of reach, as in the sidebar. */
   openFolderIds: ReadonlySet<number>
   filter: ConversationsFilter
+  /** The turns marked read here (the inbox store's). */
+  readThrough: ReadonlyMap<number, number>
 }): ConversationsSections {
   const folders = new Map(allFolders.map((f) => [f.id, f]))
   const byId = new Map(conversations.map((c) => [c.id, c]))
@@ -143,7 +146,11 @@ export function buildConversationsSections({
   const taken = new Set<number>()
   for (const conv of pinned) {
     taken.add(conv.id)
-    const row = conversationRowOf(conv, itemById.get(conv.id))
+    const row = conversationRowOf(
+      conv,
+      itemById.get(conv.id),
+      readThrough.get(conv.id)
+    )
     if (row && passes(row, conv)) sections.pinned.push(row)
   }
 
@@ -151,7 +158,11 @@ export function buildConversationsSections({
     if (taken.has(item.conversation_id)) continue
     taken.add(item.conversation_id)
     const conv = byId.get(item.conversation_id)
-    const row = conversationRowOf(conv, item)
+    const row = conversationRowOf(
+      conv,
+      item,
+      readThrough.get(item.conversation_id)
+    )
     if (!row || !passes(row, conv)) continue
     if (item.bucket === "needs_you") sections.needs.push(row)
     else if (item.bucket === "running") sections.running.push(row)
@@ -170,7 +181,7 @@ export function buildConversationsSections({
     (c) => c.updated_at
   )
   for (const conv of recent) {
-    const row = conversationRowOf(conv, undefined)
+    const row = conversationRowOf(conv, undefined, readThrough.get(conv.id))
     if (row && passes(row, conv) && !hides(row)) sections.recent.push(row)
   }
   return sections

@@ -12,19 +12,23 @@ import {
   ChevronsUp,
   CircleCheckBig,
   ListFilter,
-  Pin,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { AgentGuide } from "@/components/agents/agent-guide"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import {
+  useStoppedConversations,
+  waitsUntil,
+} from "@/stores/conversation-stops-store"
 import { useConversationTagsStore } from "@/stores/conversation-tags-store"
 import {
-  markInboxItemRead,
+  markTurnsRead,
   refreshInbox,
   useInboxStore,
 } from "@/stores/inbox-store"
@@ -77,9 +81,8 @@ const MORE_BUTTON =
   "inline-flex h-8 items-center gap-1.5 rounded-4xl bg-muted px-3.5 text-[0.8125rem] font-medium text-muted-foreground active:bg-muted/70"
 
 /** A section's heading: its name over its rows, on the gutter, on a 1.25rem
- *  line its marks sit centred on (the pin, the chevron). Each holds to the
- *  top while its section scrolls under it, until the next one's takes its
- *  place. */
+ *  line its chevron sits centred on. Each holds to the top while its section
+ *  scrolls under it, until the next one's takes its place. */
 const HEADING =
   "sticky top-0 z-10 flex h-10 items-end gap-2 bg-background/95 pb-1.5 text-[0.8125rem] leading-5 font-semibold text-muted-foreground backdrop-blur"
 
@@ -134,6 +137,8 @@ export function ConversationsScreen() {
   const { push } = useMobileNavActions()
   const summary = useInboxStore((s) => s.summary)
   const failed = useInboxStore((s) => s.failed)
+  const readThrough = useInboxStore((s) => s.readThrough)
+  const stops = useStoppedConversations()
   const conversations = useAppWorkspaceStore((s) => s.conversations)
   const conversationsHydrated = useAppWorkspaceStore(
     (s) => s.conversationsHydrated
@@ -186,8 +191,9 @@ export function ConversationsScreen() {
         allFolders,
         openFolderIds,
         filter,
+        readThrough,
       }),
-    [summary, conversations, allFolders, openFolderIds, filter]
+    [summary, conversations, allFolders, openFolderIds, filter, readThrough]
   )
   // The filter sheet's counts: every conversation a scope would list —
   // worked out while the sheet is open.
@@ -202,6 +208,7 @@ export function ConversationsScreen() {
               allFolders,
               openFolderIds,
               filter: { ...EMPTY_CONVERSATIONS_FILTER, showCompleted },
+              readThrough,
             }),
             allFolders
           )
@@ -213,6 +220,7 @@ export function ConversationsScreen() {
       allFolders,
       openFolderIds,
       showCompleted,
+      readThrough,
     ]
   )
   const countOf = useCallback(
@@ -244,20 +252,22 @@ export function ConversationsScreen() {
           onOpen={open}
           onMenu={setMenuRow}
           selected={row.id === selectedId}
+          waitsUntil={waitsUntil(stops[row.id])}
         />
       ))}
     </ul>
   )
 
   const markAllRead = () => {
-    const items = summary?.items ?? []
-    const ids = new Set(sections.unread.map((r) => r.id))
-    const targets = items.filter((i) => ids.has(i.conversation_id))
-    void Promise.allSettled(targets.map((i) => markInboxItemRead(i))).then(
-      (results) => {
-        if (results.some((r) => r.status === "rejected"))
-          toast.error(t("conversations.markReadFailed"))
-      }
+    // The unread among the past ones too: the inbox lists only so many, and
+    // the next of them would take the place of the ones just read.
+    const turns = [...sections.unread, ...sections.recent].flatMap((row) =>
+      row.unread && row.turnEndedAt != null
+        ? [{ id: row.id, turnEndedAt: row.turnEndedAt }]
+        : []
+    )
+    markTurnsRead(turns).catch(() =>
+      toast.error(t("conversations.markReadFailed"))
     )
   }
 
@@ -331,7 +341,6 @@ export function ConversationsScreen() {
               // A heading's place and type (`SectionHeading`), as a button.
               className={cn(HEADING, GUTTER, "w-full")}
             >
-              <Pin className="mb-[0.1875rem] size-3.5 shrink-0" aria-hidden />
               {t("conversations.groups.pinned")}
               <span className="font-medium tabular-nums opacity-70">
                 {sections.pinned.length}
@@ -409,6 +418,12 @@ export function ConversationsScreen() {
               </div>
             ) : null}
           </section>
+        ) : null}
+        {/* Nothing yet, and no agent to start with: how to get one, as on a
+            new conversation's screen. Beside a list it is in the screen next
+            to it (`MobileEmptyDetail`). */}
+        {compact && !anything && !filtered && !sections.hiddenCompleted ? (
+          <AgentGuide className="mx-4 mt-3 w-auto" />
         ) : null}
         {anything ? null : (
           <div className="flex flex-col items-center gap-2 px-10 py-16 text-center text-sm text-muted-foreground">

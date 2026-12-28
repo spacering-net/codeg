@@ -130,6 +130,7 @@ pub const MAX_READMISSIONS: usize = 3;
 pub struct PromptSource {
     origin: Option<Origin>,
     supersedes: Vec<PromptHandle>,
+    going_on: bool,
 }
 
 impl PromptSource {
@@ -137,6 +138,7 @@ impl PromptSource {
         Self {
             origin: Some(origin),
             supersedes: Vec::new(),
+            going_on: false,
         }
     }
 
@@ -187,6 +189,7 @@ impl PromptSource {
         Self {
             origin: None,
             supersedes: Vec::new(),
+            going_on: false,
         }
     }
 
@@ -198,6 +201,19 @@ impl PromptSource {
     pub fn superseding(mut self, handles: impl IntoIterator<Item = PromptHandle>) -> Self {
         self.supersedes.extend(handles);
         self
+    }
+
+    /// The same source, telling a conversation that stopped to go on
+    /// (`sources::stops`): not a new message, so it goes out on the source the
+    /// conversation is on.
+    #[must_use]
+    pub fn going_on(mut self) -> Self {
+        self.going_on = true;
+        self
+    }
+
+    pub fn goes_on(&self) -> bool {
+        self.going_on
     }
 
     /// The `origin` of the `prompt.before` input; `None` for a source no hook
@@ -239,6 +255,7 @@ impl PromptSource {
         Self {
             origin: self.origin.clone(),
             supersedes: Vec::new(),
+            going_on: self.going_on,
         }
     }
 }

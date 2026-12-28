@@ -6,7 +6,6 @@
 //! platform tarball from the deterministic `releases/latest/download/`
 //! path (see `install.rs`).
 
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -28,42 +27,35 @@ pub fn release_base(version: &str) -> String {
     format!("https://github.com/spacering-net/codeg/releases/download/v{version}")
 }
 
-/// Short-timeout client for the small manifest fetch. Proxy env vars are
-/// sampled at build time, so `init_proxy_from_db` must run before the first
-/// request — both startup paths already do that.
-static MANIFEST_HTTP_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+/// Short-timeout client for the small manifest fetch. A new one each time, as
+/// [`download_client`] is: a client reads the proxy variables when it is
+/// built, and they change with the network proxy setting.
+pub fn manifest_client() -> Result<reqwest::Client, AppCommandError> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
         .user_agent(concat!("codeg/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|e| format!("failed to initialize update manifest client: {e}"))
-});
+        .map_err(|e| {
+            AppCommandError::network("Failed to initialize update HTTP client")
+                .with_detail(e.to_string())
+        })
+}
 
-/// Long-lived client for asset downloads (tens of MB). No *overall* request
-/// timeout — a slow-but-progressing download must not be killed mid-stream —
-/// but a `read_timeout` bounds stalls: a connection that stops delivering
-/// bytes is dropped instead of hanging forever and holding the update lock.
-static DOWNLOAD_HTTP_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+/// Client for asset downloads (tens of MB). No *overall* request timeout — a
+/// slow-but-progressing download must not be killed mid-stream — but a
+/// `read_timeout` bounds stalls: a connection that stops delivering bytes is
+/// dropped instead of hanging forever and holding the update lock.
+pub fn download_client() -> Result<reqwest::Client, AppCommandError> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .read_timeout(Duration::from_secs(120))
         .user_agent(concat!("codeg/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|e| format!("failed to initialize update download client: {e}"))
-});
-
-pub fn manifest_client() -> Result<&'static reqwest::Client, AppCommandError> {
-    MANIFEST_HTTP_CLIENT.as_ref().map_err(|err| {
-        AppCommandError::network("Failed to initialize update HTTP client").with_detail(err.clone())
-    })
-}
-
-pub fn download_client() -> Result<&'static reqwest::Client, AppCommandError> {
-    DOWNLOAD_HTTP_CLIENT.as_ref().map_err(|err| {
-        AppCommandError::network("Failed to initialize update download client")
-            .with_detail(err.clone())
-    })
+        .map_err(|e| {
+            AppCommandError::network("Failed to initialize update download client")
+                .with_detail(e.to_string())
+        })
 }
 
 #[derive(Debug, Deserialize)]

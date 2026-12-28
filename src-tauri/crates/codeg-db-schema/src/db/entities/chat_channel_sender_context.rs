@@ -14,6 +14,9 @@ pub struct Model {
     pub auto_approve: bool,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
+    /// The instance of `current_agent_type` chosen for this chat; `None` =
+    /// picked by the agent's rules when a session starts.
+    pub current_agent_instance: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

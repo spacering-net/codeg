@@ -1,0 +1,452 @@
+//! The seam between the move engine and the live side: instance resolution,
+//! the conversation's live state and the drivers. `acp::account_moves`
+//! implements [`MoveRuntime`] on the connection manager; [`FakeMoveRuntime`]
+//! stands in for it in tests.
+
+use std::path::PathBuf;
+
+use async_trait::async_trait;
+use codeg_history::acp::types::PromptInputBlock;
+use codeg_protocol::agent::{
+    AgentInstanceId, DispatchOutcome, Item, ItemId, LastRoute, MoveError, ResolvedLaunch,
+};
+
+use super::store::NativeStore;
+use crate::agents::history_group::{self, StoreKey};
+use crate::driver::shell::NativeFileCheck;
+use crate::driver::TurnRef;
+
+/// What the engine needs to know about one instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceView {
+    /// Its `ResolvedLaunch` (the resolver's output): where its native
+    /// session store is, and its history group. A deleted instance still
+    /// resolves: its tombstone keeps its home.
+    pub launch: ResolvedLaunch,
+    /// It could launch now (readiness `ready`, enabled, signed in).
+    pub ready: bool,
+    /// The CLI version it would launch, when known.
+    pub cli_version: Option<String>,
+    /// The model provider its sessions run under, when known: Codex's
+    /// effective `model_provider` id, a bound provider's name otherwise.
+    /// `None` = the kind's own (Codex `openai`, Claude's Anthropic).
+    pub provider: Option<String>,
+    /// Where it leads now, when that can be told.
+    pub route: Option<LastRoute>,
+}
+
+impl InstanceView {
+    /// Its native session store ([`NativeStore::of_launch`]).
+    pub fn store(&self) -> Result<NativeStore, MoveError> {
+        NativeStore::of_launch(&self.launch)
+    }
+
+    /// Its history group's key (`history_group::store_location`): equal for
+    /// two instances that read and write one native session store.
+    pub fn group_key(&self) -> StoreKey {
+        StoreKey::of(
+            &self.launch.instance,
+            &history_group::store_location(&self.launch),
+        )
+    }
+}
+
+/// The conversation's live state, from its connection when it has one; the
+/// default when it has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveState {
+    /// A live connection hosts the conversation.
+    pub connected: bool,
+    /// The turn running now.
+    pub running_turn: Option<TurnRef>,
+    /// The most recent turn, running or ended.
+    pub latest_turn: Option<TurnRef>,
+    /// Turn-scoped requests still open (approvals, questions).
+    pub turn_requests: u32,
+    /// Background work still running (task names, for the card and the
+    /// notice).
+    pub background_tasks: Vec<String>,
+    /// ConnectionShell's external-writer check of the native session file
+    /// (§16.8): `None` while the connection names no file.
+    pub native_file: Option<NativeFileCheck>,
+    /// The last item of the transcript: the move's anchor.
+    pub last_item: Option<ItemId>,
+}
+
+/// What releasing A did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Released {
+    /// Requests that outlive the turn, withdrawn with the cause `moved`.
+    pub withdrawn_requests: u32,
+}
+
+/// How to open the conversation under B. The runtime turns it into the
+/// driver's `ResumeSession` / `OpenSession` (cwd, MCP servers, options and
+/// trust are its).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResumePlan {
+    /// Resume the native session (`ResumeInGroup`, `Transplant`).
+    Existing {
+        session_id: String,
+        /// `ResumeSession.store`: the native file in B's store to open (Codex
+        /// rollout `path`, Pi `--session`). Pi's driver checks
+        /// `get_state.sessionFile` against it.
+        store: Option<PathBuf>,
+    },
+    /// A new native session, keyed under `segment` (`OpenSession.segment`:
+    /// `s<move seq>`).
+    NewSession {
+        segment: String,
+        /// The conversation the session is given before its first message
+        /// (`OpenSession.history`). Empty: it starts with nothing, and the
+        /// first message brings the handoff.
+        history: Vec<Item>,
+        /// The owner label of the connection opened for it when nobody has the
+        /// conversation open. `None`: no window's, and nobody's work.
+        owner: Option<String>,
+    },
+}
+
+/// The model a session is opened with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OnModel {
+    /// The one it was on.
+    #[default]
+    AsItWas,
+    /// This value of the source's; `None`: the one it starts new sessions
+    /// with. The session says itself what it makes of it.
+    Choice(Option<String>),
+    /// This one or not at all.
+    Only(String),
+}
+
+impl OnModel {
+    pub fn value(&self) -> Option<&str> {
+        match self {
+            Self::AsItWas => None,
+            Self::Choice(value) => value.as_deref(),
+            Self::Only(value) => Some(value.as_str()),
+        }
+    }
+}
+
+/// The held turn a new session goes on with, and what it is sent first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GoOnTurn<'a> {
+    pub turn: &'a TurnRef,
+    pub message: &'a [PromptInputBlock],
+}
+
+/// What resuming under B did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resumed {
+    /// The native session id under B (a fresh session's new id).
+    pub session_id: String,
+}
+
+/// The live side of a move. Every method concerns one conversation, which
+/// the engine holds the move lock of while it calls.
+#[async_trait]
+pub trait MoveRuntime: Send + Sync {
+    /// Resolve `instance` (its `ResolvedLaunch` and readiness).
+    async fn instance_view(&self, instance: &AgentInstanceId) -> Result<InstanceView, MoveError>;
+
+    /// The conversation's live state; the default when no connection hosts
+    /// it.
+    async fn conversation_state(&self, conversation_id: i32) -> LiveState;
+
+    /// Stop the conversation's background work; the names of what was
+    /// stopped.
+    async fn stop_background(&self, conversation_id: i32) -> Vec<String>;
+
+    /// Release A and return once its writer has stopped (the drivers' `close`
+    /// contract: Claude and Pi exit, Codex `thread/closed` / `notLoaded`).
+    /// Queued prompts are parked (ConnectionShell); requests that outlive the
+    /// turn are withdrawn with the cause `moved`. A held turn that `goes_on`
+    /// stays open. Nothing to do with no live connection.
+    async fn release(&self, conversation_id: i32, goes_on: bool) -> Result<Released, MoveError>;
+
+    /// Open the conversation under `target`, on `model`. On an error nothing of
+    /// the target's is left running.
+    async fn resume_under(
+        &self,
+        conversation_id: i32,
+        target: &AgentInstanceId,
+        plan: ResumePlan,
+        model: &OnModel,
+    ) -> Result<Resumed, MoveError>;
+
+    /// Send the first message of a fresh session: `handoff` (the earlier
+    /// conversation, [`super::build_handoff`]; empty for a session that was
+    /// given it already) ahead of `first_message`, as one user message that
+    /// holds `first_message` (what [`Self::confirm_in_store`] looks for). `turn`
+    /// names the held turn whose next attempt it is, with the whole message;
+    /// else it is the one the send gate kept. The outcome is the delivery
+    /// evidence; the engine never sends twice.
+    async fn send_handoff(
+        &self,
+        conversation_id: i32,
+        handoff: &str,
+        first_message: &str,
+        turn: Option<GoOnTurn<'_>>,
+    ) -> DispatchOutcome;
+
+    /// Whether `target`'s native store already holds `session_id` with
+    /// `first_message` as its first user message (Pi writes only at
+    /// `message_end`). The default reads it with the kind's history parser
+    /// ([`super::files::store_holds_message`]).
+    async fn confirm_in_store(
+        &self,
+        target: &AgentInstanceId,
+        session_id: &str,
+        first_message: &str,
+    ) -> bool {
+        let Ok(store) = self
+            .instance_view(target)
+            .await
+            .and_then(|view| view.store())
+        else {
+            return false;
+        };
+        let kind = target.kind();
+        let session_id = session_id.to_owned();
+        let first_message = first_message.to_owned();
+        tokio::task::spawn_blocking(move || {
+            super::files::store_holds_message(kind, &store.segment, &session_id, &first_message)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Hand the parked prompts on: to B after a commit, back to A after a
+    /// rollback.
+    async fn restore_queue(&self, conversation_id: i32);
+
+    /// The conversation's items, oldest first: the live transcript's, else the
+    /// saved history's (`history_transcript::conversation_items`), whatever
+    /// became of the account it was on.
+    async fn transcript_items(&self, conversation_id: i32) -> Vec<Item>;
+
+    /// The context window of the model the conversation goes on with under
+    /// `target` (`model`), in tokens; `None` when it isn't known.
+    async fn context_window(
+        &self,
+        _conversation_id: i32,
+        _target: &AgentInstanceId,
+        _model: &OnModel,
+    ) -> Option<u64> {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The fake
+// ---------------------------------------------------------------------------
+
+/// One call the engine made on a [`FakeMoveRuntime`].
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Debug, Clone, PartialEq)]
+pub enum FakeMoveCall {
+    StopBackground(i32),
+    Release(i32),
+    ResumeUnder {
+        conversation_id: i32,
+        target: AgentInstanceId,
+        plan: ResumePlan,
+    },
+    SendHandoff {
+        conversation_id: i32,
+        handoff: String,
+        first_message: String,
+    },
+    RestoreQueue(i32),
+}
+
+/// What a [`FakeMoveRuntime`] answers, and what it was asked.
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Debug, Clone)]
+pub struct FakeState {
+    pub views: std::collections::HashMap<AgentInstanceId, InstanceView>,
+    pub live: LiveState,
+    pub release_error: Option<MoveError>,
+    pub resume_error: Option<MoveError>,
+    /// The id a new session gets.
+    pub new_session_id: String,
+    pub dispatch: DispatchOutcome,
+    /// `None`: read the files like the default `confirm_in_store`.
+    pub confirm: Option<bool>,
+    pub items: Vec<Item>,
+    pub context_window: Option<u64>,
+    pub calls: Vec<FakeMoveCall>,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Default for FakeState {
+    fn default() -> Self {
+        Self {
+            views: Default::default(),
+            live: LiveState::default(),
+            release_error: None,
+            resume_error: None,
+            new_session_id: "fresh-session".to_owned(),
+            dispatch: DispatchOutcome::Accepted,
+            confirm: Some(true),
+            items: Vec::new(),
+            context_window: None,
+            calls: Vec::new(),
+        }
+    }
+}
+
+/// A scripted [`MoveRuntime`]: instance views and answers set up front,
+/// every call recorded.
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Debug, Default)]
+pub struct FakeMoveRuntime {
+    state: std::sync::Mutex<FakeState>,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl FakeMoveRuntime {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Change what it answers.
+    pub fn set(&self, change: impl FnOnce(&mut FakeState)) {
+        change(&mut self.lock());
+    }
+
+    pub fn with_view(self, instance: AgentInstanceId, view: InstanceView) -> Self {
+        self.set(|state| {
+            state.views.insert(instance, view);
+        });
+        self
+    }
+
+    /// Every call so far, in order.
+    pub fn calls(&self) -> Vec<FakeMoveCall> {
+        self.lock().calls.clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, FakeState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn record(&self, call: FakeMoveCall) {
+        self.lock().calls.push(call);
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+#[async_trait]
+impl MoveRuntime for FakeMoveRuntime {
+    async fn instance_view(&self, instance: &AgentInstanceId) -> Result<InstanceView, MoveError> {
+        self.lock()
+            .views
+            .get(instance)
+            .cloned()
+            .ok_or_else(|| MoveError::Failed {
+                message: format!("no instance {instance}"),
+            })
+    }
+
+    async fn conversation_state(&self, _conversation_id: i32) -> LiveState {
+        self.lock().live.clone()
+    }
+
+    async fn stop_background(&self, conversation_id: i32) -> Vec<String> {
+        self.record(FakeMoveCall::StopBackground(conversation_id));
+        std::mem::take(&mut self.lock().live.background_tasks)
+    }
+
+    async fn release(&self, conversation_id: i32, _goes_on: bool) -> Result<Released, MoveError> {
+        self.record(FakeMoveCall::Release(conversation_id));
+        match self.lock().release_error.clone() {
+            Some(error) => Err(error),
+            None => Ok(Released::default()),
+        }
+    }
+
+    async fn resume_under(
+        &self,
+        conversation_id: i32,
+        target: &AgentInstanceId,
+        plan: ResumePlan,
+        _model: &OnModel,
+    ) -> Result<Resumed, MoveError> {
+        self.record(FakeMoveCall::ResumeUnder {
+            conversation_id,
+            target: target.clone(),
+            plan: plan.clone(),
+        });
+        let state = self.lock();
+        if let Some(error) = state.resume_error.clone() {
+            return Err(error);
+        }
+        Ok(Resumed {
+            session_id: match plan {
+                ResumePlan::Existing { session_id, .. } => session_id,
+                ResumePlan::NewSession { .. } => state.new_session_id.clone(),
+            },
+        })
+    }
+
+    async fn send_handoff(
+        &self,
+        conversation_id: i32,
+        handoff: &str,
+        first_message: &str,
+        _turn: Option<GoOnTurn<'_>>,
+    ) -> DispatchOutcome {
+        self.record(FakeMoveCall::SendHandoff {
+            conversation_id,
+            handoff: handoff.to_owned(),
+            first_message: first_message.to_owned(),
+        });
+        self.lock().dispatch.clone()
+    }
+
+    async fn confirm_in_store(
+        &self,
+        target: &AgentInstanceId,
+        session_id: &str,
+        first_message: &str,
+    ) -> bool {
+        let (confirm, view) = {
+            let state = self.lock();
+            (state.confirm, state.views.get(target).cloned())
+        };
+        match (confirm, view) {
+            (Some(answer), _) => answer,
+            (None, Some(view)) => view.store().is_ok_and(|store| {
+                super::files::store_holds_message(
+                    target.kind(),
+                    &store.segment,
+                    session_id,
+                    first_message,
+                )
+            }),
+            (None, None) => false,
+        }
+    }
+
+    async fn restore_queue(&self, conversation_id: i32) {
+        self.record(FakeMoveCall::RestoreQueue(conversation_id));
+    }
+
+    async fn transcript_items(&self, _conversation_id: i32) -> Vec<Item> {
+        self.lock().items.clone()
+    }
+
+    async fn context_window(
+        &self,
+        _conversation_id: i32,
+        _target: &AgentInstanceId,
+        _model: &OnModel,
+    ) -> Option<u64> {
+        self.lock().context_window
+    }
+}

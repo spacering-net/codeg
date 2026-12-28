@@ -30,7 +30,10 @@ vi.mock("@/components/ai-elements/link-safety", () => ({
 import { ContentPartsRenderer } from "./content-parts-renderer"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import enMessages from "@/i18n/messages/en.json"
-import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import {
+  adaptTimelineTurn,
+  type AdaptedContentPart,
+} from "@/lib/adapters/ai-elements-adapter"
 import { resetHomeDirCacheForTests } from "@/lib/file-open-target"
 
 const PNG =
@@ -103,7 +106,32 @@ describe("Read row of an image", () => {
 
   it("is the same row when the conversation is reloaded", async () => {
     // The rollout keeps codex's raw function name and its arguments.
-    renderCard(toolCall("view_image", { path: QR, detail: "high" }))
+    const [message] = adaptTimelineTurn(
+      {
+        key: "t1",
+        turn: { turn_id: "t1", attempt: 1 },
+        items: [
+          {
+            id: "call_view_image",
+            turn_id: "t1",
+            type: "tool_call",
+            status: "completed",
+            name: "view_image",
+            canonical: "image_view",
+            input: { path: QR, detail: "high" },
+          },
+        ],
+        live: false,
+      },
+      {
+        text: {
+          attachedResources: "Attached resources",
+          toolCallFailed: "Tool call failed",
+          pageHandoffName: () => "page",
+        },
+      }
+    )
+    renderCard(message!.content[0]!)
     expand()
     expect(
       await screen.findByRole("img", { name: "login-qr-new.png" })

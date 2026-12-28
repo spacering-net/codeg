@@ -1,3 +1,4 @@
+use codeg_protocol::agent::{NoSource, OutReason, PickOutcome};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1653,5 +1654,211 @@ pub fn agent_responding(lang: Lang, agent_label: &str) -> String {
         // bidi reordering stays predictable across Telegram/Lark/WeiXin clients.
         Lang::Ar => format!("\u{2068}{agent_label}\u{2069} يستجيب..."),
         Lang::En => format!("{agent_label} is responding..."),
+    }
+}
+
+// ── No connection to start on ──
+
+/// The interface's words for a session that finds no connection
+/// (`SourceNeeded` in `src/i18n/messages`).
+struct NoSourceWords {
+    none: &'static str,
+    all_off: &'static str,
+    not_in_folder: &'static str,
+    signed_out: &'static str,
+    all_out: &'static str,
+    back_at: &'static str,
+    unusable: &'static str,
+    ask: &'static str,
+    removed: &'static str,
+    turned_off: &'static str,
+    not_here: &'static str,
+    gone: &'static str,
+}
+
+fn no_source_words(lang: Lang) -> NoSourceWords {
+    match lang {
+        Lang::ZhCn => NoSourceWords {
+            none: "{agent} 还没有接入方式",
+            all_off: "{agent} 的接入方式都已关闭",
+            not_in_folder: "此文件夹没有可用的 {agent} 接入方式",
+            signed_out: "{agent} 需要重新登录",
+            all_out: "{agent} 的接入方式额度都用完了",
+            back_at: "{name} 最早恢复：{time}",
+            unusable: "{agent} 现在没有可用的接入方式",
+            ask: "{name} 没有开自动使用",
+            removed: "「{name}」已移除",
+            turned_off: "「{name}」已关闭",
+            not_here: "此文件夹不使用「{name}」",
+            gone: "「{name}」现在用不了",
+        },
+        Lang::ZhTw => NoSourceWords {
+            none: "{agent} 還沒有接入方式",
+            all_off: "{agent} 的接入方式都已關閉",
+            not_in_folder: "此資料夾沒有可用的 {agent} 接入方式",
+            signed_out: "{agent} 需要重新登入",
+            all_out: "{agent} 的接入方式額度都用完了",
+            back_at: "{name} 最早恢復：{time}",
+            unusable: "{agent} 現在沒有可用的接入方式",
+            ask: "{name} 沒有開啟自動使用",
+            removed: "「{name}」已移除",
+            turned_off: "「{name}」已關閉",
+            not_here: "此資料夾不使用「{name}」",
+            gone: "「{name}」現在無法使用",
+        },
+        Lang::Ja => NoSourceWords {
+            none: "{agent} にはまだ接続がありません",
+            all_off: "{agent} の接続はすべてオフです",
+            not_in_folder: "このフォルダーで使える {agent} の接続がありません",
+            signed_out: "{agent} に再度サインインが必要です",
+            all_out: "{agent} の接続はすべて使い切っています",
+            back_at: "最初に戻るのは {name}：{time}",
+            unusable: "{agent} に今使える接続がありません",
+            ask: "{name} は自動では使われません",
+            removed: "「{name}」は削除されました",
+            turned_off: "「{name}」はオフです",
+            not_here: "このフォルダーでは「{name}」を使いません",
+            gone: "「{name}」は今使えません",
+        },
+        Lang::Ko => NoSourceWords {
+            none: "{agent}에 아직 연결이 없습니다",
+            all_off: "{agent}의 연결이 모두 꺼져 있습니다",
+            not_in_folder: "이 폴더에서 사용할 수 있는 {agent} 연결이 없습니다",
+            signed_out: "{agent}에 다시 로그인해야 합니다",
+            all_out: "{agent}의 연결을 모두 사용했습니다",
+            back_at: "{name}이(가) 가장 먼저 돌아옵니다: {time}",
+            unusable: "지금 사용할 수 있는 {agent} 연결이 없습니다",
+            ask: "{name}은(는) 자동으로 사용되지 않습니다",
+            removed: "“{name}”이(가) 제거되었습니다",
+            turned_off: "“{name}”이(가) 꺼져 있습니다",
+            not_here: "이 폴더에서는 “{name}”을(를) 사용하지 않습니다",
+            gone: "지금은 “{name}”을(를) 사용할 수 없습니다",
+        },
+        Lang::Es => NoSourceWords {
+            none: "{agent} aún no tiene ninguna conexión",
+            all_off: "Todas las conexiones de {agent} están desactivadas",
+            not_in_folder: "Esta carpeta no tiene ninguna conexión de {agent} que se pueda usar",
+            signed_out: "{agent} necesita que vuelvas a iniciar sesión",
+            all_out: "Se ha agotado todo lo que podía usar {agent}",
+            back_at: "{name} vuelve antes: a las {time}",
+            unusable: "Ahora no se puede usar ninguna conexión de {agent}",
+            ask: "{name} no se usa automáticamente",
+            removed: "Se quitó «{name}»",
+            turned_off: "«{name}» está desactivada",
+            not_here: "Esta carpeta no usa «{name}»",
+            gone: "Ahora no se puede usar «{name}»",
+        },
+        Lang::De => NoSourceWords {
+            none: "{agent} hat noch keine Verbindung",
+            all_off: "Alle Verbindungen von {agent} sind ausgeschaltet",
+            not_in_folder: "Dieser Ordner hat keine nutzbare Verbindung für {agent}",
+            signed_out: "Bei {agent} musst du dich neu anmelden",
+            all_out: "Alle Verbindungen von {agent} sind aufgebraucht",
+            back_at: "{name} ist zuerst wieder da: um {time}",
+            unusable: "Gerade ist keine Verbindung von {agent} nutzbar",
+            ask: "{name} wird nicht automatisch verwendet",
+            removed: "„{name}“ wurde entfernt",
+            turned_off: "„{name}“ ist ausgeschaltet",
+            not_here: "Dieser Ordner verwendet „{name}“ nicht",
+            gone: "„{name}“ ist gerade nicht nutzbar",
+        },
+        Lang::Fr => NoSourceWords {
+            none: "{agent} n’a pas encore de connexion",
+            all_off: "Toutes les connexions de {agent} sont désactivées",
+            not_in_folder: "Ce dossier n’a aucune connexion {agent} utilisable",
+            signed_out: "{agent} demande une nouvelle connexion au compte",
+            all_out: "Toutes les connexions de {agent} sont épuisées",
+            back_at: "{name} revient en premier, à {time}",
+            unusable: "Aucune connexion de {agent} n’est utilisable pour le moment",
+            ask: "{name} n’est pas utilisée automatiquement",
+            removed: "« {name} » a été retirée",
+            turned_off: "« {name} » est désactivée",
+            not_here: "Ce dossier n’utilise pas « {name} »",
+            gone: "« {name} » est inutilisable pour le moment",
+        },
+        Lang::Pt => NoSourceWords {
+            none: "{agent} ainda não tem conexão",
+            all_off: "Todas as conexões do {agent} estão desativadas",
+            not_in_folder: "Esta pasta não tem conexão do {agent} que possa ser usada",
+            signed_out: "{agent} precisa que você entre novamente",
+            all_out: "Todas as conexões do {agent} estão esgotadas",
+            back_at: "{name} volta primeiro, às {time}",
+            unusable: "Nenhuma conexão do {agent} pode ser usada agora",
+            ask: "{name} não é usada automaticamente",
+            removed: "“{name}” foi removida",
+            turned_off: "“{name}” está desativada",
+            not_here: "Esta pasta não usa “{name}”",
+            gone: "Não dá para usar “{name}” agora",
+        },
+        Lang::Ar => NoSourceWords {
+            none: "لا يوجد اتصال لـ {agent} بعد",
+            all_off: "كل اتصالات {agent} متوقفة",
+            not_in_folder: "لا يوجد في هذا المجلد اتصال {agent} صالح للاستخدام",
+            signed_out: "يحتاج {agent} إلى تسجيل الدخول من جديد",
+            all_out: "نفدت كل اتصالات {agent}",
+            back_at: "يعود {name} أولًا، في {time}",
+            unusable: "لا يوجد اتصال {agent} صالح للاستخدام الآن",
+            ask: "لا يُستخدم {name} تلقائيًا",
+            removed: "أُزيل «{name}»",
+            turned_off: "«{name}» متوقف",
+            not_here: "لا يستخدم هذا المجلد «{name}»",
+            gone: "يتعذّر استخدام «{name}» الآن",
+        },
+        Lang::En => NoSourceWords {
+            none: "{agent} has no connection yet",
+            all_off: "All connections of {agent} are turned off",
+            not_in_folder: "This folder has no {agent} connection that can be used",
+            signed_out: "{agent} needs you to sign in again",
+            all_out: "Everything {agent} could run on is used up",
+            back_at: "{name} is back first, at {time}",
+            unusable: "No connection of {agent} can be used right now",
+            ask: "{name} isn’t used automatically",
+            removed: "“{name}” was removed",
+            turned_off: "“{name}” is turned off",
+            not_here: "This folder doesn’t use “{name}”",
+            gone: "“{name}” can’t be used right now",
+        },
+    }
+}
+
+/// Why no session of `agent` starts. `name` is the connection `outcome` is
+/// about, and `at` when that one is back.
+pub fn no_source(
+    lang: Lang,
+    outcome: &PickOutcome,
+    agent: &str,
+    name: &str,
+    at: Option<&str>,
+) -> String {
+    let words = no_source_words(lang);
+    let say = |template: &str| {
+        template
+            .replace("{agent}", agent)
+            .replace("{name}", name)
+            .replace("{time}", at.unwrap_or_default())
+    };
+    let why = match outcome {
+        PickOutcome::NoSource { why } => why,
+        PickOutcome::AskUser { .. } => return say(words.ask),
+        _ => return say(words.unusable),
+    };
+    match why {
+        NoSource::NotSetUp => say(words.none),
+        NoSource::AllOff => say(words.all_off),
+        NoSource::NotInThisFolder => say(words.not_in_folder),
+        NoSource::SignInNeeded => say(words.signed_out),
+        NoSource::AllOut {
+            instance: Some(_), ..
+        } if at.is_some() => {
+            format!("{} · {}", say(words.all_out), say(words.back_at))
+        }
+        NoSource::AllOut { .. } => say(words.all_out),
+        NoSource::Fixed { because, .. } => say(match because {
+            OutReason::Removed => words.removed,
+            OutReason::TurnedOff => words.turned_off,
+            OutReason::NotInThisFolder => words.not_here,
+            _ => words.gone,
+        }),
+        _ => say(words.unusable),
     }
 }

@@ -11,17 +11,18 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { CircleCheck, CircleSlash, Undo2 } from "lucide-react"
-import { toast } from "sonner"
 
 import { AskQuestionCard } from "@/components/chat/ask-question-card"
 import { PermissionDialog } from "@/components/chat/permission-dialog"
 import { useBotId } from "@/contexts/personal-agent-context"
 import {
   personalAgentAnswerQuestion,
+  personalAgentGet,
   personalAgentRespondPermission,
 } from "@/lib/api"
-import { toErrorMessage } from "@/lib/app-error"
+import { respondToRequest } from "@/lib/api/transcript"
 import { permissionRefusalOf } from "@/lib/extensions/acp-compat"
+import { approvalRequestOf, toolCallItemOf } from "@/lib/permission-request"
 import type {
   AgentType,
   BotAvatar as AvatarValue,
@@ -69,6 +70,21 @@ function SettledIcon({ state }: { state: string }) {
   return <Icon className="size-3.5 shrink-0" aria-hidden />
 }
 
+/** Decline `requestId` plainly on the live connection of the assistant
+ *  `bot` that asked it: for an approval whose agent offers no rejection of
+ *  its own. */
+async function declineOnAskersConnection(
+  bot: number | null,
+  requestId: string
+): Promise<void> {
+  if (bot === null) throw new Error("no assistant to answer the request on")
+  const connectionId = (await personalAgentGet(bot)).status.connection_id
+  if (!connectionId) {
+    throw new Error("the asking assistant has no live session")
+  }
+  await respondToRequest(connectionId, requestId, { type: "decline" })
+}
+
 /** Asked in another assistant's session, in a folder of its own. */
 export function MirrorCard({ item }: { item: MirrorItem }) {
   return (
@@ -99,33 +115,52 @@ function MirrorCardBody({ item }: { item: MirrorItem }) {
   const pending = state === "pending"
   const forRow = num(data, "for_row")
   const refId = row.ref_id ?? ""
-  const fail = (e: unknown) => toast.error(toErrorMessage(e))
   // An answer the request did not take (plan deltas D52: an extension's
   // answer may not settle it): the card stays, with the reason under it.
   const [refusal, setRefusal] = useState<{
     requestId: string
     reason: string
   } | null>(null)
+  const permissionOptions = (data.options as PermissionOptionInfo[]) ?? []
+  // The assistant whose request this is a copy of.
+  const mirrorOf =
+    data.mirror_of && typeof data.mirror_of === "object"
+      ? (data.mirror_of as Record<string, unknown>)
+      : null
+  const askerBot = num(mirrorOf, "bot_id") ?? num(from, "id")
   // What it asks, answered here — the request's own card.
   const request =
     row.kind === "permission" ? (
       <>
         <PermissionDialog
-          permission={{
-            request_id: refId,
-            tool_call: data.tool_call ?? null,
-            options: (data.options as PermissionOptionInfo[]) ?? [],
-          }}
+          request={approvalRequestOf({
+            requestId: refId,
+            toolCall: data.tool_call ?? null,
+            options: permissionOptions,
+          })}
+          item={toolCallItemOf(data.tool_call)}
           agentType={(str(data, "agent_type") as AgentType) ?? "claude_code"}
-          onRespond={(requestId, optionId) => {
+          onRespond={(answer) => {
             setRefusal(null)
-            personalAgentRespondPermission(requestId, optionId, botId).catch(
-              (e: unknown) => {
-                const reason = permissionRefusalOf(e)
-                if (reason === null) fail(e)
-                else setRefusal({ requestId, reason })
-              }
-            )
+            // An option of the agent's own goes through the assistant, as
+            // ever — a decline as the agent's own rejection when it offers
+            // one. One it doesn't offer is declined plainly on the asking
+            // assistant's connection.
+            const optionId =
+              answer.type === "option"
+                ? answer.option_id
+                : permissionOptions.find((o) => o.kind.startsWith("reject"))
+                    ?.option_id
+            const sent = optionId
+              ? personalAgentRespondPermission(refId, optionId, botId)
+              : declineOnAskersConnection(askerBot, refId)
+            return sent.catch((e: unknown) => {
+              // Refused (plan deltas D52): the reason goes under the card,
+              // whose options come back. Any other failure shows on it.
+              const reason = permissionRefusalOf(e)
+              if (reason !== null) setRefusal({ requestId: refId, reason })
+              throw e
+            })
           }}
         />
         {refusal && refusal.requestId === refId ? (

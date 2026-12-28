@@ -33,8 +33,9 @@
 //!
 //! Secrets travel one way. A key goes to OpenCode in a request body (never on a
 //! command line), and nothing this module returns carries one: the integration
-//! list holds ids, labels and methods only. The credential list it reads to
-//! disconnect does carry each secret, and is dropped right there.
+//! list holds ids, labels and methods only. The credential list, which it reads
+//! to disconnect and for the emails of accounts, does carry each secret, as the
+//! provider list does, and is dropped right there.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,9 @@ const READY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bound on each HTTP call. Through 2.3.x the readiness call waits for the
 /// first plugin generation, which may install plugins.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bound on [`providers`] as a whole, which the user waits for in a dialog.
+const PROVIDERS_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How often, and for how long, [`ServerClient::ready`] polls the plugin list,
 /// OpenCode's own CLI's numbers (`waitForPlugins`).
@@ -123,6 +127,52 @@ pub struct OpenCodeIntegration {
     pub connections: Vec<OpenCodeConnection>,
 }
 
+/// A provider a session could run on now: OpenCode has models of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCodeProvider {
+    pub id: String,
+    pub name: String,
+    /// Whose login it is, when OpenCode says so.
+    pub account: Option<String>,
+}
+
+/// A model of `/api/model`, which lists the ones a session offers.
+#[derive(Debug, Deserialize)]
+struct ListedModel {
+    #[serde(rename = "providerID")]
+    provider_id: String,
+}
+
+/// A provider of `/api/provider`, which lists every one OpenCode knows. Its
+/// `settings`, which hold the key, are deliberately not read.
+#[derive(Debug, Deserialize)]
+struct ListedProvider {
+    id: String,
+    name: String,
+    #[serde(rename = "integrationID", default)]
+    integration_id: Option<String>,
+}
+
+/// The email some logins keep beside their tokens, and nothing else of them.
+#[derive(Debug, Deserialize)]
+struct CredentialEmail {
+    id: String,
+    #[serde(default)]
+    value: Option<CredentialEmailValue>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CredentialEmailValue {
+    #[serde(default)]
+    metadata: Option<CredentialEmailMetadata>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CredentialEmailMetadata {
+    #[serde(default)]
+    email: Option<String>,
+}
+
 /// The fields of a stored credential this module looks at. `value` (the
 /// secret) is deliberately not one of them, so it is never even deserialized.
 #[derive(Debug, Deserialize)]
@@ -163,6 +213,63 @@ fn integrations_from_response(body: &str) -> Result<Vec<OpenCodeIntegration>, Ac
             integration
         })
         .collect())
+}
+
+/// The providers of `models`, in their order, by the names of `known`, each
+/// with whose login it uses.
+fn providers_of(
+    models: Vec<ListedModel>,
+    known: &[ListedProvider],
+    integrations: &[OpenCodeIntegration],
+    emails: &BTreeMap<String, String>,
+) -> Vec<OpenCodeProvider> {
+    let mut providers: Vec<OpenCodeProvider> = Vec::new();
+    for ListedModel { provider_id: id } in models {
+        if providers.iter().any(|provider| provider.id == id) {
+            continue;
+        }
+        let provider = known.iter().find(|provider| provider.id == id);
+        let integration_id = provider
+            .and_then(|provider| provider.integration_id.as_deref())
+            .unwrap_or(&id);
+        let account = integrations
+            .iter()
+            .find(|integration| integration.id == integration_id)
+            .and_then(|integration| {
+                let name = provider.map(|provider| provider.name.as_str());
+                account_of(integration, name, emails)
+            });
+        providers.push(OpenCodeProvider {
+            name: provider.map_or_else(|| id.clone(), |provider| provider.name.clone()),
+            id,
+            account,
+        });
+    }
+    providers
+}
+
+/// Whose login `integration` uses: its email, else the label the user gave it.
+/// OpenCode labels a credential after the provider or the method when the user
+/// gives it none, which says nothing.
+fn account_of(
+    integration: &OpenCodeIntegration,
+    provider_name: Option<&str>,
+    emails: &BTreeMap<String, String>,
+) -> Option<String> {
+    let connection = integration.connections.iter().find(|one| one.active)?;
+    let email = connection.id.as_ref().and_then(|id| emails.get(id));
+    if let Some(email) = email {
+        return Some(email.clone());
+    }
+    let label = connection.label.as_deref()?.trim();
+    let given = integration
+        .methods
+        .iter()
+        .filter_map(|method| method.label.as_deref())
+        .chain(provider_name)
+        .chain([integration.name.as_str(), integration.id.as_str()])
+        .all(|default| !label.eq_ignore_ascii_case(default.trim()));
+    (given && !label.is_empty()).then(|| label.to_string())
 }
 
 /// The message OpenCode put in an error response (`{"_tag": …, "message": …}`),
@@ -271,6 +378,37 @@ impl ServerClient {
             .send(reqwest::Method::GET, "/api/integration", true, None)
             .await?;
         integrations_from_response(&body)
+    }
+
+    async fn listed<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        located: bool,
+    ) -> Result<Vec<T>, AcpError> {
+        let body = self
+            .send(reqwest::Method::GET, path, located, None)
+            .await?;
+        let envelope: DataEnvelope<Vec<T>> = serde_json::from_str(&body)
+            .map_err(|e| AcpError::protocol(format!("unexpected answer to {path}: {e}")))?;
+        Ok(envelope.data)
+    }
+
+    async fn providers(&self) -> Result<Vec<OpenCodeProvider>, AcpError> {
+        let models: Vec<ListedModel> = self.listed("/api/model", true).await?;
+        let known: Vec<ListedProvider> = self.listed("/api/provider", true).await?;
+        let integrations = self.integrations().await?;
+        // Only for the names of accounts: the list is right without them.
+        let emails = self
+            .listed::<CredentialEmail>("/api/credential", false)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|credential| {
+                let email = credential.value?.metadata?.email?;
+                Some((credential.id, email))
+            })
+            .collect();
+        Ok(providers_of(models, &known, &integrations, &emails))
     }
 
     async fn connect_key(
@@ -495,7 +633,7 @@ async fn start_helper(
     data_dir: &Path,
 ) -> Result<Helper, AcpError> {
     let bin = resolve_binary().await?;
-    let env = crate::acp::connection::opencode_helper_env(runtime_env);
+    let env = crate::acp::dialect::opencode::opencode_helper_env(runtime_env);
     let cwd = helper_directory(data_dir)?;
     Helper::start(&bin, &env, &cwd).await
 }
@@ -509,6 +647,27 @@ pub async fn list(
     let result = helper.client.integrations().await;
     helper.finish().await;
     result
+}
+
+/// The providers a session could run on now.
+pub async fn providers(
+    runtime_env: &BTreeMap<String, String>,
+    data_dir: &Path,
+) -> Result<Vec<OpenCodeProvider>, AcpError> {
+    let listing = async {
+        let helper = start_helper(runtime_env, data_dir).await?;
+        let result = helper.client.providers().await;
+        helper.finish().await;
+        result
+    };
+    tokio::time::timeout(PROVIDERS_TIMEOUT, listing)
+        .await
+        .unwrap_or_else(|_| {
+            Err(AcpError::protocol(format!(
+                "OpenCode did not list its providers within {} seconds",
+                PROVIDERS_TIMEOUT.as_secs()
+            )))
+        })
 }
 
 /// Store `key` for `integration_id`, making it the credential OpenCode uses,
@@ -879,6 +1038,88 @@ mod tests {
         assert_eq!(
             without_route.log.lock().unwrap().clone(),
             ["ready /x", "plugins /x"]
+        );
+    }
+
+    /// The providers of the models a session offers, not all OpenCode knows,
+    /// each with whose login it uses when OpenCode says so.
+    #[tokio::test]
+    async fn the_providers_are_those_with_models_and_whose_they_are() {
+        use axum::routing::get;
+        use axum::{Json, Router};
+
+        let answers = |body: Value| get(move || async move { Json(body) });
+        let app = Router::new()
+            .route(
+                "/api/model",
+                answers(serde_json::json!({"data": [
+                    {"id": "gpt-5", "providerID": "openai"},
+                    {"id": "m1", "providerID": "work"},
+                    {"id": "gpt-5-mini", "providerID": "openai"},
+                    {"id": "d1", "providerID": "deepseek"},
+                    {"id": "x1", "providerID": "unknown"},
+                ]})),
+            )
+            .route(
+                "/api/provider",
+                answers(serde_json::json!({"data": [
+                    {"id": "anthropic", "name": "Anthropic"},
+                    {"id": "openai", "name": "OpenAI", "settings": {"apiKey": "sk-leak"}},
+                    {"id": "work", "name": "Work", "integrationID": "gateway"},
+                    {"id": "deepseek", "name": "DeepSeek"},
+                ]})),
+            )
+            .route(
+                "/api/integration",
+                answers(serde_json::json!({"data": [
+                    {"id": "openai", "name": "OpenAI",
+                     "methods": [{"type": "oauth", "label": "ChatGPT"}],
+                     "connections": [
+                        {"type": "credential", "id": "cred_1", "label": "ChatGPT"},
+                     ]},
+                    {"id": "gateway", "name": "Gateway", "methods": [],
+                     "connections": [
+                        {"type": "credential", "id": "cred_2", "label": "Team key"},
+                     ]},
+                    {"id": "deepseek", "name": "DeepSeek", "methods": [],
+                     "connections": [
+                        {"type": "credential", "id": "cred_3", "label": "DeepSeek"},
+                        {"type": "credential", "id": "cred_4", "label": "Not in use"},
+                     ]},
+                ]})),
+            )
+            .route(
+                "/api/credential",
+                answers(serde_json::json!({"data": [
+                    {"id": "cred_1", "value": {"type": "oauth", "access": "sk-leak",
+                     "metadata": {"email": "me@example.invalid"}}},
+                    {"id": "cred_2", "value": {"type": "key", "key": "sk-leak"}},
+                    {"id": "cred_3"},
+                ]})),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let client = ServerClient::new(&base, "pw", "/x").expect("client");
+        let providers = client.providers().await.expect("providers");
+        let one = |id: &str, name: &str, account: Option<&str>| OpenCodeProvider {
+            id: id.to_string(),
+            name: name.to_string(),
+            account: account.map(str::to_string),
+        };
+        assert_eq!(
+            providers,
+            [
+                one("openai", "OpenAI", Some("me@example.invalid")),
+                one("work", "Work", Some("Team key")),
+                one("deepseek", "DeepSeek", None),
+                one("unknown", "unknown", None),
+            ]
         );
     }
 

@@ -3,8 +3,11 @@
 import { memo, useRef, type ComponentType } from "react"
 import {
   CircleHelp,
+  CirclePause,
   ClipboardList,
+  Clock,
   Folder,
+  Hourglass,
   Loader2,
   MessageCircle,
   ShieldAlert,
@@ -13,6 +16,7 @@ import {
 import { useLocale, useTranslations } from "next-intl"
 
 import { AgentIcon } from "@/components/agent-icon"
+import { waitsForBackgroundWork } from "@/lib/background-work"
 import { useLongPressToOpenMenu } from "@/hooks/use-long-press-to-open-menu"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { isUnread } from "@/lib/conversation-read"
@@ -26,6 +30,7 @@ import type {
   FolderDetail,
   InboxItem,
 } from "@/lib/types"
+import { resetClock } from "@/lib/usage-limits/format"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useInboxStore } from "@/stores/inbox-store"
@@ -34,12 +39,22 @@ import { useSharedNow } from "../use-shared-now"
 import { formatRowDuration, formatRowTime } from "./row-time"
 
 /** What waits on the owner, as a row says it. */
-export type RowBlockKind = "permission" | "question" | "plan" | "other"
+export type RowBlockKind =
+  | "permission"
+  | "question"
+  | "plan"
+  /** What to go on with: its source can't be used. */
+  | "source"
+  | "other"
 
 /** Where a row's conversation is, as its avatar's badge and its time say. */
 export type RowState =
   | { kind: "needs"; block: RowBlockKind; since: number | null }
   | { kind: "running"; since: number | null }
+  /** Its turn has ended, and sub-agents it started still work. */
+  | { kind: "background" }
+  /** Stopped, and goes on by itself then. */
+  | { kind: "waiting"; until: number }
   | { kind: "cancelled" }
   | { kind: "idle" }
 
@@ -70,19 +85,28 @@ function parseTime(value: string | null | undefined): number | null {
 }
 
 function blockKindOf(kind: string): RowBlockKind {
-  return kind === "permission" || kind === "question" || kind === "plan"
-    ? kind
-    : "other"
+  switch (kind) {
+    case "permission":
+    case "question":
+    case "plan":
+    case "source":
+      return kind
+    default:
+      return "other"
+  }
 }
 
 /**
  * A row's data from what is known of the conversation: the inbox's entry
  * (live — waits, running turns, unseen ends) wins over the list's summary,
  * which says the rest (its branch, its tags' owner, when it was last used).
+ * `readThrough`: the end of the latest of its turns marked read here, which
+ * neither may know of yet.
  */
 export function conversationRowOf(
   conv: DbConversationSummary | undefined,
-  item: InboxItem | undefined
+  item: InboxItem | undefined,
+  readThrough?: number
 ): ConversationRowData | null {
   const id = item?.conversation_id ?? conv?.id
   if (id == null) return null
@@ -93,6 +117,8 @@ export function conversationRowOf(
       block: blockKindOf(item.blocking?.kind ?? ""),
       since: parseTime(item.blocking?.since),
     }
+  } else if (conv && waitsForBackgroundWork(conv)) {
+    state = { kind: "background" }
   } else if (item?.bucket === "running") {
     state = { kind: "running", since: parseTime(item.running_since) }
   } else if (item?.bucket === "cancelled") {
@@ -104,6 +130,9 @@ export function conversationRowOf(
       : (item?.turn_ended_at ??
         conv?.turn_ended_at ??
         parseTime(item?.updated_at ?? conv?.updated_at))
+  const turnEndedAt = item?.turn_ended_at ?? conv?.turn_ended_at ?? null
+  const readHere =
+    turnEndedAt != null && readThrough != null && turnEndedAt <= readThrough
   return {
     id,
     folderId: item?.folder_id ?? conv?.folder_id ?? 0,
@@ -112,9 +141,9 @@ export function conversationRowOf(
     isChat: (item?.kind ?? conv?.kind) === "chat",
     branch: conv?.git_branch ?? null,
     state,
-    unread: item ? item.unread : conv ? isUnread(conv) : false,
+    unread: !readHere && (item ? item.unread : conv ? isUnread(conv) : false),
     at,
-    turnEndedAt: item?.turn_ended_at ?? conv?.turn_ended_at ?? null,
+    turnEndedAt,
     pinned: conv?.pinned_at != null,
     completed: conv?.status === "completed",
   }
@@ -127,6 +156,7 @@ const BLOCK_ICONS: Record<
   permission: ShieldAlert,
   question: CircleHelp,
   plan: ClipboardList,
+  source: CirclePause,
   other: ShieldAlert,
 }
 
@@ -140,6 +170,12 @@ function StateBadge({ state }: { state: RowState }) {
   } else if (state.kind === "running") {
     Icon = Loader2
     tone = "bg-emerald-500"
+  } else if (state.kind === "background") {
+    Icon = Hourglass
+    tone = "bg-muted-foreground"
+  } else if (state.kind === "waiting") {
+    Icon = Clock
+    tone = "bg-muted-foreground"
   } else {
     Icon = X
     tone = "bg-destructive"
@@ -209,6 +245,13 @@ function RowTime({
       </span>
     )
   }
+  if (state.kind === "waiting") {
+    return (
+      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+        {resetClock(state.until, now, locale)}
+      </span>
+    )
+  }
   if (row.at == null) return null
   return (
     <span
@@ -216,7 +259,7 @@ function RowTime({
         "shrink-0 text-xs tabular-nums",
         state.kind === "needs"
           ? "font-semibold text-amber-600 dark:text-amber-500"
-          : row.unread
+          : row.unread && state.kind !== "background"
             ? "font-semibold text-primary"
             : "text-muted-foreground"
       )}
@@ -232,6 +275,13 @@ function StatePill({ state }: { state: RowState }) {
     return (
       <span className="shrink-0 rounded-4xl bg-amber-500/15 px-1.5 text-[0.71875rem] leading-4 font-semibold text-amber-700 dark:text-amber-400">
         {t(`needs.${state.block}`)}
+      </span>
+    )
+  }
+  if (state.kind === "waiting" || state.kind === "background") {
+    return (
+      <span className="shrink-0 rounded-4xl bg-muted px-1.5 text-[0.71875rem] leading-4 font-semibold text-muted-foreground">
+        {t(state.kind)}
       </span>
     )
   }
@@ -251,6 +301,8 @@ interface MobileConversationRowProps {
   onMenu?: (row: ConversationRowData) => void
   /** Its conversation is open beside the list (a wide screen). */
   selected?: boolean
+  /** It is stopped until then and goes on by itself. */
+  waitsUntil?: string | null
 }
 
 function sameRowState(a: RowState, b: RowState): boolean {
@@ -300,7 +352,8 @@ export const MobileConversationRow = memo(
     sameRow(prev.row, next.row) &&
     prev.onOpen === next.onOpen &&
     prev.onMenu === next.onMenu &&
-    prev.selected === next.selected
+    prev.selected === next.selected &&
+    prev.waitsUntil === next.waitsUntil
 )
 
 function MobileConversationRowImpl({
@@ -308,14 +361,22 @@ function MobileConversationRowImpl({
   onOpen,
   onMenu,
   selected = false,
+  waitsUntil = null,
 }: MobileConversationRowProps) {
   const t = useTranslations("Mobile")
   // What ran when the connection was last up may have ended since: until the
   // computer says so again, the row neither spins nor counts — it shows when
   // it was last used.
   const live = useInboxStore((s) => s.live)
+  const until = parseTime(waitsUntil)
   const state: RowState =
-    row.state.kind === "running" && !live ? { kind: "idle" } : row.state
+    row.state.kind !== "running" && row.state.kind !== "background"
+      ? row.state
+      : !live
+        ? { kind: "idle" }
+        : until !== null
+          ? { kind: "waiting", until }
+          : row.state
   const folder = useAppWorkspaceStore((s) =>
     s.allFolders.find((f) => f.id === row.folderId)
   )
@@ -328,7 +389,11 @@ function MobileConversationRowImpl({
     formatConversationTitle(row.title) || t("conversations.untitled")
   const branch = branchWorthNaming(row.branch, folder, allFolders)
   const showDot =
-    row.unread && state.kind !== "needs" && state.kind !== "running"
+    row.unread &&
+    state.kind !== "needs" &&
+    state.kind !== "running" &&
+    state.kind !== "background" &&
+    state.kind !== "waiting"
 
   let where
   if (row.isChat) {

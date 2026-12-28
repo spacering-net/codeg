@@ -38,7 +38,6 @@ import {
   CodexListUrlField,
   CodexProviderListSummary,
   CodexSourceSwitch,
-  deriveCatalogUrl,
   templateHint,
   useCodexProviderList,
   type CodexCatalogEndpoint,
@@ -529,16 +528,11 @@ export function CodexModelListEditor({
   }
 
   const providerRowsMissing = !!source && !provider.rows
-  const managed = !!endpoint?.managedBy
-  const editable = !readOnly && !managed
   const officialsHint = !source
     ? t("officialsHint")
     : format === "openai_list"
       ? ts("providerModelsHintOpenai")
       : ts("providerModelsHintNative")
-  const listUrl = source
-    ? source.url?.trim() || deriveCatalogUrl(endpoint?.baseUrl ?? "") || ""
-    : ""
 
   const emptyText =
     format === "openai_list"
@@ -589,35 +583,25 @@ export function CodexModelListEditor({
           {endpoint && (
             <CodexSourceSwitch
               value={source ? "provider" : "builtin"}
-              disabled={readOnly || managed}
+              disabled={readOnly}
               onChange={(next) =>
                 setSource(next === "provider" ? (source ?? {}) : undefined)
               }
             />
           )}
         </div>
-        {managed && (
-          <p className="text-2xs font-medium text-muted-foreground">
-            {ts("managedBy", { name: endpoint?.managedBy ?? "" })}
-          </p>
-        )}
         <p className="text-2xs text-muted-foreground">{officialsHint}</p>
-        {source && endpoint && editable && (
+        {source && endpoint && !readOnly && (
           <CodexListUrlField
             endpoint={endpoint}
             source={source}
             onSourceChange={setSource}
           />
         )}
-        {source && managed && listUrl && (
-          <p className="truncate font-mono text-2xs text-muted-foreground">
-            {listUrl}
-          </p>
-        )}
         {source && (
           <CodexListNotices
             list={provider}
-            editable={editable}
+            editable={!readOnly}
             onRepick={() =>
               provider.formatChanged &&
               setPicker({ mode: "repick", view: provider.formatChanged })
@@ -677,7 +661,7 @@ export function CodexModelListEditor({
                 label={t("refresh")}
               />
             ) : (
-              editable && (
+              !readOnly && (
                 <>
                   {format === "openai_list" && (
                     <Button
@@ -794,11 +778,8 @@ export function CodexModelListEditor({
       </section>
 
       {/* What Codex runs now, once a list is published. */}
-      {(endpoint?.showStatus || endpoint?.statusBinding) && (
-        <CodexCatalogStatusLine
-          onPublished={endpoint.onPublished}
-          binding={endpoint.statusBinding}
-        />
+      {endpoint?.showStatus && (
+        <CodexCatalogStatusLine source={endpoint.source} />
       )}
 
       {/* eslint-disable-next-line react-hooks/refs -- `valueRef` is only read inside the onConfirm handlers, never during render */}

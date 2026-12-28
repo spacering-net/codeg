@@ -27,8 +27,17 @@ describe("ConversationTabView agent picker", () => {
     expect(panel).toMatch(
       /const isWelcomeMode = !hasPersistedConversation && !hasSentMessage\n/
     )
-    expect(panel.match(/\blocked: ([^,\n]*),/g)).toEqual([
+    const picker = panel.match(
+      /const agentPicker = useMemo<ComposerAgentPicker>\([\s\S]*?\n {2}\)/
+    )?.[0]
+    expect(picker?.match(/\blocked: ([^,\n]*),/g)).toEqual([
       "locked: !isWelcomeMode,",
+    ])
+    // The source beside it, from the first send until the conversation is
+    // there: then it can be changed again.
+    const source = panel.match(/useComposerSource\(\{[\s\S]*?\n {2}\}\)/)?.[0]
+    expect(source?.match(/\blocked: ([^,\n]*),/g)).toEqual([
+      "locked: hasSentMessage,",
     ])
     // The welcome composer's and the docked one's.
     expect(panel.match(/\bagentPicker=\{agentPicker\}/g)).toHaveLength(2)

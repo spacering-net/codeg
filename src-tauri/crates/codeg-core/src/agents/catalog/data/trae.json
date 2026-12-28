@@ -1,0 +1,44 @@
+{
+  "kind": "trae",
+  "protocol": "acp",
+  "command": "traecli",
+  "install": [
+    {
+      "type": "vendor",
+      "url": "https://docs.trae.cn/cli_get-started-with-trae-cli-2"
+    }
+  ],
+  "update_command": "traecli update",
+  "account_modes": [],
+  "sign_in": ["terminal"],
+  "login": { "args": ["login"] },
+  "own_key": {
+    "env": "TRAECLI_PERSONAL_ACCESS_TOKEN",
+    "extra": ["TRAECLI_HOST"]
+  },
+  "static_caps": {
+    "fork": "tip",
+    "rewind": "none",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": true, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": true,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": false,
+    "out_of_turn_activity": false
+  },
+  "settings_sections": [
+    "sources",
+    "defaults",
+    "instructions",
+    "mcp",
+    "advanced"
+  ]
+}

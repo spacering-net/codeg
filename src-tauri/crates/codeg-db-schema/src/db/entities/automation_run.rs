@@ -33,6 +33,9 @@ pub struct Model {
     /// missed). `None` for manual runs.
     pub scheduled_for: Option<DateTimeUtc>,
     pub started_at: Option<DateTimeUtc>,
+    /// A running run that hasn't begun: every source it may use is used up
+    /// until then, when it starts.
+    pub waits_until: Option<DateTimeUtc>,
     pub ended_at: Option<DateTimeUtc>,
     /// The lazily-created produced conversation. SET NULL if it is deleted, so the
     /// run history survives.

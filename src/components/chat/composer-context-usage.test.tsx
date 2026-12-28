@@ -284,7 +284,7 @@ describe("ComposerContextUsage live context window", () => {
     // reply; the ring reads only its `usage`. Read whole, it drew the ring
     // and its popover again some forty times a second.
     const used = { used: 50_000, size: 200_000 }
-    live.state.conn = { usage: used, liveMessage: null }
+    live.state.conn = { usage: used, lastAppliedSeq: 0 }
     mockTabs.mockImplementation((sel: (s: { tabs: unknown[] }) => unknown) =>
       sel({ tabs: [{ id: "tab-1", kind: "conversation", conversationId: 7 }] })
     )
@@ -306,13 +306,13 @@ describe("ComposerContextUsage live context window", () => {
         live.state.conn = conn
         for (const cb of live.state.listeners) cb()
       })
-    emit({ usage: used, liveMessage: { id: "m", content: [] } })
-    emit({ usage: used, liveMessage: { id: "m", content: [{}] } })
+    emit({ usage: used, lastAppliedSeq: 1 })
+    emit({ usage: used, lastAppliedSeq: 2 })
     expect(draws).toBe(settled)
     expect(screen.getByRole("button").getAttribute("title")).toContain("25.0%")
 
     // A new figure still reaches it.
-    emit({ usage: { used: 100_000, size: 200_000 }, liveMessage: null })
+    emit({ usage: { used: 100_000, size: 200_000 }, lastAppliedSeq: 3 })
     expect(draws).toBeGreaterThan(settled)
     expect(screen.getByRole("button").getAttribute("title")).toContain("50.0%")
   })
@@ -343,7 +343,6 @@ describe("ComposerContextUsage account limits", () => {
   it("asks for the report the session's own login draws on", async () => {
     live.state.conn = {
       usage: { used: 50_000, size: 200_000 },
-      liveMessage: null,
       usageReportId: "claude:work",
     }
     renderWithAgent()
@@ -357,7 +356,6 @@ describe("ComposerContextUsage account limits", () => {
   it("leaves the agent's configured account while the session has none", async () => {
     live.state.conn = {
       usage: { used: 50_000, size: 200_000 },
-      liveMessage: null,
     }
     renderWithAgent()
     await openPopover()

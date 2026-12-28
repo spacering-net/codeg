@@ -218,6 +218,14 @@ export function mobileHref(location: MobileLocation): string {
   return `${MOBILE_UI_PATH}?${params.toString()}`
 }
 
+/** The level above a Settings page's drill-down (`a/b` → `a` → its top);
+ *  `null` for a screen with none above it but the tab. */
+export function levelAboveOf(view: MobileView | null): MobileView | null {
+  if (view?.v !== "settings" || view.sub === null) return null
+  const slash = view.sub.lastIndexOf("/")
+  return { ...view, sub: slash > 0 ? view.sub.slice(0, slash) : null }
+}
+
 export function sameMobileLocation(
   a: MobileLocation,
   b: MobileLocation

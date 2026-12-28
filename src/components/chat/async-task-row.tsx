@@ -61,6 +61,7 @@ const TASK_ICONS: Record<string, typeof TerminalIcon> = {
   shell: TerminalIcon,
   workflow: Workflow,
   monitor: Activity,
+  agent: Bot,
   [AUTONOMOUS_TURN_TASK_TYPE]: Bot,
 }
 

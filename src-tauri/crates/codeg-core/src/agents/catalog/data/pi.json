@@ -1,0 +1,85 @@
+{
+  "kind": "pi",
+  "protocol": "native_pi",
+  "command": "pi",
+  "install": [
+    {
+      "type": "managed_download",
+      "source": "https://github.com/earendil-works/pi/releases",
+      "integrity": "sha256_sums"
+    },
+    {
+      "type": "npm",
+      "package": "@earendil-works/pi-coding-agent",
+      "min_node": "22.19.0",
+      "musl_only": true
+    }
+  ],
+  "floor_version": "1.5.1",
+  "tested_version": "1.11.0",
+  "update_command": "pi update",
+  "home_vars": [
+    ["PI_CODING_AGENT_DIR"],
+    ["PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"]
+  ],
+  "account_modes": ["separate_folder", "share_history"],
+  "sign_in": ["terminal"],
+  "login": {
+    "args": ["auth", "login", "{provider}"],
+    "remote_args": ["--no-browser"]
+  },
+  "static_caps": {
+    "fork": "checkpoint",
+    "rewind": "conversation",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": false,
+    "async_tasks": false,
+    "prompt": { "image": true, "audio": false, "embedded_context": true },
+    "mcp_delivery": "extension",
+    "reads_own_mcp_config": true,
+    "own_titles": false,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": false,
+    "context_usage": "report",
+    "resumes_after_background_work": false,
+    "out_of_turn_activity": true
+  },
+  "settings_sections": [
+    "sources",
+    "defaults",
+    "instructions",
+    "mcp",
+    "trust",
+    "advanced"
+  ],
+  "featured": 3,
+  "limit_patterns": [
+    { "pattern": "GoUsageLimitError", "kind": "window" },
+    { "pattern": "FreeUsageLimitError", "kind": "window" },
+    { "pattern": "Monthly usage limit reached", "kind": "window" },
+    { "pattern": "available balance", "kind": "window" },
+    { "pattern": "insufficient_quota", "kind": "credits" },
+    { "pattern": "out of budget", "kind": "credits" },
+    { "pattern": "quota exceeded", "kind": "window" },
+    { "pattern": "billing", "kind": "credits" },
+    { "pattern": "subscription_sharing_usage_limit_exceeded", "kind": "window" },
+    {
+      "pattern": "subscription_sharing_workplace_individual_usage_limit_exceeded",
+      "kind": "credits"
+    },
+    { "pattern": "\"code\"\\s*:\\s*\"?1308(?![0-9])", "kind": "window" },
+    {
+      "pattern": "reached (?:your monthly|today's) .*?(?:allowance|limit)",
+      "kind": "window"
+    },
+    { "pattern": "Monthly Google AI Ultra allowance reached", "kind": "window" },
+    {
+      "pattern": "is not available on the Google AI Ultra plan",
+      "kind": "not_entitled",
+      "model_scoped": true
+    }
+  ],
+  "login_files": ["auth.json"]
+}
