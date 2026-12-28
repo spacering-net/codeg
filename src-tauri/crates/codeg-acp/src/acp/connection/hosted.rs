@@ -24,6 +24,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use codeg_extension::hooks::Origin;
+use codeg_history::item_ids::opencode::{history_id, HistoryRef};
 use codeg_history::segments::{segments_of, SegmentAt, SegmentReader, SegmentStore, Stretch};
 use codeg_protocol::agent::{
     AgentEvent, ApprovalOption, ApprovalSubject, BackgroundTaskKind, ConfigOption, Failure,
@@ -52,6 +53,7 @@ use crate::driver::shell::{
     SessionTarget, TrustPolicy, ORIGINAL_SEGMENT,
 };
 use crate::driver::{DriverError, DriverFactory};
+use crate::drivers::opencode::store::newest_user_message;
 use crate::drivers::runtime::{self, RunningCli};
 use crate::models::pet::PetPermissionSummary;
 use crate::models::ConversationSelection;
@@ -414,6 +416,19 @@ impl Hosted {
         }
     }
 
+    /// The database the native session is in, for the kind that keeps all its
+    /// sessions in one.
+    fn native_database(&self) -> Option<PathBuf> {
+        let launch = self.launch();
+        let kind = launch.instance.kind();
+        if kind != AgentType::OpenCode {
+            return None;
+        }
+        let store =
+            SegmentStore::from_home(kind, &launch.home, &launch.env_set, &launch.env_remove)?;
+        crate::parsers::opencode::resolve_opencode_db_path_for_env(&store.to_agent_env())
+    }
+
     pub(super) fn session_id(&self) -> Option<String> {
         self.shell
             .read_transcript(|transcript| transcript.session().session_id.clone())
@@ -449,6 +464,10 @@ impl Hosted {
     /// The caller holds the connection's prompt lock: no prompt is admitted
     /// between the look and the restart.
     pub(crate) async fn reload_if_changed(self: &Arc<Self>) {
+        if let Some(database) = self.native_database() {
+            self.reload_if_behind(database).await;
+            return;
+        }
         let watching = match (self.session_id(), lock(&self.watched).as_ref()) {
             (None, _) => return,
             (Some(now), Some(watched)) => now == *watched,
@@ -463,14 +482,62 @@ impl Hosted {
         if !(unchanged && owed == Some(Owed::Show)) && !self.reopen_if_foreign(owed).await {
             return;
         }
+        if self.show_history().await {
+            *lock(&self.owed) = None;
+        }
+    }
+
+    /// Show the history as the agent has it now; whether that went well.
+    async fn show_history(&self) -> bool {
         match self.shell.reload_history().await {
-            Ok(()) => *lock(&self.owed) = None,
+            Ok(()) => true,
             Err(error) => {
                 tracing::warn!(target: "codeg_lib::acp::connection::hosted",
                     connection_id = %self.shell.connection_id(), %error,
                     "what was written outside Codeg isn't shown yet");
+                false
             }
         }
+    }
+
+    /// [`Self::reload_if_changed`] for a session in `database`. The agent reads
+    /// it there for every turn, so it has what another process wrote: only the
+    /// transcript is behind.
+    async fn reload_if_behind(self: &Arc<Self>, database: PathBuf) {
+        let Some(session_id) = self.session_id() else {
+            return;
+        };
+        if self.is_busy().await {
+            return;
+        }
+        let hosted = Arc::clone(self);
+        let lacks = move || hosted.lacks_newest_message(&database, &session_id);
+        let lacks = tokio::task::spawn_blocking(lacks).await.unwrap_or(false);
+        // One message tells, as long as nothing is new. The history has the
+        // last word: it leaves out what it can't show.
+        let behind = lacks && self.has_foreign_message().await == Some(true);
+        // The agent may have started a turn of its own meanwhile.
+        if behind && !self.is_busy().await {
+            self.show_history().await;
+        }
+    }
+
+    /// Whether the transcript doesn't have the newest message a person sent to
+    /// the session `session_id` in `database`.
+    fn lacks_newest_message(&self, database: &Path, session_id: &str) -> bool {
+        let newest = newest_user_message(database, session_id).unwrap_or_else(|error| {
+            tracing::warn!(target: "codeg_lib::acp::connection::hosted",
+                connection_id = %self.shell.connection_id(), %error,
+                "the session's database could not be read");
+            None
+        });
+        let Some(message_id) = newest.as_deref() else {
+            return false;
+        };
+        let segment = lock(&self.session).segment.clone();
+        let item = history_id(&segment, session_id, HistoryRef::Message { message_id });
+        self.shell
+            .read_transcript(|transcript| transcript.item(&item).is_none())
     }
 
     /// Read the changed file, and start the agent on it again when it holds a

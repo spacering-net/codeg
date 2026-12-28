@@ -181,6 +181,12 @@ pub trait OpenCodeApi: Send + Sync {
     /// `GET /api/info`. It names the user's computer, too: not for a log.
     async fn info(&self) -> ApiResult<ServerInfo>;
 
+    /// `GET /api/location`: the id of the project the folder is in, which its
+    /// worktrees share, or [`GLOBAL_PROJECT`].
+    ///
+    /// [`GLOBAL_PROJECT`]: super::types::GLOBAL_PROJECT
+    async fn project(&self, at: &LocationRef) -> ApiResult<String>;
+
     /// `GET /api/plugin`. Empty until the folder's plugins are loaded, and
     /// nothing else waits for them: until then its models, agents and commands
     /// aren't all there.
@@ -664,6 +670,20 @@ struct Cursor {
 impl OpenCodeApi for Client {
     async fn info(&self) -> ApiResult<ServerInfo> {
         self.read(Call::get("/api/info")).await
+    }
+
+    async fn project(&self, at: &LocationRef) -> ApiResult<String> {
+        #[derive(Deserialize)]
+        struct Location {
+            project: Project,
+        }
+        #[derive(Deserialize)]
+        struct Project {
+            id: String,
+        }
+
+        let location: Location = self.read(Call::get("/api/location").at(at)).await?;
+        Ok(location.project.id)
     }
 
     async fn plugins(&self, at: &LocationRef) -> ApiResult<Vec<PluginInfo>> {
@@ -1278,6 +1298,9 @@ mod tests {
         assert_eq!(client.config(&at).await.unwrap().len(), 1);
         stub.then(Act::Say(200, json!({ "output": null })));
         assert_eq!(client.goal(&at, "ses_a").await, Ok(None));
+        let project = json!({ "id": "p1", "directory": "/x", "canonical": "/x" });
+        stub.then(Act::Say(200, json!({ "directory": "/x", "project": project })));
+        assert_eq!(client.project(&at).await, Ok("p1".to_owned()));
         let lines: Vec<String> = stub.asked().into_iter().map(|asked| asked.line).collect();
         assert_eq!(
             lines,
@@ -1285,6 +1308,7 @@ mod tests {
                 format!("GET /api/model/default?{query}"),
                 format!("GET /api/config?{query}"),
                 format!("POST /api/rpc/opencode.goal/get?{query}"),
+                format!("GET /api/location?{query}"),
             ]
         );
 

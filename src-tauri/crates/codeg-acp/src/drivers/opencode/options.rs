@@ -12,11 +12,24 @@
 //! - A launch for one source runs on that source's provider alone
 //!   (`acp::opencode_source`): a session that opens on another model gets one of
 //!   its own set, and is refused when there is none.
+//! - A session is always given the model and the mode it opens on, defaults too:
+//!   without them it would run on whatever is the folder's default when a turn
+//!   starts, which may no longer be what the options show.
 
-use codeg_protocol::agent::ConfigOption;
+use std::collections::BTreeMap;
+
+use codeg_protocol::agent::{
+    ConfigChoice, ConfigOption, InitialOption, InitialOptionOutcome, InitialOptionResult,
+    OptionApply, OptionCategory, OptionKind, OptionValue, ValueSource,
+};
 
 use super::client::{ApiResult, OpenCodeApi};
 use super::types::{AgentInfo, AgentMode, LocationRef, ModelInfo, ModelRef, ProviderInfo};
+use crate::acp::opencode_source::{Limit, NO_MODELS};
+use crate::acp::types::{
+    SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo,
+    SessionConfigSelectOptionInfo,
+};
 
 /// The model option's id.
 pub const MODEL_OPTION: &str = "model";
@@ -46,6 +59,7 @@ impl Catalog {
     pub async fn read(api: &dyn OpenCodeApi, at: &LocationRef) -> ApiResult<Self> {
         let mut models = api.models(at).await?;
         models.retain(|model| model.enabled && model.is_chat());
+        models.sort_by_cached_key(|model| (model.provider_id.clone(), model.name.to_lowercase()));
         let mut modes = api.agents(at).await?;
         modes.retain(|agent| agent.mode != AgentMode::Subagent && !agent.hidden);
         let default_model = api.default_model(at).await?;
@@ -68,6 +82,35 @@ impl Catalog {
             .iter()
             .find(|model| model.provider_id == wanted.provider_id && model.id == wanted.id)
     }
+
+    /// How many tokens fit into `model`'s context, when that is known.
+    pub fn context_window(&self, model: &ModelRef) -> Option<u64> {
+        let window = self.model(model)?.limit.context;
+        (window > 0).then_some(window)
+    }
+
+    /// The model an option value names: `<provider>/<model>`, or with an effort
+    /// behind it.
+    fn named(&self, value: &str) -> Option<ModelRef> {
+        let exact = ModelRef::parse(value).filter(|model| self.model(model).is_some());
+        exact.or_else(|| {
+            let (model, effort) = value.rsplit_once('/')?;
+            let mut model = ModelRef::parse(model)?;
+            self.has_effort(&model, effort).then(|| {
+                model.variant = Some(effort.to_owned());
+                model
+            })
+        })
+    }
+
+    fn has_effort(&self, model: &ModelRef, effort: &str) -> bool {
+        self.model(model)
+            .is_some_and(|model| model.variants.iter().any(|variant| variant.id == effort))
+    }
+
+    fn mode(&self, id: &str) -> Option<&AgentInfo> {
+        self.modes.iter().find(|mode| mode.id == id)
+    }
 }
 
 /// What a session runs on: `None` is the folder's default.
@@ -78,9 +121,323 @@ pub struct Selection {
     pub agent: Option<String>,
 }
 
+/// What changing an option asks of OpenCode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Model(ModelRef),
+    Agent(String),
+}
+
+/// The change that sets the option `id` to `value`, or why it can't be, such as
+/// for a model the launch is not to run on. `None` for an option OpenCode
+/// doesn't have.
+pub fn change(
+    catalog: &Catalog,
+    selection: &Selection,
+    id: &str,
+    value: &str,
+    limit: Option<&Limit>,
+) -> Option<Result<Change, String>> {
+    let change = match id {
+        MODEL_OPTION => catalog
+            .named(value)
+            .map(|mut model| {
+                // Choosing the model it runs on already isn't choosing another
+                // effort.
+                let same = |now: &&ModelRef| now.value() == model.value();
+                let now = selection.model.as_ref().filter(same);
+                if model.variant.is_none() {
+                    model.variant = now.and_then(|now| now.variant.clone());
+                }
+                Change::Model(model)
+            })
+            .ok_or_else(|| format!("OpenCode offers no model {value} here")),
+        EFFORT_OPTION => selection
+            .model
+            .as_ref()
+            .filter(|model| value == DEFAULT_EFFORT || catalog.has_effort(model, value))
+            .map(|model| {
+                Change::Model(ModelRef {
+                    variant: Some(value.to_owned()),
+                    ..model.clone()
+                })
+            })
+            .ok_or_else(|| format!("The model has no effort {value}")),
+        MODE_OPTION => catalog
+            .mode(value)
+            .map(|mode| Change::Agent(mode.id.clone()))
+            .ok_or_else(|| format!("OpenCode has no mode {value} here")),
+        _ => return None,
+    };
+    let refusal = |change: &Change| match (limit, change) {
+        (Some(limit), Change::Model(model)) => limit.refusal(Ok(&selector(catalog, Some(model)))),
+        _ => None,
+    };
+    Some(change.and_then(|change| match refusal(&change) {
+        Some(why) => Err(why),
+        None => Ok(change),
+    }))
+}
+
+/// What a session opens on: what the user chose (`initial`), as far as the
+/// folder has it, else what the session `has`, else the folder's defaults. A
+/// launch limited to one provider runs on that one's models only. An error says
+/// why there is no model to run on.
+pub fn opens_on(
+    catalog: &Catalog,
+    has: &Selection,
+    initial: &[InitialOption],
+    limit: Option<&Limit>,
+) -> Result<Selection, String> {
+    let mode = chosen(initial, MODE_OPTION)
+        .and_then(|mode| catalog.mode(mode))
+        .map(|mode| mode.id.clone());
+    let agent = mode
+        .or_else(|| has.agent.clone())
+        .or_else(|| catalog.modes.first().map(|mode| mode.id.clone()));
+    // A mode may have a model of its own, for a session that has none.
+    let modes_own = || catalog.mode(agent.as_deref()?)?.model.clone();
+    let own = has
+        .model
+        .clone()
+        .or_else(|| modes_own().filter(|model| catalog.model(model).is_some()))
+        .or_else(|| catalog.default_model.clone());
+    let saved = chosen(initial, MODEL_OPTION);
+    let wanted = match limit {
+        Some(limit) => {
+            let offered = selector(catalog, own.as_ref());
+            let refused = || limit.refusal(Ok(&offered)).unwrap_or_else(|| NO_MODELS.to_owned());
+            let model = limit.opens_on(saved, &offered).ok_or_else(refused)?;
+            catalog.named(&model)
+        }
+        None => saved.and_then(|model| catalog.named(model)),
+    };
+    let mut model = match (wanted, own) {
+        // The same model: with the effort it has.
+        (Some(wanted), Some(own)) if wanted.variant.is_none() && wanted.value() == own.value() => {
+            own
+        }
+        (Some(wanted), _) => wanted,
+        (None, Some(own)) => own,
+        (None, None) => return Err(NO_MODELS.to_owned()),
+    };
+    if let Some(effort) = chosen(initial, EFFORT_OPTION) {
+        if effort == DEFAULT_EFFORT || catalog.has_effort(&model, effort) {
+            model.variant = Some(effort.to_owned());
+        }
+    }
+    Ok(Selection {
+        model: Some(model),
+        agent,
+    })
+}
+
+/// What became of the options a session opened with, given what it runs on.
+pub fn outcomes(
+    initial: &[InitialOption],
+    selection: &Selection,
+    limited: bool,
+) -> Vec<InitialOptionResult> {
+    let model = selection.model.as_ref();
+    let runs_on = |value: &str| {
+        model.is_some_and(|model| {
+            // The model asked for, at the provider this launch is limited to.
+            let elsewhere = || value.split_once('/').is_some_and(|(_, id)| id == model.id);
+            value == model.value() || (limited && elsewhere())
+        })
+    };
+    let effort = model.map(effort_of);
+    initial
+        .iter()
+        .map(|option| {
+            let took_effect = match (option.id.as_str(), &option.value) {
+                (MODEL_OPTION, OptionValue::String(value)) => runs_on(value),
+                (EFFORT_OPTION, OptionValue::String(value)) => effort == Some(value.as_str()),
+                (MODE_OPTION, OptionValue::String(value)) => {
+                    selection.agent.as_deref() == Some(value.as_str())
+                }
+                _ => false,
+            };
+            InitialOptionResult {
+                id: option.id.clone(),
+                outcome: match took_effect {
+                    true => InitialOptionOutcome::Confirmed,
+                    false => InitialOptionOutcome::NotExecuted,
+                },
+            }
+        })
+        .collect()
+}
+
+/// The text the option `id` is to open with.
+fn chosen<'a>(initial: &'a [InitialOption], id: &str) -> Option<&'a str> {
+    let option = initial.iter().find(|option| option.id == id)?;
+    match &option.value {
+        OptionValue::String(value) => Some(value),
+        OptionValue::Bool(_) => None,
+    }
+}
+
+/// The effort `model` runs at, as the option names it.
+pub fn effort_of(model: &ModelRef) -> &str {
+    model.variant.as_deref().unwrap_or(DEFAULT_EFFORT)
+}
+
 /// The options of a session that runs on `selection`.
-pub fn options(_catalog: &Catalog, _selection: &Selection) -> Vec<ConfigOption> {
-    Vec::new()
+pub fn options(catalog: &Catalog, selection: &Selection) -> Vec<ConfigOption> {
+    let model = selection.model.as_ref().or(catalog.default_model.as_ref());
+    let agent = selection.agent.as_deref();
+    let mode = agent.or_else(|| catalog.modes.first().map(|mode| mode.id.as_str()));
+    let mut options = vec![select(
+        MODEL_OPTION,
+        "Model",
+        OptionCategory::Model,
+        model.map(ModelRef::value),
+        models(catalog, model),
+    )];
+    if let Some(model) = model {
+        options.extend(effort(catalog, model));
+    }
+    if !catalog.modes.is_empty() {
+        let choices = catalog.modes.iter().map(|mode| ConfigChoice {
+            description: mode.description.clone().filter(|text| !text.is_empty()),
+            ..choice(&mode.id, &mode.name)
+        });
+        options.push(select(
+            MODE_OPTION,
+            "Session Mode",
+            OptionCategory::Mode,
+            mode.map(str::to_owned),
+            choices.collect(),
+        ));
+    }
+    options
+}
+
+/// The models offered, and the one in effect when it isn't among them.
+fn models(catalog: &Catalog, current: Option<&ModelRef>) -> Vec<ConfigChoice> {
+    let provider = |id: &str| {
+        let known = catalog.providers.iter().find(|provider| provider.id == id);
+        known.map_or(id, |provider| provider.name.as_str()).to_owned()
+    };
+    let gone = current
+        .filter(|model| catalog.model(model).is_none())
+        .map(|model| ConfigChoice {
+            model_id: Some(model.id.clone()),
+            ..choice(&model.value(), &format!("{} / {}", provider(&model.provider_id), model.id))
+        });
+    let offered = catalog.models.iter().map(|model| {
+        let name = format!("{} / {}", provider(&model.provider_id), model.name);
+        let reference = model.reference();
+        ConfigChoice {
+            model_id: Some(model.id.clone()),
+            context_window: catalog.context_window(&reference),
+            ..choice(&reference.value(), &name)
+        }
+    });
+    gone.into_iter().chain(offered).collect()
+}
+
+/// The efforts `model` offers: none for a model without variants.
+fn effort(catalog: &Catalog, model: &ModelRef) -> Option<ConfigOption> {
+    let efforts = |model: &ModelInfo| {
+        let mut efforts: Vec<String> = Vec::new();
+        let variants = model.variants.iter().map(|variant| variant.id.as_str());
+        for effort in variants.chain([DEFAULT_EFFORT]) {
+            if !efforts.iter().any(|known| known == effort) {
+                efforts.push(effort.to_owned());
+            }
+        }
+        efforts
+    };
+    let info = catalog.model(model).filter(|model| !model.variants.is_empty())?;
+    let efforts_here = efforts(info);
+    let current = efforts_here
+        .iter()
+        .find(|effort| effort.as_str() == effort_of(model))
+        .map_or(DEFAULT_EFFORT, String::as_str);
+    let choices = efforts_here.iter().map(|effort| choice(effort, &effort_name(effort)));
+    let levels = catalog
+        .models
+        .iter()
+        .filter(|model| !model.variants.is_empty())
+        .map(|model| (model.reference().value(), efforts(model)));
+    Some(ConfigOption {
+        description: Some("Available effort levels for this model".to_owned()),
+        model_levels: levels.collect(),
+        ..select(
+            EFFORT_OPTION,
+            "Effort",
+            OptionCategory::ThoughtLevel,
+            Some(current.to_owned()),
+            choices.collect(),
+        )
+    })
+}
+
+/// `extra_high` as `Extra High`.
+fn effort_name(effort: &str) -> String {
+    let word = |word: &str| {
+        let mut chars = word.chars();
+        let first = chars.next().map(|first| first.to_uppercase().to_string());
+        first.unwrap_or_default() + chars.as_str()
+    };
+    let words: Vec<String> = effort.split(['_', '-']).map(word).collect();
+    words.join(" ")
+}
+
+fn choice(value: &str, name: &str) -> ConfigChoice {
+    ConfigChoice {
+        value: value.to_owned(),
+        name: name.to_owned(),
+        description: None,
+        model_id: None,
+        context_window: None,
+    }
+}
+
+fn select(
+    id: &str,
+    name: &str,
+    category: OptionCategory,
+    value: Option<String>,
+    choices: Vec<ConfigChoice>,
+) -> ConfigOption {
+    ConfigOption {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        description: None,
+        category,
+        kind: OptionKind::Select { value, choices },
+        apply: OptionApply::Live,
+        recommended: None,
+        pending: None,
+        value_source: ValueSource::Applied,
+        disabled_reason: None,
+        model_levels: BTreeMap::new(),
+    }
+}
+
+/// The models offered in the shape [`Limit`] reads: as ACP's option lists them.
+fn selector(catalog: &Catalog, current: Option<&ModelRef>) -> Vec<SessionConfigOptionInfo> {
+    let offered = catalog.models.iter().map(|model| SessionConfigSelectOptionInfo {
+        value: model.reference().value(),
+        name: model.name.clone(),
+        description: None,
+        reasoning_efforts: None,
+    });
+    vec![SessionConfigOptionInfo {
+        id: MODEL_OPTION.to_owned(),
+        name: "Model".to_owned(),
+        description: None,
+        category: None,
+        kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+            current_value: current.map(ModelRef::value).unwrap_or_default(),
+            options: offered.collect(),
+            groups: Vec::new(),
+        }),
+        recommended_value: None,
+    }]
 }
 
 #[cfg(test)]
@@ -132,5 +489,179 @@ mod tests {
         api.answer("default_model", model("off", json!({})));
         let catalog = Catalog::read(&api, &at).await.unwrap();
         assert_eq!(catalog.default_model, ModelRef::parse("p/a"));
+    }
+
+    /// Two providers, one of whose models has efforts, and two modes.
+    fn catalog() -> Catalog {
+        let model = |value: Value| serde_json::from_value::<ModelInfo>(value).unwrap();
+        let mode = |value: Value| serde_json::from_value::<AgentInfo>(value).unwrap();
+        Catalog {
+            providers: serde_json::from_value(json!([{ "id": "openai", "name": "OpenAI" }]))
+                .unwrap(),
+            models: vec![
+                model(json!({
+                    "id": "org/m1", "providerID": "gw", "name": "M1",
+                    "limit": { "context": 400_000 },
+                })),
+                model(json!({
+                    "id": "gpt", "providerID": "openai", "name": "GPT",
+                    "variants": [{ "id": "low" }, { "id": "extra_high" }],
+                })),
+            ],
+            default_model: ModelRef::parse("openai/gpt"),
+            modes: vec![
+                mode(json!({ "id": "build", "name": "Build", "mode": "primary" })),
+                mode(json!({
+                    "id": "plan", "name": "Plan", "mode": "primary", "description": "Think",
+                    "model": { "providerID": "gw", "id": "org/m1" },
+                })),
+            ],
+        }
+    }
+
+    fn on(model: &str, effort: Option<&str>, agent: &str) -> Selection {
+        let model = ModelRef::parse(model).map(|model| ModelRef {
+            variant: effort.map(str::to_owned),
+            ..model
+        });
+        Selection {
+            model,
+            agent: Some(agent.to_owned()),
+        }
+    }
+
+    fn initial(options: &[(&str, &str)]) -> Vec<InitialOption> {
+        let option = |(id, value): &(&str, &str)| InitialOption {
+            id: (*id).to_owned(),
+            value: OptionValue::String((*value).to_owned()),
+        };
+        options.iter().map(option).collect()
+    }
+
+    fn values(option: &ConfigOption) -> (Option<&str>, Vec<(&str, &str)>) {
+        let OptionKind::Select { value, choices } = &option.kind else {
+            panic!("not a list: {option:?}");
+        };
+        let choices = choices.iter().map(|c| (c.value.as_str(), c.name.as_str()));
+        (value.as_deref(), choices.collect())
+    }
+
+    #[test]
+    fn the_options_are_those_of_opencodes_own_acp_server() {
+        let offered = options(&catalog(), &on("openai/gpt", Some("low"), "plan"));
+        let ids: Vec<&str> = offered.iter().map(|option| option.id.as_str()).collect();
+        assert_eq!(ids, ["model", "effort", "mode"]);
+        assert_eq!(
+            values(&offered[0]),
+            (Some("openai/gpt"), vec![("gw/org/m1", "gw / M1"), ("openai/gpt", "OpenAI / GPT")])
+        );
+        let efforts = [("low", "Low"), ("extra_high", "Extra High"), ("default", "Default")];
+        assert_eq!(values(&offered[1]), (Some("low"), efforts.to_vec()));
+        assert_eq!(offered[1].model_levels.len(), 1);
+        assert_eq!(offered[1].model_levels["openai/gpt"], ["low", "extra_high", "default"]);
+        let modes = [("build", "Build"), ("plan", "Plan")];
+        assert_eq!(values(&offered[2]), (Some("plan"), modes.to_vec()));
+
+        // Without variants there is no effort; one that is gone is the default.
+        let plain = options(&catalog(), &on("gw/org/m1", None, "build"));
+        assert_eq!(plain.len(), 2);
+        let other = options(&catalog(), &on("openai/gpt", Some("max"), "build"));
+        assert_eq!(values(&other[1]).0, Some("default"));
+    }
+
+    #[test]
+    fn a_model_that_isnt_offered_any_more_is_still_shown_as_the_one_in_effect() {
+        let shown = options(&catalog(), &on("old/m0", None, "build"));
+        let (value, choices) = values(&shown[0]);
+        assert_eq!((value, choices[0]), (Some("old/m0"), ("old/m0", "old / m0")));
+        assert_eq!(choices.len(), 3);
+    }
+
+    #[test]
+    fn a_change_keeps_the_effort_only_with_the_same_model() {
+        let (catalog, now) = (catalog(), on("openai/gpt", Some("low"), "build"));
+        let set = |id: &str, value: &str| change(&catalog, &now, id, value, None);
+        let model = |value: &str, effort: Option<&str>| {
+            Some(Ok(Change::Model(on(value, effort, "").model.unwrap())))
+        };
+        assert_eq!(set("model", "openai/gpt"), model("openai/gpt", Some("low")));
+        assert_eq!(set("model", "gw/org/m1"), model("gw/org/m1", None));
+        assert_eq!(set("model", "openai/gpt/extra_high"), model("openai/gpt", Some("extra_high")));
+        assert_eq!(set("effort", "default"), model("openai/gpt", Some("default")));
+        assert_eq!(set("mode", "plan"), Some(Ok(Change::Agent("plan".to_owned()))));
+        for (id, value) in [("model", "openai/none"), ("effort", "max"), ("mode", "explore")] {
+            assert!(matches!(set(id, value), Some(Err(_))), "{id} {value}");
+        }
+        assert_eq!(set("theme", "dark"), None);
+    }
+
+    #[test]
+    fn a_session_opens_on_what_the_user_chose_else_on_what_it_has() {
+        let catalog = catalog();
+        let opens = |has: &Selection, options: &[(&str, &str)]| {
+            opens_on(&catalog, has, &initial(options), None).unwrap()
+        };
+        let new = Selection::default();
+        assert_eq!(opens(&new, &[]), on("openai/gpt", None, "build"));
+        // The mode's own model, unless the user chose one.
+        assert_eq!(opens(&new, &[("mode", "plan")]), on("gw/org/m1", None, "plan"));
+        let chosen = [("mode", "plan"), ("model", "openai/gpt"), ("effort", "low")];
+        let selection = opens(&new, &chosen);
+        assert_eq!(selection, on("openai/gpt", Some("low"), "plan"));
+        let results = outcomes(&initial(&chosen), &selection, false);
+        assert!(results.iter().all(|r| r.outcome == InitialOptionOutcome::Confirmed));
+
+        let has = on("openai/gpt", Some("extra_high"), "plan");
+        assert_eq!(opens(&has, &[]), has);
+        assert_eq!(opens(&has, &[("model", "openai/gpt")]), has, "with its effort");
+
+        // What the folder doesn't have is left out, and said to be.
+        let gone = [("model", "old/m0"), ("effort", "max"), ("mode", "own")];
+        assert_eq!(opens(&has, &gone), has);
+        let results = outcomes(&initial(&gone), &has, false);
+        assert!(results.iter().all(|r| r.outcome == InitialOptionOutcome::NotExecuted));
+    }
+
+    /// A launch that runs on `provider` alone.
+    fn limit(provider: &str) -> Limit {
+        let limit = json!({
+            "provider": provider, "name": "My gateway", "built_in": false, "model": null,
+        });
+        let env = BTreeMap::from([("CODEG_OPENCODE_LIMIT".to_owned(), limit.to_string())]);
+        Limit::of(&env, false).expect("a limit")
+    }
+
+    #[test]
+    fn a_limited_launch_changes_to_models_of_its_provider_only() {
+        let (catalog, now) = (catalog(), on("gw/org/m1", None, "build"));
+        let limit = limit("gw");
+        let set = |id: &str, value: &str| change(&catalog, &now, id, value, Some(&limit));
+        assert!(matches!(set("model", "gw/org/m1"), Some(Ok(_))));
+        assert!(matches!(set("mode", "plan"), Some(Ok(_))));
+        let refused = set("model", "openai/gpt").unwrap().unwrap_err();
+        assert!(refused.contains("My gateway"), "{refused}");
+    }
+
+    #[test]
+    fn a_limited_launch_opens_on_a_model_of_its_provider_or_not_at_all() {
+        let has = on("openai/gpt", Some("low"), "build");
+        let saved = initial(&[("model", "other/org/m1")]);
+        let opened = opens_on(&catalog(), &has, &saved, Some(&limit("gw"))).unwrap();
+        assert_eq!(opened, on("gw/org/m1", None, "build"));
+        assert_eq!(
+            outcomes(&saved, &opened, true)[0].outcome,
+            InitialOptionOutcome::Confirmed,
+            "the same model, at this provider"
+        );
+
+        let refused = opens_on(&catalog(), &has, &saved, Some(&limit("codeg-1"))).unwrap_err();
+        assert!(refused.contains("My gateway"), "{refused}");
+    }
+
+    #[test]
+    fn there_is_no_session_without_a_model() {
+        let nothing = Catalog::default();
+        let refused = opens_on(&nothing, &Selection::default(), &[], None);
+        assert_eq!(refused, Err(NO_MODELS.to_owned()));
     }
 }

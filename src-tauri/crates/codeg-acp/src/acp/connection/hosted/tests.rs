@@ -47,6 +47,24 @@ struct Live {
     state: Arc<RwLock<SessionState>>,
 }
 
+impl Live {
+    /// The user messages the connection shows.
+    fn shown(&self) -> Vec<String> {
+        self.hosted.shell().read_transcript(|transcript| {
+            transcript
+                .items()
+                .filter_map(|item| match &item.body {
+                    ItemBody::UserMessage { content, .. } => match content.first() {
+                        Some(UserBlock::Text { text }) => Some(text.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+}
+
 impl Rig {
     fn new() -> Self {
         Self {
@@ -59,14 +77,18 @@ impl Rig {
     fn launch(&self, kind: AgentType) -> ResolvedLaunch {
         let var = match kind {
             AgentType::ClaudeCode => "CLAUDE_CONFIG_DIR",
+            AgentType::OpenCode => "XDG_DATA_HOME",
             _ => "CODEX_HOME",
         };
-        let home = self.home.path().to_path_buf();
+        let mut home = self.home.path().to_path_buf();
         let mut resolved = launch();
         resolved.instance = AgentInstanceId::default_for(kind);
         resolved
             .env_set
             .insert(var.to_string(), home.to_string_lossy().into_owned());
+        if kind == AgentType::OpenCode {
+            home.push("opencode");
+        }
         resolved.home.insert(var.to_string(), home);
         resolved
     }
@@ -1081,18 +1103,7 @@ impl OnFile {
 
     /// The user messages the connection shows.
     fn shown(&self) -> Vec<String> {
-        self.live.hosted.shell().read_transcript(|transcript| {
-            transcript
-                .items()
-                .filter_map(|item| match &item.body {
-                    ItemBody::UserMessage { content, .. } => match content.first() {
-                        Some(UserBlock::Text { text }) => Some(text.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                })
-                .collect()
-        })
+        self.live.shown()
     }
 
     async fn delete_conversation(&self, deleted: bool) {
@@ -1279,6 +1290,56 @@ async fn a_changed_file_that_could_not_be_read_is_read_again() {
     on.live.hosted.reload_if_changed().await;
     assert_eq!(on.rig.factory.created(), 2);
     assert_eq!(on.shown(), ["hello", "from the terminal"]);
+}
+
+/// OpenCode reads the session from its database for every turn.
+#[tokio::test]
+async fn a_message_written_to_opencodes_database_is_shown_without_a_restart() {
+    let rig = Rig::new();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, &rig.folder()).await;
+    let conversation_id = seed_conversation(&db, folder, AgentType::OpenCode).await;
+    rig.manager
+        .install_history(db.conn.clone(), rig.home.path().join("data"));
+    let data_dir = rig.home.path().join("opencode");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let store = rusqlite::Connection::open(data_dir.join("opencode.db")).unwrap();
+    store
+        .execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, \
+             directory TEXT NOT NULL, title TEXT, time_created INTEGER NOT NULL, \
+             time_updated INTEGER NOT NULL);
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, \
+             type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, \
+             time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+             INSERT INTO session_v2 VALUES ('ses_a', NULL, '/work', 'A greeting', 1, 1);",
+        )
+        .unwrap();
+    let write = |seq: i64, text: &str| {
+        let data = serde_json::json!({ "text": text, "time": { "created": seq } });
+        store
+            .execute(
+                "INSERT INTO session_message VALUES (?1, 'ses_a', 'user', ?2, ?2, ?2, ?3)",
+                rusqlite::params![format!("msg_{seq}"), seq, data.to_string()],
+            )
+            .unwrap();
+    };
+    write(1, "hello");
+    let (live, _) = rig
+        .spawn_for(AgentType::OpenCode, Some("ses_a"), Some(conversation_id))
+        .await;
+    assert_eq!(live.shown(), ["hello"], "it starts with its history");
+    live.hosted.reload_if_changed().await;
+    assert_eq!(live.shown(), ["hello"]);
+
+    write(2, "from the terminal");
+    live.state.write().await.turn_in_flight = true;
+    live.hosted.reload_if_changed().await;
+    assert_eq!(live.shown(), ["hello"], "not while a turn runs");
+    live.state.write().await.turn_in_flight = false;
+    live.hosted.reload_if_changed().await;
+    assert_eq!(live.shown(), ["hello", "from the terminal"]);
+    assert_eq!(rig.factory.created(), 1, "the agent has it already");
 }
 
 #[tokio::test]

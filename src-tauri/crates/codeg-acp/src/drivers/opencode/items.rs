@@ -248,12 +248,7 @@ impl Projector {
     /// still open of a session that is idle.
     pub fn caught_up(&mut self, standing: &Standing) -> Vec<Out> {
         let mut outs = Vec::new();
-        for message in &mut self.messages {
-            message.broke();
-        }
-        for call in &mut self.calls {
-            call.broke();
-        }
+        self.broke();
         for waiting in &standing.inbox {
             self.inbox.insert(waiting.id.clone(), waiting.item.clone());
         }
@@ -322,6 +317,30 @@ impl Projector {
             }
         }
         outs
+    }
+
+    /// The messages `rows` of the conversation, as they are stored after a break
+    /// in the stream: those of one execution, in its turn
+    /// ([`Self::set_turn`]). [`Self::caught_up`] comes after the last one, with
+    /// all of them once more.
+    pub fn missed(&mut self, rows: &[SessionMessage]) -> Vec<Out> {
+        let mut outs = Vec::new();
+        self.broke();
+        let session = self.cx.session.clone();
+        for row in rows {
+            self.read_back(&session, row, &mut outs);
+        }
+        outs
+    }
+
+    /// The stream broke: what isn't done lacks what was missed.
+    fn broke(&mut self) {
+        for message in &mut self.messages {
+            message.broke();
+        }
+        for call in &mut self.calls {
+            call.broke();
+        }
     }
 
     /// The broker's answer to the request `id`: an [`Out::Reply`], or an

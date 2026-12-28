@@ -183,6 +183,10 @@ impl OpenCodeApi for ScriptedApi {
         self.call("info", json!({}), info).await
     }
 
+    async fn project(&self, at: &LocationRef) -> ApiResult<String> {
+        self.call("project", json!({ "at": at }), json!("project")).await
+    }
+
     async fn plugins(&self, at: &LocationRef) -> ApiResult<Vec<PluginInfo>> {
         let loaded = json!([{ "id": "opencode.goal", "state": { "status": "active" } }]);
         self.call("plugins", json!({ "at": at }), loaded).await
@@ -635,6 +639,7 @@ mod tests {
         let (reply, answer) = (PermissionReply::Once, FormAnswer::default());
 
         assert_eq!(api.info().await.unwrap().version, "2.6.7");
+        assert_eq!(api.project(&at).await.unwrap(), "project");
         assert_eq!(api.plugins(&at).await.unwrap().len(), 1);
         api.config(&at).await.unwrap();
         api.vcs(&at).await.unwrap();

@@ -252,6 +252,8 @@ pub struct SessionInfo {
     /// The session whose sub-agent this one is.
     #[serde(default, rename = "parentID")]
     pub parent_id: Option<String>,
+    #[serde(default, rename = "projectID")]
+    pub project_id: Option<String>,
     #[serde(default)]
     pub agent: Option<String>,
     #[serde(default)]
@@ -645,6 +647,9 @@ pub enum PermissionEffect {
 /// The session a form belongs to when an MCP server asks: none of the real
 /// ones.
 pub const GLOBAL_SESSION: &str = "global";
+
+/// The project of every folder that is in none ([`SessionInfo::project_id`]).
+pub const GLOBAL_PROJECT: &str = "global";
 
 /// `Form.Answer`: a form's values by field key, each a text, a number, yes or
 /// no, or a list of texts. One may be a credential, so `Debug` shows the keys
@@ -2394,6 +2399,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(session.parent_id.as_deref(), Some("ses_a"));
+        assert_eq!(session.project_id.as_deref(), Some("project"));
         assert_eq!(session.model.unwrap().value(), "p/m");
         assert_eq!(session.outcome, Some(Outcome::Interrupted));
         let revert = session.revert.unwrap();
