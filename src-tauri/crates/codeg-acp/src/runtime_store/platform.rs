@@ -117,8 +117,38 @@ impl Platform {
         }
     }
 
+    /// OpenCode's release asset. Its usual x64 builds need a processor with
+    /// AVX2 ([`has_avx2`]); the baseline ones don't.
+    pub(crate) fn opencode_asset(self, avx2: bool) -> String {
+        let (os, extension) = match self.os {
+            Os::Macos => ("darwin", "zip"),
+            Os::Linux => ("linux", "tar.gz"),
+            Os::Windows => ("windows", "zip"),
+        };
+        let arch = match self.arch {
+            Arch::X64 if avx2 => "x64",
+            Arch::X64 => "x64-baseline",
+            Arch::Arm64 => "arm64",
+        };
+        let musl = if self.musl { "-musl" } else { "" };
+        format!("opencode-{os}-{arch}{musl}.{extension}")
+    }
+
     pub(crate) fn as_label(self) -> String {
         self.claude_key()
+    }
+}
+
+/// Whether this computer runs x64 builds that use AVX2. An x64 Codeg that an
+/// Apple Silicon Mac translates is told what the translation can do.
+pub(crate) fn has_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        true
     }
 }
 

@@ -10,9 +10,9 @@ directory, and files are only read.
     python3 -I scripts/agent-schema-diff/check.py --out DIR
     python3 -I scripts/agent-schema-diff/check.py --self-test   # offline
 
-Exit 0 when nothing changed; exit 1 when a surface changed, a catalog `-c` key
-or Pi quota pattern no longer matches upstream, or a source could not be
-checked. Python 3.14 (compression.zstd), standard library only.
+Exit 0 when nothing changed; exit 1 when a surface changed, a catalog `-c` key,
+a Pi quota pattern or a route Codeg calls no longer matches upstream, or a
+source could not be checked. Python 3.14 (compression.zstd), standard library only.
 """
 
 import argparse
@@ -47,6 +47,60 @@ CODEX_DEFINITIONS = (
 PI_RPC_TYPES = "dist/modes/rpc/rpc-types.d.ts"
 PI_RETRY = "dist/utils/retry.js"
 PI_LIMIT_PATTERN = "NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN"
+OPENCODE_RELEASES = "https://api.github.com/repos/anomalyco/opencode/releases?per_page=100"
+OPENCODE_API = (
+    "https://raw.githubusercontent.com/anomalyco/opencode/v{}/packages/protocol/openapi.json"
+)
+OPENCODE_EVENTS = "V2Event"  # the union of the stream's events
+OPENCODE_STREAM = "GET /api/event"
+OPENCODE_ROUTES = (  # what Codeg's driver calls (drivers/opencode/client.rs)
+    "DELETE /api/session/{sessionID}",
+    "DELETE /api/session/{sessionID}/form/{formID}",
+    "DELETE /api/session/{sessionID}/inbox/{inboxID}",
+    "DELETE /api/session/{sessionID}/revert",
+    "GET /api/agent",
+    "GET /api/command",
+    "GET /api/config",
+    OPENCODE_STREAM,
+    "GET /api/experimental/job",
+    "GET /api/experimental/session/{sessionID}/log",
+    "GET /api/form",
+    "GET /api/info",
+    "GET /api/mcp",
+    "GET /api/model",
+    "GET /api/model/default",
+    "GET /api/permission/request",
+    "GET /api/plugin",
+    "GET /api/provider",
+    "GET /api/session",
+    "GET /api/session/active",
+    "GET /api/session/{sessionID}",
+    "GET /api/session/{sessionID}/inbox",
+    "GET /api/session/{sessionID}/message",
+    "GET /api/shell/{id}/output",
+    "GET /api/skill",
+    "GET /api/vcs",
+    "PATCH /api/session/{sessionID}",
+    "PATCH /api/session/{sessionID}/inbox/{inboxID}",
+    "POST /api/experimental/generate/text",
+    "POST /api/experimental/job/{id}/cancel",
+    "POST /api/rpc/{rpcID}/{method}",
+    "POST /api/session",
+    "POST /api/session/{sessionID}/agent",
+    "POST /api/session/{sessionID}/background",
+    "POST /api/session/{sessionID}/command",
+    "POST /api/session/{sessionID}/compact",
+    "POST /api/session/{sessionID}/fork",
+    "POST /api/session/{sessionID}/form/{formID}/reply",
+    "POST /api/session/{sessionID}/interrupt",
+    "POST /api/session/{sessionID}/model",
+    "POST /api/session/{sessionID}/permission/{requestID}/reply",
+    "POST /api/session/{sessionID}/prompt",
+    "POST /api/session/{sessionID}/revert/commit",
+    "POST /api/session/{sessionID}/revert/stage",
+    "PUT /api/experimental/mcp/{server}",
+    "PUT /api/experimental/session/{sessionID}/instructions/entries/{key}",
+)
 ACP_SCHEMAS = ("schema/v1/schema.json", "schema/v1/schema.unstable.json")
 DSH_TYPES = "lib/types/types.d.ts"
 DSH_CONDITIONS = (  # R10 §5: all five must hold before a native DSH driver
@@ -100,6 +154,19 @@ def fetch(url: str) -> bytes:
 
 def fetch_json(url: str):
     return json.loads(fetch(url))
+
+
+def github_newest(releases: str, tag_prefix: str) -> str:
+    """The highest stable `<tag_prefix>X.Y.Z` in a GitHub release list."""
+    stable = []
+    for release in fetch_json(releases):
+        tag = release.get("tag_name", "")
+        match = re.fullmatch(re.escape(tag_prefix) + r"(\d+)\.(\d+)\.(\d+)", tag)
+        if match and not release.get("prerelease") and not release.get("draft"):
+            stable.append(tuple(int(part) for part in match.groups()))
+    if not stable:
+        raise CheckError(f"no stable {tag_prefix}* release among the latest 100")
+    return ".".join(map(str, max(stable)))
 
 
 def npm_meta(package: str) -> dict:
@@ -401,6 +468,43 @@ def self_test() -> None:
     lines = definition_changes("t", {"A": old, "B": {}}, {"A": new, "C": {}})
     assert lines[:2] == ["t definitions added: `C`", "t definitions removed: `B`"], lines
     assert len(lines) == 3 and lines[2].startswith("t `A` changed:\n  - "), lines
+    opencode_self_test()
+
+
+def opencode_self_test() -> None:
+    def api(paths: dict, events: list[str], text: dict) -> dict:
+        ref = "#/components/schemas/"
+        members = {
+            name: {"properties": {"type": {"type": "string", "enum": [name]}}} for name in events
+        }
+        members[OPENCODE_EVENTS] = {"anyOf": [{"$ref": ref + name} for name in events]}
+        return {"paths": paths, "components": {"schemas": {**members, "Text": text}}}
+
+    def route(body: dict) -> dict:
+        return {"requestBody": {"content": {"application/json": {"schema": body}}}}
+
+    prompt = "/api/session/{sessionID}/prompt"
+    body = {"type": "object", "properties": {"text": {"$ref": "#/components/schemas/Text"}}}
+    wider = {**body, "required": ["text"]}
+    old = api(
+        {prompt: {"post": route(body)}, "/api/old": {"get": {}}},
+        ["session.created", "session.gone"],
+        {"type": "string"},
+    )
+    new = api(
+        {prompt: {"post": route(wider)}, "/api/new": {"put": {}}},
+        ["session.created", "session.new"],
+        {"type": ["string", "null"]},
+    )
+    assert opencode_changes(old, new) == [
+        "routes added: `PUT /api/new`",
+        "routes removed: `GET /api/old`",
+        "event types added: `session.new`",
+        "event types removed: `session.gone`",
+        f"`POST {prompt}` changed:\n  - `/properties/body/required`: +`text`",
+        'API `Text` changed:\n  - `/type`: `"string"` → `["null", "string"]`',
+    ], opencode_changes(old, new)
+    assert opencode_changes(old, old) == []
 
 
 def resolve(node: dict, definitions: dict) -> dict:
@@ -473,17 +577,6 @@ def legacy_has(table: dict[str, list[str]], key: str) -> bool:
     return True
 
 
-def codex_newest() -> str:
-    stable = []
-    for release in fetch_json(CODEX_RELEASES):
-        match = re.fullmatch(r"rust-v(\d+)\.(\d+)\.(\d+)", release.get("tag_name", ""))
-        if match and not release.get("prerelease") and not release.get("draft"):
-            stable.append(tuple(int(part) for part in match.groups()))
-    if not stable:
-        raise CheckError("no stable rust-v* release among the latest 100")
-    return ".".join(map(str, max(stable)))
-
-
 def codex_surface(version: str) -> dict:
     raw = CODEX_RAW.format(version)
     bundle = json.loads(zstd.decompress(fetch(raw + CODEX_BUNDLE)))
@@ -509,7 +602,7 @@ def codex_surface(version: str) -> dict:
 
 def check_codex(config: dict, work: Path, out: Path, section: Section) -> None:
     section.baseline = config["baseline"]
-    section.newest = newest = codex_newest()
+    section.newest = newest = github_newest(CODEX_RELEASES, "rust-v")
     new = codex_surface(newest)
     if newest != section.baseline:
         old = codex_surface(section.baseline)
@@ -653,6 +746,109 @@ def check_pi(config: dict, work: Path, out: Path, section: Section) -> None:
         section.findings.append(f"pi.json quota patterns no longer upstream: {codes(gone)}")
 
 
+# --- OpenCode --------------------------------------------------------------
+
+
+def opencode_routes(api: dict) -> dict[str, dict]:
+    """`METHOD /path` → the route's operation."""
+    return {
+        f"{method.upper()} {path}": operation
+        for path, item in api["paths"].items()
+        for method, operation in item.items()
+        if method in ("get", "post", "put", "patch", "delete")
+    }
+
+
+def opencode_events(api: dict) -> set[str]:
+    """The `type` of each event of the stream (a plugin's `rpc.` ones have
+    none of their own)."""
+    schemas = api["components"]["schemas"]
+    types = set()
+    for member in schemas.get(OPENCODE_EVENTS, {}).get("anyOf", []):
+        name = (resolve(member, schemas).get("properties") or {}).get("type", {})
+        types.update(name.get("enum") or ([name["const"]] if "const" in name else []))
+    if not types:
+        raise CheckError(f"openapi.json has no `{OPENCODE_EVENTS}` with event types")
+    return types
+
+
+def opencode_shape(operation: dict) -> dict:
+    """An operation's parameters, body and answers (by status) as one schema."""
+
+    def content(holder: dict) -> dict:
+        return next(iter((holder.get("content") or {}).values()), {}).get("schema") or {}
+
+    parameters = operation.get("parameters", [])
+    return {
+        "properties": {
+            "parameters": {
+                "properties": {item["name"]: item.get("schema") or {} for item in parameters},
+                "required": [item["name"] for item in parameters if item.get("required")],
+            },
+            "body": content(operation.get("requestBody") or {}),
+            "answers": {
+                "properties": {
+                    status: content(answer)
+                    for status, answer in operation.get("responses", {}).items()
+                }
+            },
+        }
+    }
+
+
+def reachable(roots: list[dict], schemas: dict) -> dict:
+    """The definitions `roots` refer to, directly or through one another."""
+    found, open_nodes = {}, list(roots)
+    while open_nodes:
+        node = open_nodes.pop()
+        if isinstance(node, list):
+            open_nodes += node
+        elif isinstance(node, dict):
+            open_nodes += node.values()
+            target = node.get("$ref")
+            name = target.rsplit("/", 1)[-1] if isinstance(target, str) else None
+            if name in schemas and name not in found:
+                found[name] = schemas[name]
+                open_nodes.append(schemas[name])
+    return found
+
+
+def opencode_changes(old: dict, new: dict) -> list[str]:
+    """Every route and event added or removed; for the routes Codeg calls,
+    also what changed in them and in the definitions they use, the events'
+    among them. The stream itself only repeats the list of event types."""
+    before, after = opencode_routes(old), opencode_routes(new)
+    lines = added_removed("routes", before, after)
+    lines += added_removed("event types", opencode_events(old), opencode_events(new))
+    used = {
+        route: (opencode_shape(before[route]), opencode_shape(after[route]))
+        for route in OPENCODE_ROUTES
+        if route in before and route in after
+    }
+    for route, shapes in used.items():
+        if route != OPENCODE_STREAM and (changes := schema_changes(*shapes)):
+            lines.append(f"{code(route)} changed:{listing(changes)}")
+    old_used, new_used = (
+        reachable([shapes[side] for shapes in used.values()], api["components"]["schemas"])
+        for side, api in enumerate((old, new))
+    )
+    for definitions in (old_used, new_used):
+        definitions.pop(OPENCODE_EVENTS, None)
+    return lines + definition_changes("API", old_used, new_used)
+
+
+def check_opencode(config: dict, work: Path, out: Path, section: Section) -> None:
+    section.baseline = baseline = config["baseline"]
+    section.newest = newest = github_newest(OPENCODE_RELEASES, "v")
+    new = fetch_json(OPENCODE_API.format(newest))
+    if newest != baseline:
+        section.findings += opencode_changes(fetch_json(OPENCODE_API.format(baseline)), new)
+    routes = opencode_routes(new)
+    if gone := [route for route in OPENCODE_ROUTES if route not in routes]:
+        section.findings.append(f"routes Codeg calls that v{newest} doesn't have: {codes(gone)}")
+    section.notes.append(f"{len(OPENCODE_ROUTES)} routes Codeg calls checked at v{newest}")
+
+
 # --- ACP -------------------------------------------------------------------
 
 
@@ -733,6 +929,7 @@ CHECKS = {
     "codex": check_codex,
     "claude": check_claude,
     "pi": check_pi,
+    "opencode": check_opencode,
     "acp": check_acp,
     "dsh": check_dsh,
 }

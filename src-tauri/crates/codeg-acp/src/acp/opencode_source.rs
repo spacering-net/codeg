@@ -221,15 +221,24 @@ impl Limit {
         options: &[SessionConfigOptionInfo],
     ) -> Option<String> {
         let selector = model_selector(options)?;
+        self.model_of(saved, Some(&selector.current_value), &values(selector))
+    }
+
+    /// The same for a session that reports the model `reported` and offers
+    /// `offered`, each as `<provider>/<model>`.
+    pub(crate) fn model_of(
+        &self,
+        saved: Option<&str>,
+        reported: Option<&str>,
+        offered: &[&str],
+    ) -> Option<String> {
         let prefix = self.prefix();
-        let offered: Vec<&str> = selector
-            .options
+        let offered: Vec<&str> = offered
             .iter()
-            .map(|option| option.value.as_str())
+            .copied()
             .filter(|value| value.starts_with(&prefix))
             .collect();
         let default = self.model.as_deref().map(|model| format!("{prefix}{model}"));
-        let reported = Some(selector.current_value.as_str());
         let mut wanted = [saved, default.as_deref(), reported];
         if self.reopened {
             wanted.swap(1, 2);
@@ -297,29 +306,33 @@ impl Limit {
         opened: Result<&[SessionConfigOptionInfo], &agent_client_protocol::Error>,
     ) -> Option<String> {
         let in_effect = match opened {
-            // A reopened session reports the model it had also when nothing
-            // here offers it any more.
-            Ok(options) => model_selector(options).is_some_and(|selector| {
-                let current = &selector.current_value;
-                current.starts_with(&self.prefix())
-                    && selector.options.iter().any(|option| option.value == *current)
-            }),
+            Ok(options) => model_selector(options)
+                .is_some_and(|selector| self.allows(&selector.current_value, &values(selector))),
             Err(error) => !crate::acp::connection::agent_error_text(error).contains(NO_MODELS),
         };
-        if in_effect {
-            return None;
-        }
+        (!in_effect).then(|| self.no_model())
+    }
+
+    /// Whether a session may run on `model`, given all it offers. One that is
+    /// reopened reports the model it had also when nothing here offers it any
+    /// more.
+    pub(crate) fn allows(&self, model: &str, offered: &[&str]) -> bool {
+        model.starts_with(&self.prefix()) && offered.contains(&model)
+    }
+
+    /// Why a session must not be used that has no model of the provider.
+    pub(crate) fn no_model(&self) -> String {
         let check = if self.built_in {
             "it is still signed in there"
         } else {
             "it has a model in Codeg's model providers"
         };
-        Some(format!(
+        format!(
             "OpenCode offers no model of {}, the provider this connection runs on. Check that \
              {check}, and that `enabled_providers`, `disabled_providers` and `policies` in \
              OpenCode's own configuration (opencode.json) let it be used.",
             self.name
-        ))
+        )
     }
 
     /// Why a session must not be used whose model OpenCode didn't take, though
@@ -343,6 +356,14 @@ fn model_selector(options: &[SessionConfigOptionInfo]) -> Option<&SessionConfigS
         SessionConfigKindInfo::Select(select) if option.id == MODEL_OPTION_ID => Some(select),
         _ => None,
     })
+}
+
+fn values(selector: &SessionConfigSelectInfo) -> Vec<&str> {
+    selector
+        .options
+        .iter()
+        .map(|option| option.value.as_str())
+        .collect()
 }
 
 #[cfg(test)]
@@ -556,6 +577,21 @@ pub(crate) mod tests {
             Some("p/m4")
         );
         assert_eq!(limit("q", None, false).opens_on(None, &other), None);
+    }
+
+    #[test]
+    fn a_session_without_acp_options_is_held_to_the_same_limit() {
+        let limit = limit("p", Some("m2"), false);
+        let offered = ["other/m9", "p/m1", "p/m2"];
+        let on = |saved, reported| limit.model_of(saved, reported, &offered);
+        assert_eq!(on(Some("other/m1"), None).as_deref(), Some("p/m1"));
+        assert_eq!(on(None, Some("other/m9")).as_deref(), Some("p/m2"));
+        assert_eq!(limit.model_of(None, None, &["other/m9"]), None);
+
+        assert!(limit.allows("p/m1", &offered));
+        assert!(!limit.allows("other/m9", &offered));
+        assert!(!limit.allows("p/m4", &offered), "it isn't offered any more");
+        assert!(limit.no_model().contains("My gateway"));
     }
 
     #[test]

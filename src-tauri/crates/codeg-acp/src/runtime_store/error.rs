@@ -66,7 +66,8 @@ pub enum StoreError {
         floor: String,
     },
     /// An automatic upgrade the store moved past while it downloaded (a
-    /// newer activation, a rollback, a failed start): not committed.
+    /// newer activation, a rollback, a failed start), or a takeover whose CLI
+    /// was removed meanwhile: not committed.
     #[error("{cli} {version} was not activated: {reason}")]
     Superseded {
         cli: Cli,

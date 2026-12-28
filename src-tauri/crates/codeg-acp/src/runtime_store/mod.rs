@@ -72,9 +72,10 @@
 //! ACP binary cache, so on a server it is on the data volume.
 //!
 //! - [`RuntimeStore::install`]: resolve (Claude's signed manifest, Codex's
-//!   release JSON with GitHub as the fallback, Pi's `SHA256SUMS`) → download
-//!   → verify sha256 and size → unpack → `--version` must print the version →
-//!   rename into place → switch `active.json`. Any failure leaves the
+//!   release JSON with GitHub as the fallback, Pi's and OpenCode's
+//!   `SHA256SUMS`) → download → verify sha256 and size → unpack →
+//!   `--version` must print the version → rename into place → switch
+//!   `active.json`. Any failure leaves the
 //!   previously active version in place and nothing half-installed; the log
 //!   is kept for "Copy log" ([`RuntimeStore::last_install_log`]). A download
 //!   that breaks off goes on where it stopped ([`HttpFetch`]) and moves to
@@ -124,11 +125,11 @@
 //!   running session uses.
 //! - [`RuntimeStore::check_auto_upgrade`] / [`RuntimeStore::auto_upgrade`]:
 //!   the managed copy follows the vendor's newest release once it has been
-//!   out 24 h, within the §4 range (Claude 2.1.x, Pi 1.x, Codex only versions
-//!   the compatibility manifest marks supported), never into a broken version
-//!   or one that failed before. Never a first install, never a downgrade. The
-//!   caller decides when to ask: readiness does, shortly after startup and
-//!   then every six hours (`ReadinessService::spawn_upgrade_loop`).
+//!   out 24 h, within the §4 range (Claude 2.1.x, Pi 1.x, Codex and OpenCode
+//!   only versions the compatibility manifest marks supported), never into a
+//!   broken version or one that failed before. Never a first install, never a
+//!   downgrade. The caller decides when to ask: readiness does, shortly after
+//!   startup and then every six hours (`ReadinessService::spawn_upgrade_loop`).
 //!   Right before switching, under the store's lock, the upgrade checks that
 //!   the version it started from is still active and the target hasn't
 //!   failed since; if not (a newer activation or a rollback happened while
@@ -138,6 +139,10 @@
 //!   the managed copy without a download ([`claude_adapter_binaries`] finds
 //!   them). Codex and Pi adapters carry nothing the vendors publish a
 //!   checksum for, so they are downloaded.
+//! - [`RuntimeStore::adopt_opencode`]: the OpenCode Codeg downloaded itself to
+//!   run it over ACP ([`downloaded_opencode`]) becomes the managed copy as it
+//!   is, unless OpenCode is removed meanwhile. [`detect_or_adopt`] is
+//!   [`detect`] with that step before it answers that there is nothing to run.
 //!
 //! # Seams the caller fills
 //!
@@ -165,8 +170,9 @@
 //! `Advisory::UpdateAvailable`); it needs no managed copy.
 //!
 //! Every launch of these CLIs should set [`Cli::launch_env`] (Claude's
-//! `DISABLE_AUTOUPDATER=1`, Pi's `PI_SKIP_VERSION_CHECK=1`; Codex's
-//! app-server doesn't update itself) so no copy replaces itself.
+//! `DISABLE_AUTOUPDATER=1`, Pi's `PI_SKIP_VERSION_CHECK=1`, OpenCode's
+//! `OPENCODE_DISABLE_AUTOUPDATE=1`; Codex's app-server doesn't update itself)
+//! so no copy replaces itself.
 //!
 //! [`BinarySource`]: codeg_protocol::agent::BinarySource
 
@@ -193,12 +199,12 @@ pub use detect::{
     CliVerdict, DetectRequest, Detection, HostEnv, Resolved,
 };
 pub use error::StoreError;
-pub(crate) use fetch::client as download_client;
+pub(crate) use fetch::{client as download_client, error_chain};
 pub use fetch::{Downloaded, Fetch, FetchError, HttpFetch, Transfer};
 pub use install::{
-    claude_adapter_binaries, has_old_adapter, AdapterBinary, ClaudeChannel, HeldBackReason,
-    InstallContext, InstallPhase, InstallPlan, InstallPlanRoute, InstallPrerequisite, Installed,
-    SignatureError, SignatureVerifier, UpgradeDecision,
+    claude_adapter_binaries, detect_or_adopt, downloaded_opencode, has_old_adapter, AdapterBinary,
+    ClaudeChannel, HeldBackReason, InstallContext, InstallPhase, InstallPlan, InstallPlanRoute,
+    InstallPrerequisite, Installed, SignatureError, SignatureVerifier, UpgradeDecision,
 };
 pub(crate) use openpgp::ReleaseKey;
 pub use platform::{Arch, Os, Platform};

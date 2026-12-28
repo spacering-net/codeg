@@ -39,20 +39,20 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
+use codeg_protocol::agent::AgentInstanceId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 use crate::acp::error::AcpError;
 use crate::acp::registry::{self, AgentDistribution};
+use crate::acp::stderr_tail::StderrTail;
+use crate::driver::process::{ChildProcess, LaunchSpec};
+use crate::drivers::opencode::client::SERVER_USER;
+use crate::drivers::opencode::server::{listen, StartError};
 use crate::models::agent::AgentType;
-
-/// How long the helper may take to print its URL. A first start under an
-/// antivirus scan, or one that migrates a large database, can be slow.
-const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Bound on each HTTP call. Through 2.3.x the readiness call waits for the
 /// first plugin generation, which may install plugins.
@@ -65,9 +65,6 @@ const PROVIDERS_TIMEOUT: Duration = Duration::from_secs(30);
 /// OpenCode's own CLI's numbers (`waitForPlugins`).
 const PLUGIN_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const PLUGIN_POLL_LIMIT: Duration = Duration::from_secs(5);
-
-/// The basic-auth user OpenCode's server expects with `OPENCODE_PASSWORD`.
-const SERVER_USER: &str = "opencode";
 
 /// One authentication method of an integration, as OpenCode lists it: `key`,
 /// `env`, `oauth`, `external` or `command`. Passed through as-is apart from
@@ -491,90 +488,40 @@ impl ServerClient {
     }
 }
 
-/// A running `opencode serve --stdio --port 0` and a client for it. Dropping it
-/// kills the process; [`Helper::finish`] closes its lease instead and lets it
-/// exit on its own.
+/// A running `opencode serve --stdio --port 0` and a client for it. Its lease is
+/// closed when it is dropped, too; [`Helper::finish`] waits until it has gone.
 struct Helper {
-    child: tokio::process::Child,
+    process: ChildProcess,
     client: ServerClient,
 }
 
 impl Helper {
-    async fn start(bin: &Path, env: &[(String, String)], cwd: &Path) -> Result<Self, AcpError> {
-        let password = uuid::Uuid::new_v4().simple().to_string();
-        let mut command = crate::process::tokio_command(bin);
-        command
-            .args(["serve", "--stdio", "--port", "0"])
-            .current_dir(cwd)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .env("OPENCODE_PASSWORD", &password)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = command
-            .spawn()
-            .map_err(|e| AcpError::SpawnFailed(format!("{}: {e}", bin.display())))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| AcpError::protocol("OpenCode helper has no stdout"))?;
-        let mut stderr = child.stderr.take();
-
-        let mut lines = BufReader::new(stdout).lines();
-        let first = tokio::time::timeout(READY_TIMEOUT, lines.next_line()).await;
-        let url = match first {
-            Ok(Ok(Some(line))) => serde_json::from_str::<Value>(line.trim())
-                .ok()
-                .and_then(|value| value.get("url").and_then(Value::as_str).map(str::to_string)),
-            _ => None,
+    async fn start(bin: &Path, env: Vec<(String, String)>, cwd: &Path) -> Result<Self, AcpError> {
+        let launch = LaunchSpec {
+            env,
+            current_dir: Some(cwd.to_path_buf()),
+            ..LaunchSpec::new(bin)
         };
-        let Some(url) = url else {
-            let _ = child.start_kill();
-            let mut tail = String::new();
-            if let Some(stderr) = stderr.as_mut() {
-                let mut buf = Vec::new();
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    stderr.take(16 * 1024).read_to_end(&mut buf),
-                )
-                .await;
-                tail = String::from_utf8_lossy(&buf).trim().to_string();
-            }
-            return Err(AcpError::protocol(if tail.is_empty() {
-                format!("OpenCode ({}) did not start its server", bin.display())
-            } else {
-                format!(
-                    "OpenCode ({}) did not start its server: {}",
-                    bin.display(),
-                    tail.lines().last().unwrap_or_default()
-                )
-            }));
+        let stderr = Arc::new(StderrTail::new());
+        let server = listen(&launch, &stderr).await.map_err(|error| match error {
+            StartError::Spawn(reason) => AcpError::SpawnFailed(reason),
+            error => AcpError::protocol(format!(
+                "OpenCode ({}) did not start its server: {error}",
+                bin.display()
+            )),
+        })?;
+        let client = ServerClient::new(&server.url, &server.password, &cwd.to_string_lossy())?;
+        let helper = Self {
+            process: server.process,
+            client,
         };
-        // Drain the rest of both streams so a chatty server can never block
-        // on a full pipe.
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-        if let Some(mut stderr) = stderr {
-            tokio::spawn(async move {
-                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-            });
-        }
-
-        let client = ServerClient::new(&url, &password, &cwd.to_string_lossy())?;
-        let helper = Self { child, client };
         helper.client.ready().await?;
         Ok(helper)
     }
 
     /// Close the lease and give the server a moment to exit by itself.
-    async fn finish(mut self) {
-        drop(self.child.stdin.take());
-        if tokio::time::timeout(Duration::from_secs(5), self.child.wait())
-            .await
-            .is_err()
-        {
-            let _ = self.child.start_kill();
-        }
+    async fn finish(self) {
+        self.process.shutdown().await;
     }
 }
 
@@ -582,6 +529,10 @@ impl Helper {
 /// else one on PATH. A 1.x build has no credential API, so it is refused the
 /// same way a session refuses it.
 async fn resolve_binary() -> Result<PathBuf, AcpError> {
+    if let Some(clis) = crate::drivers::runtime::for_kind(AgentType::OpenCode) {
+        let own = AgentInstanceId::default_for(AgentType::OpenCode);
+        return Ok(clis.locate(&own).await?.program);
+    }
     let meta = registry::get_agent_meta(AgentType::OpenCode);
     let AgentDistribution::Binary {
         cmd,
@@ -635,7 +586,7 @@ async fn start_helper(
     let bin = resolve_binary().await?;
     let env = crate::acp::dialect::opencode::opencode_helper_env(runtime_env);
     let cwd = helper_directory(data_dir)?;
-    Helper::start(&bin, &env, &cwd).await
+    Helper::start(&bin, env, &cwd).await
 }
 
 /// Every integration OpenCode knows, with how each is connected.

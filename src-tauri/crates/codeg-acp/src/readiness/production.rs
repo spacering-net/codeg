@@ -198,6 +198,21 @@ impl RuntimeNatives {
         None
     }
 
+    /// The OpenCode downloaded to run it over ACP, as Codeg's copy. `None`
+    /// when there is none to take over.
+    async fn adopt_opencode(&self, ctx: &InstallContext<'_>) -> Option<String> {
+        if self.store.active(Cli::OpenCode).is_some() {
+            return None;
+        }
+        let removals = self.store.removals(Cli::OpenCode);
+        let binary = tokio::task::spawn_blocking(runtime_store::downloaded_opencode)
+            .await
+            .ok()
+            .flatten()?;
+        let installed = self.store.adopt_opencode(&binary, removals, ctx).await;
+        Some(installed.ok()?.version)
+    }
+
     /// B6's detection; `None` on a platform no vendor builds for.
     async fn detection(&self, cli: Cli, settings: &BinarySettings) -> Option<Detection> {
         let host = HostEnv::from_process(login_shell_path().await)?;
@@ -210,7 +225,7 @@ impl RuntimeNatives {
             compat: &self.compat,
             cwd: None,
         };
-        Some(runtime_store::detect(&request).await)
+        Some(runtime_store::detect_or_adopt(&request).await)
     }
 
     /// For the user's copy, a newer release it could update to; for Codeg's,
@@ -309,8 +324,13 @@ impl NativeRuntime for RuntimeNatives {
             progress: progress.as_ref(),
             cancel,
         };
-        if cli == Cli::Claude && version.is_none() {
-            if let Some(version) = self.adopt_old_adapter(&ctx).await {
+        if version.is_none() {
+            let adopted = match cli {
+                Cli::Claude => self.adopt_old_adapter(&ctx).await,
+                Cli::OpenCode => self.adopt_opencode(&ctx).await,
+                Cli::Codex | Cli::Pi => None,
+            };
+            if let Some(version) = adopted {
                 return Ok(version);
             }
         }
@@ -371,10 +391,21 @@ impl NativeRuntime for RuntimeNatives {
 
     async fn uninstall(&self, cli: Cli) -> Result<bool, String> {
         let store = Arc::clone(&self.store);
-        let had_copy = tokio::task::spawn_blocking(move || store.uninstall(cli))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+        let had_copy = tokio::task::spawn_blocking(move || {
+            let mut had_download = false;
+            if cli == Cli::OpenCode {
+                // What it was taken over from: the next launch would take it
+                // over again. It goes before the copies do: a takeover that
+                // has found it by then puts nothing in place.
+                had_download = runtime_store::downloaded_opencode().is_some();
+                binary_cache::clear_agent_cache(cli.agent_type())
+                    .map_err(|error| error.to_string())?;
+            }
+            let had_copy = store.uninstall(cli).map_err(|error| error.to_string())?;
+            Ok::<_, String>(had_copy || had_download)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
         self.store.gc_in_background([cli]);
         Ok(had_copy)
     }

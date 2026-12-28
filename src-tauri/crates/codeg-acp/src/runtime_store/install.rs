@@ -1,9 +1,11 @@
 //! Installing Codeg's copy of a CLI: resolve → download → verify → unpack →
 //! `--version` → rename → switch the pointer; the plan shown beforehand;
-//! auto-upgrade; adopting the binary an old adapter install carries.
+//! auto-upgrade; adopting the binary Codeg has from before it drove the agent
+//! itself.
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -16,16 +18,17 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::cli::{is_prerelease, Cli, CompatPolicy, ReleaseSources};
+use super::detect::{detect, CliOrigin, DetectRequest, Detection};
 use super::error::{io, StoreError};
-use super::fetch::{Fetch, FetchError, Transfer, DOCUMENT_LIMIT};
-use super::platform::{Os, Platform};
+use super::fetch::{Fetch, FetchError, HttpFetch, Transfer, DOCUMENT_LIMIT};
+use super::platform::{has_avx2, Os, Platform};
 use super::store::{
     contained_file, discard, file_identity, Activation, CheckedCopy, Receipt, RuntimeStore,
     SignatureState, Unusable,
 };
 use super::vendor::{self, Artifact, ArtifactKind, ReleaseInfo};
 use super::version::{parse_version_output, run_version, shown, FIRST_START_TIMEOUT};
-use crate::acp::npm_package;
+use crate::acp::{binary_cache, npm_package};
 use crate::agents::catalog::Version;
 
 /// How long a release stays out before auto-upgrade takes it (§4).
@@ -246,6 +249,9 @@ pub enum HeldBackReason {
     /// Another version became active (an activation, a rollback) while it
     /// downloaded; nothing was committed.
     ActiveChanged,
+    /// Codeg's copies were removed while an earlier download was taken over;
+    /// nothing was committed.
+    Removed,
 }
 
 impl std::fmt::Display for HeldBackReason {
@@ -255,15 +261,18 @@ impl std::fmt::Display for HeldBackReason {
             HeldBackReason::OutsideRange => "outside the auto-upgrade range",
             HeldBackReason::FailedBefore => "it failed or was left before",
             HeldBackReason::ActiveChanged => "another version became active meanwhile",
+            HeldBackReason::Removed => "it was removed meanwhile",
         })
     }
 }
 
-/// A Claude release binary inside an old claude-agent-acp install.
+/// A CLI Codeg got while it ran the agent over ACP: the Claude release binary
+/// inside an old claude-agent-acp install, or the OpenCode it downloaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdapterBinary {
     pub path: PathBuf,
-    /// The Claude version the bundled SDK names (`claudeCodeVersion`).
+    /// The version the SDK around Claude names (`claudeCodeVersion`), or the
+    /// one OpenCode was downloaded as.
     pub version: String,
 }
 
@@ -621,6 +630,84 @@ impl RuntimeStore {
             );
         }
         result
+    }
+
+    /// Makes the OpenCode Codeg downloaded to run it over ACP
+    /// ([`downloaded_opencode`]) its managed copy, without a download. It
+    /// becomes active only when no version is.
+    ///
+    /// `removals` is [`RuntimeStore::removals`] from before the caller looked
+    /// for `binary`: once OpenCode was removed since, nothing is put in place
+    /// ([`StoreError::Superseded`]).
+    ///
+    /// The release lists the checksums of its archives, not of the program
+    /// in them, so there is nothing to compare the file with: it came from
+    /// that release over HTTPS, and sessions ran it.
+    pub async fn adopt_opencode(
+        &self,
+        binary: &AdapterBinary,
+        removals: u64,
+        ctx: &InstallContext<'_>,
+    ) -> Result<Installed, StoreError> {
+        let cli = Cli::OpenCode;
+        let version = target_version(cli, Some(&binary.version), ctx.compat)?;
+        let activation = Activation::TakeOver { removals };
+        let mut log = InstallLog::default();
+        let reused = self
+            .reuse(cli, &version, Some(&activation), ctx, &mut log)
+            .await?;
+        if let Some(installed) = reused {
+            return Ok(installed);
+        }
+        let staging = self.new_staging(cli)?;
+        let result = self
+            .adopt_unlisted(cli, &version, binary, &staging, ctx, &activation)
+            .await;
+        discard(&staging).await;
+        match &result {
+            Ok(_) => tracing::info!(
+                target: "codeg_lib::runtime_store::install",
+                path = %binary.path.display(),
+                version = version.as_str(),
+                "took over the OpenCode downloaded earlier"
+            ),
+            Err(err) => tracing::info!(
+                target: "codeg_lib::runtime_store::install",
+                path = %binary.path.display(),
+                "not taking over the OpenCode downloaded earlier: {err}"
+            ),
+        }
+        result
+    }
+
+    async fn adopt_unlisted(
+        &self,
+        cli: Cli,
+        version: &str,
+        binary: &AdapterBinary,
+        staging: &Path,
+        ctx: &InstallContext<'_>,
+        activation: &Activation,
+    ) -> Result<Installed, StoreError> {
+        let tree = staging.join(TREE_DIR);
+        std::fs::create_dir_all(&tree).map_err(|err| io(&tree, err))?;
+        let entry = archive_entry(cli, ctx.platform);
+        let copy = tree.join(&entry);
+        copy_file(binary.path.clone(), copy.clone()).await?;
+        ctx.go_on()?;
+        set_executable(&copy)?;
+        let receipt = Receipt {
+            version: version.to_owned(),
+            entry,
+            sha256: file_sha256(copy).await?.0,
+            entry_sha256: String::new(),
+            source: binary.path.to_string_lossy().into_owned(),
+            platform: ctx.platform.as_label(),
+            signature: SignatureState::Unchecked,
+            installed_at: Utc::now(),
+        };
+        self.validate_and_commit(cli, &tree, receipt, ctx, activation)
+            .await
     }
 
     async fn adopt_staged(
@@ -1035,10 +1122,8 @@ async fn resolve(
             })
         }
         Cli::Pi => {
-            let sums_url = vendor::pi_sums_url(&sources.primary, version);
-            log.line(format!("checksums {sums_url}"));
-            let body = ctx.fetch.get(&sums_url, DOCUMENT_LIMIT).await?;
-            let sums = vendor::parse_sha256sums(&String::from_utf8_lossy(&body));
+            let sums_url = vendor::sums_url(&sources.primary, version);
+            let sums = fetch_sums(&sums_url, ctx, log).await?;
             if ctx.platform.pi_asset().is_some() {
                 let artifact =
                     vendor::pi_artifact(&sources.primary, version, &sums_url, &sums, ctx.platform)?;
@@ -1057,13 +1142,13 @@ async fn resolve(
                 .map_or(PI_NPM_PACKAGE, |(package, _)| package);
             Ok(Source::PiNpm {
                 spec: format!("{package}@{version}"),
-                package_url: vendor::pi_download_url(
+                package_url: vendor::version_download_url(
                     &sources.primary,
                     version,
                     vendor::PI_INSTALL_PACKAGE,
                 ),
                 package_sha256: listed(vendor::PI_INSTALL_PACKAGE)?,
-                lock_url: vendor::pi_download_url(
+                lock_url: vendor::version_download_url(
                     &sources.primary,
                     version,
                     vendor::PI_INSTALL_LOCK,
@@ -1071,10 +1156,34 @@ async fn resolve(
                 lock_sha256: listed(vendor::PI_INSTALL_LOCK)?,
             })
         }
-        Cli::OpenCode => Err(StoreError::Other(
-            "Codeg can't install its own copy of OpenCode yet".to_owned(),
-        )),
+        Cli::OpenCode => {
+            let sums_url = vendor::sums_url(&sources.primary, version);
+            let sums = fetch_sums(&sums_url, ctx, log).await?;
+            let artifact = vendor::opencode_artifact(
+                &sources.primary,
+                version,
+                &sums_url,
+                &sums,
+                ctx.platform,
+                has_avx2(),
+            )?;
+            Ok(Source::Download {
+                artifact,
+                signature: SignatureState::Unchecked,
+            })
+        }
     }
+}
+
+/// A release's `SHA256SUMS`: file name → sha256.
+async fn fetch_sums(
+    url: &str,
+    ctx: &InstallContext<'_>,
+    log: &mut InstallLog,
+) -> Result<BTreeMap<String, String>, StoreError> {
+    log.line(format!("checksums {url}"));
+    let body = ctx.fetch.get(url, DOCUMENT_LIMIT).await?;
+    Ok(vendor::parse_sha256sums(&String::from_utf8_lossy(&body)))
 }
 
 /// [`resolve`] for an install, tried again when it fails for a reason that
@@ -1193,13 +1302,12 @@ async fn latest_release(
                 released_at: release.released_at,
             })
         }
-        // OpenCode tags a release as Pi does.
         Cli::Pi | Cli::OpenCode => {
             let api = vendor::github_api_releases(&sources.primary).ok_or_else(|| {
                 vendor::vendor_error(&sources.primary, "not a GitHub releases page")
             })?;
-            let release =
-                fetch_release(fetch, &format!("{api}/latest"), vendor::PI_TAG_PREFIX).await?;
+            let url = format!("{api}/latest");
+            let release = fetch_release(fetch, &url, vendor::VERSION_TAG_PREFIX).await?;
             Ok(Latest {
                 version: release.version,
                 released_at: release.released_at,
@@ -1765,6 +1873,75 @@ pub fn claude_adapter_binaries(npm_prefixes: &[PathBuf], platform: Platform) -> 
         }
     }
     found
+}
+
+/// The newest OpenCode Codeg downloaded to run it over ACP.
+pub fn downloaded_opencode() -> Option<AdapterBinary> {
+    let cli = Cli::OpenCode;
+    match binary_cache::find_best_cached_binary_for_agent(cli.agent_type(), cli.name()) {
+        Ok(found) => found.map(|(path, version)| AdapterBinary { path, version }),
+        Err(err) => {
+            tracing::warn!(
+                target: "codeg_lib::runtime_store::install",
+                "cannot look for an OpenCode downloaded earlier: {err}"
+            );
+            None
+        }
+    }
+}
+
+/// [`detect`], for what a launch runs and what readiness shows of it. When
+/// there is no OpenCode to run, the one Codeg downloaded to run it over ACP
+/// is taken over first ([`RuntimeStore::adopt_opencode`]), so an update of
+/// Codeg neither takes the agent away nor downloads it again.
+pub async fn detect_or_adopt(request: &DetectRequest<'_>) -> Detection {
+    detect_or_adopt_from(request, downloaded_opencode).await
+}
+
+pub(super) async fn detect_or_adopt_from(
+    request: &DetectRequest<'_>,
+    downloaded: impl FnOnce() -> Option<AdapterBinary> + Send + 'static,
+) -> Detection {
+    let detection = detect(request).await;
+    // A program the user named is used as it is, or not at all.
+    let named = detection
+        .candidates
+        .first()
+        .is_some_and(|candidate| candidate.origin == CliOrigin::Explicit);
+    if request.cli != Cli::OpenCode
+        || detection.chosen.is_some()
+        || named
+        || !request.source.allows_managed()
+        || request.store.active(request.cli).is_some()
+    {
+        return detection;
+    }
+    // Before the look: what is removed from here on isn't put back.
+    let removals = request.store.removals(request.cli);
+    let Ok(Some(binary)) = tokio::task::spawn_blocking(downloaded).await else {
+        return detection;
+    };
+    if request.store.is_passed_over(&binary.path) {
+        return detection;
+    }
+    let fetch = HttpFetch::default();
+    let progress = |_: InstallPhase| {};
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: request.compat,
+        platform: request.host.platform,
+        signature: None,
+        progress: &progress,
+        cancel: CancellationToken::new(),
+    };
+    match request.store.adopt_opencode(&binary, removals, &ctx).await {
+        Ok(_) => detect(request).await,
+        Err(StoreError::Superseded { .. }) => detection,
+        Err(_) => {
+            request.store.pass_over(binary.path);
+            detection
+        }
+    }
 }
 
 /// Whether the npm package that earlier releases ran `cli` through, and that

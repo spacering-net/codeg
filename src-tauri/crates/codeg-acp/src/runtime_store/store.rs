@@ -187,10 +187,21 @@ pub(crate) enum Activation {
     Always,
     /// Only when no version is active yet (adoption).
     IfNoneActive,
+    /// The same for a download taken over without anybody asking: only while
+    /// Codeg's copies weren't removed since [`RuntimeStore::removals`] was
+    /// this; otherwise nothing is committed ([`StoreError::Superseded`]).
+    TakeOver { removals: u64 },
     /// An automatic upgrade decided while `from` was active: only while it
     /// still is and the version hasn't failed since; otherwise nothing is
     /// committed ([`StoreError::Superseded`]).
     Upgrade { from: String },
+}
+
+impl Activation {
+    /// Whether a version that is active already stays the active one.
+    fn yields(&self) -> bool {
+        matches!(self, Self::IfNoneActive | Self::TakeOver { .. })
+    }
 }
 
 /// What [`RuntimeStore::commit`] left in place.
@@ -212,6 +223,11 @@ pub(crate) struct Committed {
 pub struct RuntimeStore {
     root: PathBuf,
     lock: Mutex<InUse>,
+    /// Programs that couldn't be taken over, not tried again by every
+    /// detection until Codeg restarts.
+    passed_over: Mutex<Vec<PathBuf>>,
+    /// How often the copies of a CLI were removed since Codeg started.
+    removals: Mutex<BTreeMap<Cli, u64>>,
 }
 
 /// The versions running sessions use, by CLI.
@@ -278,7 +294,35 @@ impl RuntimeStore {
         Self {
             root: root.into(),
             lock: Mutex::new(Vec::new()),
+            passed_over: Mutex::new(Vec::new()),
+            removals: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// `program` couldn't be made one of Codeg's copies.
+    pub(crate) fn pass_over(&self, program: PathBuf) {
+        self.passed_over().push(program);
+    }
+
+    pub(crate) fn is_passed_over(&self, program: &Path) -> bool {
+        self.passed_over().iter().any(|path| path == program)
+    }
+
+    fn passed_over(&self) -> MutexGuard<'_, Vec<PathBuf>> {
+        self.passed_over
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// How often Codeg's copies of `cli` were removed. A takeover reads it
+    /// before it looks for what it takes over
+    /// ([`RuntimeStore::adopt_opencode`]).
+    pub fn removals(&self, cli: Cli) -> u64 {
+        self.removed().get(&cli).copied().unwrap_or_default()
+    }
+
+    fn removed(&self) -> MutexGuard<'_, BTreeMap<Cli, u64>> {
+        self.removals.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The versions of `cli` running sessions started from, replacing the
@@ -430,9 +474,8 @@ impl RuntimeStore {
             Err(err) => return Err(io(&copy.program, err)),
         }
         if let Some(activation) = activation {
-            self.check_upgrade_locked(cli, version, activation)?;
-            let activate = *activation != Activation::IfNoneActive || self.active(cli).is_none();
-            if activate {
+            self.check_premise_locked(cli, version, activation)?;
+            if !activation.yields() || self.active(cli).is_none() {
                 self.activate_locked(cli, version)?;
             }
         }
@@ -727,9 +770,12 @@ impl RuntimeStore {
     /// starts one that is being deleted, then every version except those
     /// running sessions use, which stay until [`RuntimeStore::gc`]. The start
     /// record stays too: a version that failed before still did. Answers
-    /// whether there was a copy. The user's own install is never touched.
+    /// whether there was a copy. The user's own install is never touched, and
+    /// a takeover that began before puts nothing in place
+    /// ([`RuntimeStore::adopt_opencode`]).
     pub fn uninstall(&self, cli: Cli) -> Result<bool, StoreError> {
         let in_use = self.guard();
+        *self.removed().entry(cli).or_default() += 1;
         let dir = self.cli_dir(cli);
         self.recover_aside_locked(cli)?;
         let had_copy = !self.installed_versions(cli).is_empty();
@@ -838,9 +884,9 @@ impl RuntimeStore {
     /// at `dest` (a damaged copy, a folder without its receipt) is replaced
     /// without ever being deleted first ([`publish`]), and not at all while
     /// a session uses that version ([`StoreError::InUse`]); a receipt or
-    /// executable that can't be read stops the commit. An upgrade whose premise no
-    /// longer holds commits nothing ([`StoreError::Superseded`]). The caller
-    /// discards `tree` in every case.
+    /// executable that can't be read stops the commit. An upgrade or a takeover
+    /// whose premise no longer holds commits nothing
+    /// ([`StoreError::Superseded`]). The caller discards `tree` in every case.
     pub(crate) fn commit(
         &self,
         cli: Cli,
@@ -849,7 +895,7 @@ impl RuntimeStore {
         activation: &Activation,
     ) -> Result<Committed, StoreError> {
         let guard = self.guard();
-        self.check_upgrade_locked(cli, &receipt.version, activation)?;
+        self.check_premise_locked(cli, &receipt.version, activation)?;
         let dest = self
             .version_dir(cli, &receipt.version)
             .ok_or_else(|| StoreError::BadVersion(receipt.version.clone()))?;
@@ -895,11 +941,7 @@ impl RuntimeStore {
                 }
             }
         };
-        let activate = match activation {
-            Activation::IfNoneActive => self.active(cli).is_none(),
-            Activation::Always | Activation::Upgrade { .. } => true,
-        };
-        if activate {
+        if !activation.yields() || self.active(cli).is_none() {
             self.activate_locked(cli, &receipt.version)?;
         }
         Ok(committed)
@@ -973,20 +1015,24 @@ impl RuntimeStore {
 
     /// For [`Activation::Upgrade`]: the version the upgrade was decided on
     /// must still be active (no newer activation, no rollback since) and the
-    /// target must not have failed in the meantime.
-    fn check_upgrade_locked(
+    /// target must not have failed in the meantime. For
+    /// [`Activation::TakeOver`]: nothing was removed since.
+    fn check_premise_locked(
         &self,
         cli: Cli,
         version: &str,
         activation: &Activation,
     ) -> Result<(), StoreError> {
-        let Activation::Upgrade { from } = activation else {
-            return Ok(());
-        };
         let superseded = |reason| StoreError::Superseded {
             cli,
             version: version.to_owned(),
             reason,
+        };
+        let from = match activation {
+            Activation::Always | Activation::IfNoneActive => return Ok(()),
+            Activation::TakeOver { removals } if *removals == self.removals(cli) => return Ok(()),
+            Activation::TakeOver { .. } => return Err(superseded(HeldBackReason::Removed)),
+            Activation::Upgrade { from } => from,
         };
         let active = self.read_active(cli)?;
         if active.map(|active| active.version).as_deref() != Some(from.as_str()) {

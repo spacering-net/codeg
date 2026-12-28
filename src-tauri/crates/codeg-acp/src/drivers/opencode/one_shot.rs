@@ -12,9 +12,18 @@
 //!
 //! [`OpenSession::one_shot`]: crate::driver::OpenSession::one_shot
 
-use super::client::{ApiResult, OpenCodeApi};
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use super::client::{ApiError, ApiResult, ErrorTag, OpenCodeApi};
 use super::types::ModelRef;
 use crate::driver::OneShot;
+
+/// How long a server isn't believed that it has no such model, and the pause
+/// before it is asked again.
+const STARTING: Duration = Duration::from_secs(5);
+const PAUSE: Duration = Duration::from_millis(200);
 
 /// What `model`, or the default one, answers to `prompt`.
 pub async fn write(
@@ -25,7 +34,18 @@ pub async fn write(
 ) -> ApiResult<String> {
     // The call takes one text: the system prompt goes ahead of the other.
     let text = format!("{}\n\n{prompt}", one_shot.system_prompt);
-    api.generate_text(&text, model).await
+    let asked = Instant::now();
+    loop {
+        let answer = api.generate_text(&text, model).await;
+        let has_none = matches!(
+            answer.as_ref().err().and_then(ApiError::tag),
+            Some(ErrorTag::ServiceUnavailable | ErrorTag::ModelNotFound)
+        );
+        if !has_none || asked.elapsed() >= STARTING {
+            return answer;
+        }
+        tokio::time::sleep(PAUSE).await;
+    }
 }
 
 #[cfg(test)]
@@ -35,16 +55,19 @@ mod tests {
     use super::*;
     use crate::drivers::opencode::scripted::ScriptedApi;
 
+    fn title() -> OneShot {
+        OneShot {
+            system_prompt: "Write a title.".to_owned(),
+            title: "Title".to_owned(),
+        }
+    }
+
     #[tokio::test]
     async fn the_model_reads_the_system_prompt_first() {
         let api = ScriptedApi::new();
         api.answer("generate_text", json!("A title"));
-        let one_shot = OneShot {
-            system_prompt: "Write a title.".to_owned(),
-            title: "Title".to_owned(),
-        };
         let model = ModelRef::parse("p/m");
-        let text = write(&api, &one_shot, "hello", model.as_ref()).await;
+        let text = write(&api, &title(), "hello", model.as_ref()).await;
         assert_eq!(text.as_deref(), Ok("A title"));
         assert_eq!(
             api.calls_of("generate_text"),
@@ -53,5 +76,39 @@ mod tests {
                 "model": { "providerID": "p", "id": "m" },
             })]
         );
+    }
+
+    fn refusal(status: u16, tag: &str) -> ApiError {
+        let body = json!({ "_tag": tag, "message": "No model" });
+        ApiError::refused(status, &body.to_string())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_has_just_started_is_asked_again_for_its_models() {
+        let api = ScriptedApi::new();
+        api.fail("generate_text", refusal(503, "ServiceUnavailableError"));
+        api.fail("generate_text", refusal(404, "ModelNotFoundError"));
+        api.answer("generate_text", json!("A title"));
+        let text = write(&api, &title(), "hello", None).await;
+        assert_eq!(text.as_deref(), Ok("A title"));
+        assert_eq!(api.names().len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_model_that_stays_missing_is_believed_and_any_other_refusal_at_once() {
+        let api = ScriptedApi::new();
+        for _ in 0..1000 {
+            api.fail("generate_text", refusal(404, "ModelNotFoundError"));
+        }
+        let begun = Instant::now();
+        let missing = write(&api, &title(), "hello", None).await;
+        assert_eq!(missing, Err(refusal(404, "ModelNotFoundError")));
+        assert!(begun.elapsed() < STARTING * 2);
+
+        let api = ScriptedApi::new();
+        api.fail("generate_text", refusal(502, "ProviderRequestError"));
+        let refused = write(&api, &title(), "hello", None).await;
+        assert_eq!(refused, Err(refusal(502, "ProviderRequestError")));
+        assert_eq!(api.names().len(), 1);
     }
 }

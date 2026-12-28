@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use super::openpgp::{MANIFEST, OTHER_SIGNATURE, SIGNATURE};
 use super::*;
 use crate::runtime_store::install::{blames_the_release, sha256_bytes, unpack_blocking};
+use crate::runtime_store::platform::has_avx2;
 use crate::runtime_store::vendor::ArtifactKind;
 
 const CLAUDE_BASE: &str = "https://downloads.claude.ai/claude-code-releases";
@@ -23,6 +24,7 @@ const CODEX_API: &str = "https://api.github.com/repos/openai/codex/releases";
 const CODEX_GITHUB: &str = "https://github.com/openai/codex/releases";
 const CODEX_ASSET: &str = "codex-package-x86_64-unknown-linux-musl.tar.gz";
 const PI_RELEASES: &str = "https://github.com/earendil-works/pi/releases";
+const OPENCODE_RELEASES: &str = "https://github.com/anomalyco/opencode/releases";
 const OLD_RELEASE: &str = "2020-01-01T00:00:00Z";
 
 fn claude_manifest(version: &str, binary: &[u8], build_date: &str) -> Vec<u8> {
@@ -449,6 +451,73 @@ async fn pi_unwraps_its_archive_folder() {
     assert!(leftovers(&store, cli).is_empty());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn opencode_installs_the_build_for_this_processor_and_c_library() {
+    let (_dir, store) = new_store();
+    let cli = Cli::OpenCode;
+    let program = script_body(&version_line(cli, "2.6.7"));
+    let package = tar_gz(&[("opencode", program.as_bytes(), 0o755)]);
+    let platform = linux_x64_musl();
+    let asset = platform.opencode_asset(has_avx2());
+    let url = format!("{OPENCODE_RELEASES}/download/v2.6.7/{asset}");
+    let sums = format!(
+        "{}  opencode-linux-x64.tar.gz\n{}  {asset}\n",
+        "0".repeat(64),
+        sha256_bytes(&package)
+    );
+    let fetch = FakeFetch::new()
+        .with(format!("{OPENCODE_RELEASES}/download/v2.6.7/SHA256SUMS"), sums)
+        .with(url.clone(), package);
+    let compat = TestCompat::tested("2.6.7");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform,
+        signature: None,
+        progress: &progress,
+        cancel: CancellationToken::new(),
+    };
+    let plan = store.install_plan(cli, None, &ctx, None).await.unwrap();
+    assert_eq!(plan.route, InstallPlanRoute::ManagedDownload);
+    assert_eq!(plan.source, url);
+    assert!(plan.prerequisites.is_empty());
+    let installed = store.install(cli, None, &ctx).await.unwrap();
+    assert_eq!(
+        installed.executable,
+        store.cli_dir(cli).join("2.6.7").join("opencode")
+    );
+    assert_eq!(store.active(cli).unwrap().version, "2.6.7");
+    assert_eq!(store.receipt(cli, "2.6.7").unwrap().source, url);
+    assert!(leftovers(&store, cli).is_empty());
+}
+
+#[tokio::test]
+async fn an_opencode_build_the_release_does_not_list_is_not_downloaded() {
+    let (_dir, store) = new_store();
+    let sums = format!("{}  opencode-darwin-arm64.zip\n", "0".repeat(64));
+    let sums_url = format!("{OPENCODE_RELEASES}/download/v2.6.7/SHA256SUMS");
+    let fetch = FakeFetch::new().with(sums_url.clone(), sums);
+    let compat = TestCompat::tested("2.6.7");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+        cancel: CancellationToken::new(),
+    };
+    let err = store.install(Cli::OpenCode, None, &ctx).await.unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Vendor { reason, .. } if reason.contains("not listed")),
+        "{err}"
+    );
+    assert_eq!(fetch.requests(), vec![sums_url]);
+    assert!(store.active(Cli::OpenCode).is_none());
+}
+
 #[tokio::test]
 async fn the_plan_says_what_an_install_will_do_without_downloading() {
     let (_dir, store) = new_store();
@@ -649,6 +718,52 @@ async fn an_adapter_binary_that_differs_from_the_release_is_not_adopted() {
     assert!(store.installed_versions(Cli::Claude).is_empty());
     assert!(store.active(Cli::Claude).is_none());
     assert!(leftovers(&store, Cli::Claude).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_opencode_downloaded_earlier_becomes_codeg_s_copy_without_the_network() {
+    let (dir, store) = new_store();
+    let cli = Cli::OpenCode;
+    let path = dir.path().join("cache").join("opencode");
+    script(&path, &version_line(cli, "2.6.7"));
+    let binary = AdapterBinary {
+        path: path.clone(),
+        version: "2.6.7".to_owned(),
+    };
+    let fetch = FakeFetch::new();
+    let compat = TestCompat::tested("2.6.8");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+        cancel: CancellationToken::new(),
+    };
+    let installed = store.adopt_opencode(&binary, 0, &ctx).await.unwrap();
+    assert_eq!(installed.version, "2.6.7");
+    assert_eq!(store.active(cli).unwrap().version, "2.6.7");
+    let receipt = store.receipt(cli, "2.6.7").unwrap();
+    assert_eq!(receipt.source, path.to_string_lossy());
+    assert_eq!(receipt.sha256, receipt.entry_sha256);
+    // The file it came from stays: something else may be running it.
+    assert!(path.is_file());
+    assert!(fetch.requests().is_empty());
+    assert!(leftovers(&store, cli).is_empty());
+
+    // Removed again while its folder was in use: the folder is used again.
+    store.set_in_use(cli, &["2.6.7".to_owned()]);
+    store.uninstall(cli).unwrap();
+    assert!(store.active(cli).is_none());
+    let late = store.adopt_opencode(&binary, 0, &ctx).await.unwrap_err();
+    assert!(matches!(late, StoreError::Superseded { .. }), "{late}");
+    assert!(store.active(cli).is_none(), "a takeover from before the removal");
+    let since = store.removals(cli);
+    let installed = store.adopt_opencode(&binary, since, &ctx).await.unwrap();
+    assert!(installed.already_present);
+    assert_eq!(store.active(cli).unwrap().version, "2.6.7");
 }
 
 /// Going back to an older version isn't undone by the next check.

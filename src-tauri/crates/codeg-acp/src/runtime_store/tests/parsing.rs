@@ -426,6 +426,17 @@ fn platform_names() {
     assert_eq!(mac.pi_asset().as_deref(), Some("pi-darwin-arm64.tar.gz"));
     assert_eq!(windows.pi_asset().as_deref(), Some("pi-windows-x64.zip"));
     assert_eq!(alpine.pi_asset(), None);
+    for (platform, avx2, asset) in [
+        (mac, true, "opencode-darwin-arm64.zip"),
+        (mac, false, "opencode-darwin-arm64.zip"),
+        (windows, true, "opencode-windows-x64.zip"),
+        (windows, false, "opencode-windows-x64-baseline.zip"),
+        (alpine, true, "opencode-linux-arm64-musl.tar.gz"),
+        (linux_x64(), true, "opencode-linux-x64.tar.gz"),
+        (linux_x64_musl(), false, "opencode-linux-x64-baseline-musl.tar.gz"),
+    ] {
+        assert_eq!(platform.opencode_asset(avx2), asset);
+    }
     assert_eq!(windows.exe("codex"), "codex.exe");
 }
 

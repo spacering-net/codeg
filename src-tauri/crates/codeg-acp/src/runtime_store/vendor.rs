@@ -1,6 +1,6 @@
 //! The vendors' release data, read strictly: Claude's channel file and
 //! version manifest, Codex's release JSON (its own channel and GitHub's API),
-//! Pi's GitHub release and `SHA256SUMS`.
+//! Pi's and OpenCode's GitHub releases and `SHA256SUMS`.
 
 use std::collections::BTreeMap;
 
@@ -13,9 +13,9 @@ use super::platform::Platform;
 use super::version::shown;
 use crate::agents::catalog::Version;
 
-/// Codex tags its releases `rust-v<version>`, Pi `v<version>`.
+/// Codex tags its releases `rust-v<version>`, Pi and OpenCode `v<version>`.
 pub(crate) const CODEX_TAG_PREFIX: &str = "rust-v";
-pub(crate) const PI_TAG_PREFIX: &str = "v";
+pub(crate) const VERSION_TAG_PREFIX: &str = "v";
 /// The two files of Pi's npm route, listed in its `SHA256SUMS`.
 pub(crate) const PI_INSTALL_PACKAGE: &str = "pi-coding-agent-install-package.json";
 pub(crate) const PI_INSTALL_LOCK: &str = "pi-coding-agent-install-package-lock.json";
@@ -300,14 +300,16 @@ pub(crate) fn codex_artifact(
     })
 }
 
-// ---- Pi -----------------------------------------------------------------
+// ---- Pi and OpenCode ----------------------------------------------------
 
-pub(crate) fn pi_sums_url(releases_url: &str, version: &str) -> String {
-    github_download_url(releases_url, &format!("{PI_TAG_PREFIX}{version}"), "SHA256SUMS")
+/// The checksums of the release tagged `v<version>`.
+pub(crate) fn sums_url(releases_url: &str, version: &str) -> String {
+    version_download_url(releases_url, version, "SHA256SUMS")
 }
 
-pub(crate) fn pi_download_url(releases_url: &str, version: &str, asset: &str) -> String {
-    github_download_url(releases_url, &format!("{PI_TAG_PREFIX}{version}"), asset)
+/// An asset of the release tagged `v<version>`.
+pub(crate) fn version_download_url(releases_url: &str, version: &str, asset: &str) -> String {
+    github_download_url(releases_url, &format!("{VERSION_TAG_PREFIX}{version}"), asset)
 }
 
 /// A `sha256sum` listing: file name → lower-case hex. Lines that aren't
@@ -341,6 +343,32 @@ pub(crate) fn pi_artifact(
     let asset = platform
         .pi_asset()
         .ok_or(StoreError::UnsupportedPlatform { cli: Cli::Pi })?;
+    listed_artifact(releases_url, version, sums_url, sums, asset)
+}
+
+/// This platform's OpenCode build, checked against the release's
+/// `SHA256SUMS`.
+pub(crate) fn opencode_artifact(
+    releases_url: &str,
+    version: &str,
+    sums_url: &str,
+    sums: &BTreeMap<String, String>,
+    platform: Platform,
+    avx2: bool,
+) -> Result<Artifact, StoreError> {
+    let asset = platform.opencode_asset(avx2);
+    listed_artifact(releases_url, version, sums_url, sums, asset)
+}
+
+/// The archive `asset` of the release tagged `v<version>`, with the checksum
+/// `sums` lists for it.
+fn listed_artifact(
+    releases_url: &str,
+    version: &str,
+    sums_url: &str,
+    sums: &BTreeMap<String, String>,
+    asset: String,
+) -> Result<Artifact, StoreError> {
     let sha256 = sums
         .get(&asset)
         .cloned()
@@ -352,7 +380,7 @@ pub(crate) fn pi_artifact(
     };
     Ok(Artifact {
         version: version.to_owned(),
-        url: pi_download_url(releases_url, version, &asset),
+        url: version_download_url(releases_url, version, &asset),
         fallback_url: None,
         sha256,
         size: None,

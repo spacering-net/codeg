@@ -17,6 +17,7 @@ registry's integrity hash) and GitHub raw files are only unpacked and read.
 | `codex` | latest `rust-v*` GitHub release that isn't a pre-release | The precomputed experimental export (`app-server-exports-experimental.json.zst`): ClientRequest / ServerRequest / ServerNotification / ClientNotification methods and definition changes. `codex-rs/core/config.schema.json`: root and definition changes. Every `config_override_keys` entry of the catalog's `codex.json` must still be in the newest config schema and in the frozen `-c` vocabulary (`codex-rs/utils/cli/src/legacy_fields.rs`). |
 | `claude` | `@anthropic-ai/claude-agent-sdk` `latest` | `sdk.d.ts`: exported names and control-request `subtype`s; the full diff is saved as `claude-sdk.d.ts.diff`. |
 | `pi` | `@earendil-works/pi-coding-agent` `latest` | `rpc-types.d.ts`: the RPC command table. `@earendil-works/pi-ai` (the version that Pi pins): `NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN` against the catalog's `pi.json` `limit_patterns`, both ways. |
+| `opencode` | latest `v*` GitHub release that isn't a pre-release | `packages/protocol/openapi.json`: routes and event types; for the routes Codeg calls (`OPENCODE_ROUTES`, kept in step with `drivers/opencode/client.rs`), also their parameters, bodies and answers and the definitions behind them. Each of these routes must still be there. |
 | `acp` | `@agentclientprotocol/sdk` `latest` | `schema/v1/schema.json` and `schema.unstable.json`: methods, and definition changes. |
 | `dsh` | `@deepseek-ai/dsh-sdk-protocol` `next` (`latest` is stale) | A new version prints the R10 §5 checklist and the protocol methods and notifications added or removed, for a person to judge; diffs of `types.d.ts` and `README.md` are saved. |
 
@@ -30,8 +31,8 @@ runs it first.
 
 The report goes to the job summary (stdout when run elsewhere) and, with the
 diffs, to the `agent-schema-diff` artifact. The run fails when a surface
-changed, a `-c` key or Pi pattern no longer matches, or a source could not be
-checked (a failed download counts).
+changed, a `-c` key or Pi pattern no longer matches, a route Codeg calls is
+gone, or a source could not be checked (a failed download counts).
 
 When it fails: read the report, make whatever change Codeg needs (driver,
 catalog data, or a `broken` mark in the manifest), then set that source's
@@ -71,7 +72,7 @@ merge carry it compiled in.
 
 ### Raising a tested version
 
-Raise `tested` (and Codex's `supported`) only to a version the end-to-end run
+Raise `tested` (and Codex's and OpenCode's `supported`) only to a version the end-to-end run
 has passed with on Linux and macOS (**Agent end-to-end** → Run workflow, `cli` =
 the version; `scripts/agent-e2e/README.md`). The catalog's `tested_version`
 follows it.

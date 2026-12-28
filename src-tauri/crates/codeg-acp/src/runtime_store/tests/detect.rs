@@ -5,11 +5,13 @@
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use codeg_protocol::agent::{BinaryOrigin, BinarySource};
 use serde_json::json;
 
 use super::*;
+use crate::runtime_store::install::detect_or_adopt_from;
 use crate::runtime_store::shim::codex_vendor_binary;
 
 struct Fixture {
@@ -331,6 +333,114 @@ async fn opencode_is_found_where_its_installer_puts_it() {
     let detection = f.auto(Cli::OpenCode).await;
     assert_eq!(rows(&detection), vec![(CliOrigin::VendorDir, CliVerdict::Used)]);
     assert_eq!(detection.chosen.unwrap().version, "2.6.7");
+}
+
+impl Fixture {
+    /// What a launch of OpenCode finds when Codeg downloaded `version` of it
+    /// earlier, to run it over ACP.
+    async fn opencode_after_acp(
+        &self,
+        source: SourceSetting,
+        explicit_path: Option<&str>,
+        version: &str,
+    ) -> Detection {
+        let downloaded = AdapterBinary {
+            path: self.path("acp-binaries/opencode"),
+            version: version.to_owned(),
+        };
+        let request = DetectRequest {
+            cli: Cli::OpenCode,
+            source,
+            explicit_path,
+            host: &self.host,
+            store: &self.store,
+            compat: &CatalogCompat,
+            cwd: None,
+        };
+        detect_or_adopt_from(&request, move || Some(downloaded)).await
+    }
+}
+
+#[tokio::test]
+async fn the_opencode_downloaded_for_acp_runs_when_there_is_no_other() {
+    let f = fixture();
+    script(&f.path("acp-binaries/opencode"), "opencode v2.6.6");
+    let detection = f
+        .opencode_after_acp(SourceSetting::Auto, None, "2.6.6")
+        .await;
+    assert_eq!(rows(&detection), vec![(CliOrigin::Managed, CliVerdict::Used)]);
+    let chosen = detection.chosen.unwrap();
+    assert_eq!(chosen.version, "2.6.6");
+    assert!(chosen.program.starts_with(f.store.root()));
+}
+
+#[tokio::test]
+async fn the_opencode_downloaded_for_acp_stays_where_the_user_decided_otherwise() {
+    let f = fixture();
+    script(&f.path("acp-binaries/opencode"), "opencode v2.6.6");
+    let mine = f
+        .opencode_after_acp(SourceSetting::Mine, None, "2.6.6")
+        .await;
+    assert_eq!(mine.chosen, None);
+    let missing = f.path("nowhere/opencode");
+    let named = f
+        .opencode_after_acp(SourceSetting::Auto, Some(&shown(&missing)), "2.6.6")
+        .await;
+    assert_eq!(named.chosen, None);
+    script(&f.path("home/.opencode/bin/opencode"), "opencode v2.6.7");
+    let own = f
+        .opencode_after_acp(SourceSetting::Auto, None, "2.6.6")
+        .await;
+    assert_eq!(own.chosen.unwrap().version, "2.6.7");
+    assert!(f.store.installed_versions(Cli::OpenCode).is_empty());
+}
+
+#[tokio::test]
+async fn a_downloaded_opencode_that_does_not_run_is_tried_once() {
+    let f = fixture();
+    let path = f.path("acp-binaries/opencode");
+    script(&path, "something else");
+    for _ in 0..2 {
+        let detection = f
+            .opencode_after_acp(SourceSetting::Auto, None, "2.6.6")
+            .await;
+        assert_eq!(detection.chosen, None);
+        assert!(f.store.is_passed_over(&path));
+        // It isn't tried again even though it would run now.
+        script(&path, "opencode v2.6.6");
+    }
+    assert!(f.store.installed_versions(Cli::OpenCode).is_empty());
+    assert!(leftovers(&f.store, Cli::OpenCode).is_empty());
+}
+
+#[tokio::test]
+async fn an_opencode_removed_while_it_is_taken_over_stays_removed() {
+    let f = fixture();
+    let path = f.path("acp-binaries/opencode");
+    let (runs, go_on) = (f.path("runs"), f.path("go-on"));
+    let slow = format!(
+        "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho 'opencode v2.6.6'\n",
+        shown(&runs),
+        shown(&go_on)
+    );
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    crate::process::write_test_script(&path, &slow);
+    let (detection, ()) = tokio::join!(
+        f.opencode_after_acp(SourceSetting::Auto, None, "2.6.6"),
+        async {
+            while !runs.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            f.store.uninstall(Cli::OpenCode).unwrap();
+            std::fs::write(&go_on, "").unwrap();
+        }
+    );
+    assert_eq!(detection.chosen, None);
+    assert!(f.store.active(Cli::OpenCode).is_none());
+    assert!(f.store.installed_versions(Cli::OpenCode).is_empty());
+    assert!(leftovers(&f.store, Cli::OpenCode).is_empty());
+    // Nothing is wrong with the program itself.
+    assert!(!f.store.is_passed_over(&path));
 }
 
 #[tokio::test]

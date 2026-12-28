@@ -452,7 +452,7 @@ fn network(url: &str, err: reqwest::Error) -> FetchError {
 
 /// An error and its causes on one line: reqwest's alone says only "error
 /// sending request".
-fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+pub(crate) fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
     let mut text = err.to_string();
     let mut source = err.source();
     while let Some(cause) = source {

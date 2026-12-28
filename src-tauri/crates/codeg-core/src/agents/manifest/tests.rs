@@ -545,6 +545,19 @@ fn the_bundled_manifest_parses_and_matches_the_catalog() {
     assert_eq!(bundled.compat(AgentType::Codex, "0.180.0"), Compat::Supported);
     assert_eq!(bundled.compat(AgentType::Codex, "0.180.1"), Compat::Unsupported);
 
+    // So does OpenCode, from the first version whose server Codeg can drive.
+    let open_code = bundled.rule_for(AgentType::OpenCode).expect("a rule");
+    let record = catalog::record(AgentType::OpenCode).expect("a catalog record");
+    assert_eq!(open_code.tested(), record.tested_version.as_deref());
+    for (version, verdict) in [
+        ("2.6.5", Compat::Unsupported),
+        ("2.6.6", Compat::Supported),
+        ("2.6.7", Compat::Supported),
+        ("2.6.8", Compat::Unsupported),
+    ] {
+        assert_eq!(bundled.compat(AgentType::OpenCode, version), verdict, "{version}");
+    }
+
     // A kind without a bundled rule takes the catalog's tested version.
     assert!(bundled.rule_for(AgentType::Gemini).is_none());
     assert_eq!(
