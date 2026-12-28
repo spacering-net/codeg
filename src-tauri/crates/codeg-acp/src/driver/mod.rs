@@ -276,6 +276,13 @@ pub enum McpServer {
     },
 }
 
+/// An address without its query, where a key may be.
+pub(crate) fn without_query(url: &str) -> &str {
+    url.split_once('?').map_or(url, |(address, _)| address)
+}
+
+/// Without what a key may be in: the arguments (only how many there are), the
+/// query of the address, the values of variables and headers.
 impl fmt::Debug for McpServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -288,13 +295,13 @@ impl fmt::Debug for McpServer {
                 .debug_struct("Stdio")
                 .field("name", name)
                 .field("command", command)
-                .field("args", args)
+                .field("args", &args.len())
                 .field("env", &env.keys().collect::<Vec<_>>())
                 .finish(),
             Self::Http { name, url, headers } => f
                 .debug_struct("Http")
                 .field("name", name)
-                .field("url", url)
+                .field("url", &without_query(url))
                 .field("headers", &headers.keys().collect::<Vec<_>>())
                 .finish(),
         }
@@ -747,7 +754,7 @@ mod tests {
     fn mcp_server_debug_hides_secrets() {
         let server = McpServer::Http {
             name: "srv".to_string(),
-            url: "https://example.invalid/mcp".to_string(),
+            url: "https://example.invalid/mcp?key=secret-token".to_string(),
             headers: BTreeMap::from([(
                 "Authorization".to_string(),
                 "Bearer secret-token".to_string(),
@@ -755,6 +762,17 @@ mod tests {
         };
         let printed = format!("{server:?}");
         assert!(printed.contains("Authorization"));
+        assert!(printed.contains("https://example.invalid/mcp"));
+        assert!(!printed.contains("secret-token"));
+
+        let server = McpServer::Stdio {
+            name: "srv".to_string(),
+            command: PathBuf::from("npx"),
+            args: vec!["--api-key".to_string(), "secret-token".to_string()],
+            env: BTreeMap::from([("SRV_KEY".to_string(), "secret-token".to_string())]),
+        };
+        let printed = format!("{server:?}");
+        assert!(printed.contains("npx") && printed.contains("SRV_KEY"));
         assert!(!printed.contains("secret-token"));
     }
 }

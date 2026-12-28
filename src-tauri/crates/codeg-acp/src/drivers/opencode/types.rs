@@ -25,7 +25,7 @@ use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Number, Value};
 
-use crate::driver::McpServer;
+use crate::driver::{without_query, McpServer};
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -1181,7 +1181,7 @@ pub enum McpStatus {
     Unknown,
 }
 
-/// `Mcp.ServerConfig`. `Debug` hides environment and header values.
+/// `Mcp.ServerConfig`. `Debug` hides what [`McpServer`]'s does.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum McpServerConfig {
@@ -1244,12 +1244,12 @@ impl fmt::Debug for McpServerConfig {
                 ..
             } => f
                 .debug_struct("Local")
-                .field("command", command)
+                .field("command", &command.first())
                 .field("environment", &environment.keys().collect::<Vec<_>>())
                 .finish(),
             Self::Remote { url, headers, .. } => f
                 .debug_struct("Remote")
-                .field("url", url)
+                .field("url", &without_query(url))
                 .field("headers", &headers.keys().collect::<Vec<_>>())
                 .finish(),
         }
