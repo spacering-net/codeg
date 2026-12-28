@@ -90,6 +90,11 @@
 //! same offset-plus-fingerprint rule as the conversation detail window
 //! (`commands::turn_window`), counted in logical turns.
 //!
+//! A client that lost touch with the events has most of its window already:
+//! [`Transcript::snapshot_since`] gives it the items and turns whose `seq`
+//! moved since and the ids that went, and the whole window after anything
+//! those don't tell (a seed, a reset, a truncation).
+//!
 //! # Wire budget
 //!
 //! The reducer keeps every item whole. Cutting a snapshot or a page spends
@@ -113,8 +118,9 @@ use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
     AgentEvent, AnswerOrigin, ApprovalSubject, CancelCause, EventEnvelope, FileChange, Image,
     Item, ItemBody, ItemId, ItemStatus, OlderCursor, Request, RequestAnswer, RequestId,
-    RequestPayload, SessionPatch, SessionView, StopReason, TextChannel, ToolApproval, ToolCall,
-    TranscriptPage, TranscriptSnapshot, TurnId, TurnSummary, TRANSCRIPT_TAIL_TURNS,
+    RequestPayload, SessionPatch, SessionView, SnapshotChanges, SnapshotSince, StopReason,
+    TextChannel, ToolApproval, ToolCall, TranscriptPage, TranscriptSnapshot, TurnId, TurnSummary,
+    TRANSCRIPT_TAIL_TURNS,
 };
 
 use crate::acp::event_stream::{json_str_len, opt_json_size, opt_str_size};
@@ -167,7 +173,8 @@ struct Entry {
     /// When it last changed (the background-work keep-alive).
     touched_at: DateTime<Utc>,
     /// The `seq` it last changed at in any way, approvals and references
-    /// included: what a history read before it misses ([`Transcript::seed`]).
+    /// included: what a history read before it misses ([`Transcript::seed`]),
+    /// and a client that heard nothing since ([`Transcript::snapshot_since`]).
     seq: u64,
     /// The reducer's change counter at its last content change (approvals
     /// aside): the later side wins a rebind merge.
@@ -199,6 +206,9 @@ pub struct Transcript {
     /// The items removed and not back since the last seed, and the `seq`
     /// they went at: a history read before it still has them.
     gone: HashMap<ItemId, u64>,
+    /// The `seq` of the last seed, reset or truncation: a client that has the
+    /// transcript from before it can't be told what changed.
+    rebuilt_at: u64,
     /// Oldest first, so in increasing [`TurnEntry::no`].
     turns: Vec<TurnEntry>,
     next_turn_no: u64,
@@ -313,6 +323,7 @@ impl Transcript {
     /// left `in_progress` counts as last touched when it was saved, not now.
     pub fn seed(&mut self, history: Transcript, since: u64) {
         self.seq += 1;
+        self.rebuilt_at = self.seq;
         let offset = self.next_turn_no;
         self.next_turn_no += history.next_turn_no;
         // Both sides counted their changes from the start, and the later one
@@ -578,7 +589,78 @@ impl Transcript {
             open_requests: self.open_requests.clone(),
             session: self.session.clone(),
             older: self.cursor_before(first),
+            changes: None,
         }
+    }
+
+    /// What a client that has the transcript as `since` says is missing: the
+    /// items and turns of its window that changed after `since.seq`, within
+    /// the wire budget, and how they fit in. [`Self::snapshot`] when that
+    /// can't be told (the transcript was seeded, reset or cut back since, or
+    /// the client's window or `seq` isn't one of this transcript) or is more
+    /// than a window.
+    pub fn snapshot_since(&self, since: &SnapshotSince) -> TranscriptSnapshot {
+        self.changed_since(since).unwrap_or_else(|| self.snapshot())
+    }
+
+    fn changed_since(&self, since: &SnapshotSince) -> Option<TranscriptSnapshot> {
+        if since.seq < self.rebuilt_at || since.seq > self.seq {
+            return None;
+        }
+        let first = match &since.older {
+            Some(cursor) => self.turns_before(cursor).ok()?,
+            None => 0,
+        };
+        let window = &self.turns[first..];
+        let turns: Vec<TurnSummary> = window
+            .iter()
+            .filter(|turn| turn.seq > since.seq)
+            .map(|turn| turn.summary.clone())
+            .collect();
+        if turns.len() > TRANSCRIPT_TAIL_TURNS {
+            return None;
+        }
+        let mut removed: Vec<ItemId> = self
+            .gone
+            .iter()
+            .filter(|(_, at)| **at > since.seq)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut at = Vec::new();
+        let mut changed = Vec::new();
+        let mut count = 0u32;
+        for entry in &self.items {
+            // The client may have more of one that is out of step than is here.
+            let told = entry.seq > since.seq || entry.needs_resync;
+            if self.membership(entry) < first {
+                // It may have counted with a turn of the window until now.
+                if told {
+                    removed.push(entry.item.id.clone());
+                }
+                continue;
+            }
+            if told {
+                at.push(count);
+                changed.push(&entry.item);
+            }
+            count += 1;
+        }
+        let (items, trimmed) = within_budget(changed);
+        Some(TranscriptSnapshot {
+            seq: self.seq,
+            turns,
+            items,
+            trimmed,
+            open_requests: self.open_requests.clone(),
+            session: self.session.clone(),
+            older: self.cursor_before(first),
+            changes: Some(SnapshotChanges {
+                at,
+                items: count,
+                turns: u32::try_from(window.len()).unwrap_or(u32::MAX),
+                removed,
+            }),
+        })
     }
 
     /// The `limit` turns (1 to 500) before `cursor`, and their items, within
@@ -940,6 +1022,7 @@ impl Transcript {
 
     fn reset(&mut self) {
         let seq = self.seq;
+        self.rebuilt_at = seq;
         self.gone
             .extend(self.items.drain(..).map(|entry| (entry.item.id, seq)));
         self.index.clear();
@@ -953,6 +1036,7 @@ impl Transcript {
         let cut_turn = self.items[pos].turn;
         let had = self.items_per_turn();
         let seq = self.seq;
+        self.rebuilt_at = seq;
         self.gone
             .extend(self.items.drain(pos..).map(|entry| (entry.item.id, seq)));
         self.reindex();

@@ -55,6 +55,22 @@ describe("transcript api", () => {
     )
   })
 
+  it("asks for what changed since, beside the call's own options", async () => {
+    const changes = { at: [4], items: 5, turns: 2 }
+    mocks.call.mockResolvedValue({ seq: 9, items: [item], changes })
+    const since = { seq: 3, older: { before: 1, prefix_hash: "abc" } }
+    const snapshot = await getTranscriptSnapshot("conn-1", {
+      untilAnswered: true,
+      since,
+    })
+    expect(snapshot.changes).toEqual(changes)
+    expect(mocks.call).toHaveBeenCalledWith(
+      "conversation_transcript_snapshot",
+      { connectionId: "conn-1", since },
+      { untilAnswered: true }
+    )
+  })
+
   it("fails on a snapshot it can't read", async () => {
     mocks.call.mockResolvedValue({ items: [] })
     await expect(getTranscriptSnapshot("conn-1")).rejects.toThrow()

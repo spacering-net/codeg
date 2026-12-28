@@ -8,9 +8,12 @@ import type {
   AgentRequest,
   EventEnvelope,
   RequestId,
+  SnapshotSince,
   TranscriptSnapshot,
 } from "@/lib/agent-contract"
 import {
+  isRebindUnsure,
+  mergeChanges,
   transcriptFromSnapshot,
   type AgentEventBatchEntry,
   type ClientTranscript,
@@ -85,8 +88,12 @@ export interface AgentEventIntakeDeps {
   /** The runtime conversations showing the connection's transcript; empty
    *  while the connection belongs to none this client shows. */
   conversationsOf(connectionId: string): readonly number[]
-  /** The connection's transcript snapshot (`getTranscriptSnapshot`). */
-  fetchSnapshot(connectionId: string): Promise<TranscriptSnapshot>
+  /** The connection's transcript snapshot (`getTranscriptSnapshot`); with
+   *  `since`, what changed after it will do. */
+  fetchSnapshot(
+    connectionId: string,
+    since?: SnapshotSince
+  ): Promise<TranscriptSnapshot>
   /** Show a freshly loaded transcript. */
   setTranscript(conversationId: number, transcript: ClientTranscript): void
   /** The snapshot could not be loaded. It is tried again on the next envelope
@@ -143,6 +150,12 @@ interface ConnectionIntake {
   phase: "idle" | "loading" | "ready"
   /** The seq of the snapshot, or of the last envelope taken after it. */
   cursor: number
+  /** Marks the transcript that is exactly what `cursor` says (it is the
+   *  transcript's `loaded`): the one conversation showing the connection took
+   *  every batch. `null` when none did, or several conversations show it. */
+  shown: object | null
+  /** The next snapshot is loaded whole, whatever is shown. */
+  whole: boolean
   /** Envelopes waiting for the snapshot, in arrival order. */
   buffer: EventEnvelope[]
   /** Deltas taken but not yet applied: the batch the window coalesces. */
@@ -189,7 +202,12 @@ function isDelta(event: AgentEvent): boolean {
  * - A gap (`seq > last + 1`) loads the snapshot once more and replays what
  *   arrived meanwhile; a gap found while one loads, or while its backlog
  *   replays, loads exactly one more. So does a `thread.truncate` at an item
- *   a partly loaded transcript doesn't hold.
+ *   a partly loaded transcript doesn't hold, and an `item.rebind` of two
+ *   items that were loaded, as which of them is newer is the server's to say.
+ * - A snapshot loaded over what is shown already, as envelopes were or may
+ *   have been missed, need only bring what changed since. Where it isn't sure
+ *   what is shown, or the two don't fit together, and from a server that
+ *   can't tell, the whole window comes and replaces it.
  * - `item.append_text` / `item.append_output` coalesce into one batch per
  *   window (`streamFlushDelayMs`, sized by the text the batch grows); any
  *   other event lands the pending deltas first, in the same batch.
@@ -228,13 +246,14 @@ export class AgentEventIntake {
   }
 
   /**
-   * Load the connection's snapshot again (`loadTranscript`, a stale page
+   * Load the connection's whole snapshot again (`loadTranscript`, a stale page
    * cursor, a rewind before the loaded window). A load already under way
    * may predate what prompted this, so one more follows it, and that one's
    * outcome is the answer.
    */
   reload(connectionId: string): Promise<SnapshotOutcome> {
     const c = this.stateOf(connectionId)
+    c.whole = true
     if (!c.load) return this.loadSnapshot(c)
     c.followUp = true
     // By the time a load resolves, the one that follows it is under way,
@@ -325,6 +344,8 @@ export class AgentEventIntake {
         connectionId,
         phase: "idle",
         cursor: 0,
+        shown: null,
+        whole: false,
         buffer: [],
         pending: [],
         timer: null,
@@ -386,9 +407,9 @@ export class AgentEventIntake {
       return
     }
     if (envelope.seq <= c.cursor) return
-    if (envelope.seq > c.cursor + 1) {
-      // Something went missing: start again from a snapshot, holding what
-      // comes after it until then.
+    if (envelope.seq > c.cursor + 1 || this.isUnsure(c, envelope)) {
+      // Something went missing, or can't be told here: start again from a
+      // snapshot, holding what comes after it until then.
       this.flushPending(c)
       this.bufferEnvelope(c, envelope)
       this.reloadAfterGap(c)
@@ -407,6 +428,16 @@ export class AgentEventIntake {
     c.pending = []
     this.cancelTimer(c)
     this.apply(c, batch)
+  }
+
+  /** Whether what `event` comes to can't be told from what is shown. */
+  private isUnsure(c: ConnectionIntake, event: AgentEvent): boolean {
+    if (event.type !== "item.rebind") return false
+    const { from, to } = event
+    return this.deps.conversationsOf(c.connectionId).some((id) => {
+      const t = this.deps.currentTranscript(id)
+      return t !== null && isRebindUnsure(t, from, to)
+    })
   }
 
   private noteProgress(c: ConnectionIntake, event: AgentEvent): void {
@@ -501,6 +532,8 @@ export class AgentEventIntake {
 
   private apply(c: ConnectionIntake, batch: AgentEventBatchEntry[]): void {
     let reload = false
+    // Shown nowhere for now, or elsewhere: what was shown misses this batch.
+    if (this.shownBy(c) === null) c.shown = null
     for (const conversationId of this.deps.conversationsOf(c.connectionId)) {
       // A rewind to an item before the loaded window cuts turns this client
       // doesn't hold: what is left of the transcript is the server's to say.
@@ -526,6 +559,14 @@ export class AgentEventIntake {
     this.deps.onRequestOpened(c.connectionId, request, conversationId ?? null)
   }
 
+  /** The transcript shown, if it is exactly what the cursor says. */
+  private shownBy(c: ConnectionIntake): ClientTranscript | null {
+    const conversations = this.deps.conversationsOf(c.connectionId)
+    if (c.shown === null || conversations.length !== 1) return null
+    const t = this.deps.currentTranscript(conversations[0])
+    return t?.loaded === c.shown ? t : null
+  }
+
   private loadSnapshot(c: ConnectionIntake): Promise<SnapshotOutcome> {
     if (c.load) return c.load
     if (this.deps.conversationsOf(c.connectionId).length === 0) {
@@ -537,11 +578,31 @@ export class AgentEventIntake {
     // now; what arrives from here on waits for it.
     this.flushPending(c)
     c.phase = "loading"
-    const load: Promise<SnapshotOutcome> = this.deps
-      .fetchSnapshot(c.connectionId)
+    const shown = c.whole ? null : this.shownBy(c)
+    c.whole = false
+    // An item out of step is only put right by the whole of it.
+    const held = shown && shown.resync.size === 0 ? shown : null
+    const fetched = held
+      ? this.deps.fetchSnapshot(c.connectionId, {
+          seq: Math.min(c.cursor, held.pagedSeq),
+          older: held.older,
+        })
+      : this.deps.fetchSnapshot(c.connectionId)
+    const load: Promise<SnapshotOutcome> = fetched
       .then((snapshot): SnapshotOutcome => {
         if (this.connections.get(c.connectionId) !== c) return "cancelled"
-        this.show(c, snapshot)
+        // Into the transcript it was asked for, not what is shown by now: a
+        // page or an item read meanwhile can be of another state.
+        const transcript = snapshot.changes
+          ? held && mergeChanges(held, snapshot)
+          : transcriptFromSnapshot(snapshot, c.connectionId)
+        if (transcript) {
+          this.show(c, transcript)
+        } else {
+          // They don't fit: all of it, next.
+          c.whole = true
+          c.followUp = true
+        }
         return null
       })
       .catch((error: unknown): SnapshotOutcome => {
@@ -549,6 +610,7 @@ export class AgentEventIntake {
         console.warn("[acp-intake] transcript snapshot:", error)
         // Tried again on the next envelope or reload.
         c.phase = "idle"
+        if (!held) c.whole = true
         for (const id of this.deps.conversationsOf(c.connectionId)) {
           this.deps.onSnapshotFailed?.(id, error)
         }
@@ -566,8 +628,7 @@ export class AgentEventIntake {
     return load
   }
 
-  private show(c: ConnectionIntake, snapshot: TranscriptSnapshot): void {
-    const transcript = transcriptFromSnapshot(snapshot, c.connectionId)
+  private show(c: ConnectionIntake, transcript: ClientTranscript): void {
     const conversations = this.deps.conversationsOf(c.connectionId)
     // The snapshot's open requests replace the ones kept; those envelopes
     // after it already took (still waiting in the buffer) stand on top. Only
@@ -578,7 +639,7 @@ export class AgentEventIntake {
       requests.set(request.request_id, request)
     }
     for (const envelope of c.buffer) {
-      if (envelope.seq <= snapshot.seq) continue
+      if (envelope.seq <= transcript.seq) continue
       if (envelope.type === "request.open") {
         requests.set(envelope.request.request_id, envelope.request)
       } else if (
@@ -596,8 +657,9 @@ export class AgentEventIntake {
     }
     const changed = !sameRequests(c.requests, requests)
     c.requests = requests
-    c.requestSeq = Math.max(c.requestSeq, snapshot.seq)
-    c.cursor = snapshot.seq
+    c.requestSeq = Math.max(c.requestSeq, transcript.seq)
+    c.cursor = transcript.seq
+    c.shown = conversations.length === 1 ? transcript.loaded : null
     c.phase = "ready"
     c.loadedOnce = true
     for (const conversationId of conversations) {
@@ -609,7 +671,7 @@ export class AgentEventIntake {
     const buffered = c.buffer
     c.buffer = []
     for (const envelope of buffered) this.take(c, envelope)
-    if (snapshot.seq < c.needed) c.followUp = true
+    if (transcript.seq < c.needed) c.followUp = true
     c.needed = 0
   }
 }

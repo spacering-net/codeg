@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use axum::{extract::Extension, routing::post, Json, Router};
 use codeg_protocol::agent::{
-    Item, ItemId, OlderCursor, RequestAnswer, RequestId, RespondOutcome, TranscriptPage,
-    TranscriptSnapshot,
+    Item, ItemId, OlderCursor, RequestAnswer, RequestId, RespondOutcome, SnapshotSince,
+    TranscriptPage, TranscriptSnapshot,
 };
 use serde::Deserialize;
 
@@ -42,6 +42,8 @@ pub fn routes() -> Router {
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptSnapshotParams {
     pub connection_id: String,
+    #[serde(default)]
+    pub since: Option<SnapshotSince>,
 }
 
 pub async fn conversation_transcript_snapshot(
@@ -51,6 +53,7 @@ pub async fn conversation_transcript_snapshot(
     commands::conversation_transcript_snapshot_core(
         &state.connection_manager,
         &params.connection_id,
+        params.since,
     )
     .await
     .map(Json)

@@ -67,12 +67,16 @@ def basics(r):
     r.check(out.exists(), "the approved command ran")
 
     n = r.streaming(c, conv)
+    held = r.snap(c)
     t = time.time()
     r.must("acp_cancel", {"connectionId": c})
     end = r.settled(c, n, 15)
     r.check(end and end["stop_reason"] == "cancelled", f"stop ends the turn ({time.time() - t:.1f}s)", end)
     r.check(not r.notices(c, "agent_restarted"), "without restarting the agent")
     r.turn(c, conv, "SAY after stop", "the next message works after a stop")
+    now, told = r.snap(c), r.caught_up(c, held)
+    same = told and (told["items"], told["turns"]) == (now["items"], now["turns"])
+    r.check(same, "a page that missed all this gets there with what changed alone", told and brief(told["items"][-1]))
 
     n, since = len(r.snap(c)["turns"]) + 1, len(heard)
     r.prompt(c, conv, "FAIL 400")

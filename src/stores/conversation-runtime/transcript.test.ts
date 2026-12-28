@@ -30,6 +30,7 @@ import {
   applyAgentEvents,
   hadSeveralAgents,
   lastOutOfReach,
+  mergeChanges,
   prependPage,
   replaceItem,
   runningTurnOf,
@@ -49,9 +50,10 @@ function fixture(name: string): unknown {
   return JSON.parse(readFileSync(resolve(FIXTURE_DIR, `${name}.json`), "utf8"))
 }
 
-function snapshotFixture(): TranscriptSnapshot {
-  const snapshot = parseTranscriptSnapshot(fixture("transcript_snapshot.tail"))
-  if (!snapshot) throw new Error("transcript_snapshot.tail")
+function snapshotFixture(name = "tail"): TranscriptSnapshot {
+  const file = `transcript_snapshot.${name}`
+  const snapshot = parseTranscriptSnapshot(fixture(file))
+  if (!snapshot) throw new Error(file)
   return snapshot
 }
 
@@ -397,6 +399,86 @@ describe("prependPage", () => {
     const twice = prependPage(once, { ...pageFixture(), older: once.older! })
     expect(twice).toBe(once)
     expect(ids(twice)).toEqual(ids(once))
+  })
+})
+
+describe("mergeChanges", () => {
+  const base = () =>
+    transcriptFromSnapshot(snapshotFixture("since_base"), "conn-1")
+  const answer = () => snapshotFixture("since_answer")
+
+  it("puts the shared answer in as the Rust side does", () => {
+    const t = base()
+    const merged = mergeChanges(t, answer())!
+    expect(merged).toEqual(
+      transcriptFromSnapshot(snapshotFixture("since_result"), "conn-1")
+    )
+    // What didn't change is drawn already.
+    const same = ["seg0:msg:0", "seg0:tool:toolu_01", "seg0:task:bash_1"]
+    for (const id of same) {
+      expect(merged.items[merged.index.get(id)!], id).toBe(
+        t.items[t.index.get(id)!]
+      )
+    }
+    expect(merged.turns[0]).toBe(t.turns[0])
+    expect(merged.loaded).toBe(t.loaded)
+    expect(t).toEqual(base())
+  })
+
+  it("goes on with an item that was open", () => {
+    const merged = mergeChanges(base(), answer())!
+    const event: AgentEvent = {
+      type: "item.append_text",
+      item_id: "live:text:2",
+      channel: "text",
+      from: 4,
+      text: "itted.",
+    }
+    const next = applyAgentEvent(merged, event, 62, NOW)
+    expect(next.items[next.items.length - 1]).toMatchObject({
+      text: "Committed.",
+    })
+  })
+
+  it("judges a cut call again only when it changed", () => {
+    const t = base()
+    const quiet = { ...answer(), items: [], turns: [], trimmed: [] }
+    const place = { items: 7, turns: 2 }
+    const kept = mergeChanges(t, { ...quiet, changes: place })!
+    expect([...kept.trimmed]).toEqual(["seg0:tool:toolu_01"])
+
+    const whole = { ...t.items[1], output: "log" } as Item
+    const changes = { ...place, at: [1] }
+    const read = mergeChanges(t, { ...quiet, items: [whole], changes })!
+    expect(read.trimmed.size).toBe(0)
+    const cut = { ...quiet, items: [t.items[3]], trimmed: [t.items[3].id] }
+    const more = mergeChanges(t, { ...cut, changes: { ...place, at: [3] } })!
+    expect([...more.trimmed]).toEqual([t.items[1].id, t.items[3].id])
+  })
+
+  it("is nothing where the two don't fit", () => {
+    const t = base()
+    const fits = answer()
+    const changes = fits.changes!
+    const older = fits.older!
+    const others: TranscriptSnapshot[] = [
+      // Not an answer to `since` at all.
+      snapshotFixture("since_result"),
+      // Other counts: something is missing here, or too much.
+      { ...fits, changes: { ...changes, items: changes.items + 1 } },
+      { ...fits, changes: { ...changes, turns: changes.turns + 1 } },
+      { ...fits, changes: { ...changes, removed: ["live:text:1"] } },
+      // Places that aren't in the window, or not one for each item.
+      { ...fits, changes: { ...changes, at: [3, 4, 6, 8] } },
+      { ...fits, changes: { ...changes, at: [3, 4, 6] } },
+      // Another window.
+      { ...fits, older: { ...older, prefix_hash: "0" } },
+      { ...fits, older: undefined },
+    ]
+    expect(others.map((other) => mergeChanges(t, other))).toEqual(
+      others.map(() => null)
+    )
+    expect(mergeChanges(t, fits)).not.toBeNull()
   })
 })
 

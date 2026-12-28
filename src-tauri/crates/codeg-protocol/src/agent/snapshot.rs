@@ -12,6 +12,11 @@
 //! as stale rather than paging the wrong turns. Both carry the bulky payload
 //! of finished tool calls only within a byte budget, and list the calls they
 //! trimmed.
+//!
+//! A client that lost touch with the events says how far it is
+//! ([`SnapshotSince`]) and gets what changed after that instead of the window
+//! ([`SnapshotChanges`]). Each side does without the other knowing of it: who
+//! doesn't say gets the window, and so does who asks an older server.
 
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +66,40 @@ pub struct TranscriptSnapshot {
     /// at the first turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older: Option<OlderCursor>,
+    /// Present when `turns`, `items` and `trimmed` are only what changed after
+    /// the client's [`SnapshotSince`], and the window starts where that says.
+    /// Everything else is whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<SnapshotChanges>,
+}
+
+/// How far a client already has a connection's transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotSince {
+    /// The `seq` of the last event it applied.
+    pub seq: u64,
+    /// Where what it has starts, the pages before the window included; absent
+    /// at the first turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older: Option<OlderCursor>,
+}
+
+/// How the items and turns that changed fit into the window the client has:
+/// its own without those and the `removed`, in the order they are in, and each
+/// of those that changed at its place. A turn that is new comes last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotChanges {
+    /// The place in the window of each of the snapshot's `items`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at: Vec<u32>,
+    /// How many items the window has. A client that comes to another number,
+    /// here or of the turns, loads the whole window.
+    pub items: u32,
+    /// How many turns the window has.
+    pub turns: u32,
+    /// Items that are not in the window any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<ItemId>,
 }
 
 /// A page of turns before a window or an earlier page.

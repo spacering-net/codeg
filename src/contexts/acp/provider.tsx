@@ -253,10 +253,11 @@ function createAgentIntake(): AgentEventIntake {
     // Nothing else would load it again while the conversation is quiet, so a
     // lost answer is asked for until it comes. A connection that ended
     // meanwhile is an answer too.
-    fetchSnapshot: (connectionId) =>
+    fetchSnapshot: (connectionId, since) =>
       getTranscriptSnapshot(connectionId, {
         untilAnswered: true,
         timeoutMs: CONNECT_QUESTION_TIMEOUT_MS,
+        since,
       }),
     setTranscript: (conversationId, transcript) =>
       useConversationRuntimeStore

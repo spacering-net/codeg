@@ -83,6 +83,7 @@ const TYPES_ONLY = new Set([
   "initial_option",
   "initial_option_result",
   "setter",
+  "snapshot_since",
   "source",
   "source_policy",
   "switch_option",

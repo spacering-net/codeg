@@ -5,7 +5,8 @@
 //! its `seq`, pages older turns on demand and asks for one item whole (a tool
 //! call the snapshot trimmed). A page asked with a cursor the transcript has
 //! outgrown (a reset, a rewind) fails with [`STALE_CURSOR_I18N_KEY`]: the
-//! client reloads the snapshot.
+//! client reloads the snapshot. One that missed envelopes loads the snapshot
+//! again and says how far it is, and gets only what changed since.
 //!
 //! Every card is answered the same way for the client. On a hosted connection
 //! the answer goes through its RequestBroker ([`ConnectionShell::respond`]):
@@ -20,7 +21,7 @@ use std::sync::Arc;
 
 use codeg_protocol::agent::{
     AnswerOrigin, ApprovalSubject, IntentAction, Item, ItemId, OlderCursor, RequestAnswer,
-    RequestId, RequestPayload, RespondOutcome, TranscriptPage, TranscriptSnapshot,
+    RequestId, RequestPayload, RespondOutcome, SnapshotSince, TranscriptPage, TranscriptSnapshot,
     TRANSCRIPT_PAGE_TURNS,
 };
 
@@ -63,13 +64,20 @@ fn transcript_error(error: TranscriptError) -> AppCommandError {
 
 /// The transcript as a client first loads it: the most recent turns, the
 /// open requests and the session state, and the `seq` to apply live events
-/// after.
+/// after. For a client that has the transcript up to `since`, what changed
+/// after it
+/// ([`Transcript::snapshot_since`](crate::acp::session_state::Transcript::snapshot_since)).
 #[codeg_macros::boxed_async]
 pub async fn conversation_transcript_snapshot_core(
     manager: &ConnectionManager,
     connection_id: &str,
+    since: Option<SnapshotSince>,
 ) -> Result<TranscriptSnapshot, AppCommandError> {
-    Ok(shell(manager, connection_id).await?.transcript_snapshot())
+    let shell = shell(manager, connection_id).await?;
+    Ok(match since {
+        Some(since) => shell.read_transcript(|transcript| transcript.snapshot_since(&since)),
+        None => shell.transcript_snapshot(),
+    })
 }
 
 /// Up to `limit` turns (default [`TRANSCRIPT_PAGE_TURNS`]) before `cursor`.
@@ -235,8 +243,9 @@ fn settled_outcome(shell: &ConnectionShell, request_id: &RequestId) -> RespondOu
 pub async fn conversation_transcript_snapshot(
     manager: tauri::State<'_, ConnectionManager>,
     connection_id: String,
+    since: Option<SnapshotSince>,
 ) -> Result<TranscriptSnapshot, AppCommandError> {
-    conversation_transcript_snapshot_core(&manager, &connection_id).await
+    conversation_transcript_snapshot_core(&manager, &connection_id, since).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -577,15 +586,29 @@ mod tests {
             turn(sink.as_ref(), index);
         }
 
-        let snapshot = conversation_transcript_snapshot_core(&manager, id)
+        let snapshot = conversation_transcript_snapshot_core(&manager, id, None)
             .await
             .expect("a snapshot");
         assert_eq!(snapshot.seq, 3 * 121);
+        assert_eq!(snapshot.changes, None);
         assert_eq!(snapshot.turns.len(), 120);
         assert_eq!(snapshot.turns[0].turn_id.as_str(), "turn-1");
         assert!(!snapshot.items.iter().any(|item| item.id.as_str() == "item-0"));
         let cursor = snapshot.older.expect("the first turn is older");
         assert_eq!(cursor.before, 1);
+
+        // Asked again by a client that has it: what came since.
+        turn(sink.as_ref(), 121);
+        let since = SnapshotSince {
+            seq: snapshot.seq,
+            older: Some(cursor.clone()),
+        };
+        let since = conversation_transcript_snapshot_core(&manager, id, Some(since))
+            .await
+            .expect("what changed");
+        let items: Vec<&str> = since.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(items, vec!["item-121"]);
+        assert_eq!(since.changes.expect("not the whole window").turns, 121);
 
         let page = conversation_transcript_page_core(&manager, id, cursor.clone(), None)
             .await
@@ -627,7 +650,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_or_ended_connection_is_not_found() {
         let manager = ConnectionManager::new();
-        let missing = conversation_transcript_snapshot_core(&manager, "transcript-cmd-none")
+        let missing = conversation_transcript_snapshot_core(&manager, "transcript-cmd-none", None)
             .await
             .expect_err("no such connection");
         assert!(matches!(missing.code, AppErrorCode::NotFound));

@@ -42,6 +42,10 @@ export interface ClientTranscript {
   loaded: object
   /** The `seq` of the snapshot, or of the last event that changed it. */
   seq: number
+  /** What happened after it to items of the pages put in since the snapshot
+   *  may be missing here, or be in twice: a page isn't cut at `seq`.
+   *  `Infinity` without such a page. */
+  pagedSeq: number
   /** Oldest first: the loaded window and any pages prepended to it. */
   turns: TurnSummary[]
   /** Transcript order. A replaced item is a new object; the rest keep theirs. */
@@ -98,6 +102,7 @@ export function transcriptFromSnapshot(
     connectionId,
     loaded: {},
     seq: s.seq,
+    pagedSeq: Infinity,
     turns,
     items,
     index: indexOf(items),
@@ -162,6 +167,7 @@ export function prependPage(
   for (const id of p.trimmed ?? []) trimmed.add(id)
   return {
     ...t,
+    pagedSeq: Math.min(t.pagedSeq, t.seq, p.seq),
     turns: [...pageTurns, ...t.turns],
     items,
     index: indexOf(items),
@@ -170,6 +176,55 @@ export function prependPage(
     revs: approvalRevsOf(pageItems, t.requestRevs, t.revs),
     older,
   }
+}
+
+/**
+ * `t` with what changed since it was as `answer` was asked for (its `changes`
+ * say how that fits in): the window a whole snapshot from where `t` starts
+ * would have given, but with every item that didn't change the same object.
+ * `null` where the two don't fit, and only a whole snapshot helps.
+ */
+export function mergeChanges(
+  t: ClientTranscript,
+  answer: TranscriptSnapshot
+): ClientTranscript | null {
+  const { changes } = answer
+  if (!changes || !sameCursor(t.older, answer.older ?? null)) return null
+  const changed = answer.items ?? []
+  const at = changes.at ?? []
+  const left = new Set<ItemId>(changes.removed)
+  for (const item of changed) left.add(item.id)
+  const kept = t.items.filter((item) => !left.has(item.id))
+  if (
+    at.length !== changed.length ||
+    kept.length + changed.length !== changes.items
+  ) {
+    return null
+  }
+  const items: Item[] = []
+  let next = 0
+  while (items.length < changes.items) {
+    const item =
+      at[next] === items.length ? changed[next++] : kept[items.length - next]
+    // A place that isn't one.
+    if (item === undefined) return null
+    items.push(item)
+  }
+  const turns = [...t.turns]
+  for (const turn of answer.turns ?? []) {
+    const index = turns.findIndex((known) => known.turn_id === turn.turn_id)
+    if (index >= 0) turns[index] = turn
+    else turns.push(turn)
+  }
+  if (turns.length !== changes.turns) return null
+  const trimmed = [...t.trimmed].filter((id) => !left.has(id))
+  trimmed.push(...(answer.trimmed ?? []))
+  const merged = transcriptFromSnapshot(
+    { ...answer, turns, items, trimmed },
+    t.connectionId
+  )
+  // The turns above it are the same ones still.
+  return { ...merged, loaded: t.loaded }
 }
 
 /** `t` with `item` in its place (an expanded or resynced item): no longer
@@ -501,6 +556,19 @@ function rebind(d: Draft, from: ItemId, to: ItemId): void {
   })
 }
 
+/** Whether a rebind of `from` to `to` merges two items `t` can't tell the
+ *  newer of: it was loaded with both as they are. */
+export function isRebindUnsure(
+  t: ClientTranscript,
+  from: ItemId,
+  to: ItemId
+): boolean {
+  return (
+    from !== to &&
+    [from, to].every((id) => t.index.has(id) && !t.revs.get(id)?.rev)
+  )
+}
+
 /** Add a turn. Items that named it before it was known now count with it,
  *  and the first turn takes every item before it that names no turn. */
 function addTurn(d: Draft, summary: TurnSummary): void {
@@ -773,6 +841,7 @@ class Draft {
       connectionId: this.base.connectionId,
       loaded: this.base.loaded,
       seq: this.seq,
+      pagedSeq: this.base.pagedSeq,
       turns: this.turns,
       items: this.items,
       index: this.index,

@@ -33,6 +33,8 @@ export type {
 } from "@/stores/conversation-runtime/shape"
 export {
   transcriptFromSnapshot,
+  mergeChanges,
+  isRebindUnsure,
   prependPage,
   applyAgentEvent,
   applyAgentEvents,

@@ -10,6 +10,7 @@ import {
   type RequestAnswer,
   type RequestId,
   type RespondOutcome,
+  type SnapshotSince,
   type TranscriptPage,
   type TranscriptSnapshot,
   parseEventEnvelope,
@@ -35,6 +36,12 @@ export function isStaleTranscriptCursor(error: unknown): boolean {
   return extractAppCommandError(error)?.i18n_key === STALE_TRANSCRIPT_CURSOR
 }
 
+export interface SnapshotOptions extends CallOptions {
+  /** How far the caller has the transcript already: the snapshot may then be
+   *  what changed after that alone, which its `changes` say. */
+  since?: SnapshotSince
+}
+
 /**
  * The transcript as a client first loads it. Apply only the
  * `agent://event` envelopes with a `seq` after `snapshot.seq`, and reload on
@@ -42,12 +49,13 @@ export function isStaleTranscriptCursor(error: unknown): boolean {
  */
 export async function getTranscriptSnapshot(
   connectionId: string,
-  options?: CallOptions
+  options?: SnapshotOptions
 ): Promise<TranscriptSnapshot> {
+  const { since, ...call }: SnapshotOptions = options ?? {}
   const value = await getTransport().call<unknown>(
     "conversation_transcript_snapshot",
-    { connectionId },
-    options
+    since ? { connectionId, since } : { connectionId },
+    options && call
   )
   const snapshot = parseTranscriptSnapshot(value)
   if (!snapshot) throw new Error("The backend sent an unreadable transcript")

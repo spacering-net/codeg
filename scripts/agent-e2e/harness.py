@@ -410,6 +410,25 @@ class Run:
             x.setdefault(k, [])
         return x
 
+    def caught_up(self, c, held):
+        """`held`, an earlier `snap`, with what the server says changed since:
+        what a page shows that missed the events (`mergeChanges` there). None
+        when the two don't fit."""
+        since = {"seq": held["seq"], "older": held.get("older")}
+        told = self.must("conversation_transcript_snapshot", {"connectionId": c, "since": since})
+        changes = told.get("changes")
+        if changes is None:
+            return None
+        items, turns = told.get("items", []), {t["turn_id"]: t for t in held["turns"]}
+        left = {i["id"] for i in items} | set(changes.get("removed", []))
+        shown = [i for i in held["items"] if i["id"] not in left]
+        for at, item in zip(changes.get("at", []), items):
+            shown.insert(at, item)
+        turns.update({t["turn_id"]: t for t in told.get("turns", [])})
+        if (len(shown), len(turns)) != (changes["items"], changes["turns"]):
+            return None
+        return {"items": shown, "turns": list(turns.values())}
+
     def items(self, c, kind):
         return [i for i in self.snap(c)["items"] if i.get("type") == kind]
 

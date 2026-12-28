@@ -1,7 +1,7 @@
 //! Tests of [`Transcript`]: one or more per event type with its edge cases,
 //! tool approvals, replay, a Codex rejoin and retry shaped on the A20 item-id
 //! proofs (`codeg_history::item_ids::codex`), the snapshot window and its
-//! wire budget.
+//! wire budget, and what a client that has a window already is told.
 
 use codeg_history::item_ids::codex::{history_id, live_id, HistoryRef, LiveOrdinals};
 use codeg_protocol::agent::{
@@ -2153,4 +2153,397 @@ fn a_kept_change_is_newer_than_the_history_when_its_id_is_rebound() {
     let after = [said("later", None, "three"), rebind("later", "a2")];
     apply_all(&mut live, &after);
     assert_eq!(text_of(&live, "a2"), "three");
+}
+
+// ---- what changed since ----------------------------------------------------
+
+/// The client that shows `held` and applied nothing after it.
+fn since(held: &TranscriptSnapshot) -> SnapshotSince {
+    SnapshotSince {
+        seq: held.seq,
+        older: held.older.clone(),
+    }
+}
+
+/// `answer` put into `held`, as the client does it (`mergeChanges` in
+/// `src/stores/conversation-runtime/transcript.ts`); `None` when they don't
+/// fit, and it loads the whole window.
+fn merged(held: &TranscriptSnapshot, answer: &TranscriptSnapshot) -> Option<TranscriptSnapshot> {
+    let changes = answer.changes.as_ref()?;
+    let left: HashSet<&ItemId> = changes
+        .removed
+        .iter()
+        .chain(answer.items.iter().map(|item| &item.id))
+        .collect();
+    let mut kept = held.items.iter().filter(|item| !left.contains(&item.id));
+    let mut changed = changes.at.iter().zip(&answer.items).peekable();
+    let mut items = Vec::new();
+    for place in 0..changes.items {
+        let item = match changed.next_if(|(at, _)| **at == place) {
+            Some((_, item)) => item,
+            None => kept.next()?,
+        };
+        items.push(item.clone());
+    }
+    let mut turns = held.turns.clone();
+    for turn in &answer.turns {
+        match turns.iter().position(|known| known.turn_id == turn.turn_id) {
+            Some(index) => turns[index] = turn.clone(),
+            None => turns.push(turn.clone()),
+        }
+    }
+    let fits = kept.next().is_none()
+        && changed.next().is_none()
+        && turns.len() == changes.turns as usize;
+    if !fits {
+        return None;
+    }
+    let trimmed = held
+        .trimmed
+        .iter()
+        .filter(|id| !left.contains(*id))
+        .chain(&answer.trimmed)
+        .cloned()
+        .collect();
+    Some(TranscriptSnapshot {
+        turns,
+        items,
+        trimmed,
+        changes: None,
+        ..answer.clone()
+    })
+}
+
+/// The whole window of a client that has `held`, as it is now.
+fn window_now(transcript: &Transcript, held: &TranscriptSnapshot) -> TranscriptSnapshot {
+    let before = held.older.as_ref().map_or(0, |older| older.before as usize);
+    transcript.snapshot_with_tail(transcript.turns.len() - before)
+}
+
+/// The numbers a test runs on: the same ones for the same start.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % sides
+    }
+}
+
+/// An event of any kind but a reset or a truncation, on a few ids, in or out
+/// of place.
+fn any_event(dice: &mut Dice, transcript: &Transcript) -> AgentEvent {
+    let item_id = format!("i{}", dice.roll(16));
+    let other_id = format!("i{}", dice.roll(16));
+    let request_id = format!("r{}", dice.roll(3));
+    let words = format!("said after {}", transcript.seq());
+    let new_turn = format!("t{}", transcript.seq());
+    let turns = turn_ids(transcript);
+    let turn = match turns.len() {
+        0 => None,
+        count => Some(turns[dice.roll(count as u64) as usize]),
+    };
+    match dice.roll(26) {
+        0..=2 => started(&new_turn),
+        3 => started(turn.unwrap_or(&new_turn)),
+        4 => completed(turn.unwrap_or(&new_turn), StopReason::EndTurn),
+        5 => completed(turn.unwrap_or(&new_turn), StopReason::Cancelled),
+        6..=8 => upsert(text(&item_id, turn, ItemStatus::InProgress, &words)),
+        9 | 10 => upsert(text(&item_id, None, ItemStatus::Completed, &words)),
+        11 | 12 => upsert(tool_call(&item_id, None, Some(&other_id))),
+        13 => upsert(nested_text(&item_id, &other_id, &words)),
+        14 => upsert(background_task(&item_id, Some(&other_id), None)),
+        15 | 16 => {
+            let from = match transcript.item(&id(&item_id)).map(|item| &item.body) {
+                Some(ItemBody::AssistantText { text }) => text.len() as u64,
+                _ => 0,
+            };
+            delta(&item_id, TextChannel::Text, from, "more")
+        }
+        17 => delta(&item_id, TextChannel::Text, 1, "out of step"),
+        18 => output(&item_id, "out", false),
+        19 => close(&item_id, ItemStatus::Completed),
+        20 => close(&item_id, ItemStatus::Retracted),
+        21 | 22 => rebind(&item_id, &other_id),
+        23 => open(approval(&request_id, Some(&item_id), "Run it?")),
+        24 if dice.roll(2) == 0 => withdrawn(&request_id),
+        24 => resolved(&request_id),
+        _ => session_patch(json!({ "title": words })),
+    }
+}
+
+/// Whatever happens after a window was loaded, what changed since, put into
+/// it, is that window as it is now; past a seed, a reset or a truncation the
+/// most recent window comes whole.
+#[test]
+fn what_changed_put_into_an_earlier_window_makes_the_window_of_now() {
+    let mut made = 0;
+    for start in 0..40 {
+        let mut dice = Dice(start);
+        let mut transcript = Transcript::new();
+        let mut held: Vec<TranscriptSnapshot> = Vec::new();
+        let mut rebuilt_at = 0;
+        for _ in 0..100 {
+            let cut = ids(&transcript).get(dice.roll(16) as usize).map(|id| truncate(id));
+            match (dice.roll(50), cut) {
+                (0, _) => {
+                    let read_at = transcript.seq().saturating_sub(dice.roll(5));
+                    transcript.seed(long_transcript(dice.roll(4) as usize), read_at);
+                    rebuilt_at = transcript.seq();
+                }
+                (1, _) => {
+                    apply_all(&mut transcript, &[AgentEvent::ThreadReset]);
+                    rebuilt_at = transcript.seq();
+                }
+                (2, Some(cut)) => {
+                    apply_all(&mut transcript, &[cut]);
+                    rebuilt_at = transcript.seq();
+                }
+                _ => {
+                    let event = any_event(&mut dice, &transcript);
+                    apply_all(&mut transcript, &[event]);
+                }
+            }
+            for held in &held {
+                let answer = transcript.snapshot_since(&since(held));
+                if held.seq < rebuilt_at {
+                    assert_eq!(answer, transcript.snapshot(), "start {start}");
+                    continue;
+                }
+                assert_eq!(
+                    merged(held, &answer),
+                    Some(window_now(&transcript, held)),
+                    "start {start}, from {} to {}: {answer:?}",
+                    held.seq,
+                    answer.seq
+                );
+                made += 1;
+            }
+            if dice.roll(8) == 0 {
+                held.push(transcript.snapshot_with_tail(1 + dice.roll(4) as usize));
+            }
+        }
+    }
+    assert!(made > 0);
+}
+
+#[test]
+fn a_client_that_has_the_window_is_told_what_changed() {
+    let mut transcript = long_transcript(3);
+    let running = [
+        started("t"),
+        upsert(user("u", Some("t"))),
+        // Open when the client lost touch, one of them only half said.
+        upsert(text("draft", Some("t"), ItemStatus::InProgress, "Look")),
+        upsert(tool_call("call", None, None)),
+        upsert(notice("hint")),
+    ];
+    apply_all(&mut transcript, &running);
+    let held = transcript.snapshot_with_tail(2);
+    let meanwhile = [
+        delta("draft", TextChannel::Text, 4, "ing"),
+        rebind("draft", "a"),
+        close("a", ItemStatus::Completed),
+        open(approval("r", Some("call"), "Run it?")),
+        close("hint", ItemStatus::Retracted),
+        completed("t", StopReason::EndTurn),
+        started("t'"),
+        upsert(user("u'", Some("t'"))),
+    ];
+    apply_all(&mut transcript, &meanwhile);
+
+    let answer = transcript.snapshot_since(&since(&held));
+    assert_eq!(answer.seq, transcript.seq());
+    assert_eq!(answer.older, held.older);
+    assert_eq!(ids_of(&answer.items), ["a", "call", "u'"]);
+    let turns: Vec<&str> = answer.turns.iter().map(|turn| turn.turn_id.as_str()).collect();
+    assert_eq!(turns, ["t", "t'"]);
+    assert_eq!(answer.open_requests.len(), 1);
+    let changes = answer.changes.as_ref().expect("only what changed");
+    // u2 a2 u [a] [call] [u']
+    assert_eq!(changes.at, [3, 4, 5]);
+    assert_eq!((changes.items, changes.turns), (6, 3));
+    let removed: HashSet<&str> = changes.removed.iter().map(ItemId::as_str).collect();
+    assert_eq!(removed, HashSet::from(["draft", "hint"]));
+    assert_eq!(merged(&held, &answer), Some(window_now(&transcript, &held)));
+
+    // A client that is up to date is told nothing.
+    let now = window_now(&transcript, &held);
+    let answer = transcript.snapshot_since(&since(&now));
+    assert!(answer.items.is_empty() && answer.turns.is_empty());
+    assert_eq!(merged(&now, &answer), Some(now));
+}
+
+/// The vector the client reads too (`transcript.test.ts`), so both put an
+/// answer in the same way.
+#[test]
+fn the_shared_answer_makes_the_shared_window() {
+    let read = |case: &str| -> TranscriptSnapshot {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../codeg-protocol/tests/fixtures/agent-contract")
+            .join(format!("transcript_snapshot.since_{case}.json"));
+        let text = std::fs::read_to_string(&path).expect("a fixture");
+        serde_json::from_str(&text).expect("a snapshot")
+    };
+    assert_eq!(merged(&read("base"), &read("answer")), Some(read("result")));
+}
+
+#[test]
+fn a_switch_since_is_told_like_anything_else() {
+    let mut transcript = two_turns("t1", "t2");
+    let before = transcript.snapshot();
+    let switch = [
+        upsert(item(json!({
+            "id": "seg1:boundary",
+            "status": "completed",
+            "type": "segment_boundary",
+            "from_instance": "codex",
+            "to_instance": "claude_code",
+            "method": "fresh_with_handoff",
+            "reason": "switched",
+        }))),
+        session_patch(json!({ "instance": "claude_code" })),
+        started("s1:t1"),
+        upsert(user("s1:u1", Some("s1:t1"))),
+    ];
+    apply_all(&mut transcript, &switch);
+    let answer = transcript.snapshot_since(&since(&before));
+    assert_eq!(ids_of(&answer.items), ["seg1:boundary", "s1:u1"]);
+    let after = merged(&before, &answer).expect("a window");
+    assert_eq!(after, transcript.snapshot());
+
+    apply_all(&mut transcript, &[said("s1:a1", Some("s1:t1"), "Hello")]);
+    let answer = transcript.snapshot_since(&since(&after));
+    assert_eq!(ids_of(&answer.items), ["s1:a1"]);
+    assert_eq!(merged(&after, &answer), Some(transcript.snapshot()));
+}
+
+#[test]
+fn the_window_comes_whole_when_what_changed_cannot_be_told() {
+    // Each of these on its own.
+    let rebuilds: [fn(&mut Transcript); 3] = [
+        |transcript| apply_all(transcript, &[truncate("a4"), started("new")]),
+        |transcript| apply_all(transcript, &[AgentEvent::ThreadReset]),
+        |transcript| {
+            let read_at = transcript.seq();
+            transcript.seed(long_transcript(5), read_at);
+        },
+    ];
+    for rebuild in rebuilds {
+        let mut transcript = long_transcript(5);
+        let held = transcript.snapshot_with_tail(2);
+        rebuild(&mut transcript);
+        let answer = transcript.snapshot_since(&since(&held));
+        assert_eq!(answer.changes, None);
+        assert_eq!(answer, transcript.snapshot());
+        // From there on it can be.
+        apply_all(&mut transcript, &[started("next"), said("n", None, "next")]);
+        let next = transcript.snapshot_since(&since(&answer));
+        assert_eq!(ids_of(&next.items), ["n"]);
+        assert_eq!(merged(&answer, &next), Some(transcript.snapshot()));
+    }
+
+    // Cut at an item it doesn't have, nothing happened.
+    let mut transcript = long_transcript(5);
+    let held = transcript.snapshot_with_tail(2);
+    apply_all(&mut transcript, &[truncate("nope")]);
+    assert!(transcript.snapshot_since(&since(&held)).changes.is_some());
+
+    // A client of another transcript: further on, or with other turns before
+    // its window.
+    let ahead = SnapshotSince {
+        seq: transcript.seq() + 1,
+        ..since(&held)
+    };
+    assert_eq!(transcript.snapshot_since(&ahead), transcript.snapshot());
+    let mut elsewhere = since(&held);
+    elsewhere.older.as_mut().expect("older turns").prefix_hash = "0".repeat(16);
+    assert_eq!(transcript.snapshot_since(&elsewhere), transcript.snapshot());
+
+    // More than a window.
+    let held = long_transcript(1).snapshot();
+    let window = long_transcript(1 + TRANSCRIPT_TAIL_TURNS);
+    assert!(window.snapshot_since(&since(&held)).changes.is_some());
+    let more = long_transcript(2 + TRANSCRIPT_TAIL_TURNS);
+    assert_eq!(more.snapshot_since(&since(&held)), more.snapshot());
+}
+
+/// Pages above the window, or a conversation that grew on the page: all of it
+/// stays, and is told about.
+#[test]
+fn a_client_with_more_than_a_window_keeps_all_of_it() {
+    let mut transcript = long_transcript(130);
+    let window = transcript.snapshot();
+    let page = transcript
+        .older_page(window.older.as_ref().expect("older turns"), 4)
+        .expect("fresh cursor");
+    let held = TranscriptSnapshot {
+        turns: [page.turns, window.turns.clone()].concat(),
+        items: [page.items, window.items.clone()].concat(),
+        older: page.older,
+        ..window.clone()
+    };
+    let more = [said("a7", Some("turn-7"), "paged in"), started("turn-130")];
+    apply_all(&mut transcript, &more);
+
+    let answer = transcript.snapshot_since(&since(&held));
+    let changes = answer.changes.as_ref().expect("only what changed");
+    assert_eq!((changes.items, changes.turns), (2 * 124, 125));
+    // u6 a6 u7 [a7] …
+    assert_eq!(changes.at, [3]);
+    assert_eq!(merged(&held, &answer), Some(window_now(&transcript, &held)));
+
+    // For the window alone, that reply is out of sight.
+    let answer = transcript.snapshot_since(&since(&window));
+    assert!(answer.items.is_empty());
+    assert_eq!(merged(&window, &answer), Some(window_now(&transcript, &window)));
+}
+
+#[test]
+fn only_what_changed_is_judged_by_the_budget() {
+    let mib = "x".repeat(1024 * 1024);
+    let ran = |call: &str| {
+        [
+            upsert(tool_call(call, None, None)),
+            output(call, &mib, false),
+            close(call, ItemStatus::Completed),
+        ]
+    };
+    let mut transcript = run(&[started("t")]);
+    for call in ["c0", "c1", "c2"] {
+        apply_all(&mut transcript, &ran(call));
+    }
+    let held = transcript.snapshot();
+    assert_eq!(held.trimmed, [id("c0")]);
+
+    // What the client has stays with it, cut or whole.
+    apply_all(&mut transcript, &ran("c3"));
+    let answer = transcript.snapshot_since(&since(&held));
+    assert_eq!(ids_of(&answer.items), ["c3"]);
+    let now = merged(&held, &answer).expect("a window");
+    assert_eq!(now.trimmed, [id("c0")]);
+
+    // A cut one that changed comes as the budget has room for it.
+    apply_all(&mut transcript, &[output("c0", "end", false)]);
+    let answer = transcript.snapshot_since(&since(&now));
+    assert_eq!(ids_of(&answer.items), ["c0"]);
+    assert!(merged(&now, &answer).expect("a window").trimmed.is_empty());
+}
+
+/// An item that counted with an earlier turn until the one it names came: the
+/// client can't know, so its count is what tells it to load the window.
+#[test]
+fn an_item_that_joins_the_window_unchanged_makes_the_count_disagree() {
+    let mut transcript = long_transcript(3);
+    apply_all(&mut transcript, &[said("early", Some("later"), "too soon")]);
+    apply_all(&mut transcript, &[started("turn-3"), started("turn-4")]);
+    let held = transcript.snapshot_with_tail(1);
+    assert!(held.items.is_empty());
+    apply_all(&mut transcript, &[started("later")]);
+    let answer = transcript.snapshot_since(&since(&held));
+    assert!(answer.items.is_empty());
+    assert_eq!(merged(&held, &answer), None);
 }

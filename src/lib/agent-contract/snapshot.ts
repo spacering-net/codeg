@@ -48,6 +48,39 @@ export interface TranscriptSnapshot {
   session: SessionView
   /** Where the page before the window ends; absent at the first turn. */
   older?: OlderCursor
+  /**
+   * Present when `turns`, `items` and `trimmed` are only what changed after
+   * the `SnapshotSince` it was asked with, and the window starts where that
+   * says. Everything else is whole.
+   */
+  changes?: SnapshotChanges
+}
+
+/** How far a client already has a connection's transcript. A server that
+ *  doesn't know it answers with the window all the same. */
+export interface SnapshotSince {
+  /** The `seq` of the last event it applied. */
+  seq: number
+  /** Where what it has starts, the pages before the window included; null or
+   *  absent at the first turn. */
+  older?: OlderCursor | null
+}
+
+/**
+ * How the items and turns that changed fit into the window the client has:
+ * its own without those and the `removed`, in the order they are in, and each
+ * of those that changed at its place. A turn that is new comes last.
+ */
+export interface SnapshotChanges {
+  /** The place in the window of each of the snapshot's `items`. */
+  at?: number[]
+  /** How many items the window has. A client that comes to another number,
+   *  here or of the turns, loads the whole window. */
+  items: number
+  /** How many turns the window has. */
+  turns: number
+  /** Items that are not in the window any more. */
+  removed?: ItemId[]
 }
 
 /** A page of turns before a window or an earlier page. */
