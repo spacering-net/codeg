@@ -340,6 +340,7 @@ export function previewTone(tone: SoundToneId, volume: number): boolean {
 export function soundEventIdForEnvelope(e: EventEnvelope): SoundEventId | null {
   switch (e.type) {
     case "turn_complete":
+      if (e.failure) return "error"
       return e.stop_reason === "end_turn" && !e.agents_at_work
         ? "turn_complete"
         : null

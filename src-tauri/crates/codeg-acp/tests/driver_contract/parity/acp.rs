@@ -93,6 +93,7 @@ fn live_events(records: &[Value], dump: &Value) -> Vec<AgentEvent> {
             let complete = AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::Prompt,
                 agents_at_work: false,
+                failure: None,
                 session_id: SESSION.to_owned(),
                 stop_reason: "end_turn".to_owned(),
                 agent_type: String::new(),

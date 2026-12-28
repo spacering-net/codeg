@@ -533,6 +533,7 @@ impl Teller {
         };
         let session_id = self.items.session().session_id.clone().unwrap_or_default();
         let agent_type = self.agent.to_string();
+        let exited = self.exited;
         emit_with_state_built(&self.state, &self.emitter, |s| {
             // A prompt admitted since the shell ended the turn holds the gate
             // for its own turn (`ConnectionManager` stamps the count with it),
@@ -540,9 +541,14 @@ impl Teller {
             let admitted = s.turn_in_flight && s.turns_completed >= ends;
             s.agent_initiated_turn = by_agent || admitted;
             s.turns_completed = ends - 1;
+            if exited {
+                // The connection's own `Error`, told next, says it.
+                s.turn_failure = None;
+            }
             Some(AcpEvent::TurnComplete {
                 origin,
                 agents_at_work: false,
+                failure: None,
                 session_id,
                 stop_reason: reason.to_owned(),
                 agent_type,

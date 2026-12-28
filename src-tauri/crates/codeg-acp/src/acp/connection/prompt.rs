@@ -1034,6 +1034,7 @@ pub(super) async fn emit_agent_initiated_turn_end(
         AcpEvent::TurnComplete {
             origin,
             agents_at_work: false,
+            failure: None,
             session_id: session_id.to_string(),
             stop_reason: stop_reason.to_string(),
             agent_type: agent_type.to_string(),

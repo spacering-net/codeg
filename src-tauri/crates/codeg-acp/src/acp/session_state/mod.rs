@@ -881,6 +881,11 @@ pub struct SessionState {
     /// `last_assistant_text`.
     pub last_turn_error: Option<String>,
 
+    /// What a terminal `SessionFailure` told during the turn under way says,
+    /// blank when it names nothing. The turn's `TurnComplete` takes it along
+    /// (`TurnComplete::failure`, filled in by `acp::emit`). Backend-internal.
+    pub turn_failure: Option<String>,
+
     /// The in-flight user prompt for the current turn, captured from
     /// `AcpEvent::UserMessage` and cleared on `TurnComplete` (alongside
     /// `live_message`). Carried on `to_snapshot()` so a client attaching
@@ -1244,6 +1249,7 @@ impl SessionState {
             last_turn_completed_at: None,
             last_turn_progress: None,
             last_turn_error: None,
+            turn_failure: None,
             pending_user_message: None,
             pending_user_message_started_at: None,
             turn_in_flight: false,

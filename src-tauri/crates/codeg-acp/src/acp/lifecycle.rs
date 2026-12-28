@@ -3496,6 +3496,7 @@ mod tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3532,6 +3533,7 @@ mod tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3598,6 +3600,7 @@ mod tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3672,6 +3675,7 @@ mod tests {
                 payload: AcpEvent::TurnComplete {
                     origin: Default::default(),
                     agents_at_work: false,
+                    failure: None,
                     session_id: "ext-1".into(),
                     stop_reason: stop_reason.into(),
                     agent_type: "open_code".into(),
@@ -3714,6 +3718,7 @@ mod tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "claude_code".into(),
@@ -3752,6 +3757,7 @@ mod tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4042,6 +4048,7 @@ mod tests {
         assert!(is_lifecycle_relevant(&AcpEvent::TurnComplete {
             origin: Default::default(),
             agents_at_work: false,
+            failure: None,
             session_id: "s".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -4183,6 +4190,7 @@ mod tests {
         assert!(!is_dispatcher_terminal(&AcpEvent::TurnComplete {
             origin: Default::default(),
             agents_at_work: false,
+            failure: None,
             session_id: "s".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -4338,6 +4346,7 @@ mod tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "ext-final".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4426,6 +4435,7 @@ mod tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "ext-dropped".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4495,6 +4505,7 @@ mod tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "codex".into(),
@@ -4550,6 +4561,7 @@ mod tests {
                 payload: AcpEvent::TurnComplete {
                     origin: Default::default(),
                     agents_at_work: false,
+                    failure: None,
                     session_id: "s".into(),
                     stop_reason: "end_turn".into(),
                     agent_type: "claude_code".into(),
@@ -4625,6 +4637,7 @@ mod tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "ext-200".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),

@@ -94,13 +94,24 @@ where
         if let AcpEvent::TurnComplete {
             stop_reason,
             agents_at_work,
+            failure,
+            agent_type,
             ..
         } = &mut payload
         {
+            // The other failed ends come with an `Error` of their own, and a
+            // cancelled turn is the user's doing.
+            let untold = matches!(stop_reason.as_str(), "end_turn" | "rejected");
+            *failure = s.turn_failure.take().filter(|_| untold).map(|words| {
+                if words.is_empty() {
+                    format!("{agent_type} failed this turn.")
+                } else {
+                    words
+                }
+            });
             // A failed turn is told as such, not as finished later.
-            let live = s.live_message.as_ref();
-            let failed = live.is_some_and(|live| live.turn_error.is_some());
-            *agents_at_work = stop_reason == "end_turn" && !failed && s.agents_at_work();
+            *agents_at_work =
+                stop_reason == "end_turn" && failure.is_none() && s.agents_at_work();
         }
         s.apply_event(&payload);
         let event = s.number_event(payload);
@@ -304,6 +315,55 @@ mod tests {
             rx.try_recv().is_err(),
             "non-status ACP events must not emit on conversation://changed"
         );
+    }
+
+    #[tokio::test]
+    async fn a_turns_end_says_what_it_failed_on() {
+        let state = fresh_state();
+        let mut told = state.read().await.in_process_stream().subscribe();
+        let said = Some("The model is overloaded");
+        // The severity and title of a record told during the turn, how the
+        // turn ends, what its end says.
+        let cases = [
+            (Some(("error", "The model is overloaded")), "end_turn", said),
+            (Some(("error", "The model is overloaded")), "rejected", said),
+            (Some(("error", "")), "end_turn", Some("Claude Code failed this turn.")),
+            // The user's doing, and one with an `Error` of its own.
+            (Some(("error", "The model is overloaded")), "cancelled", None),
+            (Some(("error", "The model is overloaded")), "max_tokens", None),
+            // A retry that went through, and a turn after a failed one.
+            (Some(("warning", "Reconnecting")), "end_turn", None),
+            (None, "end_turn", None),
+        ];
+        for (turn, (record, stop_reason, says)) in cases.into_iter().enumerate() {
+            state.write().await.turn_in_flight = true;
+            if let Some((severity, title)) = record {
+                let failure = serde_json::json!({ "type": "session_failure", "record": {
+                    "id": format!("f{turn}"), "revision": 1, "category": "service",
+                    "severity": severity, "title": title,
+                }});
+                let failure = serde_json::from_value(failure).expect("a failure");
+                emit_with_state(&state, &EventEmitter::Noop, failure).await;
+            }
+            let end = AcpEvent::TurnComplete {
+                origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
+                session_id: "s".into(),
+                stop_reason: stop_reason.into(),
+                agent_type: "Claude Code".into(),
+            };
+            emit_with_state(&state, &EventEmitter::Noop, end).await;
+            let mut last = None;
+            while let Ok(envelope) = told.try_recv() {
+                last = Some(envelope);
+            }
+            let last = last.expect("the turn's end");
+            let AcpEvent::TurnComplete { failure, .. } = &last.payload else {
+                panic!("not the turn's end: {:?}", last.payload);
+            };
+            assert_eq!(failure.as_deref(), says, "{record:?} {stop_reason}");
+        }
     }
 
     #[tokio::test]

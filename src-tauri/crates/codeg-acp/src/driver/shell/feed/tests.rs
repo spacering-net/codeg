@@ -436,7 +436,7 @@ async fn a_failed_turn_reads_as_the_same_failure_on_acp() {
         })),
         acp(json!({
             "type": "turn_complete", "session_id": session, "stop_reason": "end_turn",
-            "agent_type": AgentType::Codex.to_string(),
+            "agent_type": AgentType::Codex.to_string(), "failure": "the model is gone",
         })),
     ];
     let told = told_since(&hosted, seen).await;
@@ -640,6 +640,11 @@ async fn every_end_has_the_reason_the_readers_know() {
         assert_eq!(types(rest), before, "{label}");
         assert_eq!(end["type"], "turn_complete", "{label}");
         assert_eq!(end["stop_reason"], reason, "{label}");
+        // Said by the end itself where no `error` says it: one tells the
+        // auth failure before, one the agent's exit after.
+        let untold = reason == "end_turn" && before == ["session_failure"];
+        let failure = if untold { json!("it broke") } else { Value::Null };
+        assert_eq!(end["failure"], failure, "{label}");
         let state = fed.state.read().await;
         assert_eq!(state.turns_completed, 1, "{label}");
         assert!(!state.turn_in_flight, "{label}");

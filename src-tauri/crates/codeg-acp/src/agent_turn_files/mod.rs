@@ -669,6 +669,7 @@ mod tests {
         AcpEvent::TurnComplete {
             origin: Default::default(),
             agents_at_work: false,
+            failure: None,
             session_id: "s".into(),
             stop_reason: stop_reason.into(),
             agent_type: "claude_code".into(),

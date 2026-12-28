@@ -17897,6 +17897,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -20246,6 +20247,7 @@ mod tests {
                 payload: AcpEvent::TurnComplete {
                     origin: Default::default(),
                     agents_at_work: false,
+                    failure: None,
                     session_id: "sess".to_string(),
                     stop_reason: stop_reason.to_string(),
                     agent_type: AgentType::ClaudeCode.to_string(),
@@ -20390,6 +20392,7 @@ mod tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "sess".to_string(),
                 stop_reason: stop_reason.to_string(),
                 agent_type: AgentType::ClaudeCode.to_string(),

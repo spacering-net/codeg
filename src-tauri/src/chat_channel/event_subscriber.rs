@@ -628,8 +628,15 @@ fn parse_acp_event(payload: &AcpEvent, lang: Lang) -> Option<(String, RichMessag
             stop_reason,
             agent_type,
             agents_at_work,
+            failure,
             ..
         } => {
+            if let Some(failure) = failure {
+                return Some((
+                    "error".to_string(),
+                    message_formatter::format_agent_error(agent_type, failure, lang),
+                ));
+            }
             // Only push for end_turn, not for intermediate completions; one
             // with sub-agents still at work is told when they have ended.
             if stop_reason != "end_turn" || *agents_at_work {
@@ -808,6 +815,7 @@ mod permission_push_tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1092,6 +1100,7 @@ mod permission_push_tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1142,6 +1151,7 @@ mod permission_push_tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1175,6 +1185,7 @@ mod permission_push_tests {
         let held = AcpEvent::TurnComplete {
             origin: Default::default(),
             agents_at_work: true,
+            failure: None,
             session_id: "s".into(),
             stop_reason: "end_turn".into(),
             agent_type: agent_type.clone(),
@@ -1200,6 +1211,39 @@ mod permission_push_tests {
             .await;
             assert_eq!(sent(&rec).await.len(), pushed);
         }
+    }
+
+    /// A failed turn is pushed as an error with its reason, also when its agent
+    /// ended it `end_turn`.
+    #[tokio::test]
+    async fn a_failed_turn_is_pushed_as_an_error() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (chat, rec) = manager_with_recorder(7).await;
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+        let mut config = config_all_on(7);
+        config.global_filter = Some(vec!["error".to_string()]);
+        let mut last_push = HashMap::new();
+        let mut envelope = turn_complete_envelope("c");
+        if let AcpEvent::TurnComplete { failure, .. } = &mut envelope.payload {
+            *failure = Some("You've hit your limit".to_string());
+        }
+
+        process_envelope(
+            &envelope,
+            &bridge,
+            &chat,
+            &db.conn,
+            &config,
+            &mut last_push,
+            &test_client(),
+            &ConnectionDirectory::default(),
+        )
+        .await;
+
+        let msgs = sent(&rec).await;
+        assert_eq!(msgs.len(), 1, "expected one push, got {msgs:?}");
+        assert!(msgs[0].contains("Agent Error"), "got {:?}", msgs[0]);
+        assert!(msgs[0].contains("You've hit your limit"), "got {:?}", msgs[0]);
     }
 
     /// Once explicitly enabled (filter contains the id), a user_prompt_sent

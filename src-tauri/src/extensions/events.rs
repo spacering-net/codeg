@@ -2357,6 +2357,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::AgentInitiated,
                 agents_at_work: false,
+                failure: None,
                 session_id: "s-1".to_owned(),
                 stop_reason: "end_turn".to_owned(),
                 agent_type: AgentType::Codex.to_string(),
@@ -2386,6 +2387,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::Prompt,
                 agents_at_work: false,
+                failure: None,
                 session_id: "s-2".to_owned(),
                 stop_reason: "cancelled".to_owned(),
                 agent_type: AgentType::Codex.to_string(),

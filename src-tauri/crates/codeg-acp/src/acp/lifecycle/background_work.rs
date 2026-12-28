@@ -223,6 +223,7 @@ mod tests {
             self.hear(AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: stop_reason.into(),
                 agent_type: "claude_code".into(),
@@ -447,16 +448,18 @@ mod tests {
                 state.turn_in_flight = !by_agent;
                 state.agent_initiated_turn = by_agent;
             }
-            let failure = json!({ "type": "session_failure", "record": {
+            let record = json!({ "type": "session_failure", "record": {
                 "id": "f1", "revision": 1, "category": "other", "severity": "error",
                 "title": "The model is overloaded",
             }});
-            stage.hear(serde_json::from_value(failure).expect("a failure")).await;
+            stage.hear(serde_json::from_value(record).expect("a failure")).await;
             stage.turn_ends("end_turn").await;
-            assert!(matches!(
-                stage.told().await.last(),
-                Some(AcpEvent::TurnComplete { agents_at_work: false, .. })
-            ));
+            let told = stage.told().await;
+            let Some(AcpEvent::TurnComplete { agents_at_work, failure, .. }) = told.last() else {
+                panic!("no end told: {told:?}");
+            };
+            assert!(!agents_at_work);
+            assert_eq!(failure.as_deref(), Some("The model is overloaded"));
             stage.task("agent", "completed").await;
             assert!(stage.behind.tell_at.is_none());
         }

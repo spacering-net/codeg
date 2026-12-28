@@ -975,6 +975,9 @@ impl SessionState {
                     if record.severity == "error" && turn_open && !title.is_empty() {
                         self.ensure_live_message().turn_error = Some(title.to_string());
                     }
+                    if record.severity != "warning" && !record.resolved && turn_open {
+                        self.turn_failure = Some(title.to_string());
+                    }
                     self.session_failures
                         .insert(record.id.clone(), record.clone());
                 }

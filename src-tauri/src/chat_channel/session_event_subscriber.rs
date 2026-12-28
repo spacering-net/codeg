@@ -11,12 +11,14 @@ use super::session_bridge::{PendingPermission, SessionBridge};
 use super::tool_detail::{format_tool_call_detail, truncate_str};
 use super::types::{ChannelMessageTarget, MessageLevel, RichMessage};
 use crate::acp::internal_bus::InternalEventBus;
+use crate::acp::lifecycle::turn_complete_status;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{
     AcpEvent, ConnectionStatus, DelegationResultSummary, EventEnvelope, PermissionAnswerOrigin,
     PermissionOptionInfo, PromptInputBlock,
 };
 
+use crate::db::entities::conversation::ConversationStatus;
 use crate::db::service::{
     app_metadata_service, conversation_service, sender_context_service, thread_binding_service,
 };
@@ -629,6 +631,7 @@ async fn handle_acp_envelope(
 
         AcpEvent::TurnComplete {
             stop_reason,
+            failure,
             agent_type,
             ..
         } => {
@@ -650,10 +653,19 @@ async fn handle_acp_envelope(
                 let lang = get_lang(db).await;
                 let body = format_completion(&content, tool_count, lang);
 
-                let msg = RichMessage::info(body)
-                    .with_title(match lang {
-                        Lang::ZhCn | Lang::ZhTw => "任务完成",
-                        _ => "Turn Complete",
+                let failed = failure.is_some()
+                    || turn_complete_status(stop_reason) == Some(ConversationStatus::Cancelled);
+                let msg = if failed {
+                    RichMessage::error(body)
+                } else {
+                    RichMessage::info(body)
+                };
+                let msg = msg
+                    .with_title(match (lang, failed) {
+                        (Lang::ZhCn | Lang::ZhTw, false) => "任务完成",
+                        (Lang::ZhCn | Lang::ZhTw, true) => "任务失败",
+                        (_, false) => "Turn Complete",
+                        (_, true) => "Turn Failed",
                     })
                     .with_field("Agent", agent_type)
                     .with_field(
@@ -661,16 +673,19 @@ async fn handle_acp_envelope(
                             Lang::ZhCn | Lang::ZhTw => "结束原因",
                             _ => "Stop Reason",
                         },
-                        localize_stop_reason(stop_reason, lang),
+                        match failure {
+                            Some(failure) => failure.clone(),
+                            None => localize_stop_reason(stop_reason, lang),
+                        },
                     );
 
                 let _ = manager.send_to_target(&target, &msg).await;
 
-                if stop_reason == "end_turn" {
+                if stop_reason == "end_turn" && failure.is_none() {
                     let _ = conversation_service::update_status(
                         db,
                         conv_id,
-                        crate::db::entities::conversation::ConversationStatus::Completed,
+                        ConversationStatus::Completed,
                     )
                     .await;
                 }
@@ -1713,6 +1728,7 @@ mod async_relay_dedup_tests {
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "S1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude".into(),
@@ -2005,6 +2021,7 @@ mod error_terminal_gate_tests {
                 payload: AcpEvent::TurnComplete {
                     origin: Default::default(),
                     agents_at_work: false,
+                    failure: None,
                     session_id: "S_SHARED".to_string(),
                     stop_reason: "end_turn".to_string(),
                     agent_type: "claude_code".to_string(),
@@ -2128,6 +2145,42 @@ mod error_terminal_gate_tests {
             Some("S2"),
             "the route's row keeps the session it actually moved to"
         );
+    }
+
+    /// A failed turn is no completed conversation, though its agent ended it
+    /// `end_turn`; the next one that answers completes it.
+    #[tokio::test]
+    async fn a_failed_turn_does_not_complete_the_conversation() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (bridge, conv_id) = seed_session(&db, "c-failed").await;
+        let failure = Some("You've hit your limit".to_string());
+        for (failure, status) in [
+            (failure, ConversationStatus::InProgress),
+            (None, ConversationStatus::Completed),
+        ] {
+            let envelope = EventEnvelope {
+                seq: 1,
+                connection_id: "c-failed".to_string(),
+                payload: AcpEvent::TurnComplete {
+                    origin: Default::default(),
+                    agents_at_work: false,
+                    failure,
+                    session_id: "s".to_string(),
+                    stop_reason: "end_turn".to_string(),
+                    agent_type: "claude_code".to_string(),
+                },
+            };
+            handle_acp_envelope(
+                &envelope,
+                &bridge,
+                &ChatChannelManager::new(),
+                &ConnectionManager::new(),
+                &db.conn,
+                &EventEmitter::Noop,
+            )
+            .await;
+            assert_eq!(read_row_status(&db, conv_id).await, status);
+        }
     }
 
     #[tokio::test]

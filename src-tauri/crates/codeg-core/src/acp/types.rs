@@ -492,6 +492,14 @@ pub enum AcpEvent {
         /// builds the event says `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         agents_at_work: bool,
+        /// What the turn failed on, in the agent's words, when nothing else
+        /// says that it did: `stop_reason` is `end_turn` or `rejected`, and no
+        /// [`AcpEvent::Error`] tells it. Whoever tells the user how the turn
+        /// ended tells a failure then. Filled in like `agents_at_work`, from
+        /// the [`AcpEvent::SessionFailure`] told during the turn; whoever
+        /// builds the event says `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failure: Option<String>,
         session_id: String,
         stop_reason: String,
         agent_type: String,

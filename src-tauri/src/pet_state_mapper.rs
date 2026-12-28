@@ -98,6 +98,9 @@ pub struct PetGlobalState {
     /// Connections whose last turn left sub-agents at work: its review cue
     /// waits for their end (`TurnComplete::agents_at_work`).
     agents_at_work: HashSet<String>,
+    /// Connections whose last turn failed: the `PendingReview` that follows is
+    /// no finished work, and the failure had its own cue.
+    failed: HashSet<String>,
 }
 
 impl PetGlobalState {
@@ -199,6 +202,7 @@ impl PetGlobalState {
                     self.pending_permissions.retain(|_, cid| cid != conn);
                     self.pending_asks.retain(|_, cid| cid != conn);
                     self.agents_at_work.remove(conn);
+                    self.failed.remove(conn);
                 }
             },
             AcpEvent::Error { .. } => {
@@ -222,8 +226,17 @@ impl PetGlobalState {
             AcpEvent::BackgroundWorkEnded { .. } => {
                 self.agents_at_work.remove(conn);
             }
-            AcpEvent::TurnComplete { agents_at_work, .. } => {
+            AcpEvent::TurnComplete {
+                agents_at_work,
+                failure,
+                ..
+            } => {
                 self.prompting.remove(conn);
+                if failure.is_some() {
+                    self.failed.insert(conn.clone());
+                } else {
+                    self.failed.remove(conn);
+                }
                 if *agents_at_work {
                     self.agents_at_work.insert(conn.clone());
                 } else {
@@ -286,6 +299,7 @@ impl PetGlobalState {
         self.pending_permissions.clear();
         self.pending_asks.clear();
         self.agents_at_work.clear();
+        self.failed.clear();
     }
 
     /// Whether `env` ends a conversation's work, for the review cue.
@@ -294,7 +308,10 @@ impl PetGlobalState {
             AcpEvent::ConversationStatusChanged {
                 status: ConversationStatus::PendingReview,
                 ..
-            } => !self.agents_at_work.contains(&env.connection_id),
+            } => {
+                !self.agents_at_work.contains(&env.connection_id)
+                    && !self.failed.contains(&env.connection_id)
+            }
             AcpEvent::BackgroundWorkEnded { .. } => {
                 self.agents_at_work.contains(&env.connection_id)
             }
@@ -465,10 +482,17 @@ pub fn pet_state_subscriber_task(
                             // connection from `prompting`, but the
                             // celebration should reference the turn
                             // that just ended either way.
-                            if let AcpEvent::TurnComplete { stop_reason, .. } =
-                                &envelope.payload
+                            if let AcpEvent::TurnComplete {
+                                stop_reason,
+                                failure,
+                                ..
+                            } = &envelope.payload
                             {
-                                if let Some(kind) = classify_turn_complete(stop_reason) {
+                                let kind = match failure {
+                                    Some(_) => Some(PetState::Failed),
+                                    None => classify_turn_complete(stop_reason),
+                                };
+                                if let Some(kind) = kind {
                                     emit_oneshot(&emitter, kind);
                                 }
                             }
@@ -696,6 +720,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "codex".into(),
@@ -785,6 +810,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -864,6 +890,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -926,6 +953,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1330,6 +1358,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "codex".into(),
@@ -1379,6 +1408,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1569,6 +1599,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: true,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1600,6 +1631,43 @@ mod tests {
         );
         let evt = read_until_oneshot(&mut rx).await;
         assert_eq!(evt.payload.as_ref(), &serde_json::json!("review"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_gets_the_failed_cue_and_no_review() {
+        let (bus, _broadcaster, mut rx) = spawn_test_subscriber(new_pet_state_handle());
+        let _ = rx.recv().await; // initial idle
+
+        send_acp(
+            &bus,
+            1,
+            "c1",
+            AcpEvent::TurnComplete {
+                origin: Default::default(),
+                agents_at_work: false,
+                failure: Some("You've hit your limit".into()),
+                session_id: "s".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "claude_code".into(),
+            },
+        );
+        send_acp(
+            &bus,
+            2,
+            "c1",
+            AcpEvent::ConversationStatusChanged {
+                conversation_id: 7,
+                status: ConversationStatus::PendingReview,
+            },
+        );
+        let evt = read_until_oneshot(&mut rx).await;
+        assert_eq!(evt.payload.as_ref(), &serde_json::json!("failed"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), read_until_oneshot(&mut rx))
+                .await
+                .is_err(),
+            "nothing was finished"
+        );
     }
 
     #[tokio::test]
@@ -1642,6 +1710,7 @@ mod tests {
             AcpEvent::TurnComplete {
                 origin: Default::default(),
                 agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),

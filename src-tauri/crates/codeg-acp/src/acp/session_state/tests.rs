@@ -113,6 +113,7 @@ fn session_failure_upserts_merge_monotonically_and_settle_at_turn_end() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "sid".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -428,6 +429,7 @@ fn an_agent_initiated_turn_end_leaves_an_admitted_prompts_gate() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "cancelled".into(),
         agent_type: "grok".into(),
@@ -443,6 +445,7 @@ fn an_agent_initiated_turn_end_leaves_an_admitted_prompts_gate() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "grok".into(),
@@ -489,6 +492,7 @@ fn a_prompted_turn_starts_from_an_empty_live_message() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -616,6 +620,7 @@ fn a_turns_terminal_failure_is_kept_at_turn_complete() {
     let turn_complete = || AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "s".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -725,6 +730,7 @@ fn session_failure_warnings_survive_non_clean_turn_ends() {
         AcpEvent::TurnComplete {
             origin: Default::default(),
             agents_at_work: false,
+            failure: None,
             session_id: "sid".into(),
             stop_reason: stop_reason.into(),
             agent_type: "claude_code".into(),
@@ -840,6 +846,7 @@ fn session_failure_retry_incidents_settle_on_turn_progress() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "sid".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -860,6 +867,7 @@ fn turn_complete_clears_pending_plan_approval() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "sid".into(),
         stop_reason: "end_turn".into(),
         agent_type: "grok".into(),
@@ -1173,6 +1181,7 @@ fn turn_complete_clears_pending_user_message() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "sess".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -1591,6 +1600,7 @@ fn a_finished_turn_keeps_its_progress_for_the_broker() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -1602,6 +1612,7 @@ fn a_finished_turn_keeps_its_progress_for_the_broker() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2129,6 +2140,7 @@ fn last_assistant_text_ignores_parented_blocks() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "sess-1".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -2291,6 +2303,7 @@ fn turn_complete_clears_live_and_tool_calls_and_pending_permission() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -2375,6 +2388,7 @@ fn delegated_children_track_every_running_delegation() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -2429,6 +2443,7 @@ fn active_delegations_survives_turn_complete() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -2550,6 +2565,7 @@ fn turn_complete_captures_only_trailing_text_block() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2580,6 +2596,7 @@ fn turn_complete_no_tool_calls_captures_full_text() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2610,6 +2627,7 @@ fn turn_complete_trailing_tool_call_captures_no_text() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2648,6 +2666,7 @@ fn turn_complete_keeps_final_text_before_a_trailing_plan_block() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2679,6 +2698,7 @@ fn turn_complete_clears_stale_last_assistant_text() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2705,6 +2725,7 @@ fn turn_complete_stamps_when_the_answer_was_captured() {
     let complete = AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -2737,6 +2758,7 @@ fn turn_complete_clears_stale_text_when_the_turn_produced_nothing() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2765,6 +2787,7 @@ fn a_repeat_turn_complete_keeps_the_captured_text() {
     let complete = AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "cancelled".into(),
         agent_type: "codex".into(),
@@ -2888,6 +2911,7 @@ fn tool_approvals_keep_one_record_per_call_across_turns() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -3650,6 +3674,7 @@ fn turn_complete_clears_plan_and_tool_refs() {
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
+        failure: None,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),

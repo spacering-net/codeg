@@ -1598,6 +1598,7 @@ describe("AcpConnectionsProvider AIR session-failure lifecycle", () => {
       type: "turn_complete",
       session_id: "sess-1",
       stop_reason: "end_turn",
+      failure: "The connection to Claude was lost.",
     })
 
     expect(h.notifyDesktop).toHaveBeenCalledTimes(1)
@@ -1640,6 +1641,7 @@ describe("AcpConnectionsProvider AIR session-failure lifecycle", () => {
       type: "turn_complete",
       session_id: "sess-1",
       stop_reason: "rejected",
+      failure: "Your API project has reached its spend limit.",
     })
 
     expect(h.notifyDesktop).toHaveBeenCalledTimes(1)
@@ -1651,6 +1653,32 @@ describe("AcpConnectionsProvider AIR session-failure lifecycle", () => {
         message: "Your API project has reached its spend limit.",
       },
     ])
+  })
+
+  // The record of the failed turn stays until the next prompt.
+  it("tells the OS a turn of the agent's own finished after a failed one", async () => {
+    const handlers = await connectOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_failure",
+      record: failure("t1:error", 1, "error", "You've hit your limit"),
+    })
+    h.notifyDesktop.mockClear()
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "turn_complete",
+      session_id: "sess-1",
+      stop_reason: "end_turn",
+      origin: "agent_initiated",
+    })
+
+    expect(h.notifyDesktop).toHaveBeenCalledTimes(1)
+    expect(h.notifyDesktop).toHaveBeenCalledWith(
+      "turn_complete",
+      expect.anything()
+    )
   })
 
   // A rejection without a record told the OS through its own `error`.

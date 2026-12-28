@@ -6059,6 +6059,9 @@ export type AcpEvent =
       /** Sub-agents or a workflow it started still run: the work isn't
        *  finished yet, and the user isn't told so. */
       agents_at_work?: boolean
+      /** What the turn failed on, when nothing else says that it did: no
+       *  `error` event comes with it. */
+      failure?: string
     }
   | {
       /** The sub-agents and workflows the last turn left at work have ended,

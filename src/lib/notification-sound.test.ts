@@ -169,6 +169,21 @@ describe("soundEventIdForEnvelope", () => {
     ).toBeNull()
   })
 
+  it("takes a failed turn for an error, however its agent ended it", () => {
+    for (const stop_reason of ["end_turn", "rejected"]) {
+      expect(
+        soundEventIdForEnvelope(
+          envelope({
+            type: "turn_complete",
+            session_id: "s",
+            stop_reason,
+            failure: "You've hit your limit",
+          })
+        )
+      ).toBe("error")
+    }
+  })
+
   it("waits for the sub-agents a turn left at work", () => {
     expect(
       soundEventIdForEnvelope(

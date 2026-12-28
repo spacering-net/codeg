@@ -101,6 +101,7 @@ impl Live {
         self.send(AcpEvent::TurnComplete {
             origin: TurnCompletionOrigin::Prompt,
             agents_at_work: false,
+            failure: None,
             session_id: SESSION.into(),
             stop_reason: stop_reason.into(),
             agent_type: String::new(),

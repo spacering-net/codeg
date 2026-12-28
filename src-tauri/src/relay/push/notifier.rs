@@ -6,10 +6,10 @@
 //!
 //! Which events notify follows the Codeg page's own notifications
 //! (`desktop-notification.ts` and the ACP event handlers): a turn that ended
-//! (`turn_complete`, or `error` when the adapter reported a terminal
-//! failure during it), a permission request or plan approval, a question,
-//! and an error that broke the session. Questions and plan approvals the
-//! dispatching assistant answers for the owner wait until it forwards them. A
+//! (`turn_complete`, or `error` when it failed), a permission request or plan
+//! approval, a question, and an error that broke the session. Questions and
+//! plan approvals the dispatching assistant answers for the owner wait until
+//! it forwards them. A
 //! conversation whose source stopped working and that asks what to go on with
 //! (`sources::stops`) is a question too.
 //! A turn's end or error is pushed only for a conversation the person
@@ -391,8 +391,6 @@ pub(super) struct Trigger {
 struct Connection {
     conversation_id: Option<i32>,
     delegate: Option<AskDelegate>,
-    /// The adapter reported a terminal failure during the current turn.
-    failed_turn: bool,
 }
 
 /// What the notifier remembers per connection.
@@ -446,35 +444,20 @@ fn event_kind(connection: &mut Connection, event: &AcpEvent) -> Option<PushKind>
             connection.delegate = *delegate;
             None
         }
-        AcpEvent::UserPromptSent { .. } => {
-            connection.failed_turn = false;
-            None
-        }
-        AcpEvent::SessionFailure { record } => {
-            if !record.resolved && record.severity != "warning" {
-                connection.failed_turn = true;
-            }
-            None
-        }
+        AcpEvent::TurnComplete {
+            failure: Some(_), ..
+        } => Some(PushKind::Error),
         AcpEvent::TurnComplete {
             stop_reason,
             agents_at_work,
             ..
-        } => {
-            let failed = std::mem::take(&mut connection.failed_turn);
-            match stop_reason.as_str() {
-                "end_turn" if failed => Some(PushKind::Error),
-                // Told when they have ended.
-                "end_turn" if *agents_at_work => None,
-                "end_turn" => Some(PushKind::TurnComplete),
-                // A rejected prompt without a failure record raised its
-                // own `Error` already.
-                "rejected" if failed => Some(PushKind::Error),
-                // Cancelled by the person, or ended early: the page says
-                // nothing either.
-                _ => None,
-            }
-        }
+        } => match stop_reason.as_str() {
+            // Told when they have ended.
+            "end_turn" if *agents_at_work => None,
+            "end_turn" => Some(PushKind::TurnComplete),
+            // Cancelled by the person, or told by an `Error` of its own.
+            _ => None,
+        },
         AcpEvent::BackgroundWorkEnded { .. } => Some(PushKind::TurnComplete),
         AcpEvent::Error { code, .. } => {
             let quiet = code
@@ -677,9 +660,10 @@ mod tests {
                "delegate": {"bot_id": 1, "questions": questions, "plans": plans}})
     }
 
-    fn failure(severity: &str) -> serde_json::Value {
-        json!({"type": "session_failure", "record": {"id": "f", "revision": 1,
-               "category": "quota", "severity": severity, "title": "t"}})
+    fn failed(stop_reason: &str) -> serde_json::Value {
+        let mut turn = turn(stop_reason);
+        turn["failure"] = json!("You've hit your limit");
+        turn
     }
 
     fn kinds(tracker: &mut Tracker, events: Vec<serde_json::Value>) -> Vec<Option<PushKind>> {
@@ -726,35 +710,16 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_with_a_terminal_failure_ends_as_an_error() {
+    fn a_failed_turn_ends_as_an_error() {
         let mut tracker = Tracker::default();
         assert_eq!(
             kinds(
                 &mut tracker,
-                vec![
-                    failure("warning"),
-                    turn("end_turn"),
-                    failure("error"),
-                    turn("end_turn"),
-                    // The next turn starts clean.
-                    turn("end_turn"),
-                    failure("error"),
-                    json!({"type": "user_prompt_sent", "text_preview": "p"}),
-                    turn("end_turn"),
-                    failure("error"),
-                    turn("rejected"),
-                ]
+                vec![failed("end_turn"), turn("end_turn"), failed("rejected")]
             ),
             vec![
-                None,
-                Some(PushKind::TurnComplete),
-                None,
                 Some(PushKind::Error),
                 Some(PushKind::TurnComplete),
-                None,
-                None,
-                Some(PushKind::TurnComplete),
-                None,
                 Some(PushKind::Error),
             ]
         );
@@ -770,19 +735,11 @@ mod tests {
             kinds(
                 &mut tracker,
                 vec![
-                    held.clone(),
-                    json!({"type": "background_work_ended", "agent_type": "claude_code"}),
-                    // What went wrong waits for nothing.
-                    failure("error"),
                     held,
+                    json!({"type": "background_work_ended", "agent_type": "claude_code"}),
                 ]
             ),
-            vec![
-                None,
-                Some(PushKind::TurnComplete),
-                None,
-                Some(PushKind::Error),
-            ]
+            vec![None, Some(PushKind::TurnComplete)]
         );
     }
 
