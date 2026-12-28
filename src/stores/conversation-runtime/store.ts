@@ -9,6 +9,7 @@ import {
 import { getTranscriptItem, getTranscriptPage } from "@/lib/api/transcript"
 import {
   TRANSCRIPT_PAGE_TURNS,
+  type Item,
   type ItemId,
   type OlderCursor,
 } from "@/lib/agent-contract"
@@ -51,7 +52,10 @@ import {
   withPromptMarks,
   withRewrittenUserTurn,
 } from "@/stores/conversation-runtime/user-turns"
-import { clearTimelineViews } from "@/stores/conversation-runtime/timeline-view"
+import {
+  clearTimelineViews,
+  optimisticItemOf,
+} from "@/stores/conversation-runtime/timeline-view"
 
 // ─── The live side ───────────────────────────────────────────────────────
 
@@ -148,9 +152,6 @@ function withTranscript(
   if (knowsSeveralAgents(session)) next.severalAgents = true
   if (optimisticTurns !== session.optimisticTurns) {
     next.optimisticTurns = optimisticTurns
-    next.unsentOptimisticIds = session.unsentOptimisticIds?.filter((id) =>
-      optimisticTurns.some((t) => t.id === id)
-    )
     if (optimisticTurns.length === 0) next.syncState = "idle"
   }
   return next
@@ -711,9 +712,6 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
           return {
             ...s,
             optimisticTurns: remaining,
-            unsentOptimisticIds: s.unsentOptimisticIds?.filter(
-              (unsent) => unsent !== id
-            ),
             // Back to idle once the last in-flight prompt is rolled back.
             syncState: remaining.length === 0 ? "idle" : s.syncState,
           }
@@ -734,17 +732,28 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       )
       update(conversationId, (s) => withTranscript(s, next), false)
     },
-    markOptimisticUnsent: (conversationId, id) =>
+    settleLeftOutPrompt: (conversationId, opId) =>
       update(
         conversationId,
-        (s) =>
-          s.optimisticTurns.some((t) => t.id === id) &&
-          !s.unsentOptimisticIds?.includes(id)
-            ? {
-                ...s,
-                unsentOptimisticIds: [...(s.unsentOptimisticIds ?? []), id],
-              }
-            : s,
+        (s) => {
+          const prompt = s.optimisticTurns.find((turn) => turn.id === opId)
+          const turns = s.transcript?.turns ?? []
+          const last = turns[turns.length - 1]
+          if (!prompt || !last) return s
+          const item: Item = {
+            ...optimisticItemOf(prompt),
+            status: "completed",
+          }
+          const leftOutPrompts = new Map(s.leftOutPrompts ?? [])
+          leftOutPrompts.set(last.turn_id, item)
+          const optimisticTurns = s.optimisticTurns.filter((t) => t !== prompt)
+          return {
+            ...s,
+            leftOutPrompts,
+            optimisticTurns,
+            syncState: optimisticTurns.length === 0 ? "idle" : s.syncState,
+          }
+        },
         false
       ),
     truncateAtTurn: (conversationId, itemId) => {

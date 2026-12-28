@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react"
 import type { AgentInstanceId } from "@/lib/agent-contract"
-import type { PromptRewindTarget } from "@/lib/api"
+import type { PromptRewindTarget, PromptSendWatch } from "@/lib/api"
 import { sourceArgument } from "@/contexts/acp/connection"
 import {
   useAcpActions,
@@ -182,6 +182,7 @@ export interface UseConnectionReturn {
       goesTo?: AgentType | null
       workingDir?: string
       onDispatch?: () => void
+      watch?: PromptSendWatch
     }
   ) => Promise<boolean>
   setMode: (modeId: string) => Promise<void>
@@ -407,6 +408,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
         goesTo?: AgentType | null
         workingDir?: string
         onDispatch?: () => void
+        watch?: PromptSendWatch
       }
     ) => actions.sendPrompt(contextKey, blocks, opts),
     [actions, contextKey]

@@ -4,7 +4,7 @@ import { useCallback, useLayoutEffect, useRef } from "react"
 import { fitToAgent, useSkillsToFit } from "@/lib/prompt-agent"
 import type { AgentType, PromptDraft, PromptHandle } from "@/lib/types"
 import { randomUUID } from "@/lib/utils"
-import type { PromptOwner } from "@/lib/waiting-prompts"
+import type { PromptOwner, SentBefore } from "@/lib/waiting-prompts"
 import { useConversationSourceStore } from "@/stores/conversation-source-store"
 import {
   moveWaitingPrompts,
@@ -53,6 +53,9 @@ export interface QueuedMessage {
   /** On its way into the running turn, which hasn't answered yet: should the
    *  page go now, nobody knows whether it arrived. */
   steering?: boolean
+  /** It went to the backend before and came back. It goes under the same id
+   *  again: the first one may still be on its way there. */
+  sent?: SentBefore
 }
 
 /** Options for a queued row. */
@@ -60,10 +63,13 @@ export interface QueueItemOptions {
   adoptSendTimeMode?: boolean
   /** See {@link QueuedMessage.promptHandle}. */
   promptHandle?: PromptHandle | null
+  /** See {@link QueuedMessage.sent}. */
+  sent?: SentBefore
 }
 
-/** See `ConversationSource.unsettled`. */
-function isUnsettled(owner: PromptOwner): boolean {
+/** Whether nobody knows if a message took the conversation to another agent
+ *  (`ConversationSource.unsettled`): a card of its own asks the user. */
+export function isUnsettled(owner: PromptOwner | null): boolean {
   if (typeof owner !== "number") return false
   const { sources } = useConversationSourceStore.getState()
   return Boolean(sources[owner]?.unsettled)
@@ -80,6 +86,7 @@ function withDraft(
   const next = { ...fitToAgent(owner, item), draft }
   delete next.promptHandle
   delete next.steering
+  delete next.sent
   return next
 }
 
@@ -92,14 +99,15 @@ export interface UseMessageQueueReturn {
   ) => void
   /**
    * Put a draft back at the FRONT of the queue. Used when an auto-flushed item
-   * was dequeued, sent, and bounced (TurnBusyError): it must return to the head
-   * so it retries before items that were already behind it (FIFO preserved).
-   * A bounced held prompt comes back with its handle.
+   * was dequeued, sent, and bounced (TurnBusyError), or found its connection
+   * gone: it must return to the head so it retries before items that were
+   * already behind it (FIFO preserved). A bounced held prompt comes back with
+   * its handle.
    */
   requeueFront: (
     draft: PromptDraft,
     modeId: string | null,
-    opts?: { promptHandle?: PromptHandle | null }
+    opts?: Omit<QueueItemOptions, "adoptSendTimeMode">
   ) => void
   /** Takes the head out to be sent, as it goes to the agent the next message
    *  goes to. `undefined`: none, or none that may go out now. */
@@ -184,6 +192,7 @@ export function useMessageQueue(owner: PromptOwner): UseMessageQueueReturn {
         modeId,
         ...(opts?.adoptSendTimeMode ? { adoptSendTimeMode: true } : {}),
         ...(opts?.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+        ...(opts?.sent ? { sent: opts.sent } : {}),
       }
       commit([...current(), writtenNow(ownerRef.current, item)])
     },
@@ -194,13 +203,14 @@ export function useMessageQueue(owner: PromptOwner): UseMessageQueueReturn {
     (
       draft: PromptDraft,
       modeId: string | null,
-      opts?: { promptHandle?: PromptHandle | null }
+      opts?: Omit<QueueItemOptions, "adoptSendTimeMode">
     ) => {
       const item: QueuedMessage = {
         id: randomUUID(),
         draft,
         modeId,
         ...(opts?.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+        ...(opts?.sent ? { sent: opts.sent } : {}),
       }
       commit([writtenNow(ownerRef.current, item), ...current()])
     },
@@ -213,8 +223,7 @@ export function useMessageQueue(owner: PromptOwner): UseMessageQueueReturn {
     if (!head || head.steering) return undefined
     // The user has to say first whether the message before it arrived.
     if (isUnsettled(ownerRef.current)) return undefined
-    // Out of the storage before it is sent: a crash in between loses it
-    // rather than showing a message that went out as "Not sent".
+    // From here on its sender keeps it (`trackPromptSend`).
     commit(rest)
     return fitToAgent(ownerRef.current, head)
   }, [commit, current])

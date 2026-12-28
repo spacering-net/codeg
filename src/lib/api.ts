@@ -30,6 +30,12 @@ import { TurnBusyError, isTurnInProgressRejection } from "./turn-busy"
 import { asRewindRefusedError } from "./rewind-refused"
 import { asConnectionReplacedError } from "./connection-replaced"
 import { asConversationMovedError } from "./conversation-moved"
+import { isConnectionGoneError } from "./connection-teardown"
+import {
+  DeliveryUnknownError,
+  asDeliveryUnknownError,
+  isAnswerLost,
+} from "./prompt-delivery"
 import {
   admittedOrThrow,
   feedbackItemOrThrow,
@@ -526,6 +532,24 @@ export interface PromptRewindTarget {
   restoreFiles?: boolean
 }
 
+/** What the sender hears while its message waits for an answer, and how it
+ *  ends the waiting. */
+export interface PromptSendWatch {
+  /** Ends it: the message isn't sent again. It may have arrived all the same
+   *  (`acpPromptsSent`). A server that can't be asked about it was sent it once
+   *  anyway, and so was the page's own backend: there this does nothing. */
+  signal?: AbortSignal
+  /** Whether nobody waits any more: the message was settled another way, or
+   *  its conversation closed. What still comes back is no news then. */
+  isOver?: () => boolean
+  /** The server says nothing for a while (`true`), and then something again. */
+  onSilence?: (silent: boolean) => void
+  /** An older server, which keeps no record of messages: this one goes out
+   *  once, whatever becomes of the answer, and can't be asked about. Called
+   *  before it goes. */
+  onNoRecord?: () => void
+}
+
 /** What a prompt is sent with, besides its blocks. */
 interface PromptSendOptions {
   folderId?: number | null
@@ -534,6 +558,31 @@ interface PromptSendOptions {
   rewind?: PromptRewindTarget | null
   promptHandle?: PromptHandle | null
   continuesCutOff?: boolean
+  watch?: PromptSendWatch
+}
+
+/** Whether the page talks to its own backend, which always answers. */
+function hasOwnBackend(): boolean {
+  return isDesktop() && getActiveRemoteConnectionId() === null
+}
+
+/** How long a message whose answer got lost is sent again under its id. One
+ *  typed longer ago may no longer fit: after that it is only asked about
+ *  (`acpPromptsSent`). */
+const REPEAT_FOR_MS = 30 * 60_000
+/** What one ask waits. The server answers within 10 s, if only that the
+ *  message is still being sent: longer than this, and the answer is lost. */
+const MESSAGE_ANSWER_MS = 25_000
+/** A little longer than the server takes to answer. */
+const SILENCE_MS = 12_000
+
+/** For a call that is known to the server by an id: until it is answered. */
+function untilAnswered(): CallOptions & { repeatUntil: number } {
+  return {
+    untilAnswered: true,
+    timeoutMs: MESSAGE_ANSWER_MS,
+    repeatUntil: Date.now() + REPEAT_FOR_MS,
+  }
 }
 
 /**
@@ -545,6 +594,12 @@ interface PromptSendOptions {
  * while the conversation's last turn still waits to be continued
  * (`alreadyContinued` otherwise). Without a connection (`null`) the backend
  * opens the one the conversation goes on with, by its id.
+ *
+ * Over a network a message with a `clientMessageId` is sent again under it
+ * while no answer comes, which tells what became of it and never sends it
+ * twice. It then fails only by the server's word, or as unanswered
+ * (`isAnswerLost`) after half an hour. `call` is for a server that can't do
+ * that, and for the page's own backend: there it goes out once.
  */
 export async function acpPromptOutcome(
   connectionId: string | null,
@@ -552,9 +607,54 @@ export async function acpPromptOutcome(
   opts: PromptSendOptions = {},
   call?: CallOptions
 ): Promise<PromptSendOutcome> {
+  const { clientMessageId, watch } = opts
+  if (clientMessageId && !hasOwnBackend()) {
+    try {
+      return await sendUntilAnswered(connectionId, blocks, {
+        ...opts,
+        clientMessageId,
+      })
+    } catch (error) {
+      if (!isUnsupportedCommandError(error) || watch?.signal?.aborted) {
+        throw error
+      }
+      watch?.onNoRecord?.()
+    }
+  }
   return readPromptOutcome(
     await sendPrompt("acp_prompt", connectionId, blocks, opts, call)
   )
+}
+
+async function sendUntilAnswered(
+  connectionId: string | null,
+  blocks: PromptInputBlock[],
+  opts: PromptSendOptions & { clientMessageId: string }
+): Promise<PromptSendOutcome> {
+  const { onSilence, signal } = opts.watch ?? {}
+  const call = { ...untilAnswered(), signal }
+  for (;;) {
+    let silent = false
+    const silence = setTimeout(() => {
+      silent = true
+      onSilence?.(true)
+    }, SILENCE_MS)
+    let answer: PromptSendAnswer
+    try {
+      answer = await acpSendPrompt(connectionId, blocks, opts, call)
+    } finally {
+      // Ended without an answer, the wait for one goes on.
+      if (!signal?.aborted) {
+        clearTimeout(silence)
+        if (silent) onSilence?.(false)
+      }
+    }
+    if ("kind" in answer) return answer
+    if ("unknown" in answer) throw new DeliveryUnknownError()
+    if (Date.now() >= call.repeatUntil) {
+      throw new DOMException("The message is still being sent", "TimeoutError")
+    }
+  }
 }
 
 /** Send a prompt by `command`: its answer, unread. */
@@ -591,6 +691,7 @@ async function sendPrompt(
       asConversationMovedError(e) ??
       asConnectionReplacedError(e) ??
       asRewindRefusedError(e) ??
+      asDeliveryUnknownError(e) ??
       e
     )
   }
@@ -626,11 +727,13 @@ export async function acpSendPrompt(
 /** What is known of the messages with the client ids `ids`. Asking sends
  *  nothing. */
 export async function acpPromptsSent(
-  ids: string[]
+  ids: string[],
+  call?: CallOptions
 ): Promise<Record<string, PromptDelivery>> {
   return getTransport().call<Record<string, PromptDelivery>>(
     "acp_prompts_sent",
-    { ids }
+    { ids },
+    call
   )
 }
 
@@ -7341,15 +7444,18 @@ export async function setFeedbackSettings(
  * dropped. Uploaded payloads are stripped to their `file://` markers in every
  * HTTP-body mode, exactly like `acpPrompt`; the backend re-hydrates them.
  *
- * `requestId` (optional) names this note: submitted again under it, it goes in
- * once, and the answer is what became of it then, also after its turn's end.
+ * `requestId` (optional, a fresh one per press) names this note. Submitted
+ * again under it, it goes in once, and the answer is what became of it then,
+ * also after its turn's end: so an answer that got lost is asked for again.
+ * `turn` is aborted when another turn starts: a note that never arrived would
+ * go into that one, so from then on its answer stays lost.
  */
 export async function submitSessionFeedback(
   connectionId: string,
   text: string,
   blocks?: PromptInputBlock[] | null,
   requestId?: string,
-  call?: CallOptions
+  turn?: AbortSignal
 ): Promise<FeedbackItem> {
   return feedbackItemOrThrow(
     await submitSessionFeedbackOutcome(
@@ -7357,7 +7463,7 @@ export async function submitSessionFeedback(
       text,
       blocks,
       requestId,
-      call
+      turn
     )
   )
 }
@@ -7373,25 +7479,50 @@ export async function submitSessionFeedbackOutcome(
   text: string,
   blocks?: PromptInputBlock[] | null,
   requestId?: string,
-  call?: CallOptions
+  turn?: AbortSignal
 ): Promise<FeedbackSubmitOutcome> {
-  const raw = await getTransport().call<unknown>(
-    "submit_session_feedback",
-    {
-      connectionId,
-      text,
-      blocks:
-        blocks && blocks.length > 0
-          ? stripUploadedImagePayloads(
-              blocks,
-              !isDesktop() || getActiveRemoteConnectionId() !== null
-            )
-          : null,
-      ...(requestId ? { requestId } : {}),
-    },
-    call
+  const args = {
+    connectionId,
+    text,
+    blocks:
+      blocks && blocks.length > 0
+        ? stripUploadedImagePayloads(
+            blocks,
+            !isDesktop() || getActiveRemoteConnectionId() !== null
+          )
+        : null,
+    ...(requestId ? { requestId } : {}),
+  }
+  const submit = (options?: CallOptions) =>
+    getTransport().call<unknown>("submit_session_feedback", args, options)
+  return readFeedbackOutcome(
+    await submit().catch((error: unknown) => {
+      if (!requestId || hasOwnBackend() || !isAnswerLost(error)) throw error
+      return askWhatBecameOfIt(submit, error, turn)
+    })
   )
-  return readFeedbackOutcome(raw)
+}
+
+/** Submits a note again whose answer got `lost`, until there is one or its
+ *  turn isn't the running one any more. */
+async function askWhatBecameOfIt(
+  submit: (options: CallOptions) => Promise<unknown>,
+  lost: unknown,
+  turn: AbortSignal | undefined
+): Promise<unknown> {
+  const call = { ...untilAnswered(), signal: turn }
+  try {
+    await acpPromptsSent([], call)
+  } catch {
+    // An older server doesn't know the note by its id: it would go in twice.
+    throw lost
+  }
+  try {
+    return await submit(call)
+  } catch (error) {
+    // Codeg was started anew, and doesn't know what went in before.
+    throw turn?.aborted || isConnectionGoneError(error) ? lost : error
+  }
 }
 
 /**

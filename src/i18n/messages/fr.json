@@ -3621,7 +3621,8 @@
         "sendAgainLater": "Disponible dès que l’agent est prêt",
         "dismiss": "Ignorer",
         "putBack": "Remettre dans la zone de saisie",
-        "attachmentLost": "Une pièce jointe était trop volumineuse pour être conservée. Joignez-la de nouveau si le message en a besoin."
+        "attachmentLost": "Une pièce jointe était trop volumineuse pour être conservée. Joignez-la de nouveau si le message en a besoin.",
+        "waitingForAnswer": "En attente de connexion pour confirmer votre message."
       },
       "messageQueue": {
         "addToQueue": "Mettre en file",

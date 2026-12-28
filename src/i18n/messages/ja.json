@@ -3621,7 +3621,8 @@
         "sendAgainLater": "エージェントの準備ができると使えます",
         "dismiss": "閉じる",
         "putBack": "入力欄に戻す",
-        "attachmentLost": "添付ファイルが大きすぎるため保存できませんでした。必要な場合は、もう一度添付してください。"
+        "attachmentLost": "添付ファイルが大きすぎるため保存できませんでした。必要な場合は、もう一度添付してください。",
+        "waitingForAnswer": "接続が戻りしだい、メッセージが届いたか確認します。"
       },
       "messageQueue": {
         "addToQueue": "キューに追加",

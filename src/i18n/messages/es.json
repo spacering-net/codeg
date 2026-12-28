@@ -3621,7 +3621,8 @@
         "sendAgainLater": "Disponible cuando el agente esté listo",
         "dismiss": "Descartar",
         "putBack": "Devolver al cuadro de mensaje",
-        "attachmentLost": "Un archivo adjunto era demasiado grande para conservarlo. Vuelve a adjuntarlo si el mensaje lo necesita."
+        "attachmentLost": "Un archivo adjunto era demasiado grande para conservarlo. Vuelve a adjuntarlo si el mensaje lo necesita.",
+        "waitingForAnswer": "Esperando la conexión para confirmar tu mensaje."
       },
       "messageQueue": {
         "addToQueue": "Agregar a la cola",

@@ -4,6 +4,7 @@ import type {
   AgentEvent,
   Item,
   ItemId,
+  TurnId,
   TurnSummary,
 } from "@/lib/agent-contract"
 import type { InstanceId } from "@/lib/extensions/types.gen"
@@ -90,10 +91,10 @@ export interface ConversationRuntimeSession {
    * composer sent the prompt under (`MessageTurn.id`, the `clientMessageId`).
    */
   optimisticTurns: MessageTurn[]
-  /** Optimistic turns whose send never went out (no connection to send on by
-   *  the time it got there). They stay on screen; an edit does not wait on
-   *  them. */
-  unsentOptimisticIds?: string[]
+  /** The prompts that went out, but whose turns ended without them in the
+   *  transcript, by turn: shown above it until it has one. On their way no
+   *  more, they hold nothing up. */
+  leftOutPrompts?: ReadonlyMap<TurnId, Item>
 
   // Sync
   syncState: ConversationSyncState
@@ -244,9 +245,9 @@ export interface RuntimeActions {
    *  it down, and its text is back with the user. Its optimistic copy, or the
    *  `user_message` alone. */
   retractPrompt: (conversationId: number, opId: string) => void
-  /** Note that an optimistic turn's send never went out (see
-   *  `unsentOptimisticIds`). */
-  markOptimisticUnsent: (conversationId: number, id: string) => void
+  /** The message sent under `opId` went out, and the last turn, which was its
+   *  own, ended without it: from an optimistic prompt to a left-out one. */
+  settleLeftOutPrompt: (conversationId: number, opId: string) => void
   /** Drop the edited message (the `user_message` item `itemId`) and every
    *  item after it from the view: what its rewind cut from the agent's
    *  session, ahead of the `thread.truncate` that says so. Returns whether

@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { QueuedMessage } from "@/hooks/use-message-queue"
 import type { PromptInputBlock } from "@/lib/types"
+import {
+  isOnRecord,
+  sentBefore,
+  type UnsentPrompt,
+} from "@/lib/waiting-prompts"
 
 const backend = vi.hoisted(() => ({
   remote: null as number | null,
@@ -294,6 +299,86 @@ describe("what a page that is gone left", () => {
     await second.adoptLeftPrompts(55)
     expect(ids(second)).toEqual([])
     expect(listed(second, 55)).toHaveLength(1)
+  })
+})
+
+describe("a message that was on its way as its page went", () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const onItsWay = (sentAt: number) => ({
+    opId: "a",
+    draft: queuedMessage("a").draft,
+    modeId: null,
+    sentAt,
+    afterTurn: null,
+  })
+
+  it("is to be asked about, and is never sent by itself", async () => {
+    const sentAt = Date.now() - 1000
+    const first = await openPage()
+    first.noteSentPrompt(5, onItsWay(sentAt))
+    first.close()
+
+    const second = await openPage()
+    await second.adoptLeftPrompts(5)
+    expect(listed(second)).toMatchObject([
+      { opId: "a", delivery: "unconfirmed", sentAt, asking: true },
+    ])
+    const state = second.useUnsentPromptsStore.getState()
+    expect(second.selectQueued(state, 5)).toEqual([])
+    expect(second.selectSent(state, 5)).toEqual([])
+    second.close()
+
+    // The next page asks for itself.
+    const third = await openPage()
+    await third.adoptLeftPrompts(5)
+    expect(listed(third)).toMatchObject([{ opId: "a", sentAt, asking: true }])
+  })
+
+  it("belongs to its window as long as that one lives", async () => {
+    const first = await openPage()
+    first.noteSentPrompt(5, onItsWay(Date.now()))
+    const second = await openPage()
+    await adopt(second)
+    expect(ids(second)).toEqual([])
+  })
+
+  it("can't be asked about once the record of it is gone", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    const sentAt = Date.now()
+    const first = await openPage()
+    first.noteSentPrompt(5, onItsWay(sentAt))
+    // Another message saves the list again.
+    vi.setSystemTime(sentAt + 29 * DAY)
+    first.setQueuedPrompts(5, [queuedMessage("b")])
+    first.close()
+
+    vi.setSystemTime(sentAt + 31 * DAY)
+    const second = await openPage()
+    await second.adoptLeftPrompts(5)
+    expect(ids(second)).toEqual(["a", "b"])
+    expect(listed(second)[0].asking).toBeUndefined()
+    expect(isOnRecord(listed(second)[0])).toBe(false)
+  })
+
+  it("goes again under its id, unless nobody can say what became of it", () => {
+    const sentAt = Date.now()
+    const prompt: UnsentPrompt = {
+      opId: "a",
+      draft: queuedMessage("a").draft,
+      modeId: null,
+      delivery: "not_sent",
+      sentAt,
+      reason: null,
+    }
+    expect(sentBefore(prompt)).toEqual({ opId: "a", sentAt })
+    expect(sentBefore({ ...prompt, delivery: "unconfirmed" })).toEqual({
+      opId: "a",
+      sentAt,
+    })
+    expect(sentBefore({ ...prompt, delivery: "unknown" })).toBeUndefined()
+    expect(sentBefore({ ...prompt, sentAt: undefined })).toBeUndefined()
+    const old = sentAt - 31 * DAY
+    expect(sentBefore({ ...prompt, sentAt: old })).toBeUndefined()
   })
 })
 

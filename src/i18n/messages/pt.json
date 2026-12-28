@@ -3621,7 +3621,8 @@
         "sendAgainLater": "Disponível quando o agente estiver pronto",
         "dismiss": "Dispensar",
         "putBack": "Voltar para a caixa de mensagem",
-        "attachmentLost": "Um anexo era grande demais para ser guardado. Anexe-o de novo se a mensagem precisar dele."
+        "attachmentLost": "Um anexo era grande demais para ser guardado. Anexe-o de novo se a mensagem precisar dele.",
+        "waitingForAnswer": "Aguardando conexão para confirmar sua mensagem."
       },
       "messageQueue": {
         "addToQueue": "Adicionar à fila",

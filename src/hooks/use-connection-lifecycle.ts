@@ -11,6 +11,7 @@ import { notify } from "@/lib/notify"
 import { parseSourceError } from "@/lib/source-error"
 import {
   isConnectionBusy,
+  isConnectionGoneError,
   type ConnectionWork,
 } from "@/lib/connection-teardown"
 import { TurnBusyError } from "@/lib/turn-busy"
@@ -27,13 +28,15 @@ import {
   parseAgentInstanceId,
   type AgentInstanceId,
 } from "@/lib/agent-contract"
-import type { PromptRewindTarget } from "@/lib/api"
+import type { PromptRewindTarget, PromptSendWatch } from "@/lib/api"
+import { DeliveryUnknownError, isAnswerLost } from "@/lib/prompt-delivery"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
   agentOfNextMessage,
   refreshConversationSource,
 } from "@/stores/conversation-source-store"
 import { refreshSources } from "@/stores/sources-store"
+import { deliveryOnRecord, stopSending } from "@/stores/unsent-prompts-store"
 import {
   type AgentType,
   type PromptDraft,
@@ -110,10 +113,14 @@ export interface UseConnectionLifecycleReturn {
        */
       onRewindRefused?: (refusal: RewindRefusedError) => void
       /**
-       * Called when nothing was sent because there was no connection to send
-       * on (a reconnect removed it while the send waited for a setter).
+       * Called when the message certainly wasn't sent, as the connection it was
+       * for is gone: removed by a reconnect while the send waited for a setter,
+       * ended on the backend, or left by its conversation. It can go out once
+       * the conversation is open again. Not for a `rewind`, which fails.
        */
       onNotSent?: () => void
+      /** Called when the message went out. */
+      onAdmitted?: () => void
       /**
        * Called when the backend rejected the send because a turn was already
        * in flight (a second, concurrent prompt). The caller re-queues the
@@ -136,6 +143,7 @@ export interface UseConnectionLifecycleReturn {
       /** Called right before the prompt goes to the backend: a failure before
        *  that means it certainly never left. */
       onDispatch?: () => void
+      watch?: PromptSendWatch
       /** Send this held prompt's handle instead of `draft` (a queued row an
        *  extension already admitted; plan §7.3). */
       promptHandle?: PromptHandle | null
@@ -231,6 +239,23 @@ function refusedForSource(
     void refreshConversationSource(conversationId)
   }
   return true
+}
+
+/**
+ * Whether a message arrived whose sending was stopped before there was an
+ * answer. One that didn't is given back, like one that is stopped while the
+ * backend admits it.
+ */
+async function arrivedBeforeStop(
+  opId: string,
+  failure: unknown
+): Promise<true> {
+  const known = await deliveryOnRecord(opId)
+  if (known === "sent") return true
+  if (known === "not_sent") {
+    throw new PromptDeniedError({ reason: "", cancelled: true })
+  }
+  throw known === "unknown" ? new DeliveryUnknownError() : failure
 }
 
 export function useConnectionLifecycle({
@@ -666,10 +691,12 @@ export function useConnectionLifecycle({
         rewind?: PromptRewindTarget | null
         onRewindRefused?: (refusal: RewindRefusedError) => void
         onNotSent?: () => void
+        onAdmitted?: () => void
         onTurnInProgress?: () => void
         onSendFailed?: (error: unknown) => void
         showsSendFailure?: boolean
         onDispatch?: () => void
+        watch?: PromptSendWatch
         promptHandle?: PromptHandle | null
         onRerouted?: (held: HeldPrompt) => void
         onPromptDenied?: (error: PromptDeniedError) => void
@@ -683,10 +710,21 @@ export function useConnectionLifecycle({
       // Counted from when the prompt goes to the backend, not while it waits
       // for a mode or option change: a stop before then would not reach it.
       let dispatched = false
+      const isOver = () => opts?.watch?.isOver?.() ?? false
       const onDispatch = () => {
+        // Its conversation was closed before it could go.
+        if (isOver()) throw new DOMException("Not waited for", "AbortError")
         dispatched = true
         opts?.onDispatch?.()
         setSendsInFlight((count) => count + 1)
+      }
+      let olderServer = false
+      const watch: PromptSendWatch = {
+        ...opts?.watch,
+        onNoRecord: () => {
+          olderServer = true
+          opts?.watch?.onNoRecord?.()
+        },
       }
       // Returned (handled: it never rejects) so a draft's first send can hold
       // its selector lock until the prompt was acknowledged or failed.
@@ -709,14 +747,36 @@ export function useConnectionLifecycle({
           const send = {
             ...opts,
             onDispatch,
+            watch,
             ...(goesTo ? { goesTo, workingDir } : {}),
           }
-          if (!(await sendPrompt(draft.blocks, send))) opts?.onNotSent?.()
+          let went: boolean
+          try {
+            went = await sendPrompt(draft.blocks, send)
+          } catch (failure) {
+            const opId = opts?.clientMessageId
+            const stopped = opts?.watch?.signal?.aborted && !isOver()
+            if (!stopped || !opId || !isAnswerLost(failure)) throw failure
+            went = await arrivedBeforeStop(opId, failure)
+          }
+          if (isOver()) return
+          if (went) opts?.onAdmitted?.()
+          else opts?.onNotSent?.()
         } finally {
           // Answered (sent, held, refused or failed): no longer admitting.
           if (dispatched) setSendsInFlight((count) => Math.max(0, count - 1))
         }
       })().catch((failure: unknown) => {
+        if (isOver()) return
+        const connectionLeft =
+          failure instanceof ConnectionReplacedError ||
+          isConnectionGoneError(failure)
+        // Only a server that knows a message by its id is sent one again.
+        const sendsAgain = !olderServer && !opts?.rewind
+        if (connectionLeft && sendsAgain && opts?.onNotSent) {
+          opts.onNotSent()
+          return
+        }
         // Where the conversation went on, nothing is connected any more.
         const e =
           failure instanceof ConnectionReplacedError
@@ -815,6 +875,8 @@ export function useConnectionLifecycle({
     connCancel().catch((e: unknown) =>
       console.error("[ConnLifecycle] cancel:", e)
     )
+    const id = conversationIdRef.current
+    if (id !== undefined) stopSending(id)
   }, [connCancel])
 
   const handleSetConfigOption = useCallback(

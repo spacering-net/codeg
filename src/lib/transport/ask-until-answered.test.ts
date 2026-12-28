@@ -132,6 +132,23 @@ describe("askUntilAnswered", () => {
     await expect(answer).resolves.toBe("started all the same")
   })
 
+  it("asks no more once its time is over, also after a sleep", async () => {
+    const ask = asker().mockRejectedValue(LOST)
+    const answer = askUntilAnswered(ask, link, {
+      timeoutMs: 20_000,
+      repeatUntil: Date.now() + 10_000,
+    }).catch((error: unknown) => error)
+    await pass(1_000)
+    expect(ask).toHaveBeenCalledTimes(2)
+
+    // The device slept: the clock went on, the timers did not.
+    vi.setSystemTime(Date.now() + 3_600_000)
+    window.dispatchEvent(new Event("online"))
+
+    expect(await answer).toBe(LOST)
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
   it("does not go on over a transport that was let go of", async () => {
     closed = true
     const ask = asker().mockRejectedValue(LOST)

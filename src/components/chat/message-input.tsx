@@ -582,6 +582,7 @@ export function MessageInput({
 }: MessageInputProps) {
   const t = useTranslations("Folder.chat.messageInput")
   const tExt = useTranslations("extensions.X3")
+  const tNote = useTranslations("LiveFeedback")
   const tQueue = useTranslations("Folder.chat.messageQueue")
   // Kept as a separate binding from `t` so its call sites — exclusively
   // upload / attachment toasts — read as a single coherent group when
@@ -2285,16 +2286,17 @@ export function MessageInput({
   // the agent reads on its next check (the copy is keyed on `steerChannel` so
   // neither overpromises). Awaited, unlike the synchronous send/enqueue
   // paths: the draft clears ONLY once the backend confirms the note was
-  // recorded — a turn-end race falls back to the queue (the note is never
-  // lost), any other failure keeps the draft for retry. A draft that holds
+  // recorded. One whose turn is over by then stays, as after any failure: it
+  // was written for that turn, and the user says what becomes of it. Only what
+  // the backend holds as a prompt by then goes to the queue. A draft that holds
   // more than plain text (image attachments, file badges) steers as its full
   // block list — the same encoding a normal send uses, which the native wire
   // carries verbatim — with the display text as the recorded note; nothing is
   // silently stripped. Only the native wire takes blocks: the pull path
-  // rejects them as `NoActiveTurn`, which lands on the same enqueue fallback,
-  // so an attachment on a pull session goes to the queue whole. Unsettled
-  // uploads are gated here exactly like `handleSend` (no server-side uri to
-  // hydrate from yet), since the enqueue fallback below bypasses its gate.
+  // rejects them as `NoActiveTurn` though the turn runs, so an attachment on a
+  // pull session goes to the queue whole. Unsettled uploads are gated here
+  // exactly like `handleSend` (no server-side uri to hydrate from yet), since
+  // the enqueue fallback below bypasses its gate.
   const [steering, setSteering] = useState(false)
   const steerDraft = useCallback(async () => {
     if (!onSteer) return
@@ -2349,8 +2351,12 @@ export function MessageInput({
           toast.error(tExt("steerDenied"), { description: err.reason })
         }
       } else if (isNoActiveTurnRejection(err)) {
-        // The turn ended in the race window — reroute through the queue.
-        enqueueInstead(heldPromptOf(err))
+        const held = heldPromptOf(err)
+        if (held || (payload.blocks && steerChannel === "pull")) {
+          enqueueInstead(held)
+        } else {
+          toast.info(tNote("turnEnded"))
+        }
       } else {
         toast.error(
           t(steerChannel === "pull" ? "steerNoteFailed" : "steerFailed"),
@@ -2371,6 +2377,7 @@ export function MessageInput({
     steerChannel,
     t,
     tExt,
+    tNote,
   ])
   const turnsEndedRef = useRef(0)
   useLayoutEffect(() => {
@@ -2385,11 +2392,10 @@ export function MessageInput({
         return
       }
       // The turn it was for ended while the text was awaited, and another may
-      // be running: queued, as when the backend finds the turn over.
-      sendDraft()
-      toast.info(t("steerQueuedInstead"))
+      // be running: it stays, as when the backend finds the turn over.
+      toast.info(tNote("turnEnded"))
     })
-  }, [steering, linkDown, sendAfterDictation, steerDraft, sendDraft, t])
+  }, [steering, linkDown, sendAfterDictation, steerDraft, tNote])
 
   // Navigation/confirm/escape keys for the `/` (commands) and `$` (Codex skills)
   // runtime menu, routed from inside the editor (RichComposer.onExternalMenuKeyDown)

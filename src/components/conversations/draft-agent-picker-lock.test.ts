@@ -77,7 +77,8 @@ describe("ConversationTabView agent picker", () => {
     )
   })
 
-  it("sends a message again from the front of the queue, for the agent it was for", () => {
+  // That it goes ahead of the others there: `unsent-prompts.test.tsx`.
+  it("sends a message again from the queue, or by itself where that waits for it", () => {
     const outcome = panel.slice(panel.indexOf("const sendOutcome = "))
     // Noted as it is sent, not as it is refused.
     expect(outcome).toMatch(
@@ -89,7 +90,7 @@ describe("ConversationTabView agent picker", () => {
     expect(again).toMatch(/if \(!mountedRef\.current\) \{\s+giveUp\(\)/)
     // A stopped conversation's queue waits for this very message.
     expect(again).toMatch(/\} else if \(stopHolds\) \{[\s\S]*?setTimeout\(/)
-    expect(again).toMatch(/\} else \{[^}]*mqRequeueFront\(draft, /)
+    expect(again).toMatch(/\} else \{[^}]*requeue\(draft, promptHandle\)/)
   })
 
   it("ignores a pick once the tab is bound, whatever the picker shows", () => {

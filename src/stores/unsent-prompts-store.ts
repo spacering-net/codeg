@@ -2,10 +2,12 @@ import { create } from "zustand"
 
 import type { QueuedMessage } from "@/hooks/use-message-queue"
 import type { TurnId } from "@/lib/agent-contract"
-import { extractAppCommandError } from "@/lib/app-error"
-import type { AgentType, PromptDraft } from "@/lib/types"
+import { acpPromptsSent } from "@/lib/api"
+import { asDeliveryUnknownError, isAnswerLost } from "@/lib/prompt-delivery"
+import type { AgentType, PromptDelivery, PromptDraft } from "@/lib/types"
 import {
   forgetWaitingPrompts,
+  isOnRecord,
   saveWaitingPrompts,
   takeLeftPrompts,
   type PromptOwner,
@@ -19,15 +21,17 @@ import { composerAgentOf } from "@/stores/conversation-source-store"
 export type { UnsentDelivery, UnsentPrompt } from "@/lib/waiting-prompts"
 
 // The messages waiting to reach the agent, by conversation (or by draft tab,
-// for a chat that has none yet): the ones queued to go when it is free, and
-// the ones that didn't go through, which the composer lists as "Not sent"
-// until the user sends them again or drops them. Nothing here sends anything.
+// for a chat that has none yet): the ones queued to go when it is free, the
+// ones on their way, and the ones that didn't go through, which the composer
+// lists as "Not sent" until the user sends them again or drops them. Nothing
+// here sends anything.
 //
-// Both are stored as they change (`waiting-prompts.ts`). What a page that is
+// All are stored as they change (`waiting-prompts.ts`). What a page that is
 // gone left there comes back as "Not sent", never into the queue: by now the
-// message may no longer fit.
+// message may no longer fit. The backend is asked about one that was on its
+// way (`askAboutPrompt`).
 
-/** A message handed to the backend, watched until the transcript holds it. */
+/** A message handed to the backend, watched until its turn went well. */
 export interface SentPrompt {
   opId: string
   draft: PromptDraft
@@ -36,9 +40,28 @@ export interface SentPrompt {
   agent?: AgentType
   /** See `UnsentPrompt.held`. */
   held?: boolean
+  /** See `UnsentPrompt.sentAt`. */
+  sentAt?: number
+  /** It hasn't gone to the backend yet: the conversation is being created, or
+   *  a setting made first. */
+  starting?: boolean
+  /** Should the page go now, something else brings it back: an edited message
+   *  (`sent-edits.ts`), or one that goes on with a cut-off turn, which is
+   *  offered again. */
+  unstored?: boolean
+  /** The server has said nothing for a while. */
+  silent?: boolean
+  /** The backend said that it went out. */
+  admitted?: boolean
+  /** The connection whose transcript was shown when it went, and the last
+   *  user message in it. */
+  connectionId?: string | null
+  afterMessage?: string | null
   /** The conversation's latest turn when it went: only a later one can be
    *  the turn it started. */
   afterTurn: TurnId | null
+  /** Ends the send, which otherwise repeats until it is answered. */
+  sending?: AbortController
 }
 
 type ByOwner<V> = Readonly<Record<PromptOwner, V>>
@@ -59,6 +82,22 @@ export const useUnsentPromptsStore = create<UnsentPromptsStore>(() => ({
   queued: {},
   editing: {},
 }))
+
+// A send ends with its message's place among the ones on their way, whatever
+// took it from there: it would go out again under an id that is settled.
+useUnsentPromptsStore.subscribe((next, previous) => {
+  if (next.sent === previous.sent) return
+  const going = new Set(allSends(next))
+  for (const sending of allSends(previous)) {
+    if (!going.has(sending)) sending?.abort()
+  }
+})
+
+function allSends({ sent }: UnsentPromptsStore) {
+  return Object.values(sent).flatMap((prompts: readonly SentPrompt[]) =>
+    prompts.map((prompt) => prompt.sending)
+  )
+}
 
 const NO_UNSENT: readonly UnsentPrompt[] = []
 const NO_SENT: readonly SentPrompt[] = []
@@ -96,6 +135,21 @@ export function hasWaitingPrompts(owner: PromptOwner): boolean {
   )
 }
 
+/** Whether a message of `owner`'s is out without an answer: what is written
+ *  meanwhile goes behind it. */
+export function hasUnansweredPrompt(owner: PromptOwner): boolean {
+  return selectSent(useUnsentPromptsStore.getState(), owner).some(
+    (prompt) => prompt.sentAt !== undefined && !prompt.admitted
+  )
+}
+
+/** Whether `prompt` is still on its way, as far as anybody has said. */
+function isUnanswered(
+  prompt: Pick<SentPrompt, "admitted" | "sentAt" | "starting">
+): boolean {
+  return !prompt.admitted && (prompt.starting === true || isOnRecord(prompt))
+}
+
 function withValue<V>(
   all: ByOwner<V>,
   owner: PromptOwner,
@@ -119,26 +173,57 @@ function withList<L extends readonly unknown[]>(
  *  message the agent turned out to be busy for, joins the "Not sent" ones. */
 const setAside = new Set<PromptOwner>()
 
+/** Conversations that are gone: what still comes back for them is dropped. */
+const deleted = new Set<PromptOwner>()
+
 /** A queued message as the "not sent" list shows it. */
 function asUnsent(item: QueuedMessage): UnsentPrompt {
+  // On its way into the running turn it is known by its row alone.
+  const before = item.steering ? undefined : item.sent
   return {
     opId: item.id,
     draft: item.draft,
     modeId: item.modeId,
-    delivery: item.steering ? "unconfirmed" : "not_sent",
+    delivery: item.steering || before ? "unconfirmed" : "not_sent",
     reason: null,
     ...(item.agent ? { agent: item.agent } : {}),
     ...(item.promptHandle ? { held: true } : {}),
+    ...(before ? { ...before, asking: true } : {}),
   }
+}
+
+/** A message on its way as a page that takes it over finds it. One that went
+ *  to a backend nobody can ask leaves nothing: it usually arrived. */
+function leftOnItsWay(sent: SentPrompt): UnsentPrompt[] {
+  const { opId, draft, modeId, agent, held, sentAt } = sent
+  if (sent.unstored || (!sent.starting && sentAt === undefined)) return []
+  return [
+    {
+      opId,
+      draft,
+      modeId,
+      agent,
+      held,
+      sentAt,
+      delivery: sentAt === undefined ? "not_sent" : "unconfirmed",
+      reason: null,
+    },
+  ]
 }
 
 /** Stores what waits for `owner`. False when it didn't all fit. */
 function keep(owner: PromptOwner): boolean {
   const state = useUnsentPromptsStore.getState()
-  return saveWaitingPrompts(owner, [
+  // One that came back from its way is stored as what it is now.
+  const rows = new Map<string, UnsentPrompt>()
+  for (const row of [
+    ...selectSent(state, owner).flatMap(leftOnItsWay),
     ...selectUnsent(state, owner),
     ...selectQueued(state, owner).map(asUnsent),
-  ])
+  ]) {
+    rows.set(row.opId, { ...row, asking: undefined })
+  }
+  return saveWaitingPrompts(owner, [...rows.values()])
 }
 
 /** `prompt` with the agent it is written for: the one its conversation's
@@ -152,24 +237,63 @@ export function writtenNow<P extends { agent?: AgentType }>(
   return agent === null ? prompt : { ...prompt, agent }
 }
 
-/** `prompt` is on its way to the backend. */
+/** `prompt` is on its way to the backend, or about to be. */
 export function noteSentPrompt(owner: PromptOwner, prompt: SentPrompt): void {
+  useUnsentPromptsStore.setState((state) => {
+    const sent = selectSent(state, owner)
+    const before = sent.find((other) => other.opId === prompt.opId)
+    return {
+      sent: withList(state.sent, owner, [
+        ...sent.filter((other) => other !== before),
+        writtenNow(owner, { ...prompt, agent: prompt.agent ?? before?.agent }),
+      ]),
+    }
+  })
+  keep(owner)
+}
+
+/** What is news of a message on its way. */
+export function updateSentPrompt(
+  owner: PromptOwner,
+  opId: string,
+  news: Pick<Partial<SentPrompt>, "admitted" | "sentAt" | "silent">
+): void {
+  const sent = selectSent(useUnsentPromptsStore.getState(), owner)
+  if (!sent.some((prompt) => prompt.opId === opId)) return
   useUnsentPromptsStore.setState((state) => ({
-    sent: withList(state.sent, owner, [
-      ...selectSent(state, owner).filter((other) => other.opId !== prompt.opId),
-      writtenNow(owner, prompt),
-    ]),
+    sent: withList(
+      state.sent,
+      owner,
+      sent.map((prompt) =>
+        prompt.opId === opId ? { ...prompt, ...news } : prompt
+      )
+    ),
   }))
+  if ("sentAt" in news) keep(owner)
+}
+
+function dropSentPrompt(owner: PromptOwner, opId: string): boolean {
+  const sent = selectSent(useUnsentPromptsStore.getState(), owner)
+  const left = sent.filter((prompt) => prompt.opId !== opId)
+  if (left.length === sent.length) return false
+  useUnsentPromptsStore.setState((state) => ({
+    sent: withList(state.sent, owner, left),
+  }))
+  return true
 }
 
 /** Stops watching a sent message: it arrived, or its sender settled it. */
 export function settleSentPrompt(owner: PromptOwner, opId: string): void {
-  useUnsentPromptsStore.setState((state) => {
-    const sent = selectSent(state, owner)
-    const left = sent.filter((prompt) => prompt.opId !== opId)
-    if (left.length === sent.length) return state
-    return { sent: withList(state.sent, owner, left) }
-  })
+  if (dropSentPrompt(owner, opId)) keep(owner)
+}
+
+/** Stop was pressed: a message of `owner`'s that is out without an answer isn't
+ *  sent again. Its sender asks what became of it. */
+export function stopSending(owner: PromptOwner): void {
+  const sent = selectSent(useUnsentPromptsStore.getState(), owner)
+  for (const prompt of sent) {
+    if (!prompt.starting && !prompt.admitted) prompt.sending?.abort()
+  }
 }
 
 /** Lists `prompt` as not sent, and stops watching it. */
@@ -177,12 +301,14 @@ export function addUnsentPrompt(
   owner: PromptOwner,
   prompt: UnsentPrompt
 ): void {
+  if (deleted.has(owner)) return
   const sent = selectSent(useUnsentPromptsStore.getState(), owner).find(
     (other) => other.opId === prompt.opId
   )
   const agent = prompt.agent ?? sent?.agent
   const listed = writtenNow(owner, agent ? { ...prompt, agent } : prompt)
-  settleSentPrompt(owner, prompt.opId)
+  dropSentPrompt(owner, prompt.opId)
+  asked.delete(prompt.opId)
   useUnsentPromptsStore.setState((state) => ({
     unsent: withList(state.unsent, owner, [
       ...selectUnsent(state, owner).filter(
@@ -204,6 +330,104 @@ export function removeUnsentPrompt(owner: PromptOwner, opId: string): void {
   })
   keep(owner)
 }
+
+// ── What became of them ─────────────────────────────────────────────────────
+
+/** How long a message isn't shown as "may not have arrived" for the answer. */
+const ANSWER_DUE_MS = 5_000
+/** Between two questions about a message that is still being sent. */
+const STILL_SENDING_MS = 3_000
+
+/** The listed messages the backend was asked about. One whose question failed
+ *  stays here until it is listed anew: asking on would fail as well. */
+const asked = new Set<string>()
+
+/**
+ * What became of a message, by the backend's record of it once it is no longer
+ * being sent. Asked until there is an answer; asking sends nothing. `sent` is
+ * the last word, whatever the conversation shows. A `not_sent` one goes again
+ * under its id, and so does one that couldn't be asked about, which stays as
+ * it was: `unconfirmed`. Only an `unknown` one goes again as a new message.
+ */
+export async function deliveryOnRecord(
+  opId: string
+): Promise<UnsentDelivery | "sent"> {
+  for (;;) {
+    let known: PromptDelivery | undefined
+    try {
+      known = (await acpPromptsSent([opId], { untilAnswered: true }))[opId]
+    } catch {
+      return "unconfirmed"
+    }
+    if (known === "sent") return "sent"
+    if (known === "notSent") return "not_sent"
+    if (known !== "sending") return "unknown"
+    await new Promise((resolve) => setTimeout(resolve, STILL_SENDING_MS))
+  }
+}
+
+function updateUnsentPrompt(
+  owner: PromptOwner,
+  opId: string,
+  news: Partial<UnsentPrompt>
+): void {
+  useUnsentPromptsStore.setState((state) => ({
+    unsent: withList(
+      state.unsent,
+      owner,
+      selectUnsent(state, owner).map((prompt) =>
+        prompt.opId === opId ? { ...prompt, ...news } : prompt
+      )
+    ),
+  }))
+  keep(owner)
+}
+
+/**
+ * Asks what became of a listed message, and has the list say that: it leaves
+ * when it was sent after all. Answers what it found out; `null` when the
+ * question is out already, or the message is no longer listed.
+ */
+export async function askAboutPrompt(
+  owner: PromptOwner,
+  opId: string
+): Promise<UnsentDelivery | "sent" | null> {
+  if (asked.has(opId)) return null
+  asked.add(opId)
+  const isListed = () =>
+    selectUnsent(useUnsentPromptsStore.getState(), owner).some(
+      (prompt) => prompt.opId === opId
+    )
+  const due = setTimeout(() => {
+    if (isListed()) updateUnsentPrompt(owner, opId, { asking: false })
+  }, ANSWER_DUE_MS)
+  const known = await deliveryOnRecord(opId)
+  clearTimeout(due)
+  if (known !== "unconfirmed") asked.delete(opId)
+  if (!isListed()) return null
+  if (known === "sent") removeUnsentPrompt(owner, opId)
+  else updateUnsentPrompt(owner, opId, { delivery: known, asking: false })
+  return known
+}
+
+/** `prompt` as it is shown while the backend is asked about it, which it is
+ *  once a view lists it (`useUnsentPrompts`). */
+function toBeAsked(prompt: UnsentPrompt): UnsentPrompt {
+  return { ...prompt, delivery: "unconfirmed", asking: true }
+}
+
+/** Asks once more about what nobody could say anything of: the user may have
+ *  settled since, here or elsewhere, whether the message that took the
+ *  conversation to another agent went out. */
+export function askAnew(owner: PromptOwner): void {
+  const unsent = selectUnsent(useUnsentPromptsStore.getState(), owner)
+  for (const prompt of unsent) {
+    if (prompt.delivery !== "unknown" || !isOnRecord(prompt)) continue
+    updateUnsentPrompt(owner, prompt.opId, toBeAsked(prompt))
+  }
+}
+
+// ── The queue ───────────────────────────────────────────────────────────────
 
 export function setQueuedPrompts(
   owner: PromptOwner,
@@ -238,11 +462,18 @@ export function setEditedPrompt(
 }
 
 /** `owner`'s last tab closed. Its queue doesn't start again by itself when
- *  the conversation is next opened: the messages wait as "Not sent". */
+ *  the conversation is next opened: the messages wait as "Not sent". Nor does
+ *  one go on being sent that nothing was heard of: it is asked about then. */
 export function setQueueAside(owner: PromptOwner): void {
   setAside.add(owner)
   setEditedPrompt(owner, null)
-  const queued = selectQueued(useUnsentPromptsStore.getState(), owner)
+  const state = useUnsentPromptsStore.getState()
+  for (const prompt of selectSent(state, owner).filter(isUnanswered)) {
+    const [left] = leftOnItsWay(prompt)
+    if (!left) settleSentPrompt(owner, prompt.opId)
+    else addUnsentPrompt(owner, isOnRecord(left) ? toBeAsked(left) : left)
+  }
+  const queued = selectQueued(state, owner)
   if (queued.length > 0) setQueuedPrompts(owner, queued)
 }
 
@@ -276,14 +507,18 @@ export function moveWaitingPrompts(
 }
 
 /** Lists what pages that are gone left for `owner` (`useUnsentPrompts`, when
- *  a view of it opens). */
+ *  a view of it opens, which also asks about those that were on their way). */
 export function adoptLeftPrompts(owner: PromptOwner): Promise<void> {
   return takeLeftPrompts(owner, (left) => {
     useUnsentPromptsStore.setState((state) => {
       const listed = selectUnsent(state, owner)
-      const added = left.filter(
-        (prompt) => !listed.some((other) => other.opId === prompt.opId)
-      )
+      const added = left
+        .filter((prompt) => !listed.some(({ opId }) => opId === prompt.opId))
+        .map((prompt) =>
+          prompt.delivery !== "not_sent" && isOnRecord(prompt)
+            ? toBeAsked(prompt)
+            : prompt
+        )
       if (added.length === 0) return state
       return { unsent: withList(state.unsent, owner, [...added, ...listed]) }
     })
@@ -301,14 +536,20 @@ export function forgetPrompts(owner: PromptOwner): void {
     editing: withValue(state.editing, owner, null),
   }))
   // A draft is one page's, even where two browser tabs restored the same.
-  if (typeof owner === "number") forgetWaitingPrompts(owner)
-  else keep(owner)
+  if (typeof owner === "number") {
+    deleted.add(owner)
+    forgetWaitingPrompts(owner)
+  } else {
+    keep(owner)
+  }
 }
 
 /** Conversation ids are one backend's. What is stored stays: it is kept by
  *  backend. */
 export function resetUnsentPrompts(): void {
   setAside.clear()
+  deleted.clear()
+  asked.clear()
   useUnsentPromptsStore.setState({
     unsent: {},
     sent: {},
@@ -321,64 +562,109 @@ registerBackendScopedStoreReset(resetUnsentPrompts)
 /**
  * How a failed send call is told. A refusal, or a failure before the call
  * went out, means the message never reached the agent. A call that went out
- * and whose answer was lost on the way (the link dropped, a timeout) means
- * nobody knows.
+ * and whose answer was lost on the way (the link dropped, a timeout) says
+ * nothing.
  */
 export function deliveryOfFailedSend(
   error: unknown,
   dispatched: boolean
 ): UnsentDelivery {
   if (!dispatched) return "not_sent"
-  const appError = extractAppCommandError(error)
-  if (appError?.code === "network_error") {
-    // Also what an error reply without a body of its own reads as (a proxy's
-    // 413): the server turned the request down.
-    return /^HTTP 4\d\d$/.test(appError.message) ? "not_sent" : "unconfirmed"
+  if (asDeliveryUnknownError(error)) return "unknown"
+  return isAnswerLost(error) ? "unconfirmed" : "not_sent"
+}
+
+type Transcript = NonNullable<ConversationRuntimeSession["transcript"]>
+type Turn = Transcript["turns"][number]
+
+function lastMessage(transcript: Transcript | null | undefined) {
+  const items = transcript?.items ?? []
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
+    if (item.type === "user_message") return item
   }
-  // `fetch` rejects with these when it got no answer.
-  if (error instanceof TypeError) return "unconfirmed"
-  return error instanceof Error &&
-    (error.name === "AbortError" || error.name === "TimeoutError")
-    ? "unconfirmed"
-    : "not_sent"
+  return null
+}
+
+/** The turn of the message sent under `opId`, if the transcript has it. */
+function turnOfPrompt(transcript: Transcript, opId: string): Turn | null {
+  // From the end: that is where a message on its way is.
+  for (let i = transcript.items.length - 1; i >= 0; i--) {
+    const item = transcript.items[i]
+    if (item.type !== "user_message" || item.op_id !== opId) continue
+    return transcript.turns.find((t) => t.turn_id === item.turn_id) ?? null
+  }
+  return null
+}
+
+function endedBadly(turn: Turn): boolean {
+  return Boolean(turn.failure) || turn.stop_reason === "cancelled"
 }
 
 /**
  * What the transcript says of a sent message. The backend reports a prompt
- * the agent refused, or lost, only as a turn that failed without the message
- * in it, and one stopped before the agent took it as a cancelled turn without
- * it:
- *  - `settled`: no longer pending here — it arrived, or was rolled back;
- *  - `waiting`: nothing to say yet;
- *  - anything else: that turn ended without it, and its failure if it had one.
+ * the agent refused, or lost, as a turn that failed, and one stopped before
+ * the agent took it as a cancelled turn, mostly without the message in it:
+ *  - `settled`: no longer pending here: it arrived, or was rolled back;
+ *  - `waiting`: nothing to say yet, or its sender hasn't been answered and it
+ *    isn't shown;
+ *  - `moved`: it went out, and the conversation has another connection since
+ *    (Codeg was started anew, or another agent took over), which doesn't show
+ *    it so far;
+ *  - `recorded`: the same, and a newer message is there without the id it was
+ *    sent under, as a history has none;
+ *  - anything else: its turn ended badly, for the reason given. Where the
+ *    transcript has the message all the same, only the backend's record says
+ *    whether the agent took it (`deliveryOnRecord`).
  */
 export function sentPromptVerdict(
-  session: ConversationRuntimeSession | undefined,
-  sent: Pick<SentPrompt, "opId" | "afterTurn">
-): "waiting" | "settled" | { reason: string | null } {
+  session: ConversationRuntimeSession | null | undefined,
+  sent: Omit<SentPrompt, "draft" | "modeId">
+): "waiting" | "settled" | "moved" | "recorded" | { reason: string | null } {
   if (!session) return "waiting"
+  const { transcript } = session
   if (!session.optimisticTurns.some((turn) => turn.id === sent.opId)) {
-    return "settled"
+    const turn =
+      transcript && isOnRecord(sent)
+        ? turnOfPrompt(transcript, sent.opId)
+        : null
+    if (!turn) return isUnanswered(sent) ? "waiting" : "settled"
+    if (!turn.stop_reason) return "waiting"
+    return endedBadly(turn)
+      ? { reason: turn.failure?.message ?? null }
+      : "settled"
   }
-  const transcript = session.transcript
-  const turn = transcript?.turns[transcript.turns.length - 1]
-  if (!transcript || !turn || turn.turn_id === sent.afterTurn) return "waiting"
+  if (!transcript) return "waiting"
+  const turn = transcript.turns[transcript.turns.length - 1]
+  if (turn && !turn.stop_reason) return "waiting"
   if (
-    turn.origin === "agent" ||
-    !turn.stop_reason ||
-    (!turn.failure && turn.stop_reason !== "cancelled")
+    turn &&
+    turn.turn_id !== sent.afterTurn &&
+    turn.origin !== "agent" &&
+    endedBadly(turn) &&
+    !transcript.items.some(
+      (item) => item.type === "user_message" && item.turn_id === turn.turn_id
+    )
+  ) {
+    return { reason: turn.failure?.message ?? null }
+  }
+  if (
+    !sent.admitted ||
+    !isOnRecord(sent) ||
+    !sent.connectionId ||
+    transcript.connectionId === sent.connectionId
   ) {
     return "waiting"
   }
-  const holdsMessage = transcript.items.some(
-    (item) => item.type === "user_message" && item.turn_id === turn.turn_id
-  )
-  return holdsMessage ? "waiting" : { reason: turn.failure?.message ?? null }
+  const last = lastMessage(transcript)
+  return last && !last.op_id && last.id !== sent.afterMessage
+    ? "recorded"
+    : "moved"
 }
 
 /** Whether the transcript holds the message sent under `opId`. */
 export function transcriptHoldsPrompt(
-  session: ConversationRuntimeSession | undefined,
+  session: ConversationRuntimeSession | null | undefined,
   opId: string
 ): boolean {
   return (session?.transcript?.items ?? []).some(
@@ -386,9 +672,16 @@ export function transcriptHoldsPrompt(
   )
 }
 
+/** The conversation's last user message as the runtime session shows it. */
+export function lastMessageOf(
+  session: ConversationRuntimeSession | null | undefined
+): string | null {
+  return lastMessage(session?.transcript)?.id ?? null
+}
+
 /** The conversation's latest turn as the runtime session shows it. */
 export function latestTurnOf(
-  session: ConversationRuntimeSession | undefined
+  session: ConversationRuntimeSession | null | undefined
 ): TurnId | null {
   const turns = session?.transcript?.turns
   return turns?.[turns.length - 1]?.turn_id ?? null

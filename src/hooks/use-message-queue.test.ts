@@ -189,6 +189,38 @@ describe("a message under way when its tab closes", () => {
   })
 })
 
+describe("a message that came back from its way", () => {
+  const sent = { opId: "op-1", sentAt: Date.now() }
+
+  it("goes again at the front, under the same id", () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => {
+      result.current.enqueue(draft("B"), null)
+      result.current.requeueFront(draft("A"), "plan", { sent })
+    })
+    expect(texts(result.current.queue)).toEqual(["A", "B"])
+    act(() => expect(result.current.dequeue()).toMatchObject({ sent }))
+  })
+
+  it("is another message once it was edited", () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.requeueFront(draft("A"), null, { sent }))
+    act(() =>
+      result.current.updateItem(result.current.queue[0].id, draft("edited"))
+    )
+    expect(result.current.queue[0].sent).toBeUndefined()
+  })
+
+  it("is asked about by its id when its tab closes", () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.requeueFront(draft("A"), null, { sent }))
+    act(() => setQueueAside(5))
+    expect(unsent()).toMatchObject([
+      { ...sent, delivery: "unconfirmed", asking: true },
+    ])
+  })
+})
+
 describe("a message written for the agent before", () => {
   const isAt = (instance: string, more: Partial<ConversationSource> = {}) =>
     act(() =>

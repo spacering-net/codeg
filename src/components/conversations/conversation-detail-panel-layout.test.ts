@@ -649,8 +649,35 @@ describe("ConversationDetailPanel send-path hardening", () => {
       start,
       source.indexOf("refreshConversations()", start)
     )
-    expect(keep).toContain("addUnsentPrompt(rowId, {")
-    expect(keep).toContain('delivery: "not_sent"')
+    expect(keep).toContain("track(rowId).failed(null)")
+  })
+
+  // What `requeued` does: `unsent-prompts.test.tsx`.
+  it("queues a message again when its connection was gone", () => {
+    const start = source.indexOf("const onNotSent = () => {")
+    expect(start).toBeGreaterThan(-1)
+    const notSent = source.slice(start, source.indexOf("\n      }\n", start))
+    expect(notSent).toContain("removeOptimisticTurn(")
+    expect(notSent).toContain("requeue(draft, opts?.promptHandle)")
+    // But one that goes on with a cut-off turn, which is offered again.
+    expect(notSent).toMatch(
+      /if \(opts\?\.continuesCutOff\) \{[^}]*tracked\?\.settled\(\)\s+\}/
+    )
+    expect(source).toContain(
+      "tracked?.requeued(mqRequeueFront, queued, promptHandle)"
+    )
+    // Under the id it had: it goes out once at most.
+    const sendAgain = source.slice(
+      source.indexOf("autoSendQueueRef.current()"),
+      source.indexOf("}, wait)")
+    )
+    expect(sendAgain).toContain("sent: next.sent")
+  })
+
+  it("queues the next message while one is out without an answer", () => {
+    expect(sendHandler()).toContain(
+      "boundId !== null && hasUnansweredPrompt(boundId)"
+    )
   })
 
   it("fully restores pre-send state when the create fails", () => {

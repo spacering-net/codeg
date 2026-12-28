@@ -130,6 +130,12 @@ const api = vi.hoisted(() => ({
   createChatConversation: vi.fn(),
   createConversation: vi.fn(),
   createChatDir: vi.fn(),
+  acpListAgentRuntimeSkills: vi.fn(async () => ({
+    supported: true,
+    message: null,
+    locations: [],
+    skills: [],
+  })),
 }))
 vi.mock("@/lib/api", () => api)
 
@@ -1148,6 +1154,9 @@ describe("a send the running turn turns away", () => {
   afterEach(() => cleanup())
 
   type SendOpts = {
+    onAdmitted?: () => void
+    onDispatch?: () => void
+    onNotSent?: () => void
     onTurnInProgress?: () => void
     onSendFailed?: (error: unknown) => void
   }
@@ -1307,12 +1316,54 @@ describe("a send the running turn turns away", () => {
     })
     expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
   })
+
+  it("lists one that found its connection gone, having no queue for it", async () => {
+    lifecycle.handleSend.mockImplementation(
+      (_draft: PromptDraft, _modeId: unknown, opts: SendOpts) =>
+        opts.onNotSent?.()
+    )
+    renderPinnedCard()
+
+    await send(draft)
+
+    expect(timelineOf(5)).toHaveLength(0)
+    expect(shell.props?.injectContent).toBeNull()
+    expect(selectUnsent(useUnsentPromptsStore.getState(), 5)).toEqual([
+      expect.objectContaining({ draft, delivery: "not_sent", reason: null }),
+    ])
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the next one in the composer while the one before has no answer", async () => {
+    let first: SendOpts = {}
+    lifecycle.handleSend.mockImplementation(
+      (_draft: PromptDraft, _modeId: unknown, opts: SendOpts) => {
+        first = opts
+        opts.onDispatch?.()
+      }
+    )
+    renderPinnedCard()
+    await send(draft)
+
+    const onSend = shell.props?.onSend as (draft: PromptDraft) => unknown
+    await act(async () => expect(onSend(draft)).toBe(false))
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+    expect(timelineOf(5)).toHaveLength(1)
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "info", title: "heldWhileResponding" })
+    )
+
+    act(() => first.onAdmitted?.())
+    await send(draft)
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe("going on with a turn that Codeg's closing cut off", () => {
   type SendOpts = {
     continuesCutOff?: boolean
     onAlreadyContinued?: () => void
+    onNotSent?: () => void
     onTurnInProgress?: () => void
   }
   const refreshConversations = vi.fn(async () => {})
@@ -1406,6 +1457,17 @@ describe("going on with a turn that Codeg's closing cut off", () => {
     expect(timelineOf(5)).toHaveLength(0)
     expect(shell.props?.injectContent).toBeNull()
     expect(notify).not.toHaveBeenCalled()
+  })
+
+  it("offers it again when its connection was gone, and lists nothing", async () => {
+    lifecycle.handleSend.mockImplementation(
+      (_draft: PromptDraft, _modeId: unknown, opts: SendOpts) =>
+        opts.onNotSent?.()
+    )
+    const onContinue = renderCutOffCard()
+    await act(async () => onContinue())
+    expect(timelineOf(5)).toHaveLength(0)
+    expect(selectUnsent(useUnsentPromptsStore.getState(), 5)).toEqual([])
   })
 
   it("leaves an ordinary message ordinary", async () => {

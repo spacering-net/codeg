@@ -88,6 +88,7 @@ import {
   trackPromptSend,
   UnsentPromptList,
   useUnsentPrompts,
+  type TrackedPrompt,
 } from "@/components/chat/composer/unsent-prompts"
 import { useComposerSettings } from "@/components/chat/composer/use-composer-settings"
 import { useContinueCutOff } from "@/components/chat/cut-off-turn"
@@ -169,6 +170,7 @@ import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   addUnsentPrompt,
   deliveryOfFailedSend,
+  hasUnansweredPrompt,
 } from "@/stores/unsent-prompts-store"
 import { toErrorMessage } from "@/lib/app-error"
 import { awaitingItemId, blockingPrompts } from "@/lib/blocking-prompts"
@@ -245,7 +247,11 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { reportTabQueuedWork } from "@/lib/tab-queued-work"
-import { draftOwner } from "@/lib/waiting-prompts"
+import {
+  draftOwner,
+  type PromptOwner,
+  type SentBefore,
+} from "@/lib/waiting-prompts"
 import {
   hasExportableTranscript,
   useConversationExport,
@@ -535,7 +541,6 @@ export const ConversationTabView = memo(function ConversationTabView({
     appendOptimisticTurn,
     removeOptimisticTurn,
     retractPrompt,
-    markOptimisticUnsent,
     notePromptMarks,
     noteSteerRewrite,
     refetchDetail,
@@ -1263,7 +1268,11 @@ export const ConversationTabView = memo(function ConversationTabView({
     (
       draft: PromptDraft,
       modeId?: string | null,
-      opts?: { fromQueueFlush?: boolean; promptHandle?: PromptHandle | null }
+      opts?: {
+        fromQueueFlush?: boolean
+        promptHandle?: PromptHandle | null
+        sent?: SentBefore
+      }
     ) => unknown
   >(() => {})
   // Timestamp of the last send that bounced with TurnBusyError. The flush below
@@ -1346,8 +1355,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       if (editInFlightRef.current) return
       const next = autoSendQueueRef.current()
       if (next) {
-        // Mark this as the queue auto-flush: it sends the dequeued head now and,
-        // on a bounce, returns it to the FRONT (vs a direct send → tail).
+        // Mark this as the queue auto-flush: it sends the dequeued head now.
         //
         // `adoptSendTimeMode` items were queued before this tab could know its
         // modes (an "ask about this selection" prompt parked on a brand-new
@@ -1358,7 +1366,11 @@ export const ConversationTabView = memo(function ConversationTabView({
         handleSendRef.current(
           next.draft,
           next.adoptSendTimeMode ? selectedModeIdRef.current : next.modeId,
-          { fromQueueFlush: true, promptHandle: next.promptHandle }
+          {
+            fromQueueFlush: true,
+            promptHandle: next.promptHandle,
+            sent: next.sent,
+          }
         )
       }
     }, wait)
@@ -1580,10 +1592,10 @@ export const ConversationTabView = memo(function ConversationTabView({
       draft: PromptDraft,
       selectedModeIdArg?: string | null,
       // `fromQueueFlush` marks the auto-flush draining the queue head — that
-      // path always sends and, on a bounce, re-queues at the FRONT. A direct
-      // input send (no flag) must NOT jump ahead of already-queued items: when
-      // a queue exists it tail-enqueues instead of sending, and on a bounce it
-      // re-queues at the TAIL.
+      // path always sends. A direct input send (no flag) must NOT jump ahead of
+      // already-queued items: when a queue exists it tail-enqueues instead of
+      // sending. On a bounce both re-queue at the FRONT: what is queued by then
+      // was written later.
       //
       // `onSendFailed` runs after the rollback below when the send fails for
       // good — for a caller whose draft lives nowhere else (an edited message:
@@ -1613,6 +1625,8 @@ export const ConversationTabView = memo(function ConversationTabView({
         /** A held prompt's handle (a queued row an extension already
          *  admitted): sent in place of `draft`, which is its display copy. */
         promptHandle?: PromptHandle | null
+        /** It went out before: under the same id it goes out once at most. */
+        sent?: SentBefore
         /** The message continues a turn that Codeg's closing cut off: it goes
          *  out only if nobody has continued it yet. */
         continuesCutOff?: boolean
@@ -1658,12 +1672,17 @@ export const ConversationTabView = memo(function ConversationTabView({
       // the tail rather than racing ahead of the queued items. Read the
       // queue length synchronously (it reflects a same-tick bounce requeue).
       // Except in a stopped conversation, whose queue waits for the answer
-      // that this message gives.
+      // that this message gives. While a message is out without an answer, the
+      // next one waits everywhere.
+      const boundId = dbConvIdRef.current
       if (
-        !stopHolds &&
-        shouldQueueDirectSend(fromQueueFlush, mqGetQueueLength())
+        shouldQueueDirectSend(
+          fromQueueFlush,
+          stopHolds ? 0 : mqGetQueueLength(),
+          boundId !== null && hasUnansweredPrompt(boundId)
+        )
       ) {
-        mqEnqueue(draft, selectedModeIdArg ?? null)
+        mqEnqueue(draft, selectedModeIdArg ?? null, { sent: opts?.sent })
         return
       }
 
@@ -1688,9 +1707,8 @@ export const ConversationTabView = memo(function ConversationTabView({
         draft,
         sharedT("attachedResources")
       )
-      const optimisticTurn = opts?.clientMessageId
-        ? { ...builtTurn, id: opts.clientMessageId }
-        : builtTurn
+      const opId = opts?.clientMessageId ?? opts?.sent?.opId
+      const optimisticTurn = opId ? { ...builtTurn, id: opId } : builtTurn
       appendOptimisticTurn(
         effectiveConversationId,
         optimisticTurn,
@@ -1699,6 +1717,25 @@ export const ConversationTabView = memo(function ConversationTabView({
       if (!opts?.noScroll) setSendSignal((prev) => prev + 1)
       setSyncState(effectiveConversationId, "awaiting_persist")
       setHasSentMessage(true)
+
+      const track = (owner: PromptOwner) =>
+        trackPromptSend(
+          { owner, runtimeConversationId: effectiveConversationId },
+          {
+            opId: optimisticTurn.id,
+            draft,
+            modeId: selectedModeIdArg ?? null,
+            held: Boolean(opts?.promptHandle),
+            sentAt: opts?.sent?.sentAt,
+            unstored: opts?.fromEdit || opts?.continuesCutOff,
+          }
+        )
+      // Once its conversation is there.
+      let tracked: TrackedPrompt | null = null
+      const requeue = (
+        queued: PromptDraft,
+        promptHandle: PromptHandle | null | undefined
+      ) => tracked?.requeued(mqRequeueFront, queued, promptHandle)
 
       // Backend rejected the send because a turn was already in flight (another
       // co-controlling client, or a "prompting" status this client hadn't
@@ -1709,26 +1746,13 @@ export const ConversationTabView = memo(function ConversationTabView({
       const onTurnInProgress = () => {
         if (opts?.onTurnInProgress) {
           removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
+          tracked?.settled()
           opts.onTurnInProgress()
           return
         }
         lastFlushBounceAtRef.current = Date.now()
         removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
-        // FIFO: the auto-flush draft WAS the queue head → return it to the
-        // front; a direct send (queue was empty when it left) → tail. A held
-        // prompt goes back holding its handle.
-        const promptHandle = opts?.promptHandle
-        if (fromQueueFlush) {
-          if (promptHandle) {
-            mqRequeueFront(draft, selectedModeIdArg ?? null, { promptHandle })
-          } else {
-            mqRequeueFront(draft, selectedModeIdArg ?? null)
-          }
-        } else if (promptHandle) {
-          mqEnqueue(draft, selectedModeIdArg ?? null, { promptHandle })
-        } else {
-          mqEnqueue(draft, selectedModeIdArg ?? null)
-        }
+        requeue(draft, opts?.promptHandle)
       }
 
       // The busy bounce of a prompt an extension already admitted (plan
@@ -1744,18 +1768,13 @@ export const ConversationTabView = memo(function ConversationTabView({
       const onRerouted = (held: HeldPrompt) => {
         if (opts?.onTurnInProgress) {
           dropUnsentTurn()
+          tracked?.settled()
           opts.onTurnInProgress()
           return
         }
         lastFlushBounceAtRef.current = Date.now()
         dropUnsentTurn()
-        const queued = draftFromDisplayCopy(held.display)
-        const queueOpts = { promptHandle: held.handle }
-        if (fromQueueFlush) {
-          mqRequeueFront(queued, selectedModeIdArg ?? null, queueOpts)
-        } else {
-          mqEnqueue(queued, selectedModeIdArg ?? null, queueOpts)
-        }
+        requeue(draftFromDisplayCopy(held.display), held.handle)
       }
 
       // An extension refused the prompt before anything changed (plan §7.3,
@@ -1766,6 +1785,12 @@ export const ConversationTabView = memo(function ConversationTabView({
       // hand-back, without a refusal to tell about.
       const onPromptDenied = (error: PromptDeniedError) => {
         dropUnsentTurn()
+        if (!mountedRef.current && !opts?.fromEdit) {
+          // The tab was closed: there is no composer to give it back to.
+          tracked?.failed(error)
+          return
+        }
+        tracked?.settled()
         if (opts?.fromEdit) {
           if (!error.cancelled) notifyPromptDenied(error, false)
           opts.onSendFailed?.()
@@ -1789,36 +1814,33 @@ export const ConversationTabView = memo(function ConversationTabView({
       // (no toast then), and so does one the agent turns out never to have
       // got. An edited message's goes back to its own editor instead.
       const sendOutcome = (rowId: number) => {
+        const sending = track(rowId)
+        tracked = sending
         if (opts?.fromEdit) {
           return {
+            onDispatch: sending.onDispatch,
+            watch: sending.watch,
+            // From here on `useUnrecordedEdits` looks after it.
+            onAdmitted: sending.settled,
             onSendFailed: (error: unknown) => {
               onSendFailed()
+              sending.settled()
               tellSourceRefusal(error, rowId)
             },
           }
         }
-        const tracked = trackPromptSend(
-          {
-            conversationId: rowId,
-            runtimeConversationId: effectiveConversationId,
-          },
-          {
-            opId: optimisticTurn.id,
-            draft,
-            modeId: selectedModeIdArg ?? null,
-            held: Boolean(opts?.promptHandle),
-          }
-        )
         const onSwitchRefused = trackSwitch()
         return {
           showsSendFailure: true,
           onDispatch: () => {
             settleSourceRefusal(rowId)
-            tracked.onDispatch()
+            sending.onDispatch()
           },
+          watch: sending.watch,
+          onAdmitted: sending.admitted,
           onSendFailed: (error: unknown) => {
             onSendFailed()
-            const giveUp = () => tracked.failed(error)
+            const giveUp = () => sending.failed(error)
             const promptHandle = opts?.promptHandle
             const again = () => {
               if (!mountedRef.current) {
@@ -1832,20 +1854,20 @@ export const ConversationTabView = memo(function ConversationTabView({
                     handleSendRef.current(draft, selectedModeIdArg, {
                       fromQueueFlush: true,
                       promptHandle,
+                      sent: sending.before(),
                     })
                   if (taken === false) giveUp()
                 })
               } else {
                 // Ahead of what waits, as it was.
-                mqRequeueFront(draft, selectedModeIdArg ?? null, {
-                  promptHandle,
-                })
+                requeue(draft, promptHandle)
               }
             }
             if (onSwitchRefused(error, { again, giveUp })) return
             // Refused for what it runs on: the message waits in the composer
             // until that is settled, or on the list when this view is gone.
             if (tellSourceRefusal(error, rowId) && mountedRef.current) {
+              sending.settled()
               handBackToComposer(draft.blocks)
             } else {
               giveUp()
@@ -1858,28 +1880,33 @@ export const ConversationTabView = memo(function ConversationTabView({
       // sent, and the conversation is read again to show what went out.
       const onAlreadyContinued = () => {
         dropUnsentTurn()
+        tracked?.settled()
         refreshConversations()
         void reloadRuntimeDetail()
       }
 
-      // Nothing went out: there was no connection to send on by the time the
-      // send got to it (a reconnect removed it). The bubble stays where it is,
-      // as it always has; the store only notes that it never went out, so an
-      // edit does not wait on it (see `handleEditUserTurn`).
-      const onNotSent = () =>
-        markOptimisticUnsent(effectiveConversationId, optimisticTurn.id)
+      // The connection was gone by the time the send got to it, so nothing
+      // went out. The queue sends it once the conversation is open again, ahead
+      // of what was written since.
+      const onNotSent = () => {
+        removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
+        if (opts?.continuesCutOff) {
+          // Offered again where it was.
+          tracked?.settled()
+        } else if (stopHolds) {
+          // The queue waits for this very message.
+          tracked?.failed(null)
+        } else {
+          lastFlushBounceAtRef.current = Date.now()
+          requeue(draft, opts?.promptHandle)
+        }
+      }
 
       // The tab was closed while its conversation was being created: nothing
       // is left here to send the message from, so it waits in the conversation
       // as "Not sent".
       const keepAsNotSent = (rowId: number) => {
-        addUnsentPrompt(rowId, {
-          opId: optimisticTurn.id,
-          draft,
-          modeId: selectedModeIdArg ?? null,
-          delivery: "not_sent",
-          reason: null,
-        })
+        track(rowId).failed(null)
         // For the background turn_complete handler to clean up later.
         setPendingCleanup(effectiveConversationId, true)
         refreshConversations()
@@ -1914,6 +1941,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           onRewindRefused: opts?.onRewindRefused
             ? (refusal: RewindRefusedError) => {
                 removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
+                tracked?.settled()
                 opts.onRewindRefused?.(refusal)
               }
             : undefined,
@@ -1944,6 +1972,9 @@ export const ConversationTabView = memo(function ConversationTabView({
       // selection showing at submit. One `finally` releases it on every exit.
       const firstSendLock = connRef.current.beginFirstSend()
       let handOver: Promise<unknown> | null = null
+      // Creating the conversation can take long on a bad connection: until it
+      // is there, the message is the draft's.
+      const waiting = track(draftOwner(tabId))
       // Draft → persisted: hand the draft's mode pick to the connection's
       // composer record in the same step that publishes the row id, so the
       // composer (and a message queued meanwhile) keeps showing it until the
@@ -1983,6 +2014,7 @@ export const ConversationTabView = memo(function ConversationTabView({
               chatExistingDir,
               agentInstance
             )
+            waiting.settled()
             newConversationId = res.conversationId
             sendFolderId = res.folderId
             dbConvIdRef.current = newConversationId
@@ -2020,6 +2052,7 @@ export const ConversationTabView = memo(function ConversationTabView({
               // prompt below goes out, and writes it to the row.
               agentInstance ?? null
             )
+            waiting.settled()
             dbConvIdRef.current = newConversationId
             handOverDraftMode()
             // Set external ID on the stable virtual session (no migration needed —
@@ -2070,6 +2103,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           //      send, so without this the user's prompt is lost on failure,
           //   5. notify, so the failure isn't silent.
           removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
+          waiting.settled()
           setSyncState(effectiveConversationId, "idle")
           setHasSentMessage(false)
           const draftText = draft.displayText.trim()
@@ -2097,7 +2131,6 @@ export const ConversationTabView = memo(function ConversationTabView({
       agentInstance,
       trackSwitch,
       tellSourceRefusal,
-      markOptimisticUnsent,
       handBackToComposer,
       notifyPromptDenied,
       appendOptimisticTurn,
@@ -2257,11 +2290,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       const pending = useConversationRuntimeStore
         .getState()
         .byConversationId.get(effectiveConversationId)
-      // A bubble whose send never went out (`onNotSent`) is not one — it
-      // stays where it is, as it always has.
-      const unsentIds = new Set(pending?.unsentOptimisticIds ?? [])
-      const optimistic = pending?.optimisticTurns ?? []
-      if (optimistic.some((turn) => !unsentIds.has(turn.id))) {
+      if ((pending?.optimisticTurns.length ?? 0) > 0) {
         notify({
           level: "warning",
           key: `edit-message-busy:${connectionId}`,
@@ -2645,9 +2674,16 @@ export const ConversationTabView = memo(function ConversationTabView({
   // to send them again: at once, or after the turn running now.
   const unsentPrompts = useUnsentPrompts(promptOwner, effectiveConversationId)
   const handleSendAgain = useCallback(
-    (draft: PromptDraft, draftModeId: string | null) => {
-      if (sendStatus === "prompting") mqEnqueue(draft, draftModeId)
-      else handleSend(draft, draftModeId)
+    (
+      draft: PromptDraft,
+      draftModeId: string | null,
+      sent: SentBefore | undefined
+    ) => {
+      if (sendStatus === "prompting") {
+        mqEnqueue(draft, draftModeId, { sent })
+        return
+      }
+      return handleSend(draft, draftModeId, { sent })
     },
     [handleSend, mqEnqueue, sendStatus]
   )

@@ -125,6 +125,12 @@ export interface CallOptions {
    * answer. Tauri ignores this: its calls are always answered.
    */
   untilAnswered?: boolean
+  /**
+   * With `untilAnswered`: no ask goes out after this moment (`Date.now()`).
+   * The call then fails as its last ask did, so nobody knows what became of
+   * it.
+   */
+  repeatUntil?: number
 }
 
 /** The detail of a call made with {@link CallOptions.authToken} that the

@@ -33,6 +33,7 @@ import {
   acpFollowConversation,
   openSettingsWindow,
   type PromptRewindTarget,
+  type PromptSendWatch,
 } from "@/lib/api"
 import { denormalizeSnapshot } from "@/lib/snapshot-denormalize"
 import { buildDelegationSeedEnvelopes } from "@/lib/delegation-seed"
@@ -5062,9 +5063,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         goesTo: AgentType
         workingDir?: string
         onDispatch?: () => void
+        watch?: PromptSendWatch
       }
     ) => {
-      const { conversationId, goesTo } = opts
+      const { conversationId, goesTo, watch } = opts
       let request = lastConnectParamsRef.current.get(contextKey)
       if (!request || rowOf(request) !== conversationId) {
         // Nothing was opened for it here. `follow` finds the surface by this.
@@ -5082,9 +5084,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         const send = promptSendArgs(blocks, opts)
         opts.onDispatch?.()
         admittedOrThrow(
-          await acpPromptOutcome(null, send.blocks, send.options, {
-            timeoutMs: SWITCH_ANSWER_TIMEOUT_MS,
-          })
+          await acpPromptOutcome(
+            null,
+            send.blocks,
+            { ...send.options, watch },
+            { timeoutMs: SWITCH_ANSWER_TIMEOUT_MS }
+          )
         )
         await follow(contextKey, null)
       } finally {
@@ -5112,6 +5117,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         goesTo?: AgentType | null
         workingDir?: string
         onDispatch?: () => void
+        watch?: PromptSendWatch
       }
     ) => {
       // Cut-off taken synchronously: only the settings already being set. One
@@ -5151,12 +5157,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // `acpPrompt`'s contract (rejections included), plus the held prompt
       // a rerouted send carries (`heldPromptOf`) and a handle to send.
       const send = promptSendArgs(blocks, opts)
+      const options = { ...send.options, watch: opts?.watch }
       const call = opts?.goesTo
         ? { timeoutMs: SWITCH_ANSWER_TIMEOUT_MS }
         : undefined
       const sendOn = async (connectionId: string) =>
         admittedOrThrow(
-          await acpPromptOutcome(connectionId, send.blocks, send.options, call)
+          await acpPromptOutcome(connectionId, send.blocks, options, call)
         )
       try {
         opts?.onDispatch?.()

@@ -3621,7 +3621,8 @@
         "sendAgainLater": "Available once the agent is ready",
         "dismiss": "Dismiss",
         "putBack": "Put back in the message box",
-        "attachmentLost": "An attachment was too large to keep. Attach it again if the message needs it."
+        "attachmentLost": "An attachment was too large to keep. Attach it again if the message needs it.",
+        "waitingForAnswer": "Waiting for a connection to confirm your message."
       },
       "messageQueue": {
         "addToQueue": "Queue message",

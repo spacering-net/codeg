@@ -4,11 +4,12 @@ import { getActiveRemoteConnectionId, isDesktop } from "@/lib/transport"
 import type { AgentType, PromptDraft, PromptInputBlock } from "@/lib/types"
 import { randomUUID } from "@/lib/utils"
 
-// The messages waiting to be sent, in localStorage, so that a reload, a closed
-// window or a crash loses none of them. Every page (a window, a browser tab)
-// writes a list of its own per conversation; one that is gone leaves its lists
-// behind, and the page that opens the conversation next takes them over. Only
-// to show them: a restored message is never sent by itself.
+// The messages waiting to be sent or on their way, in localStorage, so that a
+// reload, a closed window or a crash loses none of them. Every page (a window,
+// a browser tab) writes a list of its own per conversation; one that is gone
+// leaves its lists behind, and the page that opens the conversation next takes
+// them over. Only to show them, and to ask about those that were on their way:
+// a restored message is never sent by itself.
 //
 // Storage that is full or switched off costs only this: the messages go on in
 // memory, and nobody is told.
@@ -21,8 +22,15 @@ export function draftOwner(tabId: string): PromptOwner {
 }
 
 /** `not_sent`: it certainly never reached the agent. `unconfirmed`: nothing
- *  says it did, nor that it didn't. */
-export type UnsentDelivery = "not_sent" | "unconfirmed"
+ *  has said yet whether it did. `unknown`: nobody can say. */
+export type UnsentDelivery = "not_sent" | "unconfirmed" | "unknown"
+
+/** A message that went to the backend before. Sent again under the same id, it
+ *  goes out once at most. */
+export interface SentBefore {
+  opId: string
+  sentAt: number
+}
 
 export interface UnsentPrompt {
   /** The id it was sent under (`clientMessageId`), or its queued row's. */
@@ -33,6 +41,11 @@ export interface UnsentPrompt {
    *  one's (`fitToAgent`). */
   agent?: AgentType
   delivery: UnsentDelivery
+  /** When it first went to a backend that keeps a record of messages. Absent
+   *  when it never did, or went to an older one: then nobody can be asked. */
+  sentAt?: number
+  /** Not shown for the moment: the answer to what became of it is due. */
+  asking?: boolean
   /** Why, when something said so. */
   reason: string | null
   /** The backend kept what was to be sent and `draft` is only its display
@@ -52,6 +65,23 @@ const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 /** Pictures are stored while a list stays under this: all of Codeg's settings
  *  and drafts share the few megabytes a browser gives a page. */
 const MAX_CHARS_WITH_PICTURES = 1_000_000
+
+/** Whether the backend can be asked about `prompt`: its record goes back a
+ *  little further than these lists. */
+export function isOnRecord(prompt: { sentAt?: number }): boolean {
+  return prompt.sentAt !== undefined && Date.now() - prompt.sentAt <= MAX_AGE_MS
+}
+
+/** How `prompt` is sent again. One nobody can say anything of goes out anew,
+ *  under an id of its own: the user has decided that. */
+export function sentBefore(prompt: UnsentPrompt): SentBefore | undefined {
+  const { opId, sentAt } = prompt
+  return sentAt !== undefined &&
+    isOnRecord(prompt) &&
+    prompt.delivery !== "unknown"
+    ? { opId, sentAt }
+    : undefined
+}
 
 /** `codeg:queue:<backend>:<owner>:<page>`. */
 function listKey(owner: PromptOwner, page: string): string {

@@ -4,7 +4,7 @@
 
 import { createContext, useContext } from "react"
 import type { AgentInstanceId, GoalAction } from "@/lib/agent-contract"
-import type { PromptRewindTarget } from "@/lib/api"
+import type { PromptRewindTarget, PromptSendWatch } from "@/lib/api"
 import type { AgentType, PromptHandle, PromptInputBlock } from "@/lib/types"
 import type { SessionFailureAction } from "@/lib/session-failures"
 
@@ -68,6 +68,7 @@ export interface AcpActionsValue {
        *  selector changes it waits for): from then on a stop reaches its
        *  admission. Not called when nothing is sent. */
       onDispatch?: () => void
+      watch?: PromptSendWatch
     }
   ): Promise<boolean>
   setMode(contextKey: string, modeId: string): Promise<void>

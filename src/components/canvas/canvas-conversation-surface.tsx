@@ -21,6 +21,7 @@ import {
   trackPromptSend,
   UnsentPromptList,
   useUnsentPrompts,
+  type TrackedPrompt,
 } from "@/components/chat/composer/unsent-prompts"
 import { useComposerSettings } from "@/components/chat/composer/use-composer-settings"
 import { useContinueCutOff } from "@/components/chat/cut-off-turn"
@@ -90,6 +91,7 @@ import {
   useOpenRequests,
 } from "@/components/chat/connection-blocking-prompts"
 import { cn, randomUUID } from "@/lib/utils"
+import type { SentBefore } from "@/lib/waiting-prompts"
 import { userPromptHistory } from "@/lib/composer-history"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useConversationStop } from "@/stores/conversation-stops-store"
@@ -99,6 +101,7 @@ import {
 } from "@/stores/conversation-runtime-store"
 import { selectTimelineView } from "@/stores/conversation-runtime/selectors"
 import { settleSourceRefusal } from "@/stores/source-refusals-store"
+import { hasUnansweredPrompt } from "@/stores/unsent-prompts-store"
 import { userTurnsOfTimeline } from "@/lib/adapters/timeline-turns"
 import { useShallow } from "zustand/react/shallow"
 
@@ -781,15 +784,37 @@ export function CanvasConversationSurface({
     appliedModeIdRef.current = sessionModes?.current_mode_id ?? null
     connRef.current = conn
   })
-  const handleSendRef = useRef<(draft: PromptDraft) => unknown>(NOTHING)
+  const handleSendRef =
+    useRef<
+      (
+        draft: PromptDraft,
+        modeId?: string | null,
+        opts?: { sent?: SentBefore }
+      ) => unknown
+    >(NOTHING)
+
+  // Why a message stays in the composer.
+  const tellHeld = useCallback(
+    () =>
+      notify({
+        level: "info",
+        key: `held-while-responding:${contextKey}`,
+        title: tComposer("heldWhileResponding"),
+      }),
+    [contextKey, tComposer]
+  )
 
   const handleSend = useCallback(
     (
       draft: PromptDraft,
       selectedModeIdArg?: string | null,
-      // The message continues a turn that Codeg's closing cut off: it goes
-      // out only if nobody has continued it yet.
-      opts?: { continuesCutOff?: boolean }
+      opts?: {
+        /** The message continues a turn that Codeg's closing cut off: it goes
+         *  out only if nobody has continued it yet. */
+        continuesCutOff?: boolean
+        /** It went out before: under the same id it goes out once at most. */
+        sent?: SentBefore
+      }
     ) => {
       // Bail BEFORE the optimistic turn exists. A second submit while the first
       // one is still minting the conversation row cannot be sent (there is no
@@ -804,11 +829,20 @@ export function CanvasConversationSurface({
       // The composer already reads as not ready while the connection belongs
       // to another agent; this catches a submit that races the switch.
       if (connIsForOtherAgent) return false
+      // Nothing goes past a message that is out without an answer yet.
+      const boundId = dbConversationIdRef.current
+      if (boundId != null && hasUnansweredPrompt(boundId)) {
+        tellHeld()
+        return false
+      }
 
-      const optimisticTurn = buildOptimisticUserTurn(
+      const builtTurn = buildOptimisticUserTurn(
         draft,
         sharedT("attachedResources")
       )
+      const optimisticTurn = opts?.sent
+        ? { ...builtTurn, id: opts.sent.opId }
+        : builtTurn
       appendOptimisticTurn(
         effectiveConversationId,
         optimisticTurn,
@@ -835,28 +869,47 @@ export function CanvasConversationSurface({
       // One that failed for good goes on the composer's "not sent" list,
       // which says why (no toast then), and so does one the agent turns out
       // never to have got.
+      let tracked: TrackedPrompt | null = null
       const sendOutcome = (rowId: number) => {
-        const tracked = trackPromptSend(
+        const sending = trackPromptSend(
+          { owner: rowId, runtimeConversationId: effectiveConversationId },
           {
-            conversationId: rowId,
-            runtimeConversationId: effectiveConversationId,
-          },
-          { opId: optimisticTurn.id, draft, modeId: selectedModeIdArg ?? null }
+            opId: optimisticTurn.id,
+            draft,
+            modeId: selectedModeIdArg ?? null,
+            sentAt: opts?.sent?.sentAt,
+            unstored: opts?.continuesCutOff,
+          }
         )
+        tracked = sending
         const onSwitchRefused = trackSwitch()
         return {
           showsSendFailure: true,
           onDispatch: () => {
             settleSourceRefusal(rowId)
-            tracked.onDispatch()
+            sending.onDispatch()
+          },
+          watch: sending.watch,
+          onAdmitted: sending.admitted,
+          // Its connection was gone: certainly not sent. There is no queue
+          // here to wait in for the next one, so it is listed.
+          onNotSent: () => {
+            onSendFailed()
+            // Offered again where it was.
+            if (opts?.continuesCutOff) sending.settled()
+            else sending.failed(null)
           },
           onSendFailed: (error: unknown) => {
             onSendFailed()
-            const giveUp = () => tracked.failed(error)
+            const giveUp = () => sending.failed(error)
             // Once the answer that lets it go is rendered.
             const again = () =>
               setTimeout(() => {
-                const taken = mountedRef.current && handleSendRef.current(draft)
+                const sent = sending.before()
+                sending.settled()
+                const taken =
+                  mountedRef.current &&
+                  handleSendRef.current(draft, undefined, { sent })
                 if (taken === false) giveUp()
               })
             if (onSwitchRefused(error, { again, giveUp })) return
@@ -864,6 +917,7 @@ export function CanvasConversationSurface({
             // until that is settled. The card of the new conversation may
             // have taken this one's place meanwhile: then on its list.
             if (tellSourceRefusal(error, rowId) && mountedRef.current) {
+              sending.settled()
               putUnsentBack(draft.blocks)
             } else {
               giveUp()
@@ -880,23 +934,30 @@ export function CanvasConversationSurface({
       // it was simply gone, with no notice either. Hand it back instead.
       const onTurnInProgress = () => {
         onSendFailed()
+        // The card is gone, and its composer with it.
+        if (!mountedRef.current && !opts?.continuesCutOff) {
+          tracked?.failed(null)
+          return
+        }
+        tracked?.settled()
         // The turn it met has continued the conversation already.
         if (opts?.continuesCutOff) return
         setComposerHandBacks((pending) => [
           ...pending,
           { handBack: draft.blocks },
         ])
-        notify({
-          level: "info",
-          key: `held-while-responding:${contextKey}`,
-          title: tComposer("heldWhileResponding"),
-        })
+        tellHeld()
       }
       // Refused by an extension, or stopped while the extensions admitted it
       // (plan §7.3): nothing went out, so the draft goes back into the
       // composer; only a refusal is told about.
       const onPromptDenied = (error: PromptDeniedError) => {
         onSendFailed()
+        if (!mountedRef.current) {
+          tracked?.failed(error)
+          return
+        }
+        tracked?.settled()
         setComposerHandBacks((pending) => [
           ...pending,
           { handBack: deniedDraftBlocks(error, draft.blocks) },
@@ -915,6 +976,7 @@ export function CanvasConversationSurface({
       // sent, and the conversation is read again to show what went out.
       const onAlreadyContinued = () => {
         onSendFailed()
+        tracked?.settled()
         refreshConversations()
         refetchDetail(effectiveConversationId)
       }
@@ -1064,8 +1126,8 @@ export function CanvasConversationSurface({
       setSyncState,
       sharedT,
       t,
-      tComposer,
       tExt,
+      tellHeld,
       tellSourceRefusal,
       upsertFolder,
     ]
@@ -1299,6 +1361,14 @@ export function CanvasConversationSurface({
     !selectorsLoading && !nextAgentBlocked && !agentSwitch.held
   const canSendAgain =
     !connIsForOtherAgent && sendStatus === "connected" && nothingAsked
+  const sendAgain = useCallback(
+    (
+      draft: PromptDraft,
+      draftModeId: string | null,
+      sent: SentBefore | undefined
+    ) => handleSend(draft, draftModeId, { sent }),
+    [handleSend]
+  )
   // Going on with a last turn that Codeg's closing cut off.
   const sendContinue = useCallback(
     (draft: PromptDraft) =>
@@ -1366,7 +1436,7 @@ export function CanvasConversationSurface({
             owner={dbConversationId}
             prompts={unsentPrompts}
             canSend={canSendAgain}
-            onSend={handleSend}
+            onSend={sendAgain}
             onPutBack={putUnsentBack}
           />
         ) : null}
@@ -1379,11 +1449,11 @@ export function CanvasConversationSurface({
       canSendAgain,
       dbConversationId,
       effectiveConversationId,
-      handleSend,
       needed.card,
       needed.onSendHeld,
       putUnsentBack,
       readinessNotice,
+      sendAgain,
       trustNotice,
       unsentPrompts,
     ]

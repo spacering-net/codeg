@@ -2909,16 +2909,11 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
       expect(serializeDocToText(editor.state.doc)).toContain(
         "additional instruction"
       )
-      if (turnEnded) {
-        expect(onEnqueue).toHaveBeenCalledWith(
-          expect.objectContaining({ displayText: "original instruction" }),
-          null
-        )
-      }
+      expect(onEnqueue).not.toHaveBeenCalled()
     }
   )
 
-  it("falls back to the queue when the turn ends in the race window", async () => {
+  it("leaves the text where it was typed when the turn is over", async () => {
     const user = userEvent.setup()
     const { isNoActiveTurnRejection } = await import("@/lib/turn-busy")
     vi.mocked(isNoActiveTurnRejection).mockReturnValue(true)
@@ -2935,13 +2930,14 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
       await screen.findByRole("menuitem", { name: MI.steerIntoTurn })
     )
 
-    await waitFor(() => expect(onEnqueue).toHaveBeenCalled())
-    const [draft] = onEnqueue.mock.calls[0]
-    expect(draft.blocks).toEqual([{ type: "text", text: "late note" }])
-    // Draft consumed by the queue, not lost and not duplicated.
     await waitFor(() =>
-      expect(serializeDocToText(editor.state.doc)).not.toContain("late note")
+      expect(vi.mocked(toast.info)).toHaveBeenCalledWith(
+        enMessages.LiveFeedback.turnEnded
+      )
     )
+    // It was for that turn: it doesn't start one of its own.
+    expect(onEnqueue).not.toHaveBeenCalled()
+    expect(serializeDocToText(editor.state.doc)).toContain("late note")
   })
 
   it("keeps the draft on a non-turn-end failure", async () => {
@@ -3165,9 +3161,9 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
 
   it("queues the attachment too when the blocks steer is rejected", async () => {
     // The load-bearing half of "attachments are never silently dropped": the
-    // backend rejects a blocks-bearing note on the pull path (and on the
-    // turn-end race) with NoActiveTurn, and this fallback has to re-route the
-    // WHOLE draft — image included — not just the prose.
+    // backend rejects a blocks-bearing note on the pull path with
+    // NoActiveTurn, and this fallback has to re-route the WHOLE draft — image
+    // included — not just the prose.
     const user = userEvent.setup()
     const { isNoActiveTurnRejection } = await import("@/lib/turn-busy")
     vi.mocked(isNoActiveTurnRejection).mockReturnValue(true)
@@ -3177,15 +3173,19 @@ describe("MessageInput mid-turn send (live-feedback channel)", () => {
     }
     const onSteer = vi.fn().mockRejectedValue(new Error("no active turn"))
     const onEnqueue = vi.fn()
-    const editor = await mountPrompting({ onSteer, onEnqueue })
+    const editor = await mountPrompting({
+      onSteer,
+      onEnqueue,
+      steerChannel: "pull",
+    })
     typeDraft(editor, "late note")
     await waitFor(() =>
-      expect(screen.getByLabelText(MI.steerIntoTurn)).toBeInTheDocument()
+      expect(screen.getByLabelText(MI.steerAsNote)).toBeInTheDocument()
     )
 
-    await user.click(screen.getByLabelText(MI.steerIntoTurn))
+    await user.click(screen.getByLabelText(MI.steerAsNote))
     await user.click(
-      await screen.findByRole("menuitem", { name: MI.steerIntoTurn })
+      await screen.findByRole("menuitem", { name: MI.steerAsNote })
     )
 
     await waitFor(() => expect(onEnqueue).toHaveBeenCalled())

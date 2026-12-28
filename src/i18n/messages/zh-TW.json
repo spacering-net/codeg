@@ -3621,7 +3621,8 @@
         "sendAgainLater": "智能體就緒後即可使用",
         "dismiss": "忽略",
         "putBack": "放回輸入框",
-        "attachmentLost": "有附件太大，未能保留。如果訊息需要它，請重新附加。"
+        "attachmentLost": "有附件太大，未能保留。如果訊息需要它，請重新附加。",
+        "waitingForAnswer": "正在等待連線恢復，以確認訊息是否送達。"
       },
       "messageQueue": {
         "addToQueue": "加入佇列",

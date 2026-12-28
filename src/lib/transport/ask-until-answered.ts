@@ -36,15 +36,18 @@ function reasonOf(signal: AbortSignal): unknown {
  *
  * `options.signal` stops it. An ask already out is not cut short where the
  * transport can't cancel it: its answer may still say what was started.
+ * `options.repeatUntil` ends the repeating, by the clock: the timers of a page
+ * stand still while the device sleeps.
  */
 export async function askUntilAnswered<T>(
   ask: (options: CallOptions) => Promise<T>,
   link: AskedLink,
   options: CallOptions & { timeoutMs: number }
 ): Promise<T> {
-  const { signal, timeoutMs } = options
+  const { signal, timeoutMs, repeatUntil = Infinity } = options
   let failed = 0
   for (;;) {
+    let lost: unknown
     if (signal?.aborted) throw reasonOf(signal)
     const cancel = new AbortController()
     const onStop = () => cancel.abort()
@@ -75,11 +78,13 @@ export async function askUntilAnswered<T>(
       if (signal?.aborted) throw reasonOf(signal)
       if (link.isClosed()) throw error
       if (!linkIsBack && !link.isUnanswered(error)) throw error
+      lost = error
     } finally {
       off()
       signal?.removeEventListener("abort", onStop)
     }
     const sign = linkIsBack || (await pause(failed, link, signal))
+    if (Date.now() >= repeatUntil) throw lost
     failed = sign ? 0 : failed + 1
   }
 }

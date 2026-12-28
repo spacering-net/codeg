@@ -2299,11 +2299,8 @@ export function MessageListView({
     loadedTurns,
     lastAssistantRunning,
   } = threadState
-  // A message on its way; one that never went out waits for nothing.
-  const awaitingSend =
-    session?.optimisticTurns.some(
-      (turn) => !session.unsentOptimisticIds?.includes(turn.id)
-    ) ?? false
+  // A message on its way.
+  const awaitingSend = !!session?.optimisticTurns.length
   const transcript = session?.transcript ?? null
   const outOfReach = useMemo(
     () => (transcript ? lastOutOfReach(transcript) : -1),

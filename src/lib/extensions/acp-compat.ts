@@ -191,8 +191,7 @@ export function admittedOrThrow(outcome: PromptSendOutcome): void {
 /**
  * `submitSessionFeedback`'s old contract: the stored note, or a rejection.
  * `submitted` → its item, unchanged; `rerouted` → the old `NoActiveTurn`
- * rejection (the dialog resends the draft as a prompt, the composer and the
- * queued steer queue it, as before); `denied` → {@link PromptDeniedError}.
+ * rejection; `denied` → {@link PromptDeniedError}.
  */
 export function feedbackItemOrThrow(
   outcome: FeedbackSubmitOutcome

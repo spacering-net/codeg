@@ -3621,7 +3621,8 @@
         "sendAgainLater": "Verfügbar, sobald der Agent bereit ist",
         "dismiss": "Verwerfen",
         "putBack": "Zurück ins Eingabefeld",
-        "attachmentLost": "Ein Anhang war zu groß, um ihn aufzubewahren. Füge ihn erneut an, wenn die Nachricht ihn braucht."
+        "attachmentLost": "Ein Anhang war zu groß, um ihn aufzubewahren. Füge ihn erneut an, wenn die Nachricht ihn braucht.",
+        "waitingForAnswer": "Warte auf eine Verbindung, um deine Nachricht zu bestätigen."
       },
       "messageQueue": {
         "addToQueue": "Zur Warteschlange",
