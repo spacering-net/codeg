@@ -244,10 +244,7 @@ pub async fn source_switch_core(
         let stays = !has_session(&row) || source_of(&row).map_err(failed)? != to;
         let next = stays.then_some(to);
         if picked != next {
-            let next = next.map(|instance| NextSource {
-                instance,
-                model: None,
-            });
+            let next = next.map(|instance| NextSource::new(instance, None));
             conversation_source_service::set_next(conn, conversation_id, next.as_ref()).await?;
             announce_conversation_source(emitter, conversation_id);
         }
