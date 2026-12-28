@@ -1,9 +1,11 @@
 "use client"
 
 import { useCallback, useLayoutEffect, useRef } from "react"
-import type { PromptDraft, PromptHandle } from "@/lib/types"
+import { fitToAgent, useSkillsToFit } from "@/lib/prompt-agent"
+import type { AgentType, PromptDraft, PromptHandle } from "@/lib/types"
 import { randomUUID } from "@/lib/utils"
 import type { PromptOwner } from "@/lib/waiting-prompts"
+import { useConversationSourceStore } from "@/stores/conversation-source-store"
 import {
   moveWaitingPrompts,
   removeUnsentPrompt,
@@ -12,6 +14,7 @@ import {
   setEditedPrompt,
   setQueuedPrompts,
   useUnsentPromptsStore,
+  writtenNow,
 } from "@/stores/unsent-prompts-store"
 
 export interface QueuedMessage {
@@ -27,6 +30,9 @@ export interface QueuedMessage {
    * "deliberately none" are different intents.
    */
   modeId: string | null
+  /** The agent it was written for: its mode, and how it calls a skill, are that
+   *  one's. Absent where nobody could say yet. */
+  agent?: AgentType
   /**
    * Resolve the mode when this message actually SENDS, ignoring `modeId`.
    *
@@ -56,10 +62,22 @@ export interface QueueItemOptions {
   promptHandle?: PromptHandle | null
 }
 
-/** `item` holding `draft` instead. That is new content: a held prompt was the
- *  old one's, and so is the way into the running turn. */
-function withDraft(item: QueuedMessage, draft: PromptDraft): QueuedMessage {
-  const next = { ...item, draft }
+/** See `ConversationSource.unsettled`. */
+function isUnsettled(owner: PromptOwner): boolean {
+  if (typeof owner !== "number") return false
+  const { sources } = useConversationSourceStore.getState()
+  return Boolean(sources[owner]?.unsettled)
+}
+
+/** `item` holding `draft` instead. That is new content, written for the agent
+ *  of now: a held prompt was the old one's, and so is the way into the running
+ *  turn. */
+function withDraft(
+  owner: PromptOwner,
+  item: QueuedMessage,
+  draft: PromptDraft
+): QueuedMessage {
+  const next = { ...fitToAgent(owner, item), draft }
   delete next.promptHandle
   delete next.steering
   return next
@@ -83,6 +101,8 @@ export interface UseMessageQueueReturn {
     modeId: string | null,
     opts?: { promptHandle?: PromptHandle | null }
   ) => void
+  /** Takes the head out to be sent, as it goes to the agent the next message
+   *  goes to. `undefined`: none, or none that may go out now. */
   dequeue: () => QueuedMessage | undefined
   /** Take a row out: dropped, or the running turn took `sentDraft`. Then only
    *  while the row still holds that: a row edited meanwhile keeps the edit. */
@@ -132,6 +152,7 @@ export function useMessageQueue(owner: PromptOwner): UseMessageQueueReturn {
   const editingItemId = useUnsentPromptsStore(
     (s) => s.editing[owner]?.id ?? null
   )
+  useSkillsToFit(owner, queue)
   // The callbacks are held on to across a send, during which a draft becomes
   // a conversation: they go by the owner of now.
   const ownerRef = useRef(owner)
@@ -157,16 +178,14 @@ export function useMessageQueue(owner: PromptOwner): UseMessageQueueReturn {
 
   const enqueue = useCallback(
     (draft: PromptDraft, modeId: string | null, opts?: QueueItemOptions) => {
-      commit([
-        ...current(),
-        {
-          id: randomUUID(),
-          draft,
-          modeId,
-          ...(opts?.adoptSendTimeMode ? { adoptSendTimeMode: true } : {}),
-          ...(opts?.promptHandle ? { promptHandle: opts.promptHandle } : {}),
-        },
-      ])
+      const item: QueuedMessage = {
+        id: randomUUID(),
+        draft,
+        modeId,
+        ...(opts?.adoptSendTimeMode ? { adoptSendTimeMode: true } : {}),
+        ...(opts?.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+      }
+      commit([...current(), writtenNow(ownerRef.current, item)])
     },
     [commit, current]
   )
@@ -177,15 +196,13 @@ export function useMessageQueue(owner: PromptOwner): UseMessageQueueReturn {
       modeId: string | null,
       opts?: { promptHandle?: PromptHandle | null }
     ) => {
-      commit([
-        {
-          id: randomUUID(),
-          draft,
-          modeId,
-          ...(opts?.promptHandle ? { promptHandle: opts.promptHandle } : {}),
-        },
-        ...current(),
-      ])
+      const item: QueuedMessage = {
+        id: randomUUID(),
+        draft,
+        modeId,
+        ...(opts?.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+      }
+      commit([writtenNow(ownerRef.current, item), ...current()])
     },
     [commit, current]
   )
@@ -194,10 +211,12 @@ export function useMessageQueue(owner: PromptOwner): UseMessageQueueReturn {
     const [head, ...rest] = current()
     // On its way into the running turn: sent now, it would arrive twice.
     if (!head || head.steering) return undefined
+    // The user has to say first whether the message before it arrived.
+    if (isUnsettled(ownerRef.current)) return undefined
     // Out of the storage before it is sent: a crash in between loses it
     // rather than showing a message that went out as "Not sent".
     commit(rest)
-    return head
+    return fitToAgent(ownerRef.current, head)
   }, [commit, current])
 
   const remove = useCallback(
@@ -267,7 +286,9 @@ export function useMessageQueue(owner: PromptOwner): UseMessageQueueReturn {
       const gone = !live.some((item) => item.id === id)
       const rows = gone && edited?.id === id ? [...live, edited] : live
       commit(
-        rows.map((item) => (item.id === id ? withDraft(item, draft) : item))
+        rows.map((item) =>
+          item.id === id ? withDraft(ownerRef.current, item, draft) : item
+        )
       )
       setEditedPrompt(ownerRef.current, null)
     },

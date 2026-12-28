@@ -40,6 +40,14 @@ describe("the source a connect asks for", () => {
     ).toBe(false)
   })
 
+  it("leaves the agent to the row as well", () => {
+    const row = { ...draft, sessionId: "s1", conversationId: 7 }
+    const stale: ConnectRequest = { ...row, agentType: "claude_code" }
+    expect(sameConnectRequest(row, stale)).toBe(true)
+    expect(sameConnectRequest(row, { ...stale, conversationId: 8 })).toBe(false)
+    expect(sameConnectRequest(draft, { ...draft, agentType: "pi" })).toBe(false)
+  })
+
   it("keeps a live connection only on the one asked for", () => {
     const byTheRules = {}
     const onWork = { agentInstance: "codex@work" }

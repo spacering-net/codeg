@@ -421,6 +421,21 @@ describe("SelectionAskComposer", () => {
     expect(onSubmit.mock.calls[0][1]).toMatchObject({ modeId: null })
   })
 
+  it("stands on the agent's first mode until one is picked", () => {
+    const modes = {
+      current_mode_id: "ask",
+      available_modes: [
+        { id: "ask", name: "Ask" },
+        { id: "plan", name: "Plan" },
+      ],
+    }
+    probeSnapshots.claude_code = { ...snapshotOf([]), modes }
+    renderComposer()
+    expect(inputProps.selectedModeId).toBe("ask")
+    act(() => (inputProps.onModeChange as (id: string) => void)("plan"))
+    expect(inputProps.selectedModeId).toBe("plan")
+  })
+
   it("probes another agent and sends with its options", () => {
     probeSnapshots.codex = snapshotOf([
       select("model", "gpt-6", ["gpt-6", "gpt-6.2"]),

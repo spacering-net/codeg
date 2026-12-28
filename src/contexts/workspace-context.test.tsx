@@ -159,7 +159,7 @@ beforeEach(() => {
 
 vi.mock("@/lib/api", () => ({
   acpGetAgentStatus: vi.fn(),
-  acpFindConnectionForConversation: vi.fn(),
+  acpFollowConversation: vi.fn(),
   acpConnect: vi.fn(),
   acpDisconnect: vi.fn(),
   acpGetSessionSnapshot: vi.fn(),
@@ -5266,7 +5266,7 @@ it("retains mobile conversation identity, connection and runtime through A(files
     host_tools_agent_mode: false,
     is_acp_adapter: true,
   } as never)
-  vi.mocked(api.acpFindConnectionForConversation).mockResolvedValue(null)
+  vi.mocked(api.acpFollowConversation).mockResolvedValue(null)
   vi.mocked(api.acpConnect).mockResolvedValue({
     connectionId: "mobile-connection",
     started: true,

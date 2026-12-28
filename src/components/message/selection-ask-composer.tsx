@@ -268,6 +268,9 @@ export function SelectionAskComposer({
   // config option is unknown, and a standalone pick sent meanwhile would be
   // pushed over the mode the connection starts in.
   const modes = snapshot?.modes?.available_modes ?? null
+  // Not picked, or not one it has: its first.
+  const shownModeId =
+    (modes?.find((mode) => mode.id === modeId) ?? modes?.[0])?.id ?? null
   // What the agent takes and offers doesn't move with the model, so these
   // read the last answer from THIS agent — kept here because the probe hook
   // drops its snapshot while a re-probe for another model is in flight, and
@@ -357,7 +360,7 @@ export function SelectionAskComposer({
         configOptions={configOptions}
         modeLoading={settingsLoading}
         configOptionsLoading={settingsLoading}
-        selectedModeId={modeId}
+        selectedModeId={shownModeId}
         onModeChange={setModeId}
         onConfigOptionChange={handleConfigOptionChange}
         availableCommands={availableCommands}

@@ -75,6 +75,10 @@ describe("expectedOptions", () => {
   it("claims nothing when it isn't known what the session was set to", () => {
     // A switch can't be shown without claiming one of its two.
     expect(valuesOf(expectedOptions(known, null))).toEqual({ model: "" })
+    // One of two modes isn't one.
+    const mode = select("mode", "", ["build", "plan"])
+    const twoModes = { ...known, options: [mode] }
+    expect(valuesOf(expectedOptions(twoModes, null))).toEqual({ mode: "" })
   })
 
   it("lays the defaults for new conversations over what they begin with", () => {

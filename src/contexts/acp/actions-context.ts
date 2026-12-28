@@ -57,6 +57,13 @@ export interface AcpActionsValue {
       /** The message continues a turn that Codeg's closing cut off: it goes
        *  out only if nobody has continued it yet. */
       continuesCutOff?: boolean
+      /** The agent the message takes its conversation to, when that is another
+       *  one than it is on. It then goes out by the conversation alone where
+       *  nothing is connected, as the agent before may not start any more. */
+      goesTo?: AgentType | null
+      /** With `goesTo`: the folder the conversation works in, for the
+       *  connection it gets there. */
+      workingDir?: string
       /** Called right before the prompt goes to the backend (after the
        *  selector changes it waits for): from then on a stop reaches its
        *  admission. Not called when nothing is sent. */

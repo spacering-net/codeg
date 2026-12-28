@@ -1,7 +1,7 @@
 import { stripUploadedImagePayloads } from "@/lib/api"
 import { backendStorageKey } from "@/lib/backend-storage-key"
 import { getActiveRemoteConnectionId, isDesktop } from "@/lib/transport"
-import type { PromptDraft, PromptInputBlock } from "@/lib/types"
+import type { AgentType, PromptDraft, PromptInputBlock } from "@/lib/types"
 import { randomUUID } from "@/lib/utils"
 
 // The messages waiting to be sent, in localStorage, so that a reload, a closed
@@ -29,6 +29,9 @@ export interface UnsentPrompt {
   opId: string
   draft: PromptDraft
   modeId: string | null
+  /** The agent it was written for: its mode, and how it calls a skill, are that
+   *  one's (`fitToAgent`). */
+  agent?: AgentType
   delivery: UnsentDelivery
   /** Why, when something said so. */
   reason: string | null

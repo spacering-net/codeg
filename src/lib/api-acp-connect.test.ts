@@ -1,9 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import {
-  acpConnect,
-  acpFindConnectionForConversation,
-  acpFollowConversation,
-} from "./api"
+import { acpConnect, acpFollowConversation } from "./api"
 
 const { call, isDesktop } = vi.hoisted(() => ({
   call: vi.fn(),
@@ -161,14 +157,6 @@ describe("following a conversation", () => {
   it("asks as before when it doesn't", async () => {
     await connect(signal)
     expect(call.mock.lastCall?.[1]).not.toHaveProperty("follow")
-
-    call.mockResolvedValue(null)
-    await acpFindConnectionForConversation(7, "s-1", "codex")
-    expect(call).toHaveBeenLastCalledWith(
-      "acp_find_connection_for_conversation",
-      { conversationId: 7, sessionId: "s-1", agentType: "codex" },
-      undefined
-    )
   })
 
   it("looks up what it runs on, live or not", async () => {

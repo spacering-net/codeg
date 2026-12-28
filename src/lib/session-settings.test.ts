@@ -157,6 +157,14 @@ describe("buildSessionSettings — order", () => {
     expect(mode.currentLabel).toBe("YOLO")
     expect(mode.summary).toBe("YOLO")
   })
+
+  it("offers the modes, and shows none, where nobody has named one", () => {
+    const [setting] = build([], [{ id: "yolo", name: "YOLO" }], "")
+    const mode = choice(setting)
+    expect(mode.target).toEqual({ type: "mode" })
+    expect(mode.currentLabel).toBe("")
+    expect(mode.summary).toBeFalsy()
+  })
 })
 
 describe("buildSessionSettings — summary", () => {

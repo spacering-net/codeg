@@ -15,6 +15,10 @@ import type { SessionConfigOptionInfo, SessionModeStateInfo } from "@/lib/types"
 // blank rather than guessed, as a wrong one that corrects itself a moment
 // later is worse than none.
 
+export function isModeOption(option: SessionConfigOptionInfo): boolean {
+  return option.category === "mode" || option.id === "mode"
+}
+
 /** The value `values` holds for an option. An agent whose mode is one of its
  *  options may have it recorded as the mode only. */
 function valueIn(
@@ -23,15 +27,19 @@ function valueIn(
 ): string | undefined {
   const own = values.options[option.id]
   if (own !== undefined) return own
-  const isMode = option.category === "mode" || option.id === "mode"
-  return isMode ? (values.mode ?? undefined) : undefined
+  return isModeOption(option) ? (values.mode ?? undefined) : undefined
 }
 
 /** Whether an option can be shown with no value: a choice with none marked,
- *  but not a switch (a choice of two may be one), which would claim "off". */
+ *  but not a switch (one of two that isn't the model or the mode may be one),
+ *  which would claim "off". */
 function canBeBlank(option: SessionConfigOptionInfo): boolean {
   if (option.kind.type !== "select") return false
-  return isModelConfigOption(option) || option.kind.options.length > 2
+  return (
+    isModelConfigOption(option) ||
+    isModeOption(option) ||
+    option.kind.options.length > 2
+  )
 }
 
 /**

@@ -32,6 +32,7 @@ import { saveConfigPreference } from "@/lib/selector-prefs-storage"
 import type { AttachHandlers } from "@/lib/transport/types"
 import type { AgentRequest } from "@/lib/agent-contract"
 import { acpPromptOutcome, acpSetConfigOption } from "@/lib/api"
+import { getConversationSource } from "@/lib/api/conversation-source"
 import { getTranscriptSnapshot } from "@/lib/api/transcript"
 import { notifyRequestOpened } from "@/lib/request-notify"
 import {
@@ -39,6 +40,10 @@ import {
   selectOpenRequests,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
+import {
+  resetConversationSourcesForTest,
+  useConversationSourceStore,
+} from "@/stores/conversation-source-store"
 import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
@@ -57,7 +62,7 @@ import type {
 // factories so they can close over this state. Mocking `getEventStream` to a
 // non-null stub forces the "web / attach" transport path: the mount listener
 // effect sets `listenerReadyRef` synchronously (so `waitForListenerReady` is a
-// no-op) and `connectAsViewer` / the owner spawn both route through
+// no-op) and `attachToLive` / the owner spawn both route through
 // `stream.attach`.
 const h = vi.hoisted(() => {
   const attach = vi.fn(() => ({ detach: vi.fn() }))
@@ -72,7 +77,7 @@ const h = vi.hoisted(() => {
     store: null as unknown as ReturnType<typeof useConnectionStore> | null,
     // api spies
     acpGetAgentStatus: vi.fn(),
-    acpFindConnectionForConversation: vi.fn(),
+    acpFollowConversation: vi.fn(),
     acpConnect: vi.fn(),
     acpDisconnect: vi.fn(),
     acpGetSessionSnapshot: vi.fn(),
@@ -140,6 +145,11 @@ vi.mock("@/lib/api/transcript", () => ({
   }),
 }))
 
+vi.mock("@/lib/api/conversation-source", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/conversation-source")>()),
+  getConversationSource: vi.fn(),
+}))
+
 vi.mock("@/lib/request-notify", () => ({
   notifyRequestOpened: vi.fn(),
   requestDelegated: vi.fn(() => false),
@@ -193,7 +203,7 @@ vi.mock("@/lib/snapshot-denormalize", () => ({
 
 vi.mock("@/lib/api", () => ({
   acpGetAgentStatus: h.acpGetAgentStatus,
-  acpFindConnectionForConversation: h.acpFindConnectionForConversation,
+  acpFollowConversation: h.acpFollowConversation,
   acpConnect: h.acpConnect,
   acpDisconnect: h.acpDisconnect,
   acpGetSessionSnapshot: h.acpGetSessionSnapshot,
@@ -252,7 +262,7 @@ beforeEach(() => {
   h.eventStreamValue = h.stream
   h.buildDelegationSeedEnvelopes.mockClear()
   h.acpGetAgentStatus.mockReset()
-  h.acpFindConnectionForConversation.mockReset()
+  h.acpFollowConversation.mockReset()
   h.acpConnect.mockReset()
   h.acpDisconnect.mockReset()
   h.acpGetSessionSnapshot.mockReset()
@@ -385,7 +395,7 @@ function snapshotBase() {
 
 describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
   it("attaches as a viewer (no spawn) when a live connection is discovered", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "owner-conn",
       event_seq: 5,
     })
@@ -397,7 +407,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
 
     // Discovery ran for the conversation (with the sessionId + agentType
     // fallback), and we attached to the owner's connection instead of spawning.
-    expect(h.acpFindConnectionForConversation).toHaveBeenCalledWith(
+    expect(h.acpFollowConversation).toHaveBeenCalledWith(
       42,
       "sess-1",
       "claude_code",
@@ -415,14 +425,14 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
   })
 
   it("spawns + owns when no live connection is discovered", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
 
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
     })
 
-    expect(h.acpFindConnectionForConversation).toHaveBeenCalledWith(
+    expect(h.acpFollowConversation).toHaveBeenCalledWith(
       42,
       "sess-1",
       "claude_code",
@@ -440,7 +450,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     // The canvas expands a conversation that is already open in a workspace
     // tab. Two surfaces, two contextKeys, ONE agent process: the second must
     // take the viewer path exactly like a second browser client does.
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -451,7 +461,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     startSessionTurn()
 
     // Discovery now finds the connection THIS client owns under `TAB`.
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "spawned-conn",
       event_seq: 3,
     })
@@ -476,7 +486,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     "does not move a %s with a matching session",
     async (kind) => {
       const id = "spawned-conn"
-      h.acpFindConnectionForConversation.mockResolvedValue({
+      h.acpFollowConversation.mockResolvedValue({
         connection_id: id,
         event_seq: 0,
       })
@@ -539,13 +549,13 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     // The guard this narrowing had to preserve: re-connecting the same key
     // must not turn its owner entry into a viewer, or nothing would ever
     // `acpDisconnect` and the agent process would leak.
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
     })
 
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "spawned-conn",
       event_seq: 3,
     })
@@ -563,7 +573,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
     })
 
-    expect(h.acpFindConnectionForConversation).not.toHaveBeenCalled()
+    expect(h.acpFollowConversation).not.toHaveBeenCalled()
     expect(h.acpConnect).toHaveBeenCalledTimes(1)
   })
 
@@ -591,7 +601,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
   })
 
   it("viewer teardown detaches WITHOUT acpDisconnect (never kills the owner's agent)", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "owner-conn",
       event_seq: 0,
     })
@@ -615,7 +625,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     // A re-connect at the same tab with a different workingDir hits the
     // replace-existing path. If the existing entry is a viewer, that path must
     // NOT acpDisconnect the owner's connection.
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "owner-conn",
       event_seq: 0,
     })
@@ -632,7 +642,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
   })
 
   it("owner teardown DOES acpDisconnect its own connection", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
 
     await act(async () => {
@@ -653,7 +663,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     // hydrate / seed child delegation streams / install reverse-map routing for
     // a viewer that no longer exists.
     h.eventStreamValue = null
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "owner-conn",
       event_seq: 0,
     })
@@ -694,7 +704,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
 // which the agent writes into its transcript as an interrupted request.
 describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => {
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -798,7 +808,7 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
 
     it("names a new conversation by the row its first send linked", async () => {
       seedConversation(43, "sess-1")
-      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      h.acpFollowConversation.mockResolvedValue(null)
       await mountProvider()
       await act(async () => {
         // A draft connects before it has a row.
@@ -954,7 +964,7 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
   })
 
   it("detaches a mid-turn VIEWER without killing the owner's agent", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "owner-conn",
       event_seq: 0,
     })
@@ -995,7 +1005,7 @@ describe("AcpConnectionsProvider unmount teardown (desktop)", () => {
   })
 
   async function connectOwner() {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     const view = render(
       <AcpConnectionsProvider>
         <Probe />
@@ -1120,7 +1130,7 @@ describe("AcpConnectionsProvider two views of one conversation", () => {
 
   /** The tab, then the drawer over it, both connected and idle. */
   async function openBoth(drawerSession?: number) {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     const view = render(tree([TAB]))
     await settle()
     const owner = latestAttachHandlers()
@@ -1130,7 +1140,7 @@ describe("AcpConnectionsProvider two views of one conversation", () => {
       type: "status_changed",
       status: "connected",
     })
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "spawned-conn",
       event_seq: 1,
     })
@@ -1333,14 +1343,14 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
     "keeps %s streaming when %s mounts and takes focus",
     async (first, second) => {
       const owner = { contextKey: first, workingDir: "/tmp/x" }
-      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      h.acpFollowConversation.mockResolvedValue(null)
       const view = render(tree([owner]))
       await act(async () => {})
       const handlers = startSessionTurn()
       const original = h.store!.getConnection(first)
       expect(original?.status).toBe("prompting")
 
-      h.acpFindConnectionForConversation.mockResolvedValue({
+      h.acpFollowConversation.mockResolvedValue({
         connection_id: "spawned-conn",
         event_seq: 2,
       })
@@ -1361,7 +1371,7 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
         await h.actions!.connect(second, "claude_code", "/tmp/x", "sess-1", 42)
         await h.actions!.connect(first, "claude_code", "/tmp/x", "sess-1", 42)
       })
-      expect(h.acpFindConnectionForConversation).toHaveBeenCalledTimes(2)
+      expect(h.acpFollowConversation).toHaveBeenCalledTimes(2)
       expect(h.attach).toHaveBeenCalledTimes(2)
       expect(h.acpConnect).toHaveBeenCalledTimes(1)
       view.rerender(tree([owner]))
@@ -1382,7 +1392,7 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
   it("reclaims the busy owner a closed view left running once its work settles", async () => {
     vi.useFakeTimers()
     try {
-      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      h.acpFollowConversation.mockResolvedValue(null)
       const view = render(tree([{ contextKey: TAB, workingDir: "/tmp/x" }]))
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0)
@@ -1433,7 +1443,7 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
   it("keeps a closed view's parent until its delegated sub-agent reports back", async () => {
     vi.useFakeTimers()
     try {
-      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      h.acpFollowConversation.mockResolvedValue(null)
       const view = render(tree([{ contextKey: TAB, workingDir: "/tmp/x" }]))
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0)
@@ -1521,7 +1531,7 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
 // warning (2026-08-15 field report).
 describe("AcpConnectionsProvider AIR session-failure lifecycle", () => {
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -1802,7 +1812,7 @@ describe("AcpConnectionsProvider AIR session-failure lifecycle", () => {
 
 describe("AcpConnectionsProvider AIR async tasks", () => {
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -1919,7 +1929,7 @@ describe("AcpConnectionsProvider AIR async tasks", () => {
 // states where the store holds no entry at all.
 describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
   async function connectOwner() {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -2040,7 +2050,7 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       host_tools_agent_mode: false,
       is_acp_adapter: true,
     })
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await act(async () => {
       await h.actions!.reconnect(TAB)
     })
@@ -2058,7 +2068,7 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
   })
 
   it("re-attaches a viewer without killing the owner's agent", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "owner-conn",
       event_seq: 0,
     })
@@ -2123,7 +2133,7 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
   })
 
   it("still rebuilds when a connect for the same key is already in flight", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
 
     let releaseConnect: (connectionId: string) => void = () => {}
@@ -2183,7 +2193,7 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
   it("gives the button back when the in-flight connect never answers", async () => {
     vi.useFakeTimers()
     try {
-      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      h.acpFollowConversation.mockResolvedValue(null)
       await mountProvider()
       // Never resolves: a wedged IPC, which is a state users click Reconnect
       // from. Waiting on it unbounded would spin the button forever.
@@ -2215,7 +2225,7 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
   })
 
   it("resumes the session the BACKEND minted once the entry is gone", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     // A new conversation connects with no sessionId at all — the backend mints
     // one later, and it only ever lands on the store entry.
@@ -2263,7 +2273,7 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
 // teardown that did NOT happen must not be reported as one.
 describe("AcpConnectionsProvider disconnect teardown confirmation", () => {
   async function connectOwner() {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -2311,7 +2321,7 @@ describe("AcpConnectionsProvider disconnect teardown confirmation", () => {
       "sess-1",
       undefined,
       {},
-      null,
+      42,
       undefined,
       expect.anything()
     )
@@ -2339,7 +2349,7 @@ describe("AcpConnectionsProvider abandoned connect tears down only what it creat
   const OTHER_TAB = "conv-1-claude_code-99"
 
   async function connectFirstOwner() {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     h.acpConnect.mockResolvedValue(opened("live-conn"))
     await mountProvider()
     await act(async () => {
@@ -3982,7 +3992,7 @@ describe("HYDRATE_FROM_SNAPSHOT last_error recovery", () => {
   }
 
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     h.acpGetAgentStatus.mockResolvedValue({
       agent_type: "claude_code",
       enabled: true,
@@ -4135,7 +4145,7 @@ describe("HYDRATE_FROM_SNAPSHOT last_error recovery", () => {
 
 describe("tool approvals", () => {
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     h.acpGetAgentStatus.mockResolvedValue({
       agent_type: "claude_code",
       enabled: true,
@@ -4212,7 +4222,7 @@ describe("tool approvals", () => {
 
 describe("predicted follow-up prompt (claude-agent-acp 0.92.0)", () => {
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -4351,7 +4361,7 @@ describe("predicted follow-up prompt (claude-agent-acp 0.92.0)", () => {
 
 describe("Claude Code's Remote Control (claude-agent-acp 0.93.0)", () => {
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -4579,8 +4589,13 @@ describe("global acp://event listener is mount-once", () => {
     h.eventStreamValue = null
     unlisten = vi.fn()
     vi.mocked(subscribe).mockClear()
-    vi.mocked(subscribe).mockImplementation(async () => unlisten)
+    vi.mocked(subscribe).mockImplementation(async (event) =>
+      event === "acp://event" ? unlisten : () => {}
+    )
   })
+
+  const firehoses = () =>
+    vi.mocked(subscribe).mock.calls.filter(([event]) => event === "acp://event")
 
   // Restore the suite-wide default. `subscribe` is a module-level mock that
   // the outer `beforeEach` does not reset, so leaving our implementation (or
@@ -4602,8 +4617,7 @@ describe("global acp://event listener is mount-once", () => {
     const { rerender } = mountDesktop()
     await act(async () => {})
 
-    expect(vi.mocked(subscribe)).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(subscribe).mock.calls[0]![0]).toBe("acp://event")
+    expect(firehoses()).toHaveLength(1)
 
     for (let i = 0; i < 3; i++) {
       await act(async () => {
@@ -4615,7 +4629,7 @@ describe("global acp://event listener is mount-once", () => {
       })
     }
 
-    expect(vi.mocked(subscribe)).toHaveBeenCalledTimes(1)
+    expect(firehoses()).toHaveLength(1)
     // Never torn down while mounted — no window with two live listeners.
     expect(unlisten).not.toHaveBeenCalled()
   })
@@ -4624,7 +4638,7 @@ describe("global acp://event listener is mount-once", () => {
     const { unmount } = mountDesktop()
     await act(async () => {})
 
-    expect(vi.mocked(subscribe)).toHaveBeenCalledTimes(1)
+    expect(firehoses()).toHaveLength(1)
     unmount()
     expect(unlisten).toHaveBeenCalledTimes(1)
   })
@@ -4762,7 +4776,7 @@ describe("desktop: a sub-agent already parked when this window attaches", () => 
   beforeEach(async () => {
     h.eventStreamValue = null
     vi.mocked(subscribe).mockClear()
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: PARENT,
       event_seq: 5,
     })
@@ -4884,7 +4898,7 @@ describe("desktop: hydrating a connection another surface already routes", () =>
     seen.length = 0
     vi.mocked(subscribe).mockClear()
     h.notifyDesktop.mockClear()
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: CONN,
       event_seq: 5,
     })
@@ -5022,7 +5036,7 @@ describe("desktop: hydrating a connection another surface already routes", () =>
       view.unmount()
       await act(async () => {})
       expect(settled).toBe(true)
-      expect(h.acpFindConnectionForConversation).toHaveBeenCalledTimes(1)
+      expect(h.acpFollowConversation).toHaveBeenCalledTimes(1)
       expect(h.acpGetSessionSnapshot).toHaveBeenCalledTimes(1)
       expect(h.acpConnect).not.toHaveBeenCalled()
     } finally {
@@ -5196,7 +5210,7 @@ describe("routing survives every surface watching one connection", () => {
 
   it("keeps the tab streaming after the transcript viewer detaches", async () => {
     // The tab views the task's live connection...
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: CONN,
       event_seq: 0,
     })
@@ -5255,7 +5269,7 @@ describe("routing survives every surface watching one connection", () => {
   })
 
   it("raises envelope-scoped effects once, not once per surface", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: CONN,
       event_seq: 0,
     })
@@ -5295,7 +5309,7 @@ describe("routing survives every surface watching one connection", () => {
   })
 
   it("tells of a turn that left sub-agents at work once they have ended", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: CONN,
       event_seq: 0,
     })
@@ -5528,7 +5542,7 @@ describe("a `prompting` state whose connection is gone can always recover", () =
     // Discovery saw a live connection, but by the time the snapshot request
     // landed the owner had torn it down: `acp_get_session_snapshot` answers
     // `null`. Attaching anyway froze the tab on `connecting` forever.
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "dying-conn",
       event_seq: 3,
     })
@@ -6002,7 +6016,7 @@ describe("AcpConnectionsProvider retry banner (turn_retrying)", () => {
   })
 
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -6129,7 +6143,7 @@ describe("AcpConnectionsProvider retry banner (turn_retrying)", () => {
 describe("live surfaces that are not tabs", () => {
   /** An owner sitting at `connected` — the only state the sweep reclaims. */
   async function connectOwner(): Promise<void> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -6235,7 +6249,7 @@ describe("AcpConnectionsProvider mid-turn steering messages", () => {
   const STEER_AT = "2026-06-07T00:00:00Z"
 
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -6490,7 +6504,7 @@ describe("the source a draft connects on", () => {
   })
 
   it("is the row's to say once the conversation has one", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42, WORK)
@@ -6964,7 +6978,7 @@ describe("a conversation on a bad network", () => {
     h.acpConnect.mock.calls[call][7].requestId
 
   beforeEach(() => {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
   })
 
   /** Opens the conversation, with its first snapshot in. */
@@ -6999,7 +7013,7 @@ describe("a conversation on a bad network", () => {
     })
 
     expect(h.acpGetAgentStatus).toHaveBeenCalledTimes(1)
-    expect(h.acpFindConnectionForConversation).toHaveBeenCalledTimes(1)
+    expect(h.acpFollowConversation).toHaveBeenCalledTimes(1)
     expect(h.store!.getConnectPending(TAB)).toBeDefined()
     await act(async () => {
       await h.actions!.disconnect(TAB)
@@ -7172,7 +7186,7 @@ describe("a conversation on a bad network", () => {
 // retry incidents). These pin how the AIR lane is told.
 describe("AIR session failures are told as notifications", () => {
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -7481,13 +7495,13 @@ describe("AIR session failures are told as notifications", () => {
   it("keeps one failure one notification when another surface on its connection closes", async () => {
     // The owner's tab and a canvas card share the connection. Closing the card
     // must not cut the failed turn in two — a second toast for its verdict.
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
     })
     const owner = latestAttachHandlers()
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "spawned-conn",
       event_seq: 0,
     })
@@ -7527,13 +7541,13 @@ describe("AIR session failures are told as notifications", () => {
   it("retires a connection's failure toasts when its owner lets go, viewers or not", async () => {
     // The owner's teardown kills the agent: the failure's toast and its
     // buttons are over even while a viewer surface is still attached.
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
     })
     const owner = latestAttachHandlers()
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "spawned-conn",
       event_seq: 0,
     })
@@ -7594,7 +7608,7 @@ describe("AIR session failures are told as notifications", () => {
   it("tells a viewer what happened, without the owner's recovery buttons", async () => {
     // A viewer watches another client's session; recovering it is the owner's
     // call (the same gate as goal control).
-    h.acpFindConnectionForConversation.mockResolvedValue({
+    h.acpFollowConversation.mockResolvedValue({
       connection_id: "owner-conn",
       event_seq: 5,
     })
@@ -7851,7 +7865,7 @@ describe("AcpConnectionsProvider remembers advertised commands", () => {
 
 describe("taskbar / Dock attention rides along with every desktop alert", () => {
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -8119,7 +8133,7 @@ describe("open requests off agent://event mark and announce", () => {
   }
 
   async function ownerWithChild() {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -8183,7 +8197,7 @@ describe("open requests off agent://event mark and announce", () => {
   })
 
   it("marks and announces the owner's own request before its snapshot lands", async () => {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -8224,7 +8238,7 @@ describe("the transcript intake's wiring", () => {
       .mock.calls.filter(([id]) => id === connectionId).length
 
   async function connectOwner(): Promise<AttachHandlers> {
-    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpFollowConversation.mockResolvedValue(null)
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -8466,5 +8480,430 @@ describe("the transcript intake's wiring", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+/**
+ * A conversation that goes to another agent gets another connection. The page
+ * goes along with it, told by the old one's last event or finding out by
+ * looking the conversation up, and never opens one of its own for the change.
+ */
+describe("a conversation that goes on with another agent", () => {
+  const OLD = "spawned-conn"
+  const NEW = "codex-conn"
+  const REPLACED =
+    "the conversation goes on at another connection (conversation 42)"
+  const text = [{ type: "text" as const, text: "go on" }]
+  const prompts = vi.mocked(acpPromptOutcome)
+  const entry = (key = TAB) => h.store!.getConnection(key)
+
+  const onCodex = (connectionId: string | null) => ({
+    connection_id: connectionId,
+    event_seq: 0,
+    agent_type: "codex",
+    agent_instance: "codex",
+  })
+  const replacedAt = (seq: number) =>
+    ({
+      seq,
+      connection_id: OLD,
+      type: "connection_replaced",
+      by_connection_id: NEW,
+      instance: "codex",
+    }) as EventEnvelope
+
+  const sourceChanged = () =>
+    act(async () => {
+      for (const [event, handler] of vi.mocked(subscribe).mock.calls) {
+        if (event !== "conversation-source-changed") continue
+        const tell = handler as (payload: { conversation_id: number }) => void
+        tell({ conversation_id: 42 })
+      }
+    })
+
+  /** The conversation open on Claude, as it was left. */
+  async function openOnClaude(key = TAB) {
+    await act(async () => {
+      await h.actions!.connect(key, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+  }
+
+  beforeEach(() => {
+    vi.mocked(subscribe).mockClear()
+    vi.mocked(subscribe).mockImplementation(async () => () => {})
+    prompts.mockReset()
+    prompts.mockResolvedValue({ kind: "admitted", conversationId: 42 })
+    h.acpFollowConversation.mockResolvedValue(null)
+  })
+
+  it("goes along, as the owner it was, and never reads as disconnected", async () => {
+    await mountProvider()
+    await openOnClaude()
+    const handlers = startSessionTurn()
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: OLD,
+      type: "available_commands",
+      commands: [{ name: "compact", description: "" }],
+    })
+    const seen: Array<string | undefined> = []
+    h.store!.subscribeKey(TAB, () => seen.push(entry()?.status))
+
+    h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+    await act(async () => {
+      handlers.onEvent(replacedAt(4))
+      // The stream of the one it left ends while the other is looked up.
+      handlers.onDetached("connection_gone")
+    })
+
+    expect(entry()).toMatchObject({
+      connectionId: NEW,
+      agentType: "codex",
+      isViewer: false,
+      // What was the old agent's went with its connection.
+      sessionId: null,
+      availableCommands: null,
+      modes: null,
+      configOptions: null,
+    })
+    expect(seen).not.toContain("disconnected")
+    expect(seen).not.toContain(undefined)
+    expect(h.attach).toHaveBeenLastCalledWith(
+      NEW,
+      { sinceSeq: undefined },
+      expect.anything()
+    )
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+    // Opened again later, it is asked for as what it is now.
+    expect(h.actions!.getReconnectInfo(TAB)).toMatchObject({
+      agentType: "codex",
+      sessionId: null,
+    })
+  })
+
+  it("goes along on every surface that shows it, on the desktop too", async () => {
+    h.eventStreamValue = null
+    h.acpGetSessionSnapshot.mockResolvedValue({ connection_id: OLD })
+    h.denormalizeSnapshot.mockReturnValue({ ...snapshotBase(), eventSeq: 0 })
+    await mountProvider()
+    await openOnClaude()
+    h.acpFollowConversation.mockResolvedValue({
+      ...onCodex(OLD),
+      agent_type: "claude_code",
+    })
+    await openOnClaude("canvas-node-7")
+    expect(entry("canvas-node-7")?.isViewer).toBe(true)
+
+    h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+    h.denormalizeSnapshot.mockReturnValue({
+      ...snapshotBase(),
+      connectionId: NEW,
+      eventSeq: 0,
+    })
+    const onEvent = vi.mocked(subscribe).mock.calls[0]![1] as (
+      envelope: EventEnvelope
+    ) => void
+    await act(async () => onEvent(replacedAt(1)))
+
+    expect(entry()).toMatchObject({ connectionId: NEW, isViewer: false })
+    expect(entry("canvas-node-7")).toMatchObject({
+      connectionId: NEW,
+      isViewer: true,
+    })
+    // Its events reach both.
+    act(() =>
+      onEvent({
+        seq: 1,
+        connection_id: NEW,
+        type: "status_changed",
+        status: "prompting",
+      })
+    )
+    expect(entry()?.status).toBe("prompting")
+    expect(entry("canvas-node-7")?.status).toBe("prompting")
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("finds it by the conversation when the event was missed", async () => {
+    // As a phone does that slept through it.
+    await mountProvider()
+    act(() => h.actions!.setActiveKey(TAB))
+    await openOnClaude()
+    h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+    await act(async () => latestAttachHandlers().onDetached("connection_gone"))
+
+    expect(entry()).toMatchObject({ connectionId: NEW, agentType: "codex" })
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("opens it with the agent it went to, whatever the page believes", async () => {
+    await mountProvider()
+    h.acpFollowConversation.mockResolvedValue(onCodex(null))
+    h.acpConnect.mockResolvedValue({
+      ...opened(NEW),
+      agentType: "codex",
+      agentInstance: "codex",
+    })
+    await openOnClaude()
+
+    expect(h.acpGetAgentStatus).toHaveBeenLastCalledWith(
+      "codex",
+      expect.anything()
+    )
+    // The session named here was the other agent's.
+    expect(h.acpConnect).toHaveBeenCalledExactlyOnceWith(
+      "codex",
+      "/tmp/x",
+      undefined,
+      undefined,
+      {},
+      42,
+      undefined,
+      expect.objectContaining({ follow: true })
+    )
+    expect(entry()).toMatchObject({ connectionId: NEW, agentType: "codex" })
+  })
+
+  it("keeps the connection when the page hears of the agent later", async () => {
+    await mountProvider()
+    await openOnClaude()
+    await act(async () => {
+      await h.actions!.connect(TAB, "codex", "/tmp/x", "sess-2", 42)
+    })
+
+    expect(entry()?.connectionId).toBe(OLD)
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("goes by the agent that runs it, not by the one it was with", async () => {
+    // Claude is off by now, which matters no more.
+    await mountProvider()
+    h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+    h.acpGetAgentStatus.mockImplementation(async (agent) => ({
+      agent_type: agent,
+      enabled: agent === "codex",
+      available: true,
+    }))
+    await openOnClaude()
+
+    expect(entry()).toMatchObject({ connectionId: NEW, isViewer: true })
+    expect(h.store!.getConnectError(TAB)).toBeUndefined()
+  })
+
+  it("sends a message where the conversation went, once", async () => {
+    await mountProvider()
+    await openOnClaude()
+    h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+    prompts.mockRejectedValueOnce(REPLACED)
+
+    await act(async () => {
+      await expect(
+        h.actions!.sendPrompt(TAB, text, {
+          conversationId: 42,
+          clientMessageId: "m-1",
+        })
+      ).resolves.toBe(true)
+    })
+
+    expect(prompts.mock.calls.map(([id]) => id)).toEqual([OLD, NEW])
+    expect(prompts.mock.calls[1]![2]).toMatchObject({ clientMessageId: "m-1" })
+    expect(entry()?.connectionId).toBe(NEW)
+
+    // Not over and over.
+    prompts.mockRejectedValue(REPLACED)
+    await act(async () => {
+      await expect(
+        h.actions!.sendPrompt(TAB, text, { conversationId: 42 })
+      ).rejects.toBe(REPLACED)
+    })
+    expect(prompts).toHaveBeenCalledTimes(3)
+  })
+
+  it("stops the turn where it runs", async () => {
+    await mountProvider()
+    await openOnClaude()
+    h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+    h.acpCancel.mockRejectedValueOnce(REPLACED)
+    await act(async () => {
+      await h.actions!.cancel(TAB)
+    })
+
+    expect(h.acpCancel).toHaveBeenLastCalledWith(NEW)
+  })
+
+  it("keeps an option of the agent before off the new one", async () => {
+    await mountProvider()
+    await openOnClaude()
+    h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+    vi.mocked(acpSetConfigOption).mockReset()
+    vi.mocked(acpSetConfigOption).mockRejectedValueOnce(REPLACED)
+    await act(async () => {
+      await expect(
+        h.actions!.setConfigOption(TAB, "model", "opus")
+      ).resolves.toBe(false)
+    })
+
+    expect(acpSetConfigOption).toHaveBeenCalledTimes(1)
+    expect(entry()?.connectionId).toBe(NEW)
+    vi.mocked(acpSetConfigOption).mockReset()
+  })
+
+  it("goes along when the conversation is told to have changed meanwhile", async () => {
+    await mountProvider()
+    h.store!.subscribeKey(TAB, () => {})
+    await openOnClaude()
+    const handlers = latestAttachHandlers()
+    let answer: () => void = () => {}
+    h.acpFollowConversation.mockReturnValue(
+      new Promise((resolve) => {
+        answer = () => resolve(onCodex(NEW))
+      })
+    )
+    await act(async () => handlers.onEvent(replacedAt(1)))
+    await sourceChanged()
+    await act(async () => answer())
+
+    expect(entry()).toMatchObject({ connectionId: NEW, isViewer: false })
+  })
+
+  it("has the conversation read again where the news of the change was missed", async () => {
+    vi.mocked(getConversationSource).mockReset()
+    vi.mocked(getConversationSource).mockResolvedValue({
+      conversation_id: 42,
+      instance: "codex",
+    })
+    const source = (instance: string) =>
+      useConversationSourceStore.setState({
+        sources: { 42: { conversation_id: 42, instance } },
+      })
+    source("claude_code")
+    await mountProvider()
+    h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+    await openOnClaude()
+
+    expect(entry()).toMatchObject({ connectionId: NEW, agentType: "codex" })
+    expect(getConversationSource).toHaveBeenCalledExactlyOnceWith(42)
+    const { sources } = useConversationSourceStore.getState()
+    expect(sources[42]?.instance).toBe("codex")
+    resetConversationSourcesForTest()
+  })
+
+  describe("while the agent before can't start any more", () => {
+    /** The surface as its failed connect left it. */
+    async function openFails() {
+      await mountProvider()
+      h.store!.subscribeKey(TAB, () => {})
+      h.acpConnect.mockRejectedValue(new Error("claude is gone"))
+      await act(async () => {
+        await expect(
+          h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+        ).rejects.toThrow("claude is gone")
+      })
+      expect(entry()).toBeUndefined()
+    }
+
+    it("sends to the other by the conversation alone, and shows its connection meanwhile", async () => {
+      await openFails()
+      let answer: () => void = () => {}
+      prompts.mockReturnValue(
+        new Promise((resolve) => {
+          answer = () => resolve({ kind: "admitted", conversationId: 42 })
+        })
+      )
+      let sent: Promise<boolean> | undefined
+      await act(async () => {
+        sent = h.actions!.sendPrompt(TAB, text, {
+          conversationId: 42,
+          goesTo: "codex",
+        })
+      })
+      expect(prompts.mock.calls[0]!.slice(0, 2)).toEqual([null, text])
+      expect(prompts.mock.calls[0]![2]).toMatchObject({ conversationId: 42 })
+      expect(h.store!.getConnectPending(TAB)?.agentType).toBe("codex")
+
+      // Before the message is out: the agent may ask something first.
+      h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+      await sourceChanged()
+      expect(entry()).toMatchObject({ connectionId: NEW, agentType: "codex" })
+      expect(h.store!.getConnectError(TAB)).toBeUndefined()
+
+      const attached = h.attach.mock.calls.length
+      await act(async () => {
+        answer()
+        await expect(sent).resolves.toBe(true)
+      })
+      expect(h.attach).toHaveBeenCalledTimes(attached)
+      expect(h.store!.getConnectPending(TAB)).toBeUndefined()
+    })
+
+    it("shows its connection where nothing was ever opened, too", async () => {
+      // As on a page that knew that the agent before is signed out.
+      await mountProvider()
+      h.store!.subscribeKey(TAB, () => {})
+      let answer: () => void = () => {}
+      prompts.mockReturnValue(
+        new Promise((resolve) => {
+          answer = () => resolve({ kind: "admitted", conversationId: 42 })
+        })
+      )
+      let sent: Promise<boolean> | undefined
+      await act(async () => {
+        sent = h.actions!.sendPrompt(TAB, text, {
+          conversationId: 42,
+          goesTo: "codex",
+          workingDir: "/tmp/x",
+        })
+      })
+      h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+      await sourceChanged()
+      expect(entry()).toMatchObject({
+        connectionId: NEW,
+        agentType: "codex",
+        workingDir: "/tmp/x",
+      })
+      await act(async () => {
+        answer()
+        await expect(sent).resolves.toBe(true)
+      })
+    })
+
+    it("comes back when the other can't start either", async () => {
+      await openFails()
+      const refusal = { code: "source_not_switched", params: { to: "codex" } }
+      prompts.mockRejectedValue(refusal)
+      await act(async () => {
+        await expect(
+          h.actions!.sendPrompt(TAB, text, {
+            conversationId: 42,
+            goesTo: "codex",
+          })
+        ).rejects.toBe(refusal)
+      })
+      expect(h.store!.getConnectPending(TAB)).toBeUndefined()
+      expect(entry()).toBeUndefined()
+    })
+
+    it("sends nothing that way to the agent it is with", async () => {
+      await openFails()
+      await act(async () => {
+        await expect(
+          h.actions!.sendPrompt(TAB, text, { conversationId: 42 })
+        ).resolves.toBe(false)
+      })
+      expect(prompts).not.toHaveBeenCalled()
+    })
+
+    it("shows what another window started", async () => {
+      await openFails()
+      await sourceChanged()
+      expect(entry()).toBeUndefined()
+
+      h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+      await sourceChanged()
+      expect(entry()).toMatchObject({ connectionId: NEW, isViewer: true })
+      expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    })
   })
 })

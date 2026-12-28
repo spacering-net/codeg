@@ -6,6 +6,8 @@ import { CircleAlert, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { extractAppCommandError } from "@/lib/app-error"
+import { fitToAgent, useSkillsToFit } from "@/lib/prompt-agent"
+import { whyNotSwitched } from "@/lib/source-error"
 import type { PromptDraft, PromptInputBlock } from "@/lib/types"
 import type { PromptOwner } from "@/lib/waiting-prompts"
 import {
@@ -74,7 +76,9 @@ export function trackPromptSend(
         ...message,
         delivery: deliveryOfFailedSend(error, dispatched),
         reason:
-          appError?.message ?? (error instanceof Error ? error.message : null),
+          whyNotSwitched(error) ??
+          appError?.message ??
+          (error instanceof Error ? error.message : null),
       })
     },
   }
@@ -94,6 +98,7 @@ export function useUnsentPrompts(
   const { removeOptimisticTurn } = useConversationRuntimeActions()
   const unsent = useUnsentPromptsStore((s) => selectUnsent(s, owner))
   const sent = useUnsentPromptsStore((s) => selectSent(s, owner))
+  useSkillsToFit(owner, unsent)
   useEffect(() => {
     if (owner !== null) void adoptLeftPrompts(owner)
   }, [owner])
@@ -168,14 +173,15 @@ export function UnsentPromptList({
       // Off the list first: sent under a new id, it is listed again if that
       // fails too.
       removeUnsentPrompt(owner, prompt.opId)
-      onSend(prompt.draft, prompt.modeId)
+      const { draft, modeId } = fitToAgent(owner, prompt)
+      onSend(draft, modeId)
     },
     [onSend, owner]
   )
   const putBack = useCallback(
     (prompt: UnsentPrompt) => {
       removeUnsentPrompt(owner, prompt.opId)
-      onPutBack(prompt.draft.blocks)
+      onPutBack(fitToAgent(owner, prompt).draft.blocks)
     },
     [onPutBack, owner]
   )

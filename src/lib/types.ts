@@ -6917,21 +6917,12 @@ export interface ConnectionInfo {
   status: ConnectionStatus
 }
 
-// Live connection bound to a conversation, returned by
-// acp_find_connection_for_conversation. `null` means no live connection (read
-// persisted detail instead of attaching). `event_seq` is the connection's
+// What a conversation runs on, returned by
+// acp_find_connection_for_conversation: its live connection, or a null
+// `connection_id` where nothing is live, and the agent and source it goes on
+// with; an older server tells neither. `event_seq` is the connection's
 // progress at discovery time — informational only; viewers always cold-attach
 // (full snapshot, no cursor), since they've applied no prior events.
-export interface ConversationConnectionInfo {
-  connection_id: string
-  event_seq: number
-  // What it runs on; an older server doesn't tell.
-  agent_type?: AgentType
-  agent_instance?: AgentInstanceId
-}
-
-// The same for a client that follows the conversation: `connection_id` is null
-// when nothing is live, and the agent and source are the ones it goes on with.
 export interface FollowedConversation {
   connection_id: string | null
   event_seq: number

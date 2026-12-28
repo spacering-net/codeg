@@ -3,7 +3,7 @@ import { create } from "zustand"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
 import type { TurnId } from "@/lib/agent-contract"
 import { extractAppCommandError } from "@/lib/app-error"
-import type { PromptDraft } from "@/lib/types"
+import type { AgentType, PromptDraft } from "@/lib/types"
 import {
   forgetWaitingPrompts,
   saveWaitingPrompts,
@@ -14,6 +14,7 @@ import {
 } from "@/lib/waiting-prompts"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 import type { ConversationRuntimeSession } from "@/stores/conversation-runtime-store"
+import { composerAgentOf } from "@/stores/conversation-source-store"
 
 export type { UnsentDelivery, UnsentPrompt } from "@/lib/waiting-prompts"
 
@@ -31,6 +32,8 @@ export interface SentPrompt {
   opId: string
   draft: PromptDraft
   modeId: string | null
+  /** See `UnsentPrompt.agent`. */
+  agent?: AgentType
   /** See `UnsentPrompt.held`. */
   held?: boolean
   /** The conversation's latest turn when it went: only a later one can be
@@ -124,6 +127,7 @@ function asUnsent(item: QueuedMessage): UnsentPrompt {
     modeId: item.modeId,
     delivery: item.steering ? "unconfirmed" : "not_sent",
     reason: null,
+    ...(item.agent ? { agent: item.agent } : {}),
     ...(item.promptHandle ? { held: true } : {}),
   }
 }
@@ -137,12 +141,23 @@ function keep(owner: PromptOwner): boolean {
   ])
 }
 
+/** `prompt` with the agent it is written for: the one its conversation's
+ *  composer is on now, unless it says so itself. */
+export function writtenNow<P extends { agent?: AgentType }>(
+  owner: PromptOwner,
+  prompt: P
+): P {
+  if (prompt.agent || typeof owner !== "number") return prompt
+  const agent = composerAgentOf(owner)
+  return agent === null ? prompt : { ...prompt, agent }
+}
+
 /** `prompt` is on its way to the backend. */
 export function noteSentPrompt(owner: PromptOwner, prompt: SentPrompt): void {
   useUnsentPromptsStore.setState((state) => ({
     sent: withList(state.sent, owner, [
       ...selectSent(state, owner).filter((other) => other.opId !== prompt.opId),
-      prompt,
+      writtenNow(owner, prompt),
     ]),
   }))
 }
@@ -162,13 +177,18 @@ export function addUnsentPrompt(
   owner: PromptOwner,
   prompt: UnsentPrompt
 ): void {
+  const sent = selectSent(useUnsentPromptsStore.getState(), owner).find(
+    (other) => other.opId === prompt.opId
+  )
+  const agent = prompt.agent ?? sent?.agent
+  const listed = writtenNow(owner, agent ? { ...prompt, agent } : prompt)
   settleSentPrompt(owner, prompt.opId)
   useUnsentPromptsStore.setState((state) => ({
     unsent: withList(state.unsent, owner, [
       ...selectUnsent(state, owner).filter(
         (other) => other.opId !== prompt.opId
       ),
-      prompt,
+      listed,
     ]),
   }))
   keep(owner)

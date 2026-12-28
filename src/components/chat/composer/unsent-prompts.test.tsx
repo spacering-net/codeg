@@ -14,6 +14,10 @@ import {
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import {
+  resetConversationSourcesForTest,
+  useConversationSourceStore,
+} from "@/stores/conversation-source-store"
+import {
   addUnsentPrompt,
   removeUnsentPrompt,
   resetUnsentPrompts,
@@ -29,6 +33,12 @@ import {
   useUnsentPrompts,
 } from "./unsent-prompts"
 import { decorPartOf } from "@/lib/theme-decor/test-parts"
+
+// Which skills there are to call is told in `use-message-queue.test.ts`.
+vi.mock("@/hooks/use-agent-skills", () => ({
+  knownAgentSkills: () => [],
+  useAgentSkills: () => [],
+}))
 
 const ROW = 5
 const RUNTIME = -1
@@ -229,6 +239,38 @@ describe("a message that isn't whole any more", () => {
     })
     expect(screen.getAllByRole("button")).toHaveLength(1)
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled()
+  })
+})
+
+it("says why the conversation didn't go to the agent it was for", () => {
+  render(wrap(<Surface />))
+  act(() =>
+    track().failed({
+      code: "source_not_switched",
+      message: "couldn't switch to pi: not signed in",
+      params: { to: "pi", message: "not signed in" },
+    })
+  )
+  const item = screen.getByRole("listitem")
+  expect(item).toHaveAttribute("data-delivery", "not_sent")
+  expect(item).toHaveTextContent("not signed in")
+  expect(item).not.toHaveTextContent("couldn't switch")
+})
+
+describe("a message written for the agent the conversation has left", () => {
+  it("goes again without that one's mode", async () => {
+    const user = userEvent.setup()
+    const on = (instance: string) =>
+      useConversationSourceStore.setState({
+        sources: { [ROW]: { conversation_id: ROW, instance } },
+      })
+    on("codex")
+    render(wrap(<Surface />))
+    act(() => track().failed({ code: "task_execution_failed", message: "no" }))
+    act(() => on("claude_code"))
+    await user.click(screen.getByRole("button", { name: "Send again" }))
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(draft, null)
+    resetConversationSourcesForTest()
   })
 })
 

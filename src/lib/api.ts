@@ -28,6 +28,7 @@ import {
 import { isUnsupportedCommandError } from "./harness/errors"
 import { TurnBusyError, isTurnInProgressRejection } from "./turn-busy"
 import { asRewindRefusedError } from "./rewind-refused"
+import { asConnectionReplacedError } from "./connection-replaced"
 import { asConversationMovedError } from "./conversation-moved"
 import {
   admittedOrThrow,
@@ -149,7 +150,6 @@ import type {
   AgentStats,
   SidebarData,
   ConnectionInfo,
-  ConversationConnectionInfo,
   LiveSessionSnapshot,
   FeedbackItem,
   FeedbackSubmitOutcome,
@@ -523,10 +523,11 @@ export interface PromptRewindTarget {
  * ones `acpPrompt` documents. `promptHandle` sends a queued admission instead
  * of `blocks`; it cannot ride with `rewind`. `continuesCutOff` goes out only
  * while the conversation's last turn still waits to be continued
- * (`alreadyContinued` otherwise).
+ * (`alreadyContinued` otherwise). Without a connection (`null`) the backend
+ * opens the one the conversation goes on with, by its id.
  */
 export async function acpPromptOutcome(
-  connectionId: string,
+  connectionId: string | null,
   blocks: PromptInputBlock[],
   opts: {
     folderId?: number | null
@@ -535,37 +536,47 @@ export async function acpPromptOutcome(
     rewind?: PromptRewindTarget | null
     promptHandle?: PromptHandle | null
     continuesCutOff?: boolean
-  } = {}
+  } = {},
+  call?: CallOptions
 ): Promise<PromptSendOutcome> {
   try {
-    const raw = await getTransport().call<unknown>("acp_prompt", {
-      connectionId,
-      // Strip in every mode where the prompt leaves through an HTTP body:
-      // pure web (`!isDesktop`) and desktop-attached-to-remote-workspace.
-      blocks: stripUploadedImagePayloads(
-        blocks,
-        !isDesktop() || getActiveRemoteConnectionId() !== null
-      ),
-      folderId: opts.folderId ?? null,
-      conversationId: opts.conversationId ?? null,
-      clientMessageId: opts.clientMessageId ?? null,
-      ...(opts.rewind ? { rewind: opts.rewind } : {}),
-      ...(opts.promptHandle ? { promptHandle: opts.promptHandle } : {}),
-      ...(opts.continuesCutOff ? { continuesCutOff: true } : {}),
-    })
+    const raw = await getTransport().call<unknown>(
+      "acp_prompt",
+      {
+        connectionId,
+        // Strip in every mode where the prompt leaves through an HTTP body:
+        // pure web (`!isDesktop`) and desktop-attached-to-remote-workspace.
+        blocks: stripUploadedImagePayloads(
+          blocks,
+          !isDesktop() || getActiveRemoteConnectionId() !== null
+        ),
+        folderId: opts.folderId ?? null,
+        conversationId: opts.conversationId ?? null,
+        clientMessageId: opts.clientMessageId ?? null,
+        ...(opts.rewind ? { rewind: opts.rewind } : {}),
+        ...(opts.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+        ...(opts.continuesCutOff ? { continuesCutOff: true } : {}),
+      },
+      call
+    )
     return readPromptOutcome(raw)
   } catch (e) {
     if (isTurnInProgressRejection(e)) throw new TurnBusyError()
-    throw asConversationMovedError(e) ?? asRewindRefusedError(e) ?? e
+    throw (
+      asConversationMovedError(e) ??
+      asConnectionReplacedError(e) ??
+      asRewindRefusedError(e) ??
+      e
+    )
   }
 }
 
 /**
  * Send a prompt; resolves once it went out. Rejects with `TurnBusyError`
  * (a turn is in flight: queue the draft), `ConversationMovedError`,
- * `RewindRefusedError`, `PromptDeniedError` (an extension refused it), or the
- * backend's error. A rerouted prompt rejects as `TurnBusyError` until the
- * composer queues handles (see `admittedOrThrow`).
+ * `ConnectionReplacedError`, `RewindRefusedError`, `PromptDeniedError` (an
+ * extension refused it), or the backend's error. A rerouted prompt rejects as
+ * `TurnBusyError` until the composer queues handles (see `admittedOrThrow`).
  */
 export async function acpPrompt(
   connectionId: string,
@@ -782,19 +793,6 @@ export async function acpGetSessionSnapshotByConversation(
   return getTransport().call("acp_get_session_snapshot_by_conversation", {
     conversationId,
   })
-}
-
-export async function acpFindConnectionForConversation(
-  conversationId: number,
-  sessionId: string | undefined,
-  agentType: AgentType,
-  options?: CallOptions
-): Promise<ConversationConnectionInfo | null> {
-  return getTransport().call(
-    "acp_find_connection_for_conversation",
-    { conversationId, sessionId, agentType },
-    options
-  )
 }
 
 /**

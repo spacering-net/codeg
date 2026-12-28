@@ -15,7 +15,16 @@ export type SourceError =
   | { code: "source_ask"; candidates: AgentInstanceId[] }
   | { code: "no_source"; why: NoSource }
   /** The one picked couldn't be opened; the conversation is where it was. */
-  | { code: "source_not_switched"; to: AgentInstanceId; message: string }
+  | {
+      code: "source_not_switched"
+      to: AgentInstanceId
+      message: string
+      /** What the user has to say first: the agent began in a `mode` nobody
+       *  agreed to, or it isn't known whether the message before arrived. */
+      why?: "mode" | "unsettled"
+      /** The mode it began in, when it says one. */
+      mode?: string
+    }
   /** Work still runs in the background, which switching would stop. */
   | { code: "source_busy"; tasks: string[] }
 
@@ -61,11 +70,25 @@ export function parseSourceError(error: unknown): SourceError | null {
       const to = text(params.to)
       if (!to) return null
       const message = text(params.message) ?? text(of.message) ?? ""
-      return { code: "source_not_switched", to, message }
+      const { why } = params
+      return {
+        code: "source_not_switched",
+        to,
+        message,
+        why: why === "mode" || why === "unsettled" ? why : undefined,
+        mode: text(params.mode),
+      }
     }
     case "source_busy":
       return { code: "source_busy", tasks: strings(params.tasks) }
     default:
       return null
   }
+}
+
+/** Why the conversation didn't go where it was to, in words; `null` when
+ *  `error` is about something else, or gives none. */
+export function whyNotSwitched(error: unknown): string | null {
+  const told = parseSourceError(error)
+  return told?.code === "source_not_switched" ? told.message || null : null
 }

@@ -31,6 +31,31 @@ describe("parseSourceError", () => {
       },
     ],
     [
+      {
+        code: "source_not_switched",
+        params: { to: "pi", message: "no mode", why: "mode", mode: "all" },
+      },
+      {
+        code: "source_not_switched",
+        to: "pi",
+        message: "no mode",
+        why: "mode",
+        mode: "all",
+      },
+    ],
+    [
+      {
+        code: "source_not_switched",
+        params: { to: "pi", message: "open", why: "unsettled" },
+      },
+      {
+        code: "source_not_switched",
+        to: "pi",
+        message: "open",
+        why: "unsettled",
+      },
+    ],
+    [
       { code: "source_busy", params: { tasks: ["pnpm dev"] } },
       { code: "source_busy", tasks: ["pnpm dev"] },
     ],

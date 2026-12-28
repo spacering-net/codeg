@@ -9,5 +9,10 @@ export {
   type ComposerSource,
   type ComposerSourceMenu,
 } from "./use-composer-source"
+export {
+  useConversationAgents,
+  type ConversationAgents,
+  type PendingAgent,
+} from "./use-conversation-agents"
 export { useSourceRefusal } from "./use-source-refusal"
 export { useSwitchSource } from "./use-switch-source"

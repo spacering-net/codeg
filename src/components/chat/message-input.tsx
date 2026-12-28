@@ -1307,18 +1307,10 @@ export function MessageInput({
   const hasConfigOptions = availableConfigOptions.length > 0
   const hasModes = availableModes.length > 0
 
-  const effectiveModeId = useMemo(() => {
-    if (!hasModes) return null
-    if (
-      selectedModeId &&
-      availableModes.some((mode) => mode.id === selectedModeId)
-    ) {
-      return selectedModeId
-    }
-    return availableModes[0]?.id ?? null
-  }, [hasModes, selectedModeId, availableModes])
-  const showModeSelector =
-    hasModes && Boolean(effectiveModeId) && !hasConfigOptions
+  // `null` while none is selected: no mode stands in for the user's choice.
+  const effectiveModeId =
+    availableModes.find((mode) => mode.id === selectedModeId)?.id ?? null
+  const showModeSelector = hasModes && !hasConfigOptions
   const settingsLoadingLabel = configOptionsLoading
     ? t("loadingSettings")
     : modeLoading
@@ -1584,14 +1576,6 @@ export function MessageInput({
   useEffect(() => {
     detectSlashTriggerRef.current = detectSlashTrigger
   }, [detectSlashTrigger])
-
-  useEffect(() => {
-    if (!showModeSelector) return
-    if (!effectiveModeId || !onModeChange) return
-    if (effectiveModeId !== selectedModeId) {
-      onModeChange(effectiveModeId)
-    }
-  }, [showModeSelector, effectiveModeId, selectedModeId, onModeChange])
 
   const handleModeSelect = useCallback(
     (modeId: string) => {
@@ -2543,7 +2527,7 @@ export function MessageInput({
       buildSessionSettings({
         configOptions: availableConfigOptions,
         modes: showModeSelector ? availableModes : [],
-        currentModeId: showModeSelector ? effectiveModeId : null,
+        currentModeId: showModeSelector ? (effectiveModeId ?? "") : null,
         modeTitle: t("modeLabel"),
       }),
     [

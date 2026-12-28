@@ -177,6 +177,8 @@ export interface UseConnectionReturn {
        *  out only if nobody has continued it yet. */
       continuesCutOff?: boolean
       /** See `AcpActions.sendPrompt`. */
+      goesTo?: AgentType | null
+      workingDir?: string
       onDispatch?: () => void
     }
   ) => Promise<boolean>
@@ -399,6 +401,8 @@ export function useConnection(contextKey: string): UseConnectionReturn {
         promptHandle?: PromptHandle | null
         /** Goes out only if nobody has continued the cut-off turn yet. */
         continuesCutOff?: boolean
+        goesTo?: AgentType | null
+        workingDir?: string
         onDispatch?: () => void
       }
     ) => actions.sendPrompt(contextKey, blocks, opts),

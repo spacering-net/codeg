@@ -1,8 +1,21 @@
-import { act, cleanup, renderHook } from "@testing-library/react"
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
+import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { __resetAgentOptionsCacheForTests } from "@/components/automations/use-agent-options"
+import { useConversationAgents } from "@/components/chat/source-menu/use-conversation-agents"
 import type { UseConnectionReturn } from "@/hooks/use-connection"
-import type { ConfigOption, ConversationSettings } from "@/lib/agent-contract"
+import type {
+  AgentOption,
+  ConfigOption,
+  ConversationSettings,
+  NextPick,
+} from "@/lib/agent-contract"
+import { describeAgentOptions } from "@/lib/api"
+import {
+  getConversationSource,
+  switchSource,
+} from "@/lib/api/conversation-source"
 import {
   getKnownAgentOptions,
   knownStartIn,
@@ -25,6 +38,8 @@ import {
 } from "@/stores/conversation-runtime-store"
 import {
   noteConversationSettings,
+  resetConversationSourcesForTest,
+  takeAgentPickBack,
   useConversationSourceStore,
 } from "@/stores/conversation-source-store"
 import {
@@ -36,6 +51,28 @@ import {
   useComposerSettings,
   type UseComposerSettingsOptions,
 } from "./use-composer-settings"
+
+vi.mock("next-intl", () => {
+  const t = (key: string) => key
+  return { useTranslations: () => t }
+})
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }))
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  describeAgentOptions: vi.fn(),
+}))
+vi.mock("@/lib/api/conversation-source", () => ({
+  getAgentSwitchOptions: vi.fn(),
+  getConversationSource: vi.fn(),
+  setConversationStays: vi.fn(),
+  settleAgentSwitch: vi.fn(),
+  switchSource: vi.fn(),
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  subscribe: async () => () => {},
+  onTransportReconnect: () => null,
+}))
 
 const TAB = "tab-1"
 
@@ -184,7 +221,10 @@ beforeEach(() => {
   resetKnownAgentOptionsForTest()
   resetHeldPicksForTest()
   resetConversationRuntimeStore()
-  useConversationSourceStore.setState({ sources: {} })
+  resetConversationSourcesForTest()
+  __resetAgentOptionsCacheForTests()
+  // A row is what a test says it is.
+  vi.mocked(getConversationSource).mockReturnValue(new Promise(() => {}))
   setConfigOption.mockResolvedValue(true)
   setComposerMode.mockResolvedValue(true)
 })
@@ -229,7 +269,9 @@ describe("before the session is up", () => {
   it("shows one that was open here before on what it was then, until its row says", () => {
     seen()
     lastRanWith({ mode: "plan", options: { model: "mini", effort: "low" } })
-    act(() => noteConversationSettings(5, { options: { model: "gpt-6" } }))
+    act(() =>
+      noteConversationSettings(5, "codex", { options: { model: "gpt-6" } })
+    )
     // The next time Codeg is opened.
     act(() => useConversationSourceStore.setState({ sources: {} }))
     const { result } = show(CONVERSATION)
@@ -526,6 +568,291 @@ describe("a pick no session can take yet", () => {
     expect(setConfigOption).toHaveBeenCalledTimes(2)
     expect(setConfigOption).toHaveBeenLastCalledWith("effort", "low")
     expect(result.current.holding).toBe(false)
+  })
+})
+
+describe("another agent picked for the next message", () => {
+  const CLAUDE_MODES: SessionModeInfo[] = [
+    { id: "ask", name: "Ask" },
+    { id: "full", name: "Full" },
+  ]
+  const claudeOptions = (model: string, effort: string) => [
+    select("model", model, ["opus", "haiku"]),
+    {
+      ...select("effort", effort, ["low", "high", "xhigh"]),
+      category: "thought_level",
+    },
+  ]
+  /** What claude offers was seen here before, in a new conversation. */
+  const claudeSeen = () =>
+    rememberAgentOptions(
+      "claude_code",
+      "claude_code",
+      { modes: CLAUDE_MODES, options: claudeOptions("opus", "high") },
+      {
+        folder: "/repo",
+        values: { mode: "full", options: { model: "opus", effort: "high" } },
+      }
+    )
+  /** Conversation 5 is with codex, and goes to claude with the next message:
+   *  with what the user set, and what the backend says it starts with. */
+  const goesToClaude = (
+    set: Partial<NextPick> = {},
+    starts: Partial<AgentOption> = {}
+  ) =>
+    useConversationSourceStore.setState({
+      sources: {
+        5: {
+          conversation_id: 5,
+          instance: "codex",
+          settings: {
+            mode: "plan",
+            options: { model: "gpt-6", effort: "max" },
+          },
+          next: { instance: "claude_code", ...set },
+        },
+      },
+      agentOptions: {
+        5: {
+          agents: [
+            { agent: "claude_code", instance: "claude_code", ...starts },
+          ],
+        },
+      },
+    })
+  /** The session is still codex's. */
+  const AT_CLAUDE: UseComposerSettingsOptions = {
+    ...CONVERSATION,
+    agentType: "claude_code",
+    composerSource: { source: "claude_code", preview: null },
+    conn: ready("gpt-6", "max"),
+    connIsForOtherAgent: true,
+    starting: false,
+  }
+  /** Conversation 5's surface: whose settings it shows comes from where the
+   *  pick does. */
+  function useSurface(connection: UseConnectionReturn) {
+    const { composerAgent } = useConversationAgents(5, "codex")
+    return useComposerSettings(
+      composerAgent === "codex"
+        ? { ...CONVERSATION, conn: connection }
+        : AT_CLAUDE
+    )
+  }
+  const switches = vi.mocked(switchSource)
+
+  beforeEach(() => {
+    switches.mockImplementation(async ({ to, model, start }) => ({
+      conversation_id: 5,
+      instance: "codex",
+      next: { instance: to, model, start },
+    }))
+  })
+
+  it("is shown on what the conversation last had there", () => {
+    claudeSeen()
+    goesToClaude(
+      {},
+      { model: "haiku", start: { mode: "ask", options: { effort: "low" } } }
+    )
+    const { result } = show(AT_CLAUDE)
+    expect(shown(result)).toEqual({
+      mode: "ask",
+      model: "haiku",
+      effort: "low",
+    })
+    expect(result.current.modes?.available_modes).toEqual(CLAUDE_MODES)
+  })
+
+  it("is shown as a new conversation where it never was, but in the mode the backend names", () => {
+    claudeSeen()
+    goesToClaude({}, { start: { mode: "ask" } })
+    const { result } = show(AT_CLAUDE)
+    expect(shown(result)).toEqual({
+      mode: "ask",
+      model: "opus",
+      effort: "high",
+    })
+  })
+
+  it("is shown on the user's defaults only where they went along", () => {
+    claudeSeen()
+    saveConfigPreference("claude_code", "model", "haiku")
+    goesToClaude({}, { start: { mode: "ask" } })
+    const { result } = show(AT_CLAUDE)
+    expect(shown(result)).toMatchObject({ model: "", effort: "high" })
+    act(() => goesToClaude({ model: "haiku" }, { start: { mode: "ask" } }))
+    expect(shown(result)).toMatchObject({ model: "haiku", effort: "high" })
+  })
+
+  it("leaves the mode to the user where nobody names one", () => {
+    claudeSeen()
+    goesToClaude({}, { asks_mode: true })
+    const { result } = show(AT_CLAUDE)
+    expect(result.current.selectedModeId).toBeNull()
+    expect(result.current.modes?.available_modes).toEqual(CLAUDE_MODES)
+  })
+
+  it("takes a change into the pick, and nothing the user didn't set", async () => {
+    claudeSeen()
+    goesToClaude({}, { model: "opus", start: { mode: "ask" } })
+    const { result } = show(AT_CLAUDE)
+    act(() => result.current.changeOption("effort", "xhigh"))
+    expect(shown(result)).toMatchObject({ model: "opus", effort: "xhigh" })
+    await waitFor(() =>
+      expect(switches).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          to: "claude_code",
+          when: "next_message",
+          model: undefined,
+          start: { options: { effort: "xhigh" } },
+        })
+      )
+    )
+    await act(async () => {
+      result.current.changeMode("full")
+      result.current.changeOption("model", "haiku")
+    })
+    await waitFor(() =>
+      expect(switches).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          model: "haiku",
+          start: { mode: "full", options: { effort: "xhigh" } },
+        })
+      )
+    )
+    expect(shown(result)).toEqual({
+      mode: "full",
+      model: "haiku",
+      effort: "xhigh",
+    })
+    // The session there is has nothing to do with it, nor have new ones.
+    expect(setConfigOption).not.toHaveBeenCalled()
+    expect(setComposerMode).not.toHaveBeenCalled()
+    expect(useHeldPicksStore.getState().picks).toEqual({})
+    expect(getSavedPrefsForConnect("claude_code").configValues).toBeNull()
+  })
+
+  it("is as it was, with the reason, when a change doesn't take", async () => {
+    claudeSeen()
+    goesToClaude({}, { start: { mode: "ask" } })
+    switches.mockRejectedValue({
+      code: "source_not_switched",
+      params: { to: "claude_code", message: "It was removed" },
+    })
+    const { result } = show(AT_CLAUDE)
+    await act(async () => result.current.changeOption("effort", "low"))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith("staysFailed", {
+        description: "It was removed",
+      })
+    )
+    expect(shown(result)).toMatchObject({ effort: "high" })
+  })
+
+  it("is asked what it offers when it was never seen here", async () => {
+    vi.mocked(describeAgentOptions).mockResolvedValue({
+      modes: { current_mode_id: "full", available_modes: CLAUDE_MODES },
+      config_options: claudeOptions("opus", "high"),
+      available_commands: [],
+    })
+    goesToClaude({}, { start: { mode: "ask" } })
+    const { result } = show(AT_CLAUDE)
+    expect(result.current.loading).toBe(true)
+    await waitFor(() =>
+      expect(shown(result)).toEqual({
+        mode: "ask",
+        model: "opus",
+        effort: "high",
+      })
+    )
+    expect(result.current.loading).toBe(false)
+    expect(describeAgentOptions).toHaveBeenCalledExactlyOnceWith(
+      "claude_code",
+      "/repo",
+      null,
+      "claude_code",
+      true
+    )
+  })
+
+  it("takes the user's model and effort along once it has said that it has them", async () => {
+    vi.mocked(describeAgentOptions).mockResolvedValue({
+      modes: { current_mode_id: "full", available_modes: CLAUDE_MODES },
+      config_options: claudeOptions("opus", "high"),
+      available_commands: [],
+    })
+    saveConfigPreference("claude_code", "model", "haiku")
+    saveConfigPreference("claude_code", "effort", "low")
+    goesToClaude({}, { start: { mode: "ask" } })
+    const { result } = show(AT_CLAUDE)
+    await waitFor(() =>
+      expect(switches).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          to: "claude_code",
+          when: "next_message",
+          model: "haiku",
+          start: { options: { effort: "low" } },
+        })
+      )
+    )
+    await waitFor(() =>
+      expect(shown(result)).toEqual({
+        mode: "ask",
+        model: "haiku",
+        effort: "low",
+      })
+    )
+  })
+
+  it.each<[string, Partial<NextPick>, number]>([
+    ["and takes them along", {}, 1],
+    ["but not over what the user set", { model: "opus" }, 0],
+  ])(
+    "hears from another conversation that it has them, %s",
+    async (_, set, times) => {
+      // This one's own question is never answered.
+      vi.mocked(describeAgentOptions).mockReturnValue(new Promise(() => {}))
+      saveConfigPreference("claude_code", "model", "haiku")
+      goesToClaude(set, { start: { mode: "ask" } })
+      const { result } = show(AT_CLAUDE)
+      expect(result.current.loading).toBe(true)
+      await act(async () => claudeSeen())
+      await waitFor(() =>
+        expect(shown(result)).toMatchObject({ model: set.model ?? "haiku" })
+      )
+      expect(switches).toHaveBeenCalledTimes(times)
+    }
+  )
+
+  it("leaves a pick for the agent it is with waiting, for when it is taken back", async () => {
+    seen()
+    claudeSeen()
+    lastRanWith({ mode: "auto", options: { model: "gpt-6", effort: "high" } })
+    const { result, rerender } = renderHook(useSurface, {
+      initialProps: conn(),
+    })
+    act(() => result.current.changeOption("effort", "low"))
+    act(() => goesToClaude({}, { start: { mode: "ask" } }))
+    expect(shown(result)).toMatchObject({ effort: "high" })
+    expect(result.current.holding).toBe(false)
+
+    switches.mockResolvedValue({ conversation_id: 5, instance: "codex" })
+    await act(async () => void (await takeAgentPickBack(5)))
+    await act(async () => rerender(ready("gpt-6", "high")))
+    expect(setConfigOption).toHaveBeenCalledExactlyOnceWith("effort", "low")
+  })
+
+  it("has the conversation without anything of the one before, once it went there", () => {
+    claudeSeen()
+    noteConversationSettings(5, "codex", { options: { model: "gpt-6" } })
+    act(() =>
+      useConversationSourceStore.setState({
+        sources: { 5: { conversation_id: 5, instance: "claude_code" } },
+      })
+    )
+    const { result } = show({ ...AT_CLAUDE, conn: conn() })
+    expect(shown(result)).toEqual({ mode: null, model: "", effort: "" })
   })
 })
 

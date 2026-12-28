@@ -273,7 +273,8 @@ function legacyModeSetting(
 export interface BuildSessionSettingsInput {
   configOptions: ComposerConfigOption[]
   /** The legacy mode list — pass it only when it is the agent's selector
-   *  (no config options), with the mode it is on. */
+   *  (no config options), with the mode it is on: empty when nobody has named
+   *  one, which leaves it blank. */
   modes: SessionModeInfo[]
   currentModeId: string | null
   /** Localized title for the legacy mode setting. */
@@ -294,7 +295,7 @@ export function buildSessionSettings({
     const setting = configOptionSetting(option, effortOption)
     if (setting) ranked.push({ setting, rank: rankOf(setting, option), index })
   })
-  if (modes.length > 0 && currentModeId) {
+  if (modes.length > 0 && currentModeId !== null) {
     const setting = legacyModeSetting(modes, currentModeId, modeTitle)
     ranked.push({ setting, rank: rankOf(setting, null), index: ranked.length })
   }

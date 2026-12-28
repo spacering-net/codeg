@@ -1,8 +1,28 @@
-import { beforeEach, describe, it, expect } from "vitest"
-import { act, renderHook } from "@testing-library/react"
+import { beforeEach, describe, it, expect, vi } from "vitest"
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
+import {
+  invalidateAgentSkillsCache,
+  knownAgentSkills,
+} from "./use-agent-skills"
 import { useMessageQueue } from "./use-message-queue"
-import type { PromptDraft } from "@/lib/types"
+import type { ConversationSource } from "@/lib/agent-contract"
+import { rememberAdvertisedCommands } from "@/lib/advertised-commands-store"
+import { fitToAgent, useSkillsToFit } from "@/lib/prompt-agent"
+import type {
+  AgentType,
+  DbConversationSummary,
+  FolderDetail,
+  PromptDraft,
+} from "@/lib/types"
 import { draftOwner, type PromptOwner } from "@/lib/waiting-prompts"
+import {
+  resetAppWorkspaceStore,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
+import {
+  resetConversationSourcesForTest,
+  useConversationSourceStore,
+} from "@/stores/conversation-source-store"
 import {
   openQueue,
   resetUnsentPrompts,
@@ -10,6 +30,21 @@ import {
   setQueueAside,
   useUnsentPromptsStore,
 } from "@/stores/unsent-prompts-store"
+
+/** The skills on disk, by agent. */
+const disk = vi.hoisted(() => ({ skills: {} as Record<string, string[]> }))
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  acpListAgentRuntimeSkills: async (of: { agentType: string }) => ({
+    supported: true,
+    message: null,
+    locations: [],
+    skills: (disk.skills[of.agentType] ?? []).map((id) => ({ id })),
+  }),
+}))
+vi.mock("@/lib/skills/changes", () => ({
+  listenSkillsChanged: () => () => {},
+}))
 
 function draft(text: string): PromptDraft {
   return { blocks: [{ type: "text", text }], displayText: text }
@@ -23,6 +58,8 @@ const unsent = () => selectUnsent(useUnsentPromptsStore.getState(), 5)
 
 beforeEach(() => {
   resetUnsentPrompts()
+  resetConversationSourcesForTest()
+  resetAppWorkspaceStore()
   localStorage.clear()
 })
 
@@ -149,6 +186,172 @@ describe("a message under way when its tab closes", () => {
     expect(result.current.queue).toHaveLength(1)
     act(() => result.current.setSteering(before[0].id, false))
     expect(result.current.queue).toEqual(before)
+  })
+})
+
+describe("a message written for the agent before", () => {
+  const isAt = (instance: string, more: Partial<ConversationSource> = {}) =>
+    act(() =>
+      useConversationSourceStore.setState({
+        sources: { 5: { conversation_id: 5, instance, ...more } },
+      })
+    )
+
+  /** The composer has read which skills the agent picked has. */
+  const skillsRead = (agent: AgentType) =>
+    waitFor(() =>
+      expect(knownAgentSkills(agent, "/repo").map(({ id }) => id)).toEqual(
+        disk.skills[agent]
+      )
+    )
+
+  beforeEach(() => {
+    cleanup()
+    invalidateAgentSkillsCache()
+    disk.skills = { claude_code: ["deploy"] }
+    useAppWorkspaceStore.setState({
+      conversations: [{ id: 5, folder_id: 1 } as DbConversationSummary],
+      allFolders: [{ id: 1, path: "/repo" } as FolderDetail],
+    })
+    rememberAdvertisedCommands("claude_code", "/repo", [
+      { name: "deploy" },
+      { name: "review" },
+      { name: "logout" },
+    ])
+    rememberAdvertisedCommands("codex", "/repo", [
+      { name: "$deploy" },
+      { name: "$review" },
+      { name: "init" },
+    ])
+    isAt("codex")
+  })
+
+  it("goes out in the mode in force, calling its skill as the one picked does", async () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.enqueue(draft("$deploy to $HOME"), "full"))
+    isAt("codex", { next: { instance: "claude_code" } })
+    await skillsRead("claude_code")
+    act(() =>
+      expect(result.current.dequeue()).toMatchObject({
+        draft: draft("/deploy to $HOME"),
+        modeId: null,
+      })
+    )
+  })
+
+  it.each([
+    ["a word that called nothing", "$logout is a variable"],
+    ["a skill that is a command of that one's own", "$review this"],
+  ])("leaves %s as it was typed", async (_, text) => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.enqueue(draft(text), null))
+    isAt("codex", { next: { instance: "claude_code" } })
+    await skillsRead("claude_code")
+    act(() => expect(result.current.dequeue()?.draft).toEqual(draft(text)))
+  })
+
+  it("leaves a word alone that the agent before knew nothing of", () => {
+    rememberAdvertisedCommands("claude_code", "/repo", [{ name: "compact" }])
+    isAt("claude_code")
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.enqueue(draft("see /deploy"), null))
+    isAt("codex")
+    act(() =>
+      expect(result.current.dequeue()?.draft).toEqual(draft("see /deploy"))
+    )
+  })
+
+  it("does so the other way round, and leaves alone what both have", () => {
+    isAt("claude_code@work")
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.enqueue(draft("/deploy and /init"), "plan"))
+    isAt("codex")
+    act(() =>
+      expect(result.current.dequeue()?.draft).toEqual(
+        draft("$deploy and /init")
+      )
+    )
+  })
+
+  it.each<[string, AgentType, AgentType, string]>([
+    // Pi's own `/export` is something else.
+    ["$export it", "codex", "pi", "/skill:export it"],
+    ["/deploy", "claude_code", "pi", "/skill:deploy"],
+    ["/skill:deploy", "pi", "claude_code", "/deploy"],
+    ["/skill:deploy", "pi", "codex", "$deploy"],
+    ["/export it", "pi", "codex", "/export it"],
+    // It has that one, but never said how it is called.
+    ["$notes", "codex", "pi", "$notes"],
+  ])("sends %s from %s to %s as %s", async (written, from, to, sent) => {
+    disk.skills.pi = ["deploy", "export", "notes"]
+    disk.skills.codex = []
+    rememberAdvertisedCommands("pi", "/repo", [
+      { name: "export" },
+      { name: "skill:deploy" },
+      { name: "skill:export" },
+    ])
+    rememberAdvertisedCommands("codex", "/repo", [
+      { name: "$deploy" },
+      { name: "$export" },
+      { name: "$notes" },
+    ])
+    isAt(from)
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.enqueue(draft(written), null))
+    isAt(to)
+    await skillsRead(to)
+    act(() => expect(result.current.dequeue()?.draft).toEqual(draft(sent)))
+  })
+
+  it("goes out as it is where the agent stays", () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.enqueue(draft("$deploy"), "full"))
+    const [queued] = result.current.queue
+    isAt("codex@work")
+    act(() => expect(result.current.dequeue()).toBe(queued))
+  })
+
+  it("is written for the agent it is edited for", () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.enqueue(draft("$deploy"), "full"))
+    isAt("claude_code")
+    act(() =>
+      result.current.updateItem(result.current.queue[0].id, draft("/deploy"))
+    )
+    expect(result.current.queue[0]).toMatchObject({
+      agent: "claude_code",
+      modeId: null,
+      draft: draft("/deploy"),
+    })
+  })
+
+  it("still is once it only waits as not sent, and through a reload", async () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.enqueue(draft("$deploy"), "full"))
+    act(() => setQueueAside(5))
+    const key = Object.keys(localStorage).find((name) =>
+      name.startsWith("codeg:queue:")
+    )
+    const stored = JSON.parse(localStorage.getItem(key ?? "") ?? "{}")
+    expect(stored.rows).toMatchObject([{ agent: "codex" }])
+    isAt("claude_code")
+    renderHook(() => useSkillsToFit(5, unsent()))
+    await skillsRead("claude_code")
+    const [waiting] = unsent()
+    expect(fitToAgent(5, waiting)).toMatchObject({
+      draft: draft("/deploy"),
+      modeId: null,
+    })
+  })
+
+  it("isn't sent before the user has said whether the one before it arrived", () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.enqueue(draft("next"), null))
+    isAt("codex", { unsettled: "claude_code" })
+    act(() => expect(result.current.dequeue()).toBeUndefined())
+    expect(texts(result.current.queue)).toEqual(["next"])
+    isAt("claude_code")
+    act(() => expect(result.current.dequeue()?.draft).toEqual(draft("next")))
   })
 })
 

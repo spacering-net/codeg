@@ -14,6 +14,7 @@ import {
   type ConnectionWork,
 } from "@/lib/connection-teardown"
 import { TurnBusyError } from "@/lib/turn-busy"
+import { ConnectionReplacedError } from "@/lib/connection-replaced"
 import { ConversationMovedError } from "@/lib/conversation-moved"
 import { RewindRefusedError } from "@/lib/rewind-refused"
 import {
@@ -22,10 +23,16 @@ import {
   PromptDeniedError,
   type HeldPrompt,
 } from "@/lib/extensions/acp-compat"
-import type { AgentInstanceId } from "@/lib/agent-contract"
+import {
+  parseAgentInstanceId,
+  type AgentInstanceId,
+} from "@/lib/agent-contract"
 import type { PromptRewindTarget } from "@/lib/api"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { refreshConversationSource } from "@/stores/conversation-source-store"
+import {
+  agentOfNextMessage,
+  refreshConversationSource,
+} from "@/stores/conversation-source-store"
 import { refreshSources } from "@/stores/sources-store"
 import {
   type AgentType,
@@ -215,8 +222,11 @@ function refusedForSource(
   agentType: AgentType,
   conversationId: number | undefined
 ): boolean {
-  if (!parseSourceError(error)) return false
-  void refreshSources(agentType)
+  const refused = parseSourceError(error)
+  if (!refused) return false
+  // It may have been about the agent the message was to go to.
+  const to = refused.code === "source_not_switched" ? refused.to : undefined
+  void refreshSources((to && parseAgentInstanceId(to)?.kind) || agentType)
   if (conversationId !== undefined) {
     void refreshConversationSource(conversationId)
   }
@@ -275,6 +285,19 @@ export function useConnectionLifecycle({
     message: string
   } | null>(null)
 
+  // A conversation with a row runs on what the row names, and its connection
+  // goes along when that is another agent: only a draft connects anew for the
+  // one selected.
+  const hasRow = conversationId !== undefined && conversationId > 0
+  const [connectFor, setConnectFor] = useState({ agentType, agentInstance })
+  if (
+    !hasRow &&
+    (connectFor.agentType !== agentType ||
+      connectFor.agentInstance !== agentInstance)
+  ) {
+    setConnectFor({ agentType, agentInstance })
+  }
+
   // Refs for auto-connect effect, which intentionally avoids volatile
   // dependencies to prevent reconnect loops. Synced via useEffect —
   // effects run in declaration order, so these are current before
@@ -325,6 +348,10 @@ export function useConnectionLifecycle({
   useEffect(() => {
     conversationIdRef.current = conversationId
   }, [conversationId])
+  const agentRef = useRef({ agentType, agentInstance })
+  useEffect(() => {
+    agentRef.current = { agentType, agentInstance }
+  }, [agentType, agentInstance])
   const modeIdRef = useRef<string | null>(modes?.current_mode_id ?? null)
   useEffect(() => {
     modeIdRef.current = modes?.current_mode_id ?? null
@@ -338,16 +365,17 @@ export function useConnectionLifecycle({
   }, [isActive, contextKey, setActiveKey, touchActivity])
 
   // Auto-connect when tab becomes active and workingDir is available.
-  // Depends on isActive + workingDir + agentType so that connections wait
+  // Depends on isActive + workingDir + connectFor so that connections wait
   // for folder info to load (workingDir transitions from undefined →
-  // folder.path), and so that changing folders, agents or a draft's source
+  // folder.path), and so that changing folders, or a draft's agent or source,
   // on an already-connected tab triggers a reconnect. The context's connect()
-  // dedups same-param calls and disconnects+reconnects when workingDir,
-  // agentType or the source differs. Status changes must NOT re-trigger this
-  // to avoid infinite reconnect loops on transient errors.
+  // dedups same-param calls and disconnects+reconnects when workingDir, or a
+  // draft's agentType or source, differs. Status changes must NOT re-trigger
+  // this to avoid infinite reconnect loops on transient errors.
   useEffect(() => {
     if (!isActive) return
     if (!workingDir) return
+    const { agentType, agentInstance } = agentRef.current
     let cancelled = false
     connConnectRef
       .current(
@@ -383,7 +411,7 @@ export function useConnectionLifecycle({
     return () => {
       cancelled = true
     }
-  }, [isActive, workingDir, agentType, agentInstance])
+  }, [isActive, workingDir, connectFor])
 
   // Status-bar task for the two legs that precede a usable session:
   //   "preparing"  — the caller is resolving what to connect to (see `preparing`)
@@ -473,7 +501,7 @@ export function useConnectionLifecycle({
     if (!selectorTaskIdRef.current) {
       const id = `acp-session-init-${Date.now()}`
       selectorTaskIdRef.current = id
-      const agent = getAgentLabel(agentType)
+      const agent = getAgentLabel(connAgentType ?? agentType)
       addTask(
         id,
         t("tasks.initSessionTitle", { agent }),
@@ -485,6 +513,7 @@ export function useConnectionLifecycle({
     status,
     selectorsReady,
     agentType,
+    connAgentType,
     addTask,
     updateTask,
     clearSelectorTask,
@@ -591,15 +620,18 @@ export function useConnectionLifecycle({
   // connect never rejects to it (its promise resolves at once, and the run
   // that fails comes later), so fall back to what the provider published for
   // this key — the record the toast and the status chip show — as long as it
-  // names the agent this surface wants. `detail ?? title` is the text that
-  // request would have rejected with. Last, an agent that started but quit
-  // before its session came up: no `connect()` failed, and the reason is on
-  // the entry it left behind.
+  // names the agent this surface wants, which only a draft chooses. `detail ??
+  // title` is the text that request would have rejected with. Last, an agent
+  // that started but quit before its session came up: no `connect()` failed,
+  // and the reason is on the entry it left behind.
+  const isAsked = (agent: AgentType) => hasRow || agent === agentType
+  const { connectError } = conn
   const publishedConnectError =
-    conn.connectError?.agentType === agentType ? conn.connectError : null
+    connectError && isAsked(connectError.agentType) ? connectError : null
   const startError =
     (status === "disconnected" || status === "error") &&
-    conn.agentType === agentType &&
+    connAgentType !== null &&
+    isAsked(connAgentType) &&
     !selectorsReady
       ? conn.error
       : null
@@ -607,8 +639,8 @@ export function useConnectionLifecycle({
     status === "connected" || status === "prompting"
       ? null
       : lastAutoConnectError?.contextKey === contextKey &&
-          lastAutoConnectError.agentType === agentType &&
-          lastAutoConnectError.agentInstance === agentInstance
+          isAsked(lastAutoConnectError.agentType) &&
+          (hasRow || lastAutoConnectError.agentInstance === agentInstance)
         ? lastAutoConnectError.message
         : publishedConnectError
           ? (publishedConnectError.detail ?? publishedConnectError.title)
@@ -660,21 +692,36 @@ export function useConnectionLifecycle({
       // its selector lock until the prompt was acknowledged or failed.
       return (async () => {
         try {
+          // An edited message stays with the session it is edited in, and so
+          // does one that goes on with a turn.
+          const stays = Boolean(opts?.rewind) || opts?.continuesCutOff === true
+          const id = opts?.conversationId ?? conversationIdRef.current
+          const picked = !stays && id ? agentOfNextMessage(id) : null
+          const goesTo = picked instanceof Promise ? await picked : picked
           const currentModeId = modeIdRef.current
-          if (modeId && modeId !== currentModeId) {
+          // Another agent begins in what was picked with it (`SwitchStart`).
+          if (goesTo === null && modeId && modeId !== currentModeId) {
             await connSetMode(modeId)
             // Optimistically track selected mode to avoid duplicate set_mode
             // calls before CurrentModeUpdate arrives from the agent.
             modeIdRef.current = modeId
           }
-          if (!(await sendPrompt(draft.blocks, { ...opts, onDispatch }))) {
-            opts?.onNotSent?.()
+          const send = {
+            ...opts,
+            onDispatch,
+            ...(goesTo ? { goesTo, workingDir } : {}),
           }
+          if (!(await sendPrompt(draft.blocks, send))) opts?.onNotSent?.()
         } finally {
           // Answered (sent, held, refused or failed): no longer admitting.
           if (dispatched) setSendsInFlight((count) => Math.max(0, count - 1))
         }
-      })().catch((e: unknown) => {
+      })().catch((failure: unknown) => {
+        // Where the conversation went on, nothing is connected any more.
+        const e =
+          failure instanceof ConnectionReplacedError
+            ? new Error(t("errors.connectionFailed"))
+            : failure
         if (e instanceof RewindRefusedError && opts?.onRewindRefused) {
           opts.onRewindRefused(e.reason)
           return
@@ -753,7 +800,15 @@ export function useConnectionLifecycle({
         onSendFailed?.(e)
       })
     },
-    [agentType, connSetMode, sendPrompt, contextKey, touchActivity, t]
+    [
+      agentType,
+      connSetMode,
+      sendPrompt,
+      contextKey,
+      touchActivity,
+      t,
+      workingDir,
+    ]
   )
 
   const handleCancel = useCallback(() => {

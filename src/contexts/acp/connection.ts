@@ -13,16 +13,26 @@ export type ConnectRequest = {
   agentInstance?: AgentInstanceId
   workingDir?: string
   sessionId?: string
-  // Persisted conversation id (when known) — drives the cross-client viewer
-  // discovery gate in connect(). Not part of `sameConnectRequest` equality
-  // (sessionId already distinguishes), but carried so a re-fired pending
-  // request still runs discovery.
+  // Persisted conversation id (when known) — has connect() look up what the
+  // conversation runs on, and whether that is live already.
   conversationId?: number
 }
 
+/** The conversation a connect is for, once it has a row; `null` for a draft. */
+export function rowOf(
+  request: Pick<ConnectRequest, "conversationId">
+): number | null {
+  const id = request.conversationId
+  return id != null && id > 0 ? id : null
+}
+
+/** Whether both ask for the same connection. The agent a conversation with a
+ *  row runs on is its row's to say, so two for the same one don't differ by
+ *  the agent they name. */
 export function sameConnectRequest(a: ConnectRequest, b: ConnectRequest) {
+  const row = rowOf(a)
   return (
-    a.agentType === b.agentType &&
+    ((row !== null && row === rowOf(b)) || a.agentType === b.agentType) &&
     requestedSource(a) === requestedSource(b) &&
     (a.workingDir ?? null) === (b.workingDir ?? null) &&
     (a.sessionId ?? null) === (b.sessionId ?? null)
@@ -37,10 +47,7 @@ export function sameConnectRequest(a: ConnectRequest, b: ConnectRequest) {
 export function requestedSource(
   request: Pick<ConnectRequest, "agentInstance" | "conversationId">
 ): AgentInstanceId | undefined {
-  if (request.conversationId != null && request.conversationId > 0) {
-    return undefined
-  }
-  return request.agentInstance
+  return rowOf(request) === null ? request.agentInstance : undefined
 }
 
 /**
@@ -51,7 +58,7 @@ export function connectionOnRequestedSource(
   conn: { agentInstance?: AgentInstanceId | null },
   request: ConnectRequest
 ): boolean {
-  if (request.conversationId != null && request.conversationId > 0) return true
+  if (rowOf(request) !== null) return true
   return requestedSource(request) === (conn.agentInstance ?? undefined)
 }
 
@@ -95,6 +102,9 @@ export const CONNECT_SETTLE_WAIT_TIMEOUT_MS = 15_000
 /** How long a connect waits for the answer to one of its questions before it
  *  asks again: the backend has both at hand. */
 export const CONNECT_QUESTION_TIMEOUT_MS = 15_000
+/** How long a message that takes its conversation to another agent waits for
+ *  its answer: that one is started first, and may ask the user something. */
+export const SWITCH_ANSWER_TIMEOUT_MS = 10 * 60_000
 /** A connection lost sooner than this after it was opened was ended by
  *  something, not left alone for too long. */
 export const BRIEF_CONNECTION_MS = 30_000

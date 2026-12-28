@@ -13,6 +13,10 @@ import {
 } from "@/stores/conversation-runtime-store"
 
 import {
+  resetConversationSourcesForTest,
+  useConversationSourceStore,
+} from "./conversation-source-store"
+import {
   addUnsentPrompt,
   deliveryOfFailedSend,
   latestTurnOf,
@@ -174,6 +178,28 @@ describe("sentPromptVerdict", () => {
 })
 
 describe("the lists", () => {
+  it("keep the agent a message was sent to, whichever is picked by the time it fails", () => {
+    const on = (instance: string) =>
+      useConversationSourceStore.setState({
+        sources: { 5: { conversation_id: 5, instance } },
+      })
+    const sent = { opId: OP, draft, modeId: "plan" }
+    on("codex")
+    noteSentPrompt(5, { ...sent, afterTurn: null })
+    on("claude_code")
+    addUnsentPrompt(5, { ...sent, delivery: "not_sent", reason: null })
+    expect(selectUnsent(store(), 5)).toMatchObject([{ agent: "codex" }])
+    // One that never went out: the one the composer is on.
+    addUnsentPrompt(5, {
+      ...sent,
+      opId: "op-2",
+      delivery: "not_sent",
+      reason: null,
+    })
+    expect(selectUnsent(store(), 5)[1]).toMatchObject({ agent: "claude_code" })
+    resetConversationSourcesForTest()
+  })
+
   it("moves a message from sent to not sent, per conversation", () => {
     noteSentPrompt(5, { opId: OP, draft, modeId: null, afterTurn: null })
     expect(selectSent(store(), 5)).toHaveLength(1)

@@ -1793,6 +1793,32 @@ describe("MessageInput settings popover", () => {
     await user.click(within(popover).getByRole("button", { name: /^Act/ }))
     expect(onModeChange).toHaveBeenCalledWith("act")
   })
+
+  it("leaves the mode blank until the user picks one where none is named", async () => {
+    const user = userEvent.setup()
+    const onModeChange = vi.fn()
+    const { container } = renderInput({
+      modes: [
+        { id: "plan", name: "Plan" },
+        { id: "act", name: "Act" },
+      ],
+      selectedModeId: null,
+      onModeChange,
+    })
+    await waitFor(() =>
+      expect(container.querySelector('[role="textbox"]')).not.toBeNull()
+    )
+
+    const chip = screen.getByRole("button", { name: SETTINGS })
+    expect(chip).not.toHaveTextContent("Plan")
+    const popover = await openSettings(user)
+    await user.click(
+      within(popover).getByRole("button", { name: MSGS.modeLabel })
+    )
+    expect(onModeChange).not.toHaveBeenCalled()
+    await user.click(within(popover).getByRole("button", { name: /^Act/ }))
+    expect(onModeChange).toHaveBeenCalledExactlyOnceWith("act")
+  })
 })
 
 // The `/` list is the agent's own `availableCommands`, which only arrive with
