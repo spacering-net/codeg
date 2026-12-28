@@ -59,14 +59,27 @@ export interface ComposerSourceMenu {
   /** No change now: the first message is on its way, or it is a sub-agent's,
    *  whose parent chose. */
   locked: boolean
-  /** Sets a draft's. */
-  onDraftPick: (source: AgentInstanceId) => void
+  /** Takes the pick where there is no session on this agent to switch yet: of
+   *  a draft, and of another agent picked for the next message. `null`: the
+   *  conversation is switched to it. */
+  onPick: ((source: AgentInstanceId) => void) | null
+}
+
+/** Another agent picked for a conversation's next message: which of its
+ *  sources that goes to. Memoized. */
+export interface NextAgentSource {
+  /** `null` until it is known. */
+  instance: AgentInstanceId | null
+  onPick: (source: AgentInstanceId) => void
 }
 
 export interface UseComposerSourceOptions {
   /** The surface's connection key, which a draft's pick is kept under. */
   contextKey: string
+  /** The agent the next message goes to. */
   agentType: AgentType
+  /** Set while that is another one than the conversation is with. */
+  nextAgent?: NextAgentSource | null
   /** Its folder, for what that is limited to; `null` for a chat without
    *  one. */
   folderId: number | null
@@ -106,6 +119,9 @@ export interface ComposerSource {
   /** Nothing starts or is sent until the user does something: `hold`, or
    *  nothing is picked (`preview`). */
   held: boolean
+  /** The same of the session there is, which stays open until a message goes
+   *  to another agent. */
+  sessionHeld: boolean
   /** What its folder is limited to; `null`: any. */
   limits: readonly AgentInstanceId[] | null
   menu: ComposerSourceMenu
@@ -115,7 +131,7 @@ const BY_HAND: PickReason = { type: "by_hand" }
 
 /** What a new conversation of the kind starts on in `folderId`, asked for
  *  only where the folder makes it differ from the kind's own. */
-function usePreview(
+export function usePreview(
   current: KindSources | null,
   folderId: number | null,
   limits: readonly AgentInstanceId[] | null
@@ -147,10 +163,25 @@ function usePreview(
     : null
 }
 
+/** Whether the conversation is a sub-agent's: what it runs on was, and is,
+ *  its parent's to say. */
+export function useIsSubAgent(
+  conversationId: number | null,
+  loadedRow: Pick<DbConversationSummary, "kind"> | null | undefined
+): boolean {
+  return useAppWorkspaceStore((s) => {
+    if (conversationId === null) return false
+    const row =
+      s.conversations.find((c) => c.id === conversationId) ?? loadedRow
+    return row?.kind === "delegate"
+  })
+}
+
 /** What a surface's conversation, or its draft, runs on. */
 export function useComposerSource({
   contextKey,
   agentType,
+  nextAgent = null,
   folderId,
   conversationId,
   loadedRow,
@@ -175,10 +206,7 @@ export function useComposerSource({
     listed === undefined && loadedRow
       ? (loadedRow.agent_instance ?? null)
       : listed
-  const isChild = useAppWorkspaceStore((s) => {
-    const of = s.conversations.find((c) => c.id === conversationId) ?? loadedRow
-    return persisted && of?.kind === "delegate"
-  })
+  const isChild = useIsSubAgent(conversationId, loadedRow)
   // Said by the session itself, a draft's included.
   const said = sourceOfKind(
     agentType,
@@ -192,8 +220,10 @@ export function useComposerSource({
   const allowed = useAppWorkspaceStore((s) =>
     folderLimits(s.allFolders, folderId, agentType)
   )
-  const limits = persisted ? null : allowed
-  const refused = useSourceRefused(conversationId)
+  const limits = persisted && !nextAgent ? null : allowed
+  // That was about the agent the conversation is with.
+  const lastRefused = useSourceRefused(conversationId)
+  const refused = nextAgent ? null : lastRefused
   // Refused as it began, it is still picked for by the rules, as a draft is:
   // so what settles it may be done anywhere.
   const undecided = !persisted || refused !== null
@@ -218,29 +248,38 @@ export function useComposerSource({
   // its models, only says it once that is on its way.
   const planned =
     preview?.type === "picked" && !(locked && said !== null) ? preview : null
-  const source = persisted
+  const inUse = persisted
     ? // A row just created isn't listed yet: it has the draft's pick.
       (read?.instance ?? said ?? recorded ?? pick ?? null)
     : (pick ?? planned?.instance ?? said ?? null)
-  const next = read?.next ?? null
+  const source = nextAgent ? nextAgent.instance : inUse
+  // One of the same agent. Another agent's is `nextAgent`, or was just taken
+  // back.
+  const nextPick = nextAgent ? undefined : read?.next
+  const next =
+    nextPick && sourceOfKind(agentType, nextPick.instance) ? nextPick : null
   const nextGone = next ? sourceHoldOf(current, next.instance, allowed) : null
-  const hold = persisted
-    ? next
-      ? nextGone
-      : (read?.gone ?? null)
-    : pick !== undefined && !locked
-      ? sourceHoldOf(current, pick, limits)
+  const picksHold =
+    source !== null && (nextAgent || (pick !== undefined && !locked))
+      ? sourceHoldOf(current, source, allowed)
       : null
+  const sessionGone = read?.gone ?? null
+  const hold =
+    !persisted || nextAgent ? picksHold : next ? nextGone : sessionGone
   const held =
     hold !== null ||
     (needsUser(preview) && (persisted || (!locked && pick === undefined)))
-  const reason: PickReason | null = persisted
-    ? (read?.reason ?? null)
-    : pick !== undefined
-      ? BY_HAND
-      : (planned?.reason ?? picked ?? null)
-  const gone = persisted ? (read?.gone ?? null) : hold
+  const sessionHeld = nextAgent ? sessionGone !== null : held
+  const reason: PickReason | null = nextAgent
+    ? null
+    : persisted
+      ? (read?.reason ?? null)
+      : pick !== undefined
+        ? BY_HAND
+        : (planned?.reason ?? picked ?? null)
+  const gone = persisted && !nextAgent ? sessionGone : hold
   const stays = read?.stays === true
+  const onNextPick = nextAgent?.onPick
 
   const menu = useMemo<ComposerSourceMenu>(
     () => ({
@@ -253,7 +292,9 @@ export function useComposerSource({
       stays,
       limits,
       locked: persisted ? isChild : locked,
-      onDraftPick: (id) => setDraftSource(contextKey, id),
+      onPick:
+        onNextPick ??
+        (persisted ? null : (id) => setDraftSource(contextKey, id)),
     }),
     [
       contextKey,
@@ -264,6 +305,7 @@ export function useComposerSource({
       locked,
       next,
       nextGone,
+      onNextPick,
       persisted,
       reason,
       source,
@@ -277,6 +319,7 @@ export function useComposerSource({
     hold,
     refused,
     held,
+    sessionHeld,
     limits: allowed,
     menu,
   }

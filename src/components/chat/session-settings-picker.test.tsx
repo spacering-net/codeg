@@ -7,7 +7,14 @@ import {
   type ReactNode,
   type Ref,
 } from "react"
-import { act, cleanup, render, screen, within } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createTranslator, NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -67,7 +74,10 @@ import { resetAgentAvailability } from "@/hooks/use-agent-availability"
 import enMessages from "@/i18n/messages/en.json"
 import { trustRequestFixture } from "./__fixtures__/agent-contract"
 import { SessionSettingsPicker } from "./session-settings-picker"
-import type { ComposerAgentPicker } from "./settings-agent-rail"
+import type {
+  AgentSwitchView,
+  ComposerAgentPicker,
+} from "./settings-agent-rail"
 import type { ReadinessSnapshot } from "@/lib/agent-contract"
 import {
   localizeConfigOptions,
@@ -1522,4 +1532,240 @@ describe("SessionSettingsPicker — the phone's sheet", () => {
     }
     expect(within(sheet).getByText(MSGS.agentLocked)).toBeInTheDocument()
   })
+})
+
+describe.each([
+  ["on the desktop", (picker: ReactNode) => picker],
+  [
+    "on the phone",
+    (picker: ReactNode) => <MobileUiProvider>{picker}</MobileUiProvider>,
+  ],
+])("SessionSettingsPicker — another agent to go on with, %s", (_, around) => {
+  const MENU = enMessages.SourceMenu
+  const NEXT: AgentSwitchView = {
+    inUse: "claude_code",
+    notReady: ["cursor"],
+    shown: null,
+    pending: null,
+    panel: null,
+    onOpenChange: () => {},
+  }
+
+  function renderOpen(
+    next: Partial<AgentSwitchView> = {},
+    more: Partial<ComposerAgentPicker> = {},
+    configOptions = CLAUDE
+  ) {
+    registry.agents = ["codex", "claude_code", "cursor"].map((agent_type) => ({
+      agent_type,
+      enabled: true,
+      available: true,
+      installed_version: "1.0.0",
+    }))
+    const onSelect = vi.fn()
+    const tree = (view: Partial<AgentSwitchView>, agentType: string) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        {around(
+          <SessionSettingsPicker
+            agentType={agentType}
+            settings={buildSessionSettings({
+              configOptions,
+              modes: [],
+              currentModeId: null,
+              modeTitle: MSGS.modeLabel,
+            })}
+            loadingLabel={null}
+            onChange={vi.fn()}
+            agentPicker={{
+              onSelect,
+              locked: false,
+              error: null,
+              noneEnabled: false,
+              ...more,
+              next: { ...NEXT, ...view },
+            }}
+          />
+        )}
+      </NextIntlClientProvider>
+    )
+    const agentType = next.pending ? "codex" : "claude_code"
+    const view = render(tree(next, agentType))
+    return {
+      user: userEvent.setup(),
+      onSelect,
+      update: (to: Partial<AgentSwitchView>, shown = agentType) =>
+        view.rerender(tree(to, shown)),
+    }
+  }
+
+  const onRail = (panel: HTMLElement, name: string) => {
+    const rail = within(panel).getByRole("group", { name: MSGS.agentList })
+    return within(rail).getByRole("button", { name })
+  }
+  const PENDING = { carried: null, mode: null }
+
+  it("offers the others from the next message on, and takes a pick back", async () => {
+    const { user, onSelect, update } = renderOpen()
+    const panel = await openPopover(user)
+    expect(onRail(panel, "Codex").title).toBe(`Codex · ${MENU.fromNext}`)
+    expect(onRail(panel, "Cursor").title).toBe(`Cursor · ${MENU.out.other}`)
+    expect(onRail(panel, "Claude Code").title).toBe("Claude Code")
+    expect(onRail(panel, "Claude Code")).toHaveAttribute("aria-current", "true")
+    await user.click(onRail(panel, "Codex"))
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("codex")
+
+    update({ pending: PENDING }, "codex")
+    expect(onRail(panel, "Codex")).toHaveAttribute("aria-pressed", "true")
+    // The one the conversation is with stays marked, and a click away.
+    const inUse = onRail(panel, "Claude Code")
+    expect(inUse).toHaveAttribute("aria-current", "true")
+    expect(inUse.title).toBe(`Claude Code · ${MENU.keepAgent}`)
+    await user.click(inUse)
+    expect(onSelect).toHaveBeenLastCalledWith("claude_code")
+  })
+
+  it("says under its name when it takes over, and what goes along", async () => {
+    const { user, update } = renderOpen({ pending: PENDING })
+    const panel = await openPopover(user)
+    const line = within(panel).getByRole("status")
+    expect(line).toHaveTextContent(/^Codex takes over from your next message$/)
+    update({ pending: { ...PENDING, carried: "recent" } })
+    expect(line).toHaveTextContent(
+      `Codex takes over from your next message · ${MENU.carried.recent}`
+    )
+    // Its settings are there to change.
+    expect(row(panel, "Effort")).toBeEnabled()
+    // Taken back, there is nothing to say.
+    update({}, "claude_code")
+    expect(within(panel).queryByRole("status")).toBeNull()
+  })
+
+  it("says that it waits for the turn", async () => {
+    const pending = { ...PENDING, carried: "full" as const }
+    const { user } = renderOpen({ pending }, { turnRuns: true })
+    const panel = await openPopover(user)
+    expect(within(panel).getByRole("status")).toHaveTextContent(
+      /^Codex takes over once this turn is done$/
+    )
+  })
+
+  it("asks for a mode, or to go without", async () => {
+    const onAgree = vi.fn()
+    const mode = { startedIn: null, agreed: false, onAgree }
+    const { user, update } = renderOpen({ pending: { ...PENDING, mode } })
+    const panel = await openPopover(user)
+    expect(panel).toHaveTextContent("Pick a permission mode for Codex")
+    expect(row(panel, "Mode")).toBeEnabled()
+    const agree = () =>
+      within(panel).queryByRole("button", { name: "Use Codex anyway" })
+    await user.click(agree()!)
+    expect(onAgree).toHaveBeenCalledOnce()
+    // Agreed to, it stays said.
+    update({ pending: { ...PENDING, mode: { ...mode, agreed: true } } })
+    expect(agree()).toBeNull()
+    expect(panel).toHaveTextContent("Pick a permission mode for Codex")
+    // It began in one all the same.
+    update({ pending: { ...PENDING, mode: { ...mode, startedIn: "plan" } } })
+    expect(panel).toHaveTextContent("Codex started in “Plan”")
+    expect(agree()).toBeEnabled()
+  })
+
+  it("says that the mode couldn't be read, and reads it again", async () => {
+    const unread = { retrying: false, onRetry: vi.fn() }
+    const { user, update } = renderOpen({ pending: { ...PENDING, unread } })
+    const panel = await openPopover(user)
+    expect(panel).toHaveTextContent(
+      "Couldn't check which permission mode Codex starts in"
+    )
+    const retry = within(panel).getByRole("button", { name: "Try again" })
+    await user.click(retry)
+    expect(unread.onRetry).toHaveBeenCalledOnce()
+    // Meanwhile it stays where it is.
+    update({ pending: { ...PENDING, unread: { ...unread, retrying: true } } })
+    expect(retry).toBeInTheDocument()
+    expect(retry).toBeDisabled()
+    update({ pending: PENDING })
+    expect(retry).not.toBeInTheDocument()
+  })
+
+  it("says that an agent without modes may not ask", async () => {
+    const mode = { startedIn: null, agreed: false, onAgree: vi.fn() }
+    const { user } = renderOpen({ pending: { ...PENDING, mode } }, {}, [])
+    expect(await openPopover(user)).toHaveTextContent(
+      "Codex may act without asking for permission"
+    )
+  })
+
+  it("shows what one lacks in place of the settings, until it can be used", async () => {
+    const onOpenChange = vi.fn()
+    const onSwitch = vi.fn()
+    const lacks = { agent: "cursor", missing: "Not installed", onSwitch: null }
+    const { user, update } = renderOpen({ shown: lacks, onOpenChange })
+    // The conversation is where it was.
+    expect(summary()).toBe("Opus 5.5/High")
+    const panel = await openPopover(user)
+    expect(onOpenChange).toHaveBeenLastCalledWith(true)
+    expect(panel).toHaveTextContent("Not installed")
+    expect(onRail(panel, "Cursor")).toHaveAttribute("aria-pressed", "true")
+    expect(
+      within(panel).queryByRole("button", { name: /^Effort, / })
+    ).toBeNull()
+    const go = () =>
+      within(panel).queryByRole("button", { name: "Switch to Cursor" })
+    expect(go()).toBeNull()
+
+    update({ shown: { ...lacks, missing: null, onSwitch }, onOpenChange })
+    await user.click(go()!)
+    expect(onSwitch).toHaveBeenCalledOnce()
+    await user.keyboard("{Escape}")
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it("opens and closes as it is told, once each time", async () => {
+    const opened = { open: true }
+    const { user, update } = renderOpen({ panel: opened })
+    const panel = () => screen.queryByRole("dialog")
+    // That was before this composer was there.
+    expect(panel()).toBeNull()
+    const again = { open: true }
+    update({ panel: again })
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(panel()).toBeNull())
+    update({ panel: again, pending: PENDING })
+    expect(panel()).toBeNull()
+    await openPopover(user)
+    update({ panel: { open: false } })
+    await waitFor(() => expect(panel()).toBeNull())
+  })
+})
+
+it("says whose word a sub-agent's agent was", async () => {
+  registry.agents = ["codex", "claude_code"].map((agent_type) => ({
+    agent_type,
+    enabled: true,
+    available: true,
+    installed_version: "1.0.0",
+  }))
+  render(
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <SessionSettingsPicker
+        agentType="claude_code"
+        settings={[]}
+        loadingLabel={null}
+        onChange={vi.fn()}
+        agentPicker={{
+          onSelect: vi.fn(),
+          locked: true,
+          followsParent: true,
+          error: null,
+          noneEnabled: false,
+        }}
+      />
+    </NextIntlClientProvider>
+  )
+  const panel = await openPopover(userEvent.setup())
+  expect(within(panel).getByRole("button", { name: "Codex" }).title).toBe(
+    `Codex · ${MSGS.agentLockedSubAgent}`
+  )
 })

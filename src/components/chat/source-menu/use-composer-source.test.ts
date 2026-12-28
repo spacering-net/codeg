@@ -216,7 +216,7 @@ describe("a draft without a pick", () => {
 describe("a draft's pick", () => {
   it("is what it starts on", async () => {
     const { result } = await composer()
-    act(() => result.current.menu.onDraftPick("claude_code@work"))
+    act(() => result.current.menu.onPick?.("claude_code@work"))
     expect(result.current).toMatchObject({
       source: "claude_code@work",
       agentInstance: "claude_code@work",
@@ -244,7 +244,7 @@ describe("a draft's pick", () => {
       held: true,
       menu: { gone: "removed" },
     })
-    act(() => result.current.menu.onDraftPick("claude_code"))
+    act(() => result.current.menu.onPick?.("claude_code"))
     expect(result.current).toMatchObject({
       source: "claude_code",
       hold: null,
@@ -272,6 +272,55 @@ describe("a draft's pick", () => {
     open = false
     second.unmount()
     expect(picks()).toEqual({})
+  })
+})
+
+describe("a conversation whose next message goes to another agent", () => {
+  const onPick = vi.fn()
+  const NEXT = "claude_code@work"
+  const GOES = { ...OPEN, nextAgent: { instance: NEXT, onPick } }
+
+  it("shows the source picked there, as a draft's", async () => {
+    answers({ instance: "codex", next: { instance: NEXT }, stays: true })
+    const { result } = await composer(GOES)
+    await waitFor(() => expect(result.current.menu.stays).toBe(true))
+    expect(result.current).toMatchObject({
+      source: NEXT,
+      agentInstance: undefined,
+      hold: null,
+      held: false,
+      sessionHeld: false,
+      menu: { conversationId: 5, value: NEXT, next: null, reason: null },
+    })
+    act(() => result.current.menu.onPick?.("claude_code"))
+    expect(onPick).toHaveBeenCalledExactlyOnceWith("claude_code")
+    expect(picks()).toEqual({})
+  })
+
+  it("can go there though it can't go on where it is", async () => {
+    answers({ instance: "codex", gone: "removed", next: { instance: NEXT } })
+    const { result } = await composer(GOES)
+    await waitFor(() => expect(result.current.sessionHeld).toBe(true))
+    expect(result.current).toMatchObject({ hold: null, held: false })
+  })
+
+  it("waits when it can't be used there any more", async () => {
+    answers({ instance: "codex", next: { instance: NEXT } })
+    await serve([OWN, { ...WORK, enabled: false }])
+    const { result } = await composer(GOES)
+    expect(result.current).toMatchObject({
+      hold: "turned_off",
+      held: true,
+      sessionHeld: false,
+      menu: { value: NEXT, gone: "turned_off" },
+    })
+  })
+
+  it("isn't on the other agent's any more once that is taken back", async () => {
+    answers({ instance: "codex", next: { instance: NEXT } })
+    const { result } = await composer({ ...OPEN, agentType: "codex" })
+    await waitFor(() => expect(result.current.source).toBe("codex"))
+    expect(result.current).toMatchObject({ hold: null, menu: { next: null } })
   })
 })
 

@@ -145,8 +145,8 @@ function Chip({
 
   const pick = (id: AgentInstanceId, option: SwitchOption | undefined) => {
     setOpen(false)
-    if (menu.conversationId === null) {
-      menu.onDraftPick(id)
+    if (menu.onPick) {
+      menu.onPick(id)
       return
     }
     if (option) switcher.pick(option)
@@ -231,7 +231,8 @@ type Options =
 
 /** How the conversation would go on with each of the others, asked as the
  *  menu opens and whenever `current` is read again: one that was out may be
- *  back. A draft has nothing to carry over. */
+ *  back. Without a conversation on this agent there is nothing to carry
+ *  over. */
 function useSwitchOptions(
   conversationId: number | null,
   current: KindSources | null
@@ -273,7 +274,10 @@ function SourceMenuBody({
   const t = useTranslations("SourceMenu")
   const phone = useMobileUi()
   const { current, items, now } = useSourceItems(kind)
-  const asked = useSwitchOptions(menu.conversationId, current)
+  const asked = useSwitchOptions(
+    menu.onPick ? null : menu.conversationId,
+    current
+  )
   const options = asked?.state === "read" ? asked.options : null
   const listed = (id: AgentInstanceId) => (current ? listedAs(current, id) : id)
   const inUse = menu.value === null ? null : listed(menu.value)
@@ -431,6 +435,7 @@ function useMenuRows({
         disabled: false,
       }
     }
+    // Nor has an agent that is only picked for the next message a session.
     const isDraft = asked === null
     const rows = items
       .filter(

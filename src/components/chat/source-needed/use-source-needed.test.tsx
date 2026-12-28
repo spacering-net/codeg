@@ -127,6 +127,7 @@ const DRAFT: UseSourceNeededOptions = {
     hold: null,
     refused: null,
     held: true,
+    sessionHeld: true,
     limits: null,
     menu: {
       conversationId: null,
@@ -138,7 +139,7 @@ const DRAFT: UseSourceNeededOptions = {
       stays: false,
       limits: null,
       locked: false,
-      onDraftPick: () => {},
+      onPick: null,
     },
   },
   enabled: true,
@@ -206,6 +207,39 @@ afterEach(() => {
   resetDraftSourcesForTest()
   resetSourceRefusalsForTest()
   resetSourcesForTest()
+})
+
+describe("another agent picked for the next message", () => {
+  it("goes to another source of it by the pick", async () => {
+    const onPick = vi.fn()
+    const { menu } = GONE.composer
+    await show({
+      ...GONE,
+      composer: { ...GONE.composer, menu: { ...menu, onPick } },
+    })
+    expect(screen.getByText(/was removed$/)).toBeInTheDocument()
+    await press("Add connection")
+    await act(async () => h.fix?.tell.onFixed("codex@home"))
+    expect(onPick).toHaveBeenCalledExactlyOnceWith("codex@home")
+    expect(h.pick).not.toHaveBeenCalled()
+  })
+
+  it("is asked about beside the card of the one that stopped", async () => {
+    h.stop = {
+      conversation_id: 5,
+      attempt_id: "a1",
+      instance: "claude_code",
+      reason: "removed",
+      phase: "asking",
+    }
+    const { menu } = GONE.composer
+    await show({
+      ...GONE,
+      composer: { ...GONE.composer, menu: { ...menu, onPick: vi.fn() } },
+    })
+    expect(needed.card).not.toBeNull()
+    expect(needed.onSendHeld).toBeDefined()
+  })
 })
 
 describe("a draft with nothing to run on", () => {

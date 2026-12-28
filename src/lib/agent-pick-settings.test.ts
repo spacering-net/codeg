@@ -48,6 +48,7 @@ const known: KnownAgentOptions = {
       },
     },
   ],
+  prompt: null,
 }
 const PICK: AgentPick = {
   agent: "pi",

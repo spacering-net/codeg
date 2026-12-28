@@ -82,7 +82,10 @@ interface ConversationShellProps {
   selectedModeId?: string | null
   onModeChange?: (modeId: string) => void
   onConfigOptionChange?: (configId: string, valueId: string) => void
+  /** The agent of the session: whose requests are shown. */
   agentType?: AgentType | null
+  /** Pass-through: see `ChatInput.nextAgent`. */
+  nextAgent?: AgentType | null
   /** Pass-through: see `MessageInput.agentPicker`. */
   agentPicker?: ComposerAgentPicker | null
   /** Pass-through: see `ChatInput.notices`. */
@@ -93,6 +96,8 @@ interface ConversationShellProps {
   promptSuggestion?: string | null
   /** Pass-through: see `MessageInput.onSendHeld`. */
   onSendHeld?: (send: () => void) => void
+  /** Pass-through: see `MessageInput.onAttachmentsHeld`. */
+  onAttachmentsHeld?: (send: () => void) => void
   attachmentTabId?: string | null
   /** Pass-through: see `MessageInput`. */
   folderPickerOverride?: ConversationFolderPickerOverride
@@ -202,11 +207,13 @@ export function ConversationShell({
   onModeChange,
   onConfigOptionChange,
   agentType,
+  nextAgent,
   agentPicker,
   notices,
   availableCommands,
   promptSuggestion,
   onSendHeld,
+  onAttachmentsHeld,
   attachmentTabId,
   folderPickerOverride,
   draftStorageKey,
@@ -363,11 +370,13 @@ export function ConversationShell({
               onModeChange={onModeChange}
               onConfigOptionChange={onConfigOptionChange}
               agentType={agentType}
+              nextAgent={nextAgent}
               agentPicker={agentPicker}
               notices={notices}
               availableCommands={availableCommands}
               promptSuggestion={promptSuggestion}
               onSendHeld={onSendHeld}
+              onAttachmentsHeld={onAttachmentsHeld}
               attachmentTabId={attachmentTabId}
               folderPickerOverride={folderPickerOverride}
               draftStorageKey={draftStorageKey}

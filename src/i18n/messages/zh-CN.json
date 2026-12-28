@@ -3523,7 +3523,8 @@
         "connecting": "连接中...",
         "agentResponding": "{agent} 正在响应...",
         "sendMessage": "/ 调用命令，@ 提及智能体、文件等",
-        "askAnything": "有问题，尽管问"
+        "askAnything": "有问题，尽管问",
+        "agentRespondingNext": "{agent} 正在响应，新消息会发给 {next}"
       },
       "messageInput": {
         "askAnything": "/ 调用命令，@ 提及智能体、文件等",
@@ -3555,7 +3556,7 @@
         "toggleOff": "关",
         "agentSettings": "智能体设置",
         "agentList": "智能体列表",
-        "agentLocked": "已有会话不能切换智能体",
+        "agentLocked": "这个会话不能切换智能体",
         "noAgentSettings": "暂无可调整的设置",
         "searchModel": "搜索模型...",
         "searchModelAria": "搜索模型",
@@ -3600,7 +3601,8 @@
         "mentionGroupAssistant": "助手",
         "mentionManageAssistants": "管理助手…",
         "promptSuggestionHint": "空格填入",
-        "writeWhileOffline": "可以先写，连上后再发"
+        "writeWhileOffline": "可以先写，连上后再发",
+        "agentLockedSubAgent": "子智能体的会话跟随发起它的会话"
       },
       "composerNotices": {
         "agentStatus": "{agent}：{status}",
@@ -16129,6 +16131,16 @@
       "description": "换到 {name} 会停掉还在运行的：{tasks}",
       "stop": "停掉并更换",
       "cancel": "取消"
+    },
+    "nextAgent": "从下一条消息起由 {agent} 继续",
+    "nextAgentAfterTurn": "这一轮结束后由 {agent} 继续",
+    "switchTo": "换到 {agent}",
+    "keepAgent": "正在使用，点一下就不换了",
+    "asksMode": {
+      "unknown": "{agent} 可能不询问权限就直接操作",
+      "pick": "请为 {agent} 选一个权限模式",
+      "startedIn": "{agent} 以「{mode}」启动了，请选一个权限模式",
+      "unread": "没能查到 {agent} 会以哪种权限模式启动"
     }
   },
   "StopCard": {

@@ -16,10 +16,11 @@ import {
   subscribeKnownAgentOptions,
 } from "@/lib/known-agent-options"
 import type { ComposerConfigOption } from "@/lib/session-settings"
+import type { PromptCapabilitiesInfo } from "@/lib/types"
 
 const PREFIX = "codeg:agent-options:"
 const keyOf = (agentType: string, source: string) =>
-  PREFIX + JSON.stringify([1, backend.key, agentType, source])
+  PREFIX + JSON.stringify([2, backend.key, agentType, source])
 
 // A clock that ticks per read keeps the order of use deterministic.
 let clock = 0
@@ -114,6 +115,20 @@ describe("rememberAgentOptions", () => {
       false,
     ])
     expect(known?.options[0]).not.toHaveProperty("lock")
+  })
+
+  it("keeps what the agent takes in a message until a session says otherwise", () => {
+    const offer = (prompt?: PromptCapabilitiesInfo) => {
+      rememberAgentOptions("codex", "codex", { ...offering(), prompt })
+      // Read back as after a restart.
+      resetKnownAgentOptionsForTest()
+      return getKnownAgentOptions("codex", "codex")?.prompt
+    }
+    const images = { image: true, audio: false, embedded_context: false }
+    expect(offer()).toBeNull()
+    expect(offer(images)).toEqual(images)
+    expect(offer()).toEqual(images)
+    expect(offer({ ...images, image: false })).toMatchObject({ image: false })
   })
 
   it("keeps an option the last session lacked, beside what it had", () => {
@@ -226,6 +241,7 @@ describe("getKnownAgentOptions", () => {
       options: [select("model", "", ["gpt-6"])],
       others: [],
       starts: [],
+      prompt: null,
     }
     const damaged: unknown[] = [
       "{",
@@ -236,6 +252,7 @@ describe("getKnownAgentOptions", () => {
       { ...good, options: [{ ...good.options[0], kind: { type: "color" } }] },
       { ...good, starts: [{ folder: 1, values: { mode: null, options: {} } }] },
       { ...good, starts: undefined },
+      { ...good, prompt: { image: "yes" } },
     ]
     damaged.forEach((value, index) => {
       localStorage.setItem(
@@ -246,7 +263,7 @@ describe("getKnownAgentOptions", () => {
     localStorage.setItem(keyOf("codex", "codex"), JSON.stringify(good))
     // Another version of the app's.
     localStorage.setItem(
-      PREFIX + JSON.stringify([2, "local", "claude_code", "claude_code"]),
+      PREFIX + JSON.stringify([1, "local", "claude_code", "claude_code"]),
       JSON.stringify(good)
     )
     resetKnownAgentOptionsForTest()

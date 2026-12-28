@@ -3523,7 +3523,8 @@
         "connecting": "연결 중...",
         "agentResponding": "{agent} 응답 중...",
         "sendMessage": "/ 로 명령어 호출, @ 로 에이전트, 파일 등 멘션",
-        "askAnything": "무엇이든 물어보세요"
+        "askAnything": "무엇이든 물어보세요",
+        "agentRespondingNext": "{agent}이(가) 응답 중입니다. 새 메시지는 {next}에게 전달됩니다"
       },
       "messageInput": {
         "askAnything": "/ 로 명령어 호출, @ 로 에이전트, 파일 등 멘션",
@@ -3553,7 +3554,7 @@
         "toggleOff": "끔",
         "agentSettings": "에이전트 설정",
         "agentList": "에이전트 목록",
-        "agentLocked": "기존 대화에서는 에이전트를 전환할 수 없습니다",
+        "agentLocked": "이 대화에서는 에이전트를 전환할 수 없습니다",
         "noAgentSettings": "조정할 설정이 없습니다",
         "searchModel": "모델 검색...",
         "searchModelAria": "모델 검색",
@@ -3600,7 +3601,8 @@
         "mentionGroupAssistant": "어시스턴트",
         "mentionManageAssistants": "어시스턴트 관리…",
         "promptSuggestionHint": "스페이스로 입력",
-        "writeWhileOffline": "먼저 작성하고 연결되면 보내세요"
+        "writeWhileOffline": "먼저 작성하고 연결되면 보내세요",
+        "agentLockedSubAgent": "서브에이전트의 대화는 시작한 대화를 따릅니다"
       },
       "composerNotices": {
         "agentStatus": "{agent}: {status}",
@@ -16129,6 +16131,16 @@
       "description": "{name}(으)로 바꾸면 실행 중인 작업이 멈춥니다: {tasks}",
       "stop": "멈추고 바꾸기",
       "cancel": "취소"
+    },
+    "nextAgent": "다음 메시지부터 {agent}이(가) 이어받습니다",
+    "nextAgentAfterTurn": "이번 턴이 끝나면 {agent}이(가) 이어받습니다",
+    "switchTo": "{agent}(으)로 바꾸기",
+    "keepAgent": "사용 중입니다. 클릭하면 그대로 유지합니다.",
+    "asksMode": {
+      "unknown": "{agent}은(는) 권한을 묻지 않고 작업할 수 있습니다",
+      "pick": "{agent}의 권한 모드를 선택하세요",
+      "startedIn": "{agent}이(가) “{mode}”(으)로 시작했습니다. 권한 모드를 선택하세요",
+      "unread": "{agent}이(가) 어떤 권한 모드로 시작하는지 확인하지 못했습니다"
     }
   },
   "StopCard": {

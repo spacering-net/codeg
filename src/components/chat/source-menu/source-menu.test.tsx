@@ -85,7 +85,7 @@ const ZHIPU = testSource("claude_code@zhipu", "Zhipu", {
 const OFF = testSource("claude_code@off", "Off", { enabled: false })
 const ALL = [WORK, HOME, ZHIPU, OFF]
 
-const onDraftPick = vi.fn()
+const onPick = vi.fn()
 const DRAFT: ComposerSourceMenu = {
   conversationId: null,
   value: "claude_code@work",
@@ -96,9 +96,9 @@ const DRAFT: ComposerSourceMenu = {
   stays: false,
   limits: null,
   locked: false,
-  onDraftPick,
+  onPick,
 }
-const OPEN: ComposerSourceMenu = { ...DRAFT, conversationId: 5 }
+const OPEN: ComposerSourceMenu = { ...DRAFT, conversationId: 5, onPick: null }
 
 type Around = (chip: ReactNode) => ReactNode
 
@@ -308,14 +308,14 @@ describe("the menu of a draft", () => {
     expect(getSwitchOptions).not.toHaveBeenCalled()
     expect(screen.queryByRole("switch")).toBeNull()
     await user.click(row("home"))
-    expect(onDraftPick).toHaveBeenCalledWith(HOME.id)
+    expect(onPick).toHaveBeenCalledWith(HOME.id)
     await waitFor(() => expect(rows()).toEqual([]))
   })
 
   it("keeps the one it starts on, once the user picked it", async () => {
     const user = await open(DRAFT)
     await user.click(row("work"))
-    expect(onDraftPick).toHaveBeenCalledWith(WORK.id)
+    expect(onPick).toHaveBeenCalledWith(WORK.id)
     await waitFor(() => expect(rows()).toEqual([]))
   })
 
@@ -336,6 +336,19 @@ describe("the menu of a draft", () => {
     expect(row("zhipu")).toHaveTextContent(
       "The provider has no address this agent can use"
     )
+  })
+})
+
+describe("the menu of another agent picked for the next message", () => {
+  it.each(SURFACES)("changes the pick %s", async (_where, around) => {
+    const user = await open({ ...OPEN, onPick }, [], around)
+    expect(rows()).toEqual(["work", "home", "zhipu"])
+    // What going on with one of its own agent's would come to isn't asked.
+    expect(getSwitchOptions).not.toHaveBeenCalled()
+    expect(screen.getByRole("switch")).toBeInTheDocument()
+    await user.click(row("home"))
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(HOME.id)
+    expect(switchSource).not.toHaveBeenCalled()
   })
 })
 

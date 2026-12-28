@@ -16,8 +16,10 @@ import type { ComposerSource } from "@/components/chat/source-menu"
 import { useConversationAgents } from "@/components/chat/source-menu/use-conversation-agents"
 import { sameConfigOptions, sameModes } from "@/contexts/acp/session-selectors"
 import type { UseConnectionReturn } from "@/hooks/use-connection"
+import { rememberAdvertisedCommands } from "@/lib/advertised-commands-store"
 import {
   parseAgentInstanceId,
+  type AgentInstanceId,
   type ConversationSettings,
 } from "@/lib/agent-contract"
 import { expectedAtPick } from "@/lib/agent-pick-settings"
@@ -53,6 +55,7 @@ import type { ComposerConfigOption } from "@/lib/session-settings"
 import { whyNotSwitched } from "@/lib/source-error"
 import type {
   AgentType,
+  PromptCapabilitiesInfo,
   SessionConfigOptionInfo,
   SessionModeStateInfo,
 } from "@/lib/types"
@@ -77,6 +80,11 @@ import {
 } from "@/stores/held-picks-store"
 
 const NO_OPTIONS: SessionConfigOptionInfo[] = []
+const TEXT_ONLY: PromptCapabilitiesInfo = {
+  image: false,
+  audio: false,
+  embedded_context: false,
+}
 
 /** How long the agent's answer to a pick is waited for before the next one is
  *  set. Most answer at once; one that never says anything must not keep the
@@ -94,6 +102,8 @@ export interface UseComposerSettingsOptions {
   conversationId: number | null
   /** The folder it works in; `null` for a chat without one. */
   folder: string | null
+  /** The same, or the directory of a chat. */
+  workingDir: string | null | undefined
   /** The runtime session shown. */
   runtimeConversationId: number
   conn: UseConnectionReturn
@@ -126,6 +136,11 @@ export interface ComposerSettings {
   /** The models can't be listed until the agent is signed in. */
   modelsNeedSignIn: boolean
   selectedModeId: string | null
+  /** What the agent takes in a message: only text while nobody can say. */
+  promptCapabilities: PromptCapabilitiesInfo
+  /** Takes a press of send while the agent picked is still to say that; absent
+   *  otherwise. `send` runs once by itself when it is known. */
+  onAttachmentsHeld: ((send: () => void) => void) | undefined
   /** What there is to set isn't known, and about to be. A value that isn't
    *  known yet is left blank instead. */
   loading: boolean
@@ -191,6 +206,7 @@ export function useComposerSettings({
   composerSource,
   conversationId,
   folder,
+  workingDir,
   runtimeConversationId,
   conn,
   connIsForOtherAgent,
@@ -242,14 +258,50 @@ export function useComposerSettings({
   const answer = asks && asked.current ? asked.snapshot : null
   useEffect(() => {
     if (answer === null || source === null) return
-    const { modes, config_options: options } = answer
+    const { modes, config_options: options, available_commands } = answer
     rememberAgentOptions(
       agentType,
       source,
-      { modes: modes?.available_modes ?? [], options },
+      {
+        modes: modes?.available_modes ?? [],
+        options,
+        prompt: answer.prompt_capabilities,
+      },
       { folder, values: settingValuesOf(modes, options) }
     )
-  }, [agentType, answer, folder, source])
+    // None may only mean that they didn't come in time.
+    if (available_commands.length > 0) {
+      rememberAdvertisedCommands(agentType, workingDir, available_commands)
+    }
+  }, [agentType, answer, folder, source, workingDir])
+  // What it takes in a message is only known then, too: a press of send that
+  // came before waits for it.
+  const untold =
+    atPick !== null && usable && known === null && asked.error === null
+  const pressed = useRef<{
+    agentType: AgentType
+    source: AgentInstanceId | null
+    send: () => void
+  } | null>(null)
+  const sendOnceTold = useCallback(
+    (send: () => void) => {
+      pressed.current = { agentType, source, send }
+    },
+    [agentType, source]
+  )
+  useEffect(() => {
+    const press = pressed.current
+    if (!press) return
+    // Its source may only turn out after the press.
+    press.source ??= source
+    const same =
+      press.agentType === agentType &&
+      (source === null || press.source === source)
+    if (same && untold) return
+    pressed.current = null
+    // For another agent or source by now, the user presses it again.
+    if (same) press.send()
+  }, [agentType, source, untold])
   // The pick made before it was known what the agent offers. Once it is, by
   // this answer or by another conversation's, the user's defaults follow it.
   const undescribed = useRef<string | null>(null)
@@ -373,14 +425,22 @@ export function useComposerSettings({
   const partial = configOptions.some(
     (option) => option.lock === "models_loading" || option.lock === "sign_in"
   )
-  const { modes: connModes, configOptions: connOptions } = conn
+  const {
+    modes: connModes,
+    configOptions: connOptions,
+    promptCapabilities: connPrompt,
+  } = conn
   const settled = accepting && held === null
   useEffect(() => {
     if (!settled || runsOn === null || partial) return
     rememberAgentOptions(
       agentType,
       runsOn,
-      { modes: connModes?.available_modes ?? [], options: configOptions },
+      {
+        modes: connModes?.available_modes ?? [],
+        options: configOptions,
+        prompt: connPrompt,
+      },
       // Not one that was opened with settings picked for it alone.
       !persisted && !hasConnectSelection(contextKey)
         ? { folder, values: settingValuesOf(connModes, connOptions) }
@@ -391,6 +451,7 @@ export function useComposerSettings({
     configOptions,
     connModes,
     connOptions,
+    connPrompt,
     contextKey,
     folder,
     partial,
@@ -615,6 +676,9 @@ export function useComposerSettings({
     configOptions,
     modelsNeedSignIn,
     selectedModeId,
+    // The session there is belongs to the agent before.
+    promptCapabilities: atPick ? (known?.prompt ?? TEXT_ONLY) : connPrompt,
+    onAttachmentsHeld: untold ? sendOnceTold : undefined,
     loading:
       !live &&
       known === null &&

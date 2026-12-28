@@ -4,6 +4,7 @@ import type { ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
 
 import { useSourceName } from "@/components/agents/source-picker"
+import { PanelNotice } from "@/components/chat/source-menu/panel-notice"
 import {
   ACTION_CLASS,
   AttentionCard,
@@ -55,6 +56,7 @@ export function SourceNeededCard({
   note,
   busy,
   error,
+  embedded = false,
   onDismiss,
   actions,
 }: {
@@ -66,6 +68,8 @@ export function SourceNeededCard({
   note: string | null
   busy: boolean
   error: string | null
+  /** In the agent settings rather than over the composer: no card. */
+  embedded?: boolean
   onDismiss?: () => void
   actions: SourceNeededActions
 }) {
@@ -265,6 +269,18 @@ export function SourceNeededCard({
   }
 
   const { title, detail, ways } = shown()
+  if (embedded) {
+    return (
+      <PanelNotice
+        slot="source-needed"
+        title={title}
+        detail={detail}
+        error={error}
+      >
+        {ways}
+      </PanelNotice>
+    )
+  }
   return (
     <AttentionCard
       slot="source-needed"

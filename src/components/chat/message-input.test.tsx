@@ -12,13 +12,22 @@ import { NextIntlClientProvider } from "next-intl"
 import { toast } from "sonner"
 import type { ComponentProps } from "react"
 import type { Editor } from "@tiptap/core"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest"
 
 import type { RichComposerHandle } from "./composer/rich-composer"
 import {
   serializeDocToDisplayText,
   serializeDocToText,
 } from "./composer/to-prompt-blocks"
+import { uploadAttachment } from "@/lib/api"
 import {
   clearMessageInputDraftV2,
   hasLiveComposerContent,
@@ -135,7 +144,7 @@ vi.mock("@/components/chat/conversation-context-bar", () => ({
   useConversationFolderBranchPickerVisible: folderPickerVisible,
 }))
 vi.mock("./composer-context-usage", () => ({
-  ComposerContextUsage: () => null,
+  ComposerContextUsage: () => <span data-testid="context-usage" />,
 }))
 vi.mock("./composer-connection-status", () => ({
   ComposerConnectionStatus: () => null,
@@ -1235,6 +1244,97 @@ describe("MessageInput mid-turn send with no queue", () => {
     expect(onSend).toHaveBeenCalledTimes(1)
     expect(onSend.mock.calls[0][0]).toMatchObject({ displayText: "123" })
     expect(composerHandle.current?.getText()).toBe("")
+  })
+
+  describe("with an image put in for another agent", () => {
+    const TEXT_ONLY = { image: false, audio: false, embedded_context: false }
+    const shot = {
+      id: "shot-1",
+      type: "image" as const,
+      data: "aGk=",
+      uri: null,
+      name: "shot.png",
+      mimeType: "image/png",
+    }
+    const putIn = () =>
+      act(() => attachmentsCapture.current?.setAttachments([shot]))
+    const sentBlocks = (onSend: Mock) => onSend.mock.calls[0][0].blocks
+
+    it("waits until it is known what the agent takes", async () => {
+      const onSend = vi.fn()
+      const onAttachmentsHeld = vi.fn<(send: () => void) => void>()
+      const { view, editor } = await mountWithDraft({
+        onSend,
+        onAttachmentsHeld,
+        promptCapabilities: TEXT_ONLY,
+      })
+      putIn()
+      pressEnter(editor)
+      expect(onAttachmentsHeld).toHaveBeenCalledOnce()
+      expect(onSend).not.toHaveBeenCalled()
+      expect(attachmentsCapture.current?.attachments).toEqual([shot])
+
+      view.rerender(tree({ onSend }))
+      act(() => onAttachmentsHeld.mock.lastCall?.[0]())
+      expect(onSend).toHaveBeenCalledOnce()
+      expect(sentBlocks(onSend)).toContainEqual({
+        type: "image",
+        data: shot.data,
+        mime_type: shot.mimeType,
+        uri: null,
+      })
+    })
+
+    it("doesn't wait for a mention of a file", async () => {
+      const onSend = vi.fn()
+      const onAttachmentsHeld = vi.fn()
+      const { editor } = await mountWithDraft({
+        onSend,
+        onAttachmentsHeld,
+        promptCapabilities: TEXT_ONLY,
+      })
+      act(() =>
+        attachmentsCapture.current?.insertFileReferences([
+          { name: "a.ts", uri: "file:///work/a.ts" },
+        ])
+      )
+      pressEnter(editor)
+      expect(onAttachmentsHeld).not.toHaveBeenCalled()
+      expect(onSend).toHaveBeenCalledOnce()
+    })
+
+    it("shows it as a file first where the agent takes none", async () => {
+      vi.mocked(uploadAttachment).mockResolvedValueOnce({
+        path: "/uploads/shot.png",
+        name: shot.name,
+        size: 2,
+        mimeType: shot.mimeType,
+      })
+      const onSend = vi.fn()
+      const { editor } = await mountWithDraft({
+        onSend,
+        promptCapabilities: TEXT_ONLY,
+      })
+      putIn()
+      pressEnter(editor)
+      await waitFor(() =>
+        expect(attachmentsCapture.current?.attachments).toEqual([])
+      )
+      expect(serializeDocToDisplayText(editor.state.doc)).toContain("shot.png")
+      expect(onSend).not.toHaveBeenCalled()
+
+      pressEnter(editor)
+      expect(onSend).toHaveBeenCalledOnce()
+      expect(sentBlocks(onSend)).toContainEqual(
+        expect.objectContaining({
+          type: "text",
+          text: expect.stringContaining("(file:///uploads/shot.png)"),
+        })
+      )
+      expect(sentBlocks(onSend)).not.toContainEqual(
+        expect.objectContaining({ type: "resource" })
+      )
+    })
   })
 
   it("asks for nothing while there is nothing to send, or no link", async () => {
@@ -3618,7 +3718,7 @@ describe("MessageInput one line ⇄ open", () => {
               stays: false,
               limits: null,
               locked: false,
-              onDraftPick: vi.fn(),
+              onPick: vi.fn(),
             },
             sourceBlocked: true,
           }}
@@ -3638,6 +3738,38 @@ describe("MessageInput one line ⇄ open", () => {
     dictation.current = fakeVoice({ phase: "recording" })
     rerender(withSource())
     expect(chip).toHaveAttribute("data-locked", "true")
+  })
+
+  it("has no figures of the session before for another agent picked", async () => {
+    folderPickerVisible.mockReturnValue(true)
+    const next = {
+      inUse: "codex" as const,
+      notReady: [],
+      shown: null,
+      pending: null,
+      panel: null,
+      onOpenChange: vi.fn(),
+    }
+    const input = (pending: { carried: null; mode: null } | null) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          agentType={pending ? "pi" : "codex"}
+          agentPicker={{
+            onSelect: vi.fn(),
+            locked: false,
+            error: null,
+            noneEnabled: false,
+            next: { ...next, pending },
+          }}
+        />
+      </NextIntlClientProvider>
+    )
+    const { rerender } = render(input(null))
+    expect(screen.getByTestId("context-usage")).toBeInTheDocument()
+    rerender(input({ carried: null, mode: null }))
+    expect(screen.queryByTestId("context-usage")).toBeNull()
   })
 
   it("sits the settings chip between the extension buttons and send", async () => {

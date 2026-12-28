@@ -485,7 +485,7 @@ function askFor(id: number, asked: Asked): Promise<AgentPicked> {
 }
 
 /** The pick of another agent that stands, or is being made. */
-function standingPick(id: number): AgentWish | null {
+export function standingPick(id: number): AgentWish | null {
   const { sources, wishes } = useConversationSourceStore.getState()
   const wished = wishes[id]
   if (wished) return wished.agent === null ? null : wished

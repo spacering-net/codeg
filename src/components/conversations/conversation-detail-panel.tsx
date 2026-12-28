@@ -97,6 +97,8 @@ import {
   useComposerSource,
   useSourceRefusal,
 } from "@/components/chat/source-menu"
+import { useAgentSwitch } from "@/components/chat/source-menu/use-agent-switch"
+import { useKnownCommands } from "@/components/chat/source-menu/use-known-commands"
 import {
   ConversationStopCard,
   UnsettledMessageCard,
@@ -332,6 +334,8 @@ function displayCopyBlocks(display: PromptDisplayCopy): UserMessageBlock[] {
     ? display.blocks
     : [{ type: "text", text: display.text }]
 }
+
+const NOTHING = () => {}
 
 function buildVirtualConversationId(seed: string): number {
   let hash = 0
@@ -868,6 +872,22 @@ export const ConversationTabView = memo(function ConversationTabView({
   // reports the fetch it is about to start as loading for exactly this.
   const awaitingHistoricalSessionId =
     hasPersistedConversation && selectedAgent !== "cline" && detailLoading
+  // The folder that may narrow what can be used; a chat has none.
+  const sourceFolderId = ownTab?.isChat ? null : ownFolderId
+  // Which agent the next message goes to, and picking another one for it. A
+  // draft's is the one selected. What runs, or ran last, stays the row's.
+  const agentSwitch = useAgentSwitch({
+    conversationId: dbConversationId,
+    rowAgent: selectedAgent,
+    loadedRow: detail?.summary,
+    folderId: sourceFolderId,
+  })
+  const {
+    composerAgent,
+    sessionAgent,
+    openSettings: askForMode,
+    trackSend: trackSwitch,
+  } = agentSwitch
   // Whether the selected agent can be used at all. One can be enabled and
   // platform-available yet not be on this machine, and then it can't connect.
   // Rather than firing a doomed (and racy) auto-connect whose only outcome is
@@ -879,7 +899,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     notInstalled: selectedAgentNotInstalled,
     noneEnabled: noAgentEnabled,
     blockedMessage: agentBlockedMessage,
-  } = useAgentAvailability(selectedAgent)
+  } = useAgentAvailability(composerAgent)
   const canAutoConnect =
     // A draft waits for the registry, and for an agent it can run
     // (`useAgentFallback` moves it off one it can't).
@@ -912,13 +932,12 @@ export const ConversationTabView = memo(function ConversationTabView({
   // briefly exposes the previous folder's path to the ACP auto-connect
   // effect, and the connection sticks with the wrong cwd.
   const workingDirForConnection = workingDir ?? folder?.path
-  // The folder that may narrow what can be used; a chat has none.
-  const sourceFolderId = ownTab?.isChat ? null : ownFolderId
   // What this conversation runs on. A draft's is picked beside its agent, or
   // by the rules as it connects.
   const composerSource = useComposerSource({
     contextKey: tabId,
-    agentType: selectedAgent,
+    agentType: composerAgent,
+    nextAgent: agentSwitch.nextAgent,
     folderId: sourceFolderId,
     conversationId: dbConversationId,
     loadedRow: detail?.summary,
@@ -929,7 +948,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       [tabId]
     ),
   })
-  const { agentInstance, held: sourceHeld } = composerSource
+  const { agentInstance, held: sourceHeld, sessionHeld } = composerSource
   const tellSourceRefusal = useSourceRefusal()
 
   const {
@@ -944,10 +963,10 @@ export const ConversationTabView = memo(function ConversationTabView({
     admitting,
   } = useConnectionLifecycle({
     contextKey: tabId,
-    agentType: selectedAgent,
+    agentType: sessionAgent,
     agentInstance,
     // Without a source it can use, it starts on none in its place.
-    isActive: isActive && canAutoConnect && !sourceHeld,
+    isActive: isActive && canAutoConnect && !sessionHeld,
     workingDir: workingDirForConnection,
     sessionId:
       dbConversationId != null && selectedAgent !== "cline"
@@ -970,14 +989,24 @@ export const ConversationTabView = memo(function ConversationTabView({
     ),
   })
   const { status: connStatus, sessionId: connSessionId } = conn
+  // The agent picked for the next message while the one before is still
+  // connected: none any more once the connection is the new one's.
+  const picked = agentSwitch.pending?.agent ?? null
+  const nextAgent = picked === conn.agentType ? null : picked
+  // The one before needn't be there for a message to it.
+  const connectForMessage = nextAgent === null ? handleFocus : NOTHING
   // Stopped because what it ran on can't be used. The turn is held open, but
   // nothing runs in it: a message goes out at once, unless the conversation
   // is being taken further already.
   const stopPhase = useConversationStop(dbConversationId)?.phase ?? null
   const stopped = stopPhase !== null
   const stopHolds = stopped && stopPhase !== "taken"
+  const turnRuns = connStatus === "prompting" && !stopHolds
+  // Nor does a message to another agent wait for the one before.
   const sendStatus =
-    stopHolds && connStatus === "prompting" ? "connected" : connStatus
+    turnRuns || (nextAgent === null && connStatus !== "prompting")
+      ? connStatus
+      : "connected"
   // What waits to be sent is the conversation's, or this draft's until there
   // is one.
   const promptOwner = dbConversationId ?? draftOwner(tabId)
@@ -1019,18 +1048,22 @@ export const ConversationTabView = memo(function ConversationTabView({
   // The tab's connection is keyed by a stable tabId, but agent switching is
   // async — and a target known not to be installed is never connected to, so
   // nothing tears the old connection down. So `conn` can still describe the
-  // PREVIOUS agent while `selectedAgent` has already advanced. Then we
+  // PREVIOUS agent while `composerAgent` has already advanced. Then we
   // must NOT surface the previous agent's selectors / ready-state as the
   // selected one's: doing so showed the old agent's model + config list and
   // (worse) let a send reach the wrong agent. Reconcile everything the composer
-  // reads against `selectedAgent`; its settings are what is known of that agent
+  // reads against `composerAgent`; its settings are what is known of that agent
   // until it connects (`useComposerSettings`).
   // The same goes for a draft whose source was switched: the connection up
   // until the switch completes runs on the one left behind. And for one with
   // nothing to run on: nothing is sent until that changes, though a turn that
   // still runs ends as it would.
+  // Another agent picked for a conversation's next message is no such switch:
+  // the conversation is still with the one before.
   const connIsForOtherAgent =
-    (conn.agentType != null && conn.agentType !== selectedAgent) ||
+    (nextAgent === null &&
+      conn.agentType != null &&
+      conn.agentType !== composerAgent) ||
     (sourceHeld && connStatus !== "prompting") ||
     (dbConversationId == null && connectionOnOtherSource(conn, agentInstance))
   // The live connection is ready for THIS tab only when it's connected AND its
@@ -1043,23 +1076,27 @@ export const ConversationTabView = memo(function ConversationTabView({
   // selected one — it would otherwise let a send reach the previous agent.
   const connectionReady =
     !connIsForOtherAgent &&
-    isConnectionReady(
-      sendStatus,
-      conn.connectedWorkingDir,
-      workingDirForConnection,
-      conn.agentType,
-      selectedAgent
-    )
+    (nextAgent !== null
+      ? // It takes the conversation along, whatever that is connected to.
+        !turnRuns
+      : isConnectionReady(
+          sendStatus,
+          conn.connectedWorkingDir,
+          workingDirForConnection,
+          conn.agentType,
+          composerAgent
+        ))
   const isWelcomeMode = !hasPersistedConversation && !hasSentMessage
   // No error for a conversation its agent is answering in, whatever the
   // registry says about that agent since.
   const agentAnswering =
     !isWelcomeMode &&
     !connIsForOtherAgent &&
+    nextAgent === null &&
     (connStatus === "connected" || connStatus === "prompting")
   // With nothing to run it on, whether the agent itself is there.
   const agentAlone =
-    composerSource.preview?.type === "no_source" ? selectedAgent : null
+    composerSource.preview?.type === "no_source" ? composerAgent : null
   // Why what it runs on can't start, told and fixed over the composer.
   const {
     notice: readinessNotice,
@@ -1073,16 +1110,17 @@ export const ConversationTabView = memo(function ConversationTabView({
       noAgentEnabled && !hasPersistedConversation
         ? null
         : (composerSource.source ?? agentAlone),
-    agentType: selectedAgent,
+    agentType: composerAgent,
     enabled: isActive,
     answering: agentAnswering,
     welcome: isWelcomeMode,
-    onReady: handleFocus,
+    onReady: connectForMessage,
   })
   const trustNotice = useComposerTrustNotice({
     contextKey: tabId,
-    agentType: selectedAgent,
-    answering: agentAnswering,
+    agentType: sessionAgent,
+    // Asked again only of the agent the next message goes to.
+    answering: agentAnswering || nextAgent !== null,
     error: conn.error,
     errorCode: conn.errorCode,
     connectError: autoConnectError,
@@ -1093,19 +1131,26 @@ export const ConversationTabView = memo(function ConversationTabView({
   // selected agent's real state: "disconnected" when it isn't installed (the
   // agent settings say why), otherwise "connecting" (the switch is in
   // flight). Only ever differs from connStatus during those transient windows.
+  const nextAgentBlocked = nextAgent !== null && sourceBlocked && !turnRuns
   const composerConnStatus = connIsForOtherAgent
     ? selectedAgentNotInstalled || sourceBlocked || sourceHeld
       ? "disconnected"
       : "connecting"
-    : sendStatus === "connected" && !connectionReady
-      ? "connecting"
-      : sendStatus
+    : nextAgentBlocked
+      ? "disconnected"
+      : sendStatus === "connected" && !connectionReady
+        ? "connecting"
+        : sendStatus
   // `null` until this tab's agent has advertised (no connection, one still
   // coming up, or one still bound to another agent), never `[]`, which is an
   // answer: the agent offers no commands. The composers read the two alike;
   // the transcript tells them apart, badging from what this agent last
   // advertised in this folder while the list is unknown.
   const connectionCommands = connIsForOtherAgent ? null : conn.availableCommands
+  // The composer's are those of the agent it is for.
+  const knownCommands = useKnownCommands(nextAgent, workingDirForConnection)
+  const composerCommands =
+    nextAgent === null ? connectionCommands : knownCommands
   // Whether a pick here is still a DRAFT's — the only picks that write the
   // new-conversation default. Decided synchronously at pick time: no row id
   // yet AND no row creation in flight (a failed create re-opens it).
@@ -1118,19 +1163,22 @@ export const ConversationTabView = memo(function ConversationTabView({
     configOptions: connectionConfigOptions,
     modelsNeedSignIn,
     selectedModeId,
+    promptCapabilities,
+    onAttachmentsHeld,
     loading: settingsLoading,
     holding: settingsHeld,
     changeOption: handleConfigOptionChange,
     changeMode: handleModeChange,
   } = useComposerSettings({
     contextKey: tabId,
-    agentType: selectedAgent,
+    agentType: composerAgent,
     composerSource,
     conversationId: dbConversationId,
     folder: sourceFolderId === null ? null : (workingDirForConnection ?? null),
+    workingDir: workingDirForConnection,
     runtimeConversationId: effectiveConversationId,
     conn,
-    connIsForOtherAgent,
+    connIsForOtherAgent: connIsForOtherAgent || nextAgent !== null,
     usable:
       agentBlockedMessage === null &&
       !sourceBlocked &&
@@ -1150,7 +1198,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   // A session that is still being set up takes no message yet, nor does a new
   // conversation while the row its first message goes to is being created.
   const selectorsLoading =
-    sessionSettingUp ||
+    (sessionSettingUp && nextAgent === null) ||
     settingsHeld ||
     (hasSentMessage && !hasPersistedConversation)
   // Whether a message can go out right now.
@@ -1183,7 +1231,10 @@ export const ConversationTabView = memo(function ConversationTabView({
   // actionable one and, unlike the connect-time toast, it's deterministic — it
   // appears the moment a not-installed agent is selected, independent of whether
   // a (deduped/superseded) connect attempt was ever answered.
-  const composerBlockedMessage = agentBlockedMessage ?? autoConnectError
+  // Of another one picked for the next message, only that it is not installed:
+  // it isn't connected before that.
+  const composerBlockedMessage =
+    agentBlockedMessage ?? (nextAgent === null ? autoConnectError : null)
 
   useEffect(() => {
     if (connSessionId) {
@@ -1211,7 +1262,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       draft: PromptDraft,
       modeId?: string | null,
       opts?: { fromQueueFlush?: boolean; promptHandle?: PromptHandle | null }
-    ) => void
+    ) => unknown
   >(() => {})
   // Timestamp of the last send that bounced with TurnBusyError. The flush below
   // backs off after a bounce so repeated busy rejections (backend still running
@@ -1279,6 +1330,12 @@ export const ConversationTabView = memo(function ConversationTabView({
     // would end it.
     if (stopped) return
     if (msgQueue.length === 0) return
+    if (nextAgentBlocked) return
+    if (agentSwitch.held) {
+      // Nothing on screen would say that they wait for that.
+      if (agentSwitch.waitsInSettings && isActive) askForMode()
+      return
+    }
     // setTimeout (not microtask) so a COMPLETE_TURN commit settles first AND so
     // a just-bounced retry waits out the backoff window before re-sending.
     const wait = flushRetryDelayMs(Date.now(), lastFlushBounceAtRef.current)
@@ -1309,6 +1366,11 @@ export const ConversationTabView = memo(function ConversationTabView({
   }, [
     readyToSend,
     runtimeSyncState,
+    nextAgentBlocked,
+    agentSwitch.held,
+    agentSwitch.waitsInSettings,
+    askForMode,
+    isActive,
     msgQueue.length,
     resendsPending,
     queueSteerInFlight,
@@ -1745,6 +1807,7 @@ export const ConversationTabView = memo(function ConversationTabView({
             held: Boolean(opts?.promptHandle),
           }
         )
+        const onSwitchRefused = trackSwitch()
         return {
           showsSendFailure: true,
           onDispatch: () => {
@@ -1753,12 +1816,37 @@ export const ConversationTabView = memo(function ConversationTabView({
           },
           onSendFailed: (error: unknown) => {
             onSendFailed()
+            const giveUp = () => tracked.failed(error)
+            const promptHandle = opts?.promptHandle
+            const again = () => {
+              if (!mountedRef.current) {
+                giveUp()
+              } else if (stopHolds) {
+                // The queue waits for this message. Once the answer that lets
+                // it go is rendered.
+                setTimeout(() => {
+                  const taken =
+                    mountedRef.current &&
+                    handleSendRef.current(draft, selectedModeIdArg, {
+                      fromQueueFlush: true,
+                      promptHandle,
+                    })
+                  if (taken === false) giveUp()
+                })
+              } else {
+                // Ahead of what waits, as it was.
+                mqRequeueFront(draft, selectedModeIdArg ?? null, {
+                  promptHandle,
+                })
+              }
+            }
+            if (onSwitchRefused(error, { again, giveUp })) return
             // Refused for what it runs on: the message waits in the composer
             // until that is settled, or on the list when this view is gone.
             if (tellSourceRefusal(error, rowId) && mountedRef.current) {
               handBackToComposer(draft.blocks)
             } else {
-              tracked.failed(error)
+              giveUp()
             }
           },
         }
@@ -2005,6 +2093,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     },
     [
       agentInstance,
+      trackSwitch,
       tellSourceRefusal,
       markOptimisticUnsent,
       handBackToComposer,
@@ -2243,7 +2332,8 @@ export const ConversationTabView = memo(function ConversationTabView({
         // nothing can come between the cut and the edited message.
         const sending = handleSend(
           { blocks, displayText: text },
-          selectedModeIdRef.current,
+          // It stays in its session: another agent's mode is none of that.
+          nextAgent === null ? selectedModeIdRef.current : null,
           {
             fromEdit: true,
             noScroll: true,
@@ -2308,6 +2398,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       effectiveConversationId,
       handleSend,
       mqGetQueueLength,
+      nextAgent,
       t,
       truncateAtTurn,
     ]
@@ -2377,14 +2468,18 @@ export const ConversationTabView = memo(function ConversationTabView({
     })
   }, [handleSend])
 
-  const handleOpenAgentsSettings = useCallback(() => {
-    openSettingsWindow("agents", { agentType: selectedAgent }).catch((err) => {
+  const openSettingsOf = useCallback((agentType: AgentType) => {
+    openSettingsWindow("agents", { agentType }).catch((err) => {
       console.error(
         "[ConversationTabView] failed to open settings window:",
         err
       )
     })
-  }, [selectedAgent])
+  }, [])
+  const handleOpenAgentsSettings = useCallback(
+    () => openSettingsOf(composerAgent),
+    [composerAgent, openSettingsOf]
+  )
 
   // Manual agent switch only updates local draft state. The single source of
   // truth for (dis)connecting is `useConnectionLifecycle`'s auto-connect
@@ -2482,19 +2577,28 @@ export const ConversationTabView = memo(function ConversationTabView({
   )
 
   useAgentFallback(selectedAgent, handleAgentFallback, isWelcomeMode)
-  // The composer's agent list. A draft stays switchable while it connects; from
-  // its first send on, a conversation keeps the agent it was started with.
+  // The composer's agent list. A draft stays switchable while it connects. From
+  // its first send on, another agent is one to go on with from the next message
+  // (`useAgentSwitch`).
   const openDiagnostics = useCallback(
     () => setComposerDiagnosticsOpen(true),
     []
   )
   const agentPickerError =
-    agentAnswering || connectionReady ? null : composerBlockedMessage
-  const trustRequest = openTrustRequest(openRequests)
+    agentAnswering || (connectionReady && nextAgent === null)
+      ? null
+      : composerBlockedMessage
+  // Asked by the agent before another one was picked, it is no matter of the
+  // settings of that one.
+  const trustRequest =
+    nextAgent === null ? openTrustRequest(openRequests) : null
+  const switchPicker = agentSwitch.picker
   const agentPicker = useMemo<ComposerAgentPicker>(
     () => ({
-      onSelect: handleAgentSelect,
-      locked: !isWelcomeMode,
+      ...(isWelcomeMode
+        ? { onSelect: handleAgentSelect, locked: false }
+        : switchPicker),
+      turnRuns,
       error: agentPickerError,
       noneEnabled: noAgentEnabled,
       onOpenAgentsSettings: handleOpenAgentsSettings,
@@ -2518,6 +2622,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       signInForModels,
       handleAgentSelect,
       isWelcomeMode,
+      switchPicker,
+      turnRuns,
       agentPickerError,
       noAgentEnabled,
       handleOpenAgentsSettings,
@@ -2536,10 +2642,11 @@ export const ConversationTabView = memo(function ConversationTabView({
     },
     [handleSend, mqEnqueue, sendStatus]
   )
+  const readyForComposer = readyToSend && !nextAgentBlocked && !agentSwitch.held
   const canSendAgain =
     !editInFlight &&
     !connIsForOtherAgent &&
-    (sendStatus === "prompting" || readyToSend)
+    (sendStatus === "prompting" || readyForComposer)
   // Going on with a last turn that Codeg's closing cut off. One that finds a
   // turn running is dropped rather than queued: it would go out after that
   // turn, which has continued the conversation already.
@@ -2560,21 +2667,29 @@ export const ConversationTabView = memo(function ConversationTabView({
     sessionId: externalId,
     conn,
     ready: readyToSend,
-    held: !canAutoConnect || sourceHeld || editInFlight || msgQueue.length > 0,
+    held:
+      !canAutoConnect ||
+      sourceHeld ||
+      editInFlight ||
+      msgQueue.length > 0 ||
+      // It is that one the user goes on with.
+      nextAgent !== null,
     connect: handleFocus,
     send: sendContinue,
   })
   // Nothing to run it on: asked for over the composer, and settled there.
   const needed = useSourceNeeded({
-    agentType: selectedAgent,
+    agentType: composerAgent,
     contextKey: tabId,
     conversationId: dbConversationId,
     folderId: sourceFolderId,
     composer: composerSource,
     enabled: !agentMissing && !(noAgentEnabled && !hasPersistedConversation),
     guided,
-    ready: readyToSend,
-    failed: autoConnectError !== null || connStatus === "error",
+    ready: readyForComposer,
+    failed:
+      nextAgent === null &&
+      (autoConnectError !== null || connStatus === "error"),
   })
   const composerNotices = useMemo(
     () => (
@@ -2585,11 +2700,12 @@ export const ConversationTabView = memo(function ConversationTabView({
               conversationId={dbConversationId}
               agentType={selectedAgent}
               folderId={sourceFolderId}
+              onAskMode={askForMode}
             />
             <UnsettledMessageCard
               conversationId={dbConversationId}
               runtimeConversationId={effectiveConversationId}
-              agentType={agentType}
+              agentType={selectedAgent}
               onPutBack={handBackToComposer}
             />
           </>
@@ -2606,7 +2722,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       </>
     ),
     [
-      agentType,
+      askForMode,
       canSendAgain,
       effectiveConversationId,
       handBackToComposer,
@@ -2657,10 +2773,10 @@ export const ConversationTabView = memo(function ConversationTabView({
   const askMainTitle = ownTab?.title ?? null
   const askLive = useMemo<SelectionAskLiveSelectors>(
     () => ({
-      availableCommands: connectionCommands,
-      promptCapabilities: conn.promptCapabilities,
+      availableCommands: composerCommands,
+      promptCapabilities,
     }),
-    [conn.promptCapabilities, connectionCommands]
+    [composerCommands, promptCapabilities]
   )
   const askSource = composerSource.source
   const openAskDrawer = useAskConversationDrawerStore((s) => s.openNew)
@@ -2682,7 +2798,7 @@ export const ConversationTabView = memo(function ConversationTabView({
               formatConversationTitle(askMainTitle).trim() ||
               `#${dbConversationId}`,
           }}
-          defaultAgentType={selectedAgent}
+          defaultAgentType={composerAgent}
           defaultAgentInstance={askSource ?? undefined}
           live={askLive}
           defaultPath={workingDirForConnection}
@@ -2711,9 +2827,9 @@ export const ConversationTabView = memo(function ConversationTabView({
       askLive,
       askMainTitle,
       askSource,
+      composerAgent,
       dbConversationId,
       openAskDrawer,
-      selectedAgent,
       tAskConversations,
       workingDirForConnection,
     ]
@@ -2933,7 +3049,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           break
         }
         case "login":
-          handleOpenAgentsSettings()
+          openSettingsOf(selectedAgent)
           break
         case "new_session":
           handleOpenNewSession()
@@ -2945,7 +3061,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       detailTurns,
       mqEnqueue,
       selectedModeId,
-      handleOpenAgentsSettings,
+      openSettingsOf,
+      selectedAgent,
       handleOpenNewSession,
       tSessionFailure,
     ]
@@ -2973,11 +3090,15 @@ export const ConversationTabView = memo(function ConversationTabView({
     [acpActions, tabId]
   )
 
-  // The docked composer is the only place a quote can land, so the selection
-  // bubble offers "quote" exactly when that composer is on screen (see
-  // `hideInput` below). Without a composer the inject would never be consumed
-  // and the action would silently do nothing.
-  const composerAvailable = !isWelcomeMode && !acpLoadError
+  // A session that couldn't be loaded takes no message, but another agent
+  // picked for the next one goes on without it.
+  //
+  // The docked composer is also the only place a quote can land, so the
+  // selection bubble offers "quote" exactly when that composer is on screen.
+  // Without a composer the inject would never be consumed and the action would
+  // silently do nothing.
+  const composerAvailable =
+    !isWelcomeMode && (!acpLoadError || nextAgent !== null)
 
   // Arrow-key history source: read lazily when the user actually steps into
   // history, so streaming tokens neither recompute it nor re-render the panel.
@@ -3004,7 +3125,9 @@ export const ConversationTabView = memo(function ConversationTabView({
   // only — same gate as the failure actions: a viewer has no connection to send
   // it on.
   const ownsConnection = conn.connectionId !== null && !conn.isViewer
-  const runsAgentName = getAgentLabel(selectedAgent)
+  // The one that is there while another is picked for the next message.
+  const runsAgent = nextAgent === null ? composerAgent : sessionAgent
+  const runsAgentName = getAgentLabel(runsAgent)
   const liveRuns = useMemo<LiveRunsSource>(
     () => ({
       connectionId: conn.connectionId,
@@ -3311,23 +3434,25 @@ export const ConversationTabView = memo(function ConversationTabView({
       getSentHistory={getSentHistory}
       topBanner={<SessionConfigStaleBanner contextKey={tabId} />}
       status={composerConnStatus}
-      promptCapabilities={conn.promptCapabilities}
+      promptCapabilities={promptCapabilities}
       defaultPath={workingDirForConnection}
-      agentName={getAgentLabel(selectedAgent)}
+      agentName={runsAgentName}
       claudeApiRetry={conn.claudeApiRetry}
       sessionFailures={conn.sessionFailures}
       onSessionFailureDismiss={handleSessionFailureDismiss}
       remoteControl={connIsForOtherAgent ? null : conn.remoteControl}
       onRemoteControlOff={
-        // Owners of a live connection only, like the stop above.
-        conn.connectionId !== null && !conn.isViewer
+        // Owners of a live connection only, like the stop above. It is a
+        // message, which would take the conversation to another agent picked
+        // for that, and end it there.
+        conn.connectionId !== null && !conn.isViewer && nextAgent === null
           ? handleRemoteControlOff
           : undefined
       }
       requests={openRequests}
       requestConversationId={effectiveConversationId}
       onRespondRequest={handleRespondRequest}
-      onFocus={handleFocus}
+      onFocus={connectForMessage}
       onSend={handleSend}
       onCancel={handleCancel}
       admitting={admitting}
@@ -3339,16 +3464,20 @@ export const ConversationTabView = memo(function ConversationTabView({
       selectedModeId={selectedModeId}
       onModeChange={handleModeChange}
       onConfigOptionChange={handleConfigOptionChange}
-      agentType={selectedAgent}
+      agentType={runsAgent}
+      nextAgent={nextAgent}
       agentPicker={agentPicker}
       notices={composerNotices}
-      availableCommands={connectionCommands}
+      availableCommands={composerCommands}
       // The previous agent's prediction is no use to the one just picked.
-      promptSuggestion={connIsForOtherAgent ? null : conn.promptSuggestion}
-      onSendHeld={needed.onSendHeld}
+      promptSuggestion={
+        connIsForOtherAgent || nextAgent !== null ? null : conn.promptSuggestion
+      }
+      onSendHeld={agentSwitch.onSendHeld ?? needed.onSendHeld}
+      onAttachmentsHeld={onAttachmentsHeld}
       attachmentTabId={tabId}
       draftStorageKey={draftStorageKey}
-      hideInput={isWelcomeMode || Boolean(acpLoadError)}
+      hideInput={!composerAvailable}
       injectContent={composerInject}
       onInjectConsumed={handleComposerInjectConsumed}
       conversationId={dbConversationId}
@@ -3379,6 +3508,7 @@ export const ConversationTabView = memo(function ConversationTabView({
         // Same gate as the composer's mid-turn send, plus a turn actually in
         // flight: a queued row can only be inserted into a RUNNING turn —
         // idle sessions have the queue's own auto-flush for that.
+        nextAgent === null &&
         feedback.featureEnabled &&
         feedback.steerAvailable &&
         sendStatus === "prompting"
@@ -3397,8 +3527,9 @@ export const ConversationTabView = memo(function ConversationTabView({
         // `steerChannel` swaps the copy so pull sessions never promise an
         // instant insert. Sessions with NEITHER channel keep the historical
         // prompting branch (Stop button alone, Enter queues). The prompting
-        // scope itself is enforced where the button renders.
-        feedback.featureEnabled && feedback.steerAvailable
+        // scope itself is enforced where the button renders. Not while the
+        // turn is another agent's than the one the message is written for.
+        nextAgent === null && feedback.featureEnabled && feedback.steerAvailable
           ? handleSteer
           : undefined
       }
@@ -3432,7 +3563,7 @@ export const ConversationTabView = memo(function ConversationTabView({
                 // reads "connecting" until the connection's cwd matches, so the
                 // send affordance stays disabled until handleSend would accept it.
                 status={composerConnStatus}
-                promptCapabilities={conn.promptCapabilities}
+                promptCapabilities={promptCapabilities}
                 defaultPath={workingDirForConnection}
                 agentName={getAgentLabel(selectedAgent)}
                 onFocus={handleFocus}
@@ -3488,15 +3619,16 @@ export const ConversationTabView = memo(function ConversationTabView({
         }}
         onSubmit={feedback.submit}
         submitting={feedback.submitting}
-        agentName={getAgentLabel(selectedAgent)}
+        agentName={runsAgentName}
         channel={feedback.channel}
       />
       {readinessDialogs}
       {needed.dialogs}
+      {agentSwitch.dialogs}
       <AgentDiagnosticsDialog
         open={composerDiagnosticsOpen}
         onOpenChange={setComposerDiagnosticsOpen}
-        agentType={selectedAgent}
+        agentType={composerAgent}
       />
     </ConversationShell>
   )

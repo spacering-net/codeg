@@ -3523,7 +3523,8 @@
         "connecting": "Verbinden...",
         "agentResponding": "{agent} antwortet...",
         "sendMessage": "/ für Befehle, @ zum Erwähnen von Agenten, Dateien u. a.",
-        "askAnything": "Frag einfach"
+        "askAnything": "Frag einfach",
+        "agentRespondingNext": "{agent} antwortet. Neue Nachrichten gehen an {next}"
       },
       "messageInput": {
         "askAnything": "/ für Befehle, @ zum Erwähnen von Agenten, Dateien u. a.",
@@ -3553,7 +3554,7 @@
         "toggleOff": "Aus",
         "agentSettings": "Agent-Einstellungen",
         "agentList": "Agenten",
-        "agentLocked": "In einer bestehenden Unterhaltung kann der Agent nicht gewechselt werden",
+        "agentLocked": "In dieser Unterhaltung kann der Agent nicht gewechselt werden",
         "noAgentSettings": "Keine Einstellungen verfügbar",
         "searchModel": "Modelle suchen...",
         "searchModelAria": "Modelle suchen",
@@ -3600,7 +3601,8 @@
         "mentionGroupAssistant": "Assistenten",
         "mentionManageAssistants": "Assistenten verwalten…",
         "promptSuggestionHint": "Leertaste zum Übernehmen",
-        "writeWhileOffline": "Jetzt schreiben, nach dem Verbinden senden"
+        "writeWhileOffline": "Jetzt schreiben, nach dem Verbinden senden",
+        "agentLockedSubAgent": "Die Unterhaltung eines Unteragenten richtet sich nach der, die sie gestartet hat"
       },
       "composerNotices": {
         "agentStatus": "{agent}: {status}",
@@ -16129,6 +16131,16 @@
       "description": "Der Wechsel zu {name} beendet, was noch läuft: {tasks}",
       "stop": "Beenden und wechseln",
       "cancel": "Abbrechen"
+    },
+    "nextAgent": "{agent} übernimmt ab deiner nächsten Nachricht",
+    "nextAgentAfterTurn": "{agent} übernimmt, sobald diese Runde beendet ist",
+    "switchTo": "Zu {agent} wechseln",
+    "keepAgent": "Wird gerade verwendet. Klicken, um dabei zu bleiben.",
+    "asksMode": {
+      "unknown": "{agent} handelt möglicherweise ohne Nachfrage",
+      "pick": "Wähle einen Berechtigungsmodus für {agent}",
+      "startedIn": "{agent} ist in „{mode}“ gestartet. Wähle einen Berechtigungsmodus",
+      "unread": "Konnte nicht prüfen, in welchem Berechtigungsmodus {agent} startet"
     }
   },
   "StopCard": {

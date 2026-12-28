@@ -319,7 +319,7 @@ describe("TabViewGate mirrors ConversationTabView", () => {
     )
     expect(panel).toContain("!awaitingHistoricalSessionId &&")
     expect(panel).toContain(
-      "isActive: isActive && canAutoConnect && !sourceHeld,"
+      "isActive: isActive && canAutoConnect && !sessionHeld,"
     )
   })
 })

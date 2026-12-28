@@ -78,7 +78,6 @@ export function useSourceNeeded({
 }: UseSourceNeededOptions): SourceNeeded {
   const t = useTranslations("SourceNeeded")
   const { current } = useSources(agentType)
-  // Its own card has the same ways out.
   const stopped = useConversationStop(conversationId) !== null
   const fixes = useSourceFixes(agentType)
   const switcher = useSwitchSource(conversationId)
@@ -94,9 +93,12 @@ export function useSourceNeeded({
 
   // What the next message goes to: the one picked for it, else the one in use.
   const inUse = composer.source
+  const { onPick } = composer.menu
   const on = composer.menu.next?.instance ?? inUse
   const need = sourceNeedOf({ current, ...composer, source: on })
-  const shown = enabled && !stopped ? need : null
+  // The card of a stopped conversation has the same ways out, but for another
+  // agent picked for the next message.
+  const shown = enabled && (!stopped || onPick) ? need : null
 
   const drop = useCallback(() => {
     heldSend.current = null
@@ -130,6 +132,11 @@ export function useSourceNeeded({
   const goTo = async (id: AgentInstanceId): Promise<boolean> => {
     if (conversationId === null) {
       setDraftSource(contextKey, id)
+      return true
+    }
+    // Another agent's, picked for the next message.
+    if (onPick) {
+      onPick(id)
       return true
     }
     if (!composer.refused) {
@@ -200,7 +207,7 @@ export function useSourceNeeded({
   let card: ReactNode = null
   if (shown && current && (waits || !guided)) {
     card =
-      shown.type === "gone" && conversationId !== null ? (
+      shown.type === "gone" && conversationId !== null && !onPick ? (
         <ConversationGoneCard
           conversationId={conversationId}
           current={current}

@@ -3523,7 +3523,8 @@
         "connecting": "جارٍ الاتصال...",
         "agentResponding": "{agent} يرد...",
         "sendMessage": "/ للأوامر، @ للإشارة إلى الوكلاء والملفات وغيرها",
-        "askAnything": "اسأل عن أي شيء"
+        "askAnything": "اسأل عن أي شيء",
+        "agentRespondingNext": "{agent} يرد الآن. تذهب الرسائل الجديدة إلى {next}"
       },
       "messageInput": {
         "askAnything": "/ للأوامر، @ للإشارة إلى الوكلاء والملفات وغيرها",
@@ -3553,7 +3554,7 @@
         "toggleOff": "إيقاف",
         "agentSettings": "إعدادات الوكيل",
         "agentList": "الوكلاء",
-        "agentLocked": "لا يمكن تبديل الوكيل في محادثة قائمة",
+        "agentLocked": "لا يمكن تبديل الوكيل في هذه المحادثة",
         "noAgentSettings": "لا توجد إعدادات قابلة للضبط",
         "searchModel": "البحث عن النماذج...",
         "searchModelAria": "البحث عن النماذج",
@@ -3600,7 +3601,8 @@
         "mentionGroupAssistant": "المساعدون",
         "mentionManageAssistants": "إدارة المساعدين…",
         "promptSuggestionHint": "المسافة للاستخدام",
-        "writeWhileOffline": "اكتب الآن وأرسل بعد الاتصال"
+        "writeWhileOffline": "اكتب الآن وأرسل بعد الاتصال",
+        "agentLockedSubAgent": "محادثة الوكيل الفرعي تتبع المحادثة التي بدأتها"
       },
       "composerNotices": {
         "agentStatus": "{agent}: {status}",
@@ -16129,6 +16131,16 @@
       "description": "التبديل إلى {name} يوقف ما لا يزال قيد التشغيل: {tasks}",
       "stop": "إيقاف وتبديل",
       "cancel": "إلغاء"
+    },
+    "nextAgent": "يتابع {agent} بدءًا من رسالتك التالية",
+    "nextAgentAfterTurn": "يتابع {agent} بعد انتهاء هذا الدور",
+    "switchTo": "التبديل إلى {agent}",
+    "keepAgent": "قيد الاستخدام الآن. انقر للبقاء عليه.",
+    "asksMode": {
+      "unknown": "قد يتصرف {agent} دون طلب الإذن",
+      "pick": "اختر وضع أذونات لـ {agent}",
+      "startedIn": "بدأ {agent} في وضع «{mode}». اختر وضع أذونات",
+      "unread": "تعذّر التحقق من وضع الأذونات الذي يبدأ به {agent}"
     }
   },
   "StopCard": {

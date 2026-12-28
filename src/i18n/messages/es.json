@@ -3523,7 +3523,8 @@
         "connecting": "Conectando...",
         "agentResponding": "{agent} está respondiendo...",
         "sendMessage": "/ para comandos, @ para mencionar agentes, archivos y más",
-        "askAnything": "Pregunta lo que quieras"
+        "askAnything": "Pregunta lo que quieras",
+        "agentRespondingNext": "{agent} está respondiendo. Los mensajes nuevos van a {next}"
       },
       "messageInput": {
         "askAnything": "/ para comandos, @ para mencionar agentes, archivos y más",
@@ -3553,7 +3554,7 @@
         "toggleOff": "Desactivado",
         "agentSettings": "Ajustes del agente",
         "agentList": "Agentes",
-        "agentLocked": "No se puede cambiar de agente en una conversación existente",
+        "agentLocked": "No se puede cambiar de agente en esta conversación",
         "noAgentSettings": "No hay ajustes disponibles",
         "searchModel": "Buscar modelos...",
         "searchModelAria": "Buscar modelos",
@@ -3600,7 +3601,8 @@
         "mentionGroupAssistant": "Asistentes",
         "mentionManageAssistants": "Gestionar asistentes…",
         "promptSuggestionHint": "Espacio para usar",
-        "writeWhileOffline": "Escribe ahora y envía al conectar"
+        "writeWhileOffline": "Escribe ahora y envía al conectar",
+        "agentLockedSubAgent": "La conversación de un subagente sigue a la que la inició"
       },
       "composerNotices": {
         "agentStatus": "{agent}: {status}",
@@ -16129,6 +16131,16 @@
       "description": "Cambiar a {name} detiene lo que sigue en marcha: {tasks}",
       "stop": "Detener y cambiar",
       "cancel": "Cancelar"
+    },
+    "nextAgent": "{agent} continúa desde tu próximo mensaje",
+    "nextAgentAfterTurn": "{agent} continúa cuando termine este turno",
+    "switchTo": "Cambiar a {agent}",
+    "keepAgent": "En uso. Haz clic para seguir con él.",
+    "asksMode": {
+      "unknown": "{agent} puede actuar sin pedir permiso",
+      "pick": "Elige un modo de permisos para {agent}",
+      "startedIn": "{agent} se inició en «{mode}». Elige un modo de permisos",
+      "unread": "No se pudo comprobar en qué modo de permisos se inicia {agent}"
     }
   },
   "StopCard": {

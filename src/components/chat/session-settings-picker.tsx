@@ -34,8 +34,10 @@ import { COMPOSER_HOVER_PILL } from "@/components/chat/composer/composer-frame"
 import { ModelOptionList } from "@/components/chat/model-option-list"
 import {
   SettingsAgentRail,
+  useLockedHint,
   type ComposerAgentPicker,
 } from "@/components/chat/settings-agent-rail"
+import { NextAgentNotice } from "@/components/chat/source-menu/next-agent-notice"
 import { TrustCard } from "@/components/chat/trust-card"
 import { PhoneSheet, PhoneSheetScroll } from "@/components/shared/phone-sheet"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
@@ -287,6 +289,14 @@ export function SessionSettingsPicker({
   const { contentRef, onPointerDownOutside, onFocusOutside } =
     useScrollbarSafeDismiss()
 
+  // Opened, or closed, by what the user did elsewhere.
+  const told = agentPicker?.next?.panel ?? null
+  const [heard, setHeard] = useState(told)
+  if (told !== heard) {
+    setHeard(told)
+    if (told) setOpen(told.open)
+  }
+
   // A popover left open over a session that lost its settings would reopen
   // the moment they come back.
   if (open && settings.length === 0 && !agentPicker) setOpen(false)
@@ -410,6 +420,7 @@ function SettingsChip({
 }) {
   const t = useTranslations("Folder.chat.messageInput")
   const tSelector = useTranslations("Folder.chat.agentSelector")
+  const tMenu = useTranslations("SourceMenu")
   const phone = useMobileUi()
   const slotRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -479,13 +490,23 @@ function SettingsChip({
   // the top as the agents' settings load, moving the agents from under the
   // pointer that is going through them.
   const [heldHeight, setHeldHeight] = useState<number | null>(null)
-  const handleOpenChange = (next: boolean) => {
-    setOpen(next)
-    if (next) onOpen?.()
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
     // A sheet goes down as it is, and comes up at its first level.
-    if (next || !phone) setExpandedKey(null)
+    if (open || !phone) setExpandedKey(null)
     setHeldHeight(null)
   }
+  const next = agentPicker?.next
+  const handleOpenChange = (to: boolean) => {
+    setOpen(to)
+    if (to) onOpen?.()
+    next?.onOpenChange(to)
+  }
+  // One that can't be used as it is takes the panel, not the chip.
+  const shown = next?.shown ?? null
+  const panelAgent = shown?.agent ?? agentType
+  const lockedHint = useLockedHint(agentPicker ?? { locked: false })
   // An error takes the place of the loading: nothing more is on its way.
   const error = agentPicker?.error ?? null
   const noneEnabled = agentPicker?.noneEnabled ?? false
@@ -593,13 +614,42 @@ function SettingsChip({
       <ChevronDown className="size-3.5 shrink-0" />
     </Button>
   )
+  const pending = shown ? null : next?.pending
   const heading =
-    agentPicker && agentType && !empty ? (
-      <div className="truncate px-2 pt-1 pb-1.5 text-sm font-medium">
-        {getAgentLabel(agentType)}
-      </div>
+    agentPicker && panelAgent && !empty ? (
+      <>
+        <div className="flex items-center gap-2 px-2 pt-1 pb-1.5 text-sm font-medium">
+          <div className="min-w-0 flex-1 truncate">
+            {getAgentLabel(panelAgent)}
+          </div>
+          {shown?.onSwitch ? (
+            <Button
+              type="button"
+              size={phone ? "sm" : "xs"}
+              className="-my-1 max-w-3/4"
+              onClick={shown.onSwitch}
+            >
+              <span className="truncate">
+                {tMenu("switchTo", { agent: getAgentLabel(panelAgent) })}
+              </span>
+            </Button>
+          ) : null}
+        </div>
+        {pending ? (
+          <NextAgentNotice
+            agentType={panelAgent}
+            settings={settings}
+            carried={pending.carried}
+            mode={pending.mode}
+            unread={pending.unread}
+            turnRuns={agentPicker.turnRuns ?? false}
+          />
+        ) : null}
+      </>
     ) : null
-  const panel = (
+  const panel = shown ? (
+    shown.missing
+  ) : (
     <>
       {agentPicker && empty ? (
         <NoAgents
@@ -676,12 +726,12 @@ function SettingsChip({
   const rail =
     agentPicker && !noneEnabled ? (
       <SettingsAgentRail
-        agentType={agentType}
-        locked={agentPicker.locked}
-        onSelect={(next) => {
+        agentType={panelAgent}
+        picker={agentPicker}
+        onSelect={(picked) => {
           setExpandedKey(null)
           setHeldHeight(contentRef.current?.offsetHeight ?? null)
-          agentPicker.onSelect(next)
+          agentPicker.onSelect(picked)
         }}
       />
     ) : null
@@ -693,7 +743,7 @@ function SettingsChip({
       title={t("agentSettings")}
       titleHidden
       // Why the others can't be picked, which only a tooltip says elsewhere.
-      hint={agentPicker?.locked ? t("agentLocked") : null}
+      hint={lockedHint}
       trigger={button}
       column
       page={
@@ -721,7 +771,7 @@ function SettingsChip({
           <PhoneSheetScroll least={rail ? "20rem" : undefined}>
             <div
               // Per agent: a search typed for one is not the next one's.
-              key={agentType}
+              key={panelAgent}
               className="flex flex-col gap-0.5 pt-1.5"
             >
               {heading}
@@ -808,7 +858,7 @@ function SettingsChip({
             <ScrollArea className="min-h-0 flex-1">
               <div
                 // Per agent: a search typed for one is not the next one's.
-                key={agentType}
+                key={panelAgent}
                 ref={panelRef}
                 className="flex flex-col gap-0.5 p-1.5"
               >

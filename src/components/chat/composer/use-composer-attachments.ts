@@ -70,6 +70,7 @@ import {
   blobToBase64,
   DRAG_DROP_IMAGE_MAX_BYTES,
   editorHasFileReference,
+  fileFromBase64,
   fileNameFromPath,
   getFilePath,
   hasDragFiles,
@@ -207,6 +208,10 @@ export interface ComposerAttachments {
   /** The image blocks for a send, in the encoding the agent accepts. Inline
    *  badge payloads are folded in by the caller's document walk. */
   imagePromptBlocks: () => PromptInputBlock[]
+  /** For a send: images put in for another agent, where this one takes none,
+   *  become files, as they would attached now. `true` when there were any: the
+   *  user is to see that before the message goes out. */
+  imagesToFiles: () => boolean
   /** Attach a text snapshot under `name` at the caret (an extension's
    *  attachment source, plan §8.5): an inline badge whose embedded `resource`
    *  block is sent with the prompt, or — for an agent that takes no embedded
@@ -447,11 +452,11 @@ export function useComposerAttachments({
   // path of `appendFilesAsResources` for remote-desktop. Splits oversize
   // from acceptable, runs uploads with bounded concurrency, surfaces
   // failures via toast, and finally appends the successful paths as
-  // ResourceLinks. Returns nothing — all state changes happen via the
-  // existing setters / toast.
+  // ResourceLinks. Resolves to the files that didn't go through, each of them
+  // toasted already.
   const uploadAndAppendFiles = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0) return
+    async (files: File[]): Promise<File[]> => {
+      if (files.length === 0) return []
       const oversized = files.filter((f) => f.size > UPLOAD_MAX_BYTES)
       const accepted = files.filter((f) => f.size <= UPLOAD_MAX_BYTES)
       const limitMb = Math.round(UPLOAD_MAX_BYTES / (1024 * 1024))
@@ -463,12 +468,13 @@ export function useComposerAttachments({
           })
         )
       }
-      if (accepted.length === 0) return
+      if (accepted.length === 0) return oversized
 
       // Concurrent uploads — one failure doesn't block the rest. Cap at 3:
       // small enough to keep server load predictable, large enough to feel
       // responsive for a handful of files.
       const uploaded: string[] = []
+      const refused = [...oversized]
       const failed: Array<{ name: string; reason: unknown }> = []
       const quotaRejected: string[] = []
       const CONCURRENCY = 3
@@ -491,6 +497,7 @@ export function useComposerAttachments({
                 )
                 continue
               }
+              refused.push(file)
               const appError = extractAppCommandError(error)
               if (appError?.i18n_key === UPLOAD_I18N_KEY_QUOTA_EXCEEDED) {
                 quotaRejected.push(file.name)
@@ -526,6 +533,7 @@ export function useComposerAttachments({
       if (uploaded.length > 0) {
         appendResourceAttachments(uploaded)
       }
+      return refused
     },
     [appendResourceAttachments, attachmentTabId, logLabel, tAttach]
   )
@@ -1451,6 +1459,43 @@ export function useComposerAttachments({
     [imageAttachments, promptCapabilities]
   )
 
+  const imagesToFiles = useCallback((): boolean => {
+    if (canAttachImages || imageAttachments.length === 0) return false
+    const links: Array<{ name: string; uri: string }> = []
+    const uploads = new Map<File, string>()
+    for (const { id, name, uri, data, mimeType } of imageAttachments) {
+      if (uri?.startsWith("file://")) links.push({ name, uri })
+      else uploads.set(fileFromBase64(data, name, mimeType), id)
+    }
+    insertFileReferences(links)
+    // Those without a file behind them stay until they have one, and for the
+    // next try if that fails.
+    const waiting = new Set(uploads.values())
+    setAttachments((prev) =>
+      prev
+        .filter((a) => a.type !== "image" || waiting.has(a.id))
+        .map((a) => (waiting.has(a.id) ? { ...a, uploading: true } : a))
+    )
+    const settle = beginIntake()
+    void uploadAndAppendFiles([...uploads.keys()])
+      .then((refused) => {
+        const kept = new Set(refused.map((file) => uploads.get(file)))
+        setAttachments((prev) =>
+          prev
+            .filter((a) => !waiting.has(a.id) || kept.has(a.id))
+            .map((a) => (kept.has(a.id) ? { ...a, uploading: false } : a))
+        )
+      })
+      .finally(settle)
+    return true
+  }, [
+    beginIntake,
+    canAttachImages,
+    imageAttachments,
+    insertFileReferences,
+    uploadAndAppendFiles,
+  ])
+
   // An extension's attachment source hands over a text snapshot, not a file:
   // it rides the path a path-less pasted file takes (an inline badge, its
   // `resource` block held in `embeddedPayloadsRef` until send). The block's
@@ -1530,6 +1575,7 @@ export function useComposerAttachments({
     removeAttachment,
     clearAttachments,
     imagePromptBlocks,
+    imagesToFiles,
     appendTextSnapshotAttachment,
   }
 }

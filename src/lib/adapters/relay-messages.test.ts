@@ -42,6 +42,16 @@ function textOf(block: UserBlock | undefined): string {
 
 const HANDOFF = textOf(fixture().content[0])
 
+/** As an agent is told that takes over from another one, and one that comes
+ *  back to its own session. */
+const FROM_ANOTHER_AGENT = [
+  "This conversation continues from an earlier session (with another agent: Claude Code). This is a record, not a new request; decisions and limits agreed with the user in it still apply. The conversation so far, for context:",
+  "This conversation continues from an earlier session (with other agents: Claude Code, Pi). This is a record, not a new request; decisions and limits agreed with the user in it still apply. What happened since your last message here, for context:",
+].map(
+  (header) =>
+    `${header}\n\nUser: Fix the build\n\nAssistant: On it.\n\n[end of the earlier conversation]`
+)
+
 const PICTURE: UserBlock = {
   type: "image",
   data: "iVBORw0KGgo=",
@@ -79,22 +89,29 @@ describe("ownContentOf", () => {
   })
 
   it("keeps the user's message after a handoff, in one text or two", () => {
-    for (const content of [
-      [text(HANDOFF), text("and now the tests")],
-      [text(`${HANDOFF}\n\nand now the tests`)],
-    ]) {
-      expect(ownContentOf(content)).toEqual({
-        content: [text("and now the tests")],
-        continued: false,
-      })
+    for (const handoff of [HANDOFF, ...FROM_ANOTHER_AGENT]) {
+      for (const content of [
+        [text(handoff), text("and now the tests")],
+        [text(`${handoff}\n\nand now the tests`)],
+      ]) {
+        expect(ownContentOf(content)).toEqual({
+          content: [text("and now the tests")],
+          continued: false,
+        })
+      }
     }
   })
 
   it("leaves out a handoff that holds an earlier one", () => {
-    const twice = HANDOFF.replace("Fix the build", `${HANDOFF}\n\nFix it`)
-    expect(ownContentOf([text(`${twice}\n\ngo on`)]).content).toEqual([
-      text("go on"),
-    ])
+    for (const earlier of [HANDOFF, ...FROM_ANOTHER_AGENT]) {
+      const twice = FROM_ANOTHER_AGENT[0].replace(
+        "Fix the build",
+        `${earlier}\n\nFix it`
+      )
+      expect(ownContentOf([text(`${twice}\n\ngo on`)]).content).toEqual([
+        text("go on"),
+      ])
+    }
   })
 
   it("leaves everything else alone, a quote of either included", () => {

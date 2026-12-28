@@ -12,7 +12,14 @@
  * The heavy children (shell, transcript) are stubbed; the card's own
  * wiring is real.
  */
-import { act, cleanup, render } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ContinueCutOff } from "@/components/chat/cut-off-turn"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
@@ -61,12 +68,15 @@ vi.mock("@/contexts/acp-connections-context", () => {
 const lifecycle = vi.hoisted(() => ({
   conn: {} as Record<string, unknown>,
   /** What the card last asked of its connection. */
-  options: null as { isActive: boolean } | null,
+  options: null as { agentType: string; isActive: boolean } | null,
   handleSend: vi.fn(),
   handleSetConfigOption: vi.fn(async () => true),
 }))
 vi.mock("@/hooks/use-connection-lifecycle", () => ({
-  useConnectionLifecycle: (options: { isActive: boolean }) => {
+  useConnectionLifecycle: (options: {
+    agentType: string
+    isActive: boolean
+  }) => {
     lifecycle.options = options
     return {
       conn: lifecycle.conn,
@@ -152,12 +162,38 @@ vi.mock("@/components/chat/stop-card", () => ({
   ConversationStopCard: () => null,
   UnsettledMessageCard: () => null,
 }))
+vi.mock("@/components/chat/source-menu/use-agent-to-set-up", () => ({
+  useAgentToSetUp: () => ({ ready: false, missing: null, dialogs: null }),
+}))
+const agents = vi.hoisted(() => ({
+  /** `null`: it can't be read. */
+  source: null as ConversationSource | null,
+  options: { agents: [] } as AgentSwitchOptions | Promise<AgentSwitchOptions>,
+  switchSource: vi.fn(),
+}))
+vi.mock("@/lib/api/conversation-source", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/conversation-source")>()),
+  getConversationSource: async () => {
+    if (agents.source === null) throw new Error("no backend")
+    return agents.source
+  },
+  getAgentSwitchOptions: async () => agents.options,
+  switchSource: agents.switchSource,
+}))
 const needed = vi.hoisted(() => ({
-  options: null as { enabled: boolean; ready: boolean } | null,
+  options: null as {
+    agentType: string
+    enabled: boolean
+    ready: boolean
+  } | null,
   onSendHeld: undefined as (() => void) | undefined,
 }))
 vi.mock("@/components/chat/source-needed", () => ({
-  useSourceNeeded: (options: { enabled: boolean; ready: boolean }) => {
+  useSourceNeeded: (options: {
+    agentType: string
+    enabled: boolean
+    ready: boolean
+  }) => {
     needed.options = options
     return { card: null, dialogs: null, onSendHeld: needed.onSendHeld }
   },
@@ -199,7 +235,13 @@ import {
 } from "@/components/agents/source-picker/test-fixtures"
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
 import { resetAgentAvailability } from "@/hooks/use-agent-availability"
-import type { ConversationStop, ReadinessSnapshot } from "@/lib/agent-contract"
+import type {
+  AgentSwitchOptions,
+  ConversationSource,
+  ConversationStop,
+  NextPick,
+  ReadinessSnapshot,
+} from "@/lib/agent-contract"
 import {
   rememberAgentOptions,
   resetKnownAgentOptionsForTest,
@@ -214,6 +256,7 @@ import {
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import { selectTimelineView } from "@/stores/conversation-runtime/selectors"
+import { resetConversationSourcesForTest } from "@/stores/conversation-source-store"
 import { resetConversationStopsForTest } from "@/stores/conversation-stops-store"
 import {
   resetDraftSourcesForTest,
@@ -339,8 +382,10 @@ beforeEach(() => {
   readiness.agentMissing = false
   needed.onSendHeld = undefined
   stops.stop = null
+  agents.source = null
   found.snapshots = []
   resetAgentAvailability()
+  resetConversationSourcesForTest()
   resetConversationStopsForTest()
   resetDraftSourcesForTest()
   resetHeldPicksForTest()
@@ -368,14 +413,14 @@ describe("a draft card whose connection still belongs to the previous agent", ()
     expect(agentPicker()?.locked).toBe(false)
   })
 
-  it("only shows the agent of a card that already has a conversation", () => {
+  it("only shows the agent of a draft whose host fixes it", () => {
     lifecycle.conn = connection("codex", "connected")
     render(
       <CanvasConversationSurface
-        contextKey="canvas-1"
-        conversationId={12}
+        contextKey="canvas-draft-1"
+        conversationId={null}
         agentType="codex"
-        onAgentTypeChange={vi.fn()}
+        draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
         isActive
       />
     )
@@ -804,6 +849,283 @@ describe("a card with nothing to run on, or stopped", () => {
     await renderPinned()
     expect(shell.props?.status).toBe("prompting")
     expect(transcript.props?.stopped).toBe(false)
+  })
+})
+
+describe("a card whose next message goes to another agent", () => {
+  type SendOpts = { onSendFailed?: (error: unknown) => void }
+
+  /** Codex's conversation, with Claude Code picked for its next message. */
+  const picked = (more: Partial<NextPick> = {}): ConversationSource => ({
+    conversation_id: 5,
+    instance: "codex",
+    next: { instance: "claude_code", ...more },
+  })
+
+  beforeEach(() => {
+    shell.props = null
+    transcript.props = null
+    registry.agents = [agent("claude_code", "1.0.0"), agent("codex", "2.0.0")]
+    lifecycle.conn = connection("codex", "connected")
+    lifecycle.handleSend.mockReset()
+    resetConversationRuntimeStore()
+    rememberAgentOptions(
+      "claude_code",
+      "claude_code",
+      { modes: CLAUDE_MODES.available_modes, options: CLAUDE_CONFIG },
+      { folder: null, values: { mode: "default", options: {} } }
+    )
+    agents.source = picked()
+    agents.options = {
+      agents: [
+        { agent: "claude_code", instance: "claude_code", carried: "recent" },
+      ],
+    }
+    agents.switchSource.mockReset().mockImplementation(async () => picked())
+  })
+  afterEach(() => cleanup())
+
+  async function renderPinned() {
+    const card = () => (
+      <CanvasConversationSurface
+        contextKey="canvas-node-1"
+        conversationId={5}
+        agentType="codex"
+        isActive
+      />
+    )
+    const { rerender } = render(card())
+    await act(async () => {})
+    return () => act(async () => rerender(card()))
+  }
+
+  const send = () =>
+    act(async () => {
+      ;(shell.props?.onSend as (draft: PromptDraft) => void)(draft)
+    })
+  const failsWith = (error: unknown) =>
+    lifecycle.handleSend.mockImplementationOnce(
+      (_draft: PromptDraft, _modeId: unknown, opts: SendOpts) =>
+        opts.onSendFailed?.(error)
+    )
+  /** Tells the message that went out what became of it. */
+  const refuse = (error: unknown) => {
+    const { onSendFailed } = lifecycle.handleSend.mock.lastCall?.[2] as SendOpts
+    return act(async () => onSendFailed?.(error))
+  }
+  const BUSY = {
+    code: "source_busy",
+    message: "busy",
+    params: { tasks: ["npm run dev"] },
+  }
+  const unsent = () => selectUnsent(useUnsentPromptsStore.getState(), 5)
+
+  it("is picked in the agent settings, and not where that can't be", async () => {
+    agents.source = { conversation_id: 5, instance: "codex" }
+    await renderPinned()
+    const open = () => act(async () => agentPicker()?.next?.onOpenChange(true))
+    await open()
+    expect(agentPicker()?.locked).toBe(false)
+    await act(async () => agentPicker()?.onSelect("claude_code"))
+    expect(agents.switchSource.mock.lastCall?.[0]).toMatchObject({
+      conversationId: 5,
+      to: "claude_code",
+      when: "next_message",
+    })
+    expect(shell.props?.nextAgent).toBe("claude_code")
+
+    agents.options = { agents: [], refused: "other" }
+    await open()
+    expect(agentPicker()?.locked).toBe(true)
+  })
+
+  it("shows that one in the composer, and the one before in what runs", async () => {
+    lifecycle.conn = connection("codex", "prompting")
+    const rerender = await renderPinned()
+    expect(lifecycle.options?.agentType).toBe("codex")
+    expect(transcript.props?.agentType).toBe("codex")
+    expect(shell.props).toMatchObject({
+      agentType: "codex",
+      agentName: "Codex",
+      nextAgent: "claude_code",
+      status: "prompting",
+      modes: CLAUDE_MODES.available_modes,
+    })
+    expect(needed.options?.agentType).toBe("claude_code")
+    expect(agentPicker()).toMatchObject({
+      turnRuns: true,
+      error: null,
+      next: { inUse: "codex", pending: { carried: "recent", mode: null } },
+    })
+
+    // Its session has taken the place of the one before.
+    lifecycle.conn = connection("claude_code", "prompting")
+    await rerender()
+    expect(shell.props).toMatchObject({
+      agentType: "claude_code",
+      agentName: "Claude Code",
+      nextAgent: null,
+      status: "prompting",
+    })
+  })
+
+  it.each(["connecting", "disconnected", "error"])(
+    "takes a message for it while the one before is %s",
+    async (status) => {
+      lifecycle.conn = connection("codex", status)
+      await renderPinned()
+      expect(shell.props?.status).toBe("connected")
+      expect(shell.props?.selectorsLoading).toBe(false)
+      expect(needed.options?.ready).toBe(true)
+      await send()
+      expect(lifecycle.handleSend).toHaveBeenCalledOnce()
+    }
+  )
+
+  it("reads as disconnected when it can't start", async () => {
+    readiness.blocked = true
+    await renderPinned()
+    expect(shell.props?.status).toBe("disconnected")
+    expect(needed.options?.ready).toBe(false)
+  })
+
+  it("has the user pick its mode before anything is sent", async () => {
+    agents.options = {
+      agents: [
+        { agent: "claude_code", instance: "claude_code", asks_mode: true },
+      ],
+    }
+    await renderPinned()
+    expect(needed.options?.ready).toBe(false)
+    act(() => (shell.props?.onSendHeld as () => void)())
+    expect(agentPicker()?.next).toMatchObject({
+      panel: { open: true },
+      pending: { mode: { agreed: false } },
+    })
+
+    // Set, it goes out.
+    agents.switchSource.mockResolvedValue(picked({ start: { mode: "plan" } }))
+    await act(async () => {
+      ;(shell.props?.onModeChange as (id: string) => void)("plan")
+    })
+    expect(agents.switchSource.mock.lastCall?.[0]).toMatchObject({
+      to: "claude_code",
+      start: { mode: "plan" },
+    })
+    expect(shell.props?.onSendHeld).toBeUndefined()
+    expect(needed.options?.ready).toBe(true)
+  })
+
+  it("waits until it is known that there is no mode to pick", async () => {
+    const { options } = agents
+    let read = () => {}
+    agents.options = new Promise<AgentSwitchOptions>((resolve) => {
+      read = () => resolve(options)
+    })
+    await renderPinned()
+    expect(needed.options?.ready).toBe(false)
+    const goes = vi.fn()
+    act(() => (shell.props?.onSendHeld as (send: () => void) => void)(goes))
+    expect(goes).not.toHaveBeenCalled()
+    await act(async () => read())
+    expect(goes).toHaveBeenCalledOnce()
+    expect(shell.props?.onSendHeld).toBeUndefined()
+    expect(needed.options?.ready).toBe(true)
+  })
+
+  it("takes the attachments that one does, not the one before", async () => {
+    const images = { image: true, audio: false, embedded_context: false }
+    const none = { ...images, image: false }
+    const session = (agentType: string, promptCapabilities: typeof images) => ({
+      ...connection(agentType, "connected"),
+      promptCapabilities,
+    })
+    lifecycle.conn = session("codex", images)
+    localStorage.clear()
+    resetKnownAgentOptionsForTest()
+    const rerender = await renderPinned()
+    expect(shell.props?.promptCapabilities).toEqual(none)
+    // A message with one waits until that is known.
+    const goes = vi.fn()
+    act(() =>
+      (shell.props?.onAttachmentsHeld as (send: () => void) => void)(goes)
+    )
+    expect(goes).not.toHaveBeenCalled()
+    act(() =>
+      rememberAgentOptions("claude_code", "claude_code", {
+        modes: CLAUDE_MODES.available_modes,
+        options: CLAUDE_CONFIG,
+        prompt: images,
+      })
+    )
+    expect(goes).toHaveBeenCalledOnce()
+    expect(shell.props?.onAttachmentsHeld).toBeUndefined()
+    lifecycle.conn = session("codex", none)
+    await rerender()
+    expect(shell.props?.promptCapabilities).toEqual(images)
+    // Its own session has the last word.
+    lifecycle.conn = session("claude_code", none)
+    await rerender()
+    expect(shell.props?.promptCapabilities).toEqual(none)
+  })
+
+  it("sends a refused message nowhere else than it was to go", async () => {
+    await renderPinned()
+    await send()
+    agents.switchSource.mockResolvedValue({
+      conversation_id: 5,
+      instance: "codex",
+    })
+    await act(async () => agentPicker()?.onSelect("codex"))
+    expect(shell.props?.nextAgent).toBeNull()
+    await refuse(BUSY)
+    expect(screen.queryByRole("button", { name: "busy.stop" })).toBeNull()
+    expect(lifecycle.handleSend).toHaveBeenCalledOnce()
+    expect(unsent()).toEqual([
+      expect.objectContaining({ draft, delivery: "not_sent" }),
+    ])
+  })
+
+  it("keeps a message that is refused once the card is gone", async () => {
+    await renderPinned()
+    await send()
+    cleanup()
+    await refuse(BUSY)
+    expect(lifecycle.handleSend).toHaveBeenCalledOnce()
+    expect(unsent()).toEqual([
+      expect.objectContaining({ draft, delivery: "not_sent" }),
+    ])
+  })
+
+  it("sends once the user agreed to end what runs in the background", async () => {
+    failsWith(BUSY)
+    await renderPinned()
+    await send()
+    expect(timelineOf(5)).toHaveLength(0)
+    expect(unsent()).toEqual([])
+
+    fireEvent.click(screen.getByRole("button", { name: "busy.stop" }))
+    await waitFor(() => expect(lifecycle.handleSend).toHaveBeenCalledTimes(2))
+    expect(agents.switchSource.mock.lastCall?.[0]).toMatchObject({
+      to: "claude_code",
+      stopBackgroundWork: true,
+    })
+    expect(lifecycle.handleSend.mock.calls[1]?.[0]).toBe(draft)
+    expect(unsent()).toEqual([])
+  })
+
+  it("keeps a message it couldn't start for over the composer", async () => {
+    failsWith({
+      code: "source_not_switched",
+      message: "not switched",
+      params: { to: "claude_code", message: "not signed in" },
+    })
+    await renderPinned()
+    await send()
+    expect(unsent()).toEqual([
+      expect.objectContaining({ draft, delivery: "not_sent" }),
+    ])
+    expect(shell.props?.injectContent).toBeNull()
   })
 })
 

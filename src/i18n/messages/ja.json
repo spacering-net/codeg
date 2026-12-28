@@ -3523,7 +3523,8 @@
         "connecting": "接続中...",
         "agentResponding": "{agent} が応答中...",
         "sendMessage": "/ でコマンド、@ でエージェントやファイルなどをメンション",
-        "askAnything": "何でも聞いてください"
+        "askAnything": "何でも聞いてください",
+        "agentRespondingNext": "{agent} が応答中です。新しいメッセージは {next} に送られます"
       },
       "messageInput": {
         "askAnything": "/ でコマンド、@ でエージェントやファイルなどをメンション",
@@ -3553,7 +3554,7 @@
         "toggleOff": "オフ",
         "agentSettings": "エージェント設定",
         "agentList": "エージェント一覧",
-        "agentLocked": "既存の会話ではエージェントを切り替えられません",
+        "agentLocked": "この会話ではエージェントを切り替えられません",
         "noAgentSettings": "変更できる設定はありません",
         "searchModel": "モデルを検索...",
         "searchModelAria": "モデルを検索",
@@ -3600,7 +3601,8 @@
         "mentionGroupAssistant": "アシスタント",
         "mentionManageAssistants": "アシスタントを管理…",
         "promptSuggestionHint": "スペースで入力",
-        "writeWhileOffline": "先に入力できます。接続後に送信してください"
+        "writeWhileOffline": "先に入力できます。接続後に送信してください",
+        "agentLockedSubAgent": "サブエージェントの会話は、開始元の会話に従います"
       },
       "composerNotices": {
         "agentStatus": "{agent}：{status}",
@@ -16129,6 +16131,16 @@
       "description": "{name} に切り替えると、実行中の作業が停止します：{tasks}",
       "stop": "停止して切り替える",
       "cancel": "キャンセル"
+    },
+    "nextAgent": "次のメッセージから {agent} が引き継ぎます",
+    "nextAgentAfterTurn": "このターンが終わると {agent} が引き継ぎます",
+    "switchTo": "{agent} に切り替える",
+    "keepAgent": "使用中。クリックするとこのまま続けます",
+    "asksMode": {
+      "unknown": "{agent} は確認なしで操作することがあります",
+      "pick": "{agent} の権限モードを選んでください",
+      "startedIn": "{agent} は「{mode}」で起動しました。権限モードを選んでください",
+      "unread": "{agent} がどの権限モードで起動するか確認できませんでした"
     }
   },
   "StopCard": {

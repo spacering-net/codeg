@@ -1,8 +1,8 @@
 /**
  * What Codeg itself puts in a prompt when a conversation goes on after its
- * connection stopped working. None of it is the user's: the transcript shows
- * the messages that ask the agent to go on as a divider and leaves the handoff
- * out, live and from the agent's own history.
+ * connection stopped working, or with another agent. None of it is the user's:
+ * the transcript shows the messages that ask the agent to go on as a divider
+ * and leaves the handoff out, live and from the agent's own history.
  *
  * All are fixed on the Rust side (`sources::stops::{CONTINUATION_MESSAGE,
  * RESET_MESSAGE}`, `moves::handoff`), which checks them against the same
@@ -20,8 +20,8 @@ export const CONTINUATION_MESSAGE =
 export const RESET_MESSAGE =
   "The service can be used again. Continue from where you stopped. Do not repeat work that is already finished."
 
-/** The conversation so far, ahead of a new session's first message. What
- *  follows says who it was with. */
+/** The conversation so far, or since the session was left, ahead of the first
+ *  message there. Who had it before comes after this. */
 const HANDOFF_START = "This conversation continues from an earlier session ("
 const HANDOFF_END = "[end of the earlier conversation]"
 

@@ -43,9 +43,7 @@ const messageListViewSource = readFileSync(
 
 describe("ConversationDetailPanel new conversation layout", () => {
   it("keeps the new-conversation input in the welcome panel with the original scroll layout", () => {
-    expect(source).toContain(
-      "hideInput={isWelcomeMode || Boolean(acpLoadError)}"
-    )
+    expect(source).toContain("hideInput={!composerAvailable}")
 
     const welcomeBranchStart = source.indexOf("{isWelcomeMode ? (")
     const nextBranchStart = source.indexOf(
@@ -531,7 +529,7 @@ describe("ConversationDetailPanel send-path hardening", () => {
 
   it("takes no second message while the first one's row is being created", () => {
     expect(source).toMatch(
-      /const selectorsLoading =\s+sessionSettingUp \|\|\s+settingsHeld \|\|\s+\(hasSentMessage && !hasPersistedConversation\)/
+      /const selectorsLoading =\s+\(sessionSettingUp && nextAgent === null\) \|\|\s+settingsHeld \|\|\s+\(hasSentMessage && !hasPersistedConversation\)/
     )
   })
 
@@ -712,11 +710,13 @@ describe("ConversationDetailPanel session-load failure surface", () => {
   })
 
   it("docks the load error at the composer with the recovery actions", () => {
-    // The composer input stays hidden (a send can't reach the dead session)…
-    expect(source).toContain(
-      "hideInput={isWelcomeMode || Boolean(acpLoadError)}"
+    // The composer input stays hidden (a send can't reach the dead session),
+    // but for a message that goes to another agent…
+    expect(source).toMatch(
+      /const composerAvailable =\s+!isWelcomeMode && \(!acpLoadError \|\| nextAgent !== null\)\n/
     )
-    // …and the banner takes its place, explaining why and offering recovery.
+    expect(source).toContain("hideInput={!composerAvailable}")
+    // …and the banner is there, explaining why and offering recovery.
     expect(source).toContain("composerBanner={acpLoadErrorBanner}")
     const bannerStart = source.indexOf("const acpLoadErrorBanner")
     expect(bannerStart).toBeGreaterThan(-1)

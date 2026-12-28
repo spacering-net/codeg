@@ -47,6 +47,12 @@ it("tells of a switch that didn't work", () => {
   })
 })
 
+it("says nothing of a message the user is asked about", () => {
+  const params = { to: "codex@work", message: "not agreed", why: "mode" }
+  expect(told({ code: "source_not_switched", params })).toBe(true)
+  expect(toast.error).not.toHaveBeenCalled()
+})
+
 it("leaves the others to what is said over the composer", () => {
   expect(told({ code: "source_gone", params: { because: "removed" } })).toBe(
     true

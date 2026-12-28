@@ -3523,7 +3523,8 @@
         "connecting": "Connecting...",
         "agentResponding": "{agent} is responding...",
         "sendMessage": "/ for commands, @ to mention agents, files and more",
-        "askAnything": "Ask anything"
+        "askAnything": "Ask anything",
+        "agentRespondingNext": "{agent} is responding. New messages go to {next}"
       },
       "messageInput": {
         "askAnything": "/ for commands, @ to mention agents, files and more",
@@ -3555,7 +3556,7 @@
         "toggleOff": "Off",
         "agentSettings": "Agent settings",
         "agentList": "Agents",
-        "agentLocked": "An existing conversation can't switch agents",
+        "agentLocked": "This conversation can't switch agents",
         "noAgentSettings": "No settings to adjust",
         "searchModel": "Search models...",
         "searchModelAria": "Search models",
@@ -3600,7 +3601,8 @@
         "mentionGroupAssistant": "Assistants",
         "mentionManageAssistants": "Manage assistants…",
         "promptSuggestionHint": "Space to use",
-        "writeWhileOffline": "Write now, send once connected"
+        "writeWhileOffline": "Write now, send once connected",
+        "agentLockedSubAgent": "A sub-agent's conversation goes with the one that started it"
       },
       "composerNotices": {
         "agentStatus": "{agent}: {status}",
@@ -16129,6 +16131,16 @@
       "description": "Switching to {name} stops what is still running: {tasks}",
       "stop": "Stop and switch",
       "cancel": "Cancel"
+    },
+    "nextAgent": "{agent} takes over from your next message",
+    "nextAgentAfterTurn": "{agent} takes over once this turn is done",
+    "switchTo": "Switch to {agent}",
+    "keepAgent": "In use now. Click to stay on it.",
+    "asksMode": {
+      "unknown": "{agent} may act without asking for permission",
+      "pick": "Pick a permission mode for {agent}",
+      "startedIn": "{agent} started in “{mode}”. Pick a permission mode",
+      "unread": "Couldn't check which permission mode {agent} starts in"
     }
   },
   "StopCard": {

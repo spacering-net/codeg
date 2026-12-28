@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { __resetAgentOptionsCacheForTests } from "@/components/automations/use-agent-options"
 import { useConversationAgents } from "@/components/chat/source-menu/use-conversation-agents"
 import type { UseConnectionReturn } from "@/hooks/use-connection"
+import { getLastAdvertisedCommands } from "@/lib/advertised-commands-store"
 import type {
   AgentOption,
   ConfigOption,
@@ -144,6 +145,7 @@ const DRAFT: UseComposerSettingsOptions = {
   composerSource: { source: "codex", preview: null },
   conversationId: null,
   folder: "/repo",
+  workingDir: "/repo",
   runtimeConversationId: 5,
   conn: conn(),
   connIsForOtherAgent: false,
@@ -375,9 +377,12 @@ describe("the session's answer", () => {
 
   it("is remembered under the source the session is on", () => {
     report("codex@work")
-    show({ ...DRAFT, conn: ready("mini", "low") })
+    const prompt = { image: true, audio: false, embedded_context: true }
+    const session = ready("mini", "low", { promptCapabilities: prompt })
+    show({ ...DRAFT, conn: session })
     expect(getKnownAgentOptions("codex", "codex")).toBeNull()
     const known = getKnownAgentOptions("codex", "codex@work")
+    expect(known?.prompt).toEqual(prompt)
     expect(known?.options.map((option) => option.id)).toEqual([
       "model",
       "effort",
@@ -774,6 +779,122 @@ describe("another agent picked for the next message", () => {
       "claude_code",
       true
     )
+  })
+
+  it("takes in a message what that agent does, not the one before", async () => {
+    const takes = (image: boolean) => ({
+      image,
+      audio: false,
+      embedded_context: false,
+    })
+    const taken = ({ current }: Shown) => current.promptCapabilities.image
+    claudeSeen()
+    goesToClaude({}, { start: { mode: "ask" } })
+    const codex = ready("gpt-6", "max", { promptCapabilities: takes(true) })
+    const { result, rerender } = show({ ...AT_CLAUDE, conn: codex })
+    // Nobody has said of claude yet.
+    expect(taken(result)).toBe(false)
+    act(() =>
+      rememberAgentOptions("claude_code", "claude_code", {
+        modes: CLAUDE_MODES,
+        options: claudeOptions("opus", "high"),
+        prompt: takes(true),
+      })
+    )
+    rerender({
+      ...AT_CLAUDE,
+      conn: { ...codex, promptCapabilities: takes(false) },
+    })
+    expect(taken(result)).toBe(true)
+    // Its own session has the last word.
+    await act(async () =>
+      rerender({
+        ...AT_CLAUDE,
+        conn: {
+          ...codex,
+          agentType: "claude_code",
+          promptCapabilities: takes(false),
+        },
+        connIsForOtherAgent: false,
+      })
+    )
+    expect(taken(result)).toBe(false)
+  })
+
+  describe("a press of send with an attachment", () => {
+    const send = vi.fn()
+    const images = { image: true, audio: false, embedded_context: false }
+    const offers = {
+      modes: null,
+      config_options: claudeOptions("opus", "high"),
+      available_commands: [],
+      prompt_capabilities: images,
+    }
+    const press = ({ current }: Shown) =>
+      act(() => current.onAttachmentsHeld?.(send))
+
+    it.each([
+      ["it is known what the agent takes", async () => offers, images],
+      [
+        "that can't be found out",
+        () => Promise.reject(new Error("offline")),
+        { ...images, image: false },
+      ],
+    ])("goes out by itself once %s", async (_, describes, takes) => {
+      vi.mocked(describeAgentOptions).mockImplementation(describes)
+      goesToClaude({}, { start: { mode: "ask" } })
+      const { result } = show(AT_CLAUDE)
+      press(result)
+      press(result)
+      expect(send).not.toHaveBeenCalled()
+      await waitFor(() => expect(send).toHaveBeenCalledOnce())
+      expect(result.current.onAttachmentsHeld).toBeUndefined()
+      expect(result.current.promptCapabilities).toEqual(takes)
+    })
+
+    it("goes to no other source than it was for", () => {
+      const personal = "claude_code@personal"
+      goesToClaude({}, { start: { mode: "ask" } })
+      const { result, rerender } = show(AT_CLAUDE)
+      press(result)
+      act(() =>
+        rememberAgentOptions("claude_code", personal, {
+          modes: CLAUDE_MODES,
+          options: claudeOptions("opus", "high"),
+          prompt: images,
+        })
+      )
+      rerender({
+        ...AT_CLAUDE,
+        composerSource: { source: personal, preview: null },
+      })
+      expect(result.current.onAttachmentsHeld).toBeUndefined()
+      expect(send).not.toHaveBeenCalled()
+    })
+
+    it("doesn't wait where the agent was seen before", () => {
+      claudeSeen()
+      goesToClaude({}, { start: { mode: "ask" } })
+      expect(show(AT_CLAUDE).result.current.onAttachmentsHeld).toBeUndefined()
+    })
+  })
+
+  it("has the commands and the attachments of one never seen here from its answer", async () => {
+    const images = { image: true, audio: false, embedded_context: true }
+    vi.mocked(describeAgentOptions).mockResolvedValue({
+      modes: null,
+      config_options: claudeOptions("opus", "high"),
+      available_commands: [{ name: "review", description: "Reviews" }],
+      prompt_capabilities: images,
+    })
+    goesToClaude({}, { start: { mode: "ask" } })
+    const { result } = show({ ...AT_CLAUDE, workingDir: "/probed" })
+    await waitFor(() =>
+      expect(result.current.promptCapabilities).toEqual(images)
+    )
+    expect(getLastAdvertisedCommands("claude_code", "/probed")).toEqual([
+      { name: "review" },
+    ])
   })
 
   it("takes the user's model and effort along once it has said that it has them", async () => {

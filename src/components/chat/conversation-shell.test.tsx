@@ -6,7 +6,9 @@ import { describe, expect, it, vi } from "vitest"
 
 // The shell's own children are not under test: stand each in with a marker.
 vi.mock("@/components/chat/chat-input", () => ({
-  ChatInput: () => <div data-testid="composer" />,
+  ChatInput: (props: { nextAgent?: string | null }) => (
+    <div data-testid="composer" data-next-agent={String(props.nextAgent)} />
+  ),
 }))
 vi.mock("@/components/chat/chat-width-handles", () => ({
   ChatWidthHandles: () => <div data-testid="width-handles" />,
@@ -34,6 +36,7 @@ vi.mock("@/components/chat/connection-blocking-prompts", async () => {
   return {
     RequestCard: function RequestCard(props: {
       request: { request_id: string; type: string; subject?: string }
+      agentType?: string | null
       queued?: number
     }) {
       const root = useTranscriptRoot()
@@ -48,6 +51,7 @@ vi.mock("@/components/chat/connection-blocking-prompts", async () => {
           data-testid={kind}
           data-request={props.request.request_id}
           data-queued={String(props.queued ?? 0)}
+          data-agent={String(props.agentType)}
           data-root={String(root)}
         />
       )
@@ -197,6 +201,22 @@ describe("ConversationShell cards below the transcript", () => {
     expect(screen.getByTestId("plan-approval")).toHaveAttribute(
       "data-root",
       "/repo"
+    )
+  })
+
+  it("are the session's agent's, whichever the next message goes to", () => {
+    renderShell({
+      agentType: "claude_code",
+      nextAgent: "codex",
+      requests: [approval("r1")] as never,
+    })
+    expect(screen.getByTestId("permission")).toHaveAttribute(
+      "data-agent",
+      "claude_code"
+    )
+    expect(screen.getByTestId("composer")).toHaveAttribute(
+      "data-next-agent",
+      "codex"
     )
   })
 

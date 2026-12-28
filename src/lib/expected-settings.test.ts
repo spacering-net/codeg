@@ -44,6 +44,7 @@ const known: KnownAgentOptions = {
   ],
   others: [select("effort", "", EFFORTS)],
   starts: [],
+  prompt: null,
 }
 
 const valuesOf = (options: SessionConfigOptionInfo[]) =>

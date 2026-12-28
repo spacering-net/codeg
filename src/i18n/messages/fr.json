@@ -3523,7 +3523,8 @@
         "connecting": "Connexion...",
         "agentResponding": "{agent} répond...",
         "sendMessage": "/ pour les commandes, @ pour mentionner agents, fichiers, etc.",
-        "askAnything": "Posez votre question"
+        "askAnything": "Posez votre question",
+        "agentRespondingNext": "{agent} répond. Les nouveaux messages vont à {next}"
       },
       "messageInput": {
         "askAnything": "/ pour les commandes, @ pour mentionner agents, fichiers, etc.",
@@ -3553,7 +3554,7 @@
         "toggleOff": "Désactivé",
         "agentSettings": "Paramètres de l'agent",
         "agentList": "Agents",
-        "agentLocked": "Impossible de changer d'agent dans une conversation existante",
+        "agentLocked": "Impossible de changer d'agent dans cette conversation",
         "noAgentSettings": "Aucun paramètre à régler",
         "searchModel": "Rechercher des modèles...",
         "searchModelAria": "Rechercher des modèles",
@@ -3600,7 +3601,8 @@
         "mentionGroupAssistant": "Assistants",
         "mentionManageAssistants": "Gérer les assistants…",
         "promptSuggestionHint": "Espace pour utiliser",
-        "writeWhileOffline": "Écrivez, puis envoyez une fois connecté"
+        "writeWhileOffline": "Écrivez, puis envoyez une fois connecté",
+        "agentLockedSubAgent": "La conversation d’un sous-agent suit celle qui l’a lancée"
       },
       "composerNotices": {
         "agentStatus": "{agent} : {status}",
@@ -16129,6 +16131,16 @@
       "description": "Passer à {name} arrête ce qui tourne encore : {tasks}",
       "stop": "Arrêter et changer",
       "cancel": "Annuler"
+    },
+    "nextAgent": "{agent} prend le relais dès votre prochain message",
+    "nextAgentAfterTurn": "{agent} prend le relais une fois ce tour terminé",
+    "switchTo": "Passer à {agent}",
+    "keepAgent": "Utilisé actuellement. Cliquez pour le garder.",
+    "asksMode": {
+      "unknown": "{agent} peut agir sans demander d’autorisation",
+      "pick": "Choisissez un mode d’autorisation pour {agent}",
+      "startedIn": "{agent} a démarré en « {mode} ». Choisissez un mode d’autorisation",
+      "unread": "Impossible de vérifier dans quel mode d’autorisation {agent} démarre"
     }
   },
   "StopCard": {

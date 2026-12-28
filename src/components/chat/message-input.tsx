@@ -264,6 +264,12 @@ interface MessageInputProps {
    */
   onSendHeld?: (send: () => void) => void
   /**
+   * Set while the agent is still to say what it takes besides text. Pressing
+   * send on a message with more than that (mentions of files are text) leaves
+   * it where it is, too: `send` is called once that is known.
+   */
+  onAttachmentsHeld?: (send: () => void) => void
+  /**
    * The agent's command list is still on its way (the connection is being
    * established). The editor stays typable throughout, so `/` opens its panel
    * on a loading row instead of silently doing nothing, and fills in the moment
@@ -362,6 +368,9 @@ interface MessageInputProps {
 // path (no collision with a genuine attachment) and survives the transcript's
 // sanitize/harden pipeline, so it renders as an inert file badge, not a blocked
 // link — see {@link buildEmbeddedReferenceUri} / {@link isEmbeddedReferenceUri}.
+
+/** What every agent takes. */
+const PLAIN_BLOCKS: PromptInputBlock["type"][] = ["text", "resource_link"]
 
 /** The notice for a send held while the agent is still responding (see
  *  `handleSend`), under one id: pressing Enter into the hold again updates the
@@ -547,6 +556,7 @@ export function MessageInput({
   availableCommands,
   promptSuggestion,
   onSendHeld,
+  onAttachmentsHeld,
   commandsLoading = false,
   promptCapabilities,
   attachmentTabId,
@@ -805,6 +815,7 @@ export function MessageInput({
     hasUploadingImage,
     hydrateFromBlocks,
     imagePromptBlocks,
+    imagesToFiles,
     appendTextSnapshotAttachment,
   } = attach
 
@@ -2148,6 +2159,7 @@ export function MessageInput({
     buildDraft,
     draftStorageKey: effectiveDraftStorageKey,
     hasUploadingImage,
+    imagesToFiles,
     isPrompting,
     canSend,
   })
@@ -2157,6 +2169,7 @@ export function MessageInput({
       buildDraft,
       draftStorageKey: effectiveDraftStorageKey,
       hasUploadingImage,
+      imagesToFiles,
       isPrompting,
       canSend,
     }
@@ -2187,6 +2200,8 @@ export function MessageInput({
       toast.error(tAttach("attachUploadInProgress"))
       return
     }
+    // Sent as they are, the agent would get no more of them than a name.
+    if (now.imagesToFiles()) return
     const draft = now.buildDraft()
     if (!draft) return
 
@@ -2242,8 +2257,25 @@ export function MessageInput({
       sendHeld(() => currentSendRef.current())
       return
     }
-    if (canSend) sendAfterDictation(sendDraft)
-  }, [sendHeld, hasSendableContent, canSend, sendAfterDictation, sendDraft])
+    if (!canSend) return
+    if (onAttachmentsHeld && !isEditingQueueItem) {
+      const blocks = buildDraft()?.blocks ?? []
+      if (blocks.some(({ type }) => !PLAIN_BLOCKS.includes(type))) {
+        onAttachmentsHeld(() => currentSendRef.current())
+        return
+      }
+    }
+    sendAfterDictation(sendDraft)
+  }, [
+    sendHeld,
+    hasSendableContent,
+    canSend,
+    onAttachmentsHeld,
+    isEditingQueueItem,
+    buildDraft,
+    sendAfterDictation,
+    sendDraft,
+  ])
   useLayoutEffect(() => {
     currentSendRef.current = handleSend
   }, [handleSend])
@@ -2271,6 +2303,7 @@ export function MessageInput({
       toast.error(tAttach("attachUploadInProgress"))
       return
     }
+    if (now.imagesToFiles()) return
     const draft = now.buildDraft()
     if (!draft) return
     const sentEditor = editorRef.current?.getEditor()
@@ -3205,10 +3238,14 @@ export function MessageInput({
                   blocked={agentPicker.sourceBlocked}
                 />
               ) : null}
-              <ComposerContextUsage
-                tabId={attachmentTabId ?? null}
-                agentType={agentType ?? null}
-              />
+              {/* The session of another agent picked for the next message is
+                  still to begin. */}
+              {agentPicker?.next?.pending ? null : (
+                <ComposerContextUsage
+                  tabId={attachmentTabId ?? null}
+                  agentType={agentType ?? null}
+                />
+              )}
               <ComposerConnectionStatus tabId={attachmentTabId ?? null} />
             </div>
           </div>

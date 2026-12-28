@@ -23,6 +23,7 @@ import type { AgentInstanceId } from "@/lib/agent-contract"
 import { backendStorageKey } from "@/lib/backend-storage-key"
 import type {
   AgentType,
+  PromptCapabilitiesInfo,
   SessionConfigOptionInfo,
   SessionModeInfo,
 } from "@/lib/types"
@@ -32,7 +33,7 @@ import type {
 const KEY_PREFIX = "codeg:agent-options:"
 /** Raised when the stored shape changes: another version's entries are not
  *  read. */
-const VERSION = 1
+const VERSION = 2
 
 /** At most this many characters across every entry's key and value. An agent
  *  that lists hundreds of models takes tens of thousands of them. */
@@ -69,6 +70,8 @@ export interface KnownAgentOptions {
   others: readonly SessionConfigOptionInfo[]
   /** What new conversations began with, the latest first. */
   starts: readonly KnownStart[]
+  /** What it takes in a message; `null` while no session has said. */
+  prompt: PromptCapabilitiesInfo | null
 }
 
 interface Entry {
@@ -177,6 +180,15 @@ function isStart(value: unknown): boolean {
   )
 }
 
+function isPrompt(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.image === "boolean" &&
+    typeof value.audio === "boolean" &&
+    typeof value.embedded_context === "boolean"
+  )
+}
+
 function sameKnown(a: KnownAgentOptions, b: KnownAgentOptions): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b)
 }
@@ -192,17 +204,18 @@ function parseValue(raw: string | null, previous: Entry | undefined) {
     return null
   }
   if (!isRecord(value)) return null
-  const { at, startedAt, modes, options, others, starts } = value
+  const { at, startedAt, modes, options, others, starts, prompt } = value
   if (typeof at !== "number" || typeof startedAt !== "number") return null
   if (
     !isListOf(modes, isMode) ||
     !isListOf(options, isOption) ||
     !isListOf(others, isOption) ||
-    !isListOf(starts, isStart)
+    !isListOf(starts, isStart) ||
+    !(prompt === null || isPrompt(prompt))
   ) {
     return null
   }
-  const known = { modes, options, others, starts } as KnownAgentOptions
+  const known = { modes, options, others, starts, prompt } as KnownAgentOptions
   const entry: Entry = {
     at,
     startedAt,
@@ -354,6 +367,7 @@ export function rememberAgentOptions(
   offered: {
     modes: readonly SessionModeInfo[]
     options: readonly SessionConfigOptionInfo[]
+    prompt?: PromptCapabilitiesInfo | null
   },
   start?: KnownStart
 ): void {
@@ -378,6 +392,7 @@ export function rememberAgentOptions(
           MAX_STARTS
         )
       : starts,
+    prompt: offered.prompt ?? previous?.known.prompt ?? null,
   }
   const now = Date.now()
   const unchanged = previous !== undefined && sameKnown(previous.known, known)

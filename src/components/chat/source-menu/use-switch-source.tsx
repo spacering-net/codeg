@@ -5,16 +5,6 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { useSourceName } from "@/components/agents/source-picker"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
 import type {
   AgentInstanceId,
   SwitchOption,
@@ -22,10 +12,11 @@ import type {
 } from "@/lib/agent-contract"
 import type { SwitchSourceInput } from "@/lib/api/conversation-source"
 import { toErrorMessage } from "@/lib/app-error"
-import { parseSourceError } from "@/lib/source-error"
+import { parseSourceError, whyNotSwitched } from "@/lib/source-error"
 import { switchConversationSource } from "@/stores/conversation-source-store"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
 
+import { BusyQuestion } from "./busy-question"
 import { SourceModelDialog } from "./source-model-dialog"
 import { needsModel } from "./source-words"
 
@@ -101,10 +92,7 @@ export function useSwitchSource(conversationId: number | null): SwitchSource {
         setQuestion({ type: "busy", going, tasks: told.tasks })
       } else {
         toast.error(t("failed", { name: nameOf(going.to) }), {
-          description:
-            told?.code === "source_not_switched" && told.message
-              ? told.message
-              : toErrorMessage(error),
+          description: whyNotSwitched(error) ?? toErrorMessage(error),
         })
         finish(false)
       }
@@ -146,38 +134,18 @@ export function useSwitchSource(conversationId: number | null): SwitchSource {
             onClose={giveUp}
           />
         ) : null}
-        <AlertDialog
-          open={question?.type === "busy"}
-          onOpenChange={(open) => {
-            if (!open) giveUp()
+        <BusyQuestion
+          asked={
+            question?.type === "busy"
+              ? { name: nameOf(question.going.to), tasks: question.tasks }
+              : null
+          }
+          onStop={() => {
+            if (question?.type !== "busy") return
+            answer({ ...question.going, stopBackgroundWork: true })
           }}
-        >
-          {question?.type === "busy" ? (
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>{t("busy.title")}</AlertDialogTitle>
-                <AlertDialogDescription>
-                  {t("busy.description", {
-                    name: nameOf(question.going.to),
-                    tasks: question.tasks.join(", "),
-                  })}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>{t("busy.cancel")}</AlertDialogCancel>
-                <AlertDialogAction
-                  onClick={(event) => {
-                    // It closes with the question, not as a cancel.
-                    event.preventDefault()
-                    answer({ ...question.going, stopBackgroundWork: true })
-                  }}
-                >
-                  {t("busy.stop")}
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          ) : null}
-        </AlertDialog>
+          onCancel={giveUp}
+        />
       </>
     ),
   }
