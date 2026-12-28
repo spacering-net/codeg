@@ -1,6 +1,6 @@
-//! Managed CLI runtimes for the three native agents (DESIGN §4, §16.6, §16.9;
-//! task B6): which `claude` / `codex` / `pi` a launch runs, Codeg's own copies
-//! installed side by side under `agent-runtimes/`, and the "update mine"
+//! Managed CLI runtimes for the native agents (DESIGN §4, §16.6, §16.9; task
+//! B6): which `claude` / `codex` / `pi` / `opencode` a launch runs, Codeg's own
+//! copies installed side by side under `agent-runtimes/`, and the "update mine"
 //! reminder for the user's own install.
 //!
 //! Readiness (B7) and the install commands (F3) call in here; the settings
@@ -18,11 +18,12 @@
 //! 1. **Explicit**: the instance's "Program" setting, else the first set
 //!    variable of [`Cli::path_vars`]: `CODEG_CLAUDE_PATH` /
 //!    `CLAUDE_CODE_EXECUTABLE`, `CODEG_CODEX_PATH` / `CODEX_PATH`,
-//!    `CODEG_PI_PATH` / `PI_ACP_PI_COMMAND`. The `CODEG_*` names are Codeg's
-//!    own and win; `PI_ACP_PI_COMMAND` is the pi-acp-era name, still read so
-//!    an old setup keeps working (migrating it to `CODEG_PI_PATH` is the
-//!    caller's one-shot step). An explicit program is used as it is: too old,
-//!    broken or missing leaves nothing chosen, never a silent substitute.
+//!    `CODEG_PI_PATH` / `PI_ACP_PI_COMMAND`, `CODEG_OPENCODE_PATH`. The
+//!    `CODEG_*` names are Codeg's own and win; `PI_ACP_PI_COMMAND` is the
+//!    pi-acp-era name, still read so an old setup keeps working (migrating it
+//!    to `CODEG_PI_PATH` is the caller's one-shot step). An explicit program
+//!    is used as it is: too old, broken or missing leaves nothing chosen,
+//!    never a silent substitute.
 //! 2. **Source setting** ([`SourceSetting`]): `auto` takes the user's copy and
 //!    falls back to Codeg's, `mine` only the user's, `codeg` only Codeg's. The
 //!    ruled-out side is still listed, as `excluded_by_source`.
@@ -32,7 +33,8 @@
 //!    `~/.local/share/claude/versions` and its macOS `.app` bundle
 //!    (`versions/bundles/<v>/claude.app/Contents/MacOS/claude`), Codex's
 //!    standalone install and the Codex binary inside the ChatGPT / Codex
-//!    desktop app, `~/.pi/agent/bin`, Homebrew, WinGet links.
+//!    desktop app, `~/.pi/agent/bin`, `~/.opencode/bin`, Homebrew, WinGet
+//!    links.
 //! 5. **Version- and package-manager folders**: nvm, fnm, volta, mise / asdf
 //!    shims, pnpm, bun, yarn, Nix, Codeg's npm prefix.
 //! 6. **Codeg's managed copy**, the active version.

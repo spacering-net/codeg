@@ -194,6 +194,7 @@ pub enum Protocol {
     NativeClaude,
     NativeCodex,
     NativePi,
+    NativeOpenCode,
     Acp,
 }
 

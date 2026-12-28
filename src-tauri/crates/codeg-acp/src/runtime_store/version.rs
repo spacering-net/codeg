@@ -35,7 +35,8 @@ pub enum VersionProbe {
 
 /// The version in a CLI's `--version` output, or `None` unless the output
 /// says exactly one version in that CLI's shape: `2.1.352 (Claude Code)`,
-/// `codex-cli 0.179.0`, `1.10.0` (Pi), each optionally prefixed with `v`.
+/// `codex-cli 0.179.0`, `1.10.0` (Pi), `opencode v2.6.7`, the version
+/// optionally prefixed with `v`.
 /// The version itself must be strict semver (no leading zeros, three parts).
 /// Lines that aren't a version (warnings, banners) are ignored; lines that
 /// disagree make the whole output unreadable.
@@ -64,6 +65,7 @@ fn version_on_line(cli: Cli, line: &str) -> Option<String> {
             .or_else(|| line.strip_prefix("codex "))
             .unwrap_or(line),
         Cli::Pi => line.strip_prefix("pi ").unwrap_or(line),
+        Cli::OpenCode => line.strip_prefix("opencode ").unwrap_or(line),
     };
     let rest = rest.trim();
     let bare = rest.strip_prefix('v').unwrap_or(rest);

@@ -22,14 +22,16 @@ const CODEX_UPDATE_SINCE: &str = "0.126.0";
 /// `claude-code@latest` the latest one.
 const CLAUDE_CASKS: &[&str] = &["claude-code", "claude-code@latest"];
 const CODEX_KEGS: &[&str] = &["codex"];
+/// Homebrew's own formula, then the vendor's tap.
+const OPENCODE_KEGS: &[&str] = &["opencode", "opencode-beta", "opencode-v2"];
 
 /// How the user's copy was installed, read from its real path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallMethod {
     /// The vendor's own installer or binary: Claude's native install, Codex's
-    /// standalone package, Pi's installer.
+    /// standalone package, Pi's and OpenCode's installers.
     Native,
-    /// The CLI's own Homebrew formula or cask (Claude, Codex).
+    /// The CLI's own Homebrew formula or cask (Claude, Codex, OpenCode).
     Homebrew { name: String, cask: bool },
     /// WinGet's package folder.
     Winget,
@@ -61,6 +63,7 @@ pub fn install_method(cli: Cli, real: &Path) -> InstallMethod {
             Cli::Claude => cask && CLAUDE_CASKS.contains(&name.as_str()),
             Cli::Codex => CODEX_KEGS.contains(&name.as_str()),
             Cli::Pi => false,
+            Cli::OpenCode => OPENCODE_KEGS.contains(&name.as_str()),
         };
         if ours {
             return InstallMethod::Homebrew { name, cask };
@@ -82,6 +85,7 @@ pub fn install_method(cli: Cli, real: &Path) -> InstallMethod {
         }
         // Pi's installer keeps an npm tree under `~/.pi/agent/install`.
         Cli::Pi => lower.contains("/.pi/agent/"),
+        Cli::OpenCode => lower.contains("/.opencode/bin/"),
     };
     if native {
         return InstallMethod::Native;
@@ -95,8 +99,8 @@ pub fn install_method(cli: Cli, real: &Path) -> InstallMethod {
 /// The command that updates the user's copy installed by `method`, at
 /// `version` when known; `None` where Codeg has nothing to offer (Nix, the
 /// desktop app: they update elsewhere). Otherwise the catalog's hint
-/// (`claude update`, `codex update`, `pi update`) unless the install method
-/// needs its package manager's command.
+/// (`claude update`, `codex update`, `pi update`, `opencode upgrade`) unless
+/// the install method needs its package manager's command.
 pub fn update_command(cli: Cli, method: &InstallMethod, version: Option<&str>) -> Option<String> {
     let catalog = || {
         cli.record()

@@ -274,18 +274,23 @@ impl Store {
 
 // ── programs ────────────────────────────────────────────────────────────────
 
-/// The variable the old adapter read the agent's program from.
-fn old_program_var(cli: Cli) -> &'static str {
+/// The variable the old adapter read the agent's program from; `None` for a
+/// CLI that never had an adapter.
+fn old_program_var(cli: Cli) -> Option<&'static str> {
     match cli {
-        Cli::Claude => "CLAUDE_CODE_EXECUTABLE",
-        Cli::Codex => "CODEX_PATH",
-        Cli::Pi => "PI_ACP_PI_COMMAND",
+        Cli::Claude => Some("CLAUDE_CODE_EXECUTABLE"),
+        Cli::Codex => Some("CODEX_PATH"),
+        Cli::Pi => Some("PI_ACP_PI_COMMAND"),
+        Cli::OpenCode => None,
     }
 }
 
 async fn carry_programs<C: ConnectionTrait>(conn: &C) -> Result<usize, DbError> {
     let mut changed = 0;
     for cli in Cli::ALL {
+        let Some(var) = old_program_var(cli) else {
+            continue;
+        };
         let kind = cli.agent_type();
         // This table keeps the kind JSON-quoted.
         let Some(row) = agent_setting::Entity::find()
@@ -302,7 +307,6 @@ async fn carry_programs<C: ConnectionTrait>(conn: &C) -> Result<usize, DbError> 
         else {
             continue;
         };
-        let var = old_program_var(cli);
         let Some(name) = env
             .keys()
             .find(|key| *key == var || (cfg!(windows) && key.eq_ignore_ascii_case(var)))

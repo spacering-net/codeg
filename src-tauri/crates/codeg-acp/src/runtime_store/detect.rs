@@ -631,7 +631,8 @@ impl Search {
 
 /// The vendors' own install locations that exist: `~/.local/bin`, Claude's
 /// versions folder (and its macOS app bundles), WinGet's links, Codex's
-/// standalone package and desktop apps, Pi's agent folder.
+/// standalone package and desktop apps, Pi's agent folder, OpenCode's
+/// `~/.opencode/bin`.
 pub(crate) fn vendor_files(cli: Cli, host: &HostEnv) -> Vec<PathBuf> {
     let platform = host.platform;
     let windows = platform.os == Os::Windows;
@@ -720,6 +721,11 @@ pub(crate) fn vendor_files(cli: Cli, host: &HostEnv) -> Vec<PathBuf> {
                 .or_else(|| home.map(|home| home.join(".pi").join("agent")));
             if let Some(agent_dir) = agent_dir {
                 files.push(agent_dir.join("bin").join(&exe));
+            }
+        }
+        Cli::OpenCode => {
+            if let Some(home) = home {
+                files.push(home.join(".opencode").join("bin").join(&exe));
             }
         }
     }

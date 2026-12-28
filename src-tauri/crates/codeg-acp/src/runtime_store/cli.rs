@@ -1,4 +1,4 @@
-//! The three CLIs, what the catalog says about them, the compatibility seam
+//! The native CLIs, what the catalog says about them, the compatibility seam
 //! and the source setting.
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,7 @@ const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases"
 const CODEX_RELEASES: &str = "https://releases.openai.com/codex";
 const CODEX_GITHUB_RELEASES: &str = "https://github.com/openai/codex/releases";
 const PI_RELEASES: &str = "https://github.com/earendil-works/pi/releases";
+const OPENCODE_RELEASES: &str = "https://github.com/anomalyco/opencode/releases";
 
 /// The auto-upgrade range of the CLIs with a fixed one (§4): `[low, high)`.
 const CLAUDE_AUTO_RANGE: (&str, &str) = ("2.1.0", "2.2.0");
@@ -23,19 +24,25 @@ pub enum Cli {
     Claude,
     Codex,
     Pi,
+    OpenCode,
 }
 
 impl Cli {
-    pub const ALL: [Cli; 3] = [Cli::Claude, Cli::Codex, Cli::Pi];
+    pub const ALL: [Cli; 4] = [Cli::Claude, Cli::Codex, Cli::Pi, Cli::OpenCode];
 
-    /// The CLI an agent kind runs; `None` for an ACP agent.
+    /// The CLI an agent kind runs; `None` for an ACP agent, which is what the
+    /// catalog's protocol says.
     pub fn from_agent_type(agent_type: AgentType) -> Option<Self> {
-        match agent_type {
-            AgentType::ClaudeCode => Some(Cli::Claude),
-            AgentType::Codex => Some(Cli::Codex),
-            AgentType::Pi => Some(Cli::Pi),
-            _ => None,
-        }
+        let cli = match agent_type {
+            AgentType::ClaudeCode => Cli::Claude,
+            AgentType::Codex => Cli::Codex,
+            AgentType::Pi => Cli::Pi,
+            AgentType::OpenCode => Cli::OpenCode,
+            _ => return None,
+        };
+        cli.record()
+            .is_some_and(|record| record.protocol.is_native())
+            .then_some(cli)
     }
 
     pub fn agent_type(self) -> AgentType {
@@ -43,6 +50,7 @@ impl Cli {
             Cli::Claude => AgentType::ClaudeCode,
             Cli::Codex => AgentType::Codex,
             Cli::Pi => AgentType::Pi,
+            Cli::OpenCode => AgentType::OpenCode,
         }
     }
 
@@ -52,6 +60,7 @@ impl Cli {
             Cli::Claude => "claude",
             Cli::Codex => "codex",
             Cli::Pi => "pi",
+            Cli::OpenCode => "opencode",
         }
     }
 
@@ -62,6 +71,7 @@ impl Cli {
             Cli::Claude => &["CODEG_CLAUDE_PATH", "CLAUDE_CODE_EXECUTABLE"],
             Cli::Codex => &["CODEG_CODEX_PATH", "CODEX_PATH"],
             Cli::Pi => &["CODEG_PI_PATH", "PI_ACP_PI_COMMAND"],
+            Cli::OpenCode => &["CODEG_OPENCODE_PATH"],
         }
     }
 
@@ -73,6 +83,7 @@ impl Cli {
             // The app-server Codeg runs doesn't update itself.
             Cli::Codex => &[],
             Cli::Pi => &[("PI_SKIP_VERSION_CHECK", "1")],
+            Cli::OpenCode => &[("OPENCODE_DISABLE_AUTOUPDATE", "1")],
         }
     }
 
@@ -103,8 +114,8 @@ impl Cli {
     }
 
     /// Whether auto-upgrade may move Codeg's copy to `version` (§4 table):
-    /// Claude 2.1.x, Pi 1.x, Codex only what the compatibility manifest marks
-    /// supported. Never a pre-release, never below the floor.
+    /// Claude 2.1.x, Pi 1.x, Codex and OpenCode only what the compatibility
+    /// manifest marks supported. Never a pre-release, never below the floor.
     pub(crate) fn in_auto_range(self, version: &str, compat: &dyn CompatPolicy) -> bool {
         let Some(parsed) = Version::parse(version) else {
             return false;
@@ -115,7 +126,7 @@ impl Cli {
         match self {
             Cli::Claude => within(&parsed, CLAUDE_AUTO_RANGE),
             Cli::Pi => within(&parsed, PI_AUTO_RANGE),
-            Cli::Codex => compat.is_supported(self, version) == Some(true),
+            Cli::Codex | Cli::OpenCode => compat.is_supported(self, version) == Some(true),
         }
     }
 
@@ -152,6 +163,11 @@ impl Cli {
             },
             Cli::Pi => ReleaseSources {
                 primary: PI_RELEASES.to_owned(),
+                fallback: None,
+                signing_key: None,
+            },
+            Cli::OpenCode => ReleaseSources {
+                primary: OPENCODE_RELEASES.to_owned(),
                 fallback: None,
                 signing_key: None,
             },
@@ -207,8 +223,8 @@ pub trait CompatPolicy: Send + Sync {
     fn is_broken(&self, cli: Cli, version: &str) -> bool;
 
     /// `Some(true)` when the manifest marks `version` supported, `Some(false)`
-    /// when it marks it unsupported, `None` when it says nothing. Codex
-    /// auto-upgrades only into `Some(true)`.
+    /// when it marks it unsupported, `None` when it says nothing. Codex and
+    /// OpenCode auto-upgrade only into `Some(true)`.
     fn is_supported(&self, cli: Cli, version: &str) -> Option<bool> {
         let _ = (cli, version);
         None

@@ -163,6 +163,7 @@ pub(super) fn version_line(cli: Cli, version: &str) -> String {
         Cli::Claude => format!("{version} (Claude Code)"),
         Cli::Codex => format!("codex-cli {version}"),
         Cli::Pi => version.to_owned(),
+        Cli::OpenCode => format!("opencode v{version}"),
     }
 }
 

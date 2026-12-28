@@ -28,6 +28,8 @@ fn version_output_is_read_strictly() {
         (Cli::Codex, "codex-cli 0.180.0-alpha.2", Some("0.180.0-alpha.2")),
         (Cli::Pi, "1.10.0\n", Some("1.10.0")),
         (Cli::Pi, "pi 1.10.0", Some("1.10.0")),
+        (Cli::OpenCode, "opencode v2.6.7\n", Some("2.6.7")),
+        (Cli::OpenCode, "1.18.4", Some("1.18.4")),
         // Warnings and banners around the version are ignored.
         (
             Cli::Claude,
@@ -46,6 +48,7 @@ fn version_output_is_read_strictly() {
         // Another CLI's shape.
         (Cli::Codex, "2.1.352 (Claude Code)", None),
         (Cli::Pi, "codex-cli 0.179.0", None),
+        (Cli::OpenCode, "pi 1.10.0", None),
         // Two lines that disagree.
         (Cli::Claude, "2.1.352 (Claude Code)\n2.1.353 (Claude Code)", None),
     ];
@@ -230,6 +233,19 @@ fn install_methods_are_read_from_the_real_path() {
             "/opt/homebrew/Cellar/pi-coding-agent/1.10.0/libexec/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
             InstallMethod::Npm,
         ),
+        (
+            Cli::OpenCode,
+            "/Users/u/.opencode/bin/opencode",
+            InstallMethod::Native,
+        ),
+        (
+            Cli::OpenCode,
+            "/opt/homebrew/Cellar/opencode-v2/2.6.7/bin/opencode",
+            InstallMethod::Homebrew {
+                name: "opencode-v2".to_owned(),
+                cask: false,
+            },
+        ),
     ];
     for (cli, path, expected) in cases {
         assert_eq!(
@@ -283,6 +299,10 @@ fn update_command_matches_the_install_method() {
         // Pi's own update knows Homebrew (§16.4).
         (Cli::Pi, brew("pi-coding-agent", false), None, Some("pi update")),
         (Cli::Pi, InstallMethod::Nix, None, Some("nix profile upgrade pi")),
+        // OpenCode's own update knows how it was installed.
+        (Cli::OpenCode, InstallMethod::Native, None, Some("opencode upgrade")),
+        (Cli::OpenCode, brew("opencode", false), None, Some("opencode upgrade")),
+        (Cli::OpenCode, InstallMethod::Nix, None, None),
     ];
     for (cli, method, version, expected) in cases {
         assert_eq!(
@@ -479,6 +499,7 @@ fn auto_upgrade_follows_the_policy() {
         (Cli::Claude, "2.1.300", "2.1.401-beta.1"),
         (Cli::Pi, "1.9.0", "2.0.0"),
         (Cli::Codex, "0.179.0", "0.180.0"),
+        (Cli::OpenCode, "2.6.6", "2.7.0"),
     ] {
         assert_eq!(
             decide(cli, &facts(Some(current), latest, Some(48), none)),
@@ -639,6 +660,31 @@ fn explicit_path_variables_prefer_codeg_s_name() {
     assert_eq!(Cli::Pi.path_vars(), &["CODEG_PI_PATH", "PI_ACP_PI_COMMAND"]);
     assert_eq!(Cli::Claude.launch_env(), &[("DISABLE_AUTOUPDATER", "1")]);
     assert_eq!(Cli::Pi.launch_env(), &[("PI_SKIP_VERSION_CHECK", "1")]);
+    assert_eq!(Cli::OpenCode.path_vars(), &["CODEG_OPENCODE_PATH"]);
+    assert_eq!(
+        Cli::OpenCode.launch_env(),
+        &[("OPENCODE_DISABLE_AUTOUPDATE", "1")]
+    );
+}
+
+#[test]
+fn an_agent_has_a_cli_when_the_catalog_calls_it_native() {
+    for cli in Cli::ALL {
+        let native = cli.record().unwrap().protocol.is_native();
+        assert_eq!(
+            Cli::from_agent_type(cli.agent_type()),
+            native.then_some(cli),
+            "{cli}"
+        );
+    }
+    for record in crate::agents::catalog::all() {
+        assert_eq!(
+            Cli::from_agent_type(record.kind).is_some(),
+            record.protocol.is_native(),
+            "{:?}",
+            record.kind
+        );
+    }
 }
 
 #[test]

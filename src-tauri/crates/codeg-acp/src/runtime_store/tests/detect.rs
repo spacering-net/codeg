@@ -325,6 +325,15 @@ async fn pi_reads_the_old_adapter_variable() {
 }
 
 #[tokio::test]
+async fn opencode_is_found_where_its_installer_puts_it() {
+    let f = fixture();
+    script(&f.path("home/.opencode/bin/opencode"), "opencode v2.6.7");
+    let detection = f.auto(Cli::OpenCode).await;
+    assert_eq!(rows(&detection), vec![(CliOrigin::VendorDir, CliVerdict::Used)]);
+    assert_eq!(detection.chosen.unwrap().version, "2.6.7");
+}
+
+#[tokio::test]
 async fn claude_s_native_install_is_found_once() {
     let f = fixture();
     let cli = Cli::Claude;

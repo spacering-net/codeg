@@ -15,6 +15,10 @@ use crate::models::agent::AgentType;
 pub mod claude;
 pub mod codex;
 pub(crate) mod error_output;
+// Nothing makes this driver until it is registered below, and parts of it wait
+// for that.
+#[allow(dead_code)]
+pub mod opencode;
 pub mod pi;
 pub mod runtime;
 pub mod startup;

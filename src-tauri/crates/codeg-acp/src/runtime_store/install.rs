@@ -1071,6 +1071,9 @@ async fn resolve(
                 lock_sha256: listed(vendor::PI_INSTALL_LOCK)?,
             })
         }
+        Cli::OpenCode => Err(StoreError::Other(
+            "Codeg can't install its own copy of OpenCode yet".to_owned(),
+        )),
     }
 }
 
@@ -1190,7 +1193,8 @@ async fn latest_release(
                 released_at: release.released_at,
             })
         }
-        Cli::Pi => {
+        // OpenCode tags a release as Pi does.
+        Cli::Pi | Cli::OpenCode => {
             let api = vendor::github_api_releases(&sources.primary).ok_or_else(|| {
                 vendor::vendor_error(&sources.primary, "not a GitHub releases page")
             })?;
@@ -1254,6 +1258,7 @@ fn archive_entry(cli: Cli, platform: Platform) -> String {
         Cli::Claude => platform.exe("claude"),
         Cli::Codex => format!("bin/{}", platform.exe("codex")),
         Cli::Pi => platform.exe("pi"),
+        Cli::OpenCode => platform.exe("opencode"),
     }
 }
 
@@ -1764,12 +1769,12 @@ pub fn claude_adapter_binaries(npm_prefixes: &[PathBuf], platform: Platform) -> 
 
 /// Whether the npm package that earlier releases ran `cli` through, and that
 /// brought the CLI along, is installed under one of `npm_prefixes`. Pi's
-/// brought none.
+/// brought none, OpenCode had none.
 pub fn has_old_adapter(cli: Cli, npm_prefixes: &[PathBuf]) -> bool {
     let adapter = match cli {
         Cli::Claude => CLAUDE_AGENT_ACP_PACKAGE,
         Cli::Codex => CODEX_ACP_PACKAGE,
-        Cli::Pi => return false,
+        Cli::Pi | Cli::OpenCode => return false,
     };
     !global_packages(npm_prefixes, adapter).is_empty()
 }
