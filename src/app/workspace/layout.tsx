@@ -1272,7 +1272,7 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
           onLayout={handleShellLayout}
           className={cn(
             shellSlideAnimating && "panel-slide-animating",
-            askColumns && ASK_TOUCH_RESIZE_CLASS
+            askColumns !== null && ASK_TOUCH_RESIZE_CLASS
           )}
         >
           <ResizablePanel
