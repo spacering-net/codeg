@@ -45,6 +45,12 @@ describe("StatusBadge", () => {
     }
   })
 
+  it("says of one that has replied that its command still runs", () => {
+    const { container } = renderBadge({ status: "replied" })
+    expect(container).toHaveTextContent("replied, command still running")
+    expect(container.querySelector(".animate-spin")).not.toBeNull()
+  })
+
   it("shows when one at its usage limit goes on, and why in the tooltip", () => {
     const { container } = renderBadge({ status: "running", pausedUntil: UNTIL })
     const words = `usage limit, continues ${clock()}`
@@ -92,6 +98,13 @@ describe("DelegationStatusWord", () => {
     expect(screen.getByTestId("word")).toHaveTextContent(/^running$/)
   })
 
+  it("keeps the clock of one that has replied: its command still runs", () => {
+    renderWord({ status: "replied", clock: "1:05" })
+    expect(screen.getByTestId("word")).toHaveTextContent(
+      "replied, command still running 1:05"
+    )
+  })
+
   it("says until when a usage limit holds it, and no clock", () => {
     renderWord({ status: "running", clock: "1:05", pausedUntil: UNTIL })
     expect(screen.getByTestId("word").textContent).toBe(
@@ -104,6 +117,7 @@ describe("delegationStepStatus", () => {
   it("reads a delegation's status as its ring shows a step's", () => {
     expect(delegationStepStatus("starting")).toBe("running")
     expect(delegationStepStatus("running")).toBe("running")
+    expect(delegationStepStatus("replied")).toBe("running")
     expect(delegationStepStatus("waiting")).toBe("awaiting")
     expect(delegationStepStatus("ok")).toBe("succeeded")
     expect(delegationStepStatus("err")).toBe("failed")

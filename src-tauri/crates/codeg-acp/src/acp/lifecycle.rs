@@ -20,6 +20,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::acp::current_connection::Standing;
 use crate::acp::delegation::broker::{DelegationBroker, DelegationMatchKey};
+use crate::acp::delegation::held;
 use crate::acp::delegation_shape::{
     code_mode_call_site, find_delegation_args, is_js_word_at, matching_close, skip_js_string,
     skip_js_template, skip_js_ws_and_comments,
@@ -31,6 +32,7 @@ use crate::acp::delegation::types::{DelegationError, DelegationOutcome, Delegati
 use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::{SessionState, TurnStatusWriter};
+use crate::acp::turn_end_hold::HoldTiming;
 use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope};
 use crate::db::entities::conversation::ConversationStatus;
@@ -554,17 +556,26 @@ pub async fn handle_event(
 
             // If this conversation was spawned by a delegation, resolve the
             // pending broker call. The broker maps the outcome onto the
-            // parent's `tool_use_id` via the registered `call_id`.
-            if let Some(b) = broker.filter(|_| *origin == TurnCompletionOrigin::Prompt) {
-                forward_turn_complete_to_broker(
-                    db_conn,
-                    b.as_ref(),
-                    cid,
-                    stop_reason.as_str(),
-                    last_text,
-                    turn_error,
-                )
-                .await;
+            // parent's `tool_use_id` via the registered `call_id`. A turn the
+            // agent began by itself counts for a call that waits for it.
+            if let Some(b) = broker {
+                let prompted = *origin == TurnCompletionOrigin::Prompt;
+                let waited_for = *origin == TurnCompletionOrigin::AgentInitiated
+                    && b.is_held(&envelope.connection_id).await;
+                if prompted || waited_for {
+                    forward_turn_complete_to_broker(
+                        db_conn,
+                        manager,
+                        b.as_ref(),
+                        &envelope.connection_id,
+                        cid,
+                        prompted,
+                        stop_reason.as_str(),
+                        last_text,
+                        turn_error,
+                    )
+                    .await;
+                }
             }
             Ok(())
         }
@@ -673,7 +684,8 @@ pub async fn handle_event(
     }
 }
 
-/// On TurnComplete for a delegation child, resolve the pending broker call
+/// On TurnComplete for a delegation child, resolve the pending broker call —
+/// now, or once what the turn left running is through ([`held::turn_ended`]) —
 /// and let the broker drive the rest of the lifecycle (meta write, the
 /// `AcpEvent::DelegationCompleted` emit against the parent stream, child
 /// disconnect, tx.send). Keeping the emit responsibility inside
@@ -681,10 +693,14 @@ pub async fn handle_event(
 /// paths (`timeout` / `cancel_by_child_connection` / `cancel_by_parent`)
 /// also surface the event — see
 /// `.docs/issues/2026-05-24-delegation-termination-cascade.md`.
+#[allow(clippy::too_many_arguments)]
 async fn forward_turn_complete_to_broker(
     db_conn: &DatabaseConnection,
+    manager: &ConnectionManager,
     broker: &DelegationBroker,
+    connection_id: &str,
     conversation_id: i32,
+    prompted: bool,
     stop_reason: &str,
     last_text: Option<String>,
     turn_error: Option<String>,
@@ -717,7 +733,13 @@ async fn forward_turn_complete_to_broker(
         conversation_id,
         row.agent_type,
     );
-    broker.complete_call(&call_id, outcome).await;
+    let child = held::Child {
+        connection_id: connection_id.to_string(),
+        conversation_id,
+        call_id,
+    };
+    let timing = HoldTiming::from_env();
+    held::turn_ended(db_conn, manager, broker, child, prompted, outcome, timing).await;
 }
 
 /// What a delegation child's finished turn tells its parent, from the turn's
@@ -5247,6 +5269,77 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         (broker, driver)
+    }
+
+    /// A delegated call whose turn left a command running waits for it. A turn
+    /// the agent begins by itself counts for such a call, and for no other.
+    #[tokio::test]
+    async fn the_agents_own_turn_counts_for_a_call_that_waits() {
+        use crate::acp::delegation::broker::{DelegationConfig, StatusWait};
+        use crate::acp::delegation::types::TaskStatus;
+        use crate::db::entities::conversation;
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (mgr, child) = running_on_c1(&db).await;
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("c1".to_string())).await;
+        mock.queue_send(Ok(child)).await;
+        let broker = Arc::new(DelegationBroker::new(
+            mock as Arc<dyn ConnectionSpawner>,
+            Arc::new(NoopDepthLookup) as Arc<dyn ConversationDepthLookup>,
+        ));
+        broker
+            .set_config(DelegationConfig {
+                enabled: true,
+                ..DelegationConfig::default()
+            })
+            .await;
+        let started = broker.start_delegation(delegation_request("c1")).await;
+        let task_id = started.task_id.expect("the task runs");
+        conversation::ActiveModel {
+            id: Set(child),
+            parent_tool_use_id: Set(Some("tu-c1".to_string())),
+            delegation_call_id: Set(Some(task_id.clone())),
+            ..Default::default()
+        }
+        .update(&db.conn)
+        .await
+        .unwrap();
+        let command = serde_json::from_value(serde_json::json!({
+            "task_id": "b1",
+            "spawned": true,
+            "name": "tests",
+            "task_type": "shell",
+            "description": "run the tests",
+            "state": "running",
+        }))
+        .unwrap();
+        let state = mgr.get_state("c1").await.unwrap();
+        state.write().await.apply_event(&AcpEvent::AsyncTask { delta: command });
+        let ends = |seq, origin, stop_reason: &'static str| {
+            let (db, mgr, broker) = (&db, &mgr, &broker);
+            async move {
+                let turn = turn_end(seq, origin, stop_reason, None);
+                handle_event(&db.conn, mgr, &turn, Some(broker), None)
+                    .await
+                    .unwrap();
+            }
+        };
+
+        ends(1, TurnCompletionOrigin::AgentInitiated, "max_tokens").await;
+        assert_eq!(broker.pending_count().await, 1, "it has not been answered yet");
+        assert!(!broker.is_held("c1").await);
+        ends(2, TurnCompletionOrigin::Prompt, "end_turn").await;
+        assert_eq!(broker.pending_count().await, 1);
+        assert!(broker.is_held("c1").await);
+        ends(3, TurnCompletionOrigin::AgentInitiated, "end_turn").await;
+        assert!(broker.is_held("c1").await, "the command still runs");
+        ends(4, TurnCompletionOrigin::AgentInitiated, "max_tokens").await;
+        let report = broker
+            .get_task_status("parent-of-c1", Some(1), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Failed);
     }
 
     /// `Error` alone must NOT drain the broker. The pending entry stays

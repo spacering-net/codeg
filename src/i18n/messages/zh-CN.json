@@ -3914,7 +3914,8 @@
             "assistants_unsupported": "需要重启",
             "assistant_support_unknown": "未响应"
           },
-          "paused": "等待额度，{time} 继续"
+          "paused": "等待额度，{time} 继续",
+          "replied": "回复已到，命令仍在运行"
         },
         "unknownAssistant": "助手 #{id}",
         "deletedAssistant": "（已删除）"

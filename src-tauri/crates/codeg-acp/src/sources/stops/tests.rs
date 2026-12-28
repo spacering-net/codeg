@@ -1633,3 +1633,24 @@ async fn a_child_whose_parent_is_gone_goes_on_by_itself() {
     let went_on = (child.conversation_id, id(ONE), RESET_MESSAGE.to_owned());
     assert_eq!(stage.script().sent, [went_on]);
 }
+
+/// Its delegating agent takes the task back: nothing starts at the reset.
+#[tokio::test]
+async fn a_child_canceled_after_a_restart_does_not_go_on() {
+    let mut stage = Stage::new(&[ONE, TWO]).await;
+    let parent = stage.open(TWO).await;
+    let child = stage.open_as(ONE, true).await;
+    stage.delegate(&child, &parent).await;
+    child.plays([Play::Fails(limit(Some(in_hours(2))))]);
+    child.say("fix it");
+    stage.waits(&child).await;
+    stage.restart().await;
+    stage.waits(&child).await;
+    stage.stops.moved_on(child.conversation_id).await;
+    assert!(stage.stop_of(child.conversation_id).await.is_none());
+    stage.later(Duration::hours(3));
+    stage.stops.waits.notify_one();
+    calm().await;
+    assert!(stage.script().sent.is_empty());
+    assert!(stage.live(child.conversation_id).is_none());
+}

@@ -3914,7 +3914,8 @@
             "assistants_unsupported": "재시작 필요",
             "assistant_support_unknown": "응답 없음"
           },
-          "paused": "사용 한도, {time}에 계속"
+          "paused": "사용 한도, {time}에 계속",
+          "replied": "답변 완료, 명령은 아직 실행 중"
         },
         "unknownAssistant": "어시스턴트 #{id}",
         "deletedAssistant": "(삭제됨)"

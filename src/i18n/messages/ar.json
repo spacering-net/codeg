@@ -3914,7 +3914,8 @@
             "assistants_unsupported": "يلزم إعادة التشغيل",
             "assistant_support_unknown": "لا استجابة"
           },
-          "paused": "حد الاستخدام، المتابعة {time}"
+          "paused": "حد الاستخدام، المتابعة {time}",
+          "replied": "وصل الرد، والأمر ما زال قيد التشغيل"
         },
         "unknownAssistant": "المساعد #{id}",
         "deletedAssistant": "(محذوف)"

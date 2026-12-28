@@ -3914,7 +3914,8 @@
             "assistants_unsupported": "needs restart",
             "assistant_support_unknown": "no answer"
           },
-          "paused": "usage limit, continues {time}"
+          "paused": "usage limit, continues {time}",
+          "replied": "replied, command still running"
         },
         "unknownAssistant": "Assistant #{id}",
         "deletedAssistant": "(deleted)"

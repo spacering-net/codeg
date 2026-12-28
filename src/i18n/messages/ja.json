@@ -3914,7 +3914,8 @@
             "assistants_unsupported": "再起動が必要",
             "assistant_support_unknown": "応答なし"
           },
-          "paused": "使用量の上限、{time} に続行"
+          "paused": "使用量の上限、{time} に続行",
+          "replied": "返信済み、コマンドは実行中"
         },
         "unknownAssistant": "アシスタント #{id}",
         "deletedAssistant": "（削除済み）"

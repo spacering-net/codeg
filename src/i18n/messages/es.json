@@ -3914,7 +3914,8 @@
             "assistants_unsupported": "requiere reinicio",
             "assistant_support_unknown": "sin respuesta"
           },
-          "paused": "límite de uso, continúa: {time}"
+          "paused": "límite de uso, continúa: {time}",
+          "replied": "respondió, el comando sigue en curso"
         },
         "unknownAssistant": "Asistente n.º {id}",
         "deletedAssistant": "(eliminada)"

@@ -48,7 +48,7 @@
   },
   {
     "name": "get_delegation_status",
-    "description": "Get delegated tasks' state and results. Returns {\"tasks\":[...]}, one entry per id with task_id and status: running, completed (with the result text), failed, canceled, or unknown. A wait returns when any task finishes or becomes blocked_on the user (a permission, question or plan waiting in Codeg) — tell the user, then wait again. A canceled or interrupted task can be continued with resume_delegation. Prefer waiting to repeated polling, and between calls say nothing — no 'still running' messages.",
+    "description": "Get delegated tasks' state and results. Returns {\"tasks\":[...]}, one entry per id with task_id and status: running, completed (with the result text), failed, canceled, or unknown. A wait returns when any task finishes or becomes blocked_on the user (a permission, question or plan waiting in Codeg) — tell the user, then wait again. It also returns once a task has replied while something it started still runs; that reply is in its message. A canceled or interrupted task can be continued with resume_delegation. Prefer waiting to repeated polling, and between calls say nothing — no 'still running' messages.",
     "inputSchema": {
       "type": "object",
       "required": [

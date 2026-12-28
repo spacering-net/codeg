@@ -3914,7 +3914,8 @@
             "assistants_unsupported": "redémarrage requis",
             "assistant_support_unknown": "pas de réponse"
           },
-          "paused": "limite d’utilisation, reprise : {time}"
+          "paused": "limite d’utilisation, reprise : {time}",
+          "replied": "réponse reçue, commande encore en cours"
         },
         "unknownAssistant": "Assistant n° {id}",
         "deletedAssistant": "(supprimée)"

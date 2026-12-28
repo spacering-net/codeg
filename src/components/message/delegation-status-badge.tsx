@@ -20,6 +20,7 @@ import { useNow } from "@/lib/usage-limits/use-now"
 type DelegationStatusValue =
   | "starting"
   | "running"
+  | "replied"
   | "waiting"
   | "ok"
   | "err"
@@ -39,6 +40,7 @@ function StatusIcon({ status }: { status: DelegationStatusValue }) {
     case "waiting":
       return <ShieldAlert className="text-tone-warning" />
     case "running":
+    case "replied":
       return (
         <span
           aria-hidden="true"
@@ -130,6 +132,7 @@ export function delegationStepStatus(status: DelegationCardStatus): StepStatus {
   switch (status) {
     case "starting":
     case "running":
+    case "replied":
       return "running"
     case "waiting":
       return "awaiting"

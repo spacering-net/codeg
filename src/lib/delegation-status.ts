@@ -100,21 +100,23 @@ export type StatusReport = {
  * strings (English-only), never localized UI copy.
  *
  * The running marker is the STANDALONE first line `"Running."`. The optional
- * second line is one of three fixed protocol prefixes — the live hint
+ * second line is one of four fixed protocol prefixes — the live hint
  * (`"Latest sub-agent reply: <…>"`), the blocked note
- * (`"Awaiting your decision: <…>"`, `attach_blocked`) or the wait for a usage
- * limit (`"Waiting until <…>"`, `attach_waiting`) — and what follows it, often
- * child-controlled text, we deliberately never match against. Anchoring
- * to the full first line plus a known second-line prefix, instead of
- * prefix-matching arbitrary output, is what keeps a *completed* result whose
- * text merely starts with "Running. …" from being misread as still-running. The
- * legacy long sentinel is still accepted so already-persisted historical rows
- * resolve correctly.
+ * (`"Awaiting your decision: <…>"`, `attach_blocked`), the wait for a usage
+ * limit (`"Waiting until <…>"`, `attach_waiting`) or what a sub-agent that has
+ * replied left running (`"Still running behind its reply: <…>"`,
+ * `attach_held`) — and what follows it, often child-controlled text, we
+ * deliberately never match against. Anchoring to the full first line plus a
+ * known second-line prefix, instead of prefix-matching arbitrary output, is
+ * what keeps a *completed* result whose text merely starts with "Running. …"
+ * from being misread as still-running. The legacy long sentinel is still
+ * accepted so already-persisted historical rows resolve correctly.
  */
 const RUNNING_MARKER = "running."
 const RUNNING_REPLY_LINE_PREFIX = "latest sub-agent reply:"
 const RUNNING_BLOCKED_LINE_PREFIX = "awaiting your decision:"
 const RUNNING_WAITING_LINE_PREFIX = "waiting until "
+const RUNNING_HELD_LINE_PREFIX = "still running behind its reply:"
 const LEGACY_RUNNING_SENTINEL = "sub-agent is still running in the background."
 
 function textRunningStatus(text: string | null): TaskStatus | null {
@@ -134,7 +136,8 @@ function textRunningStatus(text: string | null): TaskStatus | null {
   const secondLine = normalized.slice(newlineIdx + 1).trimStart()
   return secondLine.startsWith(RUNNING_REPLY_LINE_PREFIX) ||
     secondLine.startsWith(RUNNING_BLOCKED_LINE_PREFIX) ||
-    secondLine.startsWith(RUNNING_WAITING_LINE_PREFIX)
+    secondLine.startsWith(RUNNING_WAITING_LINE_PREFIX) ||
+    secondLine.startsWith(RUNNING_HELD_LINE_PREFIX)
     ? "running"
     : null
 }

@@ -477,12 +477,19 @@ impl DelegationListener {
                 let status_fut = self.process_status(req);
                 tokio::pin!(status_fut);
                 let mut probe = [0u8; 1];
-                let reports = tokio::select! {
+                let (reports, claim) = tokio::select! {
                     biased;
-                    reports = &mut status_fut => reports,
+                    answer = &mut status_fut => answer,
                     _ = conn.read(&mut probe) => return Ok(()),
                 };
-                reports_response(reports)?
+                let written = match reports_response(reports) {
+                    Ok(resp) => write_frame(conn, &resp).await,
+                    Err(e) => Err(e),
+                };
+                if let Some(claim) = claim.filter(|_| written.is_err()) {
+                    self.broker.untell_early_replies(claim).await;
+                }
+                return written;
             }
             BrokerMessage::CancelTask(req) => report_response(self.process_cancel_task(req).await)?,
             BrokerMessage::ResumeTask(req) => report_response(self.process_resume_task(req).await)?,
@@ -823,10 +830,16 @@ impl DelegationListener {
     /// [`STATUS_WAIT_MAX_MS`]). Backs the `get_delegation_status` tool. Returns
     /// one report per requested id, in request order. An invalid token reports
     /// `Unknown` for each id — the caller can't usefully distinguish it from a
-    /// genuinely unknown task, and we don't leak which.
-    async fn process_status(&self, req: BrokerStatusRequest) -> Vec<DelegationTaskReport> {
+    /// genuinely unknown task, and we don't leak which. The second value is what
+    /// the broker has to get back when the reports can't be delivered
+    /// ([`DelegationBroker::untell_early_replies`]).
+    async fn process_status(
+        &self,
+        req: BrokerStatusRequest,
+    ) -> (Vec<DelegationTaskReport>, Option<u64>) {
         let Some(entry) = self.tokens.lookup(&req.token).await else {
-            return req.task_ids.iter().map(|id| unknown_report(id)).collect();
+            let reports = req.task_ids.iter().map(|id| unknown_report(id)).collect();
+            return (reports, None);
         };
         // Identity-less hosts (Cursor) announce this MCP call as a generic
         // "MCP: tool" and never upgrade it on the wire — the companion
@@ -867,7 +880,7 @@ impl DelegationListener {
             Some(ms) => StatusWait::Bounded(ms.min(STATUS_WAIT_MAX_MS)),
         };
         self.broker
-            .get_tasks_status(
+            .answer_status(
                 &entry.parent_connection_id,
                 parent_conversation_id,
                 &req.task_ids,
@@ -968,9 +981,10 @@ impl DelegationListener {
     /// The message rides the child's own live-feedback channel, headed by
     /// [`PARENT_STEER_HEAD`] so the child can tell it from its user's words,
     /// and the answer says how far it got: into the running turn, or queued
-    /// for the child's next `check_user_feedback`. A task with no turn to take
-    /// it is refused, never queued elsewhere — nothing interrupts the child to
-    /// make room.
+    /// for the child's next `check_user_feedback`. A child whose turn is over
+    /// while work of it still runs starts another with it. Any other with no
+    /// turn to take it is refused, never queued elsewhere — nothing interrupts
+    /// the child to make room.
     async fn process_steer_task(&self, req: BrokerSteerTaskRequest) -> DelegationTaskReport {
         let Some(entry) = self.tokens.lookup(&req.token).await else {
             return unknown_report(&req.task_id);
@@ -1029,22 +1043,35 @@ impl DelegationListener {
         // at a time keeps it with the message.
         let text = format!("{PARENT_STEER_HEAD} {message}");
         let mut report = report;
-        match self
+        let mut taken = self
             .feedback
-            .steer_delegated_child(&child_connection_id, text)
+            .steer_delegated_child(&child_connection_id, text.clone())
             .await
-        {
-            Ok(item) => {
-                let how = match item.status {
-                    FeedbackStatus::Pending => {
+            .map(Some);
+        // A child that ended its turn but isn't done takes it as its next prompt.
+        if matches!(taken, Err(AcpError::NoActiveTurn | AcpError::FeedbackDisabled)) {
+            match self.broker.prompt_held_child(&req.task_id, text).await {
+                Some(Ok(())) => taken = Ok(None),
+                Some(Err(e)) => return not_steered_report(report, &format!("{e}.")),
+                None => {}
+            }
+        }
+        match taken {
+            Ok(note) => {
+                let how = match note.map(|note| note.status) {
+                    None => {
+                        "Sent as the sub-agent's next turn: it had ended the one before, with \
+                         work still running."
+                    }
+                    Some(FeedbackStatus::Pending) => {
                         "Queued: the sub-agent sees it the next time it calls \
                          check_user_feedback, which it may not do again before it finishes."
                     }
-                    FeedbackStatus::Sent => {
+                    Some(FeedbackStatus::Sent) => {
                         "Sent into the sub-agent's running turn; its agent confirms receipt \
                          only later."
                     }
-                    FeedbackStatus::Delivered | FeedbackStatus::Failed => {
+                    Some(FeedbackStatus::Delivered | FeedbackStatus::Failed) => {
                         "Delivered into the sub-agent's running turn."
                     }
                 };
@@ -2036,7 +2063,10 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::acp::scratch_dir::short_root;
-    use crate::acp::delegation::broker::{ConversationDepthLookup, DelegationConfig};
+    use crate::acp::delegation::broker::{
+        ChildResumeContext, ChildStatusLookup, ChildStatusRecord, ConversationDepthLookup,
+        DelegationConfig, ResumeAssistant,
+    };
     use crate::models::AgentType;
     use crate::acp::delegation::spawner::{
         mock::MockSpawner, ConnectionSpawner, ResumedSpawn, SpawnerError,
@@ -2377,6 +2407,41 @@ mod tests {
             })
             .await;
         broker
+    }
+
+    /// Resolves every call_id to one canceled child owned by conversation 1.
+    struct StubResumeLookup;
+
+    #[async_trait]
+    impl ChildStatusLookup for StubResumeLookup {
+        async fn find_by_call_id(&self, _call_id: &str) -> Option<ChildStatusRecord> {
+            None
+        }
+        async fn find_resume_context_by_call_id(
+            &self,
+            _call_id: &str,
+        ) -> Option<ChildResumeContext> {
+            Some(ChildResumeContext {
+                child_conversation_id: 42,
+                status: TaskStatus::Canceled,
+                agent_type: AgentType::Codex,
+                agent_instance: None,
+                parent_id: Some(1),
+                parent_tool_use_id: Some("pt-orig".into()),
+                external_id: Some("ext-1".into()),
+                folder_id: 7,
+                working_dir: Some("/work".into()),
+                title: Some("do x".into()),
+                assistant: ResumeAssistant::None,
+            })
+        }
+    }
+
+    /// [`make_broker`] whose children have a row ([`StubResumeLookup`]).
+    async fn make_broker_with_a_row(mock: Arc<MockSpawner>) -> Arc<DelegationBroker> {
+        let broker = make_broker(mock).await;
+        let lookup = Arc::new(StubResumeLookup) as Arc<dyn ChildStatusLookup>;
+        Arc::new(broker.as_ref().clone().with_status_lookup(lookup))
     }
 
     fn make_listener(
@@ -3062,9 +3127,18 @@ mod tests {
         feedback: Arc<StubFeedback>,
     ) -> (Arc<DelegationBroker>, Arc<DelegationListener>, String) {
         let mock = Arc::new(MockSpawner::new());
+        let broker = make_broker(mock.clone()).await;
+        steer_fixture_on(&mock, broker, feedback).await
+    }
+
+    /// [`steer_fixture`] on `broker`, which spawns with `mock`.
+    async fn steer_fixture_on(
+        mock: &MockSpawner,
+        broker: Arc<DelegationBroker>,
+        feedback: Arc<StubFeedback>,
+    ) -> (Arc<DelegationBroker>, Arc<DelegationListener>, String) {
         mock.queue_spawn(Ok("child-conn".into())).await;
         mock.queue_send(Ok(7)).await;
-        let broker = make_broker(mock.clone()).await;
         let tokens = Arc::new(TokenRegistry::default());
         for (token, parent) in [("tok", "parent-conn"), ("other-tok", "other-conn")] {
             tokens
@@ -3176,6 +3250,64 @@ mod tests {
         assert!(out["message"].as_str().unwrap().starts_with("Not delivered:"));
     }
 
+    /// A child whose turn is over, but not its work, starts another with it.
+    #[tokio::test]
+    async fn steer_task_starts_the_next_turn_of_a_child_that_has_replied() {
+        let mock = Arc::new(MockSpawner::new());
+        let broker = make_broker_with_a_row(mock.clone()).await;
+        let feedback = Arc::new(StubFeedback::default());
+        let (broker, listener, task_id) = steer_fixture_on(&mock, broker, feedback).await;
+        broker
+            .hold_call(&task_id, "child-conn", "The server is up.", chrono::Utc::now())
+            .await
+            .expect("the task runs");
+
+        // The connection may refuse it.
+        mock.queue_resume_send(Err(SpawnerError::Send("busy".into()))).await;
+        let out = steer_over_listener(listener.clone(), "tok", &task_id, "stop it").await;
+        assert_eq!(out["error_code"], crate::acp::delegation::broker::NOT_STEERED_CODE);
+        let message = out["message"].as_str().unwrap();
+        assert!(message.starts_with("Not delivered:") && message.contains("busy"), "{message}");
+
+        mock.queue_resume_send(Ok(())).await;
+        let out = steer_over_listener(listener, "tok", &task_id, "stop it").await;
+        assert_eq!(out["status"], "running");
+        assert!(out["error_code"].is_null());
+        let message = out["message"].as_str().unwrap();
+        assert!(message.starts_with("Sent as the sub-agent's next turn"), "{message}");
+        let sends = mock.resume_send_args.lock().await;
+        assert_eq!(sends[1].conn_id, "child-conn");
+        assert_eq!(sends[1].prompt, format!("{PARENT_STEER_HEAD} stop it"));
+    }
+
+    /// A reply in an answer nobody was there to take is told once more.
+    #[tokio::test]
+    async fn a_reply_that_was_not_delivered_is_told_again() {
+        let feedback = Arc::new(StubFeedback::default());
+        let (broker, listener, task_id) = steer_fixture(feedback).await;
+        broker
+            .hold_call(&task_id, "child-conn", "The server is up.", chrono::Utc::now())
+            .await
+            .expect("the task runs");
+        let (mut client, mut server) = duplex(8 * 1024);
+        let status = BrokerMessage::Status(BrokerStatusRequest {
+            token: "tok".into(),
+            task_ids: vec![task_id.clone()],
+            wait_ms: None,
+        });
+        write_frame(&mut client, &status).await.unwrap();
+        drop(client);
+        assert!(listener.serve_one(&mut server).await.is_err());
+
+        for told in [true, false] {
+            let report = broker
+                .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+                .await;
+            let message = report.message.unwrap();
+            assert_eq!(message.contains("The server is up."), told, "{message}");
+        }
+    }
+
     #[tokio::test]
     async fn steer_task_refuses_a_canceled_task_without_touching_the_child() {
         let feedback = Arc::new(StubFeedback::default());
@@ -3285,56 +3417,10 @@ mod tests {
     /// and acks Running under the unchanged task id.
     #[tokio::test]
     async fn resume_task_round_trip_resumes_interrupted_child() {
-        use crate::acp::delegation::broker::{ChildResumeContext, ChildStatusLookup};
-        use crate::acp::delegation::types::TaskStatus as Ts;
-
-        /// Minimal resume-context stub: every call_id resolves to one canceled
-        /// child owned by conversation 1.
-        struct StubResumeLookup;
-        #[async_trait]
-        impl ChildStatusLookup for StubResumeLookup {
-            async fn find_by_call_id(
-                &self,
-                _call_id: &str,
-            ) -> Option<crate::acp::delegation::broker::ChildStatusRecord> {
-                None
-            }
-            async fn find_resume_context_by_call_id(
-                &self,
-                _call_id: &str,
-            ) -> Option<ChildResumeContext> {
-                Some(ChildResumeContext {
-                    child_conversation_id: 42,
-                    status: Ts::Canceled,
-                    agent_type: AgentType::Codex,
-                    agent_instance: None,
-                    parent_id: Some(1),
-                    parent_tool_use_id: Some("pt-orig".into()),
-                    external_id: Some("ext-1".into()),
-                    folder_id: 7,
-                    working_dir: Some("/work".into()),
-                    title: Some("do x".into()),
-                    assistant: crate::acp::delegation::broker::ResumeAssistant::None,
-                })
-            }
-        }
-
         let mock = Arc::new(MockSpawner::new());
         mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-conn-2"))).await;
         mock.queue_resume_send(Ok(())).await;
-        let broker = Arc::new(
-            DelegationBroker::new(
-                mock.clone() as Arc<dyn ConnectionSpawner>,
-                Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-            )
-            .with_status_lookup(Arc::new(StubResumeLookup)),
-        );
-        broker
-            .set_config(DelegationConfig {
-                enabled: true,
-                ..DelegationConfig::default()
-            })
-            .await;
+        let broker = make_broker_with_a_row(mock.clone()).await;
         let tokens = Arc::new(TokenRegistry::default());
         tokens
             .register(

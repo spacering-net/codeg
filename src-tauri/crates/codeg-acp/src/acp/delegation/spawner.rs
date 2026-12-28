@@ -248,8 +248,9 @@ pub mod mock {
         /// Conversation ids `has_live_connection_for_conversation` answers
         /// `true` for. Empty (default) = no live child connections.
         pub live_conversations: Mutex<Vec<i32>>,
-        /// When set, `send_prompt_linked_for_delegation` awaits this receiver
-        /// before returning — lets a test hold `handle_request` in the window
+        /// When set, `send_prompt_linked_for_delegation` and
+        /// `send_resume_prompt` await this receiver before returning — lets a
+        /// test hold `handle_request` in the window
         /// AFTER it has reserved the child (post-spawn) but BEFORE it parks the
         /// pending entry, so a racing terminal event can be exercised
         /// deterministically. `None` (default) = no gate, return immediately.
@@ -316,8 +317,8 @@ pub mod mock {
             self.send_results.lock().await.push_back(r);
         }
 
-        /// Install a one-shot gate that holds the next
-        /// `send_prompt_linked_for_delegation` until the returned sender fires.
+        /// Install a one-shot gate that holds the next prompt, a first or a
+        /// resumed one, until the returned sender fires.
         /// Used to deterministically pin `handle_request` in the
         /// reserve→park window. See [`MockSpawner::send_gate`].
         pub async fn install_send_gate(&self) -> tokio::sync::oneshot::Sender<()> {
@@ -507,6 +508,10 @@ pub mod mock {
                 child_conversation_id,
                 brief,
             });
+            let gate = self.send_gate.lock().await.take();
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             self.resume_send_results
                 .lock()
                 .await

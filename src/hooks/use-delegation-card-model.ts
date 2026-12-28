@@ -8,10 +8,11 @@
  *   delegation and resumed-delegation rows and the top-right
  *   `SubAgentOverlay`, so they never disagree on what a sub-agent is doing.
  *
- * Pure parsing lives in `@/lib/delegation-card`; this hook adds the three
+ * Pure parsing lives in `@/lib/delegation-card`; this hook adds the four
  * React-state reads it can't do on its own: the live binding
  * (`useDelegatedSubSession`), whether the child connection is parked on a
- * decision (so the card can badge "waiting"), and until when a usage limit
+ * decision (so the card can badge "waiting"), whether it has replied and only
+ * a command it started still runs ("replied"), and until when a usage limit
  * holds the child.
  */
 
@@ -22,7 +23,11 @@ import type { ToolCallState } from "@/lib/adapters/ai-elements-adapter"
 import { useOptionalDelegation } from "@/contexts/delegation-context"
 import { useDelegatedSubSession } from "@/hooks/use-delegated-sub-session"
 import { usePausedUntil } from "@/hooks/use-paused-until"
-import { selectOpenRequests } from "@/stores/conversation-runtime/selectors"
+import {
+  selectOpenRequests,
+  selectTimelineView,
+} from "@/stores/conversation-runtime/selectors"
+import type { ConversationRuntimeState } from "@/stores/conversation-runtime/shape"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
 import {
   isAffirmedResume,
@@ -35,6 +40,7 @@ import {
   type ParsedToolOutput,
 } from "@/lib/delegation-card"
 import { taskEnding, type StatusReport } from "@/lib/delegation-status"
+import { transcriptBackgroundTasks } from "@/lib/live-runs"
 
 /** The raw inputs a `delegate_to_agent` tool call carries — what the
  *  delegation row reads off its call, and the shape `SubAgentOverlay`
@@ -98,6 +104,22 @@ export interface DelegationCardModel {
   /** False when there's no live binding and the input parsed to neither an
    *  agent type nor a task — nothing useful to draw. Callers render null. */
   hasModel: boolean
+}
+
+/** Whether a conversation's agent has ended its turn while a command it
+ *  started still runs. */
+function commandOutlivesReply(
+  runtime: ConversationRuntimeState,
+  conversationId: number
+): boolean {
+  const transcript = runtime.byConversationId.get(conversationId)?.transcript
+  // A history's open item says nothing about now.
+  if (!transcript || transcript.connectionId === null) return false
+  const last = transcript.turns[transcript.turns.length - 1]
+  if (last?.stop_reason !== "end_turn") return false
+  return transcriptBackgroundTasks(
+    selectTimelineView(runtime, conversationId)
+  ).some((task) => task.task_type === "shell" || task.task_type === "monitor")
 }
 
 export function useDelegationCardModel(
@@ -252,6 +274,13 @@ export function useDelegationCardModel(
     resolved === "ok" || resolved === "waiting" ? null : childConversationId
   )
   const status = pausedUntil ? "running" : resolved
+  const replied = useConversationRuntimeStore(
+    (runtime) =>
+      status === "running" &&
+      !pausedUntil &&
+      childConversationId != null &&
+      commandOutlivesReply(runtime, childConversationId)
+  )
   // What is read back from the saved conversation names the child but not the
   // connection it runs on; while it runs, its live binding does. Its status is
   // not taken from there: a binding whose end was missed stays running.
@@ -287,7 +316,7 @@ export function useDelegationCardModel(
     task: parsed.task ?? binding?.task ?? parsedMeta?.task ?? null,
     taskId:
       taskId ?? taskIdHint ?? binding?.taskId ?? parsedMeta?.taskId ?? null,
-    status,
+    status: replied ? "replied" : status,
     errorCode,
     pausedUntil,
     childConversationId,
