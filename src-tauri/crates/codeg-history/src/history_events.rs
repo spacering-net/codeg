@@ -66,8 +66,9 @@
 //! [`ConvertHooks::agent_turn`] says the agent started it (`TurnOrigin::Agent`,
 //! with or without a user item), or [`ConvertHooks::prompt_turn`] says it is
 //! the user's act all the same (a command they ran: a prompt turn holding only
-//! its tool call). Any other message, and a user message whose
-//! parts all have no ID (`[Request interrupted by user]`), stays in the turn
+//! its tool call). Any other message, a user message whose
+//! parts all have no ID (`[Request interrupted by user]`), and one
+//! [`ConvertHooks::joins_turn`] knows for a steer, stays in the turn
 //! before it. Items before the first such message go into a leading turn,
 //! ordinal 0, with no opener. Each turn ends `end_turn` unless
 //! [`ConvertHooks::turn_end`] knows better (an error the agent never
@@ -194,6 +195,12 @@ pub trait ConvertHooks {
     /// Whether a user-role message without text or images still opens a
     /// prompt turn (a command the user ran, recorded as a tool call).
     fn prompt_turn(&self, _message: &UnifiedMessage) -> bool {
+        false
+    }
+
+    /// Whether a user-role message was handed to the agent in the turn before
+    /// it, and so opens none.
+    fn joins_turn(&self, _message: &UnifiedMessage) -> bool {
         false
     }
 }
@@ -365,7 +372,8 @@ impl<'a> Builder<'a> {
         let mut user_item: Option<(usize, Item)> = None;
         if user {
             let agent = self.hooks.agent_turn(message);
-            let turn_ordinal = self.turns.len();
+            let joins = !self.turns.is_empty() && self.hooks.joins_turn(message);
+            let turn_ordinal = self.turns.len() - usize::from(joins);
             let mut first: Option<(ItemId, usize)> = None;
             let mut content = Vec::new();
             for (block_index, block) in message.content.iter().enumerate() {
@@ -385,7 +393,7 @@ impl<'a> Builder<'a> {
                     content.push(part);
                 }
             }
-            if agent || first.is_some() || self.hooks.prompt_turn(message) {
+            if !joins && (agent || first.is_some() || self.hooks.prompt_turn(message)) {
                 let origin = if agent {
                     TurnOrigin::Agent
                 } else {

@@ -31,7 +31,7 @@
 
 <table>
   <tr>
-    <td width="50%" valign="top">🧩 <strong>One interface for every agent</strong><br/>Twenty agents built in, and any ACP agent can join — all rendered as the same structured conversation, not a terminal.</td>
+    <td width="50%" valign="top">🧩 <strong>One interface for every agent</strong><br/>Twenty-one agents built in, and any ACP agent can join — all rendered as the same structured conversation, not a terminal.</td>
     <td width="50%" valign="top">🔎 <strong>Sessions that travel</strong><br/>Import, search, and resume the history every agent keeps on disk, then hand it to a different agent.</td>
   </tr>
   <tr>
@@ -67,7 +67,7 @@ Assistants with their own persona and memory. Chat with them or `@` them anywher
 
 ### One Interface for Every Agent
 
-Twenty agents, plus any ACP agent, in one rich chat with tool cards, live diffs, and interactive replies.
+Twenty-one agents, plus any ACP agent, in one rich chat with tool cards, live diffs, and interactive replies.
 
 [Docs →](https://docs.codeg.app/guide/supported-agents) · [Custom agents →](https://docs.codeg.app/guide/custom-agents) · [UI Render →](https://docs.codeg.app/guide/skills#cards-tables-and-charts-in-replies)
 
@@ -262,7 +262,7 @@ codeg-cli extension dev dist
 
 ## 🤖 Supported Agents
 
-Codeg runs Claude Code, Codex, and Pi through their own CLIs and every other agent over the [Agent Client Protocol](https://agentclientprotocol.com), so each one gets the same structured interface. Twenty come built in, and Codeg installs, pins, and updates most of them for you:
+Codeg runs Claude Code, Codex, and Pi through their own CLIs and every other agent over the [Agent Client Protocol](https://agentclientprotocol.com), so each one gets the same structured interface. Twenty-one come built in, and Codeg installs, pins, and updates most of them for you:
 
 <p>
   <a href="https://www.anthropic.com/claude-code"><kbd><img src="./docs/images/agents/claude-code.svg" alt="" width="16" valign="middle" /> Claude Code</kbd></a> &nbsp;
@@ -285,6 +285,7 @@ Codeg runs Claude Code, Codex, and Pi through their own CLIs and every other age
   <a href="./docs/agents/zcode.md"><kbd><img src="./docs/images/agents/zcode.svg" alt="" width="16" valign="middle" /> ZCode</kbd></a> &nbsp;
   <a href="https://docs.trae.cn/cli_about-trae-code-cli-2"><kbd><img src="./docs/images/agents/trae.svg" alt="" width="16" valign="middle" /> TRAE CLI</kbd></a> &nbsp;
   <a href="https://commandcode.ai"><kbd><img src="./docs/images/agents/command-code.svg" alt="" width="16" valign="middle" /> Command Code</kbd></a> &nbsp;
+  <a href="https://github.com/github/copilot-cli"><kbd><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/images/agents/github-copilot-dark.svg" /><img src="./docs/images/agents/github-copilot.svg" alt="" width="16" valign="middle" /></picture> GitHub Copilot</kbd></a> &nbsp;
   <a href="https://docs.codeg.app/guide/custom-agents"><kbd>+ any ACP agent</kbd></a>
 </p>
 

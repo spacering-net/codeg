@@ -11,6 +11,7 @@ mod claude;
 mod codebuddy;
 mod codex;
 mod connection_loop;
+mod copilot;
 mod cursor;
 mod errors;
 mod ext;

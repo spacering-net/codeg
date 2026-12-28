@@ -83,6 +83,8 @@ pub enum McpAppType {
     CommandCode,
     #[serde(rename = "minimax_code")]
     MiniMaxCode,
+    /// Serializes as `copilot`, matching `AgentType::as_wire`.
+    Copilot,
     /// Serializes as `pi`, matching `AgentType::as_wire`. Scan-only: codeg
     /// reads and round-trips the pi MCP EXTENSION's config, but pi is not an
     /// assignable target and gets no MCP over the ACP wire. See the pi section
@@ -100,7 +102,7 @@ pub enum McpAppType {
 /// server come back on the next refresh. Both used to keep their own hand-typed
 /// copy of this list; one shared constant plus [`tests::all_mcp_apps_is_exhaustive`]
 /// (which fails to compile when a variant is added) is what keeps them honest.
-pub const ALL_MCP_APPS: [McpAppType; 20] = [
+pub const ALL_MCP_APPS: [McpAppType; 21] = [
     McpAppType::ClaudeCode,
     McpAppType::Codex,
     McpAppType::Gemini,
@@ -121,6 +123,7 @@ pub const ALL_MCP_APPS: [McpAppType; 20] = [
     McpAppType::Trae,
     McpAppType::CommandCode,
     McpAppType::MiniMaxCode,
+    McpAppType::Copilot,
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -3515,7 +3518,7 @@ impl LocalMcpReader {
     }
 }
 
-fn local_mcp_readers() -> [LocalMcpReader; 20] {
+fn local_mcp_readers() -> [LocalMcpReader; 21] {
     [
         LocalMcpReader::new("Claude Code", McpAppType::ClaudeCode, read_claude_servers),
         LocalMcpReader::new("Codex", McpAppType::Codex, read_codex_servers),
@@ -3548,6 +3551,7 @@ fn local_mcp_readers() -> [LocalMcpReader; 20] {
             McpAppType::MiniMaxCode,
             read_minimax_code_servers,
         ),
+        LocalMcpReader::new("GitHub Copilot", McpAppType::Copilot, read_copilot_servers),
         // Scan-only, so it reads last: the merge below is first-writer-wins,
         // and a pi entry that won would decide the transport every save of
         // that id is checked against — dropping an assignable agent that
@@ -3715,6 +3719,7 @@ fn upsert_server_for_app(app: McpAppType, id: &str, spec: &Value) -> Result<(), 
         McpAppType::MiniMaxCode => {
             upsert_deepseek_server_at(&crate::acp::minimax_code::mcp_json_path(), id, spec)
         }
+        McpAppType::Copilot => upsert_copilot_server_at(&copilot_mcp_json_path(), id, spec),
     }
 }
 
@@ -4718,6 +4723,98 @@ fn remove_command_code_server_at(path: &Path, id: &str) -> Result<bool, AppComma
         write_json_file(path, &root)?;
     }
     Ok(removed)
+}
+
+// ---------------------------------------------------------------------------
+// GitHub Copilot  (<COPILOT_HOME|~/.copilot>/mcp-config.json  →  `mcpServers`)
+//
+// The CLI's own file, shared with its terminal sessions, which `copilot --acp`
+// loads itself: `Copilot` is on the ACP forward skip list. An entry is Claude
+// Code's shape, except that a stdio server's `type` is usually `local` (what
+// the docs show; `stdio` is accepted for compatibility), and carries fields of
+// Copilot's own (`tools`, `timeout`, …), which a save keeps and the scan leaves
+// out, so they never reach another agent's file. The CLI records a disabled
+// server in its settings, not on the entry.
+// ---------------------------------------------------------------------------
+
+/// The fields of a Copilot entry that say what the server is.
+const COPILOT_MCP_KEYS: &[&str] = &["type", "command", "args", "env", "url", "headers"];
+
+fn copilot_mcp_json_path() -> PathBuf {
+    crate::parsers::copilot::resolve_copilot_home_dir().join("mcp-config.json")
+}
+
+fn read_copilot_servers() -> Result<BTreeMap<String, Value>, AppCommandError> {
+    read_copilot_servers_at(&copilot_mcp_json_path())
+}
+
+fn copilot_entry_to_canonical(spec: &Value, id: &str) -> Result<Value, AppCommandError> {
+    let source = format!("GitHub Copilot config '{id}'");
+    let Some(obj) = spec.as_object() else {
+        return canonicalize_spec(spec, &source);
+    };
+    let mut obj = obj.clone();
+    obj.retain(|key, _| COPILOT_MCP_KEYS.contains(&key.as_str()));
+    if obj.get("type").and_then(Value::as_str) == Some("local") {
+        obj.insert("type".to_string(), Value::String("stdio".to_string()));
+    }
+    canonicalize_spec(&Value::Object(obj), &source)
+}
+
+fn read_copilot_servers_at(path: &Path) -> Result<BTreeMap<String, Value>, AppCommandError> {
+    let root = read_json_file(path)?;
+    let mut out = BTreeMap::new();
+
+    let Some(servers) = root.get("mcpServers").and_then(Value::as_object) else {
+        return Ok(out);
+    };
+
+    for (id, spec) in servers {
+        match copilot_entry_to_canonical(spec, id) {
+            Ok(normalized) => {
+                out.insert(id.to_string(), normalized);
+            }
+            Err(err) => {
+                tracing::warn!(target: "codeg_lib::commands::mcp", "[MCP] skip invalid GitHub Copilot MCP entry id={id}: {err}");
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+/// A file of another shape than Copilot's is the user's to repair: it is left
+/// as it is.
+fn upsert_copilot_server_at(path: &Path, id: &str, spec: &Value) -> Result<(), AppCommandError> {
+    let mut root = read_json_file(path)?;
+    let mut canonical = canonicalize_spec(spec, "GitHub Copilot write")?;
+    if let Some(entry) = canonical.as_object_mut() {
+        entry.retain(|key, _| COPILOT_MCP_KEYS.contains(&key.as_str()));
+    }
+
+    let obj = root.as_object_mut().ok_or_else(|| {
+        mcp_configuration_invalid(format!("invalid JSON root in {}", path.display()))
+    })?;
+    let map = obj
+        .entry("mcpServers")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| {
+            mcp_configuration_invalid(format!("invalid mcpServers in {}", path.display()))
+        })?;
+    if let (Some(entry), Some(existing)) = (
+        canonical.as_object_mut(),
+        map.get(id).and_then(Value::as_object),
+    ) {
+        for (key, value) in existing {
+            if !COPILOT_MCP_KEYS.contains(&key.as_str()) {
+                entry.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    map.insert(id.to_string(), canonical);
+
+    write_json_file(path, &root)
 }
 
 // ---------------------------------------------------------------------------
@@ -5790,6 +5887,8 @@ fn remove_server_for_app(app: McpAppType, id: &str) -> Result<bool, AppCommandEr
         McpAppType::MiniMaxCode => {
             remove_deepseek_server_at(&crate::acp::minimax_code::mcp_json_path(), id)
         }
+        // The same `mcpServers` object in a JSON file of the agent's own.
+        McpAppType::Copilot => remove_command_code_server_at(&copilot_mcp_json_path(), id),
     }
 }
 
@@ -9537,7 +9636,8 @@ mod tests {
                 | McpAppType::ZCode
                 | McpAppType::Trae
                 | McpAppType::CommandCode
-                | McpAppType::MiniMaxCode => {}
+                | McpAppType::MiniMaxCode
+                | McpAppType::Copilot => {}
             }
         }
 
@@ -9597,6 +9697,7 @@ mod tests {
             (McpAppType::Trae, AgentType::Trae),
             (McpAppType::CommandCode, AgentType::CommandCode),
             (McpAppType::MiniMaxCode, AgentType::MiniMaxCode),
+            (McpAppType::Copilot, AgentType::Copilot),
         ] {
             let wire = serde_json::to_value(app).expect("serialize app type");
             assert_eq!(
@@ -9882,6 +9983,92 @@ mod tests {
         let after = read_trae_servers_at(&path).expect("read after remove");
         assert_eq!(after.len(), 2);
         assert!(after.contains_key("remote") && after.contains_key("http-one"));
+    }
+
+    #[test]
+    fn copilot_mcp_config_keeps_copilots_own_fields_and_lends_them_to_nobody() {
+        // As the docs write a server down, and as `copilot mcp add` does.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mcp-config.json");
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "playwright": {
+                        "type": "local",
+                        "command": "npx",
+                        "args": ["@playwright/mcp@latest"],
+                        "env": {},
+                        "tools": ["browser_click"],
+                        "timeout": 30000
+                    },
+                    "context7": {
+                        "type": "http",
+                        "url": "https://mcp.context7.com/mcp",
+                        "headers": {"X-Key": "v"},
+                        "tools": ["*"]
+                    }
+                }
+            }))
+            .expect("json"),
+        )
+        .expect("write");
+
+        let read = read_copilot_servers_at(&path).expect("read");
+        assert_eq!(read["playwright"]["type"], "stdio");
+        assert_eq!(read["playwright"]["command"], "npx");
+        assert_eq!(read["context7"]["type"], "http");
+        for spec in read.values() {
+            assert!(spec.get("tools").is_none(), "{spec}");
+            assert!(spec.get("timeout").is_none(), "{spec}");
+        }
+
+        upsert_copilot_server_at(
+            &path,
+            "playwright",
+            &json!({"type": "stdio", "command": "npx", "args": ["@playwright/mcp@1"]}),
+        )
+        .expect("upsert");
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("file")).expect("json");
+        assert_eq!(
+            saved["mcpServers"]["playwright"],
+            json!({
+                "type": "stdio",
+                "command": "npx",
+                "args": ["@playwright/mcp@1"],
+                "tools": ["browser_click"],
+                "timeout": 30000
+            })
+        );
+        assert_eq!(saved["mcpServers"]["context7"]["tools"], json!(["*"]));
+    }
+
+    #[test]
+    fn a_copilot_mcp_file_of_another_shape_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mcp-config.json");
+        let server = json!({"type": "stdio", "command": "npx"});
+        for content in [
+            r#"["playwright"]"#,
+            r#"{"mcpServers": ["playwright"], "other": 1}"#,
+            r#"{"mcpServers": null}"#,
+            "{not json",
+        ] {
+            std::fs::write(&path, content).expect("write");
+            upsert_copilot_server_at(&path, "fs", &server).expect_err(content);
+            assert!(!matches!(
+                remove_command_code_server_at(&path, "playwright"),
+                Ok(true)
+            ));
+            assert_eq!(std::fs::read_to_string(&path).expect("file"), content);
+        }
+        // Nothing in it, or nothing of MCP yet.
+        for content in ["", r#"{"other": 1}"#] {
+            std::fs::write(&path, content).expect("write");
+            upsert_copilot_server_at(&path, "fs", &server).expect("upsert");
+            assert!(read_copilot_servers_at(&path).expect("read").contains_key("fs"));
+        }
     }
 
     #[test]

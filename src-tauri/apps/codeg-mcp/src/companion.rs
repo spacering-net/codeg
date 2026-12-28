@@ -5085,6 +5085,7 @@ mod tests {
         assert!(agents.iter().any(|a| a == "trae"));
         assert!(agents.iter().any(|a| a == "command_code"));
         assert!(agents.iter().any(|a| a == "minimax_code"));
+        assert!(agents.iter().any(|a| a == "copilot"));
         for agent in codeg_protocol::models::agent::BUILTIN_AGENT_TYPES {
             assert!(agents
                 .iter()
@@ -5218,6 +5219,7 @@ mod tests {
         assert_eq!(agents[17], "trae");
         assert_eq!(agents[18], "command_code");
         assert_eq!(agents[19], "minimax_code");
+        assert_eq!(agents[20], "copilot");
     }
 
     /// `delegate_to_agent`'s `agent_type` property after a `tools/list` on `ctx`.

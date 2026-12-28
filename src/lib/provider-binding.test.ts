@@ -53,7 +53,9 @@ describe("provider binding table", () => {
       ].every(acceptsProvider)
     ).toBe(true)
     expect(
-      ["minimax_code", "cursor", "cline", "custom:x"].some(acceptsProvider)
+      ["minimax_code", "copilot", "cursor", "cline", "custom:x"].some(
+        acceptsProvider
+      )
     ).toBe(false)
     expect(agentsTalking("anthropic_messages")).toEqual([
       "claude_code",

@@ -93,14 +93,20 @@ impl HoldTiming {
 /// starts a turn for every `<task-notification>`, and so does the native
 /// Antigravity CLI (the legacy 1.5.0 adapter has no task store, so its
 /// connections never count background work and never hold); Grok starts turns
-/// of its own on its idle loop; Codex starts one for a sub-agent's end, and the
+/// of its own on its idle loop, and Copilot one for a background command's or
+/// sub-agent's end; Codex starts one for a sub-agent's end, and the
 /// driver has it start one for a command's (`drivers/codex/ended.rs`). The
 /// others wait to be prompted — keeping their connection up would only keep
 /// the run from settling, with nobody left to read what the work produced.
+/// A custom agent is as the built-in one whose CLI it launches.
 pub fn agent_resumes_after_background_work(agent_type: AgentType) -> bool {
     matches!(
-        agent_type,
-        AgentType::ClaudeCode | AgentType::Codex | AgentType::Grok | AgentType::Antigravity
+        crate::acp::agent_family::builtin_family(agent_type),
+        AgentType::ClaudeCode
+            | AgentType::Codex
+            | AgentType::Grok
+            | AgentType::Antigravity
+            | AgentType::Copilot
     )
 }
 
@@ -624,6 +630,7 @@ mod tests {
             (AgentType::ClaudeCode, true),
             (AgentType::Grok, true),
             (AgentType::Antigravity, true),
+            (AgentType::Copilot, true),
             (AgentType::Codex, true),
             (AgentType::OpenCode, false),
         ] {
@@ -636,6 +643,44 @@ mod tests {
                 assert_eq!(probe.running, vec!["run b1".to_string()]);
             }
         }
+    }
+
+    /// Its turns end with work running as the built-in one's do.
+    #[test]
+    fn a_custom_agent_resumes_as_the_cli_it_launches_does() {
+        use crate::acp::custom_registry::{
+            hydrate, hydrate_test_guard, CustomAgentDef, CustomAgentSpec, CustomDistributionKind,
+            NpxSpec,
+        };
+        let def = |id: &str, cmd: &str| CustomAgentDef {
+            registry_id: id.to_string(),
+            name: id.to_string(),
+            description: String::new(),
+            version: String::new(),
+            distribution_kind: CustomDistributionKind::Npx,
+            spec: CustomAgentSpec {
+                npx: Some(NpxSpec {
+                    package: format!("{id}@1.0.0"),
+                    cmd: Some(cmd.to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            icon_url: None,
+            skills_shared_store: false,
+            skills_dir: None,
+            source: Default::default(),
+            version_probe: None,
+            supports_mcp: true,
+        };
+        let _guard = hydrate_test_guard();
+        let errors = hydrate(&[def("my-copilot", "copilot"), def("other", "other-cli")]);
+        assert!(errors.is_empty(), "{errors:?}");
+        for (id, resumes) in [("my-copilot", true), ("other", false)] {
+            let agent = AgentType::custom(id).unwrap();
+            assert_eq!(agent_resumes_after_background_work(agent), resumes, "{id}");
+        }
+        hydrate(&[]);
     }
 
     #[tokio::test]

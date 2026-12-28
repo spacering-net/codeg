@@ -461,6 +461,7 @@ pub fn agent_system_instructions_path(
         AgentType::Qoder => Some(home()?.join("AGENTS.md")),
         // Kiro's global instructions are steering files.
         AgentType::Kiro => Some(home()?.join("steering").join("AGENTS.md")),
+        AgentType::Copilot => Some(home()?.join("copilot-instructions.md")),
         // A Codex fork: same override precedence, in `TRAE_HOME`.
         AgentType::Trae => Some(codex_style_instructions_file(&home()?)),
         // `~/.commandcode` (`acp::command_code::command_code_home_dir`), under

@@ -164,8 +164,9 @@ export function collectLiveRuns<B extends LiveRunDelegationBinding>(
   }
   for (const task of input.backgroundTasks) {
     if (task.kind === "shell") {
-      // agy owns these commands itself. Its ACP server has no AIR task row
-      // or AIR stop method. Other agents already list their shells via AIR.
+      // agy and GitHub Copilot own these commands themselves. Their ACP
+      // servers have no AIR task row or AIR stop method. Other agents already
+      // list their shells via AIR.
       if (
         input.nativeShellTasks &&
         !tasks.some((row) => row.task_id === task.task_id)

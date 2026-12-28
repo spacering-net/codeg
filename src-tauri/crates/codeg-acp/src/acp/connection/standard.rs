@@ -915,6 +915,17 @@ impl Tokens {
         })
     }
 
+    fn of(usage: &Usage) -> Self {
+        Self {
+            total: usage.total_tokens,
+            input: usage.input_tokens,
+            output: usage.output_tokens,
+            thought: usage.thought_tokens.unwrap_or(0),
+            cached_read: usage.cached_read_tokens.unwrap_or(0),
+            cached_write: usage.cached_write_tokens.unwrap_or(0),
+        }
+    }
+
     fn zip(self, other: Self, with: impl Fn(u64, u64) -> u64) -> Self {
         Self {
             total: with(self.total, other.total),
@@ -1007,6 +1018,22 @@ impl TokenLedger {
             };
         }
         false
+    }
+
+    /// The answer to a prompt from an agent whose `usage` there is what its
+    /// process has spent so far
+    /// ([`process_total`](crate::acp::reported_usage::process_total)). That
+    /// starts at zero with the connection, on a resumed session too. An answer
+    /// that says less than one before it was only read later.
+    pub(super) fn observe_process_total(&mut self, usage: Option<&Usage>) {
+        let Some(total) = usage.map(Tokens::of) else {
+            return;
+        };
+        let accounted = *self.accounted.get_or_insert_with(Tokens::default);
+        let known = self.cumulative.map_or(accounted.total, |known| known.total);
+        if total.total > known {
+            self.cumulative = Some(total);
+        }
     }
 
     /// A prompt goes out. Calls reported between turns belong to neither.

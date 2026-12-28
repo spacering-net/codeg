@@ -145,6 +145,13 @@ fn client_capabilities_gate_per_agent() {
     assert!(minimax["elicitation"]["form"].is_object(), "{minimax}");
     assert!(minimax["elicitation"].get("url").is_none());
 
+    // GitHub Copilot: its own `_meta` alone, which asks for the events around
+    // a reply.
+    let copilot = caps_of(AgentType::Copilot);
+    assert!(copilot["_meta"]["github.com/copilot"]["events"].is_array(), "{copilot}");
+    assert!(copilot.get("elicitation").is_none());
+    assert!(copilot.get("session").is_none());
+
     // Cursor: parameterized model picker only (no elicitation / AIR).
     let cursor = caps_of(AgentType::Cursor);
     assert_eq!(

@@ -324,7 +324,7 @@ impl ItemMapper {
         };
         // Where ids aren't unique by themselves, one that isn't known may be
         // one that was let go.
-        let again = again || (self.past_calls.forgot() && !self.has_id_scheme());
+        let again = again || (self.past_calls.forgot() && !self.has_unique_calls());
         if again && self.turn.is_some() {
             ItemId::new(format!("{id}@{}", self.turns))
         } else {

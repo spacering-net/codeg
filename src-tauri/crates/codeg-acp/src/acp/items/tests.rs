@@ -623,6 +623,36 @@ fn an_opencode_message_has_one_text_item() {
     assert_eq!(live.texts(), ["héllo wörld!"]);
 }
 
+/// What GitHub Copilot's log calls a reply and a call is what they are called
+/// live, a sub-agent's among them.
+#[test]
+fn a_copilot_reply_has_the_id_its_log_gives_it() {
+    let mut live = Live::in_turn(AgentType::Copilot);
+    let launch = json!({"subagent_type": "explore", "prompt": "look"});
+    live.send_all([
+        chunk_of(thought("Hm."), "m1", None),
+        chunk_of(text("Look"), "m1", None),
+        chunk_of(text("ing."), "m1", None),
+        tool("c1", "agent", "other", "pending", json!({ "input": launch })),
+        chunk_of(text("Found it."), "m2", Some("c1")),
+        update("c1", json!({"status": "completed", "output": "Found it."})),
+        chunk_of(text("Done."), "m3", None),
+    ]);
+    live.assert_same();
+    let ids: Vec<&ItemId> = live.transcript.items().map(|item| &item.id).collect();
+    let prose = |message, reasoning| CopilotIds::prose("seg", SESSION, message, reasoning);
+    for id in [
+        prose("m1", true),
+        prose("m1", false),
+        CopilotIds::call("seg", SESSION, "c1"),
+        prose("m2", false),
+        prose("m3", false),
+    ] {
+        assert!(ids.contains(&&id), "{id} is not in {ids:?}");
+    }
+    assert_eq!(live.texts(), ["Looking.", "Done."]);
+}
+
 /// The failure account agy streams as reply text goes when the turn is
 /// continued past it, and the continued reply reads on.
 #[test]
@@ -1805,6 +1835,24 @@ fn finished_work_is_kept_up_to_a_cap() {
     assert_eq!(live.mapper.past_calls.len(), recent::KEPT);
     assert!(live.mapper.past_calls.contains("r0"));
     assert!(!live.mapper.past_calls.contains("first"));
+}
+
+/// Copilot's calls keep the ids history has, however many came before.
+#[test]
+fn a_copilot_call_has_its_own_id_in_a_long_session() {
+    let ls = |id: &str| {
+        tool(id, "ls", "execute", "completed", json!({"input": {"command": "ls"}}))
+    };
+    let mut live = Live::in_turn(AgentType::Copilot);
+    for n in 0..=recent::KEPT {
+        live.send(ls(&format!("n{n}")));
+    }
+    live.end("end_turn");
+    live.begin("t2");
+    assert!(live.mapper.past_calls.forgot());
+    live.send(ls("c1"));
+    let id = CopilotIds::call("seg", SESSION, "c1");
+    assert!(live.transcript.item(&id).is_some());
 }
 
 /// A sub-agent nobody listed as running reports after the next turn began:

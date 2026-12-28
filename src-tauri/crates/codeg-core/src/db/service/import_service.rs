@@ -17,7 +17,7 @@ use crate::models::{AgentType, ConversationSummary, ImportResult};
 use crate::parsers::{build_agent_parser, path_eq_for_matching, AgentEnv, AgentEnvs, AgentParser};
 
 /// Every locally-parsable agent, in the canonical parser order.
-const ALL_PARSER_AGENTS: [AgentType; 20] = [
+const ALL_PARSER_AGENTS: [AgentType; 21] = [
     AgentType::ClaudeCode,
     AgentType::Codex,
     AgentType::OpenCode,
@@ -44,6 +44,7 @@ const ALL_PARSER_AGENTS: [AgentType; 20] = [
     AgentType::CommandCode,
     // Codeg-owned ACP history only; no import of MiniMax Code CLI sessions.
     AgentType::MiniMaxCode,
+    AgentType::Copilot,
 ];
 
 fn build_parser(agent_type: AgentType, env: &AgentEnv) -> Box<dyn AgentParser> {
@@ -163,13 +164,13 @@ pub enum DeletedPolicy {
 /// legacy per-folder import's contract, so its public command still surfaces DB
 /// failures rather than silently returning `0/0/0`. The batch importer uses the
 /// resilient [`import_summaries_resilient`] instead. `counted_elsewhere` is
-/// [`claude_sessions_counted_elsewhere`] for this import.
+/// [`sessions_counted_elsewhere`] for this import.
 pub async fn import_summaries(
     conn: &DatabaseConnection,
     folder_id: i32,
     items: &[(AgentType, ConversationSummary)],
     deleted: DeletedPolicy,
-    counted_elsewhere: &HashSet<String>,
+    counted_elsewhere: &HashSet<(AgentType, String)>,
 ) -> Result<(ImportResult, Vec<i32>), DbError> {
     let rules = ImportRules::load(conn).await?;
     let mut imported = 0u32;
@@ -216,7 +217,7 @@ pub async fn import_summaries_resilient(
     folder_id: i32,
     items: &[(AgentType, ConversationSummary)],
     deleted: DeletedPolicy,
-    counted_elsewhere: &HashSet<String>,
+    counted_elsewhere: &HashSet<(AgentType, String)>,
 ) -> (ImportResult, Vec<i32>, u32) {
     let rules = ImportRules::load_or_default(conn).await;
     let mut imported = 0u32;
@@ -290,8 +291,7 @@ pub async fn import_local_conversations(
         .collect();
 
     let counted_elsewhere =
-        claude_sessions_counted_elsewhere(conn, &crate::paths::codeg_acp_transcripts_root())
-            .await?;
+        sessions_counted_elsewhere(conn, &crate::paths::codeg_acp_transcripts_root()).await?;
     import_summaries(
         conn,
         folder_id,
@@ -319,7 +319,7 @@ enum ImportOutcome {
     /// Already imported and nothing changed — or the row is one the sidebar
     /// never shows (a delegation child, or a soft-deleted row under
     /// [`DeletedPolicy::Skip`]), or another agent's conversation already counts
-    /// the session's usage (see [`claude_sessions_counted_elsewhere`]).
+    /// the session's usage (see [`sessions_counted_elsewhere`]).
     Skipped,
 }
 
@@ -331,21 +331,21 @@ fn agent_type_db_str(agent_type: &AgentType) -> String {
         .unwrap_or_default()
 }
 
-/// Whether `agent` is a custom agent on the official Claude adapter, whose
-/// per-prompt counters codeg records (see [`crate::acp::reported_usage`]) —
-/// told from the agent's current registration, the definition its next launch
-/// records under.
-fn on_claude_adapter(agent: AgentType) -> bool {
-    agent
-        .custom_id()
-        .and_then(crate::acp::custom_registry::get)
-        .is_some_and(|meta| {
-            crate::acp::reported_usage::is_official_claude_adapter(agent, &meta.distribution)
-        })
+/// The built-in agent whose sessions `agent` runs, when `agent` is a custom one
+/// whose usage is recorded (see [`crate::acp::reported_usage`]): Claude Code for
+/// the official Claude adapter, GitHub Copilot for its CLI. Told from the
+/// agent's current registration, the definition its next launch records under.
+fn counted_as(agent: AgentType) -> Option<AgentType> {
+    let meta = crate::acp::custom_registry::get(agent.custom_id()?)?;
+    if crate::acp::reported_usage::is_official_claude_adapter(agent, &meta.distribution) {
+        return Some(AgentType::ClaudeCode);
+    }
+    let family = crate::acp::agent_family::builtin_family(agent);
+    (family == AgentType::Copilot).then_some(family)
 }
 
-/// The Claude Code sessions whose token usage a live conversation of another
-/// agent counts, by id.
+/// The sessions of Claude Code and GitHub Copilot whose token usage a live
+/// conversation of another agent counts, by the built-in agent and the id.
 ///
 /// A custom agent on the official Claude adapter runs Claude Code itself. When
 /// it shares Claude Code's config directory, each session it runs is also a
@@ -356,17 +356,18 @@ fn on_claude_adapter(agent: AgentType) -> bool {
 /// [`crate::acp_transcript::TranscriptHeader::continues_from`]): when a
 /// session cannot be loaded again — its config directory changed, say — codeg
 /// carries the conversation on in a new one, and the earlier session stays on
-/// disk under its own id.
+/// disk under its own id. The same goes for a custom agent that is the Copilot
+/// CLI, and the sessions in Copilot's directory.
 ///
 /// Only the agent's current registration is consulted, so conversations
 /// recorded under a definition the agent no longer has (removed, or moved to
 /// another adapter) are not recognized. Nor is the work after a plan approval
 /// that clears the context: the adapter carries on in a new Claude Code
 /// session, under an id no conversation or transcript holds.
-pub async fn claude_sessions_counted_elsewhere(
+pub async fn sessions_counted_elsewhere(
     conn: &DatabaseConnection,
     transcripts_root: &Path,
-) -> Result<HashSet<String>, DbError> {
+) -> Result<HashSet<(AgentType, String)>, DbError> {
     let custom = crate::models::agent::CUSTOM_AGENT_WIRE_PREFIX;
     let left = conversation_instance_move::Entity::find()
         .filter(conversation_instance_move::Column::FromInstance.starts_with(custom))
@@ -396,16 +397,19 @@ pub async fn claude_sessions_counted_elsewhere(
         });
     let mut sessions = HashSet::new();
     for (agent, session) in held.chain(held_before) {
-        let (Some(agent), Some(session)) = (agent.filter(|a| on_claude_adapter(*a)), session)
-        else {
+        let (Some(agent), Some(session)) = (agent, session) else {
             continue;
         };
-        sessions.extend(crate::acp_transcript::continuation_ancestors_in(
+        let Some(kind) = counted_as(agent) else {
+            continue;
+        };
+        let continued = crate::acp_transcript::continuation_ancestors_in(
             transcripts_root,
             crate::acp::registry::registry_id_for(agent),
             session,
-        ));
-        sessions.insert(session.clone());
+        );
+        sessions.extend(continued.into_iter().map(|session| (kind, session)));
+        sessions.insert((kind, session.clone()));
     }
     Ok(sessions)
 }
@@ -554,7 +558,7 @@ async fn import_one(
     agent_type: &AgentType,
     summary: &ConversationSummary,
     deleted: DeletedPolicy,
-    counted_elsewhere: &HashSet<String>,
+    counted_elsewhere: &HashSet<(AgentType, String)>,
 ) -> Result<ImportOutcome, DbError> {
     let rules = ImportRules::load(conn).await?;
     import_one_with(
@@ -573,16 +577,16 @@ async fn import_one(
 /// place from the freshly parsed session file (see [`refresh_existing`]). A
 /// soft-deleted row is restored first when `deleted` says so (see
 /// [`DeletedPolicy`]), and only then refreshed like any other existing row.
-/// `counted_elsewhere` holds the Claude Code sessions other conversations
-/// already count ([`claude_sessions_counted_elsewhere`]); `rules` are the
-/// batch's move rules ([`ImportRules`]).
+/// `counted_elsewhere` holds the sessions other conversations already count
+/// ([`sessions_counted_elsewhere`]); `rules` are the batch's move rules
+/// ([`ImportRules`]).
 async fn import_one_with(
     conn: &DatabaseConnection,
     folder_id: i32,
     agent_type: &AgentType,
     summary: &ConversationSummary,
     deleted: DeletedPolicy,
-    counted_elsewhere: &HashSet<String>,
+    counted_elsewhere: &HashSet<(AgentType, String)>,
     rules: &ImportRules,
 ) -> Result<ImportOutcome, DbError> {
     let at_str = agent_type_db_str(agent_type);
@@ -602,9 +606,8 @@ async fn import_one_with(
     // under this agent — neither as a new row nor by bringing back a deleted
     // one — or the same work would be counted twice. A live row of this agent
     // that holds the session already is refreshed below as before.
-    if *agent_type == AgentType::ClaudeCode
-        && exists.as_ref().is_none_or(|row| row.deleted_at.is_some())
-        && counted_elsewhere.contains(&summary.id)
+    if exists.as_ref().is_none_or(|row| row.deleted_at.is_some())
+        && counted_elsewhere.contains(&(*agent_type, summary.id.clone()))
     {
         return Ok(ImportOutcome::Skipped);
     }
@@ -1811,7 +1814,7 @@ mod tests {
         let import = |ext: &'static str, deleted: DeletedPolicy| {
             let (conn, root) = (db.conn.clone(), transcripts.path().to_path_buf());
             async move {
-                let counted = claude_sessions_counted_elsewhere(&conn, &root)
+                let counted = sessions_counted_elsewhere(&conn, &root)
                     .await
                     .expect("counted sessions");
                 import_one(
@@ -1834,7 +1837,7 @@ mod tests {
         );
         assert!(claude_rows(&db.conn, "counted").await.is_empty());
         // Only a Claude Code session is that agent's.
-        let counted = claude_sessions_counted_elsewhere(&db.conn, transcripts.path())
+        let counted = sessions_counted_elsewhere(&db.conn, transcripts.path())
             .await
             .expect("counted sessions");
         assert_eq!(
@@ -1961,6 +1964,44 @@ mod tests {
             import("counted", DeletedPolicy::Skip).await,
             ImportOutcome::Imported
         );
+    }
+
+    /// The Copilot CLI added by hand and the built-in agent have one store of
+    /// sessions: one that is a conversation under either isn't imported.
+    #[tokio::test]
+    // `hydrate` replaces a process-global map; the lock is held throughout.
+    #[allow(clippy::await_holding_lock)]
+    async fn a_copilot_session_is_one_conversation_whichever_agent_has_it() {
+        use crate::acp::custom_registry::{hydrate, hydrate_test_guard};
+        let _guard = hydrate_test_guard();
+        hydrate(&[custom_def("import-copilot", "@github/copilot@1.0.129")]);
+        let by_hand = AgentType::custom("import-copilot").unwrap();
+        let transcripts = tempfile::tempdir().expect("transcripts root");
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-import").await;
+        bound_row(&db.conn, folder, by_hand, "by-hand").await;
+        let built_in = bound_row(&db.conn, folder, AgentType::Copilot, "built-in").await;
+        let counted = sessions_counted_elsewhere(&db.conn, transcripts.path())
+            .await
+            .expect("counted sessions");
+        for (session, outcome) in [
+            ("by-hand", ImportOutcome::Skipped),
+            ("built-in", ImportOutcome::Updated(built_in)),
+            ("nobodys", ImportOutcome::Imported),
+        ] {
+            let imported = import_one(
+                &db.conn,
+                folder,
+                &AgentType::Copilot,
+                &summary(session, Some("native")),
+                DeletedPolicy::Restore,
+                &counted,
+            )
+            .await
+            .expect("import");
+            assert_eq!(imported, outcome, "{session}");
+        }
+        hydrate(&[]);
     }
 }
 

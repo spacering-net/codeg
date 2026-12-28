@@ -343,7 +343,7 @@ pub fn current_platform() -> &'static str {
     }
 }
 
-/// The twenty built-in agents. Excludes user-registered custom agents — use
+/// The twenty-one built-in agents. Excludes user-registered custom agents — use
 /// [`all_acp_agents`] for the live set.
 pub fn builtin_acp_agents() -> Vec<AgentType> {
     vec![
@@ -367,10 +367,11 @@ pub fn builtin_acp_agents() -> Vec<AgentType> {
         AgentType::Trae,
         AgentType::CommandCode,
         AgentType::MiniMaxCode,
+        AgentType::Copilot,
     ]
 }
 
-/// Every agent codeg can currently drive: the twenty built-ins followed by
+/// Every agent codeg can currently drive: the twenty-one built-ins followed by
 /// the user's registered custom ACP agents (sorted by id).
 pub fn all_acp_agents() -> Vec<AgentType> {
     let mut agents = builtin_acp_agents();
@@ -400,6 +401,7 @@ pub fn from_registry_id(id: &str) -> Option<AgentType> {
         "codeg-trae-cli" => Some(AgentType::Trae),
         "codeg-command-code" => Some(AgentType::CommandCode),
         "codeg-minimax-code" => Some(AgentType::MiniMaxCode),
+        "codeg-copilot" => Some(AgentType::Copilot),
         // Only ids the user has actually registered resolve. An unregistered
         // id must stay `None` so the ACP-registry picker still offers it as
         // "addable" rather than treating it as already supported.
@@ -534,6 +536,15 @@ pub fn steering_prompt_required_min_version(agent_type: AgentType) -> Option<&'s
         // Earlier versions advertise no steering at all and stay on the pull
         // channel.
         AgentType::DeepSeek => Some("0.14.0"),
+        // Copilot advertises `_meta.steering.supported`. Measured over stdio
+        // on 1.0.129: with nothing running it answers `{outcome:
+        // "promptRequired", reason: "noRunningTurn"}` and starts nothing,
+        // whatever the opt-in says; a steer during a turn is answered
+        // `injected`, and the one `session/prompt` settles after the reply to
+        // it. The same holds while the prompt only waits for a background
+        // command: the note is answered inside it. 1.0.125 is the first
+        // release codeg drives this way.
+        AgentType::Copilot => Some("1.0.125"),
         // Kimi Code 2.11.0 adds `_session/steering` (#6483, advertised as
         // `_meta.steering.supported`); 2.10.2 advertises nothing and answers
         // the method with -32601. The contract comes without an opt-in: with
@@ -8302,6 +8313,32 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
                 update_args: None,
             },
         },
+        AgentType::Copilot => AcpAgentMeta {
+            agent_type,
+            supports_mcp: true,
+            name: "GitHub Copilot",
+            description: "GitHub's coding agent (native ACP via copilot --acp)",
+            // The CLI signs in on its own (`copilot login`, or a token in the
+            // environment it reads itself); codeg never sees the credential.
+            //
+            // 1.0.129, driven over stdio against a scripted model server: modes,
+            // models and `allow_all` as `configOptions`, steering, a prompt
+            // whose answer waits for background commands and sub-agents,
+            // `session/load`, and Stop (see `acp::dialect::copilot`).
+            distribution: AgentDistribution::Npx {
+                version: "1.0.129",
+                package: "@github/copilot@1.0.129",
+                cmd: "copilot",
+                args: &["--acp"],
+                // The CLI replaces itself by default; the pinned install is
+                // codeg's to move.
+                env: &[("COPILOT_AUTO_UPDATE", "false")],
+                // package.json declares no `engines`, but the bin finds the
+                // platform's executable with `import.meta.resolve`: on an older
+                // Node it reports a missing platform package instead.
+                node_required: Some("20.6.0"),
+            },
+        },
         // Handled by the early return above; keep this match exhaustive.
         AgentType::Custom(_) => unreachable!("custom agents resolve via custom_registry"),
     }
@@ -8730,6 +8767,31 @@ mod tests {
         }
     }
 
+    // The executable behind `copilot` is the CLI itself, so it launches with its
+    // own flag and codeg's pin must not move under it. Its registry id must stay
+    // clear of every id a hand-registered custom entry could carry.
+    #[test]
+    fn copilot_launches_the_pinned_cli_without_its_own_updater() {
+        let meta = get_agent_meta(AgentType::Copilot);
+        assert!(meta.supports_mcp);
+        assert_eq!(meta.name, "GitHub Copilot");
+        assert_eq!(registry_id_for(AgentType::Copilot), "codeg-copilot");
+        assert_eq!(from_registry_id("codeg-copilot"), Some(AgentType::Copilot));
+        for hand_registered in ["copilot", "github-copilot", "github-copilot-cli"] {
+            assert_ne!(registry_id_for(AgentType::Copilot), hand_registered);
+        }
+        assert!(!uses_cursor_acp_backend(AgentType::Copilot));
+        assert!(acp_adapter_relation(AgentType::Copilot).is_none());
+        match meta.distribution {
+            AgentDistribution::Npx { cmd, args, env, .. } => {
+                assert_eq!(cmd, "copilot");
+                assert_eq!(args, &["--acp"]);
+                assert_eq!(env, &[("COPILOT_AUTO_UPDATE", "false")]);
+            }
+            other => panic!("expected npx distribution for Copilot, got {other:?}"),
+        }
+    }
+
     #[test]
     fn steering_prompt_required_min_version_gates_the_agents_that_honor_it() {
         // The native-steering policy bit: only an adapter that honors the
@@ -8749,6 +8811,10 @@ mod tests {
         assert_eq!(
             steering_prompt_required_min_version(AgentType::KimiCode),
             Some("2.11.0")
+        );
+        assert_eq!(
+            steering_prompt_required_min_version(AgentType::Copilot),
+            Some("1.0.125")
         );
         for agent in [
             AgentType::ClaudeCode,
@@ -8846,6 +8912,12 @@ mod tests {
             "1.100.3",
             "command-code@1.100.3",
             Some("22.0.0"),
+        );
+        assert_npx_version(
+            AgentType::Copilot,
+            "1.0.129",
+            "@github/copilot@1.0.129",
+            Some("20.6.0"),
         );
         assert_binary_version(AgentType::OpenCode, "2.6.7", "/releases/download/v2.6.7/");
         // Hermes rides the community npm bridge (upstream retired its PyPI

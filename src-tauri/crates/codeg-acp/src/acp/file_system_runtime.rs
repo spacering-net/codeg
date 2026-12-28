@@ -829,6 +829,14 @@ fn agent_root_slots(agent_type: AgentType) -> &'static [RootSlot] {
             default_rel: &[".kiro"],
             dir_name_env: None,
         }],
+        // `COPILOT_HOME` replaces the whole `~/.copilot` directory — see
+        // `parsers::copilot::resolve_copilot_home_dir`.
+        AgentType::Copilot => &[RootSlot {
+            candidates: &[("COPILOT_HOME", "", VERBATIM)],
+            trims: false,
+            default_rel: &[".copilot"],
+            dir_name_env: None,
+        }],
         AgentType::ClaudeCode => &[RootSlot {
             candidates: &[("CLAUDE_CONFIG_DIR", "", VERBATIM)],
             trims: false,
@@ -2772,10 +2780,14 @@ mod tests {
     fn root_slots_match_parser_resolvers() {
         use crate::parsers;
 
-        let expected: [(AgentType, PathBuf); 14] = [
+        let expected: [(AgentType, PathBuf); 15] = [
             (AgentType::Grok, parsers::grok::resolve_grok_home_dir()),
             (AgentType::Qoder, parsers::qoder::resolve_qoder_config_dir()),
             (AgentType::Kiro, parsers::kiro::resolve_kiro_home_dir()),
+            (
+                AgentType::Copilot,
+                parsers::copilot::resolve_copilot_home_dir(),
+            ),
             (
                 AgentType::ClaudeCode,
                 parsers::claude::resolve_claude_config_dir(),
@@ -2858,7 +2870,7 @@ mod tests {
         type Resolver = fn(&AgentEnv) -> PathBuf;
         // `(agent, resolver its history parser is built from, slot index,
         // where under that slot's root the resolver points)`.
-        let cases: [(AgentType, Resolver, usize, &[&str]); 17] = [
+        let cases: [(AgentType, Resolver, usize, &[&str]); 18] = [
             (
                 AgentType::Grok,
                 parsers::grok::resolve_grok_home_dir_for_env,
@@ -2880,6 +2892,12 @@ mod tests {
             (
                 AgentType::Kiro,
                 parsers::kiro::resolve_kiro_home_dir_for_env,
+                0,
+                &[],
+            ),
+            (
+                AgentType::Copilot,
+                parsers::copilot::resolve_copilot_home_dir_for_env,
                 0,
                 &[],
             ),

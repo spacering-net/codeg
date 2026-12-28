@@ -8,6 +8,7 @@ use sea_orm::{
     IntoActiveModel, QueryFilter, QueryOrder, Set, Statement,
 };
 
+use crate::acp::{agent_family, custom_registry};
 use crate::db::begin_write;
 use crate::db::entities::agent_setting;
 use crate::db::error::DbError;
@@ -62,9 +63,20 @@ fn default_enabled(agent_type: AgentType) -> bool {
             | AgentType::Trae
             | AgentType::CommandCode
             | AgentType::MiniMaxCode
+            | AgentType::Copilot
             // A user who just registered a custom agent wants to use it.
             | AgentType::Custom(_)
     )
+}
+
+/// Whether the user has GitHub Copilot already, as an agent added by hand from
+/// before it was built in. The built-in one starts switched off then, instead
+/// of standing beside it.
+fn is_added_by_hand(agent_type: AgentType) -> bool {
+    agent_type == AgentType::Copilot
+        && custom_registry::all()
+            .into_iter()
+            .any(|agent| agent_family::builtin_family(agent) == agent_type)
 }
 
 pub async fn ensure_defaults(
@@ -101,7 +113,9 @@ pub async fn ensure_defaults(
             id: NotSet,
             agent_type: Set(agent_type),
             registry_id: Set(default.registry_id.clone()),
-            enabled: Set(default_enabled(default.agent_type)),
+            enabled: Set(
+                default_enabled(default.agent_type) && !is_added_by_hand(default.agent_type),
+            ),
             sort_order: Set(default.default_sort_order),
             installed_version: Set(None),
             env_json: Set(None),
@@ -323,6 +337,53 @@ mod tests {
             agent_type,
             registry_id: "registry-id".to_string(),
             default_sort_order: 0,
+        }
+    }
+
+    /// Whoever added Copilot by hand keeps that one, and isn't shown a second:
+    /// the built-in one starts switched off. Everybody else gets it on, and it
+    /// stays as the user leaves it.
+    #[tokio::test]
+    // `hydrate` replaces a process-global map; the lock is held throughout.
+    #[allow(clippy::await_holding_lock)]
+    async fn copilot_starts_switched_off_beside_one_added_by_hand() {
+        use crate::acp::custom_registry::{
+            hydrate, hydrate_test_guard, CustomAgentDef, CustomAgentSpec, CustomDistributionKind,
+            NpxSpec,
+        };
+        let by_hand = CustomAgentDef {
+            registry_id: "github-copilot-cli".to_string(),
+            name: "GitHub Copilot".to_string(),
+            description: String::new(),
+            version: String::new(),
+            distribution_kind: CustomDistributionKind::Npx,
+            spec: CustomAgentSpec {
+                npx: Some(NpxSpec {
+                    package: "@github/copilot@1.0.129".to_string(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            icon_url: None,
+            skills_shared_store: false,
+            skills_dir: None,
+            source: Default::default(),
+            version_probe: None,
+            supports_mcp: true,
+        };
+        let custom = AgentType::custom("github-copilot-cli").unwrap();
+        let agents = [AgentType::MiniMaxCode, AgentType::Copilot, custom];
+        let defaults = agents.map(default_for);
+        let _guard = hydrate_test_guard();
+        for (registered, copilot) in [(vec![by_hand], false), (Vec::new(), true)] {
+            hydrate(&registered);
+            let db = crate::db::test_helpers::fresh_in_memory_db().await;
+            ensure_defaults(&db.conn, &defaults).await.unwrap();
+            hydrate(&[]);
+            ensure_defaults(&db.conn, &defaults).await.unwrap();
+            let rows = list_map_by_agent_type(&db.conn).await.unwrap();
+            let enabled = agents.map(|agent| rows[&agent].enabled);
+            assert_eq!(enabled, [true, copilot, true]);
         }
     }
 

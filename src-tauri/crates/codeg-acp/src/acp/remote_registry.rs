@@ -272,12 +272,21 @@ pub async fn fetch_catalog(
 /// the built-in keeps resolving to its own definition). OpenCode publishes its
 /// 2.x line a second time as `opencode-v2` (the same 2.2.0 archives, served from
 /// opencode.ai), which the built-in `opencode` runs since codeg moved to
-/// OpenCode 2; one a user added as a custom agent earlier keeps working.
+/// OpenCode 2; one a user added as a custom agent earlier keeps working. So
+/// does a GitHub Copilot added as `github-copilot-cli`, its name there, against
+/// codeg's `codeg-copilot`.
 ///
 /// Missing an alias is not merely redundant, it is a DEAD entry: the picker
 /// lists the agent as addable, and the add then fails validation because the
 /// id collides with a built-in wire name (`is_valid_custom_agent_id`).
-const BUILTIN_REGISTRY_ALIASES: &[&str] = &["kimi", "qoder", "kiro", "minimax-code", "opencode-v2"];
+const BUILTIN_REGISTRY_ALIASES: &[&str] = &[
+    "kimi",
+    "qoder",
+    "kiro",
+    "minimax-code",
+    "opencode-v2",
+    "github-copilot-cli",
+];
 
 /// Whether an id is one of codeg's hand-written built-in agents. Deliberately
 /// does NOT consult the custom registry (unlike `registry::from_registry_id`,
@@ -500,6 +509,10 @@ mod tests {
         // here).
         assert!(is_builtin_registry_id("minimax-code"));
         assert!(is_builtin_registry_id("codeg-minimax-code"));
+        // And for GitHub Copilot (`github-copilot-cli` upstream,
+        // `codeg-copilot` here).
+        assert!(is_builtin_registry_id("github-copilot-cli"));
+        assert!(is_builtin_registry_id("codeg-copilot"));
         // Antigravity needs NO alias: codeg's registry id is byte-identical
         // to the one the ACP registry publishes, so the picker resolves it
         // through the built-in table and never offers a duplicate entry.
@@ -511,10 +524,11 @@ mod tests {
     // Why a missing alias is a BUG and not just noise. The entries in the
     // table fail differently, and Qoder and Kiro are the worse kind:
     //
-    // * `kimi`, `minimax-code` and `opencode-v2` ARE legal custom-agent ids
-    //   (codeg's wire names are `kimi_code`, `minimax_code` and `open_code`),
-    //   so without the alias the picker would let the user add a SECOND,
-    //   redundant copy alongside the built-in.
+    // * `kimi`, `minimax-code`, `opencode-v2` and `github-copilot-cli` ARE
+    //   legal custom-agent ids (codeg's wire names are `kimi_code`,
+    //   `minimax_code`, `open_code` and `copilot`), so without the alias the
+    //   picker would let the user add a SECOND, redundant copy alongside the
+    //   built-in.
     // * `qoder` and `kiro` are NOT (they are codeg's wire names, blocked
     //   outright), so without the alias the picker lists an entry whose "Add"
     //   button can only ever error — a dead end with no way for the user to
@@ -526,6 +540,9 @@ mod tests {
             "minimax-code"
         ));
         assert!(crate::models::agent::is_valid_custom_agent_id("opencode-v2"));
+        assert!(crate::models::agent::is_valid_custom_agent_id(
+            "github-copilot-cli"
+        ));
         assert!(!crate::models::agent::is_valid_custom_agent_id("qoder"));
         assert!(!crate::models::agent::is_valid_custom_agent_id("kiro"));
         for alias in BUILTIN_REGISTRY_ALIASES {

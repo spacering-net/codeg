@@ -828,16 +828,15 @@ async fn scan_importable_sessions_from_summaries(
             .or_insert(live);
         *entry = *entry || live;
     }
-    // The Claude Code sessions other conversations already count are in codeg
+    // The sessions other agents' conversations already count are in codeg
     // already, and the import skips them (see
-    // `import_service::claude_sessions_counted_elsewhere`). So are the ones a
+    // `import_service::sessions_counted_elsewhere`). So are the ones a
     // conversation had before it was moved.
-    let claude = agent_type_db_str(&AgentType::ClaudeCode);
-    for session in import_service::claude_sessions_counted_elsewhere(conn, transcripts_root)
+    for (kind, session) in import_service::sessions_counted_elsewhere(conn, transcripts_root)
         .await
         .map_err(AppCommandError::from)?
     {
-        imported_index.insert((claude.clone(), session), true);
+        imported_index.insert((agent_type_db_str(&kind), session), true);
     }
     for session in import_service::sessions_of_moves(conn)
         .await
@@ -925,10 +924,9 @@ pub(crate) async fn import_selected_from_summaries(
 
     let folder_rows = load_folder_rows(conn).await?;
     let folder_index = index_folder_rows(&folder_rows);
-    let counted_elsewhere =
-        import_service::claude_sessions_counted_elsewhere(conn, transcripts_root)
-            .await
-            .map_err(AppCommandError::from)?;
+    let counted_elsewhere = import_service::sessions_counted_elsewhere(conn, transcripts_root)
+        .await
+        .map_err(AppCommandError::from)?;
 
     let mut result = ImportSelectedResult {
         imported: 0,
@@ -3726,12 +3724,12 @@ mod tests {
         }
     }
 
-    /// The import skips a Claude Code session whose usage a custom agent's
-    /// conversation counts, so the picker must not offer it as new.
+    /// The import skips a session whose usage a custom agent's conversation
+    /// counts, so the picker must not offer it as new.
     #[tokio::test]
     // `hydrate` replaces a process-global map; the lock is held throughout.
     #[allow(clippy::await_holding_lock)]
-    async fn scan_shows_a_claude_session_a_custom_agent_counts_as_imported() {
+    async fn scan_shows_a_session_a_custom_agent_counts_as_imported() {
         use crate::acp::custom_registry::{hydrate, hydrate_test_guard};
         let _guard = hydrate_test_guard();
         hydrate(&[
@@ -3740,6 +3738,7 @@ mod tests {
                 "@agentclientprotocol/claude-agent-acp",
             ),
             npx_agent_def("scan-other-adapter", "@zed-industries/claude-code-acp"),
+            npx_agent_def("scan-copilot", "@github/copilot@1.0.129"),
         ]);
         let db = fresh_in_memory_db().await;
         let cwd = "/tmp/codeg-scan-counted-elsewhere";
@@ -3749,6 +3748,7 @@ mod tests {
             ("scan-other-adapter", "uncounted"),
             ("scan-claude-adapter", "deleted"),
             ("scan-claude-adapter", "carried-on"),
+            ("scan-copilot", "copilots"),
         ] {
             let agent = AgentType::custom(agent).unwrap();
             let row = conversation_service::create(&db.conn, folder_id, agent, None, None)
@@ -3788,6 +3788,7 @@ mod tests {
                 scan_summary("uncounted", AgentType::ClaudeCode, Some(cwd), at(1)),
                 scan_summary("deleted", AgentType::ClaudeCode, Some(cwd), at(2)),
                 scan_summary("carried-from", AgentType::ClaudeCode, Some(cwd), at(3)),
+                scan_summary("copilots", AgentType::Copilot, Some(cwd), at(4)),
             ],
             transcripts.path(),
         )
@@ -3801,6 +3802,7 @@ mod tests {
             .map(|s| (s.external_id.as_str(), s.status))
             .collect();
         assert_eq!(by_id["counted"], ScanSessionStatus::Imported);
+        assert_eq!(by_id["copilots"], ScanSessionStatus::Imported);
         assert_eq!(by_id["carried-from"], ScanSessionStatus::Imported);
         assert_eq!(by_id["uncounted"], ScanSessionStatus::New);
         // A deleted conversation counts nothing, so the session imports.

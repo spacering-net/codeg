@@ -227,6 +227,7 @@ fn roots(kind: AgentType) -> Vec<Root> {
         AgentType::Qoder => vec![Root::dir("QODER_CONFIG_DIR")],
         AgentType::Antigravity => vec![Root::dir("GEMINI_HOME")],
         AgentType::Kiro => vec![Root::dir("KIRO_HOME")],
+        AgentType::Copilot => vec![Root::dir("COPILOT_HOME")],
         _ => Vec::new(),
     }
 }

@@ -269,8 +269,9 @@ pub fn build_runtime_env_from_setting(
 
     // MiniMax Code uses its existing native login/provider configuration.
     // Explicit env overrides remain available, but generic provider fields
-    // must not synthesize OPENAI_* or invented MiniMax variables.
-    if agent_type == AgentType::MiniMaxCode {
+    // must not synthesize OPENAI_* or invented MiniMax variables. GitHub
+    // Copilot signs in on its own, too, and reads none of them.
+    if matches!(agent_type, AgentType::MiniMaxCode | AgentType::Copilot) {
         return merged;
     }
 

@@ -233,6 +233,91 @@ async fn the_transcript_has_the_requests_that_wait() {
     assert!(open().is_empty());
 }
 
+/// What background work asks is not the turn's: the end of a turn leaves it
+/// parked, and its cards open. A Stop takes everything down, and so does the
+/// end of a turn of any other agent.
+#[tokio::test]
+async fn a_request_of_background_work_outlives_the_turn() {
+    for (agent, stop_reason, stays) in [
+        (AgentType::Copilot, "end_turn", true),
+        (AgentType::Copilot, "cancelled", false),
+        (AgentType::Codex, "end_turn", false),
+    ] {
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn".to_string(),
+            agent,
+            None,
+            "main".to_string(),
+            None,
+        )));
+        let (_commands, rx) = mpsc::channel::<ConnectionCommand>(1);
+        let shell = ConnectionShell::new("conn", rx);
+        state.write().await.mirror = Some(Mirror::new(
+            shell.publisher(&EventEmitter::Noop),
+            crate::driver::shell::testing::launch(),
+            "s0",
+            None,
+        ));
+        let prompting = AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        };
+        emit_with_state(&state, &EventEmitter::Noop, prompting).await;
+        let (mut queue, log) = stub_queue();
+        let shown = admit_stub(&mut queue, &log, "a").expect("the screen was free");
+        let event = AcpEvent::PermissionRequest {
+            request_id: shown.request_id,
+            tool_call: shown.tool_call,
+            options: shown.options,
+            queued: 0,
+        };
+        emit_with_state(&state, &EventEmitter::Noop, event).await;
+        admit_stub(&mut queue, &log, "b");
+        publish_waiting(&mut queue, &state).await;
+
+        let perms = tokio::sync::Mutex::new(queue);
+        end_turn_over_permissions(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            agent,
+            AcpEvent::TurnComplete {
+                origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
+                session_id: "s1".to_string(),
+                stop_reason: stop_reason.to_string(),
+                agent_type: agent.to_string(),
+            },
+        )
+        .await;
+        let open: Vec<String> = shell.read_transcript(|transcript| {
+            transcript
+                .open_requests()
+                .iter()
+                .map(|request| request.request_id.to_string())
+                .collect()
+        });
+        let card = state.read().await.pending_permission.clone();
+        let card = card.map(|card| card.request_id);
+        let events = x1_events(&state).await;
+        let end = events
+            .iter()
+            .position(|event| matches!(event, AcpEvent::TurnComplete { .. }))
+            .expect("the turn ended");
+        if stays {
+            assert_eq!(open, ["a", "b"]);
+            assert_eq!(card.as_deref(), Some("a"));
+            assert_eq!(x1_shown(&events[end..]), ["a"]);
+            assert!(log.lock().unwrap().is_empty());
+        } else {
+            assert!(open.is_empty(), "{agent} {stop_reason}: {open:?}");
+            assert_eq!(card, None);
+            assert!(x1_shown(&events[end..]).is_empty());
+            assert_eq!(log.lock().unwrap().len(), 2);
+        }
+    }
+}
+
 #[test]
 fn ext_permission_queued_request_keeps_its_fifo_place_while_an_extension_decides() {
     let (mut q, log) = stub_queue();

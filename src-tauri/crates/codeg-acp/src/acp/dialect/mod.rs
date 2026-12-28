@@ -83,6 +83,7 @@ pub mod antigravity;
 pub mod cline;
 pub mod codebuddy;
 pub mod command_code;
+pub mod copilot;
 pub mod cursor;
 pub mod deepseek;
 pub mod gemini;
@@ -692,6 +693,10 @@ pub enum TurnFlag {
     /// The agent sends `max_tokens` for a full context window, never for a
     /// reply the output token limit cut off.
     MaxTokensIsFullContext,
+    /// The prompt is answered only once the agent's background work is over,
+    /// while its reply is long done: the turn ends on the
+    /// [`TurnFrame::TurnEnd`] behind an [`TurnFrame::IdleOutput`] of its own.
+    PromptOutlivesReply,
 }
 
 /// The turn end a stop reason is judged at.
@@ -1278,6 +1283,7 @@ pub fn dialect_for_family(family: AgentType) -> &'static dyn AcpDialect {
         AgentType::Trae => &trae::Trae,
         AgentType::CommandCode => &command_code::CommandCode,
         AgentType::MiniMaxCode => &minimax::MiniMax,
+        AgentType::Copilot => &copilot::Copilot,
         // Driven natively; a custom recipe running their retired adapters is
         // left `Custom` by the family table and lands here too.
         AgentType::ClaudeCode | AgentType::Codex | AgentType::Pi => &Generic,
@@ -1315,6 +1321,7 @@ mod tests {
             AgentType::Trae => type_name::<trae::Trae>(),
             AgentType::CommandCode => type_name::<command_code::CommandCode>(),
             AgentType::MiniMaxCode => type_name::<minimax::MiniMax>(),
+            AgentType::Copilot => type_name::<copilot::Copilot>(),
             AgentType::ClaudeCode | AgentType::Codex | AgentType::Pi | AgentType::Custom(_) => {
                 type_name::<Generic>()
             }
@@ -1323,7 +1330,7 @@ mod tests {
 
     #[test]
     fn every_built_in_kind_has_its_dialect() {
-        assert_eq!(BUILTIN_AGENT_TYPES.len(), 20);
+        assert_eq!(BUILTIN_AGENT_TYPES.len(), 21);
         for &agent in BUILTIN_AGENT_TYPES {
             assert_eq!(dialect_for(agent).name(), expected(agent), "{agent:?}");
             assert_eq!(dialect_for_family(agent).name(), expected(agent), "{agent:?}");
@@ -1338,7 +1345,7 @@ mod tests {
     }
 
     #[test]
-    fn the_seventeen_acp_kinds_each_have_their_own_dialect() {
+    fn the_eighteen_acp_kinds_each_have_their_own_dialect() {
         let mut names: Vec<&str> = BUILTIN_AGENT_TYPES
             .iter()
             .filter(|agent| {
@@ -1349,10 +1356,10 @@ mod tests {
             })
             .map(|agent| dialect_for(*agent).name())
             .collect();
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 18);
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 17, "two kinds share a dialect: {names:?}");
+        assert_eq!(names.len(), 18, "two kinds share a dialect: {names:?}");
         assert!(!names.contains(&type_name::<Generic>()));
     }
 
@@ -1393,6 +1400,7 @@ mod tests {
             npx_def("my-qoder", "@qoder-ai/qodercli@1.2.1", "qodercli", &[]),
             npx_def("my-deepseek", "deepseek-acp@0.15.0", "deepseek-acp", &[]),
             npx_def("my-kiro", "kiro@1.0.0", "kiro-cli", &["acp"]),
+            npx_def("my-copilot", "@github/copilot@1.0.129", "copilot", &["--acp"]),
         ]);
         assert!(errors.is_empty(), "{errors:?}");
         for (id, dialect) in [
@@ -1401,6 +1409,7 @@ mod tests {
             ("my-qoder", type_name::<qoder::Qoder>()),
             ("my-deepseek", type_name::<deepseek::DeepSeek>()),
             ("my-kiro", type_name::<kiro::Kiro>()),
+            ("my-copilot", type_name::<copilot::Copilot>()),
         ] {
             let agent = AgentType::custom(id).unwrap();
             assert_eq!(dialect_for(agent).name(), dialect, "{id}");
@@ -1808,6 +1817,7 @@ mod tests {
             TurnFlag::ReadsTurnFailure,
             TurnFlag::RecordsCompactionCard,
             TurnFlag::MaxTokensIsFullContext,
+            TurnFlag::PromptOutlivesReply,
         ] {
             assert!(!d.turn_flag(flag), "{flag:?}");
         }

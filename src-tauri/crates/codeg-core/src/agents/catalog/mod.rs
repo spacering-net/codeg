@@ -62,6 +62,7 @@ const DATA: &[(&str, &str)] = &[
     ("trae", include_str!("data/trae.json")),
     ("command_code", include_str!("data/command_code.json")),
     ("minimax_code", include_str!("data/minimax_code.json")),
+    ("copilot", include_str!("data/copilot.json")),
 ];
 
 /// The static capabilities of a kind without a record (a custom ACP agent).

@@ -598,8 +598,8 @@ pub(super) async fn emit_turn_failure(
     emit_with_state(state, emitter, event).await;
 }
 
-/// What a frame says about a turn the agent runs on its own (Kimi Code's, see
-/// `acp::dialect::kimi_code`).
+/// What a frame says about a turn the agent runs on its own (Kimi Code's and
+/// GitHub Copilot's, see their dialects).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum KimiIdleFrame {
     /// Turn output: the first one outside a prompt opens such a turn.
@@ -654,6 +654,54 @@ pub(super) fn resend_after_kimi_turn(
         }
         cx.send_request_to(Agent, request).block_task().await
     })
+}
+
+/// How long a turn whose reply is over waits for the answer to its prompt,
+/// which says how it ended, when nothing holds that answer back. GitHub Copilot
+/// sends it about 2 ms later.
+pub(super) const PROMPT_ANSWER_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Done when the turn is, for an agent whose answer to the prompt waits for its
+/// background work ([`crate::acp::dialect::TurnFlag::PromptOutlivesReply`]):
+/// `over_at` is when the reply was over. With such work running that is now.
+/// Without, the answer is due, and the turn goes on without it only when it
+/// stays out for [`PROMPT_ANSWER_GRACE`].
+///
+/// Not while a permission request waits for the user: the conversation waits
+/// for an answer then. One that comes in at the last moment outlives the turn
+/// ([`end_turn_over_permissions`]).
+pub(super) async fn reply_ended(
+    over_at: Option<tokio::time::Instant>,
+    state: &Arc<RwLock<SessionState>>,
+    perms: &PendingPermissions,
+) {
+    let Some(over_at) = over_at else {
+        return std::future::pending().await;
+    };
+    if state.read().await.background_outstanding == 0 {
+        tokio::time::sleep_until(over_at + PROMPT_ANSWER_GRACE).await;
+    }
+    while !perms.lock().await.responders.is_empty() {
+        tokio::time::sleep(PROMPT_ANSWER_GRACE).await;
+    }
+}
+
+/// The end of a turn whose reply is over while its prompt is still open. The
+/// agent's own `answer` is waited for elsewhere: letting go of it would cancel
+/// the request, and with it what runs in the background. The usage it reports
+/// goes to `late_usage`.
+pub(super) fn end_of_reply(
+    answer: PromptAnswer,
+    late_usage: mpsc::UnboundedSender<agent_client_protocol::schema::v1::Usage>,
+) -> PromptAnswer {
+    tokio::spawn(async move {
+        if let Some(usage) = answer.await.ok().and_then(|answer| answer.usage) {
+            let _ = late_usage.send(usage);
+        }
+    });
+    Box::pin(std::future::ready(Ok(
+        agent_client_protocol::schema::v1::PromptResponse::new(StopReason::EndTurn),
+    )))
 }
 
 /// When codeg asks a live Antigravity session to continue a turn that a
@@ -1027,10 +1075,11 @@ pub(super) async fn emit_agent_initiated_turn_end(
     stop_reason: &str,
     origin: TurnCompletionOrigin,
 ) {
-    drain_permissions_then_emit(
+    end_turn_over_permissions(
         perms,
         state,
         emitter,
+        agent_type,
         AcpEvent::TurnComplete {
             origin,
             agents_at_work: false,

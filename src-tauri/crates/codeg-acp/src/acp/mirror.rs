@@ -240,6 +240,8 @@ impl Mirror {
                     };
                     turns.turn_over(fence, end);
                 }
+                // They went with the turn they were opened in.
+                script.waiting.clear();
             }
             AcpEvent::PermissionRequest {
                 request_id,

@@ -108,6 +108,7 @@ const COMMAND_FAMILIES: &[(&str, AgentType)] = &[
     ("traex", AgentType::Trae),
     ("mcode", AgentType::MiniMaxCode),
     ("command-code", AgentType::CommandCode),
+    ("copilot", AgentType::Copilot),
 ];
 
 /// The family of a launch command: its file name without directory or an

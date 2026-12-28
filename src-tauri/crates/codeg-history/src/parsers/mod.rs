@@ -12,6 +12,7 @@ mod codex_desktop_attachments;
 mod codex_async_questions;
 mod codex_file_citations;
 mod codex_heartbeat;
+pub mod copilot;
 pub mod cursor;
 pub mod deepseek;
 pub mod gemini;
@@ -372,6 +373,18 @@ pub fn external_transcript_sources() -> Vec<ExternalSource> {
             include_top: None,
             indexes: &[],
         },
+        ExternalSource {
+            // GitHub Copilot keeps a directory per session under
+            // `<COPILOT_HOME>/session-state/` (default `~/.copilot/...`), its
+            // `events.jsonl` and `workspace.yaml` among them. Never the home
+            // itself, whose `config.json` can hold a login.
+            agent: "copilot",
+            root: copilot::resolve_copilot_sessions_root(),
+            is_file: false,
+            sqlite: false,
+            include_top: None,
+            indexes: &[],
+        },
     ];
     if let Some(home) = dirs::home_dir() {
         sources.push(ExternalSource {
@@ -511,6 +524,7 @@ pub fn build_agent_parser(agent_type: AgentType, env: &AgentEnv) -> Box<dyn Agen
         AgentType::Qoder => Box::new(qoder::QoderParser::for_env(env)),
         AgentType::Antigravity => Box::new(antigravity::AntigravityParser::for_env(env)),
         AgentType::Kiro => Box::new(kiro::KiroParser::for_env(env)),
+        AgentType::Copilot => Box::new(copilot::CopilotParser::for_env(env)),
         // Custom ACP agents have no native store to reverse-engineer; their
         // history is codeg's own ACP transcript. TRAE CLI takes the same route
         // for message history, but AcpNativeParser enriches those turns from

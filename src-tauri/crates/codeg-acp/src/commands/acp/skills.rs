@@ -339,6 +339,20 @@ pub fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSpec> {
                 project_rel_dirs: vec![".zcode/skills", ".agents/skills"],
             })
         }
+        // GitHub Copilot loads `<id>/SKILL.md` bundles from its own home and the
+        // shared `~/.agents/skills` store (which it leaves out when
+        // `COPILOT_HOME` is set), and from `.github/skills`, `.agents/skills`
+        // and `.claude/skills` in the project (its docs and changelog, 1.0.129).
+        // Its own directories lead in both scopes, so linking leaves the shared
+        // ones alone.
+        AgentType::Copilot => Some(SkillStorageSpec {
+            kind: SkillStorageKind::SkillDirectoryOnly,
+            global_dirs: vec![
+                crate::parsers::copilot::resolve_copilot_home_dir().join("skills"),
+                home_dir_or_default().join(".agents").join("skills"),
+            ],
+            project_rel_dirs: vec![".github/skills", ".agents/skills", ".claude/skills"],
+        }),
         // MiniMax Code's native profile roots and external skill discovery are
         // CLI-owned; do not install into a different profile than the launch
         // env selects.

@@ -2811,6 +2811,11 @@ async fn run_conversation_loop(
     let mut tokens = TokenLedger::new(std::mem::take(
         &mut state.write().await.standard.fresh_session,
     ));
+    // The usage of the prompts answered after their turn's end (see
+    // `end_of_reply`), and when the agent last began a turn of its own since
+    // the last prompt.
+    let (late_usage, mut late_usages) = mpsc::unbounded_channel();
+    let mut agent_turn_began_at_ms: Option<u64> = None;
     // Both CodeBuddy and the Antigravity CLI may still be cancelling when the
     // composer accepts the next prompt. The idle loop keeps pumping their updates.
     let mut pending_prompt_cancel: Option<PendingPromptCancel> = None;
@@ -2968,6 +2973,7 @@ async fn run_conversation_loop(
                         && st.write().await.begin_agent_initiated_turn()
                     {
                         kimi_agent_turn = true;
+                        agent_turn_began_at_ms = Some(crate::acp_transcript::now_epoch_ms());
                         dialect.turn_started(&mut cb_state.dialect_state);
                         emit_with_state(
                             &st, &h,
@@ -3076,6 +3082,30 @@ async fn run_conversation_loop(
                                 &st, &h, perms, agent_type, &agent_turn_session_id, "end_turn",
                                 TurnCompletionOrigin::AgentInitiated,
                             ).await;
+                        }
+                    }
+                }
+                // What the last prompt spent with all it left running. The
+                // history has the turn the agent then ran on its own without
+                // an end, so this is written as that; without such a turn it
+                // counts with the next one that ends.
+                Some(usage) = late_usages.recv(), if in_flight.is_none() => {
+                    tokens.observe_process_total(crate::acp::reported_usage::process_total(
+                        agent_type,
+                        Some(&usage),
+                    ));
+                    if let Some(began_at_ms) = agent_turn_began_at_ms.take() {
+                        if let Some((usage, _)) = tokens.finish_turn() {
+                            record_turn_end(
+                                agent_type,
+                                &agent_turn_session_id,
+                                "end_turn",
+                                began_at_ms,
+                                current_session_model_id(state).await,
+                                Some(&usage),
+                                None,
+                            )
+                            .await;
                         }
                     }
                 }
@@ -3337,6 +3367,7 @@ async fn run_conversation_loop(
                 prompted = true;
                 let turn_started_at_ms = crate::acp_transcript::now_epoch_ms();
                 tokens.start_turn();
+                agent_turn_began_at_ms = None;
                 // A sender that must be able to prove later whether this went
                 // out records "about to write it" now; refused, the request is
                 // never written and the turn ends here — as a rejected one,
@@ -3454,6 +3485,11 @@ async fn run_conversation_loop(
                 // of a confusing `PendingReview` on a blank conversation — and
                 // the probe's other fields say *why* it looked empty.
                 let mut probe = TurnOutputProbe::new(stderr_mark);
+                // For an agent whose answer to the prompt waits for its
+                // background work (`TurnFlag::PromptOutlivesReply`): the reply
+                // to this prompt began, and when it was over.
+                let mut reply_began = false;
+                let mut reply_over_at: Option<tokio::time::Instant> = None;
                 // The dialect's own per-turn memory (OpenCode's per-call
                 // names and inputs, Grok's spawn bookkeeping, say).
                 dialect.turn_started(&mut cb_state.dialect_state);
@@ -3543,9 +3579,23 @@ async fn run_conversation_loop(
                             let cwd_opt = Some(cwd);
                             // A Kimi turn ended — this prompt's, or one this
                             // prompt is waiting out (see `kimi_resend`).
-                            if kimi_idle_frame(&dispatch, agent_type) == Some(KimiIdleFrame::TurnEnd) {
-                                kimi_turn_tail = false;
-                                kimi_turn_ended.send_replace(());
+                            match kimi_idle_frame(&dispatch, agent_type) {
+                                Some(KimiIdleFrame::Output) => {
+                                    reply_began = true;
+                                    reply_over_at = None;
+                                }
+                                Some(KimiIdleFrame::TurnEnd) => {
+                                    kimi_turn_tail = false;
+                                    kimi_turn_ended.send_replace(());
+                                    if reply_began
+                                        && dialect.turn_flag(
+                                            crate::acp::dialect::TurnFlag::PromptOutlivesReply,
+                                        )
+                                    {
+                                        reply_over_at = Some(tokio::time::Instant::now());
+                                    }
+                                }
+                                None => {}
                             }
                             // A dialect's own turn bookkeeping (ZCode's
                             // billing per busy window, see `zcode_turn`) is
@@ -4301,6 +4351,12 @@ async fn run_conversation_loop(
                             // The tokens: what the turn's updates added up to,
                             // else the usage on the response, which names its
                             // model in its own way.
+                            tokens.observe_process_total(
+                                crate::acp::reported_usage::process_total(
+                                    agent_type,
+                                    response.usage.as_ref(),
+                                ),
+                            );
                             let (usage, model) = match tokens.finish_turn() {
                                 Some((usage, model)) => (Some(usage), model),
                                 None => {
@@ -4347,11 +4403,13 @@ async fn run_conversation_loop(
                             // which would wedge the queue and stop every LATER
                             // permission on this connection from displaying. A
                             // no-op on the normal path (an agent blocked on
-                            // approval does not end its turn).
-                            drain_permissions_then_emit(
+                            // approval does not end its turn). What background
+                            // work asks is not moot, and stays.
+                            end_turn_over_permissions(
                                 perms,
                                 state,
                                 emitter,
+                                agent_type,
                                 AcpEvent::TurnComplete {
                                     origin: Default::default(),
                                     agents_at_work: false,
@@ -4402,6 +4460,12 @@ async fn run_conversation_loop(
                                 }
                             }
                             break;
+                        }
+                        // The reply is over, and the answer to the prompt is
+                        // not there yet: the turn ends without it.
+                        () = reply_ended(reply_over_at, state, perms), if reply_over_at.is_some() && mid_turn.is_empty() && in_flight.is_none() => {
+                            reply_over_at = None;
+                            prompt_response = end_of_reply(prompt_response, late_usage.clone());
                         }
                         _ = terminal_poll_interval.tick(), if !tracked_terminal_tool_calls.is_empty() && in_flight.is_none() => {
                             poll_tracked_terminal_tool_calls(

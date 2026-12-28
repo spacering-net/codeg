@@ -428,6 +428,7 @@ fn test_agent_system_instructions_paths() {
         "QODER_CONFIG_DIR_NAME",
         "KIRO_HOME",
         "CODEBUDDY_CONFIG_DIR",
+        "COPILOT_HOME",
         "TRAE_HOME",
         "OPENCODE_CONFIG_DIR",
         "XDG_CONFIG_HOME",
@@ -471,6 +472,11 @@ fn test_agent_system_instructions_paths() {
     assert_eq!(
         agent_system_instructions_path(AgentType::ZCode, &env),
         Some(home.path().join(".zcode").join("AGENTS.md"))
+    );
+    let copilot = home.path().join(".copilot");
+    assert_eq!(
+        agent_system_instructions_path(AgentType::Copilot, &env),
+        Some(copilot.join("copilot-instructions.md"))
     );
     let file_name = |agent: AgentType| {
         agent_system_instructions_path(agent, &env)

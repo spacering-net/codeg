@@ -365,11 +365,16 @@ fn terminal_sign_ins_follow_the_agents_docs() {
         login(AgentType::OpenClaw),
         (Some("openclaw"), Some(strings(&["onboard"])))
     );
+    assert_eq!(
+        login(AgentType::Copilot),
+        (Some("copilot"), Some(strings(&["login"])))
+    );
     for kind in [
         AgentType::DeepSeek,
         AgentType::ZCode,
         AgentType::MiniMaxCode,
         AgentType::OpenClaw,
+        AgentType::Copilot,
     ] {
         assert_eq!(kind_record(kind).sign_in, [SignInMethod::Terminal], "{kind:?}");
     }
@@ -531,7 +536,7 @@ fn acp_records_differ_from_the_generic_caps_only_in_kind_facts() {
     );
     assert_eq!(
         acp_kinds_where(|caps| caps.out_of_turn_activity),
-        [AgentType::Grok, AgentType::Antigravity]
+        [AgentType::Grok, AgentType::Antigravity, AgentType::Copilot]
     );
 }
 

@@ -248,6 +248,20 @@ fn minimax_code_keeps_explicit_env_without_inventing_provider_overrides() {
     assert!(skill_storage_spec(AgentType::MiniMaxCode).is_none());
 }
 
+// GitHub Copilot signs in on its own: an address or a key saved for it is none
+// it reads, and its launch gets only the variables the user set.
+#[test]
+fn copilot_launches_with_the_users_variables_alone() {
+    let config = serde_json::json!({
+        "apiBaseUrl": "https://example.test", "apiKey": "not-used",
+        "model": "not-used",
+        "env": {"COPILOT_HOME": "/profiles/selected"}
+    });
+    let env = build_runtime_env_from_setting(AgentType::Copilot, None, Some(&config.to_string()));
+    let selected = ("COPILOT_HOME".to_string(), "/profiles/selected".to_string());
+    assert_eq!(env, BTreeMap::from([selected]));
+}
+
 // OpenCode's local config is its own opencode.json: its `model` is
 // OpenCode's default model and must not turn into `OPENAI_MODEL` (nor
 // anything else) in the launch env.

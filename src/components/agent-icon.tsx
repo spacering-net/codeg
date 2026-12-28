@@ -1,4 +1,5 @@
 import { memo, useId, useState, useSyncExternalStore } from "react"
+import { Github } from "lucide-react"
 
 import type { AgentType } from "@/lib/types"
 import {
@@ -631,6 +632,7 @@ const MONO_ICONS: Partial<Record<AgentType, AnyIcon>> = {
   cursor: CursorMonoIcon,
   qoder: QoderMonoIcon,
   antigravity: AntigravityMonoIcon,
+  copilot: Github,
 }
 
 // Per-agent color override for mono marks, layered on top of the default

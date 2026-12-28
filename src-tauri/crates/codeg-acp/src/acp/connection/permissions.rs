@@ -1565,6 +1565,56 @@ pub(super) async fn drain_permissions_then_emit(
     emit_with_state(state, emitter, follow_up).await;
 }
 
+/// End a turn with `turn_end`, its `TurnComplete`, as
+/// [`drain_permissions_then_emit`] does, unless what is parked is not the
+/// turn's: an agent whose background work goes on after a turn
+/// ([`crate::acp::dialect::TurnFlag::PromptOutlivesReply`]) asks for that work
+/// at any moment, and the end of a turn that nobody stopped is no answer to it.
+///
+/// `TurnComplete` takes every card down, so the one on screen goes up again
+/// behind it, before the lock is let go of.
+pub(super) async fn end_turn_over_permissions<R: PermissionResponder>(
+    perms: &tokio::sync::Mutex<PermissionQueue<R>>,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    agent_type: AgentType,
+    turn_end: AcpEvent,
+) {
+    let mut queue = perms.lock().await;
+    let stopped = matches!(
+        &turn_end,
+        AcpEvent::TurnComplete { stop_reason, .. } if stop_reason == "cancelled"
+    );
+    let work_goes_on = crate::acp::dialect::dialect_for(agent_type)
+        .turn_flag(crate::acp::dialect::TurnFlag::PromptOutlivesReply);
+    if stopped || !work_goes_on {
+        drain_permissions_locked(&mut queue, state, emitter).await;
+        emit_with_state(state, emitter, turn_end).await;
+        return;
+    }
+    let shown = state
+        .read()
+        .await
+        .pending_permission
+        .clone()
+        .filter(|card| queue.showing.as_ref() == Some(&card.request_id));
+    emit_with_state(state, emitter, turn_end).await;
+    if let Some(card) = shown {
+        emit_with_state(
+            state,
+            emitter,
+            AcpEvent::PermissionRequest {
+                request_id: card.request_id,
+                tool_call: card.tool_call,
+                options: card.options,
+                queued: card.queued,
+            },
+        )
+        .await;
+    }
+    publish_waiting(&mut queue, state).await;
+}
+
 /// The closing reports codeg sends itself, on a Stop, for the tool calls
 /// whose permission requests the Stop answers `cancelled`.
 ///

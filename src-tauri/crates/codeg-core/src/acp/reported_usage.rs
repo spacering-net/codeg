@@ -5,7 +5,8 @@
 //! (`acp::connection`'s token ledger). [`prompt_response_usage`] is what is
 //! read when an agent sends none: the unstable `usage` of the prompt response,
 //! which the schema defines as the usage of that turn. The agents known to put
-//! something else there are left out by product, never by package.
+//! something else there are left out by product, never by package. One that
+//! counts from the start of its process has [`process_total`].
 //!
 //! [`is_official_claude_adapter`] decides nothing about counting. A custom
 //! agent that is claude-agent-acp runs Claude Code itself, so its sessions are
@@ -54,7 +55,8 @@ pub fn is_official_claude_adapter(agent: AgentType, distribution: &AgentDistribu
 /// A built-in agent has its own source (its store, ZCode's billing), and so
 /// has a custom agent running one of the products whose field is known to
 /// mean something else: Command Code's was the open session's running total
-/// before 1.93.6, and TRAE and ZCode are measured from their own records.
+/// before 1.93.6, GitHub Copilot's is its process's ([`process_total`]), and
+/// TRAE and ZCode are measured from their own records.
 ///
 /// Adapters disagree on whether `inputTokens` includes the cached input.
 /// `totalTokens` settles it: when input plus output already make the total,
@@ -64,7 +66,7 @@ pub fn prompt_response_usage(agent: AgentType, usage: Option<&Usage>) -> Option<
     if !matches!(agent, AgentType::Custom(_))
         || matches!(
             builtin_family(agent),
-            AgentType::CommandCode | AgentType::Trae | AgentType::ZCode
+            AgentType::CommandCode | AgentType::Copilot | AgentType::Trae | AgentType::ZCode
         )
     {
         return None;
@@ -81,6 +83,15 @@ pub fn prompt_response_usage(agent: AgentType, usage: Option<&Usage>) -> Option<
         usage.input_tokens -= cached;
     }
     Some(usage)
+}
+
+/// A prompt response's `usage` from a custom agent whose product counts there
+/// from the start of its process on, as GitHub Copilot does: a turn spent what
+/// it grew by.
+pub fn process_total(agent: AgentType, usage: Option<&Usage>) -> Option<&Usage> {
+    let by_process = matches!(agent, AgentType::Custom(_))
+        && crate::acp::agent_family::builtin_family(agent) == AgentType::Copilot;
+    usage.filter(|_| by_process)
 }
 
 /// The one model a response's counters were spent on, when the adapter
@@ -295,5 +306,47 @@ mod tests {
         for agent in crate::models::agent::BUILTIN_AGENT_TYPES {
             assert_eq!(prompt_response_usage(*agent, Some(&spent)), None, "{agent:?}");
         }
+    }
+
+    #[test]
+    fn a_running_total_is_no_turns_usage() {
+        use crate::acp::custom_registry::{
+            hydrate, hydrate_test_guard, CustomAgentDef, CustomAgentSpec, CustomDistributionKind,
+            NpxSpec,
+        };
+        let _guard = hydrate_test_guard();
+        let errors = hydrate(&[CustomAgentDef {
+            registry_id: "my-copilot".to_string(),
+            name: "my-copilot".to_string(),
+            description: String::new(),
+            version: String::new(),
+            distribution_kind: CustomDistributionKind::Npx,
+            spec: CustomAgentSpec {
+                npx: Some(NpxSpec {
+                    package: "@github/copilot@1.0.129".to_string(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            icon_url: None,
+            skills_shared_store: false,
+            skills_dir: None,
+            source: Default::default(),
+            version_probe: None,
+            supports_mcp: true,
+        }]);
+        assert!(errors.is_empty(), "{errors:?}");
+        // The second prompt of a process that spent as much on the first.
+        let total = usage(serde_json::json!({
+            "inputTokens": 20, "outputTokens": 10, "totalTokens": 30,
+        }));
+        let agent = AgentType::custom("my-copilot").unwrap();
+        assert_eq!(prompt_response_usage(agent, Some(&total)), None);
+        assert_eq!(process_total(agent, Some(&total)), Some(&total));
+        // The built-in one's log has every call; another's is its turn's.
+        for agent in [AgentType::Copilot, AgentType::Custom("some-agent")] {
+            assert_eq!(process_total(agent, Some(&total)), None, "{agent:?}");
+        }
+        hydrate(&[]);
     }
 }

@@ -31,6 +31,15 @@ fn an_agent_without_its_own_channel_stays_on_the_wire() {
     assert!(!agent_reads_own_mcp_config(AgentType::DeepSeek));
 }
 
+// GitHub Copilot starts the servers in its own `mcp-config.json` and the ones
+// on `session/new`: the file's stay off the wire.
+#[test]
+fn copilot_takes_user_servers_from_its_config_and_the_companion_from_the_wire() {
+    assert!(agent_delivers_wire_mcp(AgentType::Copilot));
+    assert!(agent_reads_own_mcp_config(AgentType::Copilot));
+    assert!(load_mcp_servers_for_agent(AgentType::Copilot).is_empty());
+}
+
 // TRAE CLI starts both the servers in its `traecli.toml` and the ones on
 // `session/new`, so the file's servers stay off the wire (or each would be
 // mounted twice) while the wire still carries the codeg-mcp companion.

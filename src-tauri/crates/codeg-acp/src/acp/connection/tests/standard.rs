@@ -893,6 +893,30 @@ fn a_running_total_needs_something_to_compare_with() {
     assert_eq!(spent(&mut ledger, turn), Some(10));
 }
 
+/// A process starts at zero, also one that resumes a session.
+#[test]
+fn the_total_of_a_process_counts_by_what_it_grew() {
+    let spent = |ledger: &mut TokenLedger, total: Option<Value>| {
+        let usage = total.map(|total| serde_json::from_value(total).unwrap());
+        ledger.start_turn();
+        ledger.observe_process_total(usage.as_ref());
+        ledger.finish_turn().map(|(usage, _)| usage.total_tokens)
+    };
+    for fresh in [true, false] {
+        let mut ledger = TokenLedger::new(fresh);
+        assert_eq!(spent(&mut ledger, Some(plain(10, 5))), Some(15));
+        assert_eq!(spent(&mut ledger, Some(plain(30, 15))), Some(30));
+        // A turn without a model call.
+        assert_eq!(spent(&mut ledger, Some(plain(30, 15))), None);
+        // One that ended without its answer counts with the next.
+        assert_eq!(spent(&mut ledger, None), None);
+        assert_eq!(spent(&mut ledger, Some(plain(60, 30))), Some(45));
+        // That answer, read now.
+        assert_eq!(spent(&mut ledger, Some(plain(40, 20))), None);
+        assert_eq!(spent(&mut ledger, Some(plain(70, 35))), Some(15));
+    }
+}
+
 /// The updates outrank the response's `usage`, which a turn without any falls
 /// back to.
 #[tokio::test]

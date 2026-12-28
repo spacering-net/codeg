@@ -27,6 +27,7 @@ export type BuiltinAgentType =
   | "zcode"
   | "trae"
   | "command_code"
+  | "copilot"
 
 /**
  * Which agent backs a conversation.
@@ -1245,6 +1246,7 @@ export const AGENT_DISPLAY_ORDER: BuiltinAgentType[] = [
   "zcode",
   "trae",
   "command_code",
+  "copilot",
 ]
 
 const AGENT_DISPLAY_ORDER_INDEX = new Map<AgentType, number>(
@@ -1284,6 +1286,7 @@ export const ALL_AGENT_TYPES: BuiltinAgentType[] = [
   "zcode",
   "trae",
   "command_code",
+  "copilot",
 ]
 
 /**
@@ -1594,6 +1597,7 @@ export const AGENT_LABELS: Record<BuiltinAgentType, string> = {
   zcode: "ZCode",
   trae: "TRAE CLI",
   command_code: "Command Code",
+  copilot: "GitHub Copilot",
 }
 
 export const AGENT_COLORS: Record<BuiltinAgentType, string> = {
@@ -1617,6 +1621,7 @@ export const AGENT_COLORS: Record<BuiltinAgentType, string> = {
   zcode: "bg-[#111827]",
   trae: "bg-[#32F08C]",
   command_code: "bg-black",
+  copilot: "bg-[#24292F]",
 }
 
 // ACP connection status (matches Rust ConnectionStatus)
@@ -7755,6 +7760,7 @@ export type McpAppType =
   | "trae"
   | "command_code"
   | "pi"
+  | "copilot"
 
 export interface LocalMcpServer {
   id: string

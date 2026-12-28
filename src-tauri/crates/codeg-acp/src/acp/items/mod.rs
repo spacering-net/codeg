@@ -44,7 +44,8 @@
 //! process, on, `<session>` ends in `#<n>`. They are deterministic and unique
 //! within the connection, not equal to history's. OpenCode's follow
 //! `item_ids::opencode`: its provisional prompt and error ids are rebound by
-//! whoever reads its store at the turn's end.
+//! whoever reads its store at the turn's end. A reply of GitHub Copilot's goes
+//! by its message (`item_ids::copilot`), as its calls do by themselves.
 //!
 //! # What it keeps
 //!
@@ -65,6 +66,7 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
+use codeg_history::item_ids::copilot::CopilotIds;
 use codeg_history::item_ids::opencode;
 use codeg_protocol::agent::{
     AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, ItemStatus, NoticeSeverity,
@@ -642,10 +644,34 @@ impl ItemMapper {
         self.id(&format!("live:{turn}:{}", self.ordinal))
     }
 
-    /// Whether the kind's items have a proven id scheme. OpenCode is the only
-    /// ACP agent with one.
+    /// Whether all the kind's items have a proven id scheme. OpenCode is the
+    /// only ACP agent with one.
     fn has_id_scheme(&self) -> bool {
         self.kind == AgentType::OpenCode
+    }
+
+    /// Whether a call's id is one of a kind in its session, so that history
+    /// goes by nothing else: one that isn't known is new.
+    fn has_unique_calls(&self) -> bool {
+        self.has_id_scheme() || self.kind == AgentType::Copilot
+    }
+
+    /// The id history gives the text or the reasoning of the agent's message
+    /// `message_id`, for the kinds where that is proven.
+    fn prose_id(&self, message_id: &str, reasoning: bool) -> Option<ItemId> {
+        let (segment, session) = (self.segment.as_str(), self.session.as_str());
+        match self.kind {
+            AgentType::OpenCode => {
+                let reference = if reasoning {
+                    opencode::LiveRef::AgentThought { message_id }
+                } else {
+                    opencode::LiveRef::AgentText { message_id }
+                };
+                Some(opencode::live_id(segment, session, reference))
+            }
+            AgentType::Copilot => Some(CopilotIds::prose(segment, session, message_id, reasoning)),
+            _ => None,
+        }
     }
 
     /// A main-thread item arrived.
@@ -674,15 +700,7 @@ impl ItemMapper {
         };
         let own_id = chunk
             .message
-            .filter(|_| self.has_id_scheme())
-            .map(|message_id| {
-                let reference = if chunk.reasoning {
-                    opencode::LiveRef::AgentThought { message_id }
-                } else {
-                    opencode::LiveRef::AgentText { message_id }
-                };
-                opencode::live_id(&self.segment, &self.session, reference)
-            });
+            .and_then(|message| self.prose_id(message, chunk.reasoning));
         if own_id.is_some() && chunk.text.is_empty() {
             return;
         }
