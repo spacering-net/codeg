@@ -250,6 +250,7 @@ codeg-cli extension dev dist
 - **[لوحة المستودع](https://docs.codeg.app/guide/repository)** — المشكلات وطلبات السحب والفحوصات وعمليات الدمج لـ GitHub وGitLab وGitea وForgejo؛ ويمكن لأي مشكلة أو طلب سحب أن يتحول إلى مهمة قيد الانتظار
 - **[الأتمتة](https://docs.codeg.app/guide/automations)** — احفظ مربع الإدخال بإعداداته وشغّله بلا واجهة، وفق جدول cron أو عند الطلب
 - **[الاتصالات](https://docs.codeg.app/guide/connections)** — اجمع حسابات الوكيل ومفاتيح مزوّدي النماذج في قائمة واحدة مرتّبة، واختر ما تستخدمه من داخل المحادثة، وحدّد ما يحدث عندما ينفد رصيد أحدها
+- **[تبديل الوكيل](https://docs.codeg.app/guide/conversations#switch-agent)** — سلّم المحادثة إلى وكيل آخر: يتولّى الرد على رسالتك التالية وهو يعرف ما قيل قبلها
 - **[استخدام الرموز](https://docs.codeg.app/guide/token-usage)** — الاتجاهات، ونسبة إصابة التخزين المؤقت، وخريطة حرارية للنشاط، والاستخدام حسب المجلد والوكيل والنموذج والجلسة، وما سيكلّفه ذلك بأسعار API المعلنة
 - **[التفريع والتوجيه](https://docs.codeg.app/guide/workspace#follow-along-%E2%80%94-the-conversation)** — مع الوكلاء الذين يدعمون ذلك، فرّع محادثة من رد مكتمل، أو أرسل رسالة إلى دورٍ لا يزال قيد التنفيذ
 - **[المهارات](https://docs.codeg.app/guide/skills) و[MCP](https://docs.codeg.app/guide/mcp)** — حزم مهارات لكل وكيل، وفحص MCP المحلي، والبحث في السجل والتثبيت منه
@@ -262,7 +263,7 @@ codeg-cli extension dev dist
 
 ## 🤖 الوكلاء المدعومون
 
-يشغّل Codeg كلًّا من Claude Code وCodex وPi عبر واجهات سطر الأوامر الخاصة بها، ويتواصل مع بقية الوكلاء عبر [Agent Client Protocol](https://agentclientprotocol.com)، فيحصل كلٌّ منهم على الواجهة المنظَّمة نفسها. ويأتي بواحد وعشرين وكيلاً مدمجًا، يتولّى تثبيت معظمهم وتثبيت إصداراتهم وتحديثهم نيابةً عنك:
+يشغّل Codeg كلًّا من Claude Code وCodex وPi وOpenCode وZCode عبر برامجها الخاصة، ويتواصل مع بقية الوكلاء عبر [Agent Client Protocol](https://agentclientprotocol.com)، فيحصل كلٌّ منهم على الواجهة المنظَّمة نفسها. ويأتي بواحد وعشرين وكيلاً مدمجًا، يتولّى تثبيت معظمهم وتثبيت إصداراتهم وتحديثهم نيابةً عنك:
 
 <p>
   <a href="https://www.anthropic.com/claude-code"><kbd><img src="../images/agents/claude-code.svg" alt="" width="16" valign="middle" /> Claude Code</kbd></a> &nbsp;

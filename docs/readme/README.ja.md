@@ -250,6 +250,7 @@ codeg-cli extension dev dist
 - **[リポジトリパネル](https://docs.codeg.app/guide/repository)** — GitHub、GitLab、Gitea、Forgejo のイシュー、プルリクエスト、チェック、マージ。どのイシューや PR も ToDo タスクにできます
 - **[オートメーション](https://docs.codeg.app/guide/automations)** — 設定済みの入力欄を保存し、cron スケジュールまたは任意のタイミングでヘッドレス実行
 - **[接続](https://docs.codeg.app/guide/connections)** — エージェントのサインインとモデルプロバイダーのキーを、順番のある 1 つの一覧にまとめて管理。会話の中で使うものを選べ、使い切ったときの動作も決められます
+- **[エージェントの切り替え](https://docs.codeg.app/guide/conversations#switch-agent)** — 会話を別のエージェントに引き継げます。次のメッセージから、それまでのやり取りを踏まえて応答します
 - **[トークン使用量](https://docs.codeg.app/guide/token-usage)** — 推移、キャッシュヒット率、アクティビティのヒートマップ、フォルダー・エージェント・モデル・セッション別の使用量、API の定価で見積もったコスト
 - **[分岐とステアリング](https://docs.codeg.app/guide/workspace#follow-along-%E2%80%94-the-conversation)** — 対応しているエージェントでは、完了した返信から会話を分岐させたり、まだ実行中のターンにメッセージを送り込んだりできます
 - **[スキル](https://docs.codeg.app/guide/skills) と [MCP](https://docs.codeg.app/guide/mcp)** — エージェントごとのスキルパック、ローカルの MCP スキャン、レジストリの検索とインストール
@@ -262,7 +263,7 @@ codeg-cli extension dev dist
 
 ## 🤖 対応エージェント
 
-Codeg は Claude Code・Codex・Pi をそれぞれの CLI で直接動かし、その他のエージェントとは [Agent Client Protocol](https://agentclientprotocol.com) で通信するため、どのエージェントにも同じ構造化されたインターフェースが用意されます。21 種を内蔵し、その多くは Codeg がインストール・バージョン固定・更新まで面倒を見ます：
+Codeg は Claude Code・Codex・Pi・OpenCode・ZCode をそれぞれのプログラムで直接動かし、その他のエージェントとは [Agent Client Protocol](https://agentclientprotocol.com) で通信するため、どのエージェントにも同じ構造化されたインターフェースが用意されます。21 種を内蔵し、その多くは Codeg がインストール・バージョン固定・更新まで面倒を見ます：
 
 <p>
   <a href="https://www.anthropic.com/claude-code"><kbd><img src="../images/agents/claude-code.svg" alt="" width="16" valign="middle" /> Claude Code</kbd></a> &nbsp;

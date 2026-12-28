@@ -11,7 +11,7 @@
         "broken": []
       }
     ],
-    "pi": [{ "tested": "1.11.0", "broken": [] }],
+    "pi": [{ "tested": "1.12.0", "broken": [] }],
     "open_code": [
       {
         "tested": "2.6.7",

@@ -250,6 +250,7 @@ codeg-cli extension dev dist
 - **[Painel do repositório](https://docs.codeg.app/guide/repository)** — issues, pull requests, verificações e merges para GitHub, GitLab, Gitea e Forgejo; qualquer issue ou PR pode virar uma tarefa a fazer
 - **[Automações](https://docs.codeg.app/guide/automations)** — salve um compositor configurado e rode-o sem interface, por agendamento cron ou sob demanda
 - **[Conexões](https://docs.codeg.app/guide/connections)** — reúna em uma única lista ordenada os logins de um agente e as chaves de provedores de modelos, escolha qual usar dentro da conversa e decida o que acontece quando uma se esgota
+- **[Trocar de agente](https://docs.codeg.app/guide/conversations#switch-agent)** — passe uma conversa para outro agente: ele responde à sua próxima mensagem sabendo o que foi dito antes
 - **[Uso de tokens](https://docs.codeg.app/guide/token-usage)** — tendências, taxa de acerto de cache, um mapa de calor de atividade, uso por pasta, agente, modelo e sessão, e quanto isso custaria pelos preços de tabela da API
 - **[Bifurcar e direcionar](https://docs.codeg.app/guide/workspace#follow-along-%E2%80%94-the-conversation)** — nos agentes que oferecem suporte, bifurque uma conversa a partir de uma resposta concluída ou insira uma mensagem em um turno que ainda está em andamento
 - **[Skills](https://docs.codeg.app/guide/skills) e [MCP](https://docs.codeg.app/guide/mcp)** — pacotes de habilidades por agente, varredura local de MCP e busca e instalação pelo registro
@@ -262,7 +263,7 @@ codeg-cli extension dev dist
 
 ## 🤖 Agentes suportados
 
-O Codeg executa Claude Code, Codex e Pi pelas próprias CLIs deles e conversa com todos os outros agentes pelo [Agent Client Protocol](https://agentclientprotocol.com), então cada um ganha a mesma interface estruturada. Vinte e um já vêm integrados, e o Codeg instala, fixa a versão e atualiza a maioria deles por você:
+O Codeg executa Claude Code, Codex, Pi, OpenCode e ZCode pelos próprios programas deles e conversa com todos os outros agentes pelo [Agent Client Protocol](https://agentclientprotocol.com), então cada um ganha a mesma interface estruturada. Vinte e um já vêm integrados, e o Codeg instala, fixa a versão e atualiza a maioria deles por você:
 
 <p>
   <a href="https://www.anthropic.com/claude-code"><kbd><img src="../images/agents/claude-code.svg" alt="" width="16" valign="middle" /> Claude Code</kbd></a> &nbsp;

@@ -250,6 +250,7 @@ codeg-cli extension dev dist
 - **[리포지토리 패널](https://docs.codeg.app/guide/repository)** — GitHub, GitLab, Gitea, Forgejo의 이슈, 풀 리퀘스트, 검사 항목, 병합을 다루고, 어떤 이슈나 PR이든 할 일로 만들 수 있습니다
 - **[자동화](https://docs.codeg.app/guide/automations)** — 설정을 마친 입력창을 저장해 cron 일정에 따라 또는 필요할 때 헤드리스로 실행합니다
 - **[연결](https://docs.codeg.app/guide/connections)** — 에이전트의 로그인 계정과 모델 제공업체 키를 순서가 있는 하나의 목록으로 관리하고, 대화 안에서 쓸 연결을 고르고, 하나를 다 썼을 때 어떻게 할지 정하기
+- **[에이전트 전환](https://docs.codeg.app/guide/conversations#switch-agent)** — 대화를 다른 에이전트에게 넘기기: 다음 메시지부터 그 에이전트가 앞서 나눈 내용을 알고 답합니다
 - **[토큰 사용량](https://docs.codeg.app/guide/token-usage)** — 추이, 캐시 적중률, 활동 히트맵, 폴더·에이전트·모델·세션별 사용량, 그리고 API 정가 기준 예상 비용
 - **[분기와 끼어들기](https://docs.codeg.app/guide/workspace#follow-along-%E2%80%94-the-conversation)** — 지원하는 에이전트에서는 완료된 답변에서 대화를 분기하거나, 아직 실행 중인 턴에 메시지를 끼워 넣을 수 있습니다
 - **[스킬](https://docs.codeg.app/guide/skills) & [MCP](https://docs.codeg.app/guide/mcp)** — 에이전트별 스킬 팩, 로컬 MCP 스캔, 레지스트리 검색과 설치
@@ -262,7 +263,7 @@ codeg-cli extension dev dist
 
 ## 🤖 지원 에이전트
 
-Codeg는 Claude Code, Codex, Pi를 각자의 CLI로 직접 실행하고 나머지 에이전트와는 [Agent Client Protocol](https://agentclientprotocol.com)로 통신하므로, 에이전트마다 같은 구조화된 인터페이스를 갖습니다. 스물한 개가 기본 내장되어 있으며, 그중 대부분은 Codeg가 대신 설치하고, 버전을 고정하고, 업데이트합니다:
+Codeg는 Claude Code, Codex, Pi, OpenCode, ZCode를 각자의 프로그램으로 직접 실행하고 나머지 에이전트와는 [Agent Client Protocol](https://agentclientprotocol.com)로 통신하므로, 에이전트마다 같은 구조화된 인터페이스를 갖습니다. 스물한 개가 기본 내장되어 있으며, 그중 대부분은 Codeg가 대신 설치하고, 버전을 고정하고, 업데이트합니다:
 
 <p>
   <a href="https://www.anthropic.com/claude-code"><kbd><img src="../images/agents/claude-code.svg" alt="" width="16" valign="middle" /> Claude Code</kbd></a> &nbsp;

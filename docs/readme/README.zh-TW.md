@@ -250,6 +250,7 @@ codeg-cli extension dev dist
 - **[儲存庫面板](https://docs.codeg.app/zh/guide/repository)** — GitHub、GitLab、Gitea 與 Forgejo 的議題、拉取請求、檢查項與合併；任何議題或 PR 都能轉成待辦任務
 - **[自動化](https://docs.codeg.app/zh/guide/automations)** — 把設定好的輸入框存下來，依 cron 排程或手動觸發，以無介面方式執行
 - **[接入方式](https://docs.codeg.app/zh/guide/connections)** — 把一個智慧體的登入帳號和模型供應商金鑰排進同一份清單，在對話裡隨時選用哪一個，某一個用完了怎麼辦也由你決定
+- **[更換智慧體](https://docs.codeg.app/zh/guide/conversations#switch-agent)** — 把對話交給另一個智慧體：從下一則訊息起由它接手，前面聊過什麼它都知道
 - **[Token 用量](https://docs.codeg.app/zh/guide/token-usage)** — 趨勢、快取命中率、活躍熱力圖、依資料夾、智慧體、模型與工作階段劃分的用量，以及按 API 標價估算的費用
 - **[分叉與插話](https://docs.codeg.app/zh/guide/workspace#follow-along-%E2%80%94-the-conversation)** — 在支援的智慧體上，從已完成的回覆分叉對話，或把訊息插入仍在進行中的回合
 - **[技能](https://docs.codeg.app/zh/guide/skills) 與 [MCP](https://docs.codeg.app/zh/guide/mcp)** — 依智慧體分別啟用的技能包、本機 MCP 掃描，以及註冊表搜尋與安裝
@@ -262,7 +263,7 @@ codeg-cli extension dev dist
 
 ## 🤖 支援的智慧體
 
-Codeg 透過 Claude Code、Codex 和 Pi 自己的 CLI 執行它們，透過 [Agent Client Protocol](https://agentclientprotocol.com) 與其他智慧體溝通，所以每一個都能用上同一套結構化介面。內建二十一個，其中大部分 Codeg 都能替你安裝、鎖定版本並更新：
+Codeg 透過 Claude Code、Codex、Pi、OpenCode 和 ZCode 自己的程式執行它們，透過 [Agent Client Protocol](https://agentclientprotocol.com) 與其他智慧體溝通，所以每一個都能用上同一套結構化介面。內建二十一個，其中大部分 Codeg 都能替你安裝、鎖定版本並更新：
 
 <p>
   <a href="https://www.anthropic.com/claude-code"><kbd><img src="../images/agents/claude-code.svg" alt="" width="16" valign="middle" /> Claude Code</kbd></a> &nbsp;

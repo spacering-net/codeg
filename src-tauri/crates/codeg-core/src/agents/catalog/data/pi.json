@@ -16,7 +16,7 @@
     }
   ],
   "floor_version": "1.5.1",
-  "tested_version": "1.11.0",
+  "tested_version": "1.12.0",
   "update_command": "pi update",
   "home_vars": [
     ["PI_CODING_AGENT_DIR"],
