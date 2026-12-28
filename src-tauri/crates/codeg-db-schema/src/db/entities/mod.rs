@@ -62,6 +62,7 @@ pub mod relay_device;
 pub mod relay_endpoint;
 pub mod relay_push_subscription;
 pub mod remote_workspace_connection;
+pub mod sent_prompt;
 pub mod srn_web_login;
 pub mod srn_web_session;
 pub mod token_usage_sync;

@@ -10,7 +10,7 @@ use chrono::Utc;
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, Carried, Item, ItemBody, ItemId, ItemStatus, NoticeCode,
-    NoticeSeverity, OutReason, PickOutcome, PickReason, StopAction, WhenOut,
+    NoticeSeverity, OutReason, PickOutcome, PickReason, StopAction, SwitchStart, WhenOut,
 };
 use tokio::sync::{oneshot, Notify};
 
@@ -451,6 +451,7 @@ impl Acting {
                     to,
                     model,
                     stop_background_work,
+                    ..
                 } => (to.clone(), model.clone(), *stop_background_work),
                 StopAction::Retry => {
                     if by == By::User {
@@ -678,13 +679,11 @@ impl Acting {
                 stop_background: stop_tasks,
                 failure: self.stop.failure.clone(),
                 owner: None,
+                start: SwitchStart::default(),
             };
             let switched = self.switch(request).await?;
             if by == By::Next {
-                let next = NextSource {
-                    instance: to.clone(),
-                    model,
-                };
+                let next = NextSource::new(to.clone(), model);
                 let gone = conversation_source_service::clear_next(self.stops.conn(), id, &next);
                 if let Err(error) = gone.await {
                     warn(id, &error);
@@ -842,10 +841,9 @@ impl Acting {
         let tried = &self.stop.memo.tried;
         match self.stops.go_on_from(&self.stop, self.folder_id, tried).await {
             Ok(found) => match found.next {
-                PickOutcome::Picked(picked) => Some(switch_to(NextSource {
-                    instance: picked.instance,
-                    model: picked.model,
-                })),
+                PickOutcome::Picked(picked) => {
+                    Some(switch_to(NextSource::new(picked.instance, picked.model)))
+                }
                 _ => None,
             },
             Err(error) => {
@@ -982,11 +980,12 @@ pub(super) fn held(turns: &TurnController, stop: &Stop) -> Option<OpenTurn> {
     (open.deferred.is_some() && stop.is_of_turn(&open.turn.turn_id)).then_some(open)
 }
 
-fn switch_to(NextSource { instance, model }: NextSource) -> StopAction {
+fn switch_to(next: NextSource) -> StopAction {
     StopAction::Switch {
-        to: instance,
-        model,
-        stop_background_work: false,
+        to: next.instance,
+        model: next.model,
+        stop_background_work: next.stops_work,
+        start: next.start,
     }
 }
 

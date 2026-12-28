@@ -37,7 +37,7 @@ use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, ConfigChoice, DispatchOutcome, Failure, FailureClass,
     InitialOption, InitialOptionOutcome, Item, ItemBody, ItemId, ItemStatus, LastRoute, MoveError,
-    NoticeCode, NoticeSeverity, OptionValue, ResolvedLaunch,
+    NoticeCode, NoticeSeverity, OptionValue, ResolvedLaunch, SwitchStart,
 };
 use sea_orm::{DatabaseConnection, EntityTrait};
 
@@ -540,7 +540,7 @@ impl AccountMoves {
     ) {
         let committed = MoveStatus::Committed;
         match moves::last_boundary(&self.db.conn, conversation_id, committed).await {
-            Ok(Some(last)) if last.to_instance == *on && !last.method.is_fresh() => {
+            Ok(Some(last)) if last.to_instance == *on && !last.method.opens_segment() => {
                 let item = last.item(&host.segment());
                 host.publish(AgentEvent::ItemUpsert { item });
             }
@@ -679,7 +679,9 @@ impl AccountMoves {
         }
         let stays = match sent {
             Ok(HandoffSend::NoPendingMove | HandoffSend::Committed(_)) => None,
-            Ok(HandoffSend::NotCommitted { dispatch }) => Some(match dispatch {
+            Ok(
+                HandoffSend::NotCommitted { dispatch } | HandoffSend::Unsettled { dispatch },
+            ) => Some(match dispatch {
                 DispatchOutcome::Rejected { failure } => failure.message,
                 _ => "the new session didn't confirm the message".to_owned(),
             }),
@@ -1097,6 +1099,7 @@ impl MoveRuntime for AccountMoves {
             latest_turn,
             turn_requests,
             background_tasks: host.background_tasks(),
+            ends_with_connection: Vec::new(),
             native_file: native_file.filter(|check| *check == NativeFileCheck::Changed),
             last_item,
         }
@@ -1182,6 +1185,7 @@ impl MoveRuntime for AccountMoves {
         target: &AgentInstanceId,
         plan: ResumePlan,
         model: &OnModel,
+        _start: &SwitchStart,
     ) -> Result<Resumed, MoveError> {
         let host = match (self.hosting(conversation_id).await, &plan) {
             (Some((_, host)), _) => host,
@@ -1191,7 +1195,7 @@ impl MoveRuntime for AccountMoves {
                     session_id: session_id.clone(),
                 })
             }
-            (None, ResumePlan::NewSession { owner, .. }) => {
+            (None, ResumePlan::NewSession { owner, .. } | ResumePlan::Returned { owner, .. }) => {
                 let owner = owner.as_deref();
                 self.open_for_fresh(conversation_id, target, owner).await?
             }
@@ -1212,6 +1216,19 @@ impl MoveRuntime for AccountMoves {
                 };
                 let session = SessionTarget::Resume { session_id, store };
                 (session, segment, Vec::new(), None)
+            }
+            ResumePlan::Returned {
+                session_id,
+                store,
+                segment,
+                ..
+            } => {
+                let pending = MoveStatus::Pending;
+                let boundary = moves::last_boundary(&self.db.conn, conversation_id, pending)
+                    .await
+                    .map_err(failed)?;
+                let session = SessionTarget::Resume { session_id, store };
+                (session, segment, Vec::new(), boundary)
             }
             ResumePlan::NewSession {
                 segment, history, ..

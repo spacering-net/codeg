@@ -86,6 +86,7 @@ const TYPES_ONLY = new Set([
   "source",
   "source_policy",
   "switch_option",
+  "agent_switch_options",
   "onboarding",
   "move_plan",
   "move_error",

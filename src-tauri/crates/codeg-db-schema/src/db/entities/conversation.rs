@@ -157,6 +157,9 @@ pub struct Model {
     /// `m20261227_000001_conversation_background_work`.
     #[sea_orm(column_type = "Text", nullable)]
     pub background_work: Option<String>,
+    /// The last turn ended in a failure, and `status` is `cancelled` for it:
+    /// told apart from a turn the user stopped.
+    pub turn_failed: bool,
 }
 
 /// [`Model::source`] of a conversation a `codeg-cli` run started.

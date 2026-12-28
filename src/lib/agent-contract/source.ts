@@ -336,6 +336,8 @@ export type StopAction =
       model?: string
       /** Stop the background work instead of waiting for it. */
       stop_background_work?: boolean
+      /** What another agent starts with. */
+      start?: SwitchStart
     }
   | { type: "wait" }
   | { type: "retry" }
@@ -351,9 +353,10 @@ export interface StopAnswered {
 /**
  * How much of a conversation another source goes on with: the agent's own
  * session (`native`), a new one holding every message and tool result
- * (`full`), or a new one told the latest of it (`recent`).
+ * (`full`), a new one told the latest of it (`recent`), or the agent's own
+ * earlier session, told what happened since (`since_then`).
  */
-export type Carried = "native" | "full" | "recent"
+export type Carried = "native" | "full" | "recent" | "since_then"
 
 /** One row of a conversation's source menu. */
 export interface SwitchOption {
@@ -384,8 +387,15 @@ export interface ConversationSource {
    * this one on again: `removed`, `turned_off`, `not_in_this_folder`.
    */
   gone?: OutReason
-  /** What it last ran with; absent when that was never recorded. */
+  /** What it last ran with, on `instance`; absent when that was never
+   *  recorded. */
   settings?: ConversationSettings
+  /**
+   * A message went out to this other agent, picked for it, and nobody knows
+   * whether it arrived: nothing goes on until the user says which of the two
+   * does.
+   */
+  unsettled?: AgentInstanceId
 }
 
 /** The settings a conversation last ran with and goes on with, known before
@@ -402,6 +412,49 @@ export interface ConversationSettings {
 export interface NextPick {
   instance: AgentInstanceId
   model?: string
+  /** What another agent starts with. */
+  start?: SwitchStart
+}
+
+/** What a conversation starts with on another agent, beside the model. */
+export interface SwitchStart {
+  /** The mode the user set for this switch; absent: the one that lets the
+   *  agent do no more without asking than the one before. */
+  mode?: string
+  /** The user agreed that nobody knows what the agent does without asking, or
+   *  that it always does more than the one before. */
+  unlisted_ok?: boolean
+  /** By option id, as in `ConversationSettings`. */
+  options?: Record<string, string>
+}
+
+/** The other agents a conversation can go on with. */
+export interface AgentSwitchOptions {
+  /** Why it stays with its agent; there are no `agents` then. */
+  refused?: CannotSwitch
+  /** Every other agent that is turned on, in the order of the agents list. */
+  agents?: AgentOption[]
+}
+
+/** Why a conversation stays with its agent: a subagent's goes with its parent,
+ *  an assistant's with its profile. */
+export type CannotSwitch = "sub_agent" | "assistant" | "other"
+
+/** How a conversation would go on with another agent. */
+export interface AgentOption {
+  agent: AgentType
+  /** The source it would go on with; absent when the agent has none that can be
+   *  used now. */
+  instance?: AgentInstanceId
+  /** How much of the conversation goes along. */
+  carried?: Carried
+  /** What it would start with: what the conversation last had there, and the
+   *  mode that goes with the permissions it has now. */
+  start?: SwitchStart
+  model?: string
+  /** No mode of the agent is known to do no more without asking than the one
+   *  before: the user picks one, or agrees (`SwitchStart.unlisted_ok`). */
+  asks_mode?: boolean
 }
 
 /** When a pick in a conversation takes effect. */

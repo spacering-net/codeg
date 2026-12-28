@@ -665,6 +665,9 @@ pub enum StopAction {
         /// Stop the background work still running instead of waiting for it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stop_background_work: bool,
+        /// What another agent starts with.
+        #[serde(default, skip_serializing_if = "SwitchStart::is_empty")]
+        start: SwitchStart,
     },
     /// Go on by itself after the reset.
     Wait,
@@ -699,6 +702,8 @@ pub enum Carried {
     Full,
     /// A new session told the latest of it.
     Recent,
+    /// The agent's own earlier session, told what happened since.
+    SinceThen,
 }
 
 impl Carried {
@@ -707,11 +712,12 @@ impl Carried {
             Self::Native => "native",
             Self::Full => "full",
             Self::Recent => "recent",
+            Self::SinceThen => "since_then",
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
-        [Self::Native, Self::Full, Self::Recent]
+        [Self::Native, Self::Full, Self::Recent, Self::SinceThen]
             .into_iter()
             .find(|carried| carried.as_str() == raw)
     }
@@ -777,9 +783,15 @@ pub struct ConversationSource {
     /// turns this one on again: `Removed`, `TurnedOff`, `NotInThisFolder`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gone: Option<OutReason>,
-    /// What it last ran with; absent when that was never recorded.
+    /// What it last ran with, on `instance`; absent when that was never
+    /// recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<ConversationSettings>,
+    /// A message went out to another agent, picked for it, and nobody knows
+    /// whether it arrived: nothing goes on until the user says which of the two
+    /// does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsettled: Option<AgentInstanceId>,
 }
 
 /// The settings a conversation last ran with and goes on with, so a client
@@ -802,6 +814,79 @@ pub struct NextPick {
     pub instance: AgentInstanceId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// What another agent starts with.
+    #[serde(default, skip_serializing_if = "SwitchStart::is_empty")]
+    pub start: SwitchStart,
+}
+
+/// What a conversation starts with on another agent, beside the model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchStart {
+    /// The mode the user set for this switch; absent: the one that lets the
+    /// agent do no more without asking than the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The user agreed that nobody knows what the agent does without asking,
+    /// or that it always does more than the one before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlisted_ok: bool,
+    /// By option id, as in [`ConversationSettings::options`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, String>,
+}
+
+impl SwitchStart {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The other agents a conversation can go on with (`agent_switch_options`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSwitchOptions {
+    /// Why this conversation stays with its agent; `agents` is empty then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<CannotSwitch>,
+    /// Every other agent that is turned on, in the order of the agents list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentOption>,
+}
+
+/// Why a conversation stays with its agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CannotSwitch {
+    /// A subagent's: it goes with its parent.
+    SubAgent,
+    /// An assistant's: its profile says which agent it runs on.
+    Assistant,
+    #[serde(other)]
+    Other,
+}
+
+/// How a conversation would go on with another agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentOption {
+    pub agent: AgentType,
+    /// The source it would go on with; absent when the agent has none that can
+    /// be used now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<AgentInstanceId>,
+    /// How much of the conversation goes along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried: Option<Carried>,
+    /// What it would start with: what the conversation last had there, and the
+    /// mode that goes with the permissions it has now.
+    #[serde(default, skip_serializing_if = "SwitchStart::is_empty")]
+    pub start: SwitchStart,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// No mode of the agent is known to do no more without asking than the
+    /// one before: the user picks one, or agrees
+    /// ([`SwitchStart::unlisted_ok`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_mode: bool,
 }
 
 /// When a pick in a conversation takes effect.
@@ -879,7 +964,12 @@ mod tests {
             assert_eq!(Billing::parse(billing.as_str()), Some(billing));
             assert_eq!(serde_json::to_value(billing).unwrap(), billing.as_str());
         }
-        for carried in [Carried::Native, Carried::Full, Carried::Recent] {
+        for carried in [
+            Carried::Native,
+            Carried::Full,
+            Carried::Recent,
+            Carried::SinceThen,
+        ] {
             assert_eq!(Carried::parse(carried.as_str()), Some(carried));
             assert_eq!(serde_json::to_value(carried).unwrap(), carried.as_str());
         }
@@ -918,6 +1008,7 @@ mod tests {
             to: AgentInstanceId::new(AgentType::Codex, "work").unwrap(),
             model: None,
             stop_background_work: false,
+            start: SwitchStart::default(),
         });
         assert_eq!(
             serde_json::to_value(&stop).unwrap()["answer"],

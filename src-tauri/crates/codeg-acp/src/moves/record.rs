@@ -80,12 +80,13 @@ pub(crate) fn carried_by(method: MoveMethod) -> Carried {
         MoveMethod::ResumeInGroup | MoveMethod::Transplant => Carried::Native,
         MoveMethod::FreshWithHistory => Carried::Full,
         MoveMethod::FreshWithHandoff => Carried::Recent,
+        MoveMethod::ResumeWithHandoff => Carried::SinceThen,
     }
 }
 
-/// The row's method when it opens a new session: it may wait for the next send.
+/// The row's method when it opens a segment: it may wait for the next send.
 pub(super) fn fresh_method_of(row: &MoveRow) -> Option<MoveMethod> {
-    method_of(row).filter(|method| method.is_fresh())
+    method_of(row).filter(|method| method.opens_segment())
 }
 
 /// The files a row planned (an unreadable column reads as none: nothing of

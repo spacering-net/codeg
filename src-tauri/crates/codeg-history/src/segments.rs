@@ -349,7 +349,7 @@ impl Boundary {
 
     /// The same session on the same instance: nothing to show.
     fn is_reopening(&self) -> bool {
-        self.reason == MoveReason::Reopened && !self.method.is_fresh()
+        self.reason == MoveReason::Reopened && !self.method.opens_segment()
     }
 }
 
@@ -418,7 +418,7 @@ pub fn fold_segments(
         }
         let to_store =
             SegmentStore::from_json(boundary.to_instance.kind(), row.to_store.as_deref());
-        if boundary.method.is_fresh() {
+        if boundary.method.opens_segment() {
             let next = Segment {
                 label: segment_label(Some(row.seq)),
                 kind: boundary.to_instance.kind(),
@@ -590,6 +590,11 @@ mod tests {
             carried: None,
             from_model: None,
             to_model: None,
+            from_selection: None,
+            from_end: None,
+            to_start: None,
+            first_message: None,
+            first_message_id: None,
             created_at: at(i64::from(seq)),
             committed_at: (status == MoveStatus::Committed).then(|| at(i64::from(seq) + 100)),
             rolled_back_at: None,

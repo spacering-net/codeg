@@ -188,7 +188,7 @@ pub enum ItemBody {
         failure: Failure,
     },
     /// The conversation changed instance here, or its session (the two are the
-    /// same then). Only a move into a new session (`MoveMethod::is_fresh`)
+    /// same then). Only a move into a new session (`MoveMethod::opens_segment`)
     /// opens a new transcript segment; native resume and `Transplant` only
     /// mark the change. Segments carry their own instance, so the contract
     /// never assumes one kind per conversation.

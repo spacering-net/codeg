@@ -360,6 +360,7 @@ pub async fn replace_conversation_facts(
                 cache_read_tokens: Set(f.cache_read_tokens),
                 total_tokens: Set(f.total_tokens()),
                 duration_ms: Set(f.duration_ms),
+                agent_type: Set(None),
             })
             .collect();
         token_usage_turn::Entity::insert_many(models)

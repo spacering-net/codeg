@@ -6,9 +6,11 @@ import {
   OUT_REASONS,
   parseConversationSource,
   type AgentInstanceId,
+  type AgentSwitchOptions,
   type ConversationSource,
   type OutReason,
   type SwitchOption,
+  type SwitchStart,
   type SwitchWhen,
 } from "@/lib/agent-contract"
 import { getTransport } from "@/lib/transport"
@@ -49,6 +51,29 @@ export async function getSwitchOptions(
   )
 }
 
+/** How the conversation would go on with each of the other agents. A server
+ *  from before doesn't know the question. */
+export async function getAgentSwitchOptions(
+  conversationId: number
+): Promise<AgentSwitchOptions> {
+  return getTransport().call("agent_switch_options", { conversationId })
+}
+
+/** The user's word on a message nobody knows the fate of (`unsettled`): the
+ *  conversation goes on with the agent it went to, or stays with the one
+ *  before. */
+export async function settleAgentSwitch(
+  conversationId: number,
+  goesOn: boolean
+): Promise<ConversationSource> {
+  return answered(
+    await getTransport().call<unknown>("agent_switch_settle", {
+      conversationId,
+      goesOn,
+    })
+  )
+}
+
 export interface SwitchSourceInput {
   conversationId: number
   /** The one in use takes a pick for the next message back. */
@@ -58,6 +83,8 @@ export interface SwitchSourceInput {
   when: SwitchWhen
   /** Stop the background work still running instead of refusing for it. */
   stopBackgroundWork?: boolean
+  /** What another agent starts with. */
+  start?: SwitchStart
 }
 
 /** Goes on with another source, at once or with the next message. */
@@ -67,6 +94,7 @@ export async function switchSource({
   model,
   when,
   stopBackgroundWork,
+  start,
 }: SwitchSourceInput): Promise<ConversationSource> {
   return answered(
     await getTransport().call<unknown>("source_switch", {
@@ -75,6 +103,7 @@ export async function switchSource({
       model: model ?? null,
       when,
       stopBackgroundWork: stopBackgroundWork ?? false,
+      start: start ?? null,
     })
   )
 }

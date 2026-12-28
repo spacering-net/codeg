@@ -4953,6 +4953,7 @@ impl ConnectionManager {
                     // continue it stays there.
                     let cut_off_at = current.cut_off_at;
                     let background_work = cut_off_at.and(current.background_work.clone());
+                    let turn_failed = current.turn_failed;
 
                     // UPDATE current row → S2. Writing external_id explicitly
                     // here closes the race against `refreshConversations()`
@@ -5059,6 +5060,7 @@ impl ConnectionManager {
                         instance_pinned: Set(instance_pinned),
                         cut_off_at: Set(cut_off_at),
                         background_work: Set(background_work),
+                        turn_failed: Set(turn_failed),
                     };
                     let inserted = sibling.insert(txn).await?;
                     // The sibling keeps the pre-fork history under the

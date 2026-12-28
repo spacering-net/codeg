@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
     AgentInstanceId, CredentialBinding, Failure, FailureClass, LimitHit, LimitKind, LimitScope,
-    OutReason, StopAction, StopAnswered, StopOwner, StopReason, StopRef, WhenOut,
+    OutReason, StopAction, StopAnswered, StopOwner, StopReason, StopRef, SwitchStart, WhenOut,
 };
 use futures::future::{BoxFuture, FutureExt};
 use sea_orm::{DatabaseConnection, EntityTrait};
@@ -724,6 +724,7 @@ impl Stops {
             to: to.clone(),
             model,
             stop_background_work,
+            start: SwitchStart::default(),
         };
         let answered = self.answer(asked, action, false, Vec::new()).await?;
         Ok(match answered.into_iter().next() {
@@ -857,6 +858,7 @@ impl Stops {
                 to: to.clone(),
                 model: None,
                 stop_background_work: false,
+                start: SwitchStart::default(),
             },
             action => action.clone(),
         };

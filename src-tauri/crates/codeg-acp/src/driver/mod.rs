@@ -187,7 +187,7 @@ pub struct OpenSession {
     /// The transcript segment the session's items are keyed under
     /// (`codeg_history::segments::segment_label`): `s0` for a conversation's
     /// original segment, `s<move seq>` after a move into a new session
-    /// (`MoveMethod::is_fresh`). Live item ids must use it so they equal the
+    /// (`MoveMethod::opens_segment`). Live item ids must use it so they equal the
     /// history ids of that segment.
     pub segment: String,
     /// The conversation a new session is given before its first message, as

@@ -11,7 +11,7 @@ use codeg_protocol::agent::{
     AgentInstanceId, CredentialBinding, DispatchOutcome, Failure, FailureClass, HandoffReason,
     Ineligible, Item, ItemBody, ItemId, ItemStatus, LastRoute, LimitHit, LimitKind, LimitScope,
     MoveActor, MoveError, MoveMethod, MoveOutcome, MovePlan, MoveReason, OutReason, PickReason,
-    RefuseReason, TurnId, UserBlock, UserMessageSource,
+    RefuseReason, SwitchStart, TurnId, UserBlock, UserMessageSource,
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter,
@@ -455,6 +455,7 @@ async fn a_claude_transplant_copies_the_session_and_commits() {
                     session_id: CLAUDE_ID.to_owned(),
                     store: None,
                 },
+                start: SwitchStart::default(),
             },
             FakeMoveCall::RestoreQueue(conv),
         ]
@@ -519,6 +520,7 @@ async fn a_codex_transplant_brings_the_segment_chain_and_resumes_the_current_rol
             session_id: THREAD.to_owned(),
             store: Some(current),
         },
+        start: SwitchStart::default(),
     }));
 }
 
@@ -555,6 +557,7 @@ async fn a_pi_transplant_copies_into_bs_session_dir_and_names_the_file() {
             session_id: PI_ID.to_owned(),
             store: Some(b.join(&rel)),
         },
+        start: SwitchStart::default(),
     }));
 }
 
@@ -1157,6 +1160,7 @@ async fn a_differing_destination_starts_fresh_and_waits_for_the_next_send() {
             history: Vec::new(),
             owner,
         },
+        start: SwitchStart::default(),
     }));
 
     // The same move again is the same pending move.
@@ -1831,10 +1835,7 @@ async fn the_pick_a_conversation_moved_to_is_used_and_another_stays() {
     let conv = h.conversation(AgentType::ClaudeCode, None).await;
     let target = work(AgentType::ClaudeCode);
     let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
-    let next = |instance: &AgentInstanceId| NextSource {
-        instance: instance.clone(),
-        model: None,
-    };
+    let next = |instance: &AgentInstanceId| NextSource::new(instance.clone(), None);
     let picked = || async {
         let row = conversation_source_service::get(&h.db.conn, conv).await.unwrap();
         row.as_ref().and_then(conversation_source_service::next_of)

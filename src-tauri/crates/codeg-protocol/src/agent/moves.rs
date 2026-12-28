@@ -23,13 +23,24 @@ pub enum MoveMethod {
     /// conversation: as text ahead of its first message, or, of a history too
     /// long for the model, the part that fits.
     FreshWithHandoff,
+    /// An earlier native session of the target's agent, resumed, and told as
+    /// text ahead of its first message what the conversation did since it was
+    /// left.
+    ResumeWithHandoff,
 }
 
 impl MoveMethod {
-    /// The conversation goes on in a new native session, which opens a new
-    /// transcript segment. The others resume the session it had.
+    /// The conversation goes on in a new native session. The others resume
+    /// one it had.
     pub fn is_fresh(self) -> bool {
         matches!(self, Self::FreshWithHistory | Self::FreshWithHandoff)
+    }
+
+    /// It opens a new transcript segment, and waits for the conversation's
+    /// next message to commit: every method but those that go on in the
+    /// session the conversation is in.
+    pub fn opens_segment(self) -> bool {
+        self.is_fresh() || self == Self::ResumeWithHandoff
     }
 }
 
@@ -75,6 +86,7 @@ pub enum MovePlan {
     Transplant,
     FreshWithHistory { why: HandoffReason },
     FreshWithHandoff { why: HandoffReason },
+    ResumeWithHandoff { why: HandoffReason },
     #[serde(other)]
     Unknown,
 }
@@ -139,6 +151,8 @@ pub enum HandoffReason {
     /// folder for an agent whose files Codeg doesn't copy, files that are
     /// gone, a `history_incompatible` failure.
     HistoryUnreadable,
+    /// The target is another agent.
+    OtherAgent,
     #[serde(other)]
     Other,
 }

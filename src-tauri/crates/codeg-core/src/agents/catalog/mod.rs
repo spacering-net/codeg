@@ -165,6 +165,12 @@ pub struct AgentRecord {
     /// The CLI's own `CLAUDE_CODE_ENTRYPOINT` values (Claude Code, §16.8).
     #[serde(default)]
     pub own_entrypoints: Option<OwnEntrypoints>,
+    /// The agent's modes by how much each lets it do without asking, one pair
+    /// `[mode, level]` each. A mode that isn't listed is one whose level nobody
+    /// can tell (the named profiles of a Codex configuration); empty: the
+    /// agent's modes aren't about that, or it never asks.
+    #[serde(default)]
+    pub permission_modes: Vec<(String, PermissionLevel)>,
     /// Which entries of a shadow home are links to its base (Codex, §5A);
     /// `None` for a kind without shadow homes.
     #[serde(default)]
@@ -226,6 +232,21 @@ pub enum InstallRoute {
     BinaryRelease { source: String },
     /// Only the vendor's own installer; Codeg links to its instructions.
     Vendor { url: String },
+}
+
+/// How much an agent does without asking, least first. What a mode is called
+/// says little: what runs in it without a question decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionLevel {
+    /// Asks before it changes a file or runs a command.
+    Ask,
+    /// Changes files; asks before it runs a command.
+    Edits,
+    /// Runs commands too, in a sandbox or judged by a reviewer.
+    Auto,
+    /// Asks nothing.
+    Full,
 }
 
 /// How a managed download is verified.
@@ -420,6 +441,25 @@ impl AgentRecord {
                     .is_some_and(|rest| !rest.is_empty()),
                 None => key == allowed,
             })
+    }
+
+    /// How much `mode` lets the agent do without asking; `None`: nobody can
+    /// tell.
+    pub fn permission_level(&self, mode: &str) -> Option<PermissionLevel> {
+        let listed = self.permission_modes.iter().find(|(id, _)| id == mode);
+        listed.map(|(_, level)| *level)
+    }
+
+    /// The mode that lets the agent do the most without asking, but no more
+    /// than `level`, the first listed of equals; `None`: it has none.
+    pub fn mode_within(&self, level: PermissionLevel) -> Option<&str> {
+        let mut found: Option<&(String, PermissionLevel)> = None;
+        for listed in self.permission_modes.iter().filter(|(_, is)| *is <= level) {
+            if found.is_none_or(|(_, best)| listed.1 > *best) {
+                found = Some(listed);
+            }
+        }
+        found.map(|(mode, _)| mode.as_str())
     }
 
     /// Whether `value` is one of Claude Code's own entrypoints (§16.8).

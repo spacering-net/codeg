@@ -1060,6 +1060,13 @@ pub enum AcpEvent {
         stale: bool,
         kind: ConfigStaleKind,
     },
+    /// The conversation goes on at another connection (another agent): the last
+    /// event of this one. A hint for clients to follow at once; one that missed
+    /// it finds the same by looking the conversation up.
+    ConnectionReplaced {
+        by_connection_id: String,
+        instance: codeg_protocol::agent::AgentInstanceId,
+    },
 }
 
 /// What kind of work a [`BackgroundOutstandingTask`] is.

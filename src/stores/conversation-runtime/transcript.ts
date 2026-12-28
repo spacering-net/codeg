@@ -7,7 +7,6 @@
 // transcript when nothing changed; the timeline adapter memoizes on that.
 
 import {
-  isFreshMove,
   type AgentEvent,
   type AgentInstanceId,
   type AgentRequest,
@@ -26,6 +25,7 @@ import {
   type TranscriptSnapshot,
   type TurnId,
   type TurnSummary,
+  opensSegment,
 } from "@/lib/agent-contract"
 
 export interface ClientTranscript {
@@ -1064,7 +1064,7 @@ export function accountLeftWith(
   if (at === undefined) return null
   for (let i = at + 1; i < t.items.length; i += 1) {
     const item = t.items[i]
-    if (item.type === "segment_boundary" && isFreshMove(item.method)) {
+    if (item.type === "segment_boundary" && opensSegment(item.method)) {
       return item.from_instance
     }
   }

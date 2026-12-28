@@ -13,6 +13,7 @@ use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AgentInstanceId, Carried, Failure, HandoffReason, Ineligible, LastRoute, MoveActor, MoveError,
     MoveOutcome, MovePlan, MoveReason, OutReason, PickReason, RefuseReason, SwitchOption,
+    SwitchStart,
 };
 use futures::future::join_all;
 
@@ -55,6 +56,8 @@ pub struct SwitchRequest {
     /// The owner label of the connection that has to be opened when nobody has
     /// the conversation open. `None`: no window's, and nobody's work.
     pub owner: Option<String>,
+    /// What another agent starts with.
+    pub start: SwitchStart,
 }
 
 impl SwitchRequest {
@@ -71,6 +74,7 @@ impl SwitchRequest {
             stop_background: false,
             failure: None,
             owner: None,
+            start: SwitchStart::default(),
         }
     }
 }
@@ -265,6 +269,7 @@ fn carried_in(plan: &MovePlan) -> Option<Carried> {
         MovePlan::ResumeInGroup | MovePlan::Transplant => Some(Carried::Native),
         MovePlan::FreshWithHistory { .. } => Some(Carried::Full),
         MovePlan::FreshWithHandoff { .. } => Some(Carried::Recent),
+        MovePlan::ResumeWithHandoff { .. } => Some(Carried::SinceThen),
         _ => None,
     }
 }
@@ -378,6 +383,7 @@ impl AccountMoves {
             stop_background,
             failure,
             owner,
+            start,
         } = request;
         let conn = &self.db.conn;
         if let Some((_, host)) = self.hosting(conversation_id).await {
@@ -459,6 +465,7 @@ impl AccountMoves {
             from_model: now.value,
             other_model: opened.clone().filter(|model| kept.as_ref() != Some(model)),
             model: on_model,
+            start: start.clone(),
             owner,
             ..MoveOpts::new(move_reason)
         };
@@ -472,8 +479,8 @@ impl AccountMoves {
                 // It is on it once the next message went out there. The pick
                 // outlives the connection that waits for that.
                 let pick = NextSource {
-                    instance: to.clone(),
-                    model: picked,
+                    start,
+                    ..NextSource::new(to.clone(), picked)
                 };
                 conversation_source_service::set_next(conn, conversation_id, Some(&pick)).await
             } else if let Some(next) = next {

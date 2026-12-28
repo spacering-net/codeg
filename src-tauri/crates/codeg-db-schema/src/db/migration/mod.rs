@@ -80,6 +80,9 @@ mod m20261222_000002_native_cutover;
 mod m20261225_000001_conversation_cut_off;
 mod m20261226_000001_sources;
 mod m20261227_000001_conversation_background_work;
+mod m20261229_000001_agent_switch;
+mod m20261229_000002_turn_failed;
+mod m20261229_000003_sent_prompt;
 
 /// What some migrations froze of the app's code as it was when they were
 /// written, so what they convert never changes with it. Public so the root
@@ -176,6 +179,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000001_conversation_cut_off::Migration),
             Box::new(m20261226_000001_sources::Migration),
             Box::new(m20261227_000001_conversation_background_work::Migration),
+            Box::new(m20261229_000001_agent_switch::Migration),
+            Box::new(m20261229_000002_turn_failed::Migration),
+            Box::new(m20261229_000003_sent_prompt::Migration),
         ]
     }
 }
@@ -297,6 +303,9 @@ mod tests {
             "m20261225_000001_conversation_cut_off",
             "m20261226_000001_sources",
             "m20261227_000001_conversation_background_work",
+            "m20261229_000001_agent_switch",
+            "m20261229_000002_turn_failed",
+            "m20261229_000003_sent_prompt",
         ];
         assert_eq!(names, released);
     }

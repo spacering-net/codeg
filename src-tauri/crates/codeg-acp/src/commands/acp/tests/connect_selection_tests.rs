@@ -513,10 +513,7 @@ async fn a_conversation_that_has_not_begun_is_picked_for_until_it_does() {
 
     // The user picks one in it.
     let other = sources::add(&db, CLAUDE, "other").await;
-    let next = NextSource {
-        instance: other.clone(),
-        model: None,
-    };
+    let next = NextSource::new(other.clone(), None);
     conversation_source_service::set_next(&db.conn, id, Some(&next))
         .await
         .unwrap();

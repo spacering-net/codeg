@@ -3,7 +3,7 @@
 
 use codeg_protocol::agent::{
     AgentInstanceId, ConversationSettings, ConversationSource, MoveError, NextPick, PickReason,
-    SwitchOption, SwitchWhen,
+    SwitchOption, SwitchStart, SwitchWhen,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -82,7 +82,11 @@ pub async fn conversation_source_get_core(
         .as_ref()
         .and_then(conversation_source_service::next_of)
         .filter(|next| next.instance != instance)
-        .map(|NextSource { instance, model }| NextPick { instance, model });
+        .map(|next| NextPick {
+            instance: next.instance,
+            model: next.model,
+            start: next.start,
+        });
     let reason = if has_session(&row) && source_of(&row).map_err(failed)? != instance {
         // Only a pick by hand waits for the next message.
         Some(PickReason::ByHand)
@@ -111,6 +115,7 @@ pub async fn conversation_source_get_core(
                 options: selection.config_values,
             }
         }),
+        unsettled: None,
     })
 }
 
@@ -195,6 +200,7 @@ pub async fn source_switch_core(
     model: Option<String>,
     when: SwitchWhen,
     stop_background_work: bool,
+    start: SwitchStart,
 ) -> Result<ConversationSource, AppCommandError> {
     let conn = &db.conn;
     let moves = manager.moves().ok_or_else(|| {
@@ -262,6 +268,7 @@ pub async fn source_switch_core(
         let request = SwitchRequest {
             model: model.clone(),
             stop_background: stop_background_work,
+            start: start.clone(),
             ..SwitchRequest::new(conversation_id, to.clone(), PickReason::ByHand)
         };
         match switch::switch(manager, request).await {
@@ -282,8 +289,9 @@ pub async fn source_switch_core(
     }
     if !switched {
         let next = NextSource {
-            instance: to.clone(),
-            model,
+            start,
+            stops_work: stop_background_work,
+            ..NextSource::new(to.clone(), model)
         };
         conversation_source_service::set_next(conn, conversation_id, Some(&next)).await?;
         announce_conversation_source(emitter, conversation_id);
@@ -346,6 +354,7 @@ pub async fn source_switch(
     model: Option<String>,
     when: SwitchWhen,
     stop_background_work: Option<bool>,
+    start: Option<SwitchStart>,
     manager: tauri::State<'_, ConnectionManager>,
     db: tauri::State<'_, AppDatabase>,
     app: tauri::AppHandle,
@@ -359,6 +368,7 @@ pub async fn source_switch(
         model,
         when,
         stop_background_work.unwrap_or_default(),
+        start.unwrap_or_default(),
     )
     .await
 }

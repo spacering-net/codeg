@@ -1,0 +1,25 @@
+{
+  "agents": [
+    {
+      "agent": "codex",
+      "instance": "codex@work",
+      "carried": "since_then",
+      "start": {
+        "mode": "read-only",
+        "options": {
+          "effort": "high"
+        }
+      },
+      "model": "gpt-6"
+    },
+    {
+      "agent": "pi",
+      "instance": "pi",
+      "carried": "recent",
+      "asks_mode": true
+    },
+    {
+      "agent": "gemini"
+    }
+  ]
+}

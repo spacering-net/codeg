@@ -47,7 +47,7 @@ pub struct Model {
     #[sea_orm(column_type = "Text", nullable)]
     pub to_store: Option<String>,
     /// `MoveMethod`'s wire form (`resume_in_group`, `transplant`,
-    /// `fresh_with_history`, `fresh_with_handoff`).
+    /// `fresh_with_history`, `fresh_with_handoff`, `resume_with_handoff`).
     #[sea_orm(column_type = "Text")]
     pub method: String,
     /// `MoveReason`'s wire form (`manual`, `switched`, `answered`, …; what
@@ -80,9 +80,27 @@ pub struct Model {
     #[sea_orm(column_type = "Text", nullable)]
     pub to_model: Option<String>,
     /// How much of the conversation went along (`Carried`'s wire form:
-    /// `native`, `full`, `recent`). `None` on rows from before it was kept.
+    /// `native`, `full`, `recent`, `since_then`). `None` on rows from before it was kept.
     #[sea_orm(column_type = "Text", nullable)]
     pub carried: Option<String>,
+    /// JSON `ConversationSelection`: the mode and options it was left with.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub from_selection: Option<String>,
+    /// The last item the session it leaves had: where that segment ends,
+    /// whatever is written into the session later. `None` on rows from before
+    /// it was kept: the segment is all of the session.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub from_end: Option<String>,
+    /// The item after which the opened segment begins in its own session;
+    /// `None`: at the session's start.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub to_start: Option<String>,
+    /// While the move is pending: the message that carries the handoff, and
+    /// the id it is sent under (`sent_prompt`).
+    #[sea_orm(column_type = "Text", nullable)]
+    pub first_message: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub first_message_id: Option<String>,
     pub created_at: DateTimeUtc,
     pub committed_at: Option<DateTimeUtc>,
     pub rolled_back_at: Option<DateTimeUtc>,

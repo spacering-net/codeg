@@ -12,7 +12,7 @@
 //! (`AgentParser::read_events`), into one fresh [`Transcript`]:
 //!
 //! 1. Segment by segment, in order: the `segment_boundary` of the move that
-//!    opened it (`MoveMethod::is_fresh`), then its events. A message the one
+//!    opened it (`MoveMethod::opens_segment`), then its events. A message the one
 //!    before ended on without an answer, and that the new one starts with
 //!    again, shows there only ([`moves::said_again`]). An inner boundary
 //!    (a native resume or a Transplant inside the segment) goes right after

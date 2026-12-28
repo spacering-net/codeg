@@ -412,6 +412,11 @@ pub async fn acp_prompt(
             AcpError::ConversationMoved { .. } => {
                 AppCommandError::new(AppErrorCode::InvalidInput, message)
             }
+            // It goes on with another agent, at another connection: expected,
+            // and the client looks it up.
+            AcpError::ConnectionReplaced { .. } => {
+                AppCommandError::new(AppErrorCode::InvalidInput, message)
+            }
             // A stale or foreign queued handle: expected, nothing was sent.
             AcpError::PromptHandleRejected(_) => {
                 AppCommandError::new(AppErrorCode::InvalidInput, message)

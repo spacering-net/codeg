@@ -90,6 +90,7 @@ fn every_known_fixture_round_trips() {
             "stop" => round_trip::<ConversationStop>(&name, &value),
             "conversation_source" => round_trip::<ConversationSource>(&name, &value),
             "switch_option" => round_trip::<SwitchOption>(&name, &value),
+            "agent_switch_options" => round_trip::<AgentSwitchOptions>(&name, &value),
             "option" => round_trip::<ConfigOption>(&name, &value),
             "setter" => round_trip::<SetterOutcome>(&name, &value),
             "initial_option" => round_trip::<InitialOption>(&name, &value),
@@ -306,6 +307,7 @@ fn every_variant_has_a_fixture() {
             "transplant",
             "fresh_with_history",
             "fresh_with_handoff",
+            "resume_with_handoff",
         ],
     );
     expect(

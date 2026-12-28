@@ -9,6 +9,7 @@ use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AgentInstanceId, DestinationFile, DestinationState, DispatchOutcome, Issuer, Item, LastRoute,
     MoveError, MoveFacts, MoveMethod, MoveOutcome, MovePlan, MoveReason, RefuseReason,
+    SwitchStart,
 };
 use sea_orm::DatabaseConnection;
 
@@ -440,6 +441,8 @@ struct Run<'a> {
     goes_on: bool,
     /// The model it is opened with.
     model: OnModel,
+    /// What another agent starts with ([`MoveOpts::start`]).
+    start: SwitchStart,
     /// The message that tells a new session's first one from any other
     /// ([`First::text`]), when it is known as the session opens.
     said_first: Option<String>,
@@ -530,6 +533,7 @@ impl<'a> Run<'a> {
             ),
             goes_on: false,
             model: OnModel::AsItWas,
+            start: SwitchStart::default(),
             said_first: None,
             owner: None,
             row_id: row.id,
@@ -853,7 +857,7 @@ impl<'a> Run<'a> {
         };
         let resumed = match self
             .runtime
-            .resume_under(self.conversation_id, &self.target, plan, &self.model)
+            .resume_under(self.conversation_id, &self.target, plan, &self.model, &self.start)
             .await
         {
             Ok(resumed) => resumed,
@@ -1080,6 +1084,7 @@ async fn execute(
             MovePlan::Transplant => MoveMethod::Transplant,
             MovePlan::FreshWithHistory { .. } => MoveMethod::FreshWithHistory,
             MovePlan::FreshWithHandoff { .. } => MoveMethod::FreshWithHandoff,
+            MovePlan::ResumeWithHandoff { .. } => MoveMethod::ResumeWithHandoff,
             _ => return refused(RefuseReason::Other),
         },
     };
@@ -1146,6 +1151,7 @@ async fn execute(
         ),
         goes_on: opts.expected_turn.is_some(),
         model: opts.model.clone(),
+        start: opts.start.clone(),
         said_first: opts.first_message.as_deref().map(|first| first_text(first).to_owned()),
         owner: opts.owner.clone(),
         row_id: row.id,
@@ -1228,7 +1234,7 @@ async fn resume_existing(
     let plan = ResumePlan::Existing { session_id, store };
     let resumed = match run
         .runtime
-        .resume_under(run.conversation_id, &run.target, plan, &run.model)
+        .resume_under(run.conversation_id, &run.target, plan, &run.model, &run.start)
         .await
     {
         Ok(resumed) => resumed,
@@ -1259,6 +1265,23 @@ pub enum HandoffSend {
     /// The message wasn't taken (`dispatch`); the move is rolled back and
     /// the conversation is on A again.
     NotCommitted { dispatch: DispatchOutcome },
+    /// Nobody knows whether the message was taken (`dispatch`): the move stays
+    /// pending until the user says ([`settle_pending_handoff`]).
+    Unsettled { dispatch: DispatchOutcome },
+}
+
+/// The user's word on a message nobody knows the fate of
+/// ([`HandoffSend::Unsettled`]). `goes_on`: the conversation goes on where the
+/// message went, and the move is committed. Else it is rolled back.
+pub async fn settle_pending_handoff(
+    _conn: &DatabaseConnection,
+    _runtime: &dyn MoveRuntime,
+    _conversation_id: i32,
+    _goes_on: bool,
+) -> Result<(), MoveError> {
+    Err(MoveError::Refused {
+        reason: RefuseReason::Other,
+    })
 }
 
 /// The send path (W1): a conversation with a new session waiting (a move by

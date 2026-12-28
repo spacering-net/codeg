@@ -14,7 +14,7 @@ use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, Carried, ConversationStop, CredentialBinding, DispatchOutcome,
     Failure, FailureClass, ItemBody, LimitHit, LimitKind, LimitScope, NoticeCode, PickReason,
     SourcePolicy, StopAction, StopAnswered, StopOwner, StopPhase, StopReason, StopRef,
-    SwitchOption, WhenOut,
+    SwitchOption, SwitchStart, WhenOut,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
@@ -812,10 +812,7 @@ impl Stage {
 
     /// The user picks `slug` for the next message.
     pub(super) async fn pick_next(&self, live: &FakeLive, slug: &str) {
-        let next = NextSource {
-            instance: id(slug),
-            model: None,
-        };
+        let next = NextSource::new(id(slug), None);
         let (conn, id) = (&self.db.conn, live.conversation_id);
         conversation_source_service::set_next(conn, id, Some(&next))
             .await
@@ -1006,5 +1003,6 @@ pub(super) fn switch(slug: &str) -> StopAction {
         to: id(slug),
         model: None,
         stop_background_work: false,
+        start: SwitchStart::default(),
     }
 }

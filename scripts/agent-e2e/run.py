@@ -28,7 +28,14 @@ sys.path.insert(0, str(HERE))  # -I leaves the script's own folder out
 sys.dont_write_bytecode = True
 
 from harness import PROGRAM, Run  # noqa: E402
+import suites_delivery  # noqa: E402
+import suites_provider  # noqa: E402
+import suites_restart  # noqa: E402
+import suites_switch  # noqa: E402
 from suites import SUITES  # noqa: E402
+
+for more in (suites_switch, suites_delivery, suites_restart, suites_provider):
+    SUITES.update(more.SUITES)
 
 CORE = HERE.parents[1] / "src-tauri/crates/codeg-core/src"
 MANIFEST = CORE / "agents/manifest/bundled.json"

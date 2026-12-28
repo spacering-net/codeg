@@ -15,6 +15,11 @@ pub struct Model {
     pub next_instance: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub next_model: Option<String>,
+    /// JSON `SwitchStart`: what another agent starts with, picked with it.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub next_settings: Option<String>,
+    /// The user agreed that the background work ends with the switch.
+    pub next_stops_work: bool,
     /// JSON `LastRoute`: what the last turn really ran on.
     #[sea_orm(column_type = "Text", nullable)]
     pub last_route_json: Option<String>,

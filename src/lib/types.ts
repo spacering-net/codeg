@@ -6432,6 +6432,14 @@ export type AcpEvent =
       stale: boolean
       kind: ConfigStaleKind
     }
+  /** The conversation goes on at another connection, with the source named: the
+   *  last event of this one. A hint only; what counts is what looking the
+   *  conversation up says. */
+  | {
+      type: "connection_replaced"
+      by_connection_id: string
+      instance: string
+    }
 
 /** Which settings surface drifted (mirror of Rust `ConfigStaleKind`), used to
  *  word the "restart to apply" banner. */

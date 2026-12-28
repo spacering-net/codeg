@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AgentInstanceId, DispatchOutcome, Item, ItemId, LastRoute, MoveError, ResolvedLaunch,
+    SwitchStart,
 };
 
 use super::store::NativeStore;
@@ -66,6 +67,10 @@ pub struct LiveState {
     /// Background work still running (task names, for the card and the
     /// notice).
     pub background_tasks: Vec<String>,
+    /// What else ends when its connection does (delegated subagents still
+    /// running, remote control), by name: nothing between two sources of one
+    /// agent, which keep the connection.
+    pub ends_with_connection: Vec<String>,
     /// ConnectionShell's external-writer check of the native session file
     /// (§16.8): `None` while the connection names no file.
     pub native_file: Option<NativeFileCheck>,
@@ -92,6 +97,18 @@ pub enum ResumePlan {
         /// rollout `path`, Pi `--session`). Pi's driver checks
         /// `get_state.sessionFile` against it.
         store: Option<PathBuf>,
+    },
+    /// Resume an earlier native session of the target's agent as a new segment
+    /// (`ResumeWithHandoff`): what the session holds already belongs to earlier
+    /// segments, and the first message brings the handoff.
+    Returned {
+        session_id: String,
+        /// As in [`Self::Existing`].
+        store: Option<PathBuf>,
+        /// As in [`Self::NewSession`].
+        segment: String,
+        /// As in [`Self::NewSession`].
+        owner: Option<String>,
     },
     /// A new native session, keyed under `segment` (`OpenSession.segment`:
     /// `s<move seq>`).
@@ -164,16 +181,34 @@ pub trait MoveRuntime: Send + Sync {
     /// Queued prompts are parked (ConnectionShell); requests that outlive the
     /// turn are withdrawn with the cause `moved`. A held turn that `goes_on`
     /// stays open. Nothing to do with no live connection.
+    ///
+    /// A move to another agent ends the connection itself: only its own process
+    /// has to be gone, not one other conversations share, and it leaves no
+    /// `Disconnected` behind.
     async fn release(&self, conversation_id: i32, goes_on: bool) -> Result<Released, MoveError>;
+
+    /// The last item of the conversation's current session as its agent saved
+    /// it, read after [`Self::release`]: where the segment ends. `None`: it
+    /// can't be told, or the session has nothing.
+    async fn saved_end(&self, _conversation_id: i32) -> Option<ItemId> {
+        None
+    }
 
     /// Open the conversation under `target`, on `model`. On an error nothing of
     /// the target's is left running.
+    ///
+    /// When `target` is another agent than the conversation's connection was
+    /// for, that connection is released already and this opens another one, for
+    /// the same owner; the session starts with `start`, and its mode is in
+    /// effect when this returns. After a rollback [`Self::restore_queue`] opens
+    /// the conversation again where its row says.
     async fn resume_under(
         &self,
         conversation_id: i32,
         target: &AgentInstanceId,
         plan: ResumePlan,
         model: &OnModel,
+        start: &SwitchStart,
     ) -> Result<Resumed, MoveError>;
 
     /// Send the first message of a fresh session: `handoff` (the earlier
@@ -253,6 +288,7 @@ pub enum FakeMoveCall {
         conversation_id: i32,
         target: AgentInstanceId,
         plan: ResumePlan,
+        start: SwitchStart,
     },
     SendHandoff {
         conversation_id: i32,
@@ -276,6 +312,7 @@ pub struct FakeState {
     /// `None`: read the files like the default `confirm_in_store`.
     pub confirm: Option<bool>,
     pub items: Vec<Item>,
+    pub saved_end: Option<ItemId>,
     pub context_window: Option<u64>,
     pub calls: Vec<FakeMoveCall>,
 }
@@ -292,6 +329,7 @@ impl Default for FakeState {
             dispatch: DispatchOutcome::Accepted,
             confirm: Some(true),
             items: Vec::new(),
+            saved_end: None,
             context_window: None,
             calls: Vec::new(),
         }
@@ -370,17 +408,23 @@ impl MoveRuntime for FakeMoveRuntime {
         }
     }
 
+    async fn saved_end(&self, _conversation_id: i32) -> Option<ItemId> {
+        self.lock().saved_end.clone()
+    }
+
     async fn resume_under(
         &self,
         conversation_id: i32,
         target: &AgentInstanceId,
         plan: ResumePlan,
         _model: &OnModel,
+        start: &SwitchStart,
     ) -> Result<Resumed, MoveError> {
         self.record(FakeMoveCall::ResumeUnder {
             conversation_id,
             target: target.clone(),
             plan: plan.clone(),
+            start: start.clone(),
         });
         let state = self.lock();
         if let Some(error) = state.resume_error.clone() {
@@ -388,7 +432,8 @@ impl MoveRuntime for FakeMoveRuntime {
         }
         Ok(Resumed {
             session_id: match plan {
-                ResumePlan::Existing { session_id, .. } => session_id,
+                ResumePlan::Existing { session_id, .. }
+                | ResumePlan::Returned { session_id, .. } => session_id,
                 ResumePlan::NewSession { .. } => state.new_session_id.clone(),
             },
         })

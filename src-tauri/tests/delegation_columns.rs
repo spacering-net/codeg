@@ -49,6 +49,7 @@ async fn delegation_columns_round_trip() {
         instance_pinned: Set(false),
         cut_off_at: Set(None),
         background_work: Set(None),
+        turn_failed: Set(false),
     };
     let inserted = active.insert(&db.conn).await.expect("insert");
     let id = inserted.id;

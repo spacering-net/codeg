@@ -3,7 +3,7 @@
 
 use codeg_protocol::agent::{
     CancelCause, ConversationSettings, ConversationSource, NextPick, RequestId, SwitchOption,
-    SwitchWhen,
+    SwitchStart, SwitchWhen,
 };
 use serde_json::{json, Value};
 
@@ -44,7 +44,8 @@ async fn change(
     when: SwitchWhen,
 ) -> Result<ConversationSource, AppCommandError> {
     let (to, model) = (to.clone(), model.map(str::to_owned));
-    source_switch_core(&rig.manager, &rig.db, &EventEmitter::Noop, id, to, model, when, false)
+    let (emitter, start) = (EventEmitter::Noop, SwitchStart::default());
+    source_switch_core(&rig.manager, &rig.db, &emitter, id, to, model, when, false, start)
         .await
         .map(bare)
 }
@@ -65,6 +66,7 @@ fn on(id: i32, instance: &AgentInstanceId, reason: Option<PickReason>) -> Conver
         stays: false,
         gone: None,
         settings: None,
+        unsettled: None,
     }
 }
 
@@ -72,6 +74,7 @@ fn next(to: &AgentInstanceId, model: Option<&str>) -> Option<NextPick> {
     Some(NextPick {
         instance: to.clone(),
         model: model.map(str::to_owned),
+        start: SwitchStart::default(),
     })
 }
 
@@ -185,10 +188,7 @@ async fn a_conversation_is_on_the_source_its_new_session_waits_on() {
     let shown = change(&rig, id, &there, None, SwitchWhen::Now).await;
     assert_eq!(shown.unwrap(), waits);
     // Its connection may go before the message comes.
-    let kept = NextSource {
-        instance: there,
-        model: None,
-    };
+    let kept = NextSource::new(there, None);
     assert_eq!(rig.moves.next(id).await, Some(kept));
     assert_eq!(rig.factory.created(), 2);
 }
@@ -281,7 +281,8 @@ async fn background_work_is_asked_about_before_it_is_stopped() {
     rig.agrees(&live, id, &rig.here(), SESSION).await;
 
     let (emitter, now) = (EventEmitter::Noop, SwitchWhen::Now);
-    source_switch_core(&rig.manager, &rig.db, &emitter, id, rig.there(), None, now, true)
+    let start = SwitchStart::default();
+    source_switch_core(&rig.manager, &rig.db, &emitter, id, rig.there(), None, now, true, start)
         .await
         .expect("it switches");
     rig.agrees(&live, id, &rig.there(), SESSION).await;

@@ -63,6 +63,8 @@ pub async fn source_stop_answer(
 
 #[cfg(test)]
 mod tests {
+    use codeg_protocol::agent::SwitchStart;
+
     use super::*;
 
     #[test]
@@ -83,6 +85,7 @@ mod tests {
                 to: "codex@work".parse().unwrap(),
                 model: None,
                 stop_background_work: true,
+                start: SwitchStart::default(),
             }
         );
         assert!(!params.remember);

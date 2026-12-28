@@ -517,6 +517,7 @@ impl ItemMapper {
             | AcpEvent::ComposerModeChanged { .. }
             | AcpEvent::SessionLoadFailed { .. }
             | AcpEvent::DelegationChildRunning { .. }
+            | AcpEvent::ConnectionReplaced { .. }
             | AcpEvent::UserPromptSent { .. } => {}
         }
         out

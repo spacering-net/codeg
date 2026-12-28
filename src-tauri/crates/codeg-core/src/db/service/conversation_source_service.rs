@@ -8,7 +8,7 @@
 //! conversation always opens.
 
 use chrono::Utc;
-use codeg_protocol::agent::{AgentInstanceId, LastRoute, PickReason};
+use codeg_protocol::agent::{AgentInstanceId, LastRoute, PickReason, SwitchStart};
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, NotSet, QueryFilter, Set};
 use serde::de::DeserializeOwned;
@@ -17,11 +17,26 @@ use serde::Serialize;
 use crate::db::entities::conversation_source::{ActiveModel, Column, Entity, Model};
 use crate::db::error::DbError;
 
-/// The source the next message goes out on, and the model picked with it.
+/// The source the next message goes out on, and what was picked with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NextSource {
     pub instance: AgentInstanceId,
     pub model: Option<String>,
+    /// What another agent starts with.
+    pub start: SwitchStart,
+    /// The user agreed that the background work ends with the switch.
+    pub stops_work: bool,
+}
+
+impl NextSource {
+    pub fn new(instance: AgentInstanceId, model: Option<String>) -> Self {
+        Self {
+            instance,
+            model,
+            start: SwitchStart::default(),
+            stops_work: false,
+        }
+    }
 }
 
 pub async fn get<C: ConnectionTrait>(
@@ -58,6 +73,9 @@ pub fn next_of(row: &Model) -> Option<NextSource> {
     Some(NextSource {
         instance: row.next_instance.as_deref()?.parse().ok()?,
         model: row.next_model.clone(),
+        start: read(row.conversation_id, "next settings", row.next_settings.as_deref())
+            .unwrap_or_default(),
+        stops_work: row.next_stops_work,
     })
 }
 
@@ -94,10 +112,17 @@ fn blank(conversation_id: i32) -> ActiveModel {
         conversation_id: Set(conversation_id),
         next_instance: NotSet,
         next_model: NotSet,
+        next_settings: NotSet,
+        next_stops_work: NotSet,
         last_route_json: NotSet,
         reason_json: NotSet,
         updated_at: Set(Utc::now()),
     }
+}
+
+/// `start` as it is stored; nothing for one that says nothing.
+fn stored_start(start: &SwitchStart) -> Result<Option<String>, DbError> {
+    write("next settings", Some(start).filter(|start| !start.is_empty()))
 }
 
 /// Pick `next` for the next message; `None` takes a pick back.
@@ -109,9 +134,20 @@ pub async fn set_next<C: ConnectionTrait>(
     let row = ActiveModel {
         next_instance: Set(next.map(|next| next.instance.to_string())),
         next_model: Set(next.and_then(|next| next.model.clone())),
+        next_settings: Set(match next {
+            Some(next) => stored_start(&next.start)?,
+            None => None,
+        }),
+        next_stops_work: Set(next.is_some_and(|next| next.stops_work)),
         ..blank(conversation_id)
     };
-    put(conn, row, [Column::NextInstance, Column::NextModel]).await
+    let columns = [
+        Column::NextInstance,
+        Column::NextModel,
+        Column::NextSettings,
+        Column::NextStopsWork,
+    ];
+    put(conn, row, columns).await
 }
 
 /// `next` was used: clear it, unless the user picked something else since.
@@ -125,13 +161,20 @@ pub async fn clear_next<C: ConnectionTrait>(
         Some(model) => Column::NextModel.eq(model.clone()),
         None => Column::NextModel.is_null(),
     };
+    let start = match stored_start(&next.start)? {
+        Some(start) => Column::NextSettings.eq(start),
+        None => Column::NextSettings.is_null(),
+    };
     let done = Entity::update_many()
         .col_expr(Column::NextInstance, Expr::value(None::<String>))
         .col_expr(Column::NextModel, Expr::value(None::<String>))
+        .col_expr(Column::NextSettings, Expr::value(None::<String>))
+        .col_expr(Column::NextStopsWork, Expr::value(false))
         .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
         .filter(Column::ConversationId.eq(conversation_id))
         .filter(Column::NextInstance.eq(next.instance.to_string()))
         .filter(model)
+        .filter(start)
         .exec(conn)
         .await?;
     Ok(done.rows_affected > 0)
@@ -182,10 +225,7 @@ mod tests {
     use crate::models::agent::AgentType;
 
     fn next(id: &str, model: Option<&str>) -> NextSource {
-        NextSource {
-            instance: id.parse().expect("an id"),
-            model: model.map(str::to_owned),
-        }
+        NextSource::new(id.parse().expect("an id"), model.map(str::to_owned))
     }
 
     #[tokio::test]
@@ -223,6 +263,25 @@ mod tests {
             1
         );
         assert!(clear_next(&db.conn, id, &other).await.unwrap());
+
+        // The same source picked again with other settings is another pick.
+        let start = SwitchStart {
+            mode: Some("auto".into()),
+            ..SwitchStart::default()
+        };
+        let set = NextSource {
+            start,
+            stops_work: true,
+            ..next("claude_code", None)
+        };
+        set_next(&db.conn, id, Some(&set)).await.unwrap();
+        let bare = next("claude_code", None);
+        assert!(!clear_next(&db.conn, id, &bare).await.unwrap());
+        let row = get(&db.conn, id).await.unwrap().unwrap();
+        assert_eq!(next_of(&row), Some(set.clone()));
+        assert!(clear_next(&db.conn, id, &set).await.unwrap());
+        let row = get(&db.conn, id).await.unwrap().unwrap();
+        assert_eq!((row.next_settings, row.next_stops_work), (None, false));
 
         let switched = PickReason::Switched {
             from: "codex@work".parse().unwrap(),

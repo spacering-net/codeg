@@ -340,9 +340,15 @@ async fn to_next(
     next: NextSource,
     owner: Option<&str>,
 ) -> Result<(), SourceError> {
-    let NextSource { instance, model } = next;
+    let NextSource {
+        instance,
+        model,
+        start,
+        ..
+    } = next;
     let request = SwitchRequest {
         model,
+        start,
         owner: owner.map(str::to_owned),
         ..SwitchRequest::new(conversation_id, instance.clone(), PickReason::ByHand)
     };

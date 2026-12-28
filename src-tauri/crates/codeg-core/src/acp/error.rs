@@ -129,6 +129,11 @@ pub enum AcpError {
         conversation_id: i32,
         folder_id: i32,
     },
+    /// A prompt arrived on a connection the conversation left for another one,
+    /// because the user switched its agent. Certainly not sent; the client looks
+    /// the conversation up and sends it there.
+    #[error("the conversation goes on at another connection (conversation {conversation_id})")]
+    ConnectionReplaced { conversation_id: i32 },
     /// An edited message's rewind (`crate::acp::rewind`) was declined: the
     /// agent's session is exactly as it was and the prompt was not sent.
     /// Carries the agent's `reason` (`busy`, `beforeCompaction`, …, or codeg's
@@ -217,6 +222,7 @@ impl AcpError {
             Self::SourceNotInEffect(_) => Some(SOURCE_NOT_IN_EFFECT),
             Self::CursorWorkspaceTrustRequired { .. } => Some("cursor_workspace_trust_required"),
             Self::ConversationMoved { .. } => Some("conversation_moved"),
+            Self::ConnectionReplaced { .. } => Some("connection_replaced"),
             Self::RewindRefused(_) => Some("rewind_refused"),
             Self::AlreadyContinued => Some("already_continued"),
             Self::NoSource(refused) => Some(match refused.code {

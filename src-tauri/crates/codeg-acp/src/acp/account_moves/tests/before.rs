@@ -37,10 +37,7 @@ fn gone(on: &AgentInstanceId, because: &str) -> (Value, Value) {
 
 /// The next message is to go to `to`, on the small model.
 async fn pick_next(rig: &Rig, id: i32, to: &AgentInstanceId) -> NextSource {
-    let next = NextSource {
-        instance: to.clone(),
-        model: Some(SMALL.to_owned()),
-    };
+    let next = NextSource::new(to.clone(), Some(SMALL.to_owned()));
     conversation_source_service::set_next(&rig.db.conn, id, Some(&next))
         .await
         .unwrap();

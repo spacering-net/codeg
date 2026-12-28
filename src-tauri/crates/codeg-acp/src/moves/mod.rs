@@ -80,7 +80,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use codeg_history::acp::types::PromptInputBlock;
-use codeg_protocol::agent::{Failure, MoveActor, MoveReason, OutReason};
+use codeg_protocol::agent::{Failure, MoveActor, MoveReason, OutReason, SwitchStart};
 
 use crate::driver::TurnRef;
 
@@ -88,7 +88,7 @@ pub(crate) use self::collect::codex_provider_of;
 pub use self::eligibility::{move_eligibility, ConvState, RowFacts};
 pub use self::engine::{
     commit_pending_handoff_on_send, continue_under, move_plan, one_level_down,
-    recover_pending_moves, HandoffSend,
+    recover_pending_moves, settle_pending_handoff, HandoffSend,
 };
 pub(crate) use self::engine::{drop_waiting_handoff, waiting_handoff};
 pub use self::files::{PlannedFile, Published};
@@ -123,6 +123,9 @@ pub struct MoveOpts {
     /// without one, as the next message, which it waits for. `None`: that one
     /// isn't known yet.
     pub first_message: Option<Vec<PromptInputBlock>>,
+    /// The id `first_message` is sent under (`sent_prompt`): kept on the row,
+    /// with its text, until the move is settled.
+    pub first_message_id: Option<String>,
     /// A new session that waits on the target already was opened on what the
     /// target isn't any more: open another in its place.
     pub outdated: bool,
@@ -135,6 +138,8 @@ pub struct MoveOpts {
     pub model: OnModel,
     /// The model it goes on with, when that is another one: kept on the row.
     pub other_model: Option<String>,
+    /// What another agent starts with, beside the model.
+    pub start: SwitchStart,
     /// Whose connection a new session waits on when nobody has the
     /// conversation open ([`ResumePlan::NewSession`]).
     pub owner: Option<String>,
@@ -150,12 +155,14 @@ impl MoveOpts {
             expected_turn: None,
             stop_background: false,
             first_message: None,
+            first_message_id: None,
             outdated: false,
             because: None,
             failure: None,
             from_model: None,
             model: OnModel::AsItWas,
             other_model: None,
+            start: SwitchStart::default(),
             owner: None,
         }
     }

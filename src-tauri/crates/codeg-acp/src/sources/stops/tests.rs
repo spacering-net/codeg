@@ -6,7 +6,7 @@ use std::sync::Arc;
 use chrono::Duration;
 use codeg_protocol::agent::{
     Carried, ConversationStop, Failure, FailureClass, LimitKind, OutReason, PickReason, StopAction,
-    StopOwner, StopPhase, StopReason, StopRef, WhenOut,
+    StopOwner, StopPhase, StopReason, StopRef, SwitchStart, WhenOut,
 };
 use futures::future::FutureExt;
 use sea_orm::Set;
@@ -1038,6 +1038,7 @@ async fn the_user_can_say_now_or_think_again() {
         to: id(THREE),
         model: None,
         stop_background_work: true,
+        start: SwitchStart::default(),
     };
     assert!(stage.answer(&stop, now).await.done);
     assert_eq!(live.end().await, went_well(2));

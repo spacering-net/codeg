@@ -13199,10 +13199,8 @@ mod tests {
         state.write().await.conversation_id = Some(conversation);
 
         assert_eq!(engine.open_for_next(conversation, DIR).await, Ok(None));
-        let next = conversation_source_service::NextSource {
-            instance: "codex@work".parse().unwrap(),
-            model: None,
-        };
+        let work = "codex@work".parse().unwrap();
+        let next = conversation_source_service::NextSource::new(work, None);
         conversation_source_service::set_next(&engine.db.conn, conversation, Some(&next))
             .await
             .unwrap();

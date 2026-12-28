@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use axum::{extract::Extension, routing::post, Json, Router};
-use codeg_protocol::agent::{AgentInstanceId, ConversationSource, SwitchOption, SwitchWhen};
+use codeg_protocol::agent::{
+    AgentInstanceId, ConversationSource, SwitchOption, SwitchStart, SwitchWhen,
+};
 use serde::Deserialize;
 
 use crate::app_error::AppCommandError;
@@ -55,6 +57,8 @@ pub struct SourceSwitchParams {
     pub when: SwitchWhen,
     #[serde(default)]
     pub stop_background_work: Option<bool>,
+    #[serde(default)]
+    pub start: Option<SwitchStart>,
 }
 
 pub async fn source_switch(
@@ -70,6 +74,7 @@ pub async fn source_switch(
         params.model,
         params.when,
         params.stop_background_work.unwrap_or_default(),
+        params.start.unwrap_or_default(),
     )
     .await
     .map(Json)

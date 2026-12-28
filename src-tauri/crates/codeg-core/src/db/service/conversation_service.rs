@@ -445,6 +445,7 @@ async fn create_inner(
         instance_pinned: Set(false),
         cut_off_at: Set(None),
         background_work: Set(None),
+        turn_failed: Set(false),
     };
     Ok(model.insert(conn).await?)
 }
@@ -1741,6 +1742,7 @@ impl CarriedOverRow {
             instance_pinned: Set(self.instance_pinned),
             cut_off_at: Set(self.cut_off_at),
             background_work: Set(self.background_work),
+            turn_failed: Set(self.turn_failed),
         }
     }
 }
