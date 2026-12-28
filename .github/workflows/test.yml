@@ -252,6 +252,17 @@ jobs:
           bash scripts/check-crate-boundaries.sh
           python3 scripts/check_tracing_targets.py
 
+      - name: What install.sh stops before it replaces its files
+        # Fake programs, never the installer itself. As the runner's user,
+        # with a process of root's to leave alone, and as root, with processes
+        # in other mount namespaces: strict, so that neither part is skipped.
+        # In this cell because it is the shortest of the Linux ones.
+        if: matrix.os == 'ubuntu-22.04' && matrix.mode == 'crates'
+        timeout-minutes: 5
+        run: |
+          CODEG_INSTALL_TEST_STRICT=1 bash scripts/test-install-stop.sh
+          sudo env CODEG_INSTALL_TEST_STRICT=1 bash scripts/test-install-stop.sh
+
       - name: Web handlers must route through commands/*_core
         # Lock in the dedup from Phase 8: web/handlers/{folders,conversations}.rs
         # must not call DB services directly. They have to delegate to a

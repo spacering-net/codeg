@@ -1,10 +1,8 @@
 """What the suites run on: one codeg-server on one official CLI, in a throwaway
-home, with the scripted model of fake_llm.py. Unix only (it uses signals)."""
+home, with the scripted model of fake_llm.py."""
 
 import json
-import os
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -15,6 +13,9 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import host_os
+from host_os import EXE, PACE, WINDOWS, processes
 
 HERE = Path(__file__).resolve().parent
 DEAD_PROXY = "http://127.0.0.1:9"
@@ -45,19 +46,12 @@ def listening(port):
 
 def until(fn, secs, step=0.2):
     """The first true answer of `fn` within `secs`, else None."""
-    end = time.time() + secs
+    end = time.time() + secs * PACE
     while time.time() < end:
         if value := fn():
             return value
         time.sleep(step)
     return None
-
-
-def processes():
-    """{pid: (parent, command)} of this computer."""
-    out = subprocess.run(["ps", "-axo", "pid,ppid,command"], capture_output=True, text=True).stdout
-    rows = (line.split(None, 2) for line in out.splitlines()[1:])
-    return {int(r[0]): (int(r[1]), r[2]) for r in rows if len(r) == 3}
 
 
 def alive(pids):
@@ -83,10 +77,7 @@ class Run:
         for d in ("home", "data", "ws", "tmp", "bin", "logs", "web"):
             (self.root / d).mkdir(parents=True)
         (self.root / "web/index.html").write_text("<!doctype html>")
-        (self.root / "bin" / PROGRAM[agent]).symlink_to(program)
-        for tool in ("node", "npm", "npx"):
-            if found := shutil.which(tool):
-                (self.root / "bin" / tool).symlink_to(found)
+        self.path = host_os.path_with(self.root / "bin", program, PROGRAM[agent])
         self.home, self.ws = self.root / "home", self.root / "ws"
         self.port, self.llm = free_port(), free_port()
         self.checks, self.started, self.t0 = [], [], time.time()
@@ -110,37 +101,36 @@ class Run:
 
     def env(self):
         e = {
-            "HOME": str(self.home),
-            "PATH": f"{self.root}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-            "TMPDIR": str(self.root / "tmp"),
-            "LANG": "en_US.UTF-8",
-            "SHELL": "/bin/bash",
-            "NO_PROXY": "127.0.0.1,localhost",
-            "no_proxy": "127.0.0.1,localhost",
+            **host_os.home_env(self.home, self.root / "tmp"),
+            "PATH": self.path,
             "CODEG_DATA_DIR": str(self.root / "data"),
             "CODEG_PORT": str(self.port),
             "CODEG_HOST": "127.0.0.1",
             "CODEG_TOKEN": "e2e",
             "CODEG_STATIC_DIR": str(self.root / "web"),
-            "CODEG_MCP_BIN": str(self.server_dir / "codeg-mcp"),
+            "CODEG_MCP_BIN": str(self.server_dir / f"codeg-mcp{EXE}"),
             "RUST_LOG": "info",
             "RUST_BACKTRACE": "1",
         }
         # Everything but this computer is unreachable.
-        for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
-            e[k] = e[k.lower()] = DEAD_PROXY
+        proxies = {k: DEAD_PROXY for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")}
+        proxies["NO_PROXY"] = "127.0.0.1,localhost"
+        e.update(proxies)
+        # The two spellings are one name on Windows, and a program may fail
+        # on finding it twice.
+        if not WINDOWS:
+            e.update({k.lower(): v for k, v in proxies.items()})
         return e
 
     def spawn(self, argv, env, log):
         with open(self.root / "logs" / log, "ab") as out:
-            p = subprocess.Popen(
-                argv, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, cwd=self.root
-            )
+            group = host_os.own_group()
+            p = subprocess.Popen(argv, env=env, stdout=out, stderr=subprocess.STDOUT, cwd=self.root, **group)
         self.started.append(p)
         return p
 
     def start_server(self):
-        p = self.spawn([str(self.server_dir / "codeg-server")], self.env(), "server.log")
+        p = self.spawn([str(self.server_dir / f"codeg-server{EXE}")], self.env(), "server.log")
 
         def up():
             if p.poll() is not None:
@@ -154,12 +144,21 @@ class Run:
             raise RuntimeError("the server did not come up")
         self.server = p
 
+    def quit(self, secs):
+        """Codeg is asked to end; whether it has, within `secs`."""
+        host_os.ask_to_end(self.server)
+        try:
+            code = self.server.wait(secs * PACE)
+        except subprocess.TimeoutExpired:
+            return False
+        if code:
+            # Ended by the signal itself: nothing was put in order.
+            self.check(False, "Codeg ends in good order", f"exit {code}")
+        return True
+
     def restart(self):
         """Codeg quits and starts again."""
-        self.server.send_signal(signal.SIGTERM)
-        try:
-            self.server.wait(30)
-        except subprocess.TimeoutExpired:
+        if not self.quit(30):
             self.check(False, "the server stops")
             self.server.kill()
             self.server.wait(10)
@@ -183,26 +182,20 @@ class Run:
 
     @staticmethod
     def signal(pids, sig):
-        for p in pids:
-            try:
-                os.kill(p, sig)
-            except ProcessLookupError:
-                pass
+        host_os.send(pids, sig)
 
     def finish(self):
         if self.server:
             self.children()
         for p in reversed(self.started):
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
-                pass
+            host_os.end_group(p)
         time.sleep(1)
         # A frozen CLI doesn't hear SIGTERM.
         now = processes()
-        self.signal([p for p, command in self.seen.items() if p in now and now[p][1][:200] == command], signal.SIGKILL)
+        left = [p for p, command in self.seen.items() if p in now and now[p][1][:200] == command]
+        self.signal(left, host_os.KILL)
         if self.server:
-            log = (self.root / "logs/server.log").read_text(errors="replace")
+            log = (self.root / "logs/server.log").read_text(encoding="utf-8", errors="replace")
             news = sorted({line.split(UNKNOWN, 1)[1].strip() for line in log.splitlines() if UNKNOWN in line})
             self.check(not news, "the CLI sent nothing Codeg doesn't know", news)
         bad = [what for ok, what in self.checks if not ok]
@@ -218,7 +211,7 @@ class Run:
             headers={"Content-Type": "application/json", "Authorization": "Bearer e2e"},
         )
         try:
-            with OPENER.open(request, timeout=timeout) as f:
+            with OPENER.open(request, timeout=timeout * PACE) as f:
                 raw = f.read()
                 return f.status, json.loads(raw) if raw else None
         except urllib.error.HTTPError as e:
@@ -281,7 +274,7 @@ class Run:
     def setup(self):
         """The model, the server, the agent pointed at the model, a folder."""
         model = [sys.executable, "-I", str(HERE / "fake_llm.py"), str(self.llm), str(self.root / "logs/llm.jsonl")]
-        self.spawn(model, {"PATH": "/usr/bin:/bin"}, "llm.out")
+        self.spawn(model, host_os.system_env(), "llm.out")
         if not until(lambda: listening(self.llm), 30):
             raise RuntimeError("the model did not come up")
         if self.agent == "pi":

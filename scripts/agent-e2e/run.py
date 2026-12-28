@@ -7,7 +7,7 @@ README.md.
         [--suite all] [--cli tested|latest|<version>|<folder>] [--work DIR]
 
 Exit 0 when every check passed. Python 3.9 or newer, standard library only;
-macOS and Linux.
+macOS and Linux, and a part of it on Windows.
 """
 
 import argparse
@@ -16,6 +16,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -27,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # -I leaves the script's own folder out
 sys.dont_write_bytecode = True
 
+import host_os  # noqa: E402
 from harness import PROGRAM, Run  # noqa: E402
 import suites_delivery  # noqa: E402
 import suites_provider  # noqa: E402
@@ -46,18 +48,26 @@ PACKAGE = {
     "pi": "@earendil-works/pi-coding-agent",
 }
 OPENCODE = "https://github.com/anomalyco/opencode/releases"
+AGENTS, ALL_SUITES, AT_ONCE = list(PROGRAM), list(SUITES), len(PROGRAM)
+if host_os.WINDOWS:
+    # What is known to hold there. One agent after the other: a part of Codeg
+    # and of the CLIs finds the account's own home, whatever the environment
+    # says.
+    AGENTS, ALL_SUITES, AT_ONCE = list(PACKAGE), ["basics", "trouble"], 1
 
 
 def tested(agent):
     """The version Codeg installs."""
     if agent == "open_code":
-        return re.search(re.escape(OPENCODE) + r"/download/v(\d+\.\d+\.\d+)/", REGISTRY.read_text()).group(1)
-    return json.loads(MANIFEST.read_text())["agents"][agent][0]["tested"]
+        return re.search(re.escape(OPENCODE) + r"/download/v(\d+\.\d+\.\d+)/", REGISTRY.read_text("utf-8")).group(1)
+    return json.loads(MANIFEST.read_text("utf-8"))["agents"][agent][0]["tested"]
 
 
 def download_env():
     """Not the caller's whole environment: it may hold credentials."""
-    keep = ("PATH", "HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
+    keep = ["PATH", "HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
+    # One and the same on Windows.
+    keep += [*host_os.SYSTEM, *host_os.PROFILE] if host_os.WINDOWS else ["http_proxy", "https_proxy", "no_proxy"]
     return {k: os.environ[k] for k in keep if k in os.environ}
 
 
@@ -104,7 +114,8 @@ def npm_package(agent, version, folder, work):
     env = {**download_env(), "npm_config_cache": str(work / "npm-cache" / agent)}
     spec = f"{PACKAGE[agent]}@{version}"
     flags = ["--ignore-scripts", "--no-audit", "--no-fund", "--registry", "https://registry.npmjs.org/"]
-    subprocess.run(["npm", "install", "--prefix", str(folder), *flags, spec], env=env, check=True)
+    npm = shutil.which(f"npm{host_os.CMD}") or "npm"
+    subprocess.run([npm, "install", "--prefix", str(folder), *flags, spec], env=env, check=True)
 
 
 def program(agent, folder):
@@ -116,12 +127,12 @@ def program(agent, folder):
         said = subprocess.run([str(path), "--version"], env=env, capture_output=True, text=True, check=True).stdout
         return path, re.search(r"\d+\.\d+\.\d+", said).group()
     modules = folder / "node_modules"
-    said = json.loads((modules / PACKAGE[agent] / "package.json").read_text())["version"]
+    said = json.loads((modules / PACKAGE[agent] / "package.json").read_text("utf-8"))["version"]
     if agent != "claude_code":
-        return modules / ".bin" / PROGRAM[agent], said
+        return modules / ".bin" / f"{PROGRAM[agent]}{host_os.CMD}", said
     # The package's own launcher needs its install script; this is what that
     # puts in place.
-    found = sorted((modules / "@anthropic-ai").glob("claude-code-*/claude"))
+    found = sorted((modules / "@anthropic-ai").glob(f"claude-code-*/claude{host_os.EXE}"))
     if not found:
         raise SystemExit(f"no Claude build for this computer under {modules}")
     return found[0], said
@@ -130,11 +141,13 @@ def program(agent, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--server", required=True, type=Path, help="the folder with codeg-server and codeg-mcp")
-    parser.add_argument("--agent", default="all", choices=["all", *PROGRAM])
-    parser.add_argument("--suite", default="all", choices=["all", *SUITES])
+    parser.add_argument("--agent", default="all", choices=["all", *AGENTS])
+    parser.add_argument("--suite", default="all", choices=["all", *ALL_SUITES])
     parser.add_argument("--cli", default="tested", help="tested, latest, a version, or a folder it was installed in")
     parser.add_argument("--work", type=Path, default=Path("agent-e2e-work"))
     args = parser.parse_args()
+    # What the agents say isn't all in the code page of Windows.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     work = args.work.resolve()
     if not re.fullmatch(r"tested|latest|\d+\.\d+\.\d+", args.cli) and not Path(args.cli).is_dir():
         parser.error(f"--cli {args.cli}: not a version or a folder")
@@ -147,7 +160,7 @@ def main():
             folder = install(agent, tested(agent) if args.cli == "tested" else args.cli, work)
         path, version = program(agent, folder)
         failed = []
-        for name in SUITES if args.suite == "all" else [args.suite]:
+        for name in ALL_SUITES if args.suite == "all" else [args.suite]:
             run = Run(agent, name, path, args.server.resolve(), work / "run")
             run.say("version", version)
             try:
@@ -158,8 +171,8 @@ def main():
         return failed
 
     # Side by side, each in its own home on its own ports.
-    agents = list(PROGRAM) if args.agent == "all" else [args.agent]
-    with ThreadPoolExecutor(len(agents)) as pool:
+    agents = AGENTS if args.agent == "all" else [args.agent]
+    with ThreadPoolExecutor(AT_ONCE) as pool:
         failed = [line for lines in pool.map(one_agent, agents) for line in lines]
 
     print(f"\n{len(failed)} failed" if failed else "\nall passed")

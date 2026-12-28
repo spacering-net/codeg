@@ -29,6 +29,13 @@ python3 -I scripts/agent-e2e/run.py --server src-tauri/target/debug \
 
 Needs macOS or Linux, Python 3.9 or newer, Node and npm.
 
+On Windows it runs a part, for Claude Code, Codex and Pi: `basics`, and of
+`trouble` quitting, `kill -9` and, with Codex, a command left running. It
+needs Git for Windows, and a machine that can be thrown away: Codeg and some
+of the CLIs find the account's own home there, whatever the environment says.
+What differs between the systems, the longer time limits too, is in
+`host_os.py`.
+
 | Suite | What it goes through |
 |---|---|
 | `basics` | a first turn, an approval, Stop, a refused request, live against saved history, reopening, a killed CLI, quitting mid-turn; what a webhook hears of a finished, a refused and a killed turn |
@@ -44,7 +51,7 @@ it, or add it to what the driver knows and has nothing to show for.
 
 `.github/workflows/agent-e2e.yml` runs it on Linux and macOS when the drivers
 or the sources change, with the versions Codeg installs, and every day with the
-newest releases. A red daily run means a new CLI release breaks something: fix
+newest releases, then on Windows too. A red daily run means a new CLI release breaks something: fix
 the driver, or mark the version broken in the compatibility manifest
 (`scripts/agent-schema-diff/README.md`).
 

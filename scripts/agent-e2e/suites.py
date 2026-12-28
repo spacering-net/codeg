@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from harness import alive, brief, processes, until
+from host_os import KILL, PACE, WINDOWS, runs
 
 
 def item_id(r, item):
@@ -46,7 +47,7 @@ def basics(r):
         r.check(len(asked) == 1, "with one request", asked)
 
     out = r.root / "outside.txt"
-    r.prompt(c, conv, f"RUN touch {out}")
+    r.prompt(c, conv, f"RUN touch {out.as_posix()}")
 
     def asked():
         now = r.snap(c)
@@ -80,7 +81,7 @@ def basics(r):
     r.announced(heard, since, "error", "and announced as an error, once")
     r.turn(c, conv, "SAY after failure", "the next message works after a failure")
 
-    time.sleep(1.5)
+    time.sleep(1.5 * PACE)
     live = r.snap(c)
     saved = r.must("conversation_history_transcript", {"conversationId": conv})
     same = ids(r, live) == ids(r, saved)
@@ -97,7 +98,7 @@ def basics(r):
 
     since = len(heard)
     r.streaming(c, conv, 1)
-    r.signal(r.cli(), signal.SIGKILL)
+    r.signal(r.cli(), KILL)
     t = time.time()
 
     def told():
@@ -115,12 +116,7 @@ def basics(r):
     r.streaming(c, conv, 1)
     left = r.children()
     t = time.time()
-    r.server.send_signal(signal.SIGTERM)
-    try:
-        r.server.wait(20)
-    except subprocess.TimeoutExpired:
-        pass
-    r.check(r.server.poll() is not None, f"the server stops ({time.time() - t:.1f}s)")
+    r.check(r.quit(20), f"the server stops ({time.time() - t:.1f}s)")
     r.check(until(lambda: not alive(left), 6), f"no process is left behind (of {len(left)})", alive(left))
 
 
@@ -344,6 +340,11 @@ def trouble(r):
         "pi": [frozen, deleted, refused_resume, quit_app, killed_app],
         "open_code": [frozen_over_acp, deleted, quit_app, killed_app],
     }
+    if WINDOWS:
+        # Nothing can be frozen there, and whether Claude ends a command it
+        # left running in Git's Bash isn't known.
+        scenes = {"codex": [background_command]}
+        scenes = {r.agent: [*scenes.get(r.agent, []), quit_app, killed_app]}
     play(r, scenes[r.agent])
 
 
@@ -355,7 +356,8 @@ def play(r, scenes):
             scene(r)
         except Exception as error:
             r.check(False, f"{scene.__name__} aborted: {type(error).__name__}: {error}")
-        r.signal(r.cli(), signal.SIGCONT)
+        if not WINDOWS:
+            r.signal(r.cli(), signal.SIGCONT)
 
 
 def freeze_and_stop(r, c, conv, what, secs=45):
@@ -450,7 +452,7 @@ def background_command(r):
     conv = r.new()
     c, _ = r.connect(conv)
     command = "sleep 3127"
-    running = lambda: [p for p, (_, line) in processes().items() if line.strip().endswith(command)]
+    running = lambda: [p for p, (_, line) in processes().items() if runs(line, command)]
     r.turn(c, conv, "BG " + command, "a turn leaves a command running", answering=True)
     task = running_task(r, c)
     r.check(task and task.get("can_stop"), "it shows as running", r.items(c, "background_task"))
@@ -740,7 +742,7 @@ def killed_app(r):
     conv = r.new()
     c, _ = r.connect(conv)
     r.turn(c, conv, "SAY before the kill", "a conversation starts")
-    r.streaming(c, conv, total=16)
+    r.streaming(c, conv, total=16 * PACE)
     r.check(r.row(conv)["status"] == "in_progress", "its row says running", r.row(conv))
     left = r.cli()
     r.server.kill()
@@ -750,7 +752,7 @@ def killed_app(r):
     gone = until(lambda: not alive(left), 40)
     detail = [processes().get(p) for p in alive(left)]
     r.check(gone, f"the CLI goes away by itself after a crash ({time.time() - t:.1f}s)", detail)
-    r.signal(alive(left), signal.SIGKILL)
+    r.signal(alive(left), KILL)
     r.start_server()
     r.check(until(lambda: r.row(conv)["status"] != "in_progress", 10), "the row is repaired at the next start", r.row(conv))
     c = offers_to_continue(r, conv, "after a crash")

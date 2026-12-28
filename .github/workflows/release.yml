@@ -754,12 +754,12 @@ jobs:
             fi
           fi
 
-      # A rehearsal uploads nothing to a release, so the bundles tauri-action
-      # built (its `artifactPaths`: exactly what it would have uploaded, plus
-      # the macOS `.app`) come back as a workflow artifact instead.
-      - id: rehearsal_bundles
-        name: Collect desktop bundles (rehearsal)
-        if: github.event_name == 'workflow_dispatch'
+      # The bundles tauri-action built (its `artifactPaths`: exactly what it
+      # uploads to a release, plus the macOS `.app`) as a workflow artifact:
+      # `check-desktop` starts them, and a rehearsal, which uploads nothing to
+      # a release, hands them out this way.
+      - id: bundles
+        name: Collect desktop bundles
         shell: bash
         env:
           ARTIFACT_PATHS: ${{ steps.tauri_linux_arm64.outputs.artifactPaths || steps.tauri_windows.outputs.artifactPaths || steps.tauri_linux_x64.outputs.artifactPaths || steps.tauri_macos.outputs.artifactPaths }}
@@ -778,14 +778,15 @@ jobs:
             )
           '
 
-      - name: Upload desktop bundles (rehearsal)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Upload desktop bundles
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}
-          path: ${{ steps.rehearsal_bundles.outputs.paths }}
+          path: ${{ steps.bundles.outputs.paths }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
+          # The job run again puts its new bundles in the place of the old.
+          overwrite: true
 
       # The release gate for computer use on macOS. Notarization and a
       # `runtime` flag prove neither of the things that matter here, so each is
@@ -945,6 +946,125 @@ jobs:
               rm -f "$path"
             fi
           done
+
+  # Every desktop package is installed on a clean machine and has to start
+  # (scripts/check-desktop-package.sh). A job of its own rather than steps of
+  # build-tauri: it has no secrets and may write nothing, arm64 packages are
+  # cross-built and start only on arm64, and it can be run again without
+  # another build. publish-release waits for it, so a package that doesn't
+  # start keeps the draft from going out.
+  check-desktop:
+    needs:
+      - create-draft-release
+      - build-tauri
+    name: Start on ${{ matrix.name }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # On Apple silicon, under Rosetta.
+          - name: "macOS x64"
+            runner: "macos-latest"
+            target: "x86_64-apple-darwin"
+          - name: "macOS arm64"
+            runner: "macos-latest"
+            target: "aarch64-apple-darwin"
+          - name: "Linux x64"
+            runner: "ubuntu-22.04"
+            target: "x86_64-unknown-linux-gnu"
+          - name: "Linux arm64"
+            runner: "ubuntu-22.04-arm"
+            target: "aarch64-unknown-linux-gnu"
+          - name: "Windows x64"
+            runner: "windows-2022"
+            target: "x86_64-pc-windows-msvc"
+          - name: "Windows arm64"
+            runner: "windows-11-arm"
+            target: "aarch64-pc-windows-msvc"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download desktop bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}
+          path: desktop
+
+      # Each of the packages is tried, whatever became of the one before.
+      # The AppImage goes first: with the libraries the .deb brings already
+      # there, nobody would notice what the AppImage lacks.
+      - name: Start the AppImage
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find desktop -name '*.AppImage')"
+          scripts/check-desktop-package.sh "$package" "$RUNNER_TEMP/check/appimage"
+
+      - name: Install and start the .deb on Ubuntu 22.04
+        if: ${{ !cancelled() && contains(matrix.target, 'linux') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find desktop -name '*.deb')"
+          scripts/check-desktop-package.sh "$package" "$RUNNER_TEMP/check/deb"
+
+      # A newer Ubuntu and Fedora, where the libraries the packages ask for
+      # may be gone or have other names. The .rpm is left out for a release
+      # candidate, which has none.
+      - name: Install and start the .deb on Ubuntu 26.04
+        if: ${{ !cancelled() && contains(matrix.target, 'linux') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find desktop -name '*.deb')"
+          mkdir -p "$RUNNER_TEMP/check"
+          docker run --rm --init --shm-size 1g -e CI=true \
+            -v "$PWD:/codeg:ro" -v "$RUNNER_TEMP/check:/check" ubuntu:26.04 \
+            bash /codeg/scripts/check-desktop-package.sh "/codeg/$package" /check/deb-newer
+
+      - name: Install and start the .rpm on Fedora 45
+        if: ${{ !cancelled() && contains(matrix.target, 'linux') && !contains(needs.create-draft-release.outputs.tag, '-') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find desktop -name '*.rpm')"
+          mkdir -p "$RUNNER_TEMP/check"
+          docker run --rm --init --shm-size 1g -e CI=true \
+            -v "$PWD:/codeg:ro" -v "$RUNNER_TEMP/check:/check" fedora:45 \
+            bash /codeg/scripts/check-desktop-package.sh "/codeg/$package" /check/rpm
+
+      - name: Install and start the app from the .dmg
+        if: contains(matrix.target, 'apple-darwin')
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find desktop -name '*.dmg')"
+          scripts/check-desktop-package.sh "$package" "$RUNNER_TEMP/check/dmg"
+
+      - name: Install and start with the Windows installer
+        if: contains(matrix.target, 'windows')
+        shell: pwsh
+        run: |
+          $package = (Get-ChildItem desktop -Recurse -Filter '*-setup.exe').FullName
+          ./scripts/check-desktop-package.ps1 -Package $package -Out "$env:RUNNER_TEMP/check/nsis"
+
+      # A picture of the screen, Codeg's logs, the processes.
+      - name: Upload what the failed check saw
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-desktop-${{ matrix.target }}
+          path: ${{ runner.temp }}/check
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
 
   build-server:
     needs:
@@ -1499,6 +1619,8 @@ jobs:
       - build-server
     name: Build Docker image
     runs-on: ubuntu-22.04
+    # The arm64 image is built under QEMU.
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
@@ -1575,6 +1697,63 @@ jobs:
           docker run --rm codeg-smoke:local sh -c \
             '/usr/local/bin/codeg-speech/codeg-speech --self-test; test "$?" -eq 1'
 
+      # A newer image comes in a new container, and only the volumes go along.
+      # With the repository's docker-compose.yml and the image just built, one
+      # container is given a setting, a file of an agent's and a package from
+      # npm, as the agents installed with it are; another made in its place
+      # has to have them all.
+      - name: Make the container anew and find everything again (amd64)
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export CODEG_TOKEN=recreate
+          printf 'services:\n  codeg:\n    image: codeg-smoke:local\n' > "$RUNNER_TEMP/image.yml"
+          compose() {
+            docker compose -p codeg-recreate -f docker-compose.yml -f "$RUNNER_TEMP/image.yml" "$@"
+          }
+          finish() {
+            code=$?
+            if [ "$code" -ne 0 ]; then compose logs || true; fi
+            compose down -v || true
+            exit "$code"
+          }
+          trap finish EXIT
+          fatal() {
+            echo "FATAL: $1"
+            exit 1
+          }
+          api() {
+            curl -fsS -H "Authorization: Bearer $CODEG_TOKEN" -H 'Content-Type: application/json' \
+              -d "$2" "http://127.0.0.1:3080/api/$1"
+          }
+          start() {
+            # A volume without a name isn't there for a user's next container.
+            compose up -d --no-build --force-recreate --renew-anon-volumes
+            for _ in $(seq 1 60); do
+              if api health '{}'; then return; fi
+              sleep 2
+            done
+            fatal "the server did not answer /api/health"
+          }
+          inside() {
+            compose exec -T codeg "$@"
+          }
+
+          start
+          first="$(compose ps -q codeg)"
+          api set_delegation_settings '{"settings":{"enabled":true,"depth_limit":2}}'
+          inside sh -c 'mkdir -p ~/.claude && echo kept > ~/.claude/marker'
+          inside npm install -g --no-audit --no-fund semver@7.7.3
+
+          start
+          [ "$(compose ps -q codeg)" != "$first" ] || fatal "it is still the same container"
+          settings="$(api get_delegation_settings '{}')"
+          grep -F '"depth_limit":2' <<< "$settings" || fatal "Codeg's settings are gone: $settings"
+          inside grep -Fx kept /root/.claude/marker || fatal "the agents' files are gone"
+          # As the server starts it, and as a login shell does.
+          inside semver 1.2.3 | grep -Fx 1.2.3 || fatal "what npm installed is gone"
+          inside bash -lc 'semver 1.2.3' | grep -Fx 1.2.3 || fatal "a login shell doesn't find what npm installed"
+
       - name: Extract version from tag
         id: version
         env:
@@ -1649,10 +1828,11 @@ jobs:
     needs:
       - create-draft-release
       - build-tauri
+      - check-desktop
       - build-server
       - build-docker
     # Never for a rehearsal, which has no draft release to publish.
-    if: ${{ github.event_name != 'workflow_dispatch' && needs.build-tauri.result == 'success' && needs.build-server.result == 'success' && needs.build-docker.result == 'success' }}
+    if: ${{ github.event_name != 'workflow_dispatch' && needs.build-tauri.result == 'success' && needs.check-desktop.result == 'success' && needs.build-server.result == 'success' && needs.build-docker.result == 'success' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
