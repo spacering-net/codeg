@@ -23,6 +23,10 @@ pub mod pi;
 pub mod runtime;
 pub mod startup;
 pub(crate) mod unknown;
+// Nothing makes this driver until it is registered below, and parts of it wait
+// for that.
+#[allow(dead_code)]
+pub mod zcode;
 
 use codex::pool::{CodexPool, PoolConfig};
 

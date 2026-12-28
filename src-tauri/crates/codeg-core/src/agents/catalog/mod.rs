@@ -202,6 +202,8 @@ pub enum Protocol {
     NativeCodex,
     NativePi,
     NativeOpenCode,
+    #[serde(rename = "native_zcode")]
+    NativeZCode,
     Acp,
 }
 

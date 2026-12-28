@@ -1220,7 +1220,10 @@ impl Ctx<'_> {
                 set.insert(sessions_var.clone(), sessions.clone());
                 plan.args = vec![PI_SESSION_DIR_FLAG.to_owned(), sessions];
             }
-            Protocol::NativeClaude | Protocol::NativeOpenCode | Protocol::Acp => {
+            Protocol::NativeClaude
+            | Protocol::NativeOpenCode
+            | Protocol::NativeZCode
+            | Protocol::Acp => {
                 return Err(unsupported());
             }
         }

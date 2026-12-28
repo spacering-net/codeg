@@ -234,7 +234,7 @@ pub fn store_location(launch: &ResolvedLaunch) -> StoreLocation {
         Protocol::NativeCodex => root(0).map(|home| home.join(CODEX_SESSIONS_DIR)),
         Protocol::NativeClaude => root(0).map(|home| home.join(CLAUDE_PROJECTS_DIR)),
         Protocol::NativePi => pi_session_dir(launch).map(Path::to_path_buf),
-        Protocol::NativeOpenCode | Protocol::Acp => {
+        Protocol::NativeOpenCode | Protocol::NativeZCode | Protocol::Acp => {
             if record.home_vars.is_empty() {
                 return StoreLocation::KindOwn;
             }
