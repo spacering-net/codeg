@@ -95,14 +95,14 @@ beforeEach(() => {
       { agent_type: "claude_code", enabled: true },
       { agent_type: "codex", enabled: false },
       { agent_type: "antigravity", enabled: true },
-      { agent_type: "cline", enabled: true },
+      { agent_type: "cursor", enabled: true },
     ],
     fresh: true,
   })
   h.kinds.mockReturnValue([
     { kind: "claude_code", add: { protocols: CLAUDE.protocols } },
     { kind: "codex", add: { protocols: ["openai_responses"] } },
-    { kind: "cline", add: {} },
+    { kind: "cursor", add: {} },
     { kind: "antigravity", add: { protocols: ANTIGRAVITY.protocols } },
   ])
   h.add.mockResolvedValue([])
@@ -240,6 +240,49 @@ describe("ProviderAgentsDialog", () => {
     expect(h.add).toHaveBeenCalledWith({
       providerId: 3,
       targets: [{ kind: "antigravity", protocol: "openai_chat", model }],
+    })
+  })
+
+  it("asks for the model of an agent that has to be told one", async () => {
+    h.agents.mockReturnValue({
+      agents: [
+        { agent_type: "antigravity", enabled: true },
+        { agent_type: "kimi_code", enabled: true },
+      ],
+      fresh: true,
+    })
+    h.kinds.mockReturnValue([
+      { kind: "antigravity", add: { protocols: ANTIGRAVITY.protocols } },
+      { kind: "kimi_code", add: { protocols: ["openai_chat"] } },
+    ])
+    const { dialog, onAdded, user } = renderDialog()
+    const model = () => dialog.queryByRole("textbox", { name: "Model" })
+    const add = dialog.getByRole("button", { name: "Add" })
+    await user.click(dialog.getByRole("checkbox", { name: /Antigravity/ }))
+    expect(model()).toBeNull()
+    await user.click(dialog.getByRole("checkbox", { name: /Kimi Code/ }))
+    expect(model()).toHaveValue("")
+
+    // The service doesn't say what it has.
+    await user.click(add)
+    await waitFor(() => expect(model()).toHaveFocus())
+    expect(add).toBeDisabled()
+    expect(h.add).not.toHaveBeenCalled()
+
+    await user.type(model()!, "kimi-k3")
+    await user.click(add)
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1))
+    const protocol = "openai_chat"
+    expect(h.add).toHaveBeenCalledExactlyOnceWith({
+      providerId: 3,
+      targets: [
+        {
+          kind: "antigravity",
+          protocol,
+          model: modelValueFor("antigravity", "kimi-k3"),
+        },
+        { kind: "kimi_code", protocol, model: "kimi-k3" },
+      ],
     })
   })
 

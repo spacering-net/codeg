@@ -837,6 +837,46 @@ describe("useSessionFeedback", () => {
     expect(result.current.channel).toBe("pull")
   })
 
+  it.each(["steer", "submit"] as const)(
+    "stops offering the native channel when a %s finds that the agent takes none",
+    async (way) => {
+      const channel = (native: boolean) =>
+        mockSnapshot.mockResolvedValue(
+          snapshot({
+            feedback_tool_available: false,
+            native_steering_available: native,
+          })
+        )
+      channel(true)
+      const onResendAsPrompt = vi.fn()
+      const { result } = renderHook(() =>
+        useSessionFeedback({ ...baseProps, onResendAsPrompt })
+      )
+      await waitFor(() => expect(result.current.channel).toBe("native"))
+
+      // The composer keeps the draft of a steer; the dialog hands it on.
+      const noTurn = new Error("no turn")
+      mockIsNoTurn.mockReturnValue(true)
+      const send = async () => {
+        mockSubmit.mockRejectedValueOnce(noTurn)
+        if (way === "submit") return result.current.submit("a draft")
+        await expect(result.current.steer("a draft")).rejects.toBe(noTurn)
+      }
+
+      // The turn just ended: the channel stays.
+      await act(send)
+      expect(result.current.steerAvailable).toBe(true)
+
+      channel(false)
+      await act(send)
+      await waitFor(() => expect(result.current.steerAvailable).toBe(false))
+      expect(result.current.channel).toBe("pull")
+      expect(result.current.notes).toHaveLength(0)
+      expect(mockSubmit).toHaveBeenCalledTimes(2)
+      expect(onResendAsPrompt).toHaveBeenCalledTimes(way === "submit" ? 2 : 0)
+    }
+  )
+
   it("downgrades with a notice when a native-session submit comes back pending", async () => {
     // The pull-path result on a supposedly-native session (a submit racing
     // the downgrade window, or the dialog path right after it): the note was

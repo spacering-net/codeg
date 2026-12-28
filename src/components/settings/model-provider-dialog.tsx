@@ -11,8 +11,8 @@ import {
 } from "@/components/settings/agents/sources/auto-use-question"
 import {
   ProviderAgentsField,
-  addForAgents,
   kindsOf,
+  useAddForAgents,
   useProviderAgents,
 } from "@/components/settings/model-provider-agents"
 import { ModelProviderForm } from "@/components/settings/model-provider-form"
@@ -118,6 +118,7 @@ function ProviderWithAgents({
 }: ContentProps & { provider: ModelProviderInfo | null }) {
   const t = useTranslations("ModelProviderSettings")
   const agents = useProviderAgents() ?? []
+  const addForAgents = useAddForAgents()
   const [picked, setPicked] = useState<AgentType[]>([])
   const [asked, setAsked] = useState<AddedSource[]>([])
 

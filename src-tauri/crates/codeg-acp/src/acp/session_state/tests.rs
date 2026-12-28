@@ -1871,12 +1871,19 @@ async fn session_started_signal_is_single_shot_safe_against_replay() {
 /// session is open: a connect goes on after that, or hears why it failed.
 #[tokio::test]
 async fn session_started_signal_waits_for_the_check_of_a_limited_launch() {
-    let limited = || {
+    let limited = |by_dialect: bool| {
         let mut s = fresh_state();
         let limit = serde_json::json!({
             "provider": "mine", "name": "mine", "built_in": true, "model": null
         });
-        s.opencode_limit = Some(serde_json::from_value(limit).expect("a limit"));
+        if by_dialect {
+            s.launch_provider = Some(crate::acp::provider_binding::LaunchProvider {
+                name: "mine".into(),
+                model: "m1".into(),
+            });
+        } else {
+            s.opencode_limit = Some(serde_json::from_value(limit).expect("a limit"));
+        }
         let rx = s.install_session_started_signal();
         s.apply_event(&AcpEvent::SessionStarted {
             session_id: "ext-1".into(),
@@ -1885,11 +1892,13 @@ async fn session_started_signal_waits_for_the_check_of_a_limited_launch() {
         (s, rx)
     };
 
-    let (mut s, rx) = limited();
-    s.apply_event(&AcpEvent::SelectorsReady);
-    assert!(matches!(rx.await, Ok(())));
+    for by_dialect in [false, true] {
+        let (mut s, rx) = limited(by_dialect);
+        s.apply_event(&AcpEvent::SelectorsReady);
+        assert!(matches!(rx.await, Ok(())));
+    }
 
-    let (mut s, rx) = limited();
+    let (mut s, rx) = limited(false);
     let told = Arc::clone(&s.start_failure);
     s.apply_event(&AcpEvent::Error {
         message: "OpenCode offers no model of mine".into(),

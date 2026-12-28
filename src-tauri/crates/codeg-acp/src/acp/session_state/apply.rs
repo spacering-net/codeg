@@ -213,7 +213,7 @@ impl SessionState {
                 // against it (`AcpDialect::source_refusal`): whoever waits
                 // hears of a refusal instead of being handed a connection
                 // that is about to end.
-                if self.opencode_limit.is_none() {
+                if self.opencode_limit.is_none() && self.launch_provider.is_none() {
                     self.tell_session_started();
                 }
             }

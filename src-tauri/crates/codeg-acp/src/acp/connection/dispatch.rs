@@ -7,6 +7,8 @@
 //! never waits behind one.
 
 use super::*;
+use crate::acp::dialect::{dialect_for, SessionFork};
+use agent_client_protocol::schema::v1::{ErrorCode, ForkSessionResponse};
 
 /// The dispatch the loop has outstanding. Resolves once the agent answered
 /// and the reply went out; only a fork that succeeded resolves to `Some`,
@@ -147,8 +149,10 @@ pub(super) fn goal_control<'a>(
     })
 }
 
-/// A live-feedback message through `_session/steering`, once the loop has
-/// checked it is aimed at the running turn.
+/// A live-feedback message by the dialect's own way or `_session/steering`,
+/// once the loop has checked it is aimed at the running turn. An agent that
+/// knows no such method consumed nothing: the caller is told to send it as a
+/// prompt, and the session steers no more.
 ///
 /// Protocol round-trip only — the manager's cancellation-shielded task
 /// records the note + broadcasts `FeedbackSubmitted` once this outcome
@@ -166,12 +170,35 @@ pub(super) fn steer<'a>(
     extension_frames: Vec<PromptInputBlock>,
     reply: oneshot::Sender<Result<SteerOutcome, AcpError>>,
     recorded: oneshot::Receiver<String>,
+    state: &'a Arc<RwLock<SessionState>>,
+    emitter: &'a EventEmitter,
     agent_type: AgentType,
 ) -> Dispatching<'a> {
     Box::pin(async move {
         let wire_blocks =
             crate::acp::prompt_admission::steer_wire_blocks(&blocks, extension_frames);
-        let outcome = send_steer_request(&cx, &sid, &wire_blocks).await;
+        let host = ConnectionHost {
+            cx: &cx,
+            state,
+            emitter,
+        };
+        let answer = match dialect_for(agent_type).steer(&host, &sid.0, &wire_blocks) {
+            Some(steer) => steer.await.map(Ok),
+            None => send_steer_request(&cx, &sid, &wire_blocks)
+                .await
+                .map(|raw| parse_steer_outcome(&raw)),
+        };
+        let outcome = match answer {
+            Ok(outcome) => outcome,
+            Err(e) if e.code == ErrorCode::MethodNotFound => {
+                tracing::warn!(target: "codeg_lib::acp::connection",
+                    "[ACP] this agent takes no message during a turn: {e}"
+                );
+                state.write().await.native_steering = None;
+                Ok(SteerOutcome::PromptRequired)
+            }
+            Err(e) => Err(AcpError::protocol(format!("Steering request failed: {e}"))),
+        };
         if matches!(outcome, Ok(SteerOutcome::Injected)) {
             // A custom agent's history is codeg's own transcript, and only
             // codeg knows the steer happened (see `record_steer`). Recorded in
@@ -190,21 +217,57 @@ pub(super) fn steer<'a>(
     })
 }
 
-/// `_session/rewind`, once the loop has checked the agent supports it.
+/// A rewind by the dialect's own way or `_session/rewind`, once the loop has
+/// checked the agent supports it. One that turns out to know no such method
+/// stops offering it.
 pub(super) fn rewind<'a>(
     cx: ConnectionTo<Agent>,
     sid: SessionId,
     cursor_id: String,
     reply: oneshot::Sender<Result<crate::acp::rewind::RewindOutcome, AcpError>>,
+    state: &'a Arc<RwLock<SessionState>>,
+    emitter: &'a EventEmitter,
+    agent_type: AgentType,
 ) -> Dispatching<'a> {
+    use crate::acp::rewind::{
+        cursor_message, failed_rewind, parse_rewind_outcome, send_rewind_request,
+    };
     Box::pin(async move {
-        let _ = reply.send(crate::acp::rewind::send_rewind_request(&cx, &sid, &cursor_id).await);
+        let host = ConnectionHost {
+            cx: &cx,
+            state,
+            emitter,
+        };
+        let message_id = cursor_message(&cursor_id);
+        let answer = match dialect_for(agent_type).rewind(&host, &sid.0, message_id) {
+            Some(rewind) => rewind.await.map(Ok),
+            None => send_rewind_request(&cx, &sid, &cursor_id)
+                .await
+                .map(|raw| parse_rewind_outcome(&raw)),
+        };
+        let outcome = match answer {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                if e.code == ErrorCode::MethodNotFound {
+                    emit_with_state(
+                        state,
+                        emitter,
+                        AcpEvent::RewindSupported { supported: false },
+                    )
+                    .await;
+                }
+                failed_rewind(&e)
+            }
+        };
+        let _ = reply.send(outcome);
         None
     })
 }
 
-/// `session/fork`, once the loop has checked the session may fork. Resolves
-/// to the forked session to restart on; a failed fork answers `reply` here.
+/// A fork by the dialect's own way or `session/fork`, once the loop has
+/// checked the session may fork. Resolves to the forked session to restart on;
+/// a failed fork answers `reply` here, and an agent that turns out to know no
+/// such method stops offering it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn fork<'a>(
     cx: ConnectionTo<Agent>,
@@ -241,14 +304,31 @@ pub(super) fn fork<'a>(
         } else {
             crate::acp::ext_launch::InstructionsDelivery::default()
         };
-        let result = crate::acp::fork::fork_session(
-            &cx,
-            &sid,
+        let host = ConnectionHost {
+            cx: &cx,
+            state,
+            emitter,
+        };
+        let own = SessionFork {
+            session_id: &sid.0,
             cwd,
-            fork_point.as_ref(),
-            fork_instructions.system_prompt.as_ref(),
-        )
-        .await;
+            point: fork_point.as_ref(),
+        };
+        let result = match dialect_for(agent_type).fork(&host, own) {
+            Some(fork) => fork
+                .await
+                .map(|session_id| (ForkSessionResponse::new(session_id), None)),
+            None => {
+                crate::acp::fork::fork_session(
+                    &cx,
+                    &sid,
+                    cwd,
+                    fork_point.as_ref(),
+                    fork_instructions.system_prompt.as_ref(),
+                )
+                .await
+            }
+        };
         match result {
             Ok((fork_response, fork_models_raw)) => {
                 tracing::info!(target: "codeg_lib::acp::connection",
@@ -284,6 +364,12 @@ pub(super) fn fork<'a>(
                 })
             }
             Err(e) => {
+                if e.code == ErrorCode::MethodNotFound {
+                    emit_with_state(state, emitter, AcpEvent::ForkSupported { supported: false })
+                        .await;
+                }
+                let e =
+                    AcpError::protocol(format!("session/fork failed: {}", agent_error_text(&e)));
                 tracing::error!(target: "codeg_lib::acp::connection", "[ACP] Fork failed: {e}");
                 let _ = reply.send(Err(e));
                 None

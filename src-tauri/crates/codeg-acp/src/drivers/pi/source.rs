@@ -21,8 +21,7 @@ use serde_json::Value;
 use super::session::ModelRef;
 use crate::acp::error::SOURCE_NOT_IN_EFFECT;
 use crate::acp::model_capacity;
-use crate::acp::opencode_source::models_of;
-use crate::acp::provider_binding::{OnlyProvider, ResolvedBinding, PLACEHOLDER_KEY};
+use crate::acp::provider_binding::{models_of, OnlyProvider, ResolvedBinding, PLACEHOLDER_KEY};
 use crate::models::model_provider::{ProviderModelEntry, ProviderProtocol};
 
 /// The [`Limit`] of the launch, as JSON. It holds no key.

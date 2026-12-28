@@ -10,8 +10,13 @@ use codeg_protocol::agent::{
     AgentInstanceId, CredentialBinding, LastRoute, ProviderBinding, ResolvedLaunch, SourceType,
 };
 
+use crate::acp::cline_source;
 use crate::acp::dialect::antigravity::launch::ANTIGRAVITY_AUTH_METHOD_ENV;
-use crate::acp::provider_binding::{OnlyProvider, ResolvedBinding, PLACEHOLDER_KEY};
+use crate::acp::dialect::kimi_code;
+use crate::acp::provider_binding::{
+    models_and_first, needs_model, OnlyProvider, ResolvedBinding, LAUNCH_PROVIDER_VAR,
+    PLACEHOLDER_KEY,
+};
 use crate::agents::home_view;
 use crate::agents::resolver::{
     self, Availability, CodexModels, CodexProvider, InstancePlan, InstanceRows, LaunchCommand,
@@ -300,8 +305,8 @@ pub fn build_runtime_env_from_setting(
 /// What a `provider` source adds to its launch: the provider's address, its key
 /// and the models set for it, over the source's own env (`own_env`).
 ///
-/// Codex takes its provider on argv (`resolver::route_codex_launch`), OpenCode
-/// and Pi in a definition of their own (`limit_to_one_provider`).
+/// Codex takes its provider on argv (`resolver::route_codex_launch`), OpenCode,
+/// Pi, Kimi Code and Cline in a way of their own (`limit_to_one_provider`).
 fn apply_model_provider_env(
     agent_type: AgentType,
     binding: &ResolvedBinding,
@@ -311,7 +316,11 @@ fn apply_model_provider_env(
 ) {
     if matches!(
         agent_type,
-        AgentType::Codex | AgentType::OpenCode | AgentType::Pi
+        AgentType::Codex
+            | AgentType::OpenCode
+            | AgentType::Pi
+            | AgentType::KimiCode
+            | AgentType::Cline
     ) {
         return;
     }
@@ -375,8 +384,8 @@ pub(crate) fn claude_key_vars(
 
 /// The variable `agent_type` reads the model of a new session from; `None` for
 /// one that has none (its model is chosen in the session), and for one that
-/// takes it in another way (Codex on argv, OpenCode and Pi with the provider).
-/// Kimi Code's is part of a set that replaces its login.
+/// takes it in another way (Codex on argv, OpenCode, Pi and Kimi Code with the
+/// provider; Kimi Code's is part of a set that replaces its login).
 fn default_model_var(agent_type: AgentType) -> Option<&'static str> {
     matches!(
         agent_type,
@@ -391,10 +400,12 @@ fn default_model_var(agent_type: AgentType) -> Option<&'static str> {
     .then(|| agent_env_keys(agent_type).2)
 }
 
-/// Limit an OpenCode or Pi launch to the one provider its source is.
+/// Limit an OpenCode or Pi launch to the one provider its source is, and have a
+/// Kimi Code or Cline launch run on it.
 fn limit_to_one_provider(
     plan: &InstancePlan,
     bound: Option<&ResolvedBinding>,
+    data_dir: &Path,
     runtime_env: &mut BTreeMap<String, String>,
 ) {
     let only = match (bound, plan.native_provider.as_deref()) {
@@ -408,6 +419,17 @@ fn limit_to_one_provider(
             crate::acp::opencode_source::limit_env(runtime_env, only, default_model)
         }
         AgentType::Pi => crate::drivers::pi::source::limit_env(runtime_env, only, default_model),
+        AgentType::KimiCode => {
+            if let OnlyProvider::Model(binding) = only {
+                kimi_code::run_on_provider(runtime_env, binding, default_model);
+            }
+        }
+        AgentType::Cline => {
+            if let OnlyProvider::Model(binding) = only {
+                let folder = resolver::managed_home_dir(data_dir, &plan.instance);
+                cline_source::run_on_provider(runtime_env, binding, default_model, &folder);
+            }
+        }
         _ => {}
     }
 }
@@ -602,7 +624,7 @@ pub(super) async fn resolve_launch_with(
 /// turned off. What every caller of `ConnectionManager::spawn_agent` and its
 /// siblings hands the manager; `session_id` is the session it resumes. What
 /// the launch runs in is made here: a shared Codex home, a view of the
-/// agent's folder.
+/// agent's folder, the files of a Cline source.
 ///
 /// A kind a native driver hosts runs its CLI itself: the copy the kind's
 /// binary settings choose (`drivers::runtime`), with only the source's own
@@ -734,7 +756,28 @@ pub(super) async fn resolve_for_spawn_with(
     )
     .await?;
     make_home_view(&launch).await?;
+    write_cline_files(&launch, data_dir).await?;
     Ok(launch)
+}
+
+/// Write the files a Cline launch on a model provider reads
+/// (`acp::cline_source`). Without them it has no such provider, so nothing
+/// starts when they can't be written.
+async fn write_cline_files(launch: &ResolvedLaunch, data_dir: &Path) -> Result<(), AcpError> {
+    if !launch.env_set.contains_key(cline_source::FILES_VAR) {
+        return Ok(());
+    }
+    let env = launch.env_set.clone();
+    let folder = resolver::managed_home_dir(data_dir, &launch.instance);
+    tokio::task::spawn_blocking(move || cline_source::write_files(&env, &folder))
+        .await
+        .map_err(|e| AcpError::protocol(e.to_string()))?
+        .map_err(|e| {
+            AcpError::protocol(format!(
+                "the settings {} runs on can't be written: {e}",
+                launch.instance
+            ))
+        })
 }
 
 /// The command a connection of `kind` launches, as the connection launch
@@ -1075,6 +1118,16 @@ async fn bound_provider(
             row.name
         )));
     }
+    if !allow_disabled
+        && needs_model(kind)
+        && models_and_first(&binding, plan.default_model.as_deref()).is_none()
+    {
+        return Err(AcpError::protocol(format!(
+            "{kind} has to be told which model to use, and the model provider {} lists none. \
+             Choose one for the connection {instance} in Agent Settings.",
+            row.name
+        )));
+    }
     Ok(Some(Bound {
         view: BindingView {
             provider_id: row.id,
@@ -1128,7 +1181,12 @@ async fn runtime_env_of(
     if let (Some(model), Some(var)) = (default_model, default_model_var(agent_type)) {
         runtime_env.insert(var.to_string(), model.to_string());
     }
-    limit_to_one_provider(plan, bound, &mut runtime_env);
+    // Codeg's own word on the provider: no setting, config file or shell has a
+    // say in it.
+    for name in [LAUNCH_PROVIDER_VAR, cline_source::FILES_VAR] {
+        runtime_env.remove(name);
+    }
+    limit_to_one_provider(plan, bound, data_dir, &mut runtime_env);
     if agent_type == AgentType::Antigravity
         && bound.is_none()
         && !resolver::keeps_routing(plan.source_type)
@@ -1143,13 +1201,14 @@ async fn runtime_env_of(
         apply_claude_model_picker_env(plan.source_type, bound, &mut runtime_env, &db.conn).await;
     }
     // Cline's policy ran over the config file and the row already; a key the
-    // login shell exports needs the provider beside it as well. Idempotent.
+    // login shell exports needs the provider beside it as well. Idempotent. A
+    // launch on a model provider has both from `acp::cline_source`.
     //
     // Built-in only, for the same reason: this reads the agent's own
     // `providers.json`, and a custom agent has no local config path
     // (`agent_local_config_path`), so there is nothing to read and nothing it
     // could legitimately clear.
-    if agent_type == AgentType::Cline {
+    if agent_type == AgentType::Cline && bound.is_none() {
         apply_cline_launch_env(local_config_json.as_deref(), &mut runtime_env);
     }
 

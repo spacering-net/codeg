@@ -33,6 +33,7 @@ vi.mock("@/hooks/use-acp-agents", () => ({
     agents: [
       { agent_type: "claude_code", enabled: true },
       { agent_type: "codex", enabled: true },
+      { agent_type: "kimi_code", enabled: true },
     ],
     fresh: true,
   }),
@@ -272,6 +273,36 @@ describe("ModelProviderDialog", () => {
       ["claude_code", switches],
       ["codex", switches],
     ])
+  })
+
+  it("adds no agent that has to be told its model before there is one", async () => {
+    h.kinds.mockReturnValue([
+      ...agentsWith(),
+      { ...agentsWith()[1], kind: "kimi_code" },
+    ])
+    const { onSaved, onOpenChange, user } = renderDialog(RELAY)
+    await user.click(await screen.findByRole("checkbox", { name: /Kimi Code/ }))
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    expect(
+      await screen.findByText(/^Kimi Code's own models aren't offered here/)
+    ).toBeVisible()
+    expect(onSaved).toHaveBeenCalledWith(RELAY)
+    expect(h.add).not.toHaveBeenCalled()
+
+    // One is on the provider's list now.
+    h.update.mockResolvedValue({
+      provider: { ...RELAY, models: [{ id: "kimi-k3" }] },
+      updatedInTerminal: [],
+      terminalWarnings: [],
+    })
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(h.add).toHaveBeenCalledExactlyOnceWith({
+      providerId: 3,
+      targets: [
+        { kind: "kimi_code", protocol: "openai_responses", model: "kimi-k3" },
+      ],
+    })
   })
 
   it("stays open when an agent couldn't be given it, and tries that again", async () => {

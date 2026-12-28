@@ -7,6 +7,11 @@ import { toast } from "sonner"
 
 import { AgentIcon } from "@/components/agent-icon"
 import {
+  AgentModelField,
+  useAgentModel,
+  type NamedModel,
+} from "@/components/settings/agent-model-field"
+import {
   AutoUseQuestion,
   readAgentsOf,
   toAskAbout,
@@ -28,7 +33,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
-import { providerModelsRequest } from "@/hooks/use-provider-models"
+import {
+  providerModelsRequest,
+  useProviderModels,
+  type ProviderModelsInput,
+} from "@/hooks/use-provider-models"
 import {
   parseAgentInstanceId,
   type AgentInstanceId,
@@ -145,19 +154,43 @@ export function targetsOf(
   })
 }
 
+/**
+ * Refuses to add an agent that has to be told its model and isn't: it couldn't
+ * start. The page that shows why is the one to name a model on.
+ */
+export function useTargetCheck(): (targets: readonly ProviderTarget[]) => void {
+  const t = useTranslations("SourceSettings.provider")
+  return (targets) => {
+    const untold = targets.find(
+      ({ kind, model }) => !model && needsModel(kind, [])
+    )
+    if (untold) {
+      throw new Error(t("modelNeeded", { agent: getAgentLabel(untold.kind) }))
+    }
+  }
+}
+
+/** Where a provider's models are listed. */
+function modelsInputOf(
+  provider: ModelProviderInfo
+): ProviderModelsInput | null {
+  const [endpoint] = provider.endpoints
+  if (!endpoint) return null
+  return {
+    protocol: modelsProtocolOf(endpoint.protocol),
+    baseUrl: endpoint.baseUrl,
+    providerId: provider.no_key ? null : provider.id,
+    storedKey: provider.no_key ? { kind: "none" } : null,
+  }
+}
+
 /** The ids of a provider's models: the ones it is kept with, else what the
  *  service says it has; empty when it says nothing. */
 async function modelIdsOf(provider: ModelProviderInfo): Promise<string[]> {
   const idsOf = (models: readonly { id: string }[]) =>
     models.map(({ id }) => id)
   if (provider.models.length > 0) return idsOf(provider.models)
-  const [endpoint] = provider.endpoints
-  const { request } = providerModelsRequest({
-    protocol: modelsProtocolOf(endpoint.protocol),
-    baseUrl: endpoint.baseUrl,
-    providerId: provider.no_key ? null : provider.id,
-    storedKey: provider.no_key ? { kind: "none" } : null,
-  })
+  const { request } = providerModelsRequest(modelsInputOf(provider))
   if (!request) return []
   try {
     return idsOf((await listProviderModels(request)).models)
@@ -167,20 +200,27 @@ async function modelIdsOf(provider: ModelProviderInfo): Promise<string[]> {
 }
 
 /** Uses `provider` for the `picked` agents it serves; resolves to those of the
- *  new connections there is something to ask about. */
-export async function addForAgents(
-  provider: ModelProviderInfo,
-  agents: readonly ProviderAgent[],
-  picked: readonly AgentType[]
-): Promise<AddedSource[]> {
-  const { id: providerId, endpoints } = provider
-  if (providerTargets(agents, picked, endpoints).length === 0) return []
-  const known = await modelIdsOf(provider)
-  const targets = targetsOf(agents, picked, endpoints, known)
-  const added = await addProviderSource({ providerId, targets })
-  const ids = added.map(({ id }) => id)
-  await readAgentsOf(ids)
-  return toAskAbout(ids)
+ *  new connections there is something to ask about. `named`: the model picked
+ *  for them, and what the provider has, where that was asked for. */
+export function useAddForAgents() {
+  const check = useTargetCheck()
+  return async (
+    provider: ModelProviderInfo,
+    agents: readonly ProviderAgent[],
+    picked: readonly AgentType[],
+    named?: NamedModel
+  ): Promise<AddedSource[]> => {
+    const { id: providerId, endpoints } = provider
+    if (providerTargets(agents, picked, endpoints).length === 0) return []
+    const known = named ? named.ids : await modelIdsOf(provider)
+    const model = named?.model || known[0]
+    const targets = targetsOf(agents, picked, endpoints, known, model)
+    check(targets)
+    const added = await addProviderSource({ providerId, targets })
+    const ids = added.map(({ id }) => id)
+    await readAgentsOf(ids)
+    return toAskAbout(ids)
+  }
 }
 
 /**
@@ -294,16 +334,35 @@ function ProviderAgentsQuestion({
   const t = useTranslations("ModelProviderSettings")
   const names = useAgentNames()
   const agents = useProviderAgents() ?? []
+  const addForAgents = useAddForAgents()
   const [picked, setPicked] = useState<AgentType[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [asked, setAsked] = useState<AddedSource[]>([])
 
+  /** The first ticked one that has to be told its model, whatever the provider
+   *  has: that is asked for here. */
+  const told = providerTargets(agents, picked, provider.endpoints).find(
+    ({ kind }) => needsModel(kind, [])
+  )
+  const models = useProviderModels(modelsInputOf(provider))
+  const agentModel = useAgentModel({
+    kind: told?.kind ?? null,
+    models,
+    listed: provider.models.map(({ id }) => id),
+    asks: true,
+  })
+
   const add = async () => {
     setSaving(true)
     setError(null)
     try {
-      const asking = await addForAgents(provider, agents, picked)
+      const named = told ? await agentModel.settle() : undefined
+      if (named === null) {
+        setSaving(false)
+        return
+      }
+      const asking = await addForAgents(provider, agents, picked, named)
       toast.success(
         t("useForDone", { agents: names(picked), name: provider.name })
       )
@@ -333,6 +392,7 @@ function ProviderAgentsQuestion({
         onChange={setPicked}
         disabled={saving}
       />
+      <AgentModelField field={agentModel} />
       {error ? <SettingsError>{error}</SettingsError> : null}
       <DialogFooter>
         <Button variant="outline" onClick={onClose} disabled={saving}>
@@ -340,7 +400,7 @@ function ProviderAgentsQuestion({
         </Button>
         <Button
           onClick={() => void add()}
-          disabled={saving || picked.length === 0}
+          disabled={saving || picked.length === 0 || agentModel.isMissing}
         >
           {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
           {t("useForAdd")}

@@ -660,6 +660,7 @@ fn auth_required_beats_the_mcp_hint_and_carries_its_own_code() {
         refusal,
         AgentType::Custom("my-agent"),
         &[stdio_server("codeg")],
+        false,
     )
     .to_string();
     assert!(tagged.contains(AUTH_REQUIRED_SENTINEL));
@@ -678,6 +679,39 @@ fn auth_required_beats_the_mcp_hint_and_carries_its_own_code() {
     );
 }
 
+// The key a model provider refused comes as the agent's own missing sign-in
+// (Kimi Code's and Cline's words, recorded): it is told as the provider's.
+#[test]
+fn a_provider_s_refused_key_asks_for_no_sign_in() {
+    let mut refusal = agent_client_protocol::Error::auth_required();
+    refusal.message = "Authentication required: fake 401".to_string();
+    assert!(asks_to_sign_in(&refusal, None));
+    assert_eq!(
+        rejection_text(&refusal, AgentType::KimiCode, None),
+        "Authentication required: fake 401"
+    );
+
+    let provider = crate::acp::provider_binding::LaunchProvider {
+        name: "My gateway".to_string(),
+        model: "m1".to_string(),
+    };
+    assert!(!asks_to_sign_in(&refusal, Some(&provider)));
+    let told = rejection_text(&refusal, AgentType::KimiCode, Some(&provider));
+    assert!(told.starts_with("My gateway, the model provider"), "{told}");
+    assert!(told.ends_with("fake 401"), "{told}");
+    // Any other error stays in the agent's words.
+    let other = agent_client_protocol::Error::new(-32603, "Internal error");
+    assert_eq!(
+        rejection_text(&other, AgentType::KimiCode, Some(&provider)),
+        rejection_text(&other, AgentType::KimiCode, None)
+    );
+
+    // A session that isn't opened: the dialect says why, no sign-in is asked.
+    let servers = [stdio_server("codeg")];
+    let untouched = tag_new_session_failure(refusal, AgentType::KimiCode, &servers, true);
+    assert_eq!(untouched.to_string(), "Authentication required: fake 401");
+}
+
 // Every other refusal keeps the behaviour it had: the auth branch must not
 // swallow unrelated `session/new` failures.
 #[test]
@@ -686,6 +720,7 @@ fn a_non_auth_refusal_still_takes_the_mcp_path() {
         agent_client_protocol::util::internal_error("session/new failed: unknown field `mcpServers`"),
         AgentType::Custom("my-agent"),
         &[stdio_server("codeg")],
+        false,
     )
     .to_string();
     assert!(tagged.contains(MCP_SUSPECT_SENTINEL));

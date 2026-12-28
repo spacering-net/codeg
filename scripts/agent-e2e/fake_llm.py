@@ -255,7 +255,9 @@ class H(BaseHTTPRequestHandler):
                 return
         rid = f"resp_{N[0]}"
         self.sse()
-        base = {"id": rid, "object": "response", "model": b.get("model"), "status": "in_progress", "output": []}
+        # Cline takes no stream that has no time.
+        base = {"id": rid, "object": "response", "created_at": int(time.time()), "model": b.get("model"),
+                "status": "in_progress", "output": []}
         self.ev({"type": "response.created", "response": base})
         shell = {"cmd": arg, "sandbox_permissions": "require_escalated", "justification": "e2e"}
         if kind == "BG":

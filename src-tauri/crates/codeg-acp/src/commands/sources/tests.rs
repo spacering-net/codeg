@@ -1361,6 +1361,31 @@ async fn the_view_a_removed_key_ran_in_goes() {
     assert_eq!(fs::read_to_string(&own).unwrap(), "login");
 }
 
+/// The files a Cline source of a model provider ran on are Codeg's: they go,
+/// a conversation on it or not, which is in the user's own folder.
+#[tokio::test]
+async fn the_files_of_a_removed_cline_source_go() {
+    let f = Fixture::new(&[AgentType::Cline]).await;
+    let provider = f.provider("Gateway", ProviderProtocol::OpenaiChat).await;
+    let binding = checked_binding(
+        &provider,
+        AgentType::Cline,
+        ProviderProtocol::OpenaiChat,
+        None,
+    )
+    .unwrap();
+    f.put(NewInstance::provider(AgentType::Cline, "gw", binding))
+        .await;
+    f.conversation(AgentType::Cline, Some("cline@gw")).await;
+    let made = f.made_home("cline@gw");
+    fs::create_dir_all(made.join("settings")).unwrap();
+    fs::write(made.join("settings/providers.json"), "{}").unwrap();
+
+    f.remove("cline@gw").await;
+    assert!(!made.exists());
+    assert_eq!(f.trashed().len(), 1);
+}
+
 /// A folder a conversation or a move record leads into stays where it is;
 /// only its login goes.
 #[tokio::test]

@@ -71,4 +71,11 @@ describe("needsModel", () => {
     expect(needsModel("claude_code", [])).toBe(false)
     expect(needsModel("open_code", ["glm-5"])).toBe(false)
   })
+
+  it("is always so for an agent that asks for none itself", () => {
+    for (const kind of ["kimi_code", "cline"]) {
+      expect(needsModel(kind, ["kimi-k3"])).toBe(true)
+      expect(needsModel(kind, [])).toBe(true)
+    }
+  })
 })

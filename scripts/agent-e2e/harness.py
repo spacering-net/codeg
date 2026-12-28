@@ -22,13 +22,22 @@ DEAD_PROXY = "http://127.0.0.1:9"
 # codeg-acp's drivers/unknown.rs, `WARNING`: the CLI sent a kind of frame, or
 # asked for something, that this version of Codeg doesn't know.
 UNKNOWN = "sent something this version of Codeg doesn't know:"
-PROGRAM = {"claude_code": "claude", "codex": "codex", "pi": "pi", "open_code": "opencode"}
+PROGRAM = {
+    "claude_code": "claude",
+    "codex": "codex",
+    "pi": "pi",
+    "open_code": "opencode",
+    "kimi_code": "kimi",
+    "cline": "cline",
+}
 # What each talks to a model provider of Codeg's.
 PROTOCOL = {
     "claude_code": "anthropic_messages",
     "codex": "openai_responses",
     "pi": "openai_chat",
     "open_code": "openai_chat",
+    "kimi_code": "openai_chat",
+    "cline": "openai_responses",
 }
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -318,25 +327,25 @@ class Run:
         (home / "models.json").write_text(json.dumps({"providers": {name: provider}}))
         (home / "settings.json").write_text(json.dumps({"defaultProvider": name, "defaultModel": "fake-1"}))
 
-    def add_provider(self, name, key, host="127.0.0.1"):
+    def add_provider(self, name, key, host="127.0.0.1", path="", model="fake-1"):
         """The model, with `key`, as one more source of the agent: its id. By
-        another name of this computer it is another address."""
+        another name of this computer, or under a `path`, it is another address."""
         claude = self.agent == "claude_code"
         endpoint = {
             "protocol": PROTOCOL[self.agent],
-            "baseUrl": f"http://{host}:{self.llm}" + ("" if claude else "/v1"),
+            "baseUrl": f"http://{host}:{self.llm}{path}" + ("" if claude else "/v1"),
         }
         provider = {
             "name": name,
             "apiKey": key,
             "endpoints": [endpoint],
-            "models": [{"id": "fake-1", "name": "Fake 1"}],
+            "models": [{"id": model, "name": model.replace("fake-", "Fake ")}],
         }
         made = self.must("create_model_provider", {"input": provider})
         target = {
             "kind": self.agent,
             "protocol": endpoint["protocol"],
-            "model": json.dumps({"main": "fake-1"}) if claude else "fake-1",
+            "model": json.dumps({"main": model}) if claude else model,
         }
         id = self.must("source_add_provider", {"input": {"providerId": made["id"], "targets": [target]}})[0]["id"]
         self.keys[id] = key

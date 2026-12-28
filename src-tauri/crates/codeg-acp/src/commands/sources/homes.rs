@@ -17,6 +17,7 @@ use sea_orm::{EntityTrait, QuerySelect};
 use tokio::sync::Mutex;
 
 use super::command_error;
+use crate::acp::cline_source;
 use crate::acp::manager::ConnectionManager;
 use crate::agents::catalog::{self, ShadowLayout};
 use crate::agents::history_group::{self, StoreLocation};
@@ -168,8 +169,9 @@ pub(super) fn made_for(
     folder_of(data_dir, row)
 }
 
-/// The view of its kind's folder `row` ran in (`agents::home_view`), when
-/// there is one.
+/// What codeg made for `row` in the folder it shares with its kind's own
+/// settings, when it did: the view it ran in (`agents::home_view`), the files
+/// of a Cline source (`acp::cline_source`).
 fn view_of(
     data_dir: &Path,
     row: &agent_instance::Model,
@@ -177,7 +179,8 @@ fn view_of(
     if has_own_folder(row) {
         return None;
     }
-    folder_of(data_dir, row).filter(|(id, _)| home_view::has_view(id.kind()))
+    folder_of(data_dir, row)
+        .filter(|(id, _)| home_view::has_view(id.kind()) || cline_source::has_folder(id.kind()))
 }
 
 fn has_own_folder(row: &agent_instance::Model) -> bool {
@@ -221,8 +224,8 @@ pub(super) async fn clean_up(
         }
     };
     let gone = || rows.iter().filter(|row| row.removed_at.is_some());
-    // What a view holds are links to the user's own files, and copies: it
-    // goes as it is, and nothing leads into it.
+    // What a view holds are links to the user's own files, and copies, and
+    // Cline's files are codeg's: it goes as it is, and nothing leads into it.
     for (id, view) in gone().filter_map(|row| view_of(data_dir, row)) {
         if in_use(manager, &id).await {
             continue;

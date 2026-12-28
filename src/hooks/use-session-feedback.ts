@@ -425,6 +425,28 @@ export function useSessionFeedback({
     )
   )
 
+  // Read the authoritative snapshot once and converge SILENTLY when it reports
+  // the flag off: the next render stops offering "insert into current turn"
+  // and the dialog copy reverts to pull.
+  const recheckChannel = useCallback(() => {
+    const cid = connectionId
+    if (!cid || !nativeSteering || connectionIdRef.current !== cid) return
+    void acpGetSessionSnapshot(cid)
+      .then((snap) => {
+        // Explicit `false` only — an older server omits the field entirely
+        // (undefined), which must not read as a downgrade.
+        if (
+          connectionIdRef.current === cid &&
+          snap &&
+          snap.native_steering_available === false
+        ) {
+          steeringDowngradedRef.current = true
+          setNativeSteering(false)
+        }
+      })
+      .catch(() => {})
+  }, [nativeSteering, connectionId])
+
   // Converge the channel from a submit RESULT. Two signals:
   //
   // * A `pending` item on a supposedly-native session PROVES the backend
@@ -435,11 +457,11 @@ export function useSessionFeedback({
   // * A `delivered` item is ambiguous: the downgrade round ITSELF returns
   //   delivered (the detached turn consumed the content) while the backend
   //   flag flips false before the reply — indistinguishable from a healthy
-  //   injection by status alone. So after every native-session submit,
-  //   re-read the authoritative snapshot once and converge SILENTLY when it
-  //   reports the flag off: the next render stops offering "insert into
-  //   current turn" and the dialog copy reverts to pull. (No toast — that
-  //   round's note WAS consumed by the agent.)
+  //   injection by status alone. So every native-session submit re-checks the
+  //   channel. (No toast — that round's note WAS consumed by the agent.)
+  //
+  // A submit rejected with "no active turn" re-checks it as well: that is the
+  // answer of an agent that turned out to take no message during a turn, too.
   //
   // Both paths set the latch so a stale pre-downgrade snapshot can never
   // flip the channel back (see `steeringDowngradedRef`).
@@ -458,24 +480,9 @@ export function useSessionFeedback({
         toast.info(t("channelDowngraded"))
         return
       }
-      const cid = connectionId
-      if (!cid) return
-      void acpGetSessionSnapshot(cid)
-        .then((snap) => {
-          // Explicit `false` only — an older server omits the field entirely
-          // (undefined), which must not read as a downgrade.
-          if (
-            connectionIdRef.current === cid &&
-            snap &&
-            snap.native_steering_available === false
-          ) {
-            steeringDowngradedRef.current = true
-            setNativeSteering(false)
-          }
-        })
-        .catch(() => {})
+      recheckChannel()
     },
-    [nativeSteering, connectionId, t]
+    [nativeSteering, connectionId, recheckChannel, t]
   )
 
   const submit = useCallback(
@@ -504,6 +511,7 @@ export function useSessionFeedback({
         }
         setDialogOpen(false)
       } catch (err: unknown) {
+        if (isNoActiveTurnRejection(err)) recheckChannel()
         if (err instanceof PromptDeniedError) {
           // An extension refused the note (or the turn was stopped while it
           // was admitted): nothing was recorded. The dialog stays open with
@@ -542,6 +550,7 @@ export function useSessionFeedback({
       toolAvailable,
       nativeSteering,
       onResendAsPrompt,
+      recheckChannel,
       reconcileChannel,
       rememberNote,
       t,
@@ -564,7 +573,13 @@ export function useSessionFeedback({
         throw new Error("nothing to steer")
       }
       const generation = turnGenRef.current
-      const item = await submitSessionFeedback(connectionId, text, blocks)
+      let item: FeedbackItem
+      try {
+        item = await submitSessionFeedback(connectionId, text, blocks)
+      } catch (err: unknown) {
+        if (isNoActiveTurnRejection(err)) recheckChannel()
+        throw err
+      }
       // A resolution that landed after a connection switch must not touch the
       // new connection's channel state or note list (reconcileChannel guards
       // itself too; the append needs the same protection).
@@ -587,7 +602,7 @@ export function useSessionFeedback({
       }
       return item
     },
-    [connectionId, reconcileChannel, rememberNote]
+    [connectionId, recheckChannel, reconcileChannel, rememberNote]
   )
 
   const openDialog = useCallback(() => setDialogOpen(true), [])

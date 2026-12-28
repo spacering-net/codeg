@@ -14,6 +14,7 @@ import {
   kindsOf,
   targetsOf,
   useProviderAgents,
+  useTargetCheck,
 } from "@/components/settings/model-provider-agents"
 import {
   ProviderChoice,
@@ -90,6 +91,7 @@ export function ProviderStep({
   const t = useTranslations("SourceSettings.provider")
   const { kind } = current
   const agents = useProviderAgents() ?? []
+  const check = useTargetCheck()
   const { value: providers, error } = useRead(listModelProviders)
   /** What was chosen outside the form of a new one. */
   const [pick, setPick] = useState<ProviderPick | null>(null)
@@ -116,19 +118,18 @@ export function ProviderStep({
     const mine: ProviderTarget = { kind, protocol }
     const value = modelValueFor(kind, model)
     if (value) mine.model = value
-    const added = await addProviderSource({
-      providerId: provider.id,
-      targets: [
-        mine,
-        ...targetsOf(
-          agents,
-          others,
-          provider.endpoints,
-          known,
-          model || provider.models[0]?.id
-        ),
-      ],
-    })
+    const targets = [
+      mine,
+      ...targetsOf(
+        agents,
+        others,
+        provider.endpoints,
+        known,
+        model || provider.models[0]?.id
+      ),
+    ]
+    check(targets)
+    const added = await addProviderSource({ providerId: provider.id, targets })
     const ids = added.map(({ id }) => id)
     const isMine = (id: AgentInstanceId) =>
       parseAgentInstanceId(id)?.kind === kind

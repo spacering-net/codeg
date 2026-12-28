@@ -658,3 +658,246 @@ fn kimi_frames_and_refusals_read_as_kimi_sends_them() {
     assert!(!crate::acp::dialect::dialect_for(AgentType::Grok).refuses_prompt_while_busy(&busy));
     assert!(!prompt_rejection_is_terminal(&busy), "a busy refusal never ends the session");
 }
+
+// ── Taking messages back with Kimi's own `/undo` (2.12.0) ────────────────
+
+/// A rewind goes to Kimi as `/undo` with the number of messages its session
+/// log counts from the edited one on. What it answers tells how it went, and
+/// never reaches the conversation.
+#[tokio::test]
+async fn a_kimi_rewind_is_its_undo_command() {
+    use crate::acp::rewind::RewindOutcome;
+    use agent_client_protocol::schema::v1::PromptResponse;
+
+    let sessions = tempfile::tempdir().expect("tempdir");
+    let log = sessions.path().join("wd_app_0f0f/s1/agents/main");
+    std::fs::create_dir_all(&log).expect("the session's folder");
+    let typed = |id: &str| {
+        serde_json::json!({
+            "type": "turn.prompt",
+            "promptId": id,
+            "trigger": "normal",
+            "origin": {"kind": "user"},
+            "input": [{"type": "text", "text": "go"}],
+        })
+        .to_string()
+    };
+    std::fs::write(
+        log.join("wire.jsonl"),
+        [typed("p1"), typed("p2"), typed("p3")].join("\n"),
+    )
+    .expect("the session's log");
+
+    let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let agent_sent = Arc::clone(&sent);
+    let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+    let agent = tokio::spawn(async move {
+        let _ = Agent
+            .builder()
+            .on_receive_request(
+                async move |req: PromptRequest,
+                            responder: Responder<PromptResponse>,
+                            cx: ConnectionTo<Client>| {
+                    let answer = {
+                        let mut sent = agent_sent.lock().unwrap();
+                        sent.push(serde_json::to_value(&req.prompt).expect("serializes"));
+                        match sent.len() {
+                            1 => "Took back your last 2 messages and everything after them.",
+                            2 => "/undo failed: Cannot undo while a turn is active or queued.",
+                            _ => "/undo failed: Nothing to undo.",
+                        }
+                    };
+                    send_grok_frames(
+                        &cx,
+                        &[
+                            kimi_update(serde_json::json!({
+                                "sessionUpdate": "agent_message_chunk",
+                                "messageId": "local_c4874e64",
+                                "content": {"type": "text", "text": answer},
+                            })),
+                            kimi_usage(),
+                        ],
+                    )?;
+                    responder.respond(PromptResponse::new(StopReason::EndTurn))
+                },
+                on_receive_request!(),
+            )
+            .connect_with(agent_end, async |_cx: ConnectionTo<Client>| {
+                std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+            })
+            .await;
+    });
+
+    let mut kimi = SessionState::new(
+        "conn-kimi".to_string(),
+        AgentType::KimiCode,
+        None,
+        "win".to_string(),
+        None,
+    );
+    kimi.kimi_sessions_dir = Some(sessions.path().to_path_buf());
+    let state = Arc::new(RwLock::new(kimi));
+    let loop_state = Arc::clone(&state);
+    let client = Client
+        .builder()
+        .with_handler(DialectConnectionFrames {
+            dialect: crate::acp::dialect::dialect_for(AgentType::KimiCode),
+            state: Arc::clone(&state),
+            emitter: EventEmitter::Noop,
+        })
+        .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
+            let sid = SessionId::new("s1");
+            let mut session = AgentSession::attach(&cx, NewSessionResponse::new(sid.clone()))?;
+            let emitter = EventEmitter::Noop;
+            let mut outcomes = Vec::new();
+            for message in ["p2", "p3", "p1", "gone"] {
+                let (reply, outcome) = oneshot::channel();
+                dispatch::rewind(
+                    cx.clone(),
+                    sid.clone(),
+                    format!("before:{message}"),
+                    reply,
+                    &loop_state,
+                    &emitter,
+                    AgentType::KimiCode,
+                )
+                .await;
+                outcomes.push(outcome.await.expect("a reply").expect("an outcome"));
+            }
+            let mut left = Vec::new();
+            for _ in 0..3 {
+                let update = session.read_update().await?;
+                let frame = raw_frame(&update).expect("a notification");
+                left.push(frame.session_update_kind().unwrap_or_default().to_string());
+            }
+            Ok((outcomes, left))
+        });
+    let (outcomes, left) = tokio::time::timeout(std::time::Duration::from_secs(10), client)
+        .await
+        .expect("every request is answered")
+        .expect("the connection holds");
+    agent.abort();
+
+    assert_eq!(
+        outcomes,
+        [
+            RewindOutcome::done(),
+            RewindOutcome::refused("busy"),
+            RewindOutcome::refused("unavailable"),
+            RewindOutcome::refused("unavailable"),
+        ]
+    );
+    let command = |text: &str| serde_json::json!([{"type": "text", "text": text}]);
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [command("/undo 2"), command("/undo 1"), command("/undo 3")],
+        "a message the log doesn't have is not asked for"
+    );
+    assert_eq!(left, ["usage_update"; 3]);
+    assert_eq!(state.read().await.kimi_undo_answer, None);
+}
+
+/// Typed by hand, `/undo` doesn't get to Kimi while a message can be edited:
+/// the page would keep what Kimi took back.
+#[tokio::test]
+async fn an_undo_typed_by_hand_points_to_editing_the_message() {
+    let mut kimi = GrokLoop::start_for(
+        GrokScript {
+            in_turn: vec![kimi_thought("Answering you.")],
+            ..GrokScript::default()
+        },
+        AgentType::KimiCode,
+    )
+    .await;
+    for (rewinds, text, sent) in [
+        (true, "/undo 1", false),
+        (true, "/undo", false),
+        (true, "/undone 1", true),
+        (true, "undo 1", true),
+        (false, "/undo 1", true),
+    ] {
+        {
+            let mut state = kimi.state.write().await;
+            state.kimi_sessions_dir = Some(PathBuf::from("/kimi/sessions"));
+            state.rewind_supported = rewinds;
+        }
+        kimi.seen.clear();
+        let before = kimi_prompts(&kimi);
+        kimi.prompt(text).await;
+        kimi.until("the turn's end", |e| matches!(e, AcpEvent::TurnComplete { .. }))
+            .await;
+        assert_eq!(kimi_prompts(&kimi) - before, usize::from(sent), "{text}");
+        let told: Vec<&str> = kimi
+            .seen
+            .iter()
+            .filter_map(|e| match e {
+                AcpEvent::Error { message, .. } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        if sent {
+            assert!(told.is_empty(), "{text}: {told:?}");
+        } else {
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].contains("Edit the message"), "{told:?}");
+        }
+        assert!(!kimi.state.read().await.turn_in_flight);
+    }
+    kimi.shutdown().await;
+}
+
+/// The session rewinds once `undo` is on Kimi's command list, and the command
+/// itself is not offered beside it. A custom agent running Kimi keeps its
+/// sessions where codeg doesn't look.
+#[tokio::test]
+async fn kimi_rewinds_once_it_lists_the_command() {
+    let list = |names: &[&str]| -> SessionUpdate {
+        let commands: Vec<serde_json::Value> = names
+            .iter()
+            .map(|name| serde_json::json!({"name": name, "description": "d"}))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": commands,
+        }))
+        .expect("a command list")
+    };
+    for (dir, names, rewinds) in [
+        (Some("/kimi/sessions"), vec!["compact", "undo"], true),
+        (Some("/kimi/sessions"), vec!["compact"], false),
+        (None, vec!["compact", "undo"], false),
+    ] {
+        let mut kimi = SessionState::new(
+            "conn-kimi".to_string(),
+            AgentType::KimiCode,
+            None,
+            "win".to_string(),
+            None,
+        );
+        kimi.kimi_sessions_dir = dir.map(PathBuf::from);
+        let state = Arc::new(RwLock::new(kimi));
+        emit_conversation_update(
+            &state,
+            &EventEmitter::Noop,
+            AgentType::KimiCode,
+            list(&names),
+            None,
+            &mut ToolCallOutputCache::default(),
+            &mut CodeBuddyLiveState::default(),
+        )
+        .await;
+        let state = state.read().await;
+        assert_eq!(state.rewind_supported, rewinds, "{dir:?} {names:?}");
+        let events = state.in_process_events_after(0).expect("events recorded");
+        let offered: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                AcpEvent::AvailableCommands { commands } => Some(commands),
+                _ => None,
+            })
+            .flatten()
+            .map(|command| command.name.as_str())
+            .collect();
+        assert_eq!(offered, ["compact"]);
+    }
+}

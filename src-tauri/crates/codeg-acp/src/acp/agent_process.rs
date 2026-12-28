@@ -25,19 +25,23 @@
 //! child and reports its exit, the stderr reader — is `crate::driver::process`,
 //! shared with the native drivers, and the stdin writer is
 //! `crate::driver::framing`'s. What stays here is ACP's own: the builder, the
-//! `ConnectTo` impl, and the fix-up of the agent's error responses
-//! (`omit_null_error_data`).
+//! `ConnectTo` impl, and the fix-up of what the agent says of its failures
+//! ([`LaunchKeys`], `omit_null_error_data`).
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_client_protocol::schema::v1::{EnvVariable, McpServer, McpServerStdio};
 use agent_client_protocol::{Client, Conductor, ConnectTo, Lines, Role};
+use serde_json::Value;
 use tokio::process::Child;
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
 use crate::driver::framing::JsonlWriter;
 use crate::driver::process::{self, ExitCallback, LaunchSpec, LineHook};
+use crate::sources::mask::is_secret_var;
+use crate::usage_limits::http::{without_secret, MIN_SECRET_LEN};
 
 /// Which of the agent's stdio streams a line crossed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +279,155 @@ impl AcpAgent {
     }
 }
 
+/// Where a message from an agent tells people of a failure: in an error
+/// response, and in what an adapter puts in the `_meta` of a response or of a
+/// session update about a failure or a retry.
+const FAILURE_TEXTS: [&str; 9] = [
+    "/error/message",
+    "/error/data",
+    "/result/_meta/jetbrains/air/sessionFailure/title",
+    "/result/_meta/jetbrains/air/sessionFailure/details",
+    "/params/update/_meta/jetbrains/air/sessionFailure/title",
+    "/params/update/_meta/jetbrains/air/sessionFailure/details",
+    "/params/update/_meta/codex/error/message",
+    "/params/update/_meta/codex/error/additionalDetails",
+    "/params/update/_meta/opencode~1retry/error/message",
+];
+
+/// The texts of a `notice` update.
+const NOTICE_TEXTS: [&str; 2] = ["/params/update/title", "/params/update/description"];
+
+/// Whether `text`, in `field` of an error's `data`, is for programs: an id, a
+/// path, or a word such as `session.stale`, by which codeg tells one failure
+/// from another. Where some agents put a word, others put a sentence.
+fn is_for_programs(field: &str, text: &str) -> bool {
+    const WORDS: [&str; 9] = [
+        "code", "reason", "kind", "type", "name", "status", "category", "severity", "actions",
+    ];
+    if field == "id" || ["Id", "_id", "Path"].iter().any(|end| field.ends_with(end)) {
+        return true;
+    }
+    let field = field.to_ascii_lowercase();
+    WORDS.iter().any(|word| field.ends_with(word))
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// The keys a launch gives its agent in the environment, each also as JSON
+/// spells it. A service that refuses one may quote it, and what an agent says
+/// of a failure is logged, shown and stored, so they are taken out of that
+/// where it comes in.
+#[derive(Clone)]
+struct LaunchKeys(Arc<[String]>);
+
+impl LaunchKeys {
+    fn of(server: &McpServer) -> Self {
+        let env = match server {
+            McpServer::Stdio(stdio) => stdio.env.as_slice(),
+            _ => &[],
+        };
+        let mut keys: Vec<String> = env
+            .iter()
+            .filter(|var| is_secret_var(&var.name))
+            .map(|var| var.value.trim())
+            .filter(|key| key.len() >= MIN_SECRET_LEN)
+            .flat_map(|key| {
+                let quoted = Value::from(key).to_string();
+                [key.to_owned(), quoted[1..quoted.len() - 1].to_owned()]
+            })
+            .collect();
+        // One may be the start of another.
+        keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
+        keys.dedup();
+        Self(keys.into())
+    }
+
+    fn are_in(&self, text: &str) -> bool {
+        self.0.iter().any(|key| text.contains(key.as_str()))
+    }
+
+    /// `text` without them.
+    fn out_of<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if !self.are_in(text) {
+            return Cow::Borrowed(text);
+        }
+        let mut without = text.to_owned();
+        for key in self.0.iter() {
+            without = without_secret(&without, key);
+        }
+        Cow::Owned(without)
+    }
+
+    /// Take them out of every text for people in `value`, which is in `field`.
+    /// Whether there was one.
+    fn clear(&self, field: &str, value: &mut Value) -> bool {
+        match value {
+            Value::String(text) => {
+                if !self.are_in(text) || is_for_programs(field, text) {
+                    return false;
+                }
+                *text = self.out_of(text).into_owned();
+                true
+            }
+            Value::Array(items) => items
+                .iter_mut()
+                .fold(false, |any, item| self.clear(field, item) | any),
+            Value::Object(fields) => fields
+                .iter_mut()
+                .fold(false, |any, (field, value)| self.clear(field, value) | any),
+            _ => false,
+        }
+    }
+
+    /// `line` from the agent without them where it tells people of a failure
+    /// ([`FAILURE_TEXTS`], [`NOTICE_TEXTS`]). The rest is the protocol's own
+    /// words, which a local gateway's key may be one of, and what the agent
+    /// read, wrote and answered, files codeg writes for it among it: it stays
+    /// as it is. A line with nothing to take out is passed on as it came,
+    /// unread when no key is in it.
+    fn out_of_failure(&self, line: String) -> String {
+        if !self.are_in(&line) {
+            return line;
+        }
+        let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
+            return line;
+        };
+        let messages = match &mut message {
+            Value::Array(batch) => batch.as_mut_slice(),
+            message => std::slice::from_mut(message),
+        };
+        let mut cleared = false;
+        for message in messages {
+            let update = message.pointer("/params/update/sessionUpdate");
+            let notice: &[&str] = if update.and_then(Value::as_str) == Some("notice") {
+                &NOTICE_TEXTS
+            } else {
+                &[]
+            };
+            for at in FAILURE_TEXTS.iter().chain(notice) {
+                if let Some(told) = message.pointer_mut(at) {
+                    cleared |= self.clear("", told);
+                }
+            }
+        }
+        if !cleared {
+            return line;
+        }
+        serde_json::to_string(&message).unwrap_or(line)
+    }
+
+    /// `error` as the connection ends with it. That of an agent that exited
+    /// has its stderr in it.
+    fn out_of_error(&self, error: impl std::error::Error) -> agent_client_protocol::Error {
+        let mut error = agent_client_protocol::Error::into_internal_error(error);
+        if let Some(data) = error.data.as_mut() {
+            self.clear("", data);
+        }
+        error
+    }
+}
+
 /// `line` from the agent, without the `"data": null` of an error response.
 ///
 /// agent-client-protocol 3 keeps an explicit `null` there as data
@@ -383,10 +536,15 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
             }
         }
 
+        let keys = LaunchKeys::of(&self.server);
+
         // Read stderr on a task of its own, through the debug callback when
         // there is one, keeping its tail for the exit report.
+        let in_stderr = keys.clone();
         let stderr_hook = self.debug_callback.clone().map(|callback| -> LineHook {
-            Arc::new(move |line: &str| callback(line, LineDirection::Stderr))
+            Arc::new(move |line: &str| {
+                callback(in_stderr.out_of(line).as_ref(), LineDirection::Stderr)
+            })
         });
         let stderr_rx = process::pump_stderr(child_stderr, stderr_hook);
 
@@ -400,26 +558,26 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
             self.exit_callback.clone(),
             extension_hold,
         );
+        let in_report = keys.clone();
         let child_monitor = async move {
             child_monitor
                 .await
-                .map_err(agent_client_protocol::Error::into_internal_error)
+                .map_err(|error| in_report.out_of_error(error))
         };
 
         // Convert stdio to line streams with optional debug inspection
+        let stdout_lines = BufReader::new(child_stdout.compat())
+            .lines()
+            .map(move |line| line.map(|line| keys.out_of_failure(line)));
         let incoming_lines = if let Some(callback) = self.debug_callback.clone() {
-            Box::pin(
-                BufReader::new(child_stdout.compat())
-                    .lines()
-                    .inspect(move |result| {
-                        if let Ok(line) = result {
-                            callback(line, LineDirection::Stdout);
-                        }
-                    }),
-            )
+            Box::pin(stdout_lines.inspect(move |result| {
+                if let Ok(line) = result {
+                    callback(line, LineDirection::Stdout);
+                }
+            }))
                 as std::pin::Pin<Box<dyn futures::Stream<Item = std::io::Result<String>> + Send>>
         } else {
-            Box::pin(BufReader::new(child_stdout.compat()).lines())
+            Box::pin(stdout_lines)
         };
         let incoming_lines = incoming_lines.map(|line| line.map(omit_null_error_data));
 
@@ -662,6 +820,141 @@ mod tests {
         ] {
             assert_eq!(omit_null_error_data(line.to_string()), line);
         }
+    }
+
+    const KEY: &str = "gw-0123456789";
+
+    #[test]
+    fn a_failure_is_told_without_the_launch_s_keys() {
+        let server = AcpAgent::from_args([
+            "LONGER_API_KEY=gw-0123456789-b",
+            "GW_API_KEY=gw-0123456789",
+            "GW_MODEL=model-name",
+            "agent",
+        ])
+        .unwrap()
+        .server;
+        let keys = LaunchKeys::of(&server);
+        for line in [
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"401: no such key: KEY","data":{"details":["KEY for model-name"]}}}"#,
+            r#"[{"jsonrpc":"2.0","id":1,"result":{}},{"jsonrpc":"2.0","id":2,"error":{"code":1,"message":"KEY"}}]"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","_meta":{"jetbrains":{"air":{"version":1,"sessionFailure":{"id":"f","title":"Refused: KEY","details":"KEY"}}}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"notice","title":"Model request failed","description":"in 2s · 500 · KEY"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"session_info_update","_meta":{"jetbrains":{"air":{"version":1,"sessionFailure":{"id":"f","details":"KEY"}}}}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"error":{"message":"KEY","additionalDetails":"KEY","willRetry":true}}}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"session_info_update","_meta":{"opencode/retry":{"attempt":2,"error":{"message":"KEY","status":401}}}}}}"#,
+        ] {
+            let without = line.replace("KEY", "[redacted]");
+            assert_eq!(keys.out_of_failure(line.replace("KEY", KEY)), without);
+            // The longer one goes as a whole.
+            let longer = format!("{KEY}-b");
+            assert_eq!(keys.out_of_failure(line.replace("KEY", &longer)), without);
+        }
+        // What the agent read, wrote and answered, and a line without a key,
+        // pass as they came.
+        for line in [
+            r#"{"jsonrpc": "2.0", "id": 4, "method": "fs/write_text_file", "params": {"path": "/w/.env", "content": "KEY"}}"#,
+            r#"{"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "tool_call_update", "status": "failed", "rawOutput": "KEY"}}}"#,
+            r#"{"jsonrpc": "2.0", "id": 5, "result": {"content": "KEY"}}"#,
+            r#"{"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "\u0068i"}}}}"#,
+            r#"{"jsonrpc": "2.0", "id": 6, "error": {"code": -32603, "message": "b\u006fom"}}"#,
+        ] {
+            let line = line.replace("KEY", KEY);
+            assert_eq!(keys.out_of_failure(line.clone()), line);
+        }
+
+        let exited = std::io::Error::other(format!("Process exited: refused {KEY}"));
+        let error = keys.out_of_error(exited);
+        assert_eq!(error.data, Some("Process exited: refused [redacted]".into()));
+    }
+
+    #[test]
+    fn a_key_that_is_a_word_of_the_protocol_leaves_the_protocol_alone() {
+        let server = AcpAgent::from_args(["KIMI_MODEL_API_KEY=session", "agent"])
+            .unwrap()
+            .server;
+        let keys = LaunchKeys::of(&server);
+        for line in [
+            r#"{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "session_1", "update": {"sessionUpdate": "session_info_update", "title": "A session", "_meta": {"goal": {"objective": "end the session"}}}}}"#,
+            r#"{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "session_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "this session"}}}}"#,
+            r#"{"jsonrpc": "2.0", "id": 1, "error": {"code": -32600, "message": "Stale", "data": {"code": "session.stale", "sessionId": "session_1", "workspacePath": "/my session"}}}"#,
+        ] {
+            assert_eq!(keys.out_of_failure(line.to_string()), line);
+        }
+        for (line, without) in [
+            (
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session_1","update":{"sessionUpdate":"session_info_update","title":"A session","_meta":{"jetbrains":{"air":{"version":1,"sessionFailure":{"id":"session-1","revision":1,"category":"session","title":"Refused: session"}}}}}}}"#,
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session_1","update":{"sessionUpdate":"session_info_update","title":"A session","_meta":{"jetbrains":{"air":{"version":1,"sessionFailure":{"id":"session-1","revision":1,"category":"session","title":"Refused: [redacted]"}}}}}}}"#,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"No such key: session","data":{"session":1,"code":"session.stale","reason":"session was refused","_meta":{"jetbrains":{"air":{"version":1,"sessionFailure":{"id":"session-1","actions":["new_session"],"details":"session"}}}}}}}"#,
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"No such key: [redacted]","data":{"session":1,"code":"session.stale","reason":"[redacted] was refused","_meta":{"jetbrains":{"air":{"version":1,"sessionFailure":{"id":"session-1","actions":["new_session"],"details":"[redacted]"}}}}}}}"#,
+            ),
+        ] {
+            assert_eq!(keys.out_of_failure(line.to_string()), without);
+        }
+    }
+
+    #[test]
+    fn a_key_json_has_to_escape_is_taken_out_too() {
+        let key = r#"gw-"01\23"#;
+        let server = AcpAgent::from_args([format!("GW_API_KEY={key}"), "agent".into()])
+            .unwrap()
+            .server;
+        let keys = LaunchKeys::of(&server);
+        let refusal = |key: &str| {
+            let error = serde_json::json!({ "code": -32000, "message": format!("401: {key}") });
+            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "error": error }).to_string()
+        };
+        assert_eq!(keys.out_of_failure(refusal(key)), refusal("[redacted]"));
+        // As an agent logs it, bare or in JSON.
+        assert_eq!(keys.out_of(&format!("refused {key}")), "refused [redacted]");
+        assert_eq!(
+            keys.out_of(r#"{"key":"gw-\"01\\23"}"#),
+            r#"{"key":"[redacted]"}"#
+        );
+    }
+
+    /// Neither the observer of the agent's stderr nor the client gets a key the
+    /// agent was started with.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_the_agent_quotes_reaches_nobody() {
+        use agent_client_protocol::schema::v1::InitializeRequest;
+        use agent_client_protocol::schema::ProtocolVersion;
+        use agent_client_protocol::{Agent, ConnectionTo};
+
+        let script = r#"printf 'refused %s\n' "$GW_API_KEY" >&2
+read -r line
+id=$(printf '%s' "$line" | sed -E 's/.*"id":"([^"]*)".*/\1/')
+printf '{"jsonrpc":"2.0","id":"%s","error":{"code":-32000,"message":"401: %s"}}\n' "$id" "$GW_API_KEY"
+read -r _"#;
+        let (heard, mut stderr) = tokio::sync::mpsc::unbounded_channel();
+        let key = format!("GW_API_KEY={KEY}");
+        let agent = AcpAgent::from_args([key.as_str(), "/bin/sh", "-c", script])
+            .unwrap()
+            .with_debug(move |line, direction| {
+                if direction == LineDirection::Stderr {
+                    let _ = heard.send(line.to_string());
+                }
+            });
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let (answer, written) = rt
+            .block_on(
+                Client
+                    .builder()
+                    .connect_with(agent, async |cx: ConnectionTo<Agent>| {
+                        let answer = cx
+                            .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                            .block_task()
+                            .await;
+                        Ok((answer, stderr.recv().await))
+                    }),
+            )
+            .expect("connection");
+        let refused = answer.expect_err("the agent refused initialize");
+        assert_eq!(refused.to_string(), "401: [redacted]");
+        assert_eq!(written.as_deref(), Some("refused [redacted]"));
     }
 
     /// The agent answers `initialize` with the Python ACP SDK's error, whose

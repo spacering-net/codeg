@@ -18,10 +18,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::acp::dialect::selectors::MODEL_OPTION_ID;
+use crate::acp::dialect::selectors::model_selector;
 use crate::acp::opencode_config;
-use crate::acp::provider_binding::{OnlyProvider, ResolvedBinding};
-use crate::acp::types::{SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo};
+use crate::acp::provider_binding::{models_of, OnlyProvider, ResolvedBinding};
+use crate::acp::types::{SessionConfigOptionInfo, SessionConfigSelectInfo};
 use crate::models::model_provider::{ProviderModelEntry, ProviderProtocol};
 
 /// A config document OpenCode reads from the environment.
@@ -93,43 +93,6 @@ pub fn limit_env(
     env.insert(CONTENT_VAR.to_string(), Value::Object(config).to_string());
     if let Ok(text) = serde_json::to_string(&limit) {
         env.insert(LIMIT_VAR.to_string(), text);
-    }
-}
-
-/// The models a source of codeg's provider offers, and the one it starts
-/// with: `default_model`, else the binding's. A model the user set is offered
-/// also when the provider's own list doesn't have it.
-pub(crate) fn models_of(
-    binding: &ResolvedBinding,
-    default_model: Option<&str>,
-) -> (Vec<ProviderModelEntry>, Option<String>) {
-    let set: Vec<&str> = [default_model, binding.model.as_deref()]
-        .into_iter()
-        .flatten()
-        .map(plain_model)
-        .filter(|model| !model.is_empty())
-        .collect();
-    let mut models = binding.models.clone();
-    for id in &set {
-        if !models.iter().any(|model| model.id == *id) {
-            models.push(ProviderModelEntry {
-                id: id.to_string(),
-                name: None,
-                context_window: None,
-            });
-        }
-    }
-    (models, set.first().map(|model| model.to_string()))
-}
-
-/// A model as its provider names it. One picked from a model menu is stored as
-/// `<provider>/<model>`, and the id codeg gave the provider there was another
-/// one while the provider had another address.
-fn plain_model(model: &str) -> &str {
-    let model = model.trim();
-    match model.split_once('/') {
-        Some((provider, id)) if provider.starts_with("codeg-") => id,
-        _ => model,
     }
 }
 
@@ -350,13 +313,6 @@ impl Limit {
 /// How OpenCode refuses to open a session when no provider it may use has a
 /// model (`cli/src/acp/error.ts` `CatalogNotReadyError`, 2.2.0 to 2.6.7).
 pub(crate) const NO_MODELS: &str = "No models are available";
-
-fn model_selector(options: &[SessionConfigOptionInfo]) -> Option<&SessionConfigSelectInfo> {
-    options.iter().find_map(|option| match &option.kind {
-        SessionConfigKindInfo::Select(select) if option.id == MODEL_OPTION_ID => Some(select),
-        _ => None,
-    })
-}
 
 fn values(selector: &SessionConfigSelectInfo) -> Vec<&str> {
     selector

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Runs a built codeg-server against the official Claude Code, Codex, Pi and
-OpenCode CLIs, in throwaway homes, with a scripted model and no network. See
-README.md.
+"""Runs a built codeg-server against the official Claude Code, Codex, Pi,
+OpenCode, Kimi Code and Cline CLIs, in throwaway homes, with a scripted model
+and no network. See README.md.
 
     python3 -I scripts/agent-e2e/run.py --server DIR [--agent all]
         [--suite all] [--cli tested|latest|<version>|<folder>] [--work DIR]
@@ -41,11 +41,14 @@ for more in (suites_switch, suites_delivery, suites_restart, suites_provider):
 
 CORE = HERE.parents[1] / "src-tauri/crates/codeg-core/src"
 MANIFEST = CORE / "agents/manifest/bundled.json"
+CATALOG = CORE / "agents/catalog/data"
 REGISTRY = CORE / "acp/registry.rs"
 PACKAGE = {
     "claude_code": "@anthropic-ai/claude-code",
     "codex": "@openai/codex",
     "pi": "@earendil-works/pi-coding-agent",
+    "kimi_code": "@moonshot-ai/kimi-code",
+    "cline": "cline",
 }
 OPENCODE = "https://github.com/anomalyco/opencode/releases"
 AGENTS, ALL_SUITES, AT_ONCE = list(PROGRAM), list(SUITES), len(PROGRAM)
@@ -53,11 +56,14 @@ if host_os.WINDOWS:
     # What is known to hold there. One agent after the other: a part of Codeg
     # and of the CLIs finds the account's own home, whatever the environment
     # says.
-    AGENTS, ALL_SUITES, AT_ONCE = list(PACKAGE), ["basics", "trouble"], 1
+    AGENTS = [agent for agent in PACKAGE if agent not in suites_provider.OWN]
+    ALL_SUITES, AT_ONCE = ["basics", "trouble"], 1
 
 
 def tested(agent):
     """The version Codeg installs."""
+    if agent in suites_provider.OWN:
+        return json.loads((CATALOG / f"{agent}.json").read_text("utf-8"))["tested_version"]
     if agent == "open_code":
         return re.search(re.escape(OPENCODE) + r"/download/v(\d+\.\d+\.\d+)/", REGISTRY.read_text("utf-8")).group(1)
     return json.loads(MANIFEST.read_text("utf-8"))["agents"][agent][0]["tested"]
@@ -138,6 +144,13 @@ def program(agent, folder):
     return found[0], said
 
 
+def suites_for(agent, suite):
+    """What `suite` means for the agent: one with settings in
+    suites_provider.py has the scenes there, any other has all the rest."""
+    every = ALL_SUITES if suite == "all" else [suite]
+    return [name for name in every if (name in suites_provider.SUITES) == (agent in suites_provider.OWN)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--server", required=True, type=Path, help="the folder with codeg-server and codeg-mcp")
@@ -160,7 +173,7 @@ def main():
             folder = install(agent, tested(agent) if args.cli == "tested" else args.cli, work)
         path, version = program(agent, folder)
         failed = []
-        for name in ALL_SUITES if args.suite == "all" else [args.suite]:
+        for name in suites_for(agent, args.suite):
             run = Run(agent, name, path, args.server.resolve(), work / "run")
             run.say("version", version)
             try:
@@ -171,7 +184,9 @@ def main():
         return failed
 
     # Side by side, each in its own home on its own ports.
-    agents = AGENTS if args.agent == "all" else [args.agent]
+    agents = [a for a in AGENTS if args.agent in ("all", a) and suites_for(a, args.suite)]
+    if not agents:
+        parser.error(f"--suite {args.suite}: not for {args.agent}")
     with ThreadPoolExecutor(AT_ONCE) as pool:
         failed = [line for lines in pool.map(one_agent, agents) for line in lines]
 

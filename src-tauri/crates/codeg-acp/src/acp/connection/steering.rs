@@ -10,17 +10,15 @@ use super::*;
 /// the steered work (claude-agent-acp 0.65.0 / #958, codex-acp 2.4.0 / #593, … —
 /// see [`synthesize_native_steering`] and
 /// `registry::steering_prompt_required_min_version`), but the caller still
-/// handles every outcome in case the proof was wrong.
+/// handles every outcome in case the proof was wrong. Answered raw;
+/// [`parse_steer_outcome`] reads it.
 pub(super) async fn send_steer_request(
     cx: &ConnectionTo<Agent>,
     session_id: &SessionId,
     blocks: &[PromptInputBlock],
-) -> Result<SteerOutcome, AcpError> {
+) -> Result<serde_json::Value, agent_client_protocol::Error> {
     let params = build_steer_params(session_id.0.as_ref(), blocks);
-    let raw = send_raw_request(cx, "_session/steering", params)
-        .await
-        .map_err(|e| AcpError::protocol(format!("Steering request failed: {e}")))?;
-    parse_steer_outcome(&raw)
+    send_raw_request(cx, "_session/steering", params).await
 }
 
 /// Build the `_session/steering` params. The prompt carries the caller's

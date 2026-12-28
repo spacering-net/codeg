@@ -187,7 +187,7 @@ fn an_untrusted_cursor_folder_ends_as_its_own_coded_error() {
     // Spaces, quotes and backslashes survive: the path rides unescaped.
     for path in ["/Users/me/my \"proj\"", r"C:\Users\me\proj"] {
         let refusal = cursor_trust_refusal(path);
-        let new_failure = tag_new_session_failure(refusal.clone(), AgentType::Cursor, &[]);
+        let new_failure = tag_new_session_failure(refusal.clone(), AgentType::Cursor, &[], false);
         let load_failure = tag_cursor_workspace_untrusted(&refusal, AgentType::Cursor)
             .expect("a refused session/load is recognised");
         for tagged in [new_failure, load_failure] {
@@ -210,7 +210,7 @@ fn only_cursor_refusing_trust_is_read_as_the_trust_gate() {
     let refusal = cursor_trust_refusal("/p");
     // Another agent's identical answer is not Cursor's gate.
     assert!(tag_cursor_workspace_untrusted(&refusal, AgentType::Codex).is_none());
-    let other = tag_new_session_failure(refusal, AgentType::Codex, &[]);
+    let other = tag_new_session_failure(refusal, AgentType::Codex, &[], false);
     assert_eq!(connection_failure(other).code(), None);
     // Nor is another invalid request from Cursor.
     let bad_cwd =

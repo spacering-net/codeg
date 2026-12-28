@@ -192,6 +192,14 @@ pub(crate) fn mode_state_option(
     })
 }
 
+/// The model selector of a session's options.
+pub(crate) fn model_selector(opts: &[SessionConfigOptionInfo]) -> Option<&SessionConfigSelectInfo> {
+    opts.iter().find_map(|option| match &option.kind {
+        SessionConfigKindInfo::Select(select) if option.id == MODEL_OPTION_ID => Some(select),
+        _ => None,
+    })
+}
+
 /// Point one of the selectors in `opts` at `value` (a no-op when absent).
 pub(crate) fn set_select_current(opts: &mut [SessionConfigOptionInfo], id: &str, value: &str) {
     if let Some(SessionConfigKindInfo::Select(sel)) =

@@ -84,6 +84,7 @@ vi.mock("@/hooks/use-acp-agents", () => ({
     agents: [
       { agent_type: "claude_code", enabled: true },
       { agent_type: "deepseek", enabled: true },
+      { agent_type: "kimi_code", enabled: true },
     ],
     fresh: true,
   }),
@@ -506,6 +507,47 @@ describe("a key", () => {
     expect(setSourcePolicy).toHaveBeenCalledExactlyOnceWith("claude_code", {
       ...DEFAULT_SOURCE_POLICY,
       when_out: "switch_in_order",
+    })
+  })
+
+  it("needs a model for another agent that has to be told one", async () => {
+    vi.mocked(listModelProviders).mockResolvedValue([
+      { ...PROVIDER, models: [] },
+    ])
+    vi.mocked(listProviderModels).mockRejectedValue(new Error("no such page"))
+    const kimi: KindSources = { ...claude([]), kind: "kimi_code" }
+    serve(claude([WORK]), kimi)
+    show("provider")
+    await choose(/^Zhipuopen/)
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Kimi Code/ }))
+    // Claude Code could go on without one.
+    expect(
+      await screen.findByText("Name a model, or go on without one.")
+    ).toBeInTheDocument()
+    await press("Add")
+    expect(
+      await screen.findByText(/^Kimi Code's own models aren't offered here/)
+    ).toBeInTheDocument()
+    expect(addProviderSource).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Model" }), {
+      target: { value: "kimi-k3" },
+    })
+    vi.mocked(addProviderSource).mockResolvedValue([ZHIPU])
+    serve(claude([WORK, ZHIPU]), kimi)
+    await press("Add")
+    expect(await screen.findByText("“Zhipu” was added")).toBeInTheDocument()
+    const protocol = "anthropic_messages"
+    expect(addProviderSource).toHaveBeenCalledExactlyOnceWith({
+      providerId: 3,
+      targets: [
+        {
+          kind: "claude_code",
+          protocol,
+          model: modelValueFor("claude_code", "kimi-k3"),
+        },
+        { kind: "kimi_code", protocol, model: "kimi-k3" },
+      ],
     })
   })
 

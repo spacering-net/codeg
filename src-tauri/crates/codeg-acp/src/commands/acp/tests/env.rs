@@ -7,7 +7,9 @@ use codeg_protocol::agent::{
     SourceType,
 };
 
-use crate::acp::provider_binding::{accepts_provider, provider_id, PLACEHOLDER_KEY};
+use crate::acp::provider_binding::{
+    accepts_provider, needs_model, provider_id, PLACEHOLDER_KEY,
+};
 use crate::agents::catalog;
 use crate::agents::home_view;
 use crate::agents::resolver::{
@@ -17,7 +19,7 @@ use crate::agents::resolver::{
 use crate::db::entities::model_provider;
 use crate::db::service::agent_instance_service::{self as instances, InstancePatch, NewInstance};
 use crate::db::service::agent_setting_service::{AgentDefaultInput, ProviderBindingColumns};
-use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
+use crate::models::model_provider::{ProviderEndpoint, ProviderModelEntry, ProviderProtocol};
 use crate::sources::credential_fingerprint;
 use crate::usage_limits::model::UsageSource;
 use crate::usage_limits::ownership::{self, DiskFacts, EffectiveEnv, Ownership, ProviderTarget};
@@ -449,7 +451,8 @@ async fn add_source(db: &AppDatabase, new: NewInstance) -> AgentInstanceId {
     id
 }
 
-/// A source of `provider` in the folder of the kind's own settings.
+/// A source of `provider` in the folder of the kind's own settings, on the
+/// model `m1` where the kind has to be told one.
 async fn add_on_provider(
     db: &AppDatabase,
     kind: AgentType,
@@ -459,6 +462,7 @@ async fn add_on_provider(
 ) -> AgentInstanceId {
     let binding = ProviderBindingColumns {
         provider_id: Some(provider.id),
+        model: needs_model(kind).then(|| "m1".to_owned()),
         ..ProviderBindingColumns::none()
     };
     add_source(
@@ -2310,7 +2314,7 @@ fn a_later_root_follows_its_own_variable_else_sits_under_the_home() {
 
 /// The agents a model provider can be a source of, with the variable its key
 /// goes over in.
-const KEY_VARS: [(AgentType, &str); 7] = [
+const KEY_VARS: [(AgentType, &str); 9] = [
     (AgentType::ClaudeCode, "ANTHROPIC_AUTH_TOKEN"),
     (AgentType::Codex, CODEX_PROVIDER_KEY_VAR),
     (AgentType::Gemini, "GEMINI_API_KEY"),
@@ -2318,6 +2322,8 @@ const KEY_VARS: [(AgentType, &str); 7] = [
     (AgentType::DeepSeek, "DEEPSEEK_API_KEY"),
     (AgentType::OpenCode, crate::acp::opencode_source::KEY_VAR),
     (AgentType::Pi, crate::drivers::pi::source::KEY_VAR),
+    (AgentType::KimiCode, "KIMI_MODEL_API_KEY"),
+    (AgentType::Cline, "CLINE_API_KEY"),
 ];
 
 /// `pairs` borrowed, as the helpers above take them.
@@ -2409,7 +2415,7 @@ async fn no_source_gets_what_another_one_runs_on() {
 
 /// A provider source gets its provider's address and key, and the kind's own
 /// ones are taken out. The agents that read both from the environment; Codex
-/// has a test of its own, OpenCode and Pi in `opencode_source` and
+/// and Cline have tests of their own, OpenCode and Pi in `opencode_source` and
 /// `drivers::pi::source`.
 #[tokio::test]
 async fn a_provider_source_launches_on_its_provider() {
@@ -2438,6 +2444,18 @@ async fn a_provider_source_launches_on_its_provider() {
             AgentType::DeepSeek,
             vec![("DEEPSEEK_BASE_URL", URL), ("DEEPSEEK_API_KEY", "sk-relay")],
             vec!["DEEPSEEK_ACP_MODEL"],
+        ),
+        (
+            AgentType::KimiCode,
+            vec![
+                ("CODEG_LAUNCH_PROVIDER", r#"{"name":"Relay","model":"m1"}"#),
+                ("KIMI_MODEL_BASE_URL", URL),
+                ("KIMI_MODEL_API_KEY", "sk-relay"),
+                ("KIMI_MODEL_PROVIDER_TYPE", "openai"),
+                ("KIMI_MODEL_NAME", "m1"),
+                ("KIMI_MODEL_DISPLAY_NAME", "m1"),
+            ],
+            vec!["KIMI_MODEL_CAPABILITIES", "KIMI_CODE_CUSTOM_HEADERS"],
         ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
@@ -2476,6 +2494,128 @@ async fn a_provider_source_launches_on_its_provider() {
     }
 }
 
+/// A Cline source has its provider in files of its own, written when it starts.
+/// The user's stay as they are, and are what Codeg goes on reading.
+#[tokio::test]
+async fn a_cline_source_starts_on_files_of_its_own() {
+    const URL: &str = "https://relay.example/v1";
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = dir_in(&tmp, "data");
+    let kind = AgentType::Cline;
+    let own = dir_in(&tmp, "own");
+    let providers = PathBuf::from(dir_in(&tmp, "own/settings")).join("providers.json");
+    let stored = serde_json::json!({
+        "version": 1,
+        "lastUsedProvider": "openai-compatible",
+        "providers": {"openai-compatible": {
+            "settings": {
+                "provider": "openai-compatible",
+                "apiKey": "sk-own",
+                "model": "own-1",
+                "baseUrl": "https://own.example/v1",
+            },
+            "updatedAt": "2026-12-01T00:00:00.000Z",
+            "tokenSource": "manual",
+        }},
+    })
+    .to_string();
+    std::fs::write(&providers, &stored).unwrap();
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    add_kind(&db, kind, &borrowed(&own_folder(kind, &own))).await;
+    let provider = add_provider(&db, "Relay", URL, "sk-relay").await;
+    add_on_provider(&db, kind, "relay", &provider, &[]).await;
+    let codeg = outside(&["CLINE_API_KEY", "CLINE_PROVIDER", "CLINE_MODEL"]);
+
+    let launch = resolve(&db, &data_dir, "cline@relay", &codeg)
+        .await
+        .unwrap();
+    let id = provider_id(&provider.uid, URL);
+    assert_eq!(sets(&launch, "CLINE_PROVIDER"), Some(id.as_str()));
+    assert_eq!(sets(&launch, "CLINE_API_KEY"), Some("sk-relay"));
+    assert_eq!(sets(&launch, "CLINE_MODEL"), Some("m1"));
+    assert_eq!(sets(&launch, "CLINE_SESSION_BACKEND_MODE"), Some("local"));
+    assert_eq!(launch.args, owned(&["--acp"]));
+    let read_by_codeg = cline_provider_settings_path(&launch.env_set);
+    assert_eq!(read_by_codeg, Some(providers.clone()));
+    let made = PathBuf::from(managed_home(&data_dir, "cline@relay"));
+    assert!(!made.exists(), "only a start writes");
+
+    let started = resolve_for_spawn_with(
+        &db,
+        &instance_id("cline@relay"),
+        LaunchCommand {
+            program: PathBuf::from("agent-cli"),
+            args: owned(&["--acp"]),
+        },
+        None,
+        Path::new(&data_dir),
+        &codeg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(started, launch);
+    for (file, says) in [("providers.json", id.as_str()), ("models.json", "Relay")] {
+        let text = std::fs::read_to_string(made.join("settings").join(file)).unwrap();
+        assert!(text.contains(says) && text.contains(URL), "{text}");
+        assert!(!text.contains("sk-"), "{text}");
+    }
+    assert_eq!(std::fs::read_to_string(&providers).unwrap(), stored);
+
+    let own = resolve(&db, &data_dir, "cline", &codeg).await.unwrap();
+    assert_eq!(sets(&own, "CLINE_PROVIDER"), Some("openai-compatible"));
+    assert_eq!(sets(&own, "CLINE_SESSION_BACKEND_MODE"), None);
+}
+
+/// The files of a Cline source are written, so only Codeg says which and where:
+/// no setting and no shell can have it write over the user's.
+#[tokio::test]
+async fn nothing_from_outside_names_the_files_of_a_cline_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = dir_in(&tmp, "data");
+    let kind = AgentType::Cline;
+    let own = dir_in(&tmp, "own");
+    let settings = PathBuf::from(dir_in(&tmp, "own/settings"));
+    let stored = r#"{"version":1,"providers":{}}"#;
+    std::fs::write(settings.join("providers.json"), stored).unwrap();
+    let files = serde_json::json!({ "folder": own, "providers": {}, "models": {} }).to_string();
+    let named = [
+        ("CODEG_CLINE_FILES", files.as_str()),
+        ("CODEG_LAUNCH_PROVIDER", r#"{"name":"Else","model":"else-1"}"#),
+    ];
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    let folder = own_folder(kind, &own);
+    let env: Vec<(&str, &str)> = borrowed(&folder).into_iter().chain(named).collect();
+    add_kind(&db, kind, &env).await;
+    let provider = add_provider(&db, "Relay", "https://relay.example/v1", "sk-relay").await;
+    add_on_provider(&db, kind, "relay", &provider, &named).await;
+    let mut codeg = outside(&["PATH"]);
+    codeg.shell = vars(&named);
+
+    let made = managed_home(&data_dir, "cline@relay");
+    for (instance, says) in [("cline", None), ("cline@relay", Some(made.as_str()))] {
+        let launch = resolve_for_spawn_with(
+            &db,
+            &instance_id(instance),
+            LaunchCommand::default(),
+            None,
+            Path::new(&data_dir),
+            &codeg,
+        )
+        .await
+        .unwrap();
+        for (name, _) in named {
+            let set = sets(&launch, name);
+            assert_eq!(set.is_some(), says.is_some(), "{instance}: {name}");
+            assert!(!set.is_some_and(|set| set.contains(&own)), "{instance}: {name}");
+            assert!(!set.is_some_and(|set| set.contains("Else")), "{instance}: {name}");
+        }
+        assert_eq!(Path::new(&made).exists(), says.is_some(), "{instance}");
+    }
+    let left = std::fs::read_to_string(settings.join("providers.json")).unwrap();
+    assert_eq!(left, stored);
+    assert!(!settings.join("models.json").exists());
+}
+
 /// With an address and no key a CLI sends the login it has stored there. So
 /// one that takes no key gets a stand-in; one whose key is missing starts
 /// nothing, and is still there to look at.
@@ -2511,6 +2651,49 @@ async fn a_provider_without_a_key_gets_a_stand_in() {
         let looked_at = read(&db, &data_dir, &source, &codeg).await.unwrap();
         assert_eq!(sets(&looked_at, key_var), Some(PLACEHOLDER_KEY), "{kind}");
     }
+}
+
+/// An agent that asks for no model itself starts on none it isn't told: the
+/// one of its source, else the provider's first.
+#[tokio::test]
+async fn an_agent_that_needs_a_model_starts_nothing_without_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = dir_in(&tmp, "data");
+    let kind = AgentType::KimiCode;
+    let folder = own_folder(kind, &dir_in(&tmp, "own"));
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    add_kind(&db, kind, &borrowed(&folder)).await;
+    let codeg = outside(&["PATH"]);
+    let relay = add_provider(&db, "Relay", "https://relay.example/v1", "sk").await;
+    let binding = ProviderBindingColumns {
+        provider_id: Some(relay.id),
+        ..ProviderBindingColumns::none()
+    };
+    add_source(&db, NewInstance::provider(kind, "relay", binding)).await;
+
+    let refused = resolve(&db, &data_dir, "kimi_code@relay", &codeg)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("Relay lists none"), "{refused}");
+    let looked_at = read(&db, &data_dir, "kimi_code@relay", &codeg).await;
+    assert!(looked_at.is_ok(), "{looked_at:?}");
+
+    let model = |id: &str| ProviderModelEntry {
+        id: id.to_owned(),
+        name: None,
+        context_window: None,
+    };
+    let patch = model_provider_service::ProviderPatch {
+        models: Some(vec![model("first"), model("second")]),
+        ..Default::default()
+    };
+    model_provider_service::update(&db.conn, relay.id, patch)
+        .await
+        .unwrap();
+    let launch = resolve(&db, &data_dir, "kimi_code@relay", &codeg)
+        .await
+        .unwrap();
+    assert_eq!(sets(&launch, "KIMI_MODEL_NAME"), Some("first"));
 }
 
 /// A source whose provider can't be used never runs on something else, and its

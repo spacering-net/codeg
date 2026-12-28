@@ -224,12 +224,30 @@ const ANTIGRAVITY_GATEWAY_VARS: &[&str] = &[
     "AGY_LLM_GATEWAY_HEADERS",
 ];
 
-/// Kimi Code's: the `KIMI_MODEL_*` provider family and the endpoints of its
-/// sign-in (`usage_limits::sources::kimi`).
+/// Kimi Code's: every variable that makes or changes the model it asks. Most
+/// of them count without `KIMI_MODEL_NAME` too, on a model of the settings
+/// file or of the sign-in: one set for the user's own endpoint would otherwise
+/// change what another source sends. Then the endpoints of its sign-in
+/// (`usage_limits::sources::kimi`).
 pub const KIMI_CREDENTIAL_VARS: &[&str] = &[
     "KIMI_MODEL_NAME",
     "KIMI_MODEL_BASE_URL",
     "KIMI_MODEL_API_KEY",
+    "KIMI_MODEL_PROVIDER_TYPE",
+    "KIMI_MODEL_DISPLAY_NAME",
+    "KIMI_MODEL_MAX_CONTEXT_SIZE",
+    "KIMI_MODEL_MAX_OUTPUT_SIZE",
+    "KIMI_MODEL_MAX_COMPLETION_TOKENS",
+    "KIMI_MODEL_MAX_TOKENS",
+    "KIMI_MODEL_CAPABILITIES",
+    "KIMI_MODEL_REASONING_KEY",
+    "KIMI_MODEL_ADAPTIVE_THINKING",
+    "KIMI_MODEL_THINKING_EFFORT",
+    "KIMI_MODEL_THINKING_KEEP",
+    "KIMI_MODEL_TEMPERATURE",
+    "KIMI_MODEL_TOP_P",
+    "KIMI_CODE_MODEL_STREAM",
+    "KIMI_CODE_CUSTOM_HEADERS",
     "KIMI_CODE_BASE_URL",
     "KIMI_CODE_OAUTH_HOST",
     "KIMI_OAUTH_HOST",
@@ -2144,7 +2162,15 @@ mod tests {
             ),
             (
                 AgentType::KimiCode,
-                &["KIMI_MODEL_API_KEY", "KIMI_MODEL_BASE_URL", "KIMI_CODE_BASE_URL"],
+                &[
+                    "KIMI_MODEL_API_KEY",
+                    "KIMI_MODEL_BASE_URL",
+                    "KIMI_MODEL_PROVIDER_TYPE",
+                    "KIMI_MODEL_CAPABILITIES",
+                    "KIMI_MODEL_THINKING_EFFORT",
+                    "KIMI_CODE_CUSTOM_HEADERS",
+                    "KIMI_CODE_BASE_URL",
+                ],
             ),
             (
                 AgentType::Grok,
@@ -2207,7 +2233,13 @@ mod tests {
                 AgentType::KimiCode,
                 "kimi_code@work",
                 "separate_folder",
-                &["KIMI_MODEL_API_KEY"],
+                &[
+                    "KIMI_MODEL_API_KEY",
+                    "KIMI_MODEL_PROVIDER_TYPE",
+                    "KIMI_MODEL_MAX_CONTEXT_SIZE",
+                    "KIMI_MODEL_TEMPERATURE",
+                    "KIMI_CODE_CUSTOM_HEADERS",
+                ],
             ),
             (AgentType::Cursor, "cursor@work", "separate_folder", &["CURSOR_API_KEY"]),
             (

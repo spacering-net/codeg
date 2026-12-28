@@ -522,17 +522,28 @@ fn acp_records_differ_from_the_generic_caps_only_in_kind_facts() {
         caps.reads_own_mcp_config = GENERIC_ACP_CAPS.reads_own_mcp_config;
         caps.resumes_after_background_work = GENERIC_ACP_CAPS.resumes_after_background_work;
         caps.out_of_turn_activity = GENERIC_ACP_CAPS.out_of_turn_activity;
+        caps.steering = GENERIC_ACP_CAPS.steering;
+        caps.steering_accepts_attachments = GENERIC_ACP_CAPS.steering_accepts_attachments;
         assert_eq!(caps, GENERIC_ACP_CAPS, "{:?}", record.kind);
     }
+    // One that reads a message sent during a turn only after it takes none
+    // into the turn, attachments or not.
+    for takes_none in [
+        acp_kinds_where(|caps| caps.steering == SteeringMode::Queue),
+        acp_kinds_where(|caps| !caps.steering_accepts_attachments),
+    ] {
+        assert_eq!(takes_none, [AgentType::Cline]);
+    }
     // Fork points are honoured per kind (`acp::fork::resolve_fork_point`),
-    // and so is `_session/rewind` (the handshake gate in `acp::connection`).
+    // and so is a rewind (the handshake gate in `acp::connection`, or the
+    // dialect's own way: Kimi Code's `/undo`).
     assert_eq!(
         acp_kinds_where(|caps| caps.fork == ForkSupport::Checkpoint),
         [AgentType::DeepSeek, AgentType::Antigravity]
     );
     assert_eq!(
         acp_kinds_where(|caps| caps.rewind != RewindSupport::None),
-        [AgentType::DeepSeek]
+        [AgentType::KimiCode, AgentType::DeepSeek]
     );
     assert_eq!(
         acp_kinds_where(|caps| caps.out_of_turn_activity),

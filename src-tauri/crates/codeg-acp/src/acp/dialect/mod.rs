@@ -66,10 +66,12 @@ use agent_client_protocol::schema::v1::{
 use serde_json::{Map, Value};
 use tokio::sync::RwLock;
 
-use crate::acp::connection::SetterOutcome;
+use crate::acp::connection::{SetterOutcome, SteerOutcome};
 use crate::acp::error::AcpError;
 use crate::acp::feedback::MidTurnAdapter;
+use crate::acp::fork::ForkPoint;
 use crate::acp::question::ElicitationPeer;
+use crate::acp::rewind::RewindOutcome;
 use crate::acp::session_state::SessionState;
 use crate::acp::types::{
     AcpEvent, AsyncTaskDelta, PromptCapabilitiesInfo, PromptInputBlock, SessionConfigOptionInfo,
@@ -78,6 +80,7 @@ use crate::acp::types::{
 use crate::acp::zcode_turn::TurnMetrics;
 use crate::agents::home_view;
 use crate::models::agent::AgentType;
+use crate::models::message::MessageTurn;
 
 pub mod antigravity;
 pub mod cline;
@@ -394,11 +397,26 @@ pub struct HandshakeAuth {
     pub required: bool,
 }
 
-/// A session capability whose advertisement a dialect overrides.
+/// A session capability whose advertisement a dialect overrides. What the
+/// agent then answers "method not found" to is off for the rest of the
+/// connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionCapability {
+    /// `session/fork`, or [`AcpDialect::fork`].
     Fork,
+    /// `_session/rewind`, or [`AcpDialect::rewind`].
     Rewind,
+    /// A message into the running turn through [`AcpDialect::steer`].
+    Steer,
+}
+
+/// The fork [`AcpDialect::fork`] makes.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionFork<'a> {
+    pub session_id: &'a str,
+    pub cwd: &'a str,
+    /// The reply to fork after; `None` forks at the tail.
+    pub point: Option<&'a ForkPoint>,
 }
 
 /// Facts of the handshake that are one agent's.
@@ -1224,10 +1242,69 @@ pub trait AcpDialect: Send + Sync {
         None
     }
 
-    // -- steering ----------------------------------------------------------
+    // -- steering, rewinding and forking -----------------------------------
+    //
+    // The loop has one of these out at a time, and only `steer` during a turn.
+    // It reads no updates until the future is done, so a frame the work needs
+    // is taken by `connection_frame`.
 
     /// The mid-turn prompt channel the running adapter offers.
     fn mid_turn_adapter(&self, init: &InitInfo<'_>) -> Option<MidTurnAdapter> {
+        None
+    }
+
+    /// Put a message into the running turn. `None`: `_session/steering`.
+    /// Asked only of a session that offers it ([`SessionCapability::Steer`]).
+    /// A message the turn did not take is answered
+    /// [`SteerOutcome::PromptRequired`], and goes out as the next prompt.
+    fn steer<'a>(
+        &'a self,
+        host: &'a dyn DialectHost,
+        session_id: &'a str,
+        blocks: &'a [PromptInputBlock],
+    ) -> Option<BoxFuture<'a, Result<SteerOutcome, agent_client_protocol::Error>>> {
+        None
+    }
+
+    /// Cut the session back to just before one of the user's messages:
+    /// `message_id` is its [`MessageTurn::agent_message_id`] in the agent's
+    /// history. `None`: `_session/rewind`. A refusal is an outcome with its
+    /// reason and leaves the session as it was; an agent that wants to be asked
+    /// first is asked in here too.
+    fn rewind<'a>(
+        &'a self,
+        host: &'a dyn DialectHost,
+        session_id: &'a str,
+        message_id: &'a str,
+    ) -> Option<BoxFuture<'a, Result<RewindOutcome, agent_client_protocol::Error>>> {
+        None
+    }
+
+    /// The agent's command `name`, on the list it sent, is the one
+    /// [`AcpDialect::rewind`] works with: the session can rewind from here on.
+    fn rewinds_by_command(&self, name: &str, state: &SessionState) -> bool {
+        false
+    }
+
+    /// Fork the session, and answer the new one's id: the connection goes on
+    /// in it by `session/resume`. `None`: `session/fork`.
+    fn fork<'a>(
+        &'a self,
+        host: &'a dyn DialectHost,
+        fork: SessionFork<'a>,
+    ) -> Option<BoxFuture<'a, Result<String, agent_client_protocol::Error>>> {
+        None
+    }
+
+    /// The fork point that keeps the conversation up to the reply `turn_id` of
+    /// `turns`, the agent's history as it was just read; an error refuses the
+    /// fork. `None`: the shared reading, which forks at the tail when it finds
+    /// none.
+    fn fork_point(
+        &self,
+        turns: &[MessageTurn],
+        turn_id: &str,
+    ) -> Option<Result<ForkPoint, AcpError>> {
         None
     }
 }
@@ -1638,7 +1715,11 @@ mod tests {
             meta: Some(&init_meta),
             capabilities_meta: None,
         };
-        for capability in [SessionCapability::Fork, SessionCapability::Rewind] {
+        for capability in [
+            SessionCapability::Fork,
+            SessionCapability::Rewind,
+            SessionCapability::Steer,
+        ] {
             assert!(d.session_capability(capability, &init).is_none());
         }
         for flag in [
@@ -1785,6 +1866,18 @@ mod tests {
             text: "hello".to_string(),
         }];
         assert_eq!(d.prompt_blocks(blocks.clone()), blocks);
+
+        // steering, rewinding and forking
+        assert!(d.steer(&host, "s1", &blocks).is_none());
+        assert!(d.rewind(&host, "s1", "u1").is_none());
+        assert!(!d.rewinds_by_command("undo", &state));
+        let fork = SessionFork {
+            session_id: "s1",
+            cwd: "/work/project",
+            point: None,
+        };
+        assert!(d.fork(&host, fork).is_none());
+        assert!(d.fork_point(&[], "turn-1").is_none());
 
         // turns
         assert!(d.turn_frame(&raw).is_none());

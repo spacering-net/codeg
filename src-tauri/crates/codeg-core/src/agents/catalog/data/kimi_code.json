@@ -12,7 +12,7 @@
   "login": { "args": ["login"] },
   "static_caps": {
     "fork": "tip",
-    "rewind": "none",
+    "rewind": "conversation",
     "compact": true,
     "steering": "inject",
     "steering_accepts_attachments": true,

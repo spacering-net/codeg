@@ -1,11 +1,12 @@
 # Agents, end to end
 
-Runs a built `codeg-server` against the official Claude Code, Codex, Pi and
-OpenCode CLIs, the way a user does: it opens conversations, answers approvals,
-stops, reopens, switches between logins and providers, freezes and kills
-things. The unit tests replay recorded frames; this is what shows that a CLI
-release still behaves like its recording. OpenCode stands for the agents that
-Codeg talks to over ACP.
+Runs a built `codeg-server` against the official Claude Code, Codex, Pi,
+OpenCode, Kimi Code and Cline CLIs, the way a user does: it opens
+conversations, answers approvals, stops, reopens, switches between logins and
+providers, freezes and kills things. The unit tests replay recorded frames;
+this is what shows that a CLI release still behaves like its recording.
+OpenCode stands for the agents that Codeg talks to over ACP; Kimi Code and
+Cline only run on a model provider here (`provider`).
 
 - **No accounts.** The model is `fake_llm.py`, a local server that answers the
   way the last message says (`SAY …`, `RUN …`, `SLOW`, `FAIL 400`, …). It
@@ -27,7 +28,7 @@ python3 -I scripts/agent-e2e/run.py --server src-tauri/target/debug \
   # --cli latest | 2.1.358 | FOLDER  which CLI; default: the version Codeg installs
 ```
 
-Needs macOS or Linux, Python 3.9 or newer, Node and npm.
+Needs macOS or Linux, Python 3.9 or newer, Node (24.15 for Kimi Code) and npm.
 
 On Windows it runs a part, for Claude Code, Codex and Pi: `basics`, and of
 `trouble` quitting, `kill -9` and, with Codex, a command left running. It
@@ -42,6 +43,7 @@ What differs between the systems, the longer time limits too, is in
 | `accounts` | switching a conversation to another key in the same folder, to a login in a folder of its own (with Codex, whose logins only talk to OpenAI, to a provider at another address), and back; usage of both; a Codex login that shares the history; the switch at a usage limit; OpenCode's own settings, which name another provider or keep Codeg's away |
 | `sources` | which source a new conversation takes; another service left in the agent's own settings; a source picked for the next message; a new key of its provider in an open conversation, and a key that is refused; a source that is used up: the card and its answers, a source picked in the menu instead, two answers at once, one answer for two conversations, waiting over a restart; every source removed. For Pi: a provider of Codeg's, one of Pi's own and one that is gone, a fork, a commit message |
 | `trouble` | a frozen CLI, a frozen Codex server two conversations share, commands and agents left running, the turn an agent's or a command's end starts, a conversation deleted while its agent works, a usage limit that resets, a session that is gone, quitting and `kill -9` in the middle of a turn, quitting with a command left running, and going on after it |
+| `provider` | Kimi Code and Cline alone: a conversation on settings of the user's own goes to a model provider of Codeg's, takes its new key, goes on to a second provider, is reopened there and goes back; each request with the key, the address and the model of its source, and the user's settings as they were |
 
 Every run also fails when the server's log names a kind of frame or request
 Codeg doesn't know ("sent something this version of Codeg doesn't know"): show
@@ -55,8 +57,8 @@ newest releases, then on Windows too. A red daily run means a new CLI release br
 the driver, or mark the version broken in the compatibility manifest
 (`scripts/agent-schema-diff/README.md`).
 
-**Raise a `tested` version in the manifest, or OpenCode's in
-`codeg-core/src/acp/registry.rs`, only to one this has passed with**
+**Raise a `tested` version in the manifest, or the one of OpenCode, Kimi Code or
+Cline in `codeg-core/src/acp/registry.rs`, only to one this has passed with**
 (`--cli <version>`).
 
 ## When it fails

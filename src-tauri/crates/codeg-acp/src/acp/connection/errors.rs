@@ -1,6 +1,7 @@
 //! Failure classification: sentinels, load / prompt failures, stable error codes.
 
 use super::*;
+use crate::acp::provider_binding::LaunchProvider;
 
 /// Sentinel appended to a `session/new` failure when codeg had just forwarded
 /// MCP servers to a *custom* agent, so the outer `.map_err(...)` can raise
@@ -102,19 +103,54 @@ pub(super) fn cursor_untrusted_path(err: &agent_client_protocol::Error) -> Optio
 /// on their own: each is a diagnosis, where the MCP tag below is only a hint,
 /// and running both would leave a message carrying two markers and the weaker
 /// reading.
+///
+/// A launch `on_provider` has nothing to sign in to, so its `authRequired`
+/// stays for the dialect to read ([`tag_source_not_in_effect`]).
 pub(super) fn tag_new_session_failure(
     err: agent_client_protocol::Error,
     agent_type: AgentType,
     mcp_servers: &[McpServer],
+    on_provider: bool,
 ) -> agent_client_protocol::Error {
     if let Some(tagged) = tag_cursor_workspace_untrusted(&err, agent_type) {
         return tagged;
     }
-    if matches!(err.code, agent_client_protocol::schema::v1::ErrorCode::AuthRequired) {
+    if is_auth_required(&err) {
+        if on_provider {
+            return err;
+        }
         tracing::warn!(target: "codeg_lib::acp::connection", "[ACP][{agent_type}] session/new refused with authRequired: {err}");
         return agent_client_protocol::util::internal_error(format!("{err}{AUTH_REQUIRED_SENTINEL}"));
     }
     tag_mcp_suspect(err, agent_type, mcp_servers)
+}
+
+fn is_auth_required(err: &agent_client_protocol::Error) -> bool {
+    matches!(err.code, agent_client_protocol::schema::v1::ErrorCode::AuthRequired)
+}
+
+/// Whether a rejected prompt asks for a sign-in to the agent. A model
+/// provider's refusal of the key of its source (`provider`) comes as the same
+/// error, and there is nothing to sign in to.
+pub(super) fn asks_to_sign_in(
+    err: &agent_client_protocol::Error,
+    provider: Option<&LaunchProvider>,
+) -> bool {
+    is_auth_required(err) && provider.is_none()
+}
+
+/// A rejected prompt as the user reads it: in the agent's words
+/// ([`agent_error_text`]), with whose key it was where that was refused.
+pub(super) fn rejection_text(
+    err: &agent_client_protocol::Error,
+    agent_type: AgentType,
+    provider: Option<&LaunchProvider>,
+) -> String {
+    let said = agent_error_text(err);
+    match provider.filter(|_| is_auth_required(err)) {
+        Some(provider) => provider.key_refused(agent_type, &said),
+        None => said,
+    }
 }
 
 /// Mark a `session/new` failure as possibly caused by the MCP servers codeg put

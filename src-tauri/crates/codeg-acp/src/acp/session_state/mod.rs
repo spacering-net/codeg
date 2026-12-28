@@ -531,6 +531,11 @@ pub struct SessionState {
     ///
     /// Backend-internal — not serialized, not carried on `to_snapshot()`.
     pub opencode_limit: Option<crate::acp::opencode_source::Limit>,
+    /// The model provider this launch runs on, where its dialect checks each
+    /// session against it: Kimi Code's and Cline's.
+    ///
+    /// Backend-internal — not serialized, not carried on `to_snapshot()`.
+    pub launch_provider: Option<crate::acp::provider_binding::LaunchProvider>,
     /// TRAE CLI only: whether this launch carries a personal access token
     /// (`acp::trae::pat_sign_in_requested`), so the handshake signs in with
     /// TRAE's PAT auth method before it opens a session. TRAE CLI does not
@@ -659,15 +664,15 @@ pub struct SessionState {
 
     /// Single-fire signal that fires when `SessionStarted` applies (i.e.
     /// `external_id` transitioned from None → Some), or, for a launch with an
-    /// `opencode_limit`, at the `SelectorsReady` after it. `ConnectionManager::
-    /// spawn_agent` holds the per-(agent, working_dir, session_id) dedup
-    /// lock until this fires (or times out), so a concurrent acp_connect
-    /// for the same logical session sees the populated `external_id` and
-    /// reuses instead of spawning a duplicate. `Some` immediately after
-    /// `install_session_started_signal()`; `take()`'d in `apply_event` as it
-    /// fires; `None` thereafter (the signal is one-shot per connection).
-    /// Lives only on the in-memory `SessionState`; not transmitted on the
-    /// wire (`LiveSessionSnapshot` doesn't include it).
+    /// `opencode_limit` or a `launch_provider`, at the `SelectorsReady` after
+    /// it. `ConnectionManager::spawn_agent` holds the per-(agent, working_dir,
+    /// session_id) dedup lock until this fires (or times out), so a concurrent
+    /// acp_connect for the same logical session sees the populated
+    /// `external_id` and reuses instead of spawning a duplicate. `Some`
+    /// immediately after `install_session_started_signal()`; `take()`'d in
+    /// `apply_event` as it fires; `None` thereafter (the signal is one-shot per
+    /// connection). Lives only on the in-memory `SessionState`; not transmitted
+    /// on the wire (`LiveSessionSnapshot` doesn't include it).
     pub session_started_tx: Option<tokio::sync::oneshot::Sender<()>>,
 
     /// See [`StartFailure`]; written only while `session_started_tx` is
@@ -763,8 +768,12 @@ pub struct SessionState {
     /// Configured Gemini home for this launch's trajectory (backend only).
     pub antigravity_sessions_dir: Option<std::path::PathBuf>,
     /// Where the built-in Kimi Code of this launch keeps its sessions, read for
-    /// what its turn end leaves out (`dialect::kimi_code`). Backend-only.
+    /// what its turn end leaves out and for how far back a message is
+    /// (`dialect::kimi_code`). Backend-only.
     pub kimi_sessions_dir: Option<std::path::PathBuf>,
+    /// What Kimi Code answered codeg's own `/undo` so far, while that is out.
+    /// Backend-only.
+    pub kimi_undo_answer: Option<String>,
     /// A transiently unreadable task DB at the foreground boundary. Passive
     /// releases wait for the next successful read (bounded if the DB is lost).
     pub antigravity_reconcile_at: Option<DateTime<Utc>>,
@@ -1253,6 +1262,7 @@ impl SessionState {
             agent_chosen_config_values: BTreeMap::new(),
             env_pinned_config_option_ids: Vec::new(),
             opencode_limit: None,
+            launch_provider: None,
             trae_pat_sign_in: false,
             antigravity_auth_method: None,
             usage_limits_binding: None,
@@ -1298,6 +1308,7 @@ impl SessionState {
             antigravity_skip_cancels_turn: false,
             antigravity_sessions_dir: None,
             kimi_sessions_dir: None,
+            kimi_undo_answer: None,
             antigravity_reconcile_at: None,
             native_steering: None,
             agent_info: None,

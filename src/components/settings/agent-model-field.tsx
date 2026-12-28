@@ -57,11 +57,13 @@ export function useAgentModel({
     return () => clearTimeout(timer)
   }, [asksNow, fetchNow])
 
-  /** What it is given without a word of the user's; empty: its own do. */
-  const usualOf = (ids: readonly string[]) =>
-    kind !== null && needsModel(kind, ids) ? (listed[0] ?? ids[0]) : ""
+  const isNeededOf = (ids: readonly string[]) =>
+    kind !== null && needsModel(kind, ids)
   const ids = list ? models.models.map((one) => one.id) : [...listed]
-  const usual = usualOf(ids)
+  const isNeeded = isNeededOf(ids)
+  /** What it is given without a word of the user's; empty: its own do, or
+   *  nobody can tell yet what is there. */
+  const usual = isNeeded ? (listed[0] ?? ids[0] ?? "") : ""
   const value = typed ?? usual
 
   /** What is to be used. Where the service hasn't answered yet, its answer is
@@ -73,7 +75,7 @@ export function useAgentModel({
       return { model, ids }
     }
     const there = (await fetchNow())?.models.map((one) => one.id)
-    if (there && !usualOf(there)) return { model, ids: there }
+    if (there && !isNeededOf(there)) return { model, ids: there }
     document.getElementById(id)?.focus()
     return null
   }
@@ -85,9 +87,13 @@ export function useAgentModel({
     value,
     /** `null`: back to what comes by itself. */
     setValue: setTyped,
-    isNeeded: usual !== "",
-    /** One is needed, and the user emptied the field. */
-    isMissing: usual !== "" && !value.trim(),
+    isNeeded,
+    /** One is needed and none will come by itself: the user emptied the field,
+     *  or the service has none, or doesn't say. */
+    isMissing:
+      isNeeded &&
+      !value.trim() &&
+      (typed !== null || list !== null || error !== null),
     settle,
   }
 }
@@ -124,7 +130,7 @@ export function AgentModelField({
       </p>
       {models.error ? (
         <p className="text-xs leading-5 text-muted-foreground">
-          {t("modelUnread")}
+          {isNeeded ? t("modelNeeded", { agent }) : t("modelUnread")}
         </p>
       ) : null}
     </ProviderField>

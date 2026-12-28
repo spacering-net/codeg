@@ -75,7 +75,7 @@ impl AcpDialect for DeepSeek {
     ) -> Option<bool> {
         match capability {
             SessionCapability::Rewind => Some(offers_rewind(init.meta)),
-            SessionCapability::Fork => None,
+            SessionCapability::Fork | SessionCapability::Steer => None,
         }
     }
 

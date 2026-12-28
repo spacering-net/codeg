@@ -74,7 +74,8 @@ const DATA: &[(&str, &str)] = &[
 /// the agent's own config, resuming after background work, and work outside a
 /// prompt turn. A built-in ACP record differs from this only where Codeg
 /// knows its kind: the fork point and `_session/rewind` are honoured per kind,
-/// plus the three conservative flags and MCP delivery.
+/// plus the three conservative flags, MCP delivery, and a message sent during a
+/// turn that the agent keeps for after it (Cline 3.0.77).
 pub const GENERIC_ACP_CAPS: SessionCapabilities = SessionCapabilities {
     fork: ForkSupport::Checkpoint,
     rewind: RewindSupport::Files,

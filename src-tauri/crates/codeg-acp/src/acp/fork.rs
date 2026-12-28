@@ -14,7 +14,7 @@ use agent_client_protocol::schema::v1::{
 use agent_client_protocol::{Agent, ConnectionTo};
 use codeg_protocol::agent::ForkSupport;
 
-use crate::acp::connection::{agent_error_text, send_capturing_models};
+use crate::acp::connection::send_capturing_models;
 
 use crate::acp::error::AcpError;
 use crate::models::agent::AgentType;
@@ -148,7 +148,8 @@ pub fn resolve_fork_point(
 /// `fork` is the session's effective fork capability. Forking at a chosen
 /// reply is `checkpoint`; a session that forks only at its tail (or not at
 /// all) is sent no fork point, so it forks at the tail, the fallback every
-/// agent without one has always had.
+/// agent without one has always had. A dialect that names its own
+/// (`AcpDialect::fork_point`) goes before the shared reading.
 ///
 /// Antigravity's tail is forked bare even when it is named: the only fork agy
 /// allows in a conversation that has invoked a sub-agent, and one every `agy`
@@ -164,6 +165,9 @@ pub(super) fn requested_fork_point(
 ) -> Result<Option<ForkPoint>, AcpError> {
     if fork != ForkSupport::Checkpoint {
         return Ok(None);
+    }
+    if let Some(point) = crate::acp::dialect::dialect_for(agent_type).fork_point(turns, turn_id) {
+        return point.map(Some);
     }
     if agent_type == AgentType::Antigravity && is_thread_tail(turns, turn_id) {
         return Ok(None);
@@ -262,6 +266,7 @@ impl ForkPoint {
 /// is inert rather than an error wherever it isn't understood. An agent that
 /// DOES implement it but cannot resolve the point answers `invalid_params`,
 /// which surfaces as a fork failure the user can retry from a different turn.
+/// The error is the agent's own: its code says whether it knows the method.
 ///
 /// It names no MCP servers; see [`build_fork_request`].
 ///
@@ -276,14 +281,12 @@ pub async fn fork_session(
     cwd: &str,
     fork_point: Option<&ForkPoint>,
     system_prompt: Option<&SystemPrompt>,
-) -> Result<(ForkSessionResponse, Option<serde_json::Value>), AcpError> {
+) -> Result<(ForkSessionResponse, Option<serde_json::Value>), agent_client_protocol::Error> {
     let mut request = build_fork_request(session_id, cwd, fork_point);
     if let Some(system_prompt) = system_prompt {
         request = request.system_prompt(system_prompt.clone());
     }
-    send_capturing_models(cx, AGENT_METHOD_NAMES.session_fork, request)
-        .await
-        .map_err(|e| AcpError::protocol(format!("session/fork failed: {}", agent_error_text(&e))))
+    send_capturing_models(cx, AGENT_METHOD_NAMES.session_fork, request).await
 }
 
 /// The `session/fork` request: the fork point, if any.

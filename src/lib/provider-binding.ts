@@ -37,6 +37,11 @@ const BINDING_PROTOCOLS: Partial<
     "openai_chat",
   ],
   pi: ["openai_responses", "anthropic_messages", "gemini", "openai_chat"],
+  // `KIMI_MODEL_PROVIDER_TYPE` names the format. Chat Completions first: its
+  // Messages client sends the key as `x-api-key` alone.
+  kimi_code: ["openai_chat", "anthropic_messages"],
+  // It has a client for each.
+  cline: ["openai_responses", "openai_chat", "anthropic_messages", "gemini"],
 }
 
 /** The formats `agent` can talk to a provider in, most preferred first. */

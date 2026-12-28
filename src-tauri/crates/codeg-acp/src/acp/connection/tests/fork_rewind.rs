@@ -346,3 +346,99 @@ async fn a_refused_close_leaves_the_fork_working() {
     assert_eq!(fork.prompt_to_end().await, answered("child"));
     assert_eq!(fork.shutdown().await, vec!["parent".to_string()]);
 }
+
+/// An agent that offers a rewind, a fork and a message during a turn and then
+/// knows none of the methods: none of the three is offered again, and the
+/// message is told to go out as a prompt.
+#[tokio::test]
+async fn a_method_the_agent_does_not_know_is_offered_no_more() {
+    let agent_type = AgentType::DeepSeek;
+    let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+    let agent = tokio::spawn(Agent.builder().connect_with(
+        agent_end,
+        async |_cx: ConnectionTo<Client>| {
+            std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+        },
+    ));
+    let mut offered = SessionState::new(
+        "conn-test".to_string(),
+        agent_type,
+        None,
+        "win".to_string(),
+        None,
+    );
+    offered.rewind_supported = true;
+    offered.fork_supported = true;
+    offered.native_steering = Some(NativeSteering::SessionSteering);
+    let state = Arc::new(RwLock::new(offered));
+    let loop_state = Arc::clone(&state);
+    let client = Client.builder().connect_with(
+        client_end,
+        async move |cx: ConnectionTo<Agent>| {
+            let emitter = EventEmitter::Noop;
+            let sid = SessionId::new("s1");
+            let (reply, rewound) = oneshot::channel();
+            dispatch::rewind(
+                cx.clone(),
+                sid.clone(),
+                "before:u1".to_string(),
+                reply,
+                &loop_state,
+                &emitter,
+                agent_type,
+            )
+            .await;
+            let (reply, steered) = oneshot::channel();
+            let (release, recorded) = oneshot::channel();
+            drop(release);
+            dispatch::steer(
+                cx.clone(),
+                sid.clone(),
+                vec![PromptInputBlock::Text {
+                    text: "use tabs".into(),
+                }],
+                Vec::new(),
+                reply,
+                recorded,
+                &loop_state,
+                &emitter,
+                agent_type,
+            )
+            .await;
+            let (reply, forked) = oneshot::channel();
+            dispatch::fork(
+                cx,
+                sid,
+                None,
+                Default::default(),
+                reply,
+                None,
+                agent_type,
+                "conn-test",
+                "/tmp",
+                &[],
+                &loop_state,
+                &emitter,
+            )
+            .await;
+            Ok((rewound.await, steered.await, forked.await))
+        },
+    );
+    let (rewound, steered, forked) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), client)
+            .await
+            .expect("every request is answered")
+            .expect("the connection holds");
+    agent.abort();
+
+    assert!(rewound.expect("a reply").is_err());
+    assert!(matches!(
+        steered.expect("a reply"),
+        Ok(SteerOutcome::PromptRequired)
+    ));
+    assert!(forked.expect("a reply").is_err());
+    let state = state.read().await;
+    assert!(!state.rewind_supported);
+    assert!(!state.fork_supported);
+    assert_eq!(state.native_steering, None);
+}

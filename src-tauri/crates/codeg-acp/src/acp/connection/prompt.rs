@@ -105,6 +105,28 @@ pub(super) fn prepare_agent_bound_prompt(
     map_prompt_blocks(crate::acp::dialect::dialect_for(agent_type).prompt_blocks(blocks))
 }
 
+/// Why a prompt isn't sent that is the command codeg rewinds with, typed by
+/// hand: the agent alone would take its messages back, and the page and codeg's
+/// transcript would keep them.
+pub(super) fn rewinds_by_hand(
+    dialect: &dyn crate::acp::dialect::AcpDialect,
+    state: &SessionState,
+    blocks: &[PromptInputBlock],
+) -> Option<String> {
+    let Some(PromptInputBlock::Text { text }) = blocks.first() else {
+        return None;
+    };
+    let command = text.trim_start().strip_prefix('/')?;
+    let name = command.split(char::is_whitespace).next()?;
+    (state.rewind_supported && dialect.rewinds_by_command(name, state)).then(|| {
+        format!(
+            "/{name} would take messages back from {} alone and leave them here. Edit the \
+             message you want to go back to instead.",
+            state.agent_type
+        )
+    })
+}
+
 /// Main conversation command loop: wait for frontend commands and process them.
 ///
 /// Map ACP `StopReason` to a stable lowercase string carried in the

@@ -50,29 +50,34 @@ describe("provider binding table", () => {
         "deepseek",
         "open_code",
         "pi",
+        "kimi_code",
+        "cline",
       ].every(acceptsProvider)
     ).toBe(true)
     expect(
-      ["minimax_code", "copilot", "cursor", "cline", "custom:x"].some(
-        acceptsProvider
-      )
+      ["minimax_code", "copilot", "cursor", "custom:x"].some(acceptsProvider)
     ).toBe(false)
     expect(agentsTalking("anthropic_messages")).toEqual([
       "claude_code",
       "deepseek",
       "open_code",
       "pi",
+      "kimi_code",
+      "cline",
     ])
     expect(agentsTalking("gemini")).toEqual([
       "gemini",
       "antigravity",
       "open_code",
       "pi",
+      "cline",
     ])
     expect(agentsTalking("openai_chat")).toEqual([
       "antigravity",
       "open_code",
       "pi",
+      "kimi_code",
+      "cline",
     ])
   })
 

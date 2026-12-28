@@ -40,8 +40,8 @@ use crate::acp::file_system_runtime::agent_home_dir;
 use crate::acp::opencode_config::{
     cst_value, edit_object, parse_object, remove_property, set_property, write_atomic,
 };
-use crate::acp::opencode_source::{self, models_of, package_and_url};
-use crate::acp::provider_binding::{binding_protocols, provider_id, ResolvedBinding};
+use crate::acp::opencode_source::{self, package_and_url};
+use crate::acp::provider_binding::{binding_protocols, models_of, provider_id, ResolvedBinding};
 use crate::agents::resolver::{
     credential_removals, LaunchCommand, CLAUDE_KEY_VARS, CLAUDE_ROUTED_VARS,
     CLAUDE_TOKEN_HANDOFF_VARS, PROVIDER_SELECTOR_VARS,

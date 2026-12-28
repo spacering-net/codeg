@@ -1420,6 +1420,7 @@ async fn run_connection(
                 .selector_flag(crate::acp::dialect::SelectorFlag::ReadsSessionMeta);
             let announces_gated_mode = dialect
                 .selector_flag(crate::acp::dialect::SelectorFlag::AnnouncesGatedMode);
+            let on_provider = state.read().await.launch_provider.is_some();
 
             // The sign-in the agent's dialect runs before any session is opened.
             // The state's read guard is released before the sign-in is awaited.
@@ -1478,11 +1479,16 @@ async fn run_connection(
                 supports_rewind
             );
 
-            let native_steering = if synthesize_native_steering(
-                agent_type,
-                init_resp.meta.as_ref(),
-                init_resp.agent_info.as_ref(),
-            ) {
+            let steers = dialect
+                .session_capability(crate::acp::dialect::SessionCapability::Steer, &init_info)
+                .unwrap_or_else(|| {
+                    synthesize_native_steering(
+                        agent_type,
+                        init_resp.meta.as_ref(),
+                        init_resp.agent_info.as_ref(),
+                    )
+                });
+            let native_steering = if steers {
                 Some(NativeSteering::SessionSteering)
             } else {
                 dialect
@@ -2405,7 +2411,9 @@ async fn run_connection(
                             },
                         )
                         .await?
-                        .map_err(|e| tag_new_session_failure(e, agent_type, &mcp_servers))?;
+                        .map_err(|e| {
+                            tag_new_session_failure(e, agent_type, &mcp_servers, on_provider)
+                        })?;
                         let fallback_sid = new_resp.session_id.0.to_string();
                         let initial_config_options = new_resp.config_options.clone();
                         let session_meta = if reads_session_meta {
@@ -2529,7 +2537,7 @@ async fn run_connection(
                     },
                 )
                 .await?
-                .map_err(|e| tag_new_session_failure(e, agent_type, &mcp_servers))?;
+                .map_err(|e| tag_new_session_failure(e, agent_type, &mcp_servers, on_provider))?;
                 let sid = new_resp.session_id.0.to_string();
                 let initial_config_options = new_resp.config_options.clone();
                 let session_meta = if reads_session_meta {
@@ -3169,6 +3177,7 @@ async fn run_conversation_loop(
                 // cross-client broadcast. Only the final agent-bound prompt
                 // receives the machine routing block derived from agent badges.
                 let delegation_enabled = state.read().await.delegation_enabled;
+                let typed_rewind = rewinds_by_hand(dialect, &*state.read().await, &blocks);
                 // The waiting instructions ride ahead of this prompt's own
                 // extension frames (deltas D12).
                 let extension_frames = crate::acp::ext_launch::with_pending_instructions(
@@ -3373,58 +3382,61 @@ async fn run_conversation_loop(
                 // never written and the turn ends here — as a rejected one,
                 // so every consumer settles it the way they settle a prompt
                 // the agent refused.
-                if let Some(receipt) = receipt.as_ref() {
-                    if let Err(why) = receipt.attempted().await {
-                        tracing::warn!(target: "codeg_lib::acp::connection", 
-                            "[ACP][{conn_id}] a prompt was not written: its sender withdrew it ({why})"
-                        );
-                        // Extension seam (§7.2): the instructions it carried
-                        // wait for the next prompt instead.
-                        if !pending_instructions.is_empty() {
-                            crate::acp::ext_launch::restore_pending_instructions(
-                                state,
-                                pending_instructions,
-                            )
-                            .await;
-                        }
-                        emit_with_state(
+                let withheld = match (typed_rewind, receipt.as_ref()) {
+                    (Some(why), _) => Some(why),
+                    (None, Some(receipt)) => receipt.attempted().await.err(),
+                    (None, None) => None,
+                };
+                if let Some(why) = withheld {
+                    tracing::warn!(target: "codeg_lib::acp::connection",
+                        "[ACP][{conn_id}] a prompt was not written: {why}"
+                    );
+                    // Extension seam (§7.2): the instructions it carried
+                    // wait for the next prompt instead.
+                    if !pending_instructions.is_empty() {
+                        crate::acp::ext_launch::restore_pending_instructions(
                             state,
-                            emitter,
-                            AcpEvent::Error {
-                                message: format!("The message was not sent: {why}"),
-                                agent_type: agent_type.to_string(),
-                                code: None,
-                                details: None,
-                                terminal: false,
-                            },
+                            pending_instructions,
                         )
                         .await;
-                        record_turn_end(
-                            agent_type,
-                            &sid.0,
-                            "rejected",
-                            turn_started_at_ms,
-                            current_session_model_id(state).await,
-                            None,
-                            None,
-                        )
-                        .await;
-                        drain_permissions_then_emit(
-                            perms,
-                            state,
-                            emitter,
-                            AcpEvent::TurnComplete {
-                                origin: Default::default(),
-                                agents_at_work: false,
-                                failure: None,
-                                session_id: sid.0.to_string(),
-                                stop_reason: "rejected".into(),
-                                agent_type: agent_type.to_string(),
-                            },
-                        )
-                        .await;
-                        continue;
                     }
+                    emit_with_state(
+                        state,
+                        emitter,
+                        AcpEvent::Error {
+                            message: format!("The message was not sent: {why}"),
+                            agent_type: agent_type.to_string(),
+                            code: None,
+                            details: None,
+                            terminal: false,
+                        },
+                    )
+                    .await;
+                    record_turn_end(
+                        agent_type,
+                        &sid.0,
+                        "rejected",
+                        turn_started_at_ms,
+                        current_session_model_id(state).await,
+                        None,
+                        None,
+                    )
+                    .await;
+                    drain_permissions_then_emit(
+                        perms,
+                        state,
+                        emitter,
+                        AcpEvent::TurnComplete {
+                            origin: Default::default(),
+                            agents_at_work: false,
+                            failure: None,
+                            session_id: sid.0.to_string(),
+                            stop_reason: "rejected".into(),
+                            agent_type: agent_type.to_string(),
+                        },
+                    )
+                    .await;
+                    continue;
                 }
                 let prompt_request = PromptRequest::new(sid.clone(), prompt_blocks);
                 // Snapshot the stderr write position BEFORE the request is
@@ -3914,10 +3926,8 @@ async fn run_conversation_loop(
                             let response = match prompt_result {
                                 Ok(response) => response,
                                 Err(e) if !prompt_rejection_is_terminal(&e) => {
-                                    let auth_required = matches!(
-                                        e.code,
-                                        agent_client_protocol::schema::v1::ErrorCode::AuthRequired
-                                    );
+                                    let provider = state.read().await.launch_provider.clone();
+                                    let auth_required = asks_to_sign_in(&e, provider.as_ref());
                                     // Synthesized like `empty`: no `StopReason`
                                     // ever arrives for a rejected prompt, so the
                                     // turn needs a reason of its own.
@@ -4009,8 +4019,12 @@ async fn run_conversation_loop(
                                             // can quote a local path, and this
                                             // string is rendered in the UI and
                                             // pushed over the WebSocket.
-                                            message: AcpError::protocol(agent_error_text(&e))
-                                                .to_string(),
+                                            message: AcpError::protocol(rejection_text(
+                                                &e,
+                                                agent_type,
+                                                provider.as_ref(),
+                                            ))
+                                            .to_string(),
                                             agent_type: agent_type.to_string(),
                                             // No stable code: the payload IS the
                                             // agent's message, so the frontend's
@@ -4619,6 +4633,8 @@ async fn run_conversation_loop(
                                         extension_frames,
                                         reply,
                                         recorded,
+                                        state,
+                                        emitter,
                                         agent_type,
                                     ));
                                 }
@@ -4996,10 +5012,18 @@ async fn run_conversation_loop(
                 }
                 let sid = session.session_id().clone();
                 tracing::info!(target: "codeg_lib::acp::connection", 
-                    "[ACP] Sending _session/rewind for session_id={} cursor_id={cursor_id}",
+                    "[ACP] Rewinding session_id={} cursor_id={cursor_id}",
                     sid.0
                 );
-                in_flight = Some(dispatch::rewind(session.connection(), sid, cursor_id, reply));
+                in_flight = Some(dispatch::rewind(
+                    session.connection(),
+                    sid,
+                    cursor_id,
+                    reply,
+                    state,
+                    emitter,
+                    agent_type,
+                ));
             }
             // No prompt turn runs: the one it was aimed at is over, or waits to
             // go on.

@@ -848,6 +848,18 @@ pub(super) async fn emit_conversation_update(
         SessionUpdate::AvailableCommandsUpdate(update) => {
             let commands = available_command_infos(agent_type, &update.available_commands);
             emit_with_state(state, emitter, AcpEvent::AvailableCommands { commands }).await;
+            let can_rewind = {
+                let s = state.read().await;
+                !s.rewind_supported
+                    && update
+                        .available_commands
+                        .iter()
+                        .any(|cmd| dialect.rewinds_by_command(&cmd.name, &s))
+            };
+            if can_rewind {
+                emit_with_state(state, emitter, AcpEvent::RewindSupported { supported: true })
+                    .await;
+            }
         }
         SessionUpdate::UsageUpdate(update) => {
             // claude-agent-acp relays Claude Code's rate-limit event here

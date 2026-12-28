@@ -4,8 +4,9 @@
 //! The request is `{sessionId, cursorId}` → `{rewound, reason?}`. The agent
 //! cuts the SAME session and persists the cut, so model, mode and everything
 //! before the point carry over. deepseek-acp is the ACP agent that serves it
-//! (`crate::acp::dialect::deepseek`); the natively driven agents rewind through
-//! their drivers and share this module's types.
+//! (`crate::acp::dialect::deepseek`); one with another way to do it answers
+//! `AcpDialect::rewind`, and the natively driven agents rewind through their
+//! drivers. All share this module's types.
 //!
 //! **The cursor is built here, not taken from the wire**: `before:<id>`, with
 //! the id the transcript already holds for the user turn
@@ -20,13 +21,16 @@
 
 pub use codeg_history::acp::rewind::*;
 
-use agent_client_protocol::schema::v1::SessionId;
+use agent_client_protocol::schema::v1::{ErrorCode, SessionId};
 use agent_client_protocol::{Agent, ConnectionTo, UntypedMessage};
 
 use crate::acp::error::AcpError;
 use crate::models::message::{MessageTurn, TurnRole};
 
 const REWIND_METHOD: &str = "_session/rewind";
+
+/// What a cursor starts with; the message's id follows.
+const CURSOR_BEFORE: &str = "before:";
 
 /// A codeg-side `reason`: the agent refused the cursor itself (`-32602`) —
 /// the first message, a slash command, a turn opened by a hidden message, a
@@ -92,7 +96,14 @@ pub struct RewindOutcome {
 }
 
 impl RewindOutcome {
-    fn refused(reason: impl Into<String>) -> Self {
+    pub(crate) fn done() -> Self {
+        Self {
+            rewound: true,
+            reason: None,
+        }
+    }
+
+    pub(crate) fn refused(reason: impl Into<String>) -> Self {
         Self {
             rewound: false,
             reason: Some(reason.into()),
@@ -202,44 +213,50 @@ pub fn resolve_rewind_cursor(
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| AcpError::protocol("This message cannot be edited in place".to_string()))?;
-    Ok(Some(format!("before:{id}")))
+    Ok(Some(format!("{CURSOR_BEFORE}{id}")))
 }
 
-/// Send `_session/rewind` and read its answer. An `-32602` (the adapter does
-/// not accept this cursor) is an ordinary refusal, not a failure: the
-/// conversation is untouched and the user only needs to hear why.
-pub async fn send_rewind_request(
+/// The id of the message `cursor_id` cuts before.
+pub(crate) fn cursor_message(cursor_id: &str) -> &str {
+    cursor_id.strip_prefix(CURSOR_BEFORE).unwrap_or(cursor_id)
+}
+
+/// Send `_session/rewind`, answered raw; [`parse_rewind_outcome`] reads it.
+pub(crate) async fn send_rewind_request(
     cx: &ConnectionTo<Agent>,
     session_id: &SessionId,
     cursor_id: &str,
-) -> Result<RewindOutcome, AcpError> {
+) -> Result<serde_json::Value, agent_client_protocol::Error> {
     let params = serde_json::json!({
         "sessionId": session_id.0.as_ref(),
         "cursorId": cursor_id,
     });
-    let request = UntypedMessage::new(REWIND_METHOD, params)
-        .map_err(|e| AcpError::protocol(format!("Failed to build rewind request: {e}")))?;
-    match cx.send_request_to(Agent, request).block_task().await {
-        Ok(raw) => parse_rewind_outcome(&raw),
-        Err(e)
-            if matches!(
-                e.code,
-                agent_client_protocol::schema::v1::ErrorCode::InvalidParams
-            ) =>
-        {
-            tracing::info!(target: "codeg_lib::acp::rewind", "[ACP] rewind refused by the agent: {e}");
-            Ok(RewindOutcome::refused(REASON_UNAVAILABLE))
-        }
-        Err(e) => Err(AcpError::protocol(format!(
-            "Rewind request failed: {}",
-            crate::acp::connection::agent_error_text(&e)
-        ))),
+    let request = UntypedMessage::new(REWIND_METHOD, params)?;
+    cx.send_request_to(Agent, request).block_task().await
+}
+
+/// What a rewind the agent answered with an error comes to. An `-32602` (it
+/// does not accept this message as a place to cut) is an ordinary refusal, not
+/// a failure: the conversation is untouched and the user only needs to hear
+/// why.
+pub(crate) fn failed_rewind(
+    error: &agent_client_protocol::Error,
+) -> Result<RewindOutcome, AcpError> {
+    if error.code == ErrorCode::InvalidParams {
+        tracing::info!(target: "codeg_lib::acp::rewind",
+            "[ACP] rewind refused by the agent: {error}"
+        );
+        return Ok(RewindOutcome::refused(REASON_UNAVAILABLE));
     }
+    Err(AcpError::protocol(format!(
+        "Rewind request failed: {}",
+        crate::acp::connection::agent_error_text(error)
+    )))
 }
 
 /// Strict on the one field that matters: an answer that does not say whether
 /// the cut happened must not be read as either.
-fn parse_rewind_outcome(raw: &serde_json::Value) -> Result<RewindOutcome, AcpError> {
+pub(crate) fn parse_rewind_outcome(raw: &serde_json::Value) -> Result<RewindOutcome, AcpError> {
     let rewound = raw
         .get("rewound")
         .and_then(serde_json::Value::as_bool)

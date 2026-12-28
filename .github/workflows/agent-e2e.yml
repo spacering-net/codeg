@@ -1,11 +1,12 @@
 name: Agent end-to-end
 
 # Runs the server built from this commit against the official Claude Code,
-# Codex, Pi and OpenCode CLIs: throwaway homes, a scripted model, no network
-# and no secrets (scripts/agent-e2e/README.md). A change to the drivers or the
-# sources is checked against the versions Codeg installs; every day the newest
-# releases are, so a CLI that breaks Codeg is known before users get it. The
-# daily run and one started by hand also check a part of it on Windows.
+# Codex, Pi, OpenCode, Kimi Code and Cline CLIs: throwaway homes, a scripted
+# model, no network and no secrets (scripts/agent-e2e/README.md). A change to
+# the drivers or the sources is checked against the versions Codeg installs;
+# every day the newest releases are, so a CLI that breaks Codeg is known before
+# users get it. The daily run and one started by hand also check a part of it on
+# Windows.
 on:
   schedule:
     - cron: "41 4 * * *"
@@ -15,7 +16,7 @@ on:
         description: "tested, latest or a version"
         default: "tested"
       agent:
-        description: "all, claude_code, codex, pi or open_code"
+        description: "all, claude_code, codex, pi, open_code, kimi_code or cline"
         default: "all"
   push:
     branches:
@@ -24,7 +25,10 @@ on:
       - ".github/workflows/agent-e2e.yml"
       - "scripts/agent-e2e/**"
       - "src-tauri/crates/codeg-acp/resources/pi-extension/**"
+      - "src-tauri/crates/codeg-acp/src/acp/cline_source.rs"
       - "src-tauri/crates/codeg-acp/src/acp/connection/**"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/cline*"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/kimi_code*"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode*"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode/**"
       - "src-tauri/crates/codeg-acp/src/acp/opencode_*"
@@ -60,10 +64,10 @@ jobs:
       fail-fast: false
       matrix:
         # Windows takes the longest, so no push or pull request waits for it.
-        # OpenCode isn't run there.
+        # Only the natively driven ones run there.
         os: >-
           ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
-          && inputs.agent != 'open_code'
+          && !contains(fromJSON('["open_code", "kimi_code", "cline"]'), inputs.agent)
           && '["ubuntu-22.04", "macos-latest", "windows-latest"]'
           || '["ubuntu-22.04", "macos-latest"]') }}
     steps:

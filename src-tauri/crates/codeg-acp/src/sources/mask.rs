@@ -31,8 +31,9 @@ const SECRET_NAMES: &[&str] = &[
     "OPENCODE_CONFIG_CONTENT",
 ];
 
-/// Names that end like one and hold the name of a variable instead.
-const REFERENCE_NAMES: &[&str] = &["ENV_KEY", "KEY_ENV", "TOKEN_ENV"];
+/// Names that end like one and hold the name of a variable instead, or of a
+/// setting of git's (`GIT_CONFIG_KEY_0`).
+const REFERENCE_NAMES: &[&str] = &["ENV_KEY", "KEY_ENV", "TOKEN_ENV", "GIT_CONFIG_KEY"];
 
 /// `apiKey`, `api-key` and `API_KEY` as one spelling.
 fn normalize(name: &str) -> String {
@@ -422,6 +423,7 @@ mod tests {
             "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
             "env_key",
             "bearer_token_env_var",
+            "GIT_CONFIG_KEY_0",
             "maxTokens",
         ] {
             assert!(!is_secret_var(name), "{name}");

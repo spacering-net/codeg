@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -91,6 +92,8 @@ fn resolve_kimi_code_home_from(
 /// - `usage.record` — **per-step** token usage (`inputOther` / `output` /
 ///   `inputCacheRead` / `inputCacheCreation`); a turn's total is the sum of its
 ///   steps' records.
+///
+/// What `/undo` took back stays in the log and is left out ([`UndoLog`]).
 ///
 /// `context.append_message` records merely echo the prompt into the model context
 /// (and carry `origin.kind == "injection"` system reminders), so they are skipped
@@ -605,9 +608,258 @@ pub fn newest_turn_was_cut_off(
     )
 }
 
+/// A message `/undo` counts.
+struct SentMessage {
+    /// Its line in the log, from 0.
+    line: usize,
+    id: Option<String>,
+}
+
+/// What `/undo` took back, and what it can still take back.
+///
+/// Kimi 2.12.0 leaves the removed lines in place and opens a branch of the log:
+/// `agent.switched` names it and the line of an earlier branch it goes on from
+/// (lines count from 1, and the first branch is `main`), so the conversation is
+/// what the newest branch goes back to. The `context.undo` right after it
+/// (`legacyUndoLine`) is for older versions, which wrote only that: it takes
+/// back the last `count` messages before it.
+struct UndoLog {
+    /// The lines, from 0, the newest branch goes back to.
+    kept: Vec<Range<usize>>,
+    /// Those of them a `context.undo` of its own took back.
+    cut: Vec<Range<usize>>,
+    /// The messages since the context was last emptied, as `/undo` counts them:
+    /// one a hook blocked before it became a turn counts too.
+    sent: Vec<SentMessage>,
+    /// What emptied the context, as the word for why nothing before it can be
+    /// taken back (`RewindOutcome::reason`).
+    emptied_by: Option<&'static str>,
+}
+
+impl UndoLog {
+    /// The undo log of a wire that has one: most have none, and are only
+    /// searched for the two records' names.
+    fn of(wire: &Path) -> Option<Self> {
+        for line in BufReader::new(fs::File::open(wire).ok()?).lines() {
+            let Ok(line) = line else { continue };
+            if line.contains("\"agent.switched\"") || line.contains("\"context.undo\"") {
+                return Self::read(wire);
+            }
+        }
+        None
+    }
+
+    fn read(wire: &Path) -> Option<Self> {
+        struct Branch<'a> {
+            name: &'a str,
+            from: usize,
+            /// The branch it goes on from and how many of its lines it keeps.
+            base: Option<(&'a str, usize)>,
+        }
+        let mut records: Vec<(usize, Value)> = Vec::new();
+        let lines = BufReader::new(fs::File::open(wire).ok()?).lines();
+        for (line, text) in lines.enumerate() {
+            let Some(record) = text
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            else {
+                continue;
+            };
+            if matches!(
+                record_type(&record),
+                "agent.switched"
+                    | "context.undo"
+                    | "context.clear"
+                    | "context.apply_compaction"
+                    | "turn.prompt"
+                    | "turn.steer"
+                    | "turn.ended"
+            ) {
+                records.push((line, record));
+            }
+        }
+
+        let number = |record: &Value, at: &str| {
+            record
+                .pointer(at)
+                .and_then(Value::as_u64)
+                .and_then(|number| usize::try_from(number).ok())
+        };
+        let mut branches = vec![Branch {
+            name: "main",
+            from: 0,
+            base: None,
+        }];
+        let mut switched_too: HashSet<usize> = HashSet::new();
+        for (line, record) in &records {
+            if record_type(record) != "agent.switched" {
+                continue;
+            }
+            let name = record.get("branch").and_then(Value::as_str);
+            let base = record.pointer("/base/branch").and_then(Value::as_str);
+            let (Some(name), Some(base), Some(last)) = (name, base, number(record, "/base/line"))
+            else {
+                continue;
+            };
+            branches.push(Branch {
+                name,
+                from: line + 1,
+                base: Some((base, last)),
+            });
+            switched_too.extend(number(record, "/legacyUndoLine"));
+        }
+        let mut kept = Vec::new();
+        let (mut at, mut end) = (branches.len() - 1, usize::MAX);
+        loop {
+            let branch = &branches[at];
+            kept.push(branch.from..end);
+            let Some((base, last)) = branch.base else {
+                break;
+            };
+            at = branches[..at]
+                .iter()
+                .rposition(|earlier| earlier.name == base)?;
+            end = last;
+        }
+
+        let mut cut = Vec::new();
+        let mut sent: Vec<SentMessage> = Vec::new();
+        let mut blocked: Vec<SentMessage> = Vec::new();
+        let mut started: HashSet<&str> = HashSet::new();
+        let mut emptied_by = None;
+        for (line, record) in &records {
+            if !kept.iter().any(|lines| lines.contains(line)) {
+                continue;
+            }
+            match record_type(record) {
+                kind @ ("context.clear" | "context.apply_compaction") => {
+                    sent.clear();
+                    blocked.clear();
+                    emptied_by = Some(match kind {
+                        "context.clear" => "clearedContext",
+                        _ => "beforeCompaction",
+                    });
+                }
+                "context.undo" if !switched_too.contains(&(line + 1)) => {
+                    let first = number(record, "/count")
+                        .filter(|count| *count > 0)
+                        .and_then(|count| sent.len().checked_sub(count));
+                    if let Some(first) = first {
+                        cut.push(sent[first].line..line + 1);
+                        sent.truncate(first);
+                    }
+                }
+                "turn.prompt" | "turn.steer" => {
+                    let id = sent_message_id(record);
+                    started.extend(id);
+                    if is_sent_message(record) {
+                        sent.push(SentMessage {
+                            line: *line,
+                            id: id.map(String::from),
+                        });
+                    }
+                }
+                "turn.ended" if record.get("reason").and_then(Value::as_str) == Some("blocked") => {
+                    let id = record.pointer("/promptIds/0").and_then(Value::as_str);
+                    if let Some(id) = id.filter(|id| !started.contains(id)) {
+                        blocked.push(SentMessage {
+                            line: *line,
+                            id: Some(id.to_string()),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        sent.append(&mut blocked);
+        sent.sort_by_key(|message| message.line);
+        Some(Self {
+            kept,
+            cut,
+            sent,
+            emptied_by,
+        })
+    }
+
+    fn took_back(&self, line: usize) -> bool {
+        let holds = |ranges: &[Range<usize>]| ranges.iter().any(|lines| lines.contains(&line));
+        !holds(&self.kept) || holds(&self.cut)
+    }
+}
+
+fn record_type(record: &Value) -> &str {
+    record.get("type").and_then(Value::as_str).unwrap_or("")
+}
+
+/// Whether a `turn.prompt` / `turn.steer` is a message the user sent, which is
+/// what `/undo` counts: neither a turn Kimi opened itself nor one it went on
+/// with.
+fn is_sent_message(record: &Value) -> bool {
+    if record_type(record) == "turn.prompt" {
+        let trigger = record.get("trigger").and_then(Value::as_str);
+        let no_input = record
+            .get("input")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty);
+        if trigger == Some("continue")
+            || (trigger.is_none() && record.get("promptId").is_none() && no_input)
+        {
+            return false;
+        }
+    }
+    let Some(origin) = record.get("origin") else {
+        return true;
+    };
+    match origin.get("kind").and_then(Value::as_str) {
+        Some("user") => true,
+        Some("skill_activation" | "plugin_command") => {
+            origin.get("trigger").and_then(Value::as_str) == Some("user-slash")
+        }
+        _ => false,
+    }
+}
+
+/// The id Kimi knows a `turn.prompt` / `turn.steer` by.
+fn sent_message_id(record: &Value) -> Option<&str> {
+    let id = if record_type(record) == "turn.steer" {
+        record
+            .get("messageId")
+            .filter(|id| id.is_string())
+            .or_else(|| record.pointer("/promptIds/0"))
+    } else {
+        record.get("promptId")
+    };
+    id.and_then(Value::as_str)
+}
+
+/// The number to give Kimi's `/undo` so that a session goes back to just before
+/// the user's message `message_id` ([`MessageTurn::agent_message_id`]): how many
+/// messages were sent since, with it. The error is the word for why it can't
+/// (`RewindOutcome::reason`).
+pub fn messages_to_take_back(
+    sessions_dir: &Path,
+    session_id: &str,
+    message_id: &str,
+) -> Result<usize, &'static str> {
+    let parser = KimiCodeParser {
+        base_dir: sessions_dir.to_path_buf(),
+    };
+    let log = parser
+        .find_session_dir(session_id)
+        .and_then(|dir| UndoLog::read(&main_wire_path(&dir)))
+        .ok_or("unavailable")?;
+    let at = log
+        .sent
+        .iter()
+        .position(|message| message.id.as_deref() == Some(message_id))
+        .ok_or(log.emptied_by.unwrap_or("unavailable"))?;
+    Ok(log.sent.len() - at)
+}
+
 /// Parse a `wire.jsonl` event stream into a flat, chronologically-ordered list of
 /// `UnifiedMessage`s plus session metadata. Unknown / malformed lines are skipped
 /// (`continue`) so a forward-compatible or partially-written log never panics.
+/// The lines `/undo` took back are skipped too ([`UndoLog`]).
 ///
 /// When `agents_dir` is `Some` (the conversation-detail path), an `Agent`
 /// delegation's tool result loads the sub-agent's own `wire.jsonl` from
@@ -663,16 +915,17 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
         (Some(_), Some(dir)) => MediaFiles::Read(dir),
         _ => MediaFiles::Count,
     };
+    let undo = UndoLog::of(path);
 
     for (idx, line) in BufReader::new(file).lines().enumerate() {
         let Ok(line) = line else { continue };
-        if line.trim().is_empty() {
+        if line.trim().is_empty() || undo.as_ref().is_some_and(|undo| undo.took_back(idx)) {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let record_type = value.get("type").and_then(Value::as_str).unwrap_or("");
+        let record_type = record_type(&value);
         let ts_raw = event_millis(&value);
 
         match record_type {
@@ -737,8 +990,13 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
                     format!("kc-user-{idx}")
                 };
                 turn_opener = Some(id.clone());
-                wp.messages
-                    .push(content_message(id, MessageRole::User, blocks, ts));
+                let agent_message_id = sent_message_id(&value)
+                    .filter(|_| is_sent_message(&value))
+                    .map(String::from);
+                wp.messages.push(UnifiedMessage {
+                    agent_message_id,
+                    ..content_message(id, MessageRole::User, blocks, ts)
+                });
             }
             "turn.ended" => {
                 // Stopped or failed: that is why it ended, not the cut-off.
@@ -1851,7 +2109,7 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
                 duration_ms: None,
                 model: None,
                 completed_at: msg.completed_at,
-            agent_message_id: None,
+                agent_message_id: msg.agent_message_id.clone(),
             });
             i += 1;
         } else if matches!(msg.role, MessageRole::System) {
@@ -2943,6 +3201,155 @@ mod tests {
             })
             .expect("reply to the steer");
         assert_eq!(reply.usage.as_ref().map(|u| u.output_tokens), Some(7 + 5));
+    }
+
+    /// A message the user typed, as Kimi 2.12.0 records it.
+    fn typed(id: &str, text: &str, time: i64) -> Value {
+        json!({"type":"turn.prompt","agentId":"main","input":[{"type":"text","text":text}],"origin":{"kind":"user"},"promptId":id,"trigger":"normal","time":time})
+    }
+
+    /// What Kimi 2.12.0 adds to the log when `/undo` takes back `turns`
+    /// messages: the conversation goes on in `branch` after line `kept` of
+    /// `base`, and the first of the three records is line `at` (both from 1).
+    fn undone(branch: &str, base: &str, kept: u64, turns: u64, at: u64) -> [Value; 3] {
+        [
+            json!({"type":"agent.switched","agentId":"main","branch":branch,"reason":"undo","base":{"branch":base,"line":kept},"turns":turns,"legacyUndoLine":at + 1,"time":1798433321863i64}),
+            json!({"type":"context.undo","agentId":"main","count":turns,"time":1798433321863i64}),
+            json!({"type":"context.undone","agentId":"main","turns":turns,"fromTurnId":1,"time":1798433321863i64}),
+        ]
+    }
+
+    /// Three messages, the last taken back, and a fourth: lines 1 to 12.
+    fn undone_once() -> Vec<Value> {
+        let mut wire = vec![
+            json!({"type":"metadata","protocol_version":"1.5","created_at":1798433321502i64}),
+            typed("p1", "SAY one", 1798433321575),
+            assistant_text("one", 1798433321600),
+            typed("p2", "SAY two", 1798433321647),
+            assistant_text("two", 1798433321700),
+            typed("p3", "SAY three", 1798433321779),
+            assistant_text("three", 1798433321800),
+        ];
+        wire.extend(undone("b1", "main", 5, 1, 8));
+        wire.push(typed("p4", "SAY four", 1798433321953));
+        wire.push(assistant_text("four", 1798433321970));
+        wire
+    }
+
+    /// The log keeps what `/undo` took back; the conversation doesn't have it,
+    /// and what is left keeps its item ids.
+    #[test]
+    fn what_undo_took_back_is_no_part_of_the_conversation() {
+        let shown = |tag: &str, wire: &[Value]| {
+            let (_, users, detail) = parse_one(tag, wire);
+            let ids: Vec<Option<String>> = detail
+                .turns
+                .into_iter()
+                .filter(|turn| matches!(turn.role, TurnRole::User))
+                .map(|turn| turn.agent_message_id)
+                .collect();
+            (users, ids)
+        };
+        let ids = |ids: &[&str]| -> Vec<Option<String>> {
+            ids.iter().map(|id| Some(id.to_string())).collect()
+        };
+        let once = undone_once();
+        assert_eq!(
+            shown("undo-once", &once),
+            (
+                vec!["SAY one".into(), "SAY two".into(), "SAY four".into()],
+                ids(&["p1", "p2", "p4"])
+            )
+        );
+
+        // Only the fourth goes: the new branch goes on from the one before it.
+        let mut fourth = once.clone();
+        fourth.extend(undone("b2", "b1", 10, 1, 13));
+        fourth.push(typed("p5", "SAY five", 1798433322978));
+        assert_eq!(
+            shown("undo-fourth", &fourth),
+            (
+                vec!["SAY one".into(), "SAY two".into(), "SAY five".into()],
+                ids(&["p1", "p2", "p5"])
+            )
+        );
+
+        // The second goes too, across the branch.
+        let mut second = once.clone();
+        second.extend(undone("b2", "main", 3, 2, 13));
+        second.push(typed("p5", "SAY five", 1798433322978));
+        assert_eq!(
+            shown("undo-second", &second),
+            (vec!["SAY one".into(), "SAY five".into()], ids(&["p1", "p5"]))
+        );
+
+        let item_ids = |wire: &[Value]| -> Vec<ItemId> {
+            event_turns(&read_events_of(wire))
+                .iter()
+                .flat_map(|turn| turn.items.iter().map(|item| item.id.clone()))
+                .collect()
+        };
+        assert_eq!(item_ids(&once)[..4], item_ids(&once[..7])[..4]);
+    }
+
+    /// Kimi before 2.12.0 (its own terminal view's `/undo`) wrote no branch.
+    #[test]
+    fn an_undo_of_an_older_kimi_takes_back_the_last_messages() {
+        let mut wire = vec![
+            typed("p1", "SAY one", 1_000),
+            assistant_text("one", 1_100),
+            typed("p2", "SAY two", 2_000),
+            assistant_text("two", 2_100),
+            json!({"type":"context.undo","count":1,"time":2_200}),
+            typed("p3", "SAY three", 3_000),
+        ];
+        let (_, users, _) = parse_one("undo-older", &wire);
+        assert_eq!(users, ["SAY one", "SAY three"]);
+        // More than there are takes nothing back.
+        wire[4]["count"] = json!(3);
+        let (_, users, _) = parse_one("undo-too-many", &wire);
+        assert_eq!(users, ["SAY one", "SAY two", "SAY three"]);
+    }
+
+    /// `/undo` counts messages, not turns: what the user sent into a running
+    /// turn, a command and a message a hook blocked are messages, a turn Kimi
+    /// opened or went on with isn't.
+    #[test]
+    fn undo_is_given_the_number_of_messages_sent_since() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("sessions");
+        let count = |wire: &[Value], message: &str| {
+            write_session(&root, "wd_app_0f0f", "sess", &json!({}), wire);
+            messages_to_take_back(&root, "sess", message)
+        };
+        let mut wire = vec![
+            typed("p0", "SAY zero", 1_000),
+            json!({"type":"context.apply_compaction","time":1_100}),
+            typed("p1", "SAY one", 2_000),
+            json!({"type":"turn.steer","input":[{"type":"text","text":"louder"}],"origin":{"kind":"user","inTurn":true},"messageId":"s1","promptIds":["s1"],"time":2_100}),
+            json!({"type":"turn.prompt","input":[{"type":"text","text":"<notification>done</notification>"}],"origin":{"kind":"background_task"},"promptId":"bg","trigger":"notify","time":2_200}),
+            json!({"type":"turn.prompt","input":[],"origin":{"kind":"user"},"promptId":"p1","trigger":"continue","time":2_300}),
+            json!({"type":"turn.ended","reason":"blocked","promptIds":["h1"],"time":2_400}),
+            json!({"type":"turn.prompt","input":[{"type":"text","text":"rendered"}],"origin":{"kind":"skill_activation","trigger":"user-slash","skillName":"tidy"},"promptId":"k1","trigger":"normal","time":2_500}),
+            json!({"type":"turn.ended","reason":"blocked","promptIds":["k1"],"time":2_600}),
+        ];
+        for (message, messages) in [("k1", 1), ("s1", 3), ("p1", 4)] {
+            assert_eq!(count(&wire, message), Ok(messages), "{message}");
+        }
+        assert_eq!(count(&wire, "bg"), Err("beforeCompaction"));
+        assert_eq!(count(&wire, "p0"), Err("beforeCompaction"));
+        wire[1] = json!({"type":"context.clear","time":1_100});
+        assert_eq!(count(&wire, "p0"), Err("clearedContext"));
+
+        // After an undo, what it took back is counted no more.
+        let once = undone_once();
+        assert_eq!(count(&once, "p4"), Ok(1));
+        assert_eq!(count(&once, "p1"), Ok(3));
+        assert_eq!(count(&once, "p3"), Err("unavailable"));
+        assert_eq!(
+            messages_to_take_back(&root, "no-such", "p1"),
+            Err("unavailable")
+        );
     }
 
     #[test]
