@@ -42,14 +42,21 @@ const METERED_PRESETS: &[&str] = &[
     "anthropic",
     "openai",
     "gemini",
+    "xai",
+    "mistral",
     "deepseek",
     "moonshot-cn",
     "moonshot",
     "bailian",
     "qwen",
+    "volcengine-ark",
+    "xiaomi-mimo",
     "openrouter",
     "siliconflow-cn",
     "siliconflow",
+    "groq",
+    "together",
+    "fireworks",
 ];
 
 /// The source a new child of the conversation `parent_id` starts on: the one

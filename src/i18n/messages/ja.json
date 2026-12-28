@@ -5107,7 +5107,10 @@
     "presetWithRegion": "{name}（{region}）",
     "presetRegion": {
       "cn": "中国",
-      "global": "グローバル"
+      "global": "グローバル",
+      "singapore": "シンガポール",
+      "europe": "ヨーロッパ",
+      "local": "Codeg が動いているコンピューター"
     },
     "getApiKey": "API キーを取得",
     "showApiKey": "API キーを表示",

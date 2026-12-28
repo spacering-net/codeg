@@ -5107,7 +5107,10 @@
     "presetWithRegion": "{name}（{region}）",
     "presetRegion": {
       "cn": "中國大陸",
-      "global": "海外"
+      "global": "海外",
+      "singapore": "新加坡",
+      "europe": "歐洲",
+      "local": "執行 Codeg 的電腦"
     },
     "getApiKey": "取得 API 金鑰",
     "showApiKey": "顯示 API 金鑰",

@@ -48,6 +48,7 @@ vi.mock("sonner", () => ({
 }))
 
 import enMessages from "@/i18n/messages/en.json"
+import { findPreset } from "@/lib/provider-presets"
 import type { ModelProviderInfo } from "@/lib/types"
 
 import { CUSTOM_PROVIDER } from "./model-provider-choice"
@@ -89,6 +90,10 @@ function provider(over: Partial<ModelProviderInfo> = {}): ModelProviderInfo {
   }
 }
 
+/** One of a well-known service, with a key and a name of the user's. */
+const madeFrom = (preset_id: string) =>
+  provider({ preset_id, endpoints: findPreset(preset_id)?.endpoints })
+
 function renderForm(props: Partial<ModelProviderFormProps> = {}) {
   const onSaved = vi.fn()
   render(
@@ -100,11 +105,16 @@ function renderForm(props: Partial<ModelProviderFormProps> = {}) {
 }
 
 const ADD_MODEL = enMessages.ProviderModels.list.addPlaceholder
+const AGAIN = /changed the service or its address/
 const keyField = () => screen.getByLabelText("API Key")
 /** Opens the choice of what it is made from. */
 const openChoice = async (user: UserEvent, name = "Provider") => {
   await user.click(screen.getByRole("combobox", { name }))
   return within(await screen.findByRole("listbox"))
+}
+const pick = async (user: UserEvent, name: string | RegExp) => {
+  const choice = await openChoice(user)
+  await user.click(choice.getByRole("option", { name }))
 }
 const save = (user: UserEvent) =>
   user.click(screen.getByRole("button", { name: "Save" }))
@@ -168,12 +178,38 @@ describe("a new model provider", () => {
           protocol: "anthropic_messages",
           baseUrl: "https://api.deepseek.com/anthropic",
         },
+        { protocol: "openai_responses", baseUrl: "https://api.deepseek.com" },
         { protocol: "openai_chat", baseUrl: "https://api.deepseek.com/v1" },
       ],
       models: [],
       presetId: "deepseek",
       billing: null,
       noKey: false,
+    })
+  })
+
+  it("says of a service on this computer where that is, and has no page for its keys", async () => {
+    const { user } = renderForm({ start: "deepseek" })
+    const page = () => screen.queryByRole("button", { name: "Get API key" })
+    expect(page()).toBeVisible()
+    const choice = await openChoice(user)
+    await user.click(choice.getByRole("option", { name: /^Ollama/ }))
+    expect(screen.getByLabelText("Name")).toHaveValue(
+      "Ollama (where Codeg runs)"
+    )
+    expect(page()).toBeNull()
+
+    // It takes none, unless the user set one up there.
+    expect(keyField()).toBeDisabled()
+    expect(
+      screen.getByRole("checkbox", { name: "This service takes no key" })
+    ).toBeChecked()
+    await save(user)
+    await waitFor(() => expect(h.create).toHaveBeenCalledTimes(1))
+    expect(h.create.mock.calls[0][0]).toMatchObject({
+      presetId: "ollama",
+      apiKey: "",
+      noKey: true,
     })
   })
 
@@ -185,7 +221,8 @@ describe("a new model provider", () => {
       screen.getByDisplayValue("https://api.deepseek.com/anthropic")
     ).toBeVisible()
     expect(screen.getByText("Usable by: Claude Code")).toBeVisible()
-    expect(screen.getByText("No agent uses this format yet.")).toBeVisible()
+    const unused = screen.getAllByText("No agent uses this format yet.")
+    expect(unused).toHaveLength(2)
   })
 
   it("says what is missing, one thing at a time", async () => {
@@ -406,8 +443,6 @@ describe("a new model provider", () => {
 })
 
 describe("a typed key", () => {
-  const AGAIN = /changed the service or its address/
-
   it("isn't taken along to another service", async () => {
     h.list.mockResolvedValue({ url: "", models: [{ id: "claude-opus-5" }] })
     const { user } = renderForm({ start: "deepseek", forAgent: CLAUDE })
@@ -589,6 +624,128 @@ describe("the stored key", () => {
     await save(user)
     await waitFor(() => expect(onSaved).toHaveBeenCalled())
     expect(sent()).toStrictEqual({ id: 3 })
+  })
+
+  it("isn't another service's, at the same address either", async () => {
+    h.reveal.mockResolvedValue("sk-stored")
+    const { user } = renderForm({ provider: madeFrom("zai") })
+    await user.click(screen.getByRole("button", { name: "Show API key" }))
+    await waitFor(() => expect(keyField()).toHaveValue("sk-stored"))
+
+    await pick(user, /^Z\.ai GLM Coding Plan/)
+    expect(keyField()).toHaveValue("")
+    expect(keyField()).not.toHaveAttribute("placeholder", "…a1b2")
+    expect(screen.getByText(AGAIN)).toBeVisible()
+    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled()
+    await save(user)
+    expect(await screen.findByText("API Key is required.")).toBeVisible()
+    expect(h.update).not.toHaveBeenCalled()
+
+    // Unless the user says so.
+    await user.type(keyField(), "sk-stored")
+    expect(screen.queryByText(AGAIN)).toBeNull()
+    await save(user)
+    await waitFor(() => expect(h.update).toHaveBeenCalled())
+    expect(sent()).toStrictEqual({
+      id: 3,
+      presetId: "zai-coding-plan",
+      apiKey: "sk-stored",
+      endpoints: findPreset("zai-coding-plan")?.endpoints,
+    })
+  })
+
+  it("is there again when going back to its service", async () => {
+    const { user } = renderForm({ provider: madeFrom("zai") })
+    await pick(user, /^Z\.ai GLM Coding Plan/)
+    expect(screen.getByText(AGAIN)).toBeVisible()
+    await user.type(keyField(), "sk-plan")
+    await pick(user, /^Z\.ai \(/)
+    expect(keyField()).toHaveValue("")
+    expect(keyField()).toHaveAttribute("placeholder", "…a1b2")
+    await save(user)
+    await waitFor(() => expect(h.update).toHaveBeenCalled())
+    expect(sent()).toStrictEqual({ id: 3 })
+  })
+
+  it("comes back only with the addresses it was stored with", async () => {
+    const gateway = {
+      protocol: "openai_responses",
+      baseUrl: "https://gateway.example/v1",
+    } as const
+    const { user } = renderForm({
+      provider: provider({ preset_id: "openai", endpoints: [gateway] }),
+    })
+    await pick(user, "Anthropic")
+    await user.type(keyField(), "sk-ant")
+    await pick(user, "OpenAI")
+    expect(keyField()).toHaveAttribute("placeholder", "…a1b2")
+    expect(screen.getByLabelText("Base URL")).toHaveValue(gateway.baseUrl)
+    await save(user)
+    await waitFor(() => expect(h.update).toHaveBeenCalled())
+    expect(sent()).toStrictEqual({ id: 3 })
+  })
+
+  it("isn't for another service's addresses made one's own", async () => {
+    const { user } = renderForm({ provider: madeFrom("zai") })
+    await pick(user, "Anthropic")
+    await pick(user, "Custom")
+    expect(keyField()).not.toHaveAttribute("placeholder", "…a1b2")
+    await save(user)
+    expect(await screen.findByText("API Key is required.")).toBeVisible()
+    expect(h.update).not.toHaveBeenCalled()
+  })
+
+  it("is there again with the addresses of the user's own", async () => {
+    const { user } = renderForm({ provider: provider() })
+    await pick(user, /^Ollama/)
+    await pick(user, "Custom")
+    expect(screen.getByDisplayValue(CHAT.baseUrl)).toBeVisible()
+    await save(user)
+    await waitFor(() => expect(h.update).toHaveBeenCalled())
+    expect(sent()).toStrictEqual({ id: 3 })
+  })
+
+  it("stays after a look at a service that takes none", async () => {
+    const { user } = renderForm({ provider: madeFrom("lmstudio") })
+    await pick(user, /^Ollama/)
+    expect(keyField()).toBeDisabled()
+    await pick(user, /^LM Studio/)
+    expect(keyField()).toBeEnabled()
+    await save(user)
+    await waitFor(() => expect(h.update).toHaveBeenCalled())
+    expect(sent()).toStrictEqual({ id: 3 })
+  })
+
+  it("stays too once it was added to a service that had none", async () => {
+    const withKey = madeFrom("lmstudio")
+    h.update.mockResolvedValue({
+      provider: withKey,
+      updatedInTerminal: [],
+      terminalWarnings: [],
+    })
+    const { user } = renderForm({
+      provider: { ...withKey, has_key: false, key_hint: null, no_key: true },
+      // The form stays open, on what is stored by then.
+      onSaved: vi.fn().mockRejectedValueOnce(new Error("Codex is busy")),
+    })
+    await user.click(
+      screen.getByRole("checkbox", { name: "This service takes no key" })
+    )
+    await user.type(keyField(), "sk-lm")
+    await save(user)
+    expect(await screen.findByText("Codex is busy")).toBeVisible()
+    expect(sent()).toStrictEqual({
+      id: 3,
+      noKey: false,
+      apiKey: "sk-lm",
+      endpoints: withKey.endpoints,
+    })
+
+    await pick(user, /^Ollama/)
+    await pick(user, /^LM Studio/)
+    await save(user)
+    await waitFor(() => expect(h.update).toHaveBeenCalledTimes(2))
+    expect(h.update.mock.calls[1][0]).toStrictEqual({ id: 3 })
   })
 
   it("can't be shown through a relay; what is typed can", async () => {

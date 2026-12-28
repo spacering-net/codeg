@@ -131,7 +131,7 @@ pub fn provider_source_for_host(host: &str) -> Option<UsageSource> {
     match host.to_ascii_lowercase().as_str() {
         "api.deepseek.com" => Some(UsageSource::DeepSeek),
         "open.bigmodel.cn" | "api.z.ai" => Some(UsageSource::Zhipu),
-        "api.minimax.io" | "api.minimaxi.com" => Some(UsageSource::MiniMax),
+        "api.minimax.io" | "api.minimax.cn" | "api.minimaxi.com" => Some(UsageSource::MiniMax),
         "openrouter.ai" => Some(UsageSource::OpenRouter),
         _ => None,
     }

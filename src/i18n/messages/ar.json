@@ -5107,7 +5107,10 @@
     "presetWithRegion": "{name} ({region})",
     "presetRegion": {
       "cn": "الصين",
-      "global": "عالمي"
+      "global": "عالمي",
+      "singapore": "سنغافورة",
+      "europe": "أوروبا",
+      "local": "حيث يعمل Codeg"
     },
     "getApiKey": "الحصول على مفتاح API",
     "showApiKey": "إظهار مفتاح API",
