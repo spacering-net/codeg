@@ -152,7 +152,7 @@ pub async fn source_switch_options_core(
     let Some(moves) = manager.moves() else {
         return Ok(Vec::new());
     };
-    let (row, on) = in_use(manager, &db.conn, conversation_id).await?;
+    let (_, on) = in_use(manager, &db.conn, conversation_id).await?;
     let kind = on.kind();
     // The list shows the agent's own settings and the source that is the same
     // as one.

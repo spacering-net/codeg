@@ -306,6 +306,7 @@ async fn after_a_restart_the_record_says_what_went_out() {
         rewind: Some(RewindTarget {
             item_id: "u1".to_owned(),
             text: "fix the bulid".to_owned(),
+            restore_files: false,
         }),
         ..chat.message("had")
     };
