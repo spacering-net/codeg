@@ -6,6 +6,7 @@
 // item keeps its object, an untouched list keeps its array), or the very same
 // transcript when nothing changed; the timeline adapter memoizes on that.
 
+import { carriesHandoff } from "@/lib/adapters/relay-messages"
 import {
   type AgentEvent,
   type AgentInstanceId,
@@ -14,6 +15,7 @@ import {
   type Item,
   type ItemId,
   type ItemStatus,
+  type MoveMethod,
   type OlderCursor,
   type RequestAnswer,
   type RequestId,
@@ -26,7 +28,10 @@ import {
   type TurnId,
   type TurnSummary,
   opensSegment,
+  parseAgentInstanceId,
 } from "@/lib/agent-contract"
+import type { AgentType } from "@/lib/types"
+import type { ConversationRuntimeSession } from "@/stores/conversation-runtime/shape"
 
 export interface ClientTranscript {
   /** The live connection it follows; `null` for a history transcript. */
@@ -728,6 +733,8 @@ class Draft {
   session: SessionView
   /** Bumped by every write; a batch that never bumps it changed nothing. */
   changes = 0
+  /** A boundary, or the place of one, may have changed. */
+  private restarted = false
   turns: TurnSummary[]
   items: Item[]
   index: ReadonlyMap<ItemId, number>
@@ -760,6 +767,8 @@ class Draft {
 
   finish(): ClientTranscript {
     if (this.changes === 0) return this.base
+    const starts = this.restarted ? null : sessionStarts.get(this.base.items)
+    if (starts) sessionStarts.set(this.items, starts)
     return {
       connectionId: this.base.connectionId,
       loaded: this.base.loaded,
@@ -837,13 +846,16 @@ class Draft {
   }
 
   setItem(pos: number, item: Item): void {
-    if (this.items[pos] === item) return
+    const before = this.items[pos]
+    if (before === item) return
+    if (isBoundary(before) || isBoundary(item)) this.restarted = true
     this.mutableItems()[pos] = item
     this.changes += 1
   }
 
   pushItem(item: Item): number {
     const pos = this.items.length
+    if (isBoundary(item)) this.restarted = true
     this.mutableItems().push(item)
     this.mutableIndex().set(item.id, pos)
     this.changes += 1
@@ -853,6 +865,7 @@ class Draft {
   /** A new item list (removals, a merge): reindexed from scratch. */
   replaceItems(items: Item[]): void {
     this.items = items
+    this.restarted = true
     this.owned.add("items")
     this.index = indexOf(items)
     this.owned.add("index")
@@ -1053,20 +1066,146 @@ export function runningTurnOf(t: ClientTranscript): TurnSummary | null {
   return last && last.stop_reason === undefined ? last : null
 }
 
+/** Where a new agent session starts in a transcript: at its boundary. */
+export interface SessionStart {
+  at: number
+  from: AgentInstanceId
+  to: AgentInstanceId
+  method: MoveMethod
+}
+
+/** What tells one agent session of a transcript from the next. */
+export interface TranscriptSessions {
+  starts: readonly SessionStart[]
+  index: ReadonlyMap<ItemId, number>
+  /** The source of the current one. */
+  instance: SessionView["instance"]
+}
+
+/** Kept by the list they are in. A changed list takes them over while they
+ *  still hold (`Draft.finish`): who shows them has nothing new to draw as a
+ *  reply comes in. */
+const sessionStarts = new WeakMap<readonly Item[], readonly SessionStart[]>()
+
+function isBoundary(
+  item: Item
+): item is Extract<Item, { type: "segment_boundary" }> {
+  return item.type === "segment_boundary"
+}
+
+export function sessionStartsOf(
+  items: readonly Item[]
+): readonly SessionStart[] {
+  let starts = sessionStarts.get(items)
+  if (!starts) {
+    starts = items.flatMap((item, at) => {
+      if (!isBoundary(item) || !opensSegment(item.method)) return []
+      const { from_instance: from, to_instance: to, method } = item
+      return [{ at, from, to, method }]
+    })
+    sessionStarts.set(items, starts)
+  }
+  return starts
+}
+
+export function sessionsOf(t: ClientTranscript): TranscriptSessions {
+  return {
+    starts: sessionStartsOf(t.items),
+    index: t.index,
+    instance: t.session.instance,
+  }
+}
+
 /** The source the native session `itemId` is in was left on; `null` for the
  *  session's own current one. Only a switch that starts a new session leaves
  *  one behind: the others take it along, its sub-agents' sessions included. */
 export function accountLeftWith(
-  t: ClientTranscript,
+  { starts, index }: TranscriptSessions,
   itemId: ItemId
 ): AgentInstanceId | null {
-  const at = t.index.get(itemId)
-  if (at === undefined) return null
-  for (let i = at + 1; i < t.items.length; i += 1) {
-    const item = t.items[i]
-    if (item.type === "segment_boundary" && opensSegment(item.method)) {
-      return item.from_instance
-    }
+  const place = index.get(itemId)
+  if (place === undefined) return null
+  return starts.find(({ at }) => at > place)?.from ?? null
+}
+
+function kindOf(source: AgentInstanceId): AgentType | null {
+  return parseAgentInstanceId(source)?.kind ?? null
+}
+
+/** The agent whose session `itemId` is in, which needn't be the one the
+ *  conversation is on now; `null` while that isn't known. A boundary counts
+ *  with what comes after it. */
+export function agentOf(
+  sessions: TranscriptSessions,
+  itemId: ItemId
+): AgentType | null {
+  const source = accountLeftWith(sessions, itemId) ?? sessions.instance
+  return source ? kindOf(source) : null
+}
+
+/** Whether one agent took over from another at a place that is loaded. */
+export function hadSeveralAgents(items: readonly Item[]): boolean {
+  return sessionStartsOf(items).some(
+    ({ from, to }) => kindOf(from) !== kindOf(to)
+  )
+}
+
+/** Whether a conversation is known to have had several agents. Its transcript
+ *  can be loaded from after the last one took over, and its detail from
+ *  before. */
+export function knowsSeveralAgents({
+  severalAgents,
+  detail,
+  transcript,
+}: Pick<
+  ConversationRuntimeSession,
+  "severalAgents" | "detail" | "transcript"
+>): boolean {
+  if (severalAgents || detail?.turn_agents) return true
+  if (!transcript) return false
+  if (hadSeveralAgents(transcript.items)) return true
+  const { instance } = transcript.session
+  const now = instance ? kindOf(instance) : null
+  const before = detail?.summary?.agent_type
+  return now !== null && before !== undefined && now !== before
+}
+
+/** An item of a session the conversation didn't begin in: a segment's label
+ *  (`segment_label` in the backend) names the move that opened it. */
+const AFTER_A_MOVE = /^s[1-9]/
+
+/**
+ * The last place of a transcript the agent can't be taken back to, neither to
+ * edit a message nor to fork; -1 when there is none. That is all of an earlier
+ * session and, in the current one, everything up to the message that told the
+ * agent about it: without that one it would know nothing of what came before.
+ *
+ * It is the first of a new session, whichever way the agent was told. In one
+ * that was gone back to, messages typed in a terminal can come before it: there
+ * it is the one that carries the handoff in the agent's own history, and live,
+ * where it doesn't, the first that Codeg sent. Until it is there, all of that
+ * session may still come before it.
+ */
+export function lastOutOfReach({
+  items,
+  older,
+}: Pick<ClientTranscript, "items" | "older">): number {
+  const start = sessionStartsOf(items).slice(-1)[0]
+  let first = -1
+  let sent = -1
+  for (let at = items.length - 1; at > (start?.at ?? -1); at--) {
+    const item = items[at]
+    if (item.type !== "user_message") continue
+    if (carriesHandoff(item.content)) return at
+    first = at
+    if (item.op_id !== undefined) sent = at
   }
-  return null
+  if (start) {
+    if (start.method !== "resume_with_handoff") return Math.max(first, start.at)
+    return sent < 0 ? items.length - 1 : sent
+  }
+  // The session began before what is loaded, and its message may be the first
+  // that is.
+  const cut = older !== null && first >= 0 && AFTER_A_MOVE.test(items[first].id)
+  return cut && sent === first ? first : -1
 }

@@ -7,6 +7,7 @@ import {
   parseConversationSource,
   type AgentInstanceId,
   type AgentSwitchOptions,
+  type AgentSwitchSettled,
   type ConversationSource,
   type OutReason,
   type SwitchOption,
@@ -65,13 +66,12 @@ export async function getAgentSwitchOptions(
 export async function settleAgentSwitch(
   conversationId: number,
   goesOn: boolean
-): Promise<ConversationSource> {
-  return answered(
-    await getTransport().call<unknown>("agent_switch_settle", {
-      conversationId,
-      goesOn,
-    })
+): Promise<AgentSwitchSettled> {
+  const { source, message } = await getTransport().call<AgentSwitchSettled>(
+    "agent_switch_settle",
+    { conversationId, goesOn }
   )
+  return { source: answered(source), message }
 }
 
 export interface SwitchSourceInput {

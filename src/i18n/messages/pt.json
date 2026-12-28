@@ -15529,7 +15529,8 @@
         "removed": "{name} foi removido",
         "not_in_this_folder": "Esta pasta não usa {name}",
         "other": "Não deu para usar {name}"
-      }
+      },
+      "named": "{agent} ({source})"
     }
   },
   "Voice": {
@@ -16224,6 +16225,14 @@
       "model": "com {model}",
       "paid": "pago por uso",
       "modelPaid": "com {model}, pago por uso"
+    },
+    "otherAgent": "Outro agente",
+    "withOtherAgent": "Continuar com outro agente",
+    "unsettled": {
+      "title": "Sem resposta sobre se {agent} recebeu esta mensagem",
+      "detail": "Com {agent}, a conversa continua por lá e a mensagem não é enviada de novo. De volta a {before}, a mensagem volta para a caixa de mensagem.",
+      "stay": "Continuar usando {agent}",
+      "back": "Voltar para {agent}"
     }
   },
   "SourceNeeded": {

@@ -8,10 +8,11 @@ import type { AgentType } from "@/lib/types"
 
 /**
  * The agent and conversation a thread belongs to, for the few parts that
- * need them below the list (the reset line under a turn that hit a usage
- * limit). Nulls where a transcript is drawn without them.
+ * need them below the list (a sub-agent's card, the reset line under a turn
+ * that hit a usage limit). Nulls where a transcript is drawn without them.
  */
 export interface TurnAgent {
+  /** In a row of the thread, the agent the row is of (`RowAgent`). */
   agentType: AgentType | null
   conversationId: number | null
   /** The source that keeps the native session the item `itemId` is in. */

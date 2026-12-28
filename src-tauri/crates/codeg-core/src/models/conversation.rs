@@ -255,12 +255,29 @@ pub struct ConversationBranchTag {
     pub color: String,
 }
 
+/// What one of the agents of a conversation used in it.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentSessionStats {
+    pub agent_type: AgentType,
+    /// `None`: its sessions don't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<SessionStats>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DbConversationDetail {
     pub summary: DbConversationSummary,
     pub turns: Vec<MessageTurn>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_stats: Option<SessionStats>,
+    /// `session_stats` by agent, in the order they came in; empty while there
+    /// has been only one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agent_stats: Vec<AgentSessionStats>,
+    /// The agent of each of `turns`; empty when they are all the
+    /// conversation's own (`summary.agent_type`) and no other used anything.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub turn_agents: Vec<AgentType>,
     /// See [`ConversationDetail::transcript_watermark`] — threaded through from
     /// the parser detail on the DB-backed fetch path.
     #[serde(skip_serializing_if = "Option::is_none")]

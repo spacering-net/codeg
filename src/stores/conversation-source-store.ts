@@ -16,6 +16,7 @@ import {
   type AgentSwitchOptions,
   type ConversationSettings,
   type ConversationSource,
+  type SettledMessage,
   type SwitchStart,
 } from "@/lib/agent-contract"
 import { defaultsForPick } from "@/lib/agent-pick-settings"
@@ -646,14 +647,17 @@ export function takeAgentPickBack(
 }
 
 /** The user's word on a message nobody knows the fate of; see
- *  `ConversationSource.unsettled`. Rejects when it couldn't be kept. */
+ *  `ConversationSource.unsettled`. Answers with the message when this took it
+ *  back. Rejects when it couldn't be kept. */
 export async function settleConversationAgent(
   conversationId: number,
   goesOn: boolean
-): Promise<void> {
+): Promise<SettledMessage | null> {
   issued += 1
   const request = issued
-  apply(request, await settleAgentSwitch(conversationId, goesOn))
+  const { source, message } = await settleAgentSwitch(conversationId, goesOn)
+  apply(request, source)
+  return message ?? null
 }
 
 /** "Don't switch this conversation automatically": shown at once, and taken

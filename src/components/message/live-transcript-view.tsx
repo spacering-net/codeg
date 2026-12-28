@@ -115,9 +115,10 @@ export function LiveTranscriptView({
 }: LiveTranscriptViewProps) {
   const conn = useConnectionStateById(connectionId)
   const connStatus = conn?.status ?? null
-  // The agent behind this transcript: the host's word for it, else the viewed
-  // connection's own.
-  const transcriptAgent = agentType ?? conn?.agentType ?? null
+  // The agent behind this transcript: the viewed connection's own, else the
+  // host's word for it, which a conversation that went on with another agent
+  // may have left behind.
+  const transcriptAgent = conn?.agentType ?? agentType ?? null
   const isStreaming = connStatus === "prompting"
 
   useLiveTranscriptBinding(conversationId, connectionId)
@@ -195,7 +196,7 @@ export function LiveTranscriptView({
         <ConnectionBlockingPrompts
           connectionId={connectionId}
           prompts={prompts}
-          agentType={agentType}
+          agentType={transcriptAgent}
           itemClassName="border-b border-border px-4 py-3"
         />
       )}

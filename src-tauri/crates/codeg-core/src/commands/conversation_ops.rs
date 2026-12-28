@@ -649,6 +649,7 @@ pub async fn conversation_detail(
         mut turns,
         agents,
         session_stats,
+        agent_stats,
         current,
         resolved_external_id,
         title,
@@ -702,11 +703,20 @@ pub async fn conversation_detail(
         .unwrap_or_default();
     inject_tool_approvals(&mut turns, &approvals);
 
+    let its_own = agents.iter().all(|agent| *agent == summary.agent_type);
+    let turn_agents = if its_own && agent_stats.is_empty() {
+        Vec::new()
+    } else {
+        agents.clone()
+    };
+
     Ok(ReadConversation {
         detail: DbConversationDetail {
             summary,
             turns,
             session_stats,
+            agent_stats,
+            turn_agents,
             transcript_watermark,
             in_flight_user_turn_id: None,
             turns_offset: None,
@@ -730,6 +740,8 @@ struct SegmentsRead {
     /// The agent of each of `turns`.
     agents: Vec<AgentType>,
     session_stats: Option<SessionStats>,
+    /// `session_stats` by agent, once there have been several.
+    agent_stats: Vec<AgentSessionStats>,
     /// The move that opened the current segment (0: the original one), when its
     /// session was read.
     current: Option<i32>,
@@ -794,11 +806,37 @@ fn read_segments(
             stats.context_window_max_tokens = None;
             stats.context_window_usage_percent = None;
         }
+        // One without a turn to show may have used something all the same.
+        if !detail.turns.is_empty() || detail.session_stats.as_ref().is_some_and(has_usage) {
+            let used = &mut stats_of(&mut out.agent_stats, segment.kind).stats;
+            *used = add_stats(used.take(), detail.session_stats.clone());
+        }
         out.session_stats = add_stats(out.session_stats.take(), detail.session_stats);
         out.agents.extend(detail.turns.iter().map(|_| segment.kind));
         out.turns.extend(detail.turns);
     }
+    if out.agent_stats.len() == 1 {
+        out.agent_stats.clear();
+    }
     Ok(out)
+}
+
+/// Whether `stats` count anything, beside the size of a context window.
+fn has_usage(stats: &SessionStats) -> bool {
+    stats.total_usage.is_some() || stats.total_tokens.is_some() || stats.total_duration_ms > 0
+}
+
+/// `agent`'s entry among `stats`, made when it is the first of it.
+fn stats_of(stats: &mut Vec<AgentSessionStats>, agent: AgentType) -> &mut AgentSessionStats {
+    let at = stats.iter().position(|of| of.agent_type == agent);
+    let at = at.unwrap_or_else(|| {
+        stats.push(AgentSessionStats {
+            agent_type: agent,
+            stats: None,
+        });
+        stats.len() - 1
+    });
+    &mut stats[at]
 }
 
 /// `segment`'s part of its session, which the segments with the stretches

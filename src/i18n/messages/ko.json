@@ -15529,7 +15529,8 @@
         "removed": "{name}이(가) 제거되었습니다",
         "not_in_this_folder": "이 폴더에서는 {name}을(를) 사용하지 않습니다",
         "other": "{name}을(를) 사용할 수 없었습니다"
-      }
+      },
+      "named": "{agent} ({source})"
     }
   },
   "Voice": {
@@ -16224,6 +16225,14 @@
       "model": "{model}",
       "paid": "사용한 만큼 결제",
       "modelPaid": "{model}, 사용한 만큼 결제"
+    },
+    "otherAgent": "다른 에이전트",
+    "withOtherAgent": "다른 에이전트로 계속",
+    "unsettled": {
+      "title": "{agent}이(가) 이 메시지를 받았는지 응답이 없습니다",
+      "detail": "{agent}(으)로 계속하면 대화가 거기서 이어지고 메시지는 다시 보내지 않습니다. {before}(으)로 돌아가면 메시지가 입력창으로 돌아옵니다.",
+      "stay": "{agent} 계속 사용",
+      "back": "{agent}(으)로 돌아가기"
     }
   },
   "SourceNeeded": {

@@ -1495,6 +1495,9 @@ fn apply_turn_window(
     let offset = turn_window::resolve_window_offset(&detail.turns, req);
     let meta = turn_window::window_meta(&detail.turns, offset);
     detail.turns.drain(..offset);
+    if !detail.turn_agents.is_empty() {
+        detail.turn_agents.drain(..offset);
+    }
     detail.turns_offset = Some(meta.offset);
     detail.turns_total = Some(meta.total);
     detail.assistant_turns_before_offset = Some(meta.assistant_before);
@@ -6381,6 +6384,8 @@ mod tests {
             },
             turns,
             session_stats: None,
+            agent_stats: Vec::new(),
+            turn_agents: Vec::new(),
             transcript_watermark: Some(123),
             in_flight_user_turn_id: None,
             turns_offset: None,
@@ -6442,6 +6447,18 @@ mod tests {
             detail.prefix_hash.as_deref(),
             Some(crate::commands::turn_window::prefix_fingerprint(&full[..2]).as_str())
         );
+    }
+
+    #[test]
+    fn a_window_keeps_the_agents_of_its_own_turns() {
+        use AgentType::{ClaudeCode, Codex};
+        let mut detail = windowless_detail(four_turns());
+        detail.turn_agents = vec![ClaudeCode, ClaudeCode, Codex, Codex];
+        apply_turn_window(
+            &mut detail,
+            crate::commands::turn_window::TurnWindowReq::FromIndex(1),
+        );
+        assert_eq!(detail.turn_agents, [ClaudeCode, Codex, Codex]);
     }
 
     #[test]

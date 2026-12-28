@@ -15529,7 +15529,8 @@
         "removed": "{name} 已移除",
         "not_in_this_folder": "此資料夾不使用 {name}",
         "other": "{name} 無法使用"
-      }
+      },
+      "named": "{agent}（{source}）"
     }
   },
   "Voice": {
@@ -16224,6 +16225,14 @@
       "model": "用 {model}",
       "paid": "按量付費",
       "modelPaid": "用 {model}，按量付費"
+    },
+    "otherAgent": "換個智能體",
+    "withOtherAgent": "換個智能體繼續",
+    "unsettled": {
+      "title": "沒有收到 {agent} 是否收到這則訊息的答覆",
+      "detail": "繼續用 {agent}，會話留在那裡，這則訊息不會重新傳送；回到 {before}，這則訊息放回輸入框。",
+      "stay": "繼續用 {agent}",
+      "back": "回到 {agent}"
     }
   },
   "SourceNeeded": {

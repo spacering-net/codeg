@@ -171,7 +171,7 @@ function setupScene(opts: {
         ? { summary: opts.loadedSummary, turns: [] }
         : null,
       sessionStats: null,
-      transcript: { session: { instance: opts.sessionSource } },
+      transcript: { session: { instance: opts.sessionSource }, items: [] },
     })
   }
   mockRuntime.mockImplementation((sel: (s: RuntimeSlice) => unknown) =>

@@ -69,6 +69,9 @@ export interface ConversationRuntimeSession {
    * the first one lands.
    */
   transcript: ClientTranscript | null
+  /** A transcript this one took the place of knew of several agents, which
+   *  this one needn't show any more (`knowsSeveralAgents`). */
+  severalAgents?: true
   transcriptLoading: boolean
   transcriptError: TranscriptFailure | null
 

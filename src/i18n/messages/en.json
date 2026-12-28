@@ -15529,7 +15529,8 @@
         "removed": "{name} was removed",
         "not_in_this_folder": "This folder doesn't use {name}",
         "other": "{name} couldn't be used"
-      }
+      },
+      "named": "{agent} ({source})"
     }
   },
   "Voice": {
@@ -16224,6 +16225,14 @@
       "model": "with {model}",
       "paid": "pay per use",
       "modelPaid": "with {model}, pay per use"
+    },
+    "otherAgent": "Another agent",
+    "withOtherAgent": "Continue with another agent",
+    "unsettled": {
+      "title": "No word on whether {agent} got this message",
+      "detail": "With {agent}, the conversation goes on there and the message isn’t sent again. Back with {before}, the message is in the message box again.",
+      "stay": "Keep using {agent}",
+      "back": "Back to {agent}"
     }
   },
   "SourceNeeded": {

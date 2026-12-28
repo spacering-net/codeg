@@ -151,7 +151,7 @@ export function SessionDetailsTab() {
         >
           <MessageNavScrollContext.Provider value={viewport}>
             <div className={SESSION_DETAILS_COLUMN}>
-              <SessionDetailsCard summary={summary} model={model} />
+              <SessionDetailsCard summary={summary} model={model ?? null} />
               <SessionDetailsInsights
                 conversationId={activeRuntimeId}
                 dbConversationId={activeConversationTab?.conversationId ?? null}

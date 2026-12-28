@@ -12,6 +12,7 @@ import {
   type AgentInstanceId,
   type MoveMethod,
   type OutReason,
+  type SourceSummary,
 } from "@/lib/agent-contract"
 import { openSettingsWindow } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
@@ -22,6 +23,7 @@ import { useSources } from "@/stores/sources-store"
 
 import { useModelLabel } from "./model-label-context"
 import { Divider } from "./transcript-line-parts"
+import { useAgentSourceName } from "./use-agent-source-name"
 
 /** What went along, in the menu's words. */
 const CARRIED = {
@@ -46,44 +48,36 @@ function outWords(because: OutReason, window: string | null): OutWords {
 /** The source the conversation went on with: opens it in the settings, while
  *  it is there. */
 function TargetName({
-  id,
+  source,
   children,
 }: {
-  id: AgentInstanceId
+  source: SourceSummary | null
   children: ReactNode
 }) {
-  const tLine = useTranslations("SourceSettings.line")
-  const t = useTranslations("ChatTranscript.segmentBoundary")
-  const { kinds } = useSources()
-  const source = findSource(kinds, id)
-  const agentType = parseAgentInstanceId(id)?.kind
-  // What a login charges goes without saying.
-  const metered = source !== null && billingOf(source) === "metered"
-  const open = (kind: AgentType, sourceId: AgentInstanceId) => {
-    openSettingsWindow("agents", { agentType: kind, source: sourceId }).catch(
+  const agentType = source && kindOf(source.id)
+  if (!source || source.removed_at || !agentType) return children
+  const open = () => {
+    openSettingsWindow("agents", { agentType, source: source.id }).catch(
       (error: unknown) => toast.error(toErrorMessage(error))
     )
   }
   return (
-    <>
-      {source && !source.removed_at && agentType ? (
-        <button
-          type="button"
-          className="cursor-pointer rounded-sm underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
-          onClick={() => open(agentType, source.id)}
-        >
-          {children}
-        </button>
-      ) : (
-        children
-      )}
-      {metered ? t("billing", { billing: tLine("metered") }) : null}
-    </>
+    <button
+      type="button"
+      className="cursor-pointer rounded-sm underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      onClick={open}
+    >
+      {children}
+    </button>
   )
 }
 
-/** Where the conversation went on with another source, or in another session
- *  of its own: why, with which, and what went along. */
+function kindOf(id: AgentInstanceId): AgentType | null {
+  return parseAgentInstanceId(id)?.kind ?? null
+}
+
+/** Where the conversation went on with another agent or source, or in another
+ *  session of its own: why, with which, and what went along. */
 export function SegmentBoundaryPart({
   part,
 }: {
@@ -91,22 +85,35 @@ export function SegmentBoundaryPart({
 }) {
   const t = useTranslations("ChatTranscript.segmentBoundary")
   const tMenu = useTranslations("SourceMenu")
+  const tLine = useTranslations("SourceSettings.line")
   const { kinds } = useSources()
   const sourceName = useSourceName()
+  const agentName = useAgentSourceName()
   const modelLabel = useModelLabel()
   const { fromInstance: from, toInstance: to, reason, because } = part
+  const otherAgent = kindOf(from) !== kindOf(to)
 
-  /** An agent with a single source goes by its own name. */
+  /** An agent with a single source goes by its own name, too. */
   const nameOf = (id: AgentInstanceId): string => {
-    const single = kinds?.some(
-      ({ kind, sources }) => kind === id && sources.length <= 1
-    )
-    return single ? getAgentLabel(id) : sourceName(id)
+    if (otherAgent) return agentName(id)
+    const kind = kindOf(id)
+    const several =
+      (kinds?.find((of) => of.kind === kind)?.sources.length ?? 0) > 1
+    return kind === id && !several ? getAgentLabel(id) : sourceName(id)
   }
 
+  const source = findSource(kinds, to)
+  // What a login charges goes without saying.
+  const billing =
+    source && billingOf(source) === "metered" ? tLine("metered") : null
   const target = {
-    name: nameOf(to),
-    to: (name: ReactNode) => <TargetName id={to}>{name}</TargetName>,
+    name: otherAgent ? agentName(to, billing) : nameOf(to),
+    to: (name: ReactNode) => (
+      <>
+        <TargetName source={source}>{name}</TargetName>
+        {billing && !otherAgent ? t("billing", { billing }) : null}
+      </>
+    ),
   }
   const sentence = () => {
     // The same one: only its session is new.
@@ -119,10 +126,10 @@ export function SegmentBoundaryPart({
     if (reason === "went_back") return t.rich("wentBack", target)
     // A switch by hand needs no reason.
     if (reason === "manual" || because === null) return t.rich("now", target)
-    const source = findSource(kinds, from)
+    const left = findSource(kinds, from)
     // Agents report a refused key as a sign-in that is needed, too.
     const cause =
-      because === "signed_out" && source && !hasSignIn(source)
+      because === "signed_out" && left && !hasSignIn(left)
         ? "key_refused"
         : because
     const why = t(`out.${outWords(cause, part.window)}`, {
@@ -133,7 +140,8 @@ export function SegmentBoundaryPart({
 
   const model = part.model && (modelLabel(part.model) ?? part.model)
   const along = [tMenu(CARRIED[part.method])]
-  if (model) along.push(tMenu("switchModel", { model }))
+  // Another agent has models of its own: it isn't changed there, only named.
+  if (model) along.push(otherAgent ? model : tMenu("switchModel", { model }))
   return (
     <Divider testId="segment-boundary">
       {sentence()}

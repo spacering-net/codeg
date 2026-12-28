@@ -50,6 +50,7 @@ import {
   transcriptFromSnapshot,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
+import { knowsSeveralAgents } from "@/stores/conversation-runtime/transcript"
 
 const CID = 42
 const CONN = "conn-1"
@@ -153,6 +154,35 @@ beforeEach(() => {
 afterEach(() => {
   setLiveTranscriptDriver(null)
   resetConversationRuntimeStore()
+})
+
+describe("a conversation of several agents", () => {
+  const on = (instance: string, items = tail().items) =>
+    showLive(tail({ session: { instance }, items }))
+
+  it("is still known as one when a snapshot shows its last part only", () => {
+    on("claude_code", [
+      {
+        id: "s2:move:2",
+        status: "completed",
+        type: "segment_boundary",
+        from_instance: "codex",
+        to_instance: "claude_code",
+        method: "resume_with_handoff",
+        reason: "manual",
+      },
+      user("u120", "t120"),
+    ])
+    on("claude_code")
+    on("claude_code")
+    expect(knowsSeveralAgents(session()!)).toBe(true)
+  })
+
+  it("isn't one for a change of the source", () => {
+    on("claude_code")
+    on("claude_code@work")
+    expect(knowsSeveralAgents(session()!)).toBe(false)
+  })
 })
 
 describe("history transcripts", () => {

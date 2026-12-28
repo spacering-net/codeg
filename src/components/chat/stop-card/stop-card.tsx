@@ -11,18 +11,20 @@ import {
   SourcePopover,
   SourcePopoverRule,
 } from "@/components/chat/source-menu"
+import { useAgentSourceName } from "@/components/message/use-agent-source-name"
 import { billingOf } from "@/components/settings/agents/sources/source-view"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useModelLabels } from "@/hooks/use-model-labels"
-import type {
-  AgentInstanceId,
-  ConversationStop,
-  OutReason,
-  SourceSummary,
-  StopAction,
-  StopOffer,
+import {
+  parseAgentInstanceId,
+  type AgentInstanceId,
+  type ConversationStop,
+  type OutReason,
+  type SourceSummary,
+  type StopAction,
+  type StopOffer,
 } from "@/lib/agent-contract"
 import { findSource, outCause } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
@@ -31,6 +33,7 @@ import { useNow } from "@/lib/usage-limits/use-now"
 import { cn } from "@/lib/utils"
 import { useSources } from "@/stores/sources-store"
 
+import { AgentOptions, type ReadyAgent } from "./agent-options"
 import { ACTION_CLASS, AttentionCard } from "./attention-card"
 import {
   limitWords,
@@ -50,7 +53,18 @@ export interface StopChoice {
   others: TickedOthers | null
 }
 
-const NOTHING_TICKED: StopChoice = { remember: false, others: null }
+export const NOTHING_TICKED: StopChoice = { remember: false, others: null }
+
+/** Going on with another agent, which only the user does. */
+export interface OtherAgents {
+  /** Those that could. */
+  ready: readonly ReadyAgent[]
+  /** The one picked for the next message already. */
+  picked: ReadyAgent | null
+  /** They are about to be shown. */
+  onOpen: () => void
+  onPick: (option: ReadyAgent) => void
+}
 
 /** What is done with a source rather than with the stop. */
 export type StopFix = "sign_in" | "change_key" | "turn_on" | "folder" | "add"
@@ -69,6 +83,7 @@ export interface StopCardProps {
   /** Something about a source is on its way. */
   fixing: boolean
   error: string | null
+  agents?: OtherAgents
   onAnswer: (action: StopAction, choice: StopChoice) => void
   onFix: (fix: StopFix, choice: StopChoice) => void
   /** Shows that offer first, with the others that could go there too. */
@@ -79,12 +94,15 @@ export interface StopCardProps {
 function useStopWords(kind: AgentType) {
   const t = useTranslations("StopCard.note")
   const locale = useLocale()
-  const nameOf = useSourceName()
+  const sourceName = useSourceName()
+  const agentName = useAgentSourceName()
   const modelLabel = useModelLabels(kind)
   const now = useNow(30_000)
   const { kinds } = useSources()
+  const nameOf = (id: AgentInstanceId) =>
+    parseAgentInstanceId(id)?.kind === kind ? sourceName(id) : agentName(id)
   const modelName = (id: string) => modelLabel(id) ?? id
-  const isPaid = ({ instance }: StopOffer) => {
+  const isPaid = ({ instance }: Pick<StopOffer, "instance">) => {
     const target = findSource(kinds, instance)
     return target !== null && billingOf(target) === "metered"
   }
@@ -94,7 +112,8 @@ function useStopWords(kind: AgentType) {
     modelName,
     isPaid,
     /** Whether what it costs is known: until then nobody can agree to it. */
-    isKnown: ({ instance }: StopOffer) => findSource(kinds, instance) !== null,
+    isKnown: ({ instance }: Pick<StopOffer, "instance">) =>
+      findSource(kinds, instance) !== null,
     /** What a button does, with what else it changes: the model, the cost. */
     noted: (
       action: string,
@@ -157,7 +176,8 @@ export function AskingCard({
   fixing,
   error,
   note,
-  choice: ticks = NOTHING_TICKED,
+  agents,
+  choice: given = NOTHING_TICKED,
   onChoice,
   onAnswer,
   onFix,
@@ -179,6 +199,9 @@ export function AskingCard({
   const t = useTranslations("StopCard")
   const words = useStopWords(kind)
   const { isPaid } = words
+  // None of it goes along to another agent.
+  const elsewhere = Boolean(agents?.picked)
+  const ticks = elsewhere ? NOTHING_TICKED : given
   const reason = outCause(why, source)
   const name = words.nameOf(stop.instance)
   const offers = [...(stop.offers ?? [])].sort(
@@ -336,11 +359,13 @@ export function AskingCard({
               {textOf(button)}
             </Button>
           ))}
-          {rest.length > 0 ? (
+          <PickedAgent words={words} agents={agents} disabled={fixing} />
+          {rest.length > 0 || (best && agents && agents.ready.length > 0) ? (
             <OfferMenu
               kind={kind}
               label={t("other")}
               offers={rest}
+              agents={agents}
               disabled={fixing}
               onPick={pick}
               onAdd={() => onFix("add", choice)}
@@ -358,6 +383,7 @@ export function AskingCard({
               {t("add")}
             </Button>
           )}
+          {best ? null : <AgentMenu agents={agents} disabled={fixing} />}
         </>
       }
     >
@@ -366,6 +392,7 @@ export function AskingCard({
           {best && others > 0 ? (
             <Tick
               checked={ticked !== null}
+              disabled={elsewhere}
               onChange={(tick) =>
                 onChoice?.({
                   ...choice,
@@ -385,6 +412,7 @@ export function AskingCard({
           {canRemember ? (
             <Tick
               checked={choice.remember}
+              disabled={elsewhere}
               onChange={(tick) => onChoice?.({ ...choice, remember: tick })}
             >
               {t("remember")}
@@ -402,6 +430,7 @@ function Waiting({
   stop,
   fixing,
   error,
+  agents,
   onAnswer,
   onFix,
 }: StopCardProps) {
@@ -449,6 +478,8 @@ function Waiting({
               onAdd={() => onFix("add", NOTHING_TICKED)}
             />
           ) : null}
+          <PickedAgent words={words} agents={agents} disabled={fixing} />
+          <AgentMenu agents={agents} disabled={fixing} />
           <Button
             type="button"
             size="sm"
@@ -519,11 +550,72 @@ function switchTo({ instance, model }: StopOffer): StopAction {
   return { type: "switch", to: instance, ...(model ? { model } : {}) }
 }
 
-/** What else it could go on with, each with its status and how it goes on. */
+/** The agent that was picked already, beside what the card offers. */
+function PickedAgent({
+  words,
+  agents,
+  disabled,
+}: {
+  words: ReturnType<typeof useStopWords>
+  agents: OtherAgents | undefined
+  disabled: boolean
+}) {
+  const t = useTranslations("StopCard")
+  const picked = agents?.picked
+  if (!picked) return null
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      className={ACTION_CLASS}
+      disabled={disabled || !words.isKnown(picked)}
+      onClick={() => agents.onPick(picked)}
+    >
+      {words.noted(t("use.plain", { name: words.nameOf(picked.instance) }), {
+        paid: words.isPaid(picked),
+      })}
+    </Button>
+  )
+}
+
+/** The other agents, where nothing else is listed. */
+function AgentMenu({
+  agents,
+  disabled,
+}: {
+  agents: OtherAgents | undefined
+  disabled: boolean
+}) {
+  const t = useTranslations("StopCard")
+  if (!agents || agents.ready.length === 0) return null
+  return (
+    <CardMenu
+      label={t("withOtherAgent")}
+      disabled={disabled}
+      onOpen={agents.onOpen}
+    >
+      {(phone, close) => (
+        <AgentOptions
+          agents={agents.ready}
+          phone={phone}
+          onPick={(option) => {
+            close()
+            agents.onPick(option)
+          }}
+        />
+      )}
+    </CardMenu>
+  )
+}
+
+/** What else it could go on with, each with its status and how it goes on:
+ *  its agent's own first. */
 function OfferMenu({
   kind,
   label,
   offers,
+  agents,
   disabled,
   onPick,
   onAdd,
@@ -531,17 +623,88 @@ function OfferMenu({
   kind: AgentType
   label: string
   offers: readonly StopOffer[]
+  agents?: OtherAgents
   disabled?: boolean
   onPick: (offer: StopOffer) => void
   onAdd: () => void
 }) {
   const t = useTranslations("StopCard")
+  return (
+    <CardMenu label={label} disabled={disabled} onOpen={agents?.onOpen}>
+      {(phone, close) => (
+        <>
+          {offers.length > 0 ? (
+            <>
+              <SourceOptions
+                kind={kind}
+                phone={phone}
+                options={offers.map((offer) => ({
+                  ...offer,
+                  same_model: offer.model === undefined,
+                }))}
+                onPick={({ instance }) => {
+                  const offer = offers.find((one) => one.instance === instance)
+                  close()
+                  if (offer) onPick(offer)
+                }}
+              />
+              <SourcePopoverRule />
+            </>
+          ) : null}
+          <button
+            type="button"
+            className={cn(menuRow(phone), "cursor-pointer hover:bg-muted")}
+            onClick={() => {
+              close()
+              onAdd()
+            }}
+          >
+            <Plus aria-hidden className="size-4 text-muted-foreground" />
+            <span>{t("add")}</span>
+          </button>
+          {agents && agents.ready.length > 0 ? (
+            <>
+              <SourcePopoverRule />
+              <p className="px-3 py-1 text-xs leading-5 text-muted-foreground">
+                {t("otherAgent")}
+              </p>
+              <AgentOptions
+                agents={agents.ready}
+                phone={phone}
+                onPick={(option) => {
+                  close()
+                  agents.onPick(option)
+                }}
+              />
+            </>
+          ) : null}
+        </>
+      )}
+    </CardMenu>
+  )
+}
+
+/** A list that opens from a button of the card. */
+function CardMenu({
+  label,
+  disabled,
+  onOpen,
+  children,
+}: {
+  label: string
+  disabled?: boolean
+  onOpen?: () => void
+  children: (phone: boolean, close: () => void) => ReactNode
+}) {
   const phone = useMobileUi()
   const [open, setOpen] = useState(false)
   return (
     <SourcePopover
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        if (next) onOpen?.()
+        setOpen(next)
+      }}
       title={label}
       align="start"
       trigger={
@@ -551,41 +714,19 @@ function OfferMenu({
         </Button>
       }
     >
-      <SourceOptions
-        kind={kind}
-        phone={phone}
-        options={offers.map((offer) => ({
-          ...offer,
-          same_model: offer.model === undefined,
-        }))}
-        onPick={({ instance }) => {
-          const offer = offers.find((one) => one.instance === instance)
-          setOpen(false)
-          if (offer) onPick(offer)
-        }}
-      />
-      <SourcePopoverRule />
-      <button
-        type="button"
-        className={cn(menuRow(phone), "cursor-pointer hover:bg-muted")}
-        onClick={() => {
-          setOpen(false)
-          onAdd()
-        }}
-      >
-        <Plus aria-hidden className="size-4 text-muted-foreground" />
-        <span>{t("add")}</span>
-      </button>
+      {children(phone, () => setOpen(false))}
     </SourcePopover>
   )
 }
 
 function Tick({
   checked,
+  disabled,
   onChange,
   children,
 }: {
   checked: boolean
+  disabled?: boolean
   onChange: (checked: boolean) => void
   children: ReactNode
 }) {
@@ -596,9 +737,13 @@ function Tick({
         id={id}
         className="mt-0.5"
         checked={checked}
+        disabled={disabled}
         onCheckedChange={(next) => onChange(next === true)}
       />
-      <label htmlFor={id} className="cursor-pointer">
+      <label
+        htmlFor={id}
+        className={disabled ? "opacity-50" : "cursor-pointer"}
+      >
         {children}
       </label>
     </div>

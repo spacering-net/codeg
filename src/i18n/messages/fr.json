@@ -15529,7 +15529,8 @@
         "removed": "{name} a été retiré",
         "not_in_this_folder": "Ce dossier n’utilise pas {name}",
         "other": "{name} était inutilisable"
-      }
+      },
+      "named": "{agent} ({source})"
     }
   },
   "Voice": {
@@ -16224,6 +16225,14 @@
       "model": "avec {model}",
       "paid": "paiement à l’usage",
       "modelPaid": "avec {model}, paiement à l’usage"
+    },
+    "otherAgent": "Un autre agent",
+    "withOtherAgent": "Continuer avec un autre agent",
+    "unsettled": {
+      "title": "Aucune réponse indiquant si {agent} a reçu ce message",
+      "detail": "Avec {agent}, la conversation continue là-bas et le message n’est pas renvoyé. De retour à {before}, le message revient dans la zone de saisie.",
+      "stay": "Rester sur {agent}",
+      "back": "Revenir à {agent}"
     }
   },
   "SourceNeeded": {

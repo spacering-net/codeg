@@ -20,9 +20,9 @@ export const CONTINUATION_MESSAGE =
 export const RESET_MESSAGE =
   "The service can be used again. Continue from where you stopped. Do not repeat work that is already finished."
 
-/** The conversation so far, ahead of a new session's first message. */
-const HANDOFF_START =
-  "This conversation continues from an earlier session (another account). The conversation so far, for context:"
+/** The conversation so far, ahead of a new session's first message. What
+ *  follows says who it was with. */
+const HANDOFF_START = "This conversation continues from an earlier session ("
 const HANDOFF_END = "[end of the earlier conversation]"
 
 /** `text` without the handoff it starts with. An earlier handoff can be part
@@ -31,6 +31,14 @@ function withoutHandoff(text: string): string {
   if (!text.trimStart().startsWith(HANDOFF_START)) return text
   const end = text.lastIndexOf(HANDOFF_END)
   return end < 0 ? text : text.slice(end + HANDOFF_END.length).trimStart()
+}
+
+/** Whether a user message tells the agent what came before its session. */
+export function carriesHandoff(content: readonly UserBlock[]): boolean {
+  return content.some(
+    (block) =>
+      block.type === "text" && withoutHandoff(block.text) !== block.text
+  )
 }
 
 export interface OwnContent {

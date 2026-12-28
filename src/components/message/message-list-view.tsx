@@ -19,7 +19,14 @@ import {
   getRuntimeSession,
   selectHasOlder,
 } from "@/stores/conversation-runtime/selectors"
-import { accountLeftWith } from "@/stores/conversation-runtime/transcript"
+import {
+  accountLeftWith,
+  agentOf,
+  lastOutOfReach,
+  sessionsOf,
+  sessionStartsOf,
+  type TranscriptSessions,
+} from "@/stores/conversation-runtime/transcript"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
@@ -59,6 +66,7 @@ import { LiveTurnStats } from "./live-turn-stats"
 import { LiveRunsChip, type LiveRunsList } from "./live-runs-chip"
 import { SlideSlot } from "./slide-slot"
 import { ModelLabelProvider } from "./model-label-context"
+import { RowAgent } from "./row-agent"
 import { TurnAgentProvider } from "./turn-agent-context"
 import { KnownInvocationsProvider } from "./known-invocations-context"
 import { RunningBackgroundAgentsProvider } from "./running-background-agents-context"
@@ -595,6 +603,7 @@ const EMPTY_BACKGROUND_TASKS: readonly BackgroundOutstandingTask[] = []
 const EMPTY_IDS: readonly string[] = []
 const EMPTY_BINDINGS: readonly DelegationBinding[] = []
 const EMPTY_AGENT_CALLS: readonly AdaptedToolCallPart[] = []
+const NO_PLACES: ReadonlyMap<ItemId, number> = new Map()
 
 type ThreadPhase = "persisted" | "optimistic" | "streaming"
 
@@ -1908,7 +1917,7 @@ export function MessageListView({
       const shown = getRuntimeSession(conversationId)
       const transcript = shown?.transcript
       return (
-        (transcript ? accountLeftWith(transcript, itemId) : null) ??
+        (transcript ? accountLeftWith(sessionsOf(transcript), itemId) : null) ??
         transcript?.session.instance ??
         shown?.detail?.summary.agent_instance ??
         null
@@ -2263,6 +2272,26 @@ export function MessageListView({
       (turn) => !session.unsentOptimisticIds?.includes(turn.id)
     ) ?? false
   const transcript = session?.transcript ?? null
+  const outOfReach = useMemo(
+    () => (transcript ? lastOutOfReach(transcript) : -1),
+    [transcript]
+  )
+  // Which session, and so which agent, each row is of. By what tells them
+  // apart: the rest of the transcript changes far more often. In a
+  // conversation of one session no row's place matters, and every item that
+  // comes in changes the index.
+  const sessionStarts = transcript ? sessionStartsOf(transcript.items) : null
+  const sessionIndex = outOfReach >= 0 ? transcript?.index : undefined
+  const sessionInstance = transcript?.session.instance
+  const sessions = useMemo<TranscriptSessions | null>(
+    () =>
+      sessionStarts && {
+        starts: sessionStarts,
+        index: sessionIndex ?? NO_PLACES,
+        instance: sessionInstance,
+      },
+    [sessionStarts, sessionIndex, sessionInstance]
+  )
   // Gone while a message is on its way. A stopped one goes on from its card.
   const continueCutOff = awaitingSend || stopped ? null : cutOffOffer
   // What the virtualized thread draws: the thread, then the offer to go on
@@ -2369,6 +2398,9 @@ export function MessageListView({
             item.group.role === "user" && userTurnHeader
               ? userTurnHeader(item.group)
               : null
+          // A message on its way has no place yet: it comes behind them all.
+          const place = sessions?.index.get(item.group.id) ?? Infinity
+          const reachable = place > outOfReach
           return (
             <div style={pt > 0 ? { paddingTop: pt } : undefined}>
               {phaseLabel ? (
@@ -2380,30 +2412,37 @@ export function MessageListView({
                   <span aria-hidden="true" className="h-px flex-1 bg-border" />
                 </div>
               ) : null}
-              <HistoricalMessageGroup
-                group={item.group}
-                dimmed={item.phase === "optimistic"}
-                showStats={item.showStats}
-                previousUserIndex={item.previousUserIndex}
-                isResponseComplete={item.isResponseComplete}
-                sourceTurns={item.sourceTurns}
-                currentRound={item.isLastAssistantRun && fold.armed}
-                roundOpen={fold.roundOpen}
-                onRoundOpenChange={handleRoundOpenChange}
-                foldEpoch={fold.epoch}
-                onForkFromTurn={onForkFromTurn}
-                forkDisabled={forkBusy}
-                isThreadTail={item.isThreadTail}
-                previousUserGroup={item.previousUserGroup}
-                checkKey={item.key}
-                onEditUserTurn={onEditUserTurn}
-                editable={
-                  item.group.role === "user" &&
-                  isEditableUserTurn(item.sourceTurns?.[0], firstUserTurnId)
+              <RowAgent
+                agentType={
+                  (sessions && agentOf(sessions, item.group.id)) ?? agentType
                 }
-                editDisabled={forkBusy}
-                onExpandItems={handleExpandItems}
-              />
+                workspacePath={resolvedImageRoot}
+              >
+                <HistoricalMessageGroup
+                  group={item.group}
+                  dimmed={item.phase === "optimistic"}
+                  showStats={item.showStats}
+                  previousUserIndex={item.previousUserIndex}
+                  isResponseComplete={item.isResponseComplete}
+                  sourceTurns={item.sourceTurns}
+                  currentRound={item.isLastAssistantRun && fold.armed}
+                  roundOpen={fold.roundOpen}
+                  onRoundOpenChange={handleRoundOpenChange}
+                  foldEpoch={fold.epoch}
+                  onForkFromTurn={reachable ? onForkFromTurn : undefined}
+                  forkDisabled={forkBusy}
+                  isThreadTail={item.isThreadTail}
+                  previousUserGroup={item.previousUserGroup}
+                  checkKey={item.key}
+                  onEditUserTurn={reachable ? onEditUserTurn : undefined}
+                  editable={
+                    item.group.role === "user" &&
+                    isEditableUserTurn(item.sourceTurns?.[0], firstUserTurnId)
+                  }
+                  editDisabled={forkBusy}
+                  onExpandItems={handleExpandItems}
+                />
+              </RowAgent>
               {item.group.role === "user" && userTurnFooter
                 ? userTurnFooter(item.group)
                 : null}
@@ -2449,6 +2488,10 @@ export function MessageListView({
       onEditUserTurn,
       firstUserTurnId,
       handleExpandItems,
+      sessions,
+      outOfReach,
+      agentType,
+      resolvedImageRoot,
     ]
   )
 

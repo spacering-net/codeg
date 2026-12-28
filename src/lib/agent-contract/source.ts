@@ -401,6 +401,19 @@ export interface ConversationSource {
   unsettled?: AgentInstanceId
 }
 
+/** What came of the user's word on an `unsettled` message. */
+export interface AgentSwitchSettled {
+  source: ConversationSource
+  /** The message, for the one request that took it back: by the id it was sent
+   *  under, in the user's own words. */
+  message?: SettledMessage | null
+}
+
+export interface SettledMessage {
+  id: string
+  text: string
+}
+
 /** The settings a conversation last ran with and goes on with, known before
  *  its session is up. */
 export interface ConversationSettings {

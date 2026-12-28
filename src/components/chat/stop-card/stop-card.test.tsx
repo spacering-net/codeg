@@ -16,7 +16,8 @@ import type {
 } from "@/lib/agent-contract"
 import { resetSourcesForTest, useSourcesStore } from "@/stores/sources-store"
 
-import { StopCard, type StopCardProps } from "./stop-card"
+import type { ReadyAgent } from "./agent-options"
+import { StopCard, type OtherAgents, type StopCardProps } from "./stop-card"
 
 const WORK = testSource("codex@work", "Work")
 const HOME = testSource("codex@home", "Home")
@@ -510,6 +511,162 @@ describe("once it is answered", () => {
     show(stopOf(), { answering: { type: "retry" } })
     expect(screen.getByText("Going on…")).toBeVisible()
     expect(screen.queryByRole("button")).toBeNull()
+  })
+})
+
+describe("going on with another agent", () => {
+  const CLAUDE = testSource("claude_code")
+  const TO_CLAUDE: ReadyAgent = {
+    agent: "claude_code",
+    instance: "claude_code",
+    carried: "full",
+    model: "opus",
+  }
+  const onOpen = vi.fn<OtherAgents["onOpen"]>()
+  const onPick = vi.fn<OtherAgents["onPick"]>()
+  const agentsOf = (more: Partial<OtherAgents> = {}): OtherAgents => ({
+    ready: [TO_CLAUDE],
+    picked: null,
+    onOpen,
+    onPick,
+    ...more,
+  })
+  const picked = agentsOf({ ready: [], picked: TO_CLAUDE })
+  const rows = () =>
+    [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        "[data-slot='source-option'], [data-slot='agent-option']"
+      ),
+    ].map((row) => row.dataset.slot)
+  const row = () =>
+    document.querySelector<HTMLButtonElement>("[data-agent='claude_code']")
+
+  beforeEach(() => {
+    onOpen.mockReset()
+    onPick.mockReset()
+    useSourcesStore.setState({ kinds: testKinds(WORK, HOME, GLM, CLAUDE) })
+  })
+
+  it("is in the list of the others, after its agent's own", () => {
+    show(stopOf(), { agents: agentsOf() })
+    // On no button by itself.
+    expect(buttons()).toEqual([
+      "Switch to Home and continue",
+      "Continue by itself at 02:30 PM",
+      "Other",
+      "Don’t continue",
+    ])
+    press("Other")
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(screen.getByText("Another agent")).toBeVisible()
+    expect(rows()).toEqual(["source-option", "agent-option"])
+    expect(row()).toHaveTextContent("Claude Code")
+    expect(row()).toHaveTextContent("Takes the whole conversation along · opus")
+    fireEvent.click(row() as HTMLElement)
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(TO_CLAUDE)
+    expect(onAnswer).not.toHaveBeenCalled()
+    expect(row()).toBeNull()
+  })
+
+  it("has that list where its agent has a single other one, too", () => {
+    show(stopOf({ offers: [TO_HOME] }))
+    expect(buttons()).not.toContain("Other")
+    cleanup()
+    show(stopOf({ offers: [TO_HOME] }), { agents: agentsOf() })
+    press("Other")
+    expect(rows()).toEqual(["agent-option"])
+  })
+
+  it("has a button of its own where its agent has no other one", () => {
+    show(stopOf({ offers: [] }), { agents: agentsOf() })
+    expect(buttons()).toEqual([
+      "Continue by itself at 02:30 PM",
+      "Add connection",
+      "Continue with another agent",
+      "Don’t continue",
+    ])
+    press("Continue with another agent")
+    expect(rows()).toEqual(["agent-option"])
+    fireEvent.click(row() as HTMLElement)
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(TO_CLAUDE)
+  })
+
+  it("is not mentioned where no other agent is ready", () => {
+    show(stopOf({ offers: [] }), { agents: agentsOf({ ready: [] }) })
+    expect(buttons()).not.toContain("Continue with another agent")
+  })
+
+  it("is there while it waits, as well", () => {
+    show(stopOf({ phase: "waiting", offers: [TO_HOME] }), {
+      agents: agentsOf(),
+    })
+    expect(buttons()).toEqual([
+      "Use Home instead",
+      "Continue with another agent",
+      "Cancel",
+    ])
+  })
+
+  it("lists them on the phone", () => {
+    show(stopOf(), { agents: agentsOf() }, true)
+    press("Other")
+    expect(rows()).toEqual(["source-option", "agent-option"])
+  })
+
+  it("is for this conversation and this once: nothing can be ticked", () => {
+    const refs = [{ conversation_id: 6, attempt_id: "b1" }]
+    const stop = stopOf({ offers: [{ ...TO_HOME, others: refs }] })
+    const { rerender } = show(stop, { agents: agentsOf() })
+    for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box)
+    rerender(cardOf(stop, { agents: picked }))
+    const boxes = screen.getAllByRole("checkbox")
+    expect(boxes).toHaveLength(2)
+    for (const box of boxes) {
+      expect(box).toBeDisabled()
+      expect(box).not.toBeChecked()
+    }
+    press("Continue with Claude Code")
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(TO_CLAUDE)
+    press("Switch to Home and continue")
+    expect(onAnswer).toHaveBeenCalledExactlyOnceWith(
+      { type: "switch", to: "codex@home" },
+      NONE
+    )
+  })
+
+  it("says what it costs, and waits until that is known", () => {
+    const paid = testSource("claude_code", "Zhipu", {
+      source_type: "provider",
+      provider: { id: 4, name: "Zhipu", billing: "metered" },
+    })
+    useSourcesStore.setState({ kinds: null })
+    show(stopOf(), { agents: picked })
+    const button = () =>
+      screen.getByRole("button", { name: /^Continue with Claude Code/ })
+    expect(button()).toBeDisabled()
+    act(() =>
+      useSourcesStore.setState({ kinds: testKinds(WORK, HOME, GLM, paid) })
+    )
+    expect(button()).toBeEnabled()
+    expect(button()).toHaveTextContent(
+      "Continue with Claude Code (pay per use)"
+    )
+  })
+
+  it("names the agent it goes to, with which of its sources", () => {
+    const answer = { type: "switch", to: "claude_code" } as const
+    show(stopOf({ phase: "taken", answer }))
+    expect(screen.getByText("Switching to Claude Code…")).toBeVisible()
+    cleanup()
+    const zhipu = testSource("claude_code@zhipu", "Zhipu")
+    useSourcesStore.setState({ kinds: testKinds(WORK, CLAUDE, zhipu) })
+    show(
+      stopOf({
+        phase: "taken",
+        answer: { type: "switch", to: "claude_code@zhipu" },
+      })
+    )
+    expect(screen.getByText("Switching to Claude Code (Zhipu)…")).toBeVisible()
   })
 })
 

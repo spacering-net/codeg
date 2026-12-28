@@ -14,6 +14,7 @@ import type {
   SessionStats,
 } from "@/lib/types"
 import type { ConversationRuntimeSession } from "@/contexts/conversation-runtime-context"
+import { transcriptFromSnapshot } from "@/stores/conversation-runtime/transcript"
 
 function summary(
   over: Partial<DbConversationSummary> = {}
@@ -157,7 +158,7 @@ describe("resolveActiveSessionDetails", () => {
     const sourceWith = (listed: DbConversationSummary[]) =>
       resolveActiveSessionDetails(
         { conversationId: 5 },
-        () => ({ detail: detail({ summary: loaded }), sessionStats: null }),
+        () => session({ detail: detail({ summary: loaded }) }),
         listed
       ).summary?.agent_instance
     expect(
@@ -340,6 +341,68 @@ describe("projectRuntimeSessionDetails", () => {
     expect(shallow(projected, next)).toBe(false)
     expect(next.model).toBe("model-b")
     expect(next.stats?.total_tokens).toBe(20)
+  })
+
+  it("leaves the numbers of a conversation of several agents to be read", () => {
+    const loaded = detail({
+      summary: summary({ model: "claude-opus" }),
+      session_stats: stats({ total_tokens: 6 }),
+      turns: [turn({ model: "claude-opus" })],
+    })
+    const current = session({ detail: loaded, sessionStats: stats() })
+    const move = (to_instance: string) =>
+      transcriptFromSnapshot(
+        {
+          seq: 1,
+          session: {},
+          items: [
+            {
+              id: "m1",
+              status: "completed",
+              type: "segment_boundary",
+              from_instance: "claude_code",
+              to_instance,
+              method: "fresh_with_handoff",
+              reason: "manual",
+            },
+          ],
+        },
+        null
+      )
+    const resolve = (over: Partial<ConversationRuntimeSession>) =>
+      resolveActiveSessionDetails(
+        { conversationId: 5 },
+        () => session({ ...current, ...over }),
+        [summary({ agent_type: "codex" })]
+      )
+    // After the switch only the new agent's part is loaded.
+    const after = transcriptFromSnapshot(
+      { seq: 1, session: { instance: "codex@work" } },
+      null
+    )
+    for (const over of [
+      { transcript: move("codex") },
+      { transcript: after },
+      { detail: { ...loaded, turn_agents: ["claude_code" as const] } },
+      { severalAgents: true as const },
+      // Only the list knows of it yet.
+      {},
+    ]) {
+      const resolved = resolve(over)
+      expect(resolved.stats).toBeUndefined()
+      expect(resolved.model).toBeUndefined()
+      // The agent it is on now, without the other one's model.
+      expect(resolved.summary?.agent_type).toBe("codex")
+      expect(resolved.summary?.model).toBeNull()
+    }
+    // Another source of the same agent changes nothing.
+    const resolved = resolveActiveSessionDetails(
+      { conversationId: 5 },
+      () => session({ ...current, transcript: move("claude_code@work") }),
+      []
+    )
+    expect(resolved.stats).toBe(current.sessionStats)
+    expect(resolved.model).toBe("claude-opus")
   })
 
   it("applies live title/status and preserves projected model/usage", () => {

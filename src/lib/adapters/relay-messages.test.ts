@@ -8,6 +8,7 @@ import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 
 import { adaptTimelineTurn, type AdaptContext } from "./ai-elements-adapter"
 import {
+  carriesHandoff,
   CONTINUATION_MESSAGE,
   ownContentOf,
   RESET_MESSAGE,
@@ -105,6 +106,23 @@ describe("ownContentOf", () => {
     const own = ownContentOf(content)
     expect(own.content).toBe(content)
     expect(own.continued).toBe(false)
+  })
+})
+
+describe("carriesHandoff", () => {
+  it("tells a message with the conversation so far from any other", () => {
+    expect(carriesHandoff([text(HANDOFF), text("go on")])).toBe(true)
+    expect(carriesHandoff([PICTURE, text(`${HANDOFF}\n\ngo on`)])).toBe(true)
+    expect(carriesHandoff([text("go on"), PICTURE])).toBe(false)
+    expect(carriesHandoff([text(`Codeg wrote: ${HANDOFF}`)])).toBe(false)
+  })
+
+  it("knows one from another agent, too", () => {
+    const handoff =
+      "This conversation continues from an earlier session (with another agent: Codex). This is a record.\n[end of the earlier conversation]"
+    const content = [text(`${handoff}\n\ngo on`)]
+    expect(carriesHandoff(content)).toBe(true)
+    expect(ownContentOf(content).content).toEqual([text("go on")])
   })
 })
 

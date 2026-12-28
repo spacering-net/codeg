@@ -15529,7 +15529,8 @@
         "removed": "{name} が削除されました",
         "not_in_this_folder": "このフォルダーでは {name} を使いません",
         "other": "{name} を使えませんでした"
-      }
+      },
+      "named": "{agent}（{source}）"
     }
   },
   "Voice": {
@@ -16224,6 +16225,14 @@
       "model": "{model}",
       "paid": "従量課金",
       "modelPaid": "{model}、従量課金"
+    },
+    "otherAgent": "別のエージェント",
+    "withOtherAgent": "別のエージェントで続ける",
+    "unsettled": {
+      "title": "{agent} がこのメッセージを受け取ったか、返答がありません",
+      "detail": "{agent} で続けると、会話はそのまま進み、メッセージは再送信されません。{before} に戻ると、メッセージは入力欄に戻ります。",
+      "stay": "このまま {agent} を使う",
+      "back": "{agent} に戻る"
     }
   },
   "SourceNeeded": {

@@ -4,6 +4,7 @@ import type {
   SessionStats,
 } from "@/lib/types"
 import type { ConversationRuntimeSession } from "@/contexts/conversation-runtime-context"
+import { knowsSeveralAgents } from "@/stores/conversation-runtime/transcript"
 
 /** The slice of an open tab needed to locate its active runtime session. */
 export interface ActiveSessionTabRef {
@@ -19,8 +20,10 @@ export interface ActiveSessionTabRef {
 
 export interface ActiveSessionDetails {
   summary: DbConversationSummary | null
-  stats: SessionStats | null
-  model: string | null
+  /** `undefined`, as `model`, for a conversation that had several agents: what
+   *  was loaded may be from before one took over. Whoever shows it reads it. */
+  stats: SessionStats | null | undefined
+  model: string | null | undefined
 }
 
 /**
@@ -30,7 +33,7 @@ export interface ActiveSessionDetails {
  */
 export type RuntimeSessionForDetails = Pick<
   ConversationRuntimeSession,
-  "detail" | "sessionStats"
+  "detail" | "sessionStats" | "severalAgents" | "transcript"
 >
 
 /**
@@ -57,8 +60,12 @@ export function pickModelFromTurns(turns: MessageTurn[]): string | null {
 export function projectRuntimeSessionDetails(
   session: RuntimeSessionForDetails | null | undefined
 ): ActiveSessionDetails {
+  const summary = session?.detail?.summary ?? null
+  if (session && knowsSeveralAgents(session)) {
+    return { summary, stats: undefined, model: undefined }
+  }
   return {
-    summary: session?.detail?.summary ?? null,
+    summary,
     stats: session?.sessionStats ?? session?.detail?.session_stats ?? null,
     // The live transcript names no model (neither its turns nor its session
     // view carry one), so the loaded conversation's turns are the source.
@@ -74,8 +81,8 @@ export function projectRuntimeSessionDetails(
  * from where they are kept current. The loaded detail's summary is a snapshot
  * of when the transcript was fetched, and nothing refreshes it as turns start
  * and end (a completed turn deliberately never refetches), so its `status` —
- * and its `title`, once renamed or auto-titled, or the source it runs on, once
- * moved — would stay what they were when the conversation was opened. The
+ * and its `title`, once renamed or auto-titled, or the agent and the source it
+ * runs on, once moved — would stay what they were when it was opened. The
  * workspace list and the tab follow the backend's status/upsert events. Returns
  * `summary` itself when nothing differs, so a caller comparing by identity sees
  * no change.
@@ -90,6 +97,11 @@ function withLiveColumns(
   const title = listed?.title ?? summary.title
   // A listed row that names no source is on the agent's own settings.
   const source = listed ? listed.agent_instance : summary.agent_instance
+  const current = { ...summary, status, title, agent_instance: source }
+  if (listed && listed.agent_type !== summary.agent_type) {
+    // The model was the other agent's.
+    return { ...current, agent_type: listed.agent_type, model: listed.model }
+  }
   if (
     status === summary.status &&
     title === summary.title &&
@@ -97,7 +109,7 @@ function withLiveColumns(
   ) {
     return summary
   }
-  return { ...summary, status, title, agent_instance: source }
+  return current
 }
 
 /**
@@ -142,6 +154,13 @@ export function resolveActiveSessionDetailsFromSnapshot(
     listed,
     tab?.status
   )
+  const loaded = snapshot.summary?.agent_type
+  if (
+    snapshot.stats === undefined ||
+    (loaded !== undefined && loaded !== summary?.agent_type)
+  ) {
+    return { summary, stats: undefined, model: undefined }
+  }
   return {
     summary,
     stats: snapshot.stats,

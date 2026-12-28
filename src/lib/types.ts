@@ -1071,10 +1071,23 @@ export type CanvasBoardChange =
 
 export const CANVAS_BOARD_CHANGED_EVENT = "canvas-board://changed"
 
+/** What one of the agents of a conversation used in it. */
+export interface AgentSessionStats {
+  agent_type: AgentType
+  /** Absent when its sessions don't say. */
+  stats?: SessionStats | null
+}
+
 export interface DbConversationDetail {
   summary: DbConversationSummary
   turns: MessageTurn[]
   session_stats?: SessionStats | null
+  /** `session_stats` by agent, in the order they came in. Absent while there
+   *  has been only one. */
+  agent_stats?: AgentSessionStats[]
+  /** The agent of each of `turns`. Absent when they are all the conversation's
+   *  own (`summary.agent_type`) and no other used anything. */
+  turn_agents?: AgentType[]
   /** See `ConversationDetail.transcript_watermark` (threaded through the DB
    *  fetch path from the same parser detail). */
   transcript_watermark?: number | null

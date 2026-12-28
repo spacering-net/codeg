@@ -30,7 +30,10 @@ import {
   useSourceRefusal,
 } from "@/components/chat/source-menu"
 import { useSourceNeeded } from "@/components/chat/source-needed"
-import { ConversationStopCard } from "@/components/chat/stop-card"
+import {
+  ConversationStopCard,
+  UnsettledMessageCard,
+} from "@/components/chat/stop-card"
 import { openTrustRequest } from "@/components/chat/trust-card"
 import {
   MessageListView,
@@ -1256,11 +1259,19 @@ export function CanvasConversationSurface({
     () => (
       <>
         {dbConversationId != null ? (
-          <ConversationStopCard
-            conversationId={dbConversationId}
-            agentType={agentType}
-            folderId={boundFolderId}
-          />
+          <>
+            <ConversationStopCard
+              conversationId={dbConversationId}
+              agentType={agentType}
+              folderId={boundFolderId}
+            />
+            <UnsettledMessageCard
+              conversationId={dbConversationId}
+              runtimeConversationId={effectiveConversationId}
+              agentType={agentType}
+              onPutBack={putUnsentBack}
+            />
+          </>
         ) : null}
         {needed.card}
         {trustNotice ?? (needed.onSendHeld ? null : readinessNotice)}
@@ -1280,6 +1291,7 @@ export function CanvasConversationSurface({
       boundFolderId,
       canSendAgain,
       dbConversationId,
+      effectiveConversationId,
       handleSend,
       needed.card,
       needed.onSendHeld,

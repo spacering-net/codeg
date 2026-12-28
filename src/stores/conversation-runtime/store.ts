@@ -27,6 +27,7 @@ import {
 import {
   applyAgentEvent,
   applyAgentEvents,
+  knowsSeveralAgents,
   prependPage,
   replaceItem,
   transcriptFromSnapshot,
@@ -144,6 +145,7 @@ function withTranscript(
     transcriptLoading: false,
     transcriptError: null,
   }
+  if (knowsSeveralAgents(session)) next.severalAgents = true
   if (optimisticTurns !== session.optimisticTurns) {
     next.optimisticTurns = optimisticTurns
     next.unsentOptimisticIds = session.unsentOptimisticIds?.filter((id) =>

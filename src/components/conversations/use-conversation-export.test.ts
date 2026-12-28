@@ -14,6 +14,7 @@ import type {
   TranscriptSnapshot,
   TurnSummary,
 } from "@/lib/agent-contract"
+import type { ExportConversationData } from "@/lib/export-conversation"
 import type { DbConversationDetail, MessageTurn } from "@/lib/types"
 import type { ConversationRuntimeSession } from "@/stores/conversation-runtime-store"
 
@@ -113,12 +114,16 @@ const cursor = (before: number): OlderCursor => ({
   prefix_hash: PREFIX_HASH,
 })
 
-async function exportedTurnsWhole(
+async function exported(
   runtimeId?: number
-): Promise<MessageTurn[] | undefined> {
+): Promise<ExportConversationData | undefined> {
   const { result } = renderHook(() => useConversationExport(ROW_ID, runtimeId))
   await act(() => result.current.exportMarkdown())
-  return h.exportAsMarkdown.mock.calls[0]?.[0].turns
+  return h.exportAsMarkdown.mock.calls[0]?.[0]
+}
+
+async function exportedTurnsWhole(runtimeId?: number) {
+  return (await exported(runtimeId))?.turns
 }
 
 async function exportedTurns(runtimeId?: number) {
@@ -170,6 +175,15 @@ describe("useConversationExport: a conversation a connection follows", () => {
       userItem("u1", "t1", "u1"),
       replyItem("r1", "t1", "r1", "completed"),
     ],
+  }
+  const SWITCHED: Item = {
+    id: "m1",
+    status: "completed",
+    type: "segment_boundary",
+    from_instance: "claude_code",
+    to_instance: "codex",
+    method: "fresh_with_handoff",
+    reason: "manual",
   }
 
   beforeEach(() => {
@@ -249,6 +263,69 @@ describe("useConversationExport: a conversation a connection follows", () => {
       { id: "u3" },
       { id: "c3", model: "m-1, m-2", duration_ms: 2000 },
     ])
+  })
+
+  it("exports each message with the agent that was there for it", async () => {
+    h.getTranscriptPage.mockImplementation(
+      async (_: string, at: OlderCursor): Promise<TranscriptPage> =>
+        at.before === 2
+          ? { ...PAGE_2, items: [SWITCHED, ...(PAGE_2.items ?? [])] }
+          : PAGE_1
+    )
+    h.getTranscriptSnapshot.mockResolvedValue({
+      ...SNAPSHOT,
+      session: { instance: "codex" },
+    })
+    // The detail in the store is from before.
+    h.sessions.set(ROW_ID, followedSession())
+    const now = {
+      summary: { id: ROW_ID, agent_type: "codex" },
+      session_stats: { total_duration_ms: 7 },
+      agent_stats: [{ agent_type: "claude_code" }, { agent_type: "codex" }],
+    }
+    h.getFolderConversation.mockResolvedValue(now)
+
+    const data = await exported()
+    expect(h.getFolderConversation).toHaveBeenCalledExactlyOnceWith(ROW_ID, {
+      tailTurns: 1,
+    })
+    expect(data).toMatchObject({
+      summary: now.summary,
+      sessionStats: now.session_stats,
+      agentStats: now.agent_stats,
+    })
+    expect(data?.turns.map((t, i) => [t.id, data.turnAgents?.[i]])).toEqual([
+      ["u1", "claude_code"],
+      ["r1", "claude_code"],
+      ["u2", "codex"],
+      ["c2", "codex"],
+      ["u3", "codex"],
+      ["c3", "codex"],
+    ])
+  })
+
+  it("names the agent that said it all when another took over at the end", async () => {
+    h.getTranscriptSnapshot.mockResolvedValue({
+      ...SNAPSHOT,
+      items: [...(SNAPSHOT.items ?? []), SWITCHED],
+      session: { instance: "codex" },
+    })
+    h.sessions.set(ROW_ID, followedSession())
+
+    const data = await exported()
+    expect(data?.turns).toHaveLength(WHOLE.length)
+    expect(new Set(data?.turnAgents)).toEqual(new Set(["claude_code"]))
+  })
+
+  it("names no agents while there was only one, and reads nothing for it", async () => {
+    const loaded = followedSession()
+    h.sessions.set(ROW_ID, loaded)
+
+    const data = await exported()
+    expect(data?.turns).toHaveLength(WHOLE.length)
+    expect(data?.turnAgents).toBeUndefined()
+    expect(data?.summary).toBe(loaded.detail?.summary)
+    expect(h.getFolderConversation).not.toHaveBeenCalled()
   })
 
   it("exports the conversation without them when they can't be read", async () => {
@@ -335,6 +412,23 @@ describe("useConversationExport: a conversation no connection follows", () => {
     expect(await exportedTurns()).toEqual(["u1", "r1", "u2", "r2"])
     expect(h.getFolderConversation).toHaveBeenCalledWith(ROW_ID)
     expect(h.getTranscriptSnapshot).not.toHaveBeenCalled()
+  })
+
+  it("exports the agents the record names", async () => {
+    const several = {
+      turn_agents: ["claude_code", "claude_code", "codex", "codex"],
+      agent_stats: [{ agent_type: "claude_code" }, { agent_type: "codex" }],
+    } satisfies Partial<DbConversationDetail>
+    h.getFolderConversation.mockResolvedValue({
+      ...detailOf("u1", "r1", "u2", "r2"),
+      ...several,
+    })
+    h.sessions.set(ROW_ID, sessionOf({ detail: detailOf("u1", "r1") }))
+
+    expect(await exported()).toMatchObject({
+      turnAgents: several.turn_agents,
+      agentStats: several.agent_stats,
+    })
   })
 
   it("fails rather than export an empty file for a part of a chat", async () => {

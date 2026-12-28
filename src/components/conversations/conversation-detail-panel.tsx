@@ -97,7 +97,10 @@ import {
   useComposerSource,
   useSourceRefusal,
 } from "@/components/chat/source-menu"
-import { ConversationStopCard } from "@/components/chat/stop-card"
+import {
+  ConversationStopCard,
+  UnsettledMessageCard,
+} from "@/components/chat/stop-card"
 import { openTrustRequest } from "@/components/chat/trust-card"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { AgentGuide } from "@/components/agents/agent-guide"
@@ -2577,11 +2580,19 @@ export const ConversationTabView = memo(function ConversationTabView({
     () => (
       <>
         {dbConversationId !== null ? (
-          <ConversationStopCard
-            conversationId={dbConversationId}
-            agentType={selectedAgent}
-            folderId={sourceFolderId}
-          />
+          <>
+            <ConversationStopCard
+              conversationId={dbConversationId}
+              agentType={selectedAgent}
+              folderId={sourceFolderId}
+            />
+            <UnsettledMessageCard
+              conversationId={dbConversationId}
+              runtimeConversationId={effectiveConversationId}
+              agentType={agentType}
+              onPutBack={handBackToComposer}
+            />
+          </>
         ) : null}
         {needed.card}
         {trustNotice ?? (needed.onSendHeld ? null : readinessNotice)}
@@ -2595,7 +2606,9 @@ export const ConversationTabView = memo(function ConversationTabView({
       </>
     ),
     [
+      agentType,
       canSendAgain,
+      effectiveConversationId,
       handBackToComposer,
       handleSendAgain,
       dbConversationId,

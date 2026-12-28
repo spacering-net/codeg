@@ -601,9 +601,21 @@ describe("picking another agent", () => {
   it("keeps the user's word on a message nobody knows the fate of", async () => {
     reads.mockResolvedValue(on("codex", { unsettled: "pi" }))
     await shown()
-    vi.mocked(settleAgentSwitch).mockResolvedValue(on("pi"))
-    await act(() => settleConversationAgent(5, true))
+    vi.mocked(settleAgentSwitch).mockResolvedValue({ source: on("pi") })
+    expect(await act(() => settleConversationAgent(5, true))).toBeNull()
     expect(settleAgentSwitch).toHaveBeenCalledWith(5, true)
+    expect(held()).toEqual(on("pi"))
+  })
+
+  it("has the message for the one who took it back", async () => {
+    reads.mockResolvedValue(on("codex", { unsettled: "codex" }))
+    await shown()
+    const message = { id: "op-1", text: "fix it" }
+    vi.mocked(settleAgentSwitch).mockResolvedValue({
+      source: on("pi"),
+      message,
+    })
+    expect(await act(() => settleConversationAgent(5, false))).toEqual(message)
     expect(held()).toEqual(on("pi"))
   })
 

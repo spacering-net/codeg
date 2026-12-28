@@ -1129,6 +1129,18 @@ fn output_of(detail: &DbConversationDetail) -> (Vec<u64>, Option<u64>) {
     )
 }
 
+/// The output tokens of each agent of a conversation of several.
+fn output_by_agent(detail: &DbConversationDetail) -> Vec<(AgentType, u64)> {
+    detail
+        .agent_stats
+        .iter()
+        .map(|of| {
+            let usage = of.stats.as_ref().expect("stats").total_usage.as_ref();
+            (of.agent_type, usage.expect("its usage").output_tokens)
+        })
+        .collect()
+}
+
 /// `A:x → Fresh B:y` (move 1), committed.
 async fn move_afresh(db: &AppDatabase, id: i32, stores: (&Path, &Path)) {
     record_move(
@@ -1245,6 +1257,8 @@ async fn a_moved_conversation_counts_every_segment() {
         (vec![1000, 1000, 10, 10, 10], Some(2030))
     );
     assert!(!detail.incomplete);
+    assert!(detail.agent_stats.is_empty(), "it has been on one agent");
+    assert!(detail.turn_agents.is_empty());
     let ids: HashSet<&str> = detail.turns.iter().map(|turn| turn.id.as_str()).collect();
     assert_eq!(ids.len(), 10, "each turn has an id of its own");
     let models: Vec<&str> = detail
@@ -1588,6 +1602,14 @@ async fn a_conversation_of_several_agents_gives_every_turn_once() {
     let total = output.iter().sum();
     assert_eq!(output.len(), 7);
     assert_eq!(output_of(&read.detail), (output, Some(total)));
+    assert_eq!(
+        output_by_agent(&read.detail),
+        [
+            (AgentType::ClaudeCode, 300),
+            (AgentType::Codex, codex.output().iter().sum::<u64>()),
+            (AgentType::Pi, pi.output().iter().sum::<u64>()),
+        ]
+    );
     let ids: HashSet<&str> = read
         .detail
         .turns
@@ -1597,6 +1619,7 @@ async fn a_conversation_of_several_agents_gives_every_turn_once() {
     assert_eq!(ids.len(), read.detail.turns.len(), "a turn's id twice");
     let mut agents = read.agents.clone();
     assert_eq!(agents.len(), read.detail.turns.len());
+    assert_eq!(agents, read.detail.turn_agents);
     agents.dedup();
     let claude = AgentType::ClaudeCode;
     assert_eq!(
@@ -1625,6 +1648,62 @@ async fn a_conversation_of_several_agents_gives_every_turn_once() {
     let counted = replies.iter().filter_map(|reply| reply.usage.as_ref());
     let counted: u64 = counted.map(|usage| usage.output_tokens).sum();
     assert_eq!(counted, total);
+}
+
+/// Pi went on with a session that shows no turn yet: what warming its cache
+/// used is Pi's, and the turns are Claude Code's all the same.
+#[tokio::test]
+async fn an_agent_without_a_turn_counts_for_what_it_used() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let data_dir = homes.path().join("data");
+    let (store, sessions) = (homes.path().join("claude"), homes.path().join("pi"));
+    write_session(&store, "x", &counted_turns("x", 2, 100));
+    std::fs::create_dir_all(&sessions).expect("sessions dir");
+    let write_pi = |records: &[Value]| {
+        let header = json!({"type": "session", "version": 3, "id": "p", "timestamp": stamp(100),
+                            "cwd": "/Users/test/proj"});
+        let records = std::iter::once(&header).chain(records);
+        let lines: Vec<String> = records.map(Value::to_string).collect();
+        std::fs::write(sessions.join("p.jsonl"), lines.join("\n") + "\n")
+            .expect("write session");
+    };
+    let warmed = json!({"type": "usage", "id": "w1", "parentId": null, "timestamp": stamp(101),
+                        "usage": {"input": 5, "output": 40, "cacheRead": 0, "cacheWrite": 0,
+                                  "totalTokens": 45}});
+    write_pi(&[warmed]);
+    let claude = claude_on_x(&store);
+    let pi = OneAgent::new(
+        "pi",
+        "p",
+        &[
+            ("PI_CODING_AGENT_DIR", &sessions),
+            ("PI_CODING_AGENT_SESSION_DIR", &sessions),
+        ],
+    );
+    let db = fresh_in_memory_db().await;
+    let (id, _) = moved_conversation(&db, "p", "pi").await;
+    let row = conversation::ActiveModel {
+        id: Set(id),
+        agent_type: Set("pi".to_owned()),
+        ..Default::default()
+    };
+    row.update(&db.conn).await.expect("set the agent");
+    switch(&db, id, 1, (&claude, &pi), ("s0:claude:x:a:xa2:0", None)).await;
+
+    let detail = detail_at(&db, &data_dir, id).await;
+    assert_eq!(output_of(&detail), (vec![100, 100], Some(240)));
+    assert_eq!(
+        output_by_agent(&detail),
+        [(AgentType::ClaudeCode, 200), (AgentType::Pi, 40)]
+    );
+    assert_eq!(detail.turn_agents, [AgentType::ClaudeCode; 4]);
+
+    // Nothing used there: no numbers of its own, and no turn that is Pi's.
+    write_pi(&[]);
+    let detail = detail_at(&db, &data_dir, id).await;
+    assert_eq!(output_of(&detail), (vec![100, 100], Some(200)));
+    assert!(detail.agent_stats.is_empty());
+    assert_eq!(detail.turn_agents, [AgentType::ClaudeCode; 4]);
 }
 
 /// The connection the last move opened reads the history before the move

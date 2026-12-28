@@ -150,6 +150,7 @@ vi.mock("@/lib/api/conversation-stop", () => ({
 // What they say and do is tested beside them.
 vi.mock("@/components/chat/stop-card", () => ({
   ConversationStopCard: () => null,
+  UnsettledMessageCard: () => null,
 }))
 const needed = vi.hoisted(() => ({
   options: null as { enabled: boolean; ready: boolean } | null,

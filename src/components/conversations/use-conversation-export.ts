@@ -35,6 +35,11 @@ import {
   type ClientTranscript,
   type ConversationRuntimeSession,
 } from "@/stores/conversation-runtime-store"
+import {
+  agentOf,
+  hadSeveralAgents,
+  sessionsOf,
+} from "@/stores/conversation-runtime/transcript"
 
 /** Whether a conversation has a transcript to export: a loaded detail, or a
  *  transcript with something in it (a draft-started tab never loads a
@@ -185,8 +190,27 @@ export function useConversationExport(
       )
       if (turns.length === 0) throw new Error("The transcript is empty")
       // The row for its summary and stats; the turns are the transcript's.
-      const row =
-        session.detail ?? (await getFolderConversation(rowId, { tailTurns: 1 }))
+      const readRow = () => getFolderConversation(rowId, { tailTurns: 1 })
+      if (hadSeveralAgents(transcript.items)) {
+        // What was loaded may be from before another agent took over.
+        const row = await readRow()
+        // The line a switch draws has nothing to say as a turn.
+        const said = turns.filter(
+          (turn) => turn.role !== "system" || turn.blocks.length > 0
+        )
+        const sessions = sessionsOf(transcript)
+        return {
+          summary: row.summary,
+          turns: said,
+          sessionStats: row.session_stats,
+          turnAgents: said.map(
+            (turn) => agentOf(sessions, turn.id) ?? row.summary.agent_type
+          ),
+          agentStats: row.agent_stats,
+          labels: exportLabels,
+        }
+      }
+      const row = session.detail ?? (await readRow())
       return {
         summary: row.summary,
         turns,
@@ -206,6 +230,8 @@ export function useConversationExport(
       summary: detail.summary,
       turns: detail.turns,
       sessionStats: detail.session_stats,
+      turnAgents: detail.turn_agents,
+      agentStats: detail.agent_stats,
       labels: exportLabels,
     }
   }, [

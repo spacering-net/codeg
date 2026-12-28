@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { Check, Copy, Loader2 } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import type {
+  AgentSessionStats,
   AgentType,
   ConversationStatus,
   DbConversationSummary,
@@ -41,8 +42,9 @@ interface SessionDetailsContentProps {
    * Pre-loaded session stats. When a value (or `null`) is passed the content
    * trusts it and renders without a fetch — the detail panel reads it
    * straight from the live runtime session. When `undefined` (the
-   * sidebar card, which only holds the summary) it fetches the conversation
-   * detail while `active` to fill in token usage.
+   * sidebar card, which only holds the summary, or a conversation that had
+   * several agents) it fetches the conversation detail while `active` to fill
+   * in token usage, each agent's included.
    */
   stats?: SessionStats | null
   /**
@@ -675,6 +677,70 @@ export function DraftSessionDetailsCard({
   )
 }
 
+function totalTokensOf(stats: SessionStats | null | undefined): number | null {
+  const usage = stats?.total_usage
+  return (
+    stats?.total_tokens ??
+    (usage
+      ? usage.input_tokens +
+        usage.output_tokens +
+        usage.cache_creation_input_tokens +
+        usage.cache_read_input_tokens
+      : null)
+  )
+}
+
+/** What each agent of a conversation used in it, a row each. */
+function AgentUsageTable({ agents }: { agents: AgentSessionStats[] }) {
+  const t = useTranslations("Folder.sessionDetails")
+  const count = (tokens: number | null | undefined) =>
+    tokens == null ? t("none") : formatTokenCount(tokens)
+  const heading = "ps-4 pb-1 text-end font-normal"
+  const number = "ps-4 py-0.5 text-end font-mono tabular-nums"
+  return (
+    <table className="w-full">
+      <thead>
+        <tr className="text-xs text-muted-foreground">
+          <th scope="col" className="pb-1 text-start font-normal">
+            {t("agent")}
+          </th>
+          <th scope="col" className={heading}>
+            {t("totalTokens")}
+          </th>
+          <th scope="col" className={heading}>
+            {t("inputTokens")}
+          </th>
+          <th scope="col" className={heading}>
+            {t("outputTokens")}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {agents.map(({ agent_type: agent, stats }) => (
+          <tr key={agent}>
+            {/* No wider than what the numbers leave: a long name is cut. */}
+            <th scope="row" className="w-full max-w-0 text-start font-normal">
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden="true" className="inline-flex shrink-0">
+                  <AgentIcon agentType={agent} className="h-3.5 w-3.5" />
+                </span>
+                <span className="truncate">{getAgentLabel(agent)}</span>
+              </span>
+            </th>
+            <td className={number}>{count(totalTokensOf(stats))}</td>
+            <td className={number}>
+              {count(stats?.total_usage?.input_tokens)}
+            </td>
+            <td className={number}>
+              {count(stats?.total_usage?.output_tokens)}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
 /**
  * The presentational body of the Session Details dialog — the conversation's
  * identity, identifiers, token usage, and timestamps. Kept apart from the
@@ -704,6 +770,7 @@ export function SessionDetailsContent({
         ok: true
         summary: DbConversationSummary
         stats: SessionStats | null
+        agentStats: AgentSessionStats[] | null
         model: string | null
       }
     | { id: number; ok: false }
@@ -728,9 +795,18 @@ export function SessionDetailsContent({
             ok: true,
             summary: detail.summary,
             stats: detail.session_stats ?? null,
+            agentStats: detail.agent_stats ?? null,
             // The summary column is usually empty for live sessions; fall back
-            // to the model recorded on the parsed turns.
-            model: detail.summary.model ?? pickModelFromTurns(detail.turns),
+            // to the model recorded on the parsed turns, those of its agent.
+            model:
+              detail.summary.model ??
+              pickModelFromTurns(
+                detail.turns.filter(
+                  (_turn, at) =>
+                    !detail.turn_agents ||
+                    detail.turn_agents[at] === detail.summary.agent_type
+                )
+              ),
           })
       })
       .catch(() => {
@@ -746,6 +822,8 @@ export function SessionDetailsContent({
   const summary = result?.ok ? result.summary : summaryProp
   const stats =
     statsProp !== undefined ? statsProp : result?.ok ? result.stats : null
+  const agentStats =
+    statsProp === undefined && result?.ok ? result.agentStats : null
   const statsError = statsProp === undefined && result?.ok === false
   const loadingStats = active && statsProp === undefined && result == null
   // Model mirrors the stats contract: trust a caller-supplied value, otherwise
@@ -774,14 +852,7 @@ export function SessionDetailsContent({
   }
 
   const usage = stats?.total_usage ?? null
-  const totalTokens =
-    stats?.total_tokens ??
-    (usage
-      ? usage.input_tokens +
-        usage.output_tokens +
-        usage.cache_creation_input_tokens +
-        usage.cache_read_input_tokens
-      : null)
+  const totalTokens = totalTokensOf(stats)
   const ctxUsed = stats?.context_window_used_tokens ?? null
   const ctxMax = stats?.context_window_max_tokens ?? null
   // Compute the percentage the same way the bottom status bar does (trust the
@@ -927,6 +998,9 @@ export function SessionDetailsContent({
           </dl>
         ) : (
           <div className="text-muted-foreground">{t("noStats")}</div>
+        )}
+        {hasTokenInfo && agentStats && agentStats.length > 0 && (
+          <AgentUsageTable agents={agentStats} />
         )}
       </section>
 

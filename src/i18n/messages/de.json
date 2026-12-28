@@ -15529,7 +15529,8 @@
         "removed": "{name} wurde entfernt",
         "not_in_this_folder": "Dieser Ordner verwendet {name} nicht",
         "other": "{name} war nicht nutzbar"
-      }
+      },
+      "named": "{agent} ({source})"
     }
   },
   "Voice": {
@@ -16224,6 +16225,14 @@
       "model": "mit {model}",
       "paid": "Abrechnung nach Nutzung",
       "modelPaid": "mit {model}, Abrechnung nach Nutzung"
+    },
+    "otherAgent": "Anderer Agent",
+    "withOtherAgent": "Mit einem anderen Agenten weitermachen",
+    "unsettled": {
+      "title": "Keine Antwort, ob {agent} diese Nachricht erhalten hat",
+      "detail": "Mit {agent} geht die Unterhaltung dort weiter, und die Nachricht wird nicht erneut gesendet. Zurück bei {before} steht die Nachricht wieder im Eingabefeld.",
+      "stay": "Bei {agent} bleiben",
+      "back": "Zurück zu {agent}"
     }
   },
   "SourceNeeded": {

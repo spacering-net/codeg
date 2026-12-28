@@ -25,11 +25,16 @@ import {
 } from "@/lib/agent-contract"
 import {
   accountLeftWith,
+  agentOf,
   applyAgentEvent,
   applyAgentEvents,
+  hadSeveralAgents,
+  lastOutOfReach,
   prependPage,
   replaceItem,
   runningTurnOf,
+  sessionsOf,
+  sessionStartsOf,
   transcriptFromSnapshot,
   turnOfItem,
   type ClientTranscript,
@@ -1341,22 +1346,22 @@ describe("contract fixtures", () => {
   })
 })
 
-describe("accountLeftWith", () => {
-  const move = (
-    id: string,
-    method: MoveMethod,
-    from: string,
-    to: string
-  ): Item => ({
-    id,
-    status: "completed",
-    type: "segment_boundary",
-    from_instance: from,
-    to_instance: to,
-    method,
-    reason: "manual",
-  })
+const move = (
+  id: string,
+  method: MoveMethod,
+  from: string,
+  to: string
+): Item => ({
+  id,
+  status: "completed",
+  type: "segment_boundary",
+  from_instance: from,
+  to_instance: to,
+  method,
+  reason: "manual",
+})
 
+describe("accountLeftWith", () => {
   it("is the source a session was on when another one took over", () => {
     const t = transcriptFromSnapshot(
       {
@@ -1377,12 +1382,181 @@ describe("accountLeftWith", () => {
       null
     )
     // The first move took the session along, so it was left on `codex@b`.
-    expect(accountLeftWith(t, "c1")).toBe("codex@b")
-    expect(accountLeftWith(t, "c2")).toBe("codex@b")
-    expect(accountLeftWith(t, "c3")).toBe("codex@c")
+    expect(accountLeftWith(sessionsOf(t), "c1")).toBe("codex@b")
+    expect(accountLeftWith(sessionsOf(t), "c2")).toBe("codex@b")
+    expect(accountLeftWith(sessionsOf(t), "c3")).toBe("codex@c")
     // In the session it runs now.
-    expect(accountLeftWith(t, "c4")).toBeNull()
-    expect(accountLeftWith(t, "c5")).toBeNull()
-    expect(accountLeftWith(t, "not loaded")).toBeNull()
+    expect(accountLeftWith(sessionsOf(t), "c4")).toBeNull()
+    expect(accountLeftWith(sessionsOf(t), "c5")).toBeNull()
+    expect(accountLeftWith(sessionsOf(t), "not loaded")).toBeNull()
   })
+})
+
+describe("agentOf", () => {
+  const items = [
+    toolCall("c1"),
+    move("m1", "resume_in_group", "claude_code", "claude_code@work"),
+    toolCall("c2"),
+    move("m2", "fresh_with_handoff", "claude_code@work", "codex"),
+    toolCall("c3"),
+    move("m3", "resume_with_handoff", "codex", "claude_code@home"),
+    toolCall("c4"),
+  ]
+  const transcript = (instance?: string) =>
+    transcriptFromSnapshot({ seq: 1, session: { instance }, items }, null)
+
+  it("is the one of the session an item is in", () => {
+    const t = transcript("claude_code@home")
+    expect(items.map((item) => agentOf(sessionsOf(t), item.id))).toEqual([
+      "claude_code",
+      "claude_code",
+      "claude_code",
+      // A boundary goes with what comes after it.
+      "codex",
+      "codex",
+      "claude_code",
+      "claude_code",
+    ])
+    // On its way: it goes to the session the conversation is in.
+    expect(agentOf(sessionsOf(t), "not loaded")).toBe("claude_code")
+  })
+
+  it("is not known of a current session that names none", () => {
+    const t = transcript()
+    expect(agentOf(sessionsOf(t), "c4")).toBeNull()
+    expect(agentOf(sessionsOf(t), "c3")).toBe("codex")
+  })
+
+  it("follows what is said later", () => {
+    const t = transcriptFromSnapshot(
+      { seq: 1, session: { instance: "claude_code" }, items: [toolCall("c1")] },
+      "conn"
+    )
+    expect(agentOf(sessionsOf(t), "c1")).toBe("claude_code")
+    expect(hadSeveralAgents(t.items)).toBe(false)
+    const moved = {
+      ...run(
+        [upsert(move("m1", "fresh_with_handoff", "claude_code", "codex"))],
+        t
+      ),
+      session: { instance: "codex" },
+    }
+    expect(agentOf(sessionsOf(moved), "c1")).toBe("claude_code")
+    expect(agentOf(sessionsOf(moved), "m1")).toBe("codex")
+    expect(hadSeveralAgents(moved.items)).toBe(true)
+  })
+
+  it("is one all along for a conversation that changes its source", () => {
+    const { items } = run([
+      upsert(move("m1", "fresh_with_handoff", "claude_code", "claude_code@b")),
+    ])
+    expect(hadSeveralAgents(items)).toBe(false)
+  })
+})
+
+describe("sessionStartsOf", () => {
+  const first = run([
+    upsert(toolCall("c1")),
+    upsert(move("m1", "fresh_with_handoff", "claude_code", "codex")),
+    upsert(text("a1", "t2", "in_progress", "Do")),
+  ])
+
+  it("stays the same while none is added", () => {
+    const starts = sessionStartsOf(first.items)
+    expect(starts).toEqual([
+      { at: 1, from: "claude_code", to: "codex", method: "fresh_with_handoff" },
+    ])
+    const later = run(
+      [delta("a1", "text", 2, "ne."), upsert(toolCall("c2"))],
+      first
+    )
+    expect(later.items).not.toBe(first.items)
+    expect(sessionStartsOf(later.items)).toBe(starts)
+  })
+
+  it("has one that comes in, and none that is gone", () => {
+    expect(sessionStartsOf(first.items)).toHaveLength(1)
+    const moved = run(
+      [upsert(move("m2", "resume_with_handoff", "codex", "claude_code"))],
+      first
+    )
+    expect(sessionStartsOf(moved.items).map(({ at }) => at)).toEqual([1, 3])
+    const cut = run([truncate("m2")], moved)
+    expect(sessionStartsOf(cut.items).map(({ at }) => at)).toEqual([1])
+  })
+})
+
+describe("lastOutOfReach", () => {
+  const OLDER = { before: 4, prefix_hash: "0" }
+  /** A message as the agent's own history has it, the handoff before it. */
+  const told = (id: string): Item => ({
+    id,
+    status: "completed",
+    type: "user_message",
+    source: "prompt",
+    content: [
+      {
+        type: "text",
+        text: "This conversation continues from an earlier session (with another agent: Codex). This is a record.\n[end of the earlier conversation]\n\nGo on",
+      },
+    ],
+  })
+  const back = move("s2:move:2", "resume_with_handoff", "codex", "claude_code")
+  const reach = (items: Item[], older: typeof OLDER | null = null) =>
+    items[lastOutOfReach({ items, older })]?.id ?? null
+
+  it("is nothing in a conversation of one session", () => {
+    const items = [user("s0:u1", "t1", "op-1"), user("s0:u2", "t2", "op-2")]
+    expect(reach(items)).toBeNull()
+    expect(reach(items, OLDER)).toBeNull()
+  })
+
+  it("is the message with the handoff in the agent's history", () => {
+    const items = [
+      user("s1:u1", "t1"),
+      back,
+      user("s2:u2", "t2"),
+      told("s2:u3"),
+      user("s2:u4", "t4"),
+      user("s2:u5", "t5", "op-5"),
+    ]
+    // `s2:u2` was typed in a terminal while Codex had the conversation.
+    expect(reach(items)).toBe("s2:u3")
+    // The switch is before what is loaded, then the message is, too.
+    expect(reach(items.slice(2), OLDER)).toBe("s2:u3")
+    expect(reach(items.slice(4), OLDER)).toBeNull()
+  })
+
+  it("is the first message sent from here while it is live", () => {
+    const items = [
+      user("s1:u1", "t1", "op-1"),
+      back,
+      user("s2:u2", "t2"),
+      user("s2:u3", "t3", "op-3"),
+      user("s2:u4", "t4", "op-4"),
+    ]
+    expect(reach(items)).toBe("s2:u3")
+    expect(reach(items.slice(3), OLDER)).toBe("s2:u3")
+  })
+
+  it("is all there is until that message comes", () => {
+    const items = [user("s1:u1", "t1", "op-1"), back, user("s2:u2", "t2")]
+    expect(reach(items)).toBe("s2:u2")
+  })
+
+  it.each(["fresh_with_history", "fresh_with_handoff"] as const)(
+    "is the first message of a new session, told or not (%s)",
+    (method) => {
+      const items = [
+        user("s0:u1", "t1", "op-1"),
+        move("s2:move:2", method, "claude_code", "codex"),
+      ]
+      expect(reach(items)).toBe("s2:move:2")
+      // Read back, with nothing on it that says so; then one more is sent.
+      items.push(user("s2:u2", "t2"), user("s2:u3", "t3"))
+      expect(reach(items)).toBe("s2:u2")
+      items.push(user("s2:u4", "t4", "op-4"))
+      expect(reach(items)).toBe("s2:u2")
+    }
+  )
 })

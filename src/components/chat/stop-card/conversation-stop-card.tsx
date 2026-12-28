@@ -1,22 +1,31 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { useSourceName } from "@/components/agents/source-picker"
-import { needsModel, SourceModelDialog } from "@/components/chat/source-menu"
+import {
+  needsModel,
+  SourceModelDialog,
+  useConversationAgents,
+} from "@/components/chat/source-menu"
 import { billingOf } from "@/components/settings/agents/sources/source-view"
-import type {
-  AgentInstanceId,
-  SourceSummary,
-  StopAction,
-  StopAnswered,
+import {
+  parseAgentInstanceId,
+  type AgentInstanceId,
+  type SourceSummary,
+  type StopAction,
+  type StopAnswered,
 } from "@/lib/agent-contract"
 import { toErrorMessage } from "@/lib/app-error"
+import { getAgentLabel } from "@/lib/custom-agents"
 import { findSource } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
-import { useConversationSource } from "@/stores/conversation-source-store"
+import {
+  useConversationSource,
+  type AgentPicked,
+} from "@/stores/conversation-source-store"
 import {
   answerConversationStop,
   useConversationStop,
@@ -24,8 +33,14 @@ import {
 } from "@/stores/conversation-stops-store"
 import { useSources, useSourcesStore } from "@/stores/sources-store"
 
+import type { ReadyAgent } from "./agent-options"
 import { useSourceFixes } from "./source-fixes"
-import { StopCard, type StopChoice, type StopFix } from "./stop-card"
+import {
+  NOTHING_TICKED,
+  StopCard,
+  type StopChoice,
+  type StopFix,
+} from "./stop-card"
 import { switchOptionOf } from "./switch-option"
 
 /**
@@ -37,17 +52,30 @@ export function ConversationStopCard({
   conversationId,
   agentType,
   folderId,
+  onAskMode,
 }: {
   conversationId: number
   agentType: AgentType
   folderId: number | null
+  /** Has the user pick the mode another agent starts in, where the settings
+   *  of the next message are. Without it, those that need one aren't
+   *  offered. */
+  onAskMode?: (agent: AgentType) => void
 }) {
   const t = useTranslations("StopCard")
+  const tMenu = useTranslations("SourceMenu")
   const nameOf = useSourceName()
-  const { kinds } = useSources(agentType)
   const stop = useConversationStop(conversationId)
+  const kind = (stop && parseAgentInstanceId(stop.instance)?.kind) ?? agentType
+  const { kinds } = useSources(kind)
   const gone = useConversationSource(conversationId)?.gone
-  const fixes = useSourceFixes(agentType)
+  const fixes = useSourceFixes(kind)
+  const { options, readOptions, pending, pick, takeBack } =
+    useConversationAgents(conversationId, agentType)
+  const attemptId = stop?.attempt_id
+  useEffect(() => {
+    if (attemptId !== undefined) readOptions()
+  }, [attemptId, readOptions])
   const [answering, setAnswering] = useState<StopAction | null>(null)
   /** Of the attempt it was said about: the next stop is another matter. */
   const [failed, setFailed] = useState<{ of: string; why: string } | null>(null)
@@ -146,6 +174,67 @@ export function ConversationStopCard({
     )
   }
 
+  const ready = (options?.agents ?? []).flatMap((option): ReadyAgent[] => {
+    const { agent, instance } = option
+    if (!instance || (option.asks_mode && !onAskMode)) return []
+    // What the user picked for it counts.
+    const picked = pending?.agent === agent ? pending : null
+    return [
+      {
+        ...option,
+        instance: picked?.instance ?? instance,
+        model: picked?.model ?? option.model,
+      },
+    ]
+  })
+  const picked = ready.find(({ agent }) => agent === pending?.agent) ?? null
+
+  const whyNot = (
+    how: Exclude<AgentPicked, { type: "picked" | "replaced" }>,
+    agent: AgentType
+  ) => {
+    switch (how.type) {
+      case "busy":
+        return t("detail.tasksFirst", { count: how.tasks.length })
+      case "not_ready":
+        return tMenu("failed", { name: getAgentLabel(agent) })
+      case "failed":
+        return toErrorMessage(how.error)
+    }
+  }
+
+  /** Goes on with another agent, as the user set it where they did. */
+  const goOnWithAgent = async (of: string, option: ReadyAgent) => {
+    const { agent, instance: to } = option
+    const set = option === picked ? pending : null
+    const { mode, unlisted_ok: agreed } = set?.start ?? {}
+    if (option.asks_mode && !mode && !agreed) {
+      setFailed(null)
+      if (!set) {
+        const how = await pick({ agent, instance: to })
+        if (how.type === "replaced") return
+        if (how.type !== "picked") {
+          setFailed({ of, why: whyNot(how, agent) })
+          return
+        }
+      }
+      onAskMode?.(agent)
+      return
+    }
+    // One picked before would take the next message on from there.
+    if (pending && !set) await takeBack()
+    await answer(
+      of,
+      {
+        type: "switch",
+        to,
+        ...(set?.model ? { model: set.model } : {}),
+        ...(set?.start ? { start: set.start } : {}),
+      },
+      NOTHING_TICKED
+    )
+  }
+
   const fix = (what: StopFix, choice: StopChoice) => {
     if (!stop) return
     const of = stop.attempt_id
@@ -181,7 +270,7 @@ export function ConversationStopCard({
       {stop ? (
         <StopCard
           key={stop.attempt_id}
-          kind={agentType}
+          kind={kind}
           stop={stop}
           // There is no waiting for one that is gone, or trying it again.
           reason={gone ?? stop.reason}
@@ -190,6 +279,12 @@ export function ConversationStopCard({
           front={front?.of === stop.attempt_id ? front.to : null}
           fixing={fixes.busy}
           error={failed?.of === stop.attempt_id ? failed.why : null}
+          agents={{
+            ready: ready.filter((option) => option !== picked),
+            picked,
+            onOpen: readOptions,
+            onPick: (option) => void goOnWithAgent(stop.attempt_id, option),
+          }}
           onAnswer={(action, choice) =>
             void answer(stop.attempt_id, action, choice)
           }

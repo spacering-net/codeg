@@ -35,9 +35,11 @@ const nothingRemembered = () => null
  *
  * The reference changes only when one of those lists does, never per render: a
  * new value re-renders every user message on screen.
+ *
+ * With no agent nothing is looked up, and nothing known.
  */
 export function useTranscriptKnownInvocations(
-  agentType: AgentType,
+  agentType: AgentType | null,
   availableCommands: readonly AvailableCommandInfo[] | null | undefined,
   workspacePath: string | null
 ): KnownInvocations {
@@ -48,7 +50,9 @@ export function useTranscriptKnownInvocations(
   const advertised = availableCommands != null
   const getRemembered = useCallback(
     () =>
-      advertised ? null : getLastAdvertisedCommands(agentType, workspacePath),
+      advertised || agentType === null
+        ? null
+        : getLastAdvertisedCommands(agentType, workspacePath),
     [advertised, agentType, workspacePath]
   )
   const remembered = useSyncExternalStore(

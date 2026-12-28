@@ -243,11 +243,11 @@ export function SubagentSessionDialog({
     [indexDelegationStatus, messages]
   )
 
-  // The sub-agents it started in turn are kept where it is.
+  // The sub-agents it started in turn are its agent's, and kept where it is.
   const thread = useTurnAgent()
   const childThread = useMemo(
-    () => ({ ...thread, accountOf: () => instance ?? null }),
-    [thread, instance]
+    () => ({ ...thread, agentType, accountOf: () => instance ?? null }),
+    [thread, agentType, instance]
   )
 
   const subtitle = [subagentType, description].filter(Boolean).join(" · ")

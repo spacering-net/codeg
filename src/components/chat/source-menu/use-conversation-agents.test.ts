@@ -198,9 +198,14 @@ describe("useConversationAgents", () => {
     reads.mockResolvedValue(on("codex", { unsettled: "pi" }))
     const { result } = await surface()
     expect(result.current.unsettled).toBe("pi")
-    vi.mocked(settleAgentSwitch).mockResolvedValue(on("codex"))
-    await act(() => result.current.settle(false))
+    const message = { id: "op-1", text: "fix it" }
+    vi.mocked(settleAgentSwitch).mockResolvedValue({
+      source: on("codex"),
+      message,
+    })
+    const back = await act(() => result.current.settle(false))
     expect(settleAgentSwitch).toHaveBeenCalledWith(5, false)
+    expect(back).toEqual(message)
     expect(result.current.unsettled).toBeNull()
   })
 })

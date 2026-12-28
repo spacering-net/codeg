@@ -7,6 +7,7 @@ import {
   type AgentInstanceId,
   type AgentOption,
   type AgentSwitchOptions,
+  type SettledMessage,
   type SwitchStart,
 } from "@/lib/agent-contract"
 import type { AgentType } from "@/lib/types"
@@ -61,9 +62,10 @@ export interface ConversationAgents {
   /** The source a message went to of which nobody knows whether it arrived.
    *  Until `settle` nothing may be sent, by itself or by the user. */
   unsettled: AgentInstanceId | null
-  /** `true`: the conversation goes on there. `false`: with the agent before,
-   *  and the message is the user's again. Rejects when it couldn't be kept. */
-  settle: (goesOn: boolean) => Promise<void>
+  /** `true`: the conversation goes on there. `false`: with the agent before;
+   *  the message is the user's again and the answer, unless somebody was first.
+   *  Rejects when it couldn't be kept. */
+  settle: (goesOn: boolean) => Promise<SettledMessage | null>
 }
 
 const NO_CONVERSATION: AgentPicked = { type: "replaced" }
@@ -144,10 +146,10 @@ export function useConversationAgents(
     [conversationId]
   )
   const settle = useCallback(
-    async (goesOn: boolean) => {
-      if (conversationId === null) return
-      await settleConversationAgent(conversationId, goesOn)
-    },
+    async (goesOn: boolean) =>
+      conversationId === null
+        ? null
+        : settleConversationAgent(conversationId, goesOn),
     [conversationId]
   )
 

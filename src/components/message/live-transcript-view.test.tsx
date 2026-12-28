@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react"
-import { expect, it, vi } from "vitest"
+import { afterEach, expect, it, vi } from "vitest"
 
 import {
   OwnConnectionProvider,
@@ -8,7 +8,10 @@ import {
 
 import { LiveTranscriptView } from "./live-transcript-view"
 
-const h = vi.hoisted(() => ({ stopped: false }))
+const h = vi.hoisted(() => ({
+  stopped: false,
+  connection: undefined as { agentType: string } | undefined,
+}))
 
 vi.mock("@/stores/conversation-stops-store", () => ({
   useConversationStop: () => (h.stopped ? { conversation_id: 9 } : null),
@@ -20,7 +23,7 @@ vi.mock("@/components/chat/stop-card", () => ({
 vi.mock("@/contexts/acp-connections-context", () => {
   const store = {
     subscribeKey: () => () => {},
-    getConnection: () => undefined,
+    getConnection: () => h.connection,
   }
   const actions = { bindTranscriptView: () => () => {} }
   return { useConnectionStore: () => store, useAcpActions: () => actions }
@@ -41,16 +44,30 @@ vi.mock("@/hooks/use-conversation-detail", () => ({
   }),
 }))
 vi.mock("@/components/message/message-list-view", () => ({
-  MessageListView: function Transcript({ stopped }: { stopped?: boolean }) {
+  MessageListView: function Transcript({
+    stopped,
+    agentType,
+  }: {
+    stopped?: boolean
+    agentType: string
+  }) {
     const own = useOwnConnection()
     return (
-      <p>
-        {stopped ? "holds its turn, " : ""}acts on{" "}
-        {own ? own.contextKey : "nothing"}
-      </p>
+      <>
+        <p>
+          {stopped ? "holds its turn, " : ""}acts on{" "}
+          {own ? own.contextKey : "nothing"}
+        </p>
+        <output>{agentType}</output>
+      </>
     )
   },
 }))
+
+afterEach(() => {
+  h.stopped = false
+  h.connection = undefined
+})
 
 /** A sub-agent's transcript opens inside its parent's conversation, whose
  *  connection what is pressed in it must not reach. */
@@ -80,4 +97,22 @@ it("shows why a sub-agent stopped over its transcript", () => {
   expect(
     screen.getByText("holds its turn, acts on nothing")
   ).toBeInTheDocument()
+})
+
+it("is of the agent its connection runs, once there is one", () => {
+  const view = () => (
+    <LiveTranscriptView
+      conversationId={9}
+      connectionId="child"
+      agentType="claude_code"
+    />
+  )
+  const { unmount } = render(view())
+  expect(screen.getByRole("status")).toHaveTextContent("claude_code")
+  unmount()
+
+  // It went on with another agent than the host was told of.
+  h.connection = { agentType: "codex" }
+  render(view())
+  expect(screen.getByRole("status")).toHaveTextContent("codex")
 })

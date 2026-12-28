@@ -19729,6 +19729,8 @@ async fn parsed_session(
             ),
         ],
         session_stats: None,
+        agent_stats: Vec::new(),
+        turn_agents: Vec::new(),
         transcript_watermark: None,
         in_flight_user_turn_id: None,
         turns_offset: None,

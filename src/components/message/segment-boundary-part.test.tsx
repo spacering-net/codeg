@@ -178,6 +178,79 @@ describe("SegmentBoundaryPart", () => {
     ).toHaveTextContent("Claude Code now uses another account or provider")
   })
 
+  describe("between two agents", () => {
+    const CODEX = testSource("codex", "", { account: "me@example.com" })
+    const manual = {
+      toInstance: CODEX.id,
+      reason: "manual",
+      because: null,
+      method: "fresh_with_handoff",
+    } as const
+
+    it("names the agent, and its model by itself", () => {
+      held.kinds = [
+        testSources("claude_code", [WORK]),
+        testSources("codex", [CODEX]),
+      ]
+      expect(show({ ...manual, model: "glm-5" }).textContent).toBe(
+        "Switched to Codex · Takes only the latest messages along · GLM-5"
+      )
+      fireEvent.click(screen.getByRole("button", { name: "Codex" }))
+      expect(openSettingsWindow).toHaveBeenCalledWith("agents", {
+        agentType: "codex",
+        source: CODEX.id,
+      })
+    })
+
+    it("says which of its sources where it has several", () => {
+      const office = testSource("codex@office", "Office")
+      held.kinds = [
+        testSources("claude_code", [WORK, HOME]),
+        testSources("codex", [CODEX, office]),
+      ]
+      expect(show({ ...manual, toInstance: office.id }).textContent).toBe(
+        "Switched to Codex (Office) · Takes only the latest messages along"
+      )
+    })
+
+    it("says so of the one it left", () => {
+      expect(
+        show({ ...manual, reason: "answered", because: "usage_limit" })
+      ).toHaveTextContent(
+        /^Claude Code \(Work\) reached its usage limit, switched to Codex ·/
+      )
+    })
+
+    it("says beside the source what is charged by use", () => {
+      expect(
+        show({
+          ...manual,
+          fromInstance: "codex",
+          toInstance: ZHIPU.id,
+          method: "resume_with_handoff",
+        }).textContent
+      ).toBe(
+        "Switched to Claude Code (Zhipu · Pay as you go) · Continues its earlier session, told what happened since"
+      )
+    })
+
+    it("names just the agent before the sources are read", () => {
+      held.kinds = null
+      expect(show({ ...manual, toInstance: "codex@office" }).textContent).toBe(
+        "Switched to Codex · Takes only the latest messages along"
+      )
+    })
+
+    it("reads as one line in Chinese", () => {
+      const office = testSource("codex@office", "工作账号")
+      held.kinds = [testSources("codex", [CODEX, office])]
+      expect(
+        show({ ...manual, toInstance: office.id, model: "glm-5" }, "zh-CN")
+          .textContent
+      ).toBe("已换到 Codex（工作账号） · 只带最近内容 · GLM-5")
+    })
+  })
+
   it("reads as one line in Chinese", () => {
     expect(show({ window: "five_hour" }, "zh-CN").textContent).toBe(
       "Work 5 小时额度用完，已换到 Home · 接着原会话"
