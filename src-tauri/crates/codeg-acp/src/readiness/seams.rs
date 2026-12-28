@@ -3,7 +3,7 @@
 //! `readiness::tests`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use async_trait::async_trait;
@@ -15,7 +15,7 @@ use crate::db::error::DbError;
 use crate::db::service::onboarding_service::{AgentFact, AgentPlan};
 use crate::driver::{AuthProbe, AuthReport};
 use crate::models::agent::AgentType;
-use crate::runtime_store::{Cli, CliCandidate, InstallPhase, InstallPlan};
+use crate::runtime_store::{Cli, CliCandidate, CliVerdict, InstallPhase, InstallPlan};
 
 use super::settings::BinarySettings;
 use super::ReadinessError;
@@ -56,6 +56,18 @@ impl Detected {
     /// Whether the agent is there at all, whether or not it can be used.
     pub fn installed(&self) -> bool {
         self.used.is_some() || self.too_old.is_some() || self.broken.is_some()
+    }
+
+    /// Whether there is anything of the agent on this computer, a program that
+    /// couldn't be run or read included: it may only have been slow.
+    pub fn anything_there(&self) -> bool {
+        self.installed()
+            || self.candidates.iter().any(|candidate| {
+                matches!(
+                    candidate.verdict,
+                    CliVerdict::UnreadableVersion | CliVerdict::NotExecutable
+                ) && Path::new(&candidate.path).is_file()
+            })
     }
 }
 

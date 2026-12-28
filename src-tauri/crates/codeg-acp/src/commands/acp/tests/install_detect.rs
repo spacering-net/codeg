@@ -220,6 +220,34 @@ async fn a_failing_declared_probe_falls_back_to_the_version_convention() {
     assert_eq!(version.as_deref(), Some("3.2.1"));
 }
 
+/// The first start after an install can take longer than a program is given:
+/// it is there all the same, and its version is asked for again.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_program_slow_to_say_its_version_is_asked_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bin = dir.path().join("slow-agent");
+    let ready = dir.path().join("slow-agent.ready");
+    crate::process::write_test_script(
+        &bin,
+        "#!/bin/sh\n[ -e \"$0.ready\" ] || exec sleep 60\necho 'slow-agent 1.2.3'\n",
+    );
+    let agent = AgentType::Custom("slow-probe-test");
+
+    assert_eq!(system_probed_version(agent, &bin, None).await, None);
+    assert!(slow_to_answer(&bin));
+
+    // Not at once: whoever asks would only wait again.
+    std::fs::write(&ready, "").unwrap();
+    assert_eq!(system_probed_version(agent, &bin, None).await, None);
+
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    let version = system_probed_version(agent, &bin, None).await;
+    assert_eq!(version.as_deref(), Some("1.2.3"));
+    assert!(!slow_to_answer(&bin));
+}
+
 /// Register an npx agent for the detection tests below. The caller holds
 /// the registry lock. Its command and package are unique to the test, so
 /// whether the command resolves is up to the test's own HOME

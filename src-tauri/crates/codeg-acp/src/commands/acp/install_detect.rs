@@ -764,6 +764,9 @@ pub async fn system_dir_agent_version(cmd: &str) -> Option<String> {
             return Some(version.clone());
         }
     }
+    if was_just_slow(&bin) {
+        return None;
+    }
     let version = probe_binary_version(&bin).await?;
     if let Ok(mut cache) = SYSTEM_BINARY_VERSION_CACHE.lock() {
         *cache = Some((bin, mtime, version.clone()));
@@ -774,7 +777,8 @@ pub async fn system_dir_agent_version(cmd: &str) -> Option<String> {
 /// Process-local cache for system-CLI version probes, keyed by the agent
 /// command's resolved path and invalidated by its mtime. Failures are cached
 /// too — a CLI that does not understand `--version` must not be re-spawned on
-/// every settings refresh — and unlike the single-slot dir-tree cache above,
+/// every settings refresh, while one that only took too long is asked again
+/// later ([`slow_to_answer`]) — and unlike the single-slot dir-tree cache above,
 /// this one holds an entry per agent so several agents don't evict each other.
 /// One probe result: the binary's mtime when probed, and the version it
 /// reported (`None` = the probe failed, cached so it isn't retried until the
@@ -897,16 +901,53 @@ pub(super) fn extract_version_token(text: &str) -> Option<String> {
     None
 }
 
+/// How long a program may take to say its version, and how long one that
+/// took longer isn't asked again.
+const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const ASK_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The programs that didn't say their version in time, and when. The first
+/// start after an install, or on a busy computer, can take that long: they are
+/// there all the same.
+static SLOW_TO_ANSWER: std::sync::Mutex<BTreeMap<PathBuf, tokio::time::Instant>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Whether the program at `bin`, when last asked for its version, didn't
+/// answer in time.
+pub fn slow_to_answer(bin: &std::path::Path) -> bool {
+    SLOW_TO_ANSWER.lock().is_ok_and(|slow| slow.contains_key(bin))
+}
+
+/// Whether that was so recently that asking again would only wait again.
+fn was_just_slow(bin: &std::path::Path) -> bool {
+    SLOW_TO_ANSWER.lock().is_ok_and(|slow| {
+        slow.get(bin).is_some_and(|asked| asked.elapsed() < ASK_AGAIN_AFTER)
+    })
+}
+
+/// What `bin` printed when run by `cmd`; `None` when it couldn't be run or
+/// didn't end in time, which [`slow_to_answer`] knows from then on.
+async fn output_in_time(
+    bin: &std::path::Path,
+    mut cmd: tokio::process::Command,
+) -> Option<std::process::Output> {
+    let ended = tokio::time::timeout(VERSION_TIMEOUT, cmd.kill_on_drop(true).output()).await;
+    if let Ok(mut slow) = SLOW_TO_ANSWER.lock() {
+        match &ended {
+            Ok(_) => slow.remove(bin),
+            Err(_) => slow.insert(bin.to_path_buf(), tokio::time::Instant::now()),
+        };
+    }
+    ended.ok()?.ok()
+}
+
 /// Run a CLI with version args and extract a version token from stdout, then
 /// stderr (some CLIs print their banner there). Bounded like every other
 /// status-path probe.
 pub(super) async fn probe_cli_version_token(bin: &std::path::Path, args: &[String]) -> Option<String> {
     let mut cmd = crate::process::tokio_command(bin);
-    cmd.args(args).kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
+    cmd.args(args);
+    let output = output_in_time(bin, cmd).await?;
     if !output.status.success() {
         return None;
     }
@@ -987,6 +1028,9 @@ pub(super) async fn system_probed_version_with(
             }
         }
     }
+    if was_just_slow(resolved_bin) {
+        return None;
+    }
 
     let mut version = None;
     if let Some(probe) = declared_probe {
@@ -1008,6 +1052,9 @@ pub(super) async fn system_probed_version_with(
     }
     if version.is_none() {
         version = probe_cli_version_token(resolved_bin, &["--version".to_string()]).await;
+        if version.is_none() && slow_to_answer(resolved_bin) {
+            return None;
+        }
     }
 
     if let Ok(mut cache) = SYSTEM_PROBE_CACHE.lock() {
@@ -1023,10 +1070,7 @@ pub(super) async fn system_probed_version_with(
 pub(super) async fn probe_binary_version(bin: &std::path::Path) -> Option<String> {
     let mut cmd = crate::process::tokio_command(bin);
     cmd.arg("--version");
-    let output = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
+    let output = output_in_time(bin, cmd).await?;
     if !output.status.success() {
         return None;
     }

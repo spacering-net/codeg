@@ -24,7 +24,7 @@ use crate::commands::acp::{
     acp_download_agent_binary_core, acp_get_agent_status_core, acp_install_uv_tool_core,
     acp_preflight_core, acp_prepare_npx_agent_core, cached_npm_global_prefix,
     resolve_launch_for_instance, resolve_launchable_binary_for, resolve_npx_command_for,
-    resolve_system_agent_binary_for, resolve_uvx_command,
+    resolve_system_agent_binary_for, resolve_uvx_command, slow_to_answer,
 };
 use crate::db::entities::agent_instance;
 use crate::db::error::DbError;
@@ -709,9 +709,10 @@ impl AcpRuntime for ExistingAcp {
         let installable = available && !system;
         acp_detected(AcpParts {
             kind,
-            // The vendor's own program is there when it is found, also when
-            // it didn't say its version in time.
-            installed: version.is_some() || (system && path.is_some()),
+            // The vendor's own program is there when it is found, and any
+            // other also when it didn't say its version in time.
+            installed: version.is_some()
+                || path.as_deref().is_some_and(|path| system || slow_to_answer(path)),
             version,
             path,
             command: distribution_command(&meta.distribution),

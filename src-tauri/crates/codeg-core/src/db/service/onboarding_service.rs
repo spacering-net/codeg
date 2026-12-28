@@ -299,7 +299,8 @@ pub fn should_offer_guide(snapshots: &[ReadinessSnapshot]) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentFact {
     pub kind: AgentType,
-    /// A usable binary was found: the user's own or Codeg's copy.
+    /// The agent is on this computer, the user's own or Codeg's copy, whether
+    /// or not it can be used as it is: too old, or slow to start.
     pub installed: bool,
     /// Shown by readiness; it doesn't decide whether the agent is on.
     pub auth: AuthState,

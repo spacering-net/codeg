@@ -1218,6 +1218,28 @@ fn native_detection_without_a_usable_copy_says_why() {
         rolled_back: None,
     });
     assert!(detected.explicit);
+    assert!(!detected.anything_there());
+}
+
+/// A program that couldn't be run in time can't be used, but the agent isn't
+/// missing: the first start must not turn it off.
+#[test]
+fn a_program_that_did_not_answer_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("claude");
+    std::fs::write(&program, "").unwrap();
+    let detected = Detected {
+        candidates: vec![CliCandidate {
+            path: program.to_string_lossy().into_owned(),
+            version: None,
+            origin: CliOrigin::Path,
+            verdict: CliVerdict::NotExecutable,
+            detail: None,
+        }],
+        ..Detected::default()
+    };
+    assert!(!detected.installed());
+    assert!(detected.anything_there());
 }
 
 fn check(id: &str, status: CheckStatus) -> CheckItem {

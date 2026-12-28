@@ -1826,7 +1826,7 @@ impl ReadinessService {
             let known = known_of(id, entry, &idle);
             facts.push(AgentFact {
                 kind: id.kind(),
-                installed: detected.used.is_some(),
+                installed: detected.anything_there(),
                 auth: effective_auth(&known),
             });
         }
