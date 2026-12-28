@@ -797,8 +797,9 @@ pub async fn mark_cut_off(
     Ok(written.rows_affected > 0)
 }
 
-/// Take the cut-off mark of a conversation a message is about to go to.
-/// `None`: it had none, or another message took it first. `updated_at` stays.
+/// Take the cut-off mark of a conversation a message is about to go to, and
+/// with it what was lost: without the mark the list says what runs. `None`: it
+/// had none, or another message took it first. `updated_at` stays.
 pub async fn take_cut_off(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -821,6 +822,10 @@ pub async fn take_cut_off(
             conversation::Column::CutOffAt,
             Expr::value(None::<chrono::DateTime<Utc>>),
         )
+        .col_expr(
+            conversation::Column::BackgroundWork,
+            Expr::value(None::<String>),
+        )
         .filter(conversation::Column::Id.eq(conversation_id))
         .filter(conversation::Column::CutOffAt.is_not_null())
         .exec(conn)
@@ -829,9 +834,8 @@ pub async fn take_cut_off(
 }
 
 /// Put back what [`take_cut_off`] took for a message that never reached the
-/// agent, unless the conversation was marked again since. The connection it
-/// was sent on has written that nothing runs behind it: what was lost is named
-/// again.
+/// agent, unless the conversation was marked again since: what was lost is
+/// named again.
 pub async fn put_back_cut_off(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -7006,7 +7010,8 @@ mod tests {
         let taken = take_cut_off(&db.conn, id).await.expect("take");
         let taken = taken.expect("cut off");
         assert_eq!(taken.lost, work);
-        assert!(set_background_work(&db.conn, id, &[]).await.expect("anew"));
+        let row = get_by_id(&db.conn, id).await.expect("row");
+        assert!(row.background_work.is_empty(), "nothing of it runs");
 
         // That message was refused: what was lost is named again.
         assert!(put_back_cut_off(&db.conn, id, &taken).await.expect("back"));

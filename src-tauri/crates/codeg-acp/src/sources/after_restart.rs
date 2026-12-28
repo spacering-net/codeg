@@ -267,8 +267,6 @@ impl Pass {
             self.run.left(id).await?;
             return Ok(None);
         };
-        // Without the mark it would say that what was lost runs.
-        conversation_service::set_background_work(self.conn(), id, &[]).await?;
         self.tell(id).await;
         Ok(Some(Taken {
             row,
