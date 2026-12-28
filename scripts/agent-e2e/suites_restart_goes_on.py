@@ -170,7 +170,8 @@ def one_by_one(r):
     for conv, total in totals.items():
         c, _ = r.connect(conv)
         r.streaming(c, conv, total=total)
-    mark = comes_back(r, crash=False)
+    # Looked at from the start: the first is taken up as soon as the agent is ready.
+    mark = comes_back(r, crash=False, ready=False)
     # A conversation is taken up as its mark goes. When the model is asked says
     # less: the first may have to wait for its program to start.
     taken = {}
@@ -186,7 +187,7 @@ def one_by_one(r):
     both = until(lambda: len(asked()) == 2, 120)
     if r.check(both and len(taken) == 2, "both go on", [asked(), taken]):
         first, second = sorted(taken.values())
-        # They are taken up 5 s apart, the first maybe before anybody looks.
+        # They are taken up 5 s apart.
         r.check(second - first >= 2, f"one after the other ({second - first:.1f}s)")
     for conv in totals:
         r.must("acp_disconnect", {"connectionId": open_on(r, conv)})

@@ -90,6 +90,8 @@ pub(crate) fn classify(
                 .filter(|version| !version.is_empty()),
         },
         min_version: catalog::record(kind).and_then(|record| record.floor_version.clone()),
+        min_app_version: catalog::record(kind)
+            .and_then(|record| record.floor_app_version.clone()),
         tested_version: compat.tested_version(kind),
         update_command: detected.and_then(|detected| detected.update_command.clone()),
         missing_runtime: detected

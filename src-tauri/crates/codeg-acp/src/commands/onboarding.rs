@@ -157,6 +157,7 @@ mod tests {
             source_chosen: false,
             version: None,
             min_version: None,
+            min_app_version: None,
             tested_version: None,
             update_command: None,
             missing_runtime: None,

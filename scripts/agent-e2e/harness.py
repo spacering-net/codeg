@@ -27,6 +27,7 @@ PROGRAM = {
     "codex": "codex",
     "pi": "pi",
     "open_code": "opencode",
+    "zcode": "zcode",
     "kimi_code": "kimi",
     "cline": "cline",
     "grok": "grok",
@@ -38,6 +39,7 @@ PROTOCOL = {
     "codex": "openai_responses",
     "pi": "openai_chat",
     "open_code": "openai_chat",
+    "zcode": "anthropic_messages",
     "kimi_code": "openai_chat",
     "cline": "openai_responses",
     "grok": "anthropic_messages",
@@ -82,7 +84,7 @@ class Run:
     """One agent, one suite, one home."""
 
     def __init__(self, agent, suite, program, server_dir, work):
-        self.agent, self.server_dir = agent, Path(server_dir)
+        self.agent, self.program, self.server_dir = agent, program, Path(server_dir)
         self.name = f"{PROGRAM[agent]:<8} {suite:<8}"
         self.root = Path(work) / f"{agent}-{suite}"
         if self.root.exists():
@@ -126,6 +128,9 @@ class Run:
             "RUST_LOG": "info",
             "RUST_BACKTRACE": "1",
         }
+        if self.agent == "zcode":
+            # Codeg looks for the app itself first, and this computer may have it.
+            e["ZCODE_BIN"] = str(self.program)
         # Everything but this computer is unreachable.
         proxies = {k: DEAD_PROXY for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")}
         proxies["NO_PROXY"] = "127.0.0.1,localhost"
@@ -302,6 +307,8 @@ class Run:
             self.keys["pi"] = "sk-one"
         if self.agent == "open_code":
             self.opencode_home()
+        if self.agent == "zcode":
+            self.zcode_home("sk-mine")
         self.start_server()
         self.wait_ready(self.agent, any_state=True)
         if self.agent != "pi":
@@ -325,6 +332,26 @@ class Run:
             }
             config["providers"] = {"mine": mine}
         (folder / "opencode.json").write_text(json.dumps(config))
+
+    def zcode_home(self, key):
+        """ZCode's own settings, with a provider that the user added in the app."""
+        folder = self.home / ".zcode/v2"
+        folder.mkdir(parents=True)
+        endpoint = {"type": "anthropic-messages", "baseUrl": f"http://127.0.0.1:{self.llm}/v1", "headers": {}}
+        mine = {
+            "group": "standard-personal",
+            "access": {"type": "api-key", "apiKey": key},
+            "api": endpoint,
+            "personalModelIds": ["fake-1"],
+        }
+        rule = {"providerId": "custom:mine", "providerName": "Mine", "config": mine}
+        config = {
+            "providerConfigRules": {"providerRules": [rule]},
+            "modelConfigRules": {"providerModelRules": [], "manualProviderModelRules": []},
+            "defaultModelSelection": {"providerId": "custom:mine", "modelId": "fake-1"},
+        }
+        (folder / "provider_config.json").write_text(json.dumps({"schemaVersion": 1, "config": config}))
+        self.keys["zcode"] = key
 
     def pi_home(self, home, key, name="fake"):
         home.mkdir(parents=True, exist_ok=True)

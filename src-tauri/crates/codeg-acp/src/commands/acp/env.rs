@@ -315,7 +315,7 @@ pub fn build_runtime_env_from_setting(
 /// and the models set for it, over the source's own env (`own_env`).
 ///
 /// Codex takes its provider on argv (`resolver::route_codex_launch`), OpenCode,
-/// Pi, Kimi Code, Cline, Grok and GitHub Copilot in a way of their own
+/// Pi, Kimi Code, Cline, Grok, GitHub Copilot and ZCode in a way of their own
 /// (`limit_to_one_provider`).
 fn apply_model_provider_env(
     agent_type: AgentType,
@@ -333,6 +333,7 @@ fn apply_model_provider_env(
             | AgentType::Cline
             | AgentType::Grok
             | AgentType::Copilot
+            | AgentType::ZCode
     ) {
         return;
     }
@@ -396,9 +397,9 @@ pub(crate) fn claude_key_vars(
 
 /// The variable `agent_type` reads the model of a new session from; `None` for
 /// one that has none (its model is chosen in the session), and for one that
-/// takes it in another way (Codex on argv, OpenCode, Pi, Kimi Code and GitHub
-/// Copilot with the provider; Kimi Code's is part of a set that replaces its
-/// login).
+/// takes it in another way (Codex on argv, OpenCode, Pi, Kimi Code, GitHub
+/// Copilot and ZCode with the provider; Kimi Code's is part of a set that
+/// replaces its login).
 fn default_model_var(agent_type: AgentType) -> Option<&'static str> {
     matches!(
         agent_type,
@@ -413,8 +414,8 @@ fn default_model_var(agent_type: AgentType) -> Option<&'static str> {
     .then(|| agent_env_keys(agent_type).2)
 }
 
-/// Limit an OpenCode or Pi launch to the one provider its source is, and have a
-/// Kimi Code, Cline, Grok or GitHub Copilot launch run on it.
+/// Limit an OpenCode, Pi or ZCode launch to the one provider its source is, and
+/// have a Kimi Code, Cline, Grok or GitHub Copilot launch run on it.
 fn limit_to_one_provider(
     plan: &InstancePlan,
     bound: Option<&ResolvedBinding>,
@@ -432,6 +433,9 @@ fn limit_to_one_provider(
             crate::acp::opencode_source::limit_env(runtime_env, only, default_model)
         }
         AgentType::Pi => crate::drivers::pi::source::limit_env(runtime_env, only, default_model),
+        AgentType::ZCode => {
+            crate::drivers::zcode::account::limit_env(runtime_env, only, default_model)
+        }
         AgentType::KimiCode => {
             if let OnlyProvider::Model(binding) = only {
                 kimi_code::run_on_provider(runtime_env, binding, default_model);
@@ -1630,12 +1634,13 @@ pub fn route_of_launch(launch: &ResolvedLaunch) -> LastRoute {
         ],
         AgentType::OpenCode => vec![crate::acp::opencode_source::KEY_VAR],
         AgentType::Pi => vec![crate::drivers::pi::source::KEY_VAR],
+        AgentType::ZCode => vec![crate::drivers::zcode::account::KEY_VAR],
         AgentType::Grok => vec![grok_key.as_deref().unwrap_or(key_key)],
         AgentType::Antigravity => vec![key_key, "GEMINI_API_KEY", "GOOGLE_API_KEY"],
         _ => vec![own_key.unwrap_or(key_key)],
     };
     let url = match kind {
-        AgentType::OpenCode | AgentType::Pi => None,
+        AgentType::OpenCode | AgentType::Pi | AgentType::ZCode => None,
         AgentType::CodeBuddy => set("CODEBUDDY_BASE_URL"),
         _ => set(url_key),
     };

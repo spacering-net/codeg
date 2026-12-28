@@ -25,6 +25,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, Utc};
 use codeg_extension::hooks::Origin;
 use codeg_history::item_ids::opencode::{history_id, HistoryRef};
+use codeg_history::item_ids::zcode::{item_id, ItemRef};
 use codeg_history::segments::{segments_of, SegmentAt, SegmentReader, SegmentStore, Stretch};
 use codeg_protocol::agent::{
     AgentEvent, ApprovalOption, ApprovalSubject, BackgroundTaskKind, ConfigOption, Failure,
@@ -55,6 +56,7 @@ use crate::driver::shell::{
 use crate::driver::{DriverError, DriverFactory};
 use crate::drivers::opencode::store::newest_user_message;
 use crate::drivers::runtime::{self, RunningCli};
+use crate::drivers::zcode::store as zcode;
 use crate::models::pet::PetPermissionSummary;
 use crate::models::ConversationSelection;
 
@@ -416,11 +418,14 @@ impl Hosted {
         }
     }
 
-    /// The database the native session is in, for the kind that keeps all its
+    /// The database the native session is in, for the kinds that keep all their
     /// sessions in one.
     fn native_database(&self) -> Option<PathBuf> {
         let launch = self.launch();
         let kind = launch.instance.kind();
+        if kind == AgentType::ZCode {
+            return Some(zcode::database(&launch));
+        }
         if kind != AgentType::OpenCode {
             return None;
         }
@@ -500,9 +505,10 @@ impl Hosted {
         }
     }
 
-    /// [`Self::reload_if_changed`] for a session in `database`. The agent reads
-    /// it there for every turn, so it has what another process wrote: only the
-    /// transcript is behind.
+    /// [`Self::reload_if_changed`] for a session in `database`. OpenCode reads it
+    /// there for every turn, so it has what another process wrote: only the
+    /// transcript is behind. ZCode has it in memory, and opens it again, after
+    /// a rewind, too.
     async fn reload_if_behind(self: &Arc<Self>, database: PathBuf) {
         let Some(session_id) = self.session_id() else {
             return;
@@ -511,33 +517,89 @@ impl Hosted {
             return;
         }
         let hosted = Arc::clone(self);
-        let lacks = move || hosted.lacks_newest_message(&database, &session_id);
-        let lacks = tokio::task::spawn_blocking(lacks).await.unwrap_or(false);
+        let look = move || {
+            let is_rewound = hosted.has_rewound_message(&database, &session_id);
+            let lacks = hosted.lacks_newest_message(&database, &session_id);
+            (is_rewound, lacks)
+        };
+        let look = tokio::task::spawn_blocking(look).await;
+        let (is_rewound, lacks) = look.unwrap_or_default();
         // One message tells, as long as nothing is new. The history has the
         // last word: it leaves out what it can't show.
-        let behind = lacks && self.has_foreign_message().await == Some(true);
+        let behind = is_rewound || (lacks && self.has_foreign_message().await == Some(true));
         // The agent may have started a turn of its own meanwhile.
-        if behind && !self.is_busy().await {
-            self.show_history().await;
+        if !behind || self.is_busy().await {
+            return;
+        }
+        // A look before this one may have opened it, and not shown it.
+        let is_owed = *lock(&self.owed) == Some(Owed::Show);
+        if self.launch().instance.kind() == AgentType::ZCode && !is_owed {
+            if !self.open_again().await {
+                return;
+            }
+            *lock(&self.owed) = Some(Owed::Show);
+        }
+        if self.show_history().await {
+            *lock(&self.owed) = None;
         }
     }
 
     /// Whether the transcript doesn't have the newest message a person sent to
     /// the session `session_id` in `database`.
     fn lacks_newest_message(&self, database: &Path, session_id: &str) -> bool {
-        let newest = newest_user_message(database, session_id).unwrap_or_else(|error| {
+        let is_zcode = self.launch().instance.kind() == AgentType::ZCode;
+        let newest = match is_zcode {
+            true => zcode::newest_user_message(database, session_id),
+            false => newest_user_message(database, session_id),
+        };
+        let Some(message_id) = self.read_there(newest) else {
+            return false;
+        };
+        let message_id = message_id.as_str();
+        let segment = lock(&self.session).segment.clone();
+        let item = match is_zcode {
+            true => item_id(&segment, session_id, ItemRef::User { message_id }),
+            false => history_id(&segment, session_id, HistoryRef::Message { message_id }),
+        };
+        !self.is_shown(&item)
+    }
+
+    /// Whether a rewind outside Codeg took the newest message of the transcript
+    /// out of the session `session_id` in `database`: one of Codeg's own takes it
+    /// out of both.
+    fn has_rewound_message(&self, database: &Path, session_id: &str) -> bool {
+        if self.launch().instance.kind() != AgentType::ZCode {
+            return false;
+        }
+        let segment = lock(&self.session).segment.clone();
+        let before_id = item_id(&segment, session_id, ItemRef::User { message_id: "" });
+        let newest = self.shell.read_transcript(|transcript| {
+            let messages = transcript
+                .items()
+                .filter(|item| matches!(item.body, ItemBody::UserMessage { .. }));
+            messages
+                .filter_map(|item| item.id.as_str().strip_prefix(before_id.as_str()))
+                .last()
+                .map(str::to_owned)
+        });
+        newest.is_some_and(|message_id| {
+            self.read_there(zcode::is_rewound(database, session_id, &message_id))
+        })
+    }
+
+    /// What was read in the session's database: nothing when that failed.
+    fn read_there<T: Default>(&self, read: rusqlite::Result<T>) -> T {
+        read.unwrap_or_else(|error| {
             tracing::warn!(target: "codeg_lib::acp::connection::hosted",
                 connection_id = %self.shell.connection_id(), %error,
                 "the session's database could not be read");
-            None
-        });
-        let Some(message_id) = newest.as_deref() else {
-            return false;
-        };
-        let segment = lock(&self.session).segment.clone();
-        let item = history_id(&segment, session_id, HistoryRef::Message { message_id });
+            T::default()
+        })
+    }
+
+    fn is_shown(&self, item: &ItemId) -> bool {
         self.shell
-            .read_transcript(|transcript| transcript.item(&item).is_none())
+            .read_transcript(|transcript| transcript.item(item).is_some())
     }
 
     /// Read the changed file, and start the agent on it again when it holds a
@@ -564,18 +626,27 @@ impl Hosted {
         if self.is_busy().await {
             return false;
         }
-        tracing::info!(target: "codeg_lib::acp::connection::hosted",
-            connection_id = %self.shell.connection_id(),
-            "the session was written to outside Codeg; opening it again");
-        if let Err(error) = self.restart().await {
-            tracing::warn!(target: "codeg_lib::acp::connection::hosted",
-                connection_id = %self.shell.connection_id(), %error,
-                "the session could not be opened again");
+        if !self.open_again().await {
             return false;
         }
         *lock(&self.owed) = Some(Owed::Show);
         self.watch_native_file().await;
         true
+    }
+
+    /// Start the agent again on the session, which was written to outside Codeg:
+    /// whether that went well.
+    async fn open_again(&self) -> bool {
+        tracing::info!(target: "codeg_lib::acp::connection::hosted",
+            connection_id = %self.shell.connection_id(),
+            "the session was written to outside Codeg; opening it again");
+        let restarted = self.restart().await;
+        if let Err(error) = &restarted {
+            tracing::warn!(target: "codeg_lib::acp::connection::hosted",
+                connection_id = %self.shell.connection_id(), %error,
+                "the session could not be opened again");
+        }
+        restarted.is_ok()
     }
 
     /// [`Self::reload_if_changed`] for a conversation that is only opened

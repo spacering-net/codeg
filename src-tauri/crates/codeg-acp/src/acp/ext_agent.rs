@@ -633,7 +633,6 @@ pub(crate) fn merge_from(
                 .to_string(),
             available: runs_on(&declared.distribution, platform),
             distribution_type: EXTENSION_DISTRIBUTION_TYPE.to_string(),
-            is_acp_adapter: false,
             install_url: None,
             supports_self_update: false,
             custom_source: None,

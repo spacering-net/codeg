@@ -37,8 +37,6 @@ mod trae_max_mode_tests;
 mod updates;
 mod usage;
 mod wire_mcp_gate_tests;
-mod zcode;
-mod zcode_mode_tests;
 
 /// Unwrap a select selector. The Grok synthesizers only ever build selects, so
 /// any other kind is a test failure rather than a branch to handle — this keeps

@@ -708,9 +708,6 @@ mod tests {
         assert!(kiro.selector_flag(SelectorFlag::CapturesLoadModels));
         for flag in [
             SelectorFlag::ReadsSessionMeta,
-            SelectorFlag::AnnouncesGatedMode,
-            SelectorFlag::NoModeReplayAfterGate,
-            SelectorFlag::ModeAlsoViaSetMode,
             SelectorFlag::ModelListOffersValues,
         ] {
             assert!(!kiro.selector_flag(flag), "{flag:?}");

@@ -1,8 +1,9 @@
 //! zcode driver: `one_shot`. A text a model writes without a session.
 //!
-//! A session opened with [`OpenSession::one_shot`] is none of ZCode's: its prompt
-//! goes to [`ZCodeApi::generate_text`], which has no tools, asks nobody anything
-//! and keeps nothing. Its answer is the turn's one message, and a stop
+//! A session opened with [`OpenSession::one_shot`] is at ZCode only for the models
+//! it offers: nothing is said in it, and so ZCode never saves it. The prompt goes to
+//! [`ZCodeApi::generate_text`], which has no tools, asks nobody anything and keeps
+//! nothing. Its answer is the turn's one message, and a stop
 //! [cancels](ZCodeApi::cancel_generate_text) it.
 //!
 //! [`OpenSession::one_shot`]: crate::driver::OpenSession::one_shot
@@ -10,6 +11,11 @@
 use super::transport::{ApiResult, ZCodeApi};
 use super::types::{GenerateText, ModelSelection, TextMessage};
 use crate::driver::OneShot;
+
+/// What ZCode's app calls the texts it has written like this. ZCode asks for as
+/// little thinking as the model can do with and for 5,000 tokens at most, of those
+/// only: with any other name it refuses a call that doesn't say both itself.
+const QUERY_SOURCE: &str = "git_commit_message";
 
 /// What `model` answers to `prompt`. `operation_id` is what it is cancelled by.
 pub async fn write(
@@ -29,7 +35,7 @@ pub async fn write(
             message("system", &one_shot.system_prompt),
             message("user", prompt),
         ],
-        query_source: "codeg".to_owned(),
+        query_source: QUERY_SOURCE.to_owned(),
         operation_id: operation_id.to_owned(),
     };
     api.generate_text(&ask).await
@@ -65,7 +71,7 @@ mod tests {
                     { "role": "system", "content": "Write a title." },
                     { "role": "user", "content": "hello" },
                 ],
-                "querySource": "codeg",
+                "querySource": "git_commit_message",
                 "operationId": "op_1",
             })]
         );

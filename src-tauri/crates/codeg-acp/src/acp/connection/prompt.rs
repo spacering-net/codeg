@@ -259,12 +259,6 @@ pub(super) struct TurnOutputProbe {
     /// Only the tail matters: the account is the turn's last words but for a
     /// citation notice.
     pub(super) antigravity_chunks: std::collections::VecDeque<String>,
-    /// Under [`crate::acp::dialect::TurnFlag::TracksLastReplyChunk`] (ZCode):
-    /// the turn's last reply chunk, trimmed, which tells a failed turn the
-    /// agent ended `end_turn` (see [`crate::acp::dialect::AcpDialect::stop_reason`]),
-    /// and whether reply text came before it.
-    pub(super) last_reply_chunk: Option<String>,
-    pub(super) earlier_reply: bool,
 }
 
 impl TurnOutputProbe {
@@ -293,30 +287,6 @@ impl TurnOutputProbe {
                 }
                 self.antigravity_chunks
                     .push_back(text.text.trim().to_string());
-            }
-        }
-        if dialect.turn_flag(crate::acp::dialect::TurnFlag::TracksLastReplyChunk) {
-            if let SessionUpdate::AgentMessageChunk(ContentChunk {
-                content: ContentBlock::Text(text),
-                ..
-            }) = update
-            {
-                let text = text.text.trim().to_string();
-                if text.is_empty() {
-                    return;
-                }
-                // The bridge's own notices (a retry, a queued prompt, a sandbox
-                // hint, …) come as reply chunks too; they are not the model's
-                // reply. ZCode is the one dialect that keeps the last chunk,
-                // so the notices are its bridge's.
-                if self
-                    .last_reply_chunk
-                    .as_deref()
-                    .is_some_and(|last| !crate::acp::dialect::zcode::is_bridge_notice(last))
-                {
-                    self.earlier_reply = true;
-                }
-                self.last_reply_chunk = Some(text);
             }
         }
     }

@@ -203,7 +203,6 @@ impl HeldTurn<'_> {
             held.started_at_ms,
             model,
             None,
-            None,
         )
         .await;
     }

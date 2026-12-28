@@ -1458,10 +1458,6 @@
       "latest": "أنت على أحدث إصدار.",
       "unreviewedAvailable": "يتوفر إصدار أحدث غير مُراجَع."
     },
-    "adapter": {
-      "label": "المحوّل",
-      "learnMore": "معرفة المزيد"
-    },
     "cline": {
       "configDescription": "مزود API وبيانات اعتماد Cline، تُحفظ في ~/.cline/data/.",
       "signInGroup": "تسجيل الدخول باستخدام Cline",
@@ -1586,8 +1582,7 @@
     "customAgentRemoveConfirm": "إزالة {name}؟ ستبقى المحادثات الحالية، لكن لن يمكن تشغيل الوكيل بعد الآن.",
     "customAgentRemoved": "تمت إزالة {name}",
     "zcode": {
-      "adapterInfo": "يشغّل Codeg الحزمة {adapterPackage} كجسر ACP. ثبّت ZCode الرسمي وسجّل الدخول أولاً؛ يستخدم بيئته وإعداداته الحالية.",
-      "runtimeHint": "ثبّت ZCode الرسمي وسجّل الدخول أولاً؛ يثبّت Codeg جسر ACP فقط. إذا فشل الاكتشاف، حدّد ZCODE_BIN (CLI) وZCODE_NODE (Node.js)."
+      "runtimeHint": "يشغّل Codeg واجهة CLI المرفقة بتطبيق ZCode. إذا لم يُعثر عليها، حدّد ZCODE_BIN (CLI) وZCODE_NODE (Node.js)."
     },
     "list": {
       "columns": {
@@ -3428,8 +3423,7 @@
           "missingConfig": "تعذر قراءة إعدادات الوكيل الحالية.",
           "disabled": "{agent} معطّل في إعدادات الوكلاء. قم بتمكينه قبل الاتصال.",
           "unavailable": "{agent} غير متاح على المنصة الحالية.",
-          "sdkMissing": "{agent} غير مثبّت",
-          "adapterMissing": "محوّل ACP الخاص بـ {agent} غير مثبّت"
+          "sdkMissing": "{agent} غير مثبّت"
         },
         "backendErrors": {
           "initializeTimeout": "انتهت مهلة مصافحة اتصال {agent} (لا استجابة بعد 60 ثانية). افتح الإعدادات للتحقق من إعدادات الوكيل والشبكة.",
@@ -3641,8 +3635,7 @@
         "prepareSessionFailed": "تعذّر تحضير جلسة الدردشة. يرجى المحاولة مرة أخرى.",
         "createConversationFailed": "تعذّر إنشاء المحادثة. يرجى المحاولة مرة أخرى.",
         "askAnythingPlaceholder": "اسأل أي شيء...",
-        "agentNotInstalled": "{agent} غير مثبّت · افتح إعدادات Agents لتثبيته",
-        "agentAdapterNotInstalled": "محوّل ACP الخاص بـ {agent} غير مثبّت (وهو منفصل عن واجهة الأوامر لديك) · افتح إعدادات Agents لتثبيته"
+        "agentNotInstalled": "{agent} غير مثبّت · افتح إعدادات Agents لتثبيته"
       },
       "welcomePanel": {
         "greeting": "ماذا تودّ أن <highlight>تفعل</highlight>؟",
@@ -7558,9 +7551,7 @@
       "homebrew_bin_not_on_path": "تم التثبيت ضمن مجلد bin الخاص بـ Homebrew، وهو ليس في مسار PATH الخاص بالتطبيق (فصل keg على Apple Silicon).",
       "terminal_only_path": "يُحلَّل الأمر في الطرفية لديك لكن ليس في التطبيق — وهي فجوة في مسار PATH لواجهة المستخدم الرسومية. شغّل التطبيق من الطرفية أو أعد التثبيت من إعدادات الوكلاء.",
       "npm_prefix_timeout": "كان npm prefix -g بطيئًا جدًا (أكثر من 1.5 ثانية)، لذا تم تخطّي الكشف الاحتياطي. أعد تشغيل التطبيق وحاول مرة أخرى.",
-      "node_too_old": "إصدار Node.js النشط أقدم مما يتطلبه هذا الوكيل. يرجى ترقية Node.js.",
-      "adapter_missing_native_present": "واجهة {agent} لديك مثبّتة فعلاً، لكن Codeg يشغّل حزمة محوّل ACP منفصلة، وهي غير مثبّتة بعد. ثبّتها من إعدادات الوكلاء؛ فهي لا تمسّ واجهتك وتتشارك تسجيل الدخول نفسه.",
-      "adapter_missing": "يشغّل Codeg حزمة محوّل ACP منفصلة من أجل {agent}، وهي غير مثبّتة بعد. ثبّتها من إعدادات الوكلاء — لا يكفي تثبيت واجهة الأوامر الرسمية وحدها."
+      "node_too_old": "إصدار Node.js النشط أقدم مما يتطلبه هذا الوكيل. يرجى ترقية Node.js."
     }
   },
   "TokenUsage": {
@@ -15163,7 +15154,8 @@
       "unknown": "يتعذّر تشغيله",
       "downloading": "جارٍ التنزيل… {done} / {total} MB",
       "downloadingSoFar": "جارٍ التنزيل… {done} MB",
-      "retrying": "انقطع الاتصال. تجري إعادة المحاولة…"
+      "retrying": "انقطع الاتصال. تجري إعادة المحاولة…",
+      "tooOldApp": "يلزم الإصدار {app} من التطبيق أو أحدث. افتح التطبيق وسيحدّث نفسه"
     },
     "auth": {
       "signedIn": "تم تسجيل الدخول",

@@ -13,7 +13,7 @@ from suites import play
 from suites_restart import comes_back
 
 # Who has the suite.
-AGENTS = ("claude_code", "codex", "pi", "open_code")
+AGENTS = ("claude_code", "codex", "pi", "open_code", "zcode")
 
 
 def delivery(r):

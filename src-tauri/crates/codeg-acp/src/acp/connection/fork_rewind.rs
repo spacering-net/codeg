@@ -593,59 +593,6 @@ pub(super) fn session_compaction_event(dispatch: &Dispatch) -> Option<AcpEvent> 
     }
 }
 
-pub(super) async fn emit_session_compaction(
-    state: &Arc<RwLock<SessionState>>,
-    emitter: &EventEmitter,
-    agent_type: AgentType,
-    session_id: &str,
-    event: AcpEvent,
-) {
-    let records_card = crate::acp::dialect::dialect_for(agent_type)
-        .turn_flag(crate::acp::dialect::TurnFlag::RecordsCompactionCard);
-    if let (
-        true,
-        AcpEvent::ToolCallUpdate {
-            tool_call_id,
-            title,
-            status: Some(status),
-            raw_output,
-            meta,
-            ..
-        },
-    ) = (records_card, &event)
-    {
-        use agent_client_protocol::schema::v1::{
-            ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
-        };
-
-        let status = match status.as_str() {
-            "completed" | "cancelled" => Some(ToolCallStatus::Completed),
-            "failed" => Some(ToolCallStatus::Failed),
-            _ => None,
-        };
-        if let Some(status) = status {
-            // ZCode's history is Codeg's transcript, and the bridge does not
-            // replay this lifecycle. Store only the terminal card so a lost
-            // connection cannot leave a permanent "compacting" card behind.
-            let mut fields = ToolCallUpdateFields::new().status(status);
-            fields.title = title.clone();
-            fields.raw_output = raw_output.clone().map(serde_json::Value::String);
-            let mut update = ToolCallUpdate::new(tool_call_id.clone(), fields);
-            update.meta = meta.as_ref().and_then(|meta| meta.as_object()).cloned();
-            if let Some(ack) = queue_transcript_update(
-                agent_type,
-                session_id,
-                &SessionUpdate::ToolCallUpdate(update),
-            ) {
-                // A cancellation may arrive after TurnComplete, on the idle
-                // loop. Make it readable before publishing the card there too.
-                let _ = tokio::time::timeout(std::time::Duration::from_millis(2000), ack).await;
-            }
-        }
-    }
-    emit_with_state(state, emitter, event).await;
-}
-
 /// Title the synthetic compaction call carries, matching the one the grok
 /// bridge and both adapters' legacy calls use.
 pub(crate) const CONTEXT_COMPACTION_TITLE: &str = "Context compaction";

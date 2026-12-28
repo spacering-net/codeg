@@ -410,11 +410,8 @@ pub async fn acp_get_agent_status_core(
         // THIS machine has it is `installed_version`, probed from the one
         // install there can be.
         registry::AgentDistribution::System { cmd, .. } => {
-            let version = match resolve_system_agent_binary_for(agent_type, cmd) {
-                Some(bin) => system_probed_version(agent_type, &bin, None).await,
-                None => None,
-            };
-            (true, version)
+            let env = setting_env_overlay(setting.as_ref());
+            (true, system_agent_version(agent_type, cmd, &env).await)
         }
         registry::AgentDistribution::Native { .. } => (
             native_available(),
@@ -427,7 +424,6 @@ pub async fn acp_get_agent_status_core(
         available,
         enabled: setting.map(|m| m.enabled).unwrap_or(true),
         installed_version,
-        is_acp_adapter: registry::acp_adapter_relation(agent_type).is_some(),
     })
 }
 
@@ -522,10 +518,8 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
             }
             // Mirror the status path.
             registry::AgentDistribution::System { cmd, .. } => {
-                let version = match resolve_system_agent_binary_for(agent_type, cmd) {
-                    Some(bin) => system_probed_version(agent_type, &bin, None).await,
-                    None => None,
-                };
+                let env = setting_env_overlay(setting);
+                let version = system_agent_version(agent_type, cmd, &env).await;
                 (true, "system", version)
             }
             // Mirror the status path.
@@ -661,7 +655,6 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
             description: meta.description.to_string(),
             available,
             distribution_type: dist_type.to_string(),
-            is_acp_adapter: registry::acp_adapter_relation(agent_type).is_some(),
             install_url: match &meta.distribution {
                 registry::AgentDistribution::System { install_url, .. } => {
                     Some((*install_url).to_string())

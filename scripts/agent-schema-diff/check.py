@@ -3,9 +3,9 @@
 
 For each source in baselines.json, downloads the pinned baseline version and
 the newest release, reads their protocol *surfaces* and reports what changed.
-Nothing downloaded is ever run: npm tarballs and GitHub raw files are fetched,
-tarballs are unpacked with tarfile's "data" filter into a fresh temporary
-directory, and files are only read.
+Nothing downloaded is ever run: npm tarballs, GitHub raw files and ZCode's
+package are fetched, tarballs are unpacked with tarfile's "data" filter into a
+fresh temporary directory, and files are only read.
 
     python3 -I scripts/agent-schema-diff/check.py --out DIR
     python3 -I scripts/agent-schema-diff/check.py --self-test   # offline
@@ -101,6 +101,31 @@ OPENCODE_ROUTES = (  # what Codeg's driver calls (drivers/opencode/client.rs)
     "PUT /api/experimental/mcp/{server}",
     "PUT /api/experimental/session/{sessionID}/instructions/entries/{key}",
 )
+ZCODE_NEWEST = (  # where the app itself looks for its updates
+    "https://zcode.z.ai/api/v1/releases/electron/manifest?platform=linux-x64&channel=1"
+)
+ZCODE_BUILD = "https://cdn-zcode.z.ai/zcode/electron/releases/{}/linux-x64/"
+ZCODE_SERVER = "/resources/glm/zcode.cjs"
+ZCODE_COMMANDS = (  # what Codeg's driver sends (drivers/zcode/types.rs)
+    "applyFileRewind",
+    "cancelBackgroundWork",
+    "compact",
+    "createSession",
+    "deleteQueueItem",
+    "editUserQuery",
+    "forkAssistant",
+    "pauseGoal",
+    "renameSession",
+    "resolveInteraction",
+    "resumeGoal",
+    "sendGoalCommand",
+    "sendText",
+    "setAutoDrain",
+    "stop",
+    "stopSubagent",
+    "switchCollaborationMode",
+    "switchModelConfig",
+)
 ACP_SCHEMAS = ("schema/v1/schema.json", "schema/v1/schema.unstable.json")
 DSH_TYPES = "lib/types/types.d.ts"
 DSH_CONDITIONS = (  # R10 §5: all five must hold before a native DSH driver
@@ -146,9 +171,13 @@ def fetch(url: str) -> bytes:
             headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        length = response.length
         data = response.read(MAX_DOWNLOAD + 1)
     if len(data) > MAX_DOWNLOAD:
         raise CheckError(f"{url} is over {MAX_DOWNLOAD} bytes")
+    if length and len(data) < length:
+        # Reading says nothing when the connection breaks off.
+        raise CheckError(f"{url} broke off after {len(data)} of {length} bytes")
     return data
 
 
@@ -469,6 +498,7 @@ def self_test() -> None:
     assert lines[:2] == ["t definitions added: `C`", "t definitions removed: `B`"], lines
     assert len(lines) == 3 and lines[2].startswith("t `A` changed:\n  - "), lines
     opencode_self_test()
+    zcode_self_test()
 
 
 def opencode_self_test() -> None:
@@ -505,6 +535,51 @@ def opencode_self_test() -> None:
         'API `Text` changed:\n  - `/type`: `"string"` → `["null", "string"]`',
     ], opencode_changes(old, new)
     assert opencode_changes(old, old) == []
+
+
+def zcode_self_test() -> None:
+    def server(commands: str, methods: str, row: str, names: tuple[str, str, str]) -> str:
+        """As in zcode.cjs, whose variables have other names in each build."""
+        zod, base, kind = names
+        return (
+            f'{base}={{rowId:{zod}.number()}},{kind}={zod}.enum(["queue","guide"]);'
+            f'var a={{sessionResume:"session/resume",{methods}}},'
+            f'b={{commandsQuery:"v4/commands/query"}},c={{{commands}}},'
+            f'e={zod}.object({{...{base},kind:{zod}.literal("turnHeader"),{row}}}),'
+            f"g={zod}.object({{pendingInteractions:{zod}.array({kind}),rows:{zod}.array(e)}}),"
+            f'h={zod}.object({{status:{zod}.enum(["accepted","rejected"])}}),'
+            f'i={zod}.object({{op:{zod}.literal("row.delta"),path:{zod}.string()}});'
+        )
+
+    old = server(
+        "sendText:d.object({text:d.string(),how:K.optional()}),old:d.object({})",
+        'gone:"session/gone"',
+        "state:d.string().refine(x=>x.length>0)",
+        ("d", "B", "K"),
+    )
+    same = server(
+        "sendText:z.object({text:z.string(),how:q.optional()}),old:z.object({})",
+        'gone:"session/gone"',
+        "state:z.string().refine(n=>n.length>0)",
+        ("z", "w", "q"),
+    )
+    new = server(
+        "sendText:z.object({text:z.string(),how:q,at:z.number()})",
+        'came:"session/came"',
+        'state:z.enum(["done"])',
+        ("z", "w", "q"),
+    )
+    assert zcode_changes(ZCodeProtocol(old), ZCodeProtocol(same)) == []
+    assert zcode_changes(ZCodeProtocol(old), ZCodeProtocol(new)) == [
+        "methods added: `session/came`",
+        "methods removed: `session/gone`",
+        "commands removed: `old`",
+        "command `sendText` changed:"
+        "\n  - `at`: (none) → `number()`"
+        '\n  - `how`: `enum(["queue","guide"]).optional()` → `enum(["queue","guide"])`',
+        "row `turnHeader` changed:"
+        '\n  - `state`: `string().refine(…)` → `enum(["done"])`',
+    ], zcode_changes(ZCodeProtocol(old), ZCodeProtocol(new))
 
 
 def resolve(node: dict, definitions: dict) -> dict:
@@ -849,6 +924,206 @@ def check_opencode(config: dict, work: Path, out: Path, section: Section) -> Non
     section.notes.append(f"{len(OPENCODE_ROUTES)} routes Codeg calls checked at v{newest}")
 
 
+# --- ZCode -----------------------------------------------------------------
+
+JS_WORD = re.compile(r'"(?:[^"\\]|\\.)*"|\.?[A-Za-z_$][\w$]*|.', re.S)
+JS_FIELD = re.compile(r'([\w$]+|"[^"]*"):')
+# What these are given is code or a pattern, not a schema.
+ZOD_CODE = (".preprocess", ".refine", ".regex", ".superRefine", ".transform")
+
+
+def js_end(text: str, start: int) -> int:
+    """Where the expression at `start` ends: at a comma, a semicolon or the
+    bracket it stands in."""
+    depth = 0
+    for match in JS_WORD.finditer(text, start):
+        word = match.group()
+        if depth == 0 and word in (",", ";", ")", "]", "}"):
+            return match.start()
+        depth += (word in ("(", "[", "{")) - (word in (")", "]", "}"))
+    return len(text)
+
+
+def js_parts(body: str) -> list[str]:
+    """What stands between the commas of `body`."""
+    parts, at = [], 0
+    while at < len(body):
+        end = js_end(body, at)
+        parts.append(body[at:end])
+        at = end + 1
+    return parts
+
+
+def js_object(text: str, start: int) -> str:
+    """The inside of the object whose brace is at `start`."""
+    end = js_end(text, start + 1)
+    while end < len(text) and text[end] == ",":
+        end = js_end(text, end + 1)
+    return text[start + 1 : end]
+
+
+class ZCodeProtocol:
+    """The schemas in ZCode's server, which is one minified file. Its variables
+    have other names in every build: they are followed to what they stand for,
+    and the names are never compared."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        found = re.search(r"\bsendText:([\w$]+)\.object\(", text)
+        if not found:
+            raise CheckError("zcode.cjs has no `sendText` command")
+        self.zod = zod = found.group(1)
+        self.defined: dict[str, int] = {}
+        for match in re.finditer(
+            rf"(?<![\w$.])([\w$]+)=(?={re.escape(zod)}\.|"
+            rf"[\w$]+\.(?:extend|omit|partial|pick)\(|\{{|\[\")",
+            text,
+        ):
+            self.defined.setdefault(match.group(1), match.end())
+        self.methods = {
+            method
+            for known in ('sessionResume:"', 'commandsQuery:"')
+            for method in re.findall(r':"([\w-]+(?:/[\w-]+)+)"', self.holding(known))
+        }
+        self.commands = {
+            field.group(1): self.fields(part[field.end() :])
+            for part in js_parts(self.holding(f"sendText:{zod}.object("))
+            if (field := JS_FIELD.match(part))
+        }
+        # A row begins with the fields that every row has.
+        row = r"\{\.\.\.([\w$]+),kind:" + re.escape(zod) + r'\.literal\("(\w+)"\)'
+        rows = [(m.group(1), m.group(2), m.start()) for m in re.finditer(row, text)]
+        shared = {base for base, kind, _ in rows if kind == "turnHeader"}
+        self.rows = {kind: self.fields(text, at) for base, kind, at in rows if base in shared}
+        if not self.rows:
+            raise CheckError("zcode.cjs has no `turnHeader` row")
+        others = {
+            "state": f"pendingInteractions:{zod}.array(",
+            "row change": f'op:{zod}.literal("row.delta")',
+            "answer": f'status:{zod}.enum(["accepted","rejected"',
+        }
+        self.others = {
+            name: self.fields("{" + self.holding(known) + "}") for name, known in others.items()
+        }
+        # The rows are compared by themselves.
+        state = self.others["state"]
+        self.others["state"] = {k: v for k, v in state.items() if not k.startswith("rows.")}
+
+    def holding(self, known: str) -> str:
+        """The inside of the object that has `known` for a field."""
+        at = start = self.text.find(known)
+        if at < 0:
+            raise CheckError(f"zcode.cjs has no `{known}`")
+        depth = 0
+        while depth >= 0:
+            start -= 1
+            depth += (self.text[start] == "}") - (self.text[start] == "{")
+        return js_object(self.text, start)
+
+    def fields(self, text: str, start: int = 0) -> dict[str, set[str]]:
+        """The path of each field in the schema at `start`, with its type. In a
+        union the same field may have several."""
+        found: dict[str, set[str]] = {}
+        self.follow(text[start : js_end(text, start)], "", found, ())
+        return found
+
+    def follow(self, schema: str, path: str, found: dict[str, set[str]], within: tuple) -> str:
+        """Adds the fields of `schema` to `found`; returns the schema with
+        `{…}` in place of them."""
+        said, at = [], 0
+        while at < len(schema):
+            word = JS_WORD.match(schema, at).group()
+            at += len(word)
+            if word == self.zod:
+                kind = JS_WORD.match(schema, at).group()
+                said.append(kind.removeprefix("."))
+                at += len(kind)
+            elif word == "{":
+                inside = js_object(schema, at - 1)
+                at += len(inside) + 1
+                for part in js_parts(inside):
+                    field = JS_FIELD.match(part)
+                    if field:
+                        inner = f"{path}.{field.group(1)}".lstrip(".")
+                        kind = self.follow(part[field.end() :], inner, found, within)
+                        found.setdefault(inner, set()).add(kind)
+                    else:
+                        self.follow(part.removeprefix("..."), path, found, within)
+                said.append("{…}")
+            elif word in ZOD_CODE and schema[at : at + 1] == "(":
+                at += len(js_object(schema, at)) + 2
+                said.append(f"{word}(…)")
+            elif re.match(r"[A-Za-z_$]", word):
+                start = self.defined.get(word)
+                if start is None or word in within:
+                    said.append("_")
+                else:
+                    schema_of = self.text[start : js_end(self.text, start)]
+                    said.append(self.follow(schema_of, path, found, (*within, word)))
+            else:
+                said.append(word)
+        return "".join(said)
+
+
+def field_changes(old: dict[str, set[str]], new: dict[str, set[str]]) -> list[tuple[str, str]]:
+    def said(kinds: set[str] | None) -> str:
+        return code(" or ".join(sorted(kinds))) if kinds else "(none)"
+
+    return [
+        (path, f"{said(old.get(path))} → {said(new.get(path))}")
+        for path in sorted(old.keys() | new.keys())
+        if old.get(path) != new.get(path)
+    ]
+
+
+def zcode_changes(old: ZCodeProtocol, new: ZCodeProtocol) -> list[str]:
+    """Every method, command and kind of row added or removed, and the fields
+    that changed: of the commands Codeg sends, the rows, the state, a row's
+    changes and the answer to a command."""
+    lines = added_removed("methods", old.methods, new.methods)
+    lines += added_removed("commands", old.commands, new.commands)
+    lines += added_removed("rows", old.rows, new.rows)
+    pairs = [
+        (f"command {code(name)}", old.commands.get(name), new.commands.get(name))
+        for name in ZCODE_COMMANDS
+    ]
+    pairs += [(f"row {code(name)}", old.rows[name], new.rows.get(name)) for name in old.rows]
+    pairs += [(name, fields, new.others[name]) for name, fields in old.others.items()]
+    for label, before, after in pairs:
+        if before is not None and after is not None and (changes := field_changes(before, after)):
+            lines.append(f"{label} changed:{listing(changes)}")
+    return lines
+
+
+def zcode_server(version: str) -> ZCodeProtocol:
+    """Of the app at `version`, from a package of the vendor's for Linux."""
+    build = ZCODE_BUILD.format(version)
+    listed = re.search(
+        r"url: (\S+\.pkg\.tar\.zst)\s+sha512: (\S+)", fetch(build + "latest.yml").decode()
+    )
+    if not listed:
+        raise CheckError(f"ZCode {version} has no `.pkg.tar.zst` for Linux")
+    data = fetch(build + listed.group(1))
+    check_integrity(listed.group(1), data, {"integrity": f"sha512-{listed.group(2)}"})
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:zst") as archive:
+        for member in archive:
+            if member.name.endswith(ZCODE_SERVER):
+                return ZCodeProtocol(archive.extractfile(member).read().decode())
+    raise CheckError(f"ZCode {version} has no `{ZCODE_SERVER}`")
+
+
+def check_zcode(config: dict, work: Path, out: Path, section: Section) -> None:
+    section.baseline = baseline = config["baseline"]
+    manifest = fetch(ZCODE_NEWEST).decode()
+    found = re.search(r"^version: (\d+\.\d+\.\d+)$", manifest, re.M)
+    if not found:
+        raise CheckError(f"no version in what the app's update address says: {manifest[:200]}")
+    section.newest = newest = found.group(1)
+    if newest != baseline:
+        section.findings += zcode_changes(zcode_server(baseline), zcode_server(newest))
+        section.notes.append("the parameters of the older methods (`session/…`) aren't compared")
+
+
 # --- ACP -------------------------------------------------------------------
 
 
@@ -930,6 +1205,7 @@ CHECKS = {
     "claude": check_claude,
     "pi": check_pi,
     "opencode": check_opencode,
+    "zcode": check_zcode,
     "acp": check_acp,
     "dsh": check_dsh,
 }

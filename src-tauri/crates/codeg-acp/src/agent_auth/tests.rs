@@ -18,10 +18,9 @@ use tokio::sync::Notify;
 use super::hooks::{CredentialsChanged, ReadinessRefresh, SignedIn};
 use super::origin::{is_loopback, ClientOrigin};
 use super::service::{FlowListener, LaunchResolver, SignInError, SignInParts, SignInService};
-use super::terminal::{
-    login_program, shell_launch, terminal_id, SignInCommand, TerminalExit, TerminalSpawner,
-};
+use super::terminal::{shell_launch, terminal_id, SignInCommand, TerminalExit, TerminalSpawner};
 use crate::agents::catalog;
+use crate::driver::process::LaunchSpec;
 use crate::driver::{AccountLogin, AuthReport, DriverError, LoginAttempt, LoginStart};
 
 // ─── Fakes ───────────────────────────────────────────────────────────────
@@ -1228,28 +1227,6 @@ async fn asking_for_the_terminal_skips_the_in_app_login() {
 
 // ─── The command itself ──────────────────────────────────────────────────
 
-#[test]
-fn a_sibling_login_program_sits_next_to_the_executable() {
-    let zcode = catalog::record(AgentType::ZCode).expect("zcode's record");
-    assert_eq!(
-        login_program(zcode, &PathBuf::from("/opt/zcode/bin/zcode-acp-server")),
-        Some(PathBuf::from("/opt/zcode/bin/zcode-acp"))
-    );
-    assert_eq!(
-        login_program(zcode, &PathBuf::from("zcode-acp-server")),
-        Some(PathBuf::from("zcode-acp"))
-    );
-    assert_eq!(
-        login_program(zcode, &PathBuf::from("/opt/zcode/zcode-acp-server.exe")),
-        Some(PathBuf::from("/opt/zcode/zcode-acp.exe"))
-    );
-    let codex = catalog::record(AgentType::Codex).expect("codex's record");
-    assert_eq!(
-        login_program(codex, &PathBuf::from("/fixture/bin/codex")),
-        Some(PathBuf::from("/fixture/bin/codex"))
-    );
-}
-
 fn command_with(args: &[&str], env_remove: &[&str]) -> SignInCommand {
     SignInCommand {
         terminal_id: "agent-sign-in-codex".to_owned(),
@@ -1261,6 +1238,34 @@ fn command_with(args: &[&str], env_remove: &[&str]) -> SignInCommand {
         shown_env: vec!["CODEX_HOME".to_owned()],
         shown_args: args.iter().map(|arg| (*arg).to_owned()).collect(),
     }
+}
+
+/// An agent that is a script of its app (ZCode).
+#[test]
+fn a_command_line_that_another_program_runs_comes_before_the_sign_in() {
+    let mut launch = launch("zcode", "zcode:own");
+    launch.env_set.insert("ZCODE_BIN".to_owned(), "/app/zcode.cjs".to_owned());
+    let record = catalog::record(AgentType::ZCode).expect("zcode's record");
+    let command = SignInCommand::for_launch(record, &launch, true, PathBuf::from("/fixture/data"));
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let command = command.expect("zcode signs in").run_by(&LaunchSpec {
+        program: PathBuf::from("/bin/node"),
+        args: vec!["--flag".to_owned(), "/app/zcode.cjs".to_owned()],
+        env: vec![
+            pair("FIXTURE_API_KEY", ""),
+            pair("FIXTURE_TABLE", ""),
+            pair("FIXTURE_TABLE", "/fixture/table.json"),
+        ],
+        ..LaunchSpec::default()
+    });
+    assert_eq!(command.program, PathBuf::from("/bin/node"));
+    let args = ["--flag", "/app/zcode.cjs", "login", "--no-browser"];
+    assert_eq!(command.args, args);
+    assert_eq!(command.display(), format!("/bin/node {}", args.join(" ")));
+    let set = BTreeMap::from([pair("FIXTURE_TABLE", "/fixture/table.json")]);
+    assert_eq!(command.env_set, set);
+    let shell = shell_launch(&command, false);
+    assert!(shell.line.starts_with("unset FIXTURE_API_KEY; "), "{}", shell.line);
 }
 
 #[test]

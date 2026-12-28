@@ -299,7 +299,6 @@ beforeEach(() => {
     available: true,
     installed_version: "1.0.0",
     host_tools_agent_mode: false,
-    is_acp_adapter: true,
   })
   h.acpConnect.mockResolvedValue(opened("spawned-conn"))
   h.acpDisconnect.mockResolvedValue(undefined)
@@ -2028,7 +2027,6 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       available: false,
       installed_version: null,
       host_tools_agent_mode: false,
-      is_acp_adapter: true,
     })
     await mountProvider()
     await act(async () => {
@@ -2049,7 +2047,6 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       available: true,
       installed_version: "1.0.0",
       host_tools_agent_mode: false,
-      is_acp_adapter: true,
     })
     h.acpFollowConversation.mockResolvedValue(null)
     await act(async () => {
@@ -2449,7 +2446,6 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
       available: true,
       installed_version: "0.2.94",
       host_tools_agent_mode: false,
-      is_acp_adapter: false,
     })
     await mountProvider()
     await act(async () => {
@@ -2577,7 +2573,6 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
       available: true,
       installed_version: "0.0.34",
       host_tools_agent_mode: false,
-      is_acp_adapter: true,
     })
     await mountProvider()
     await act(async () => {
@@ -2623,7 +2618,6 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
         available: true,
         installed_version: "2026.12.14-b001b4d",
         host_tools_agent_mode: false,
-        is_acp_adapter: false,
       })
       await mountProvider()
       await act(async () => {
@@ -2815,7 +2809,6 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
         available: true,
         installed_version: "2026.12.14-b001b4d",
         host_tools_agent_mode: false,
-        is_acp_adapter: false,
       })
       await mountProvider()
       await act(async () => {
@@ -2838,7 +2831,6 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
                 available: true,
                 installed_version: "1.0.0",
                 host_tools_agent_mode: false,
-                is_acp_adapter: false,
               })
           })
       )
@@ -3226,7 +3218,6 @@ describe("AcpConnectionsProvider boolean config option (cline auto-approve)", ()
       available: true,
       installed_version: "3.0.62",
       host_tools_agent_mode: false,
-      is_acp_adapter: false,
     })
     await mountProvider()
     await act(async () => {
@@ -4000,7 +3991,6 @@ describe("HYDRATE_FROM_SNAPSHOT last_error recovery", () => {
       available: true,
       installed_version: "1.0.0",
       host_tools_agent_mode: false,
-      is_acp_adapter: true,
     })
     await mountProvider()
     await act(async () => {
@@ -4153,7 +4143,6 @@ describe("tool approvals", () => {
       available: true,
       installed_version: "1.0.0",
       host_tools_agent_mode: false,
-      is_acp_adapter: true,
     })
     await mountProvider()
     await act(async () => {
@@ -5973,7 +5962,6 @@ describe("connect() teardown races", () => {
       available: true,
       installed_version: "1.0.0",
       host_tools_agent_mode: false,
-      is_acp_adapter: true,
     }))
     await act(async () => {
       resolvePreflight({
@@ -5982,7 +5970,6 @@ describe("connect() teardown races", () => {
         available: true,
         installed_version: "1.0.0",
         host_tools_agent_mode: false,
-        is_acp_adapter: true,
       })
       await inflight
     })
@@ -6416,7 +6403,6 @@ describe("connect() is observable while it is still in flight", () => {
       available: true,
       installed_version: "1.0.0",
       host_tools_agent_mode: false,
-      is_acp_adapter: true,
     })
 
     await act(async () => {
@@ -6674,7 +6660,6 @@ describe("connect failures land on the surface that asked", () => {
       available: true,
       installed_version: null,
       host_tools_agent_mode: false,
-      is_acp_adapter: true,
     })
     await mountProvider()
     await act(async () => {
@@ -6697,19 +6682,19 @@ describe("connect failures land on the surface that asked", () => {
       // What the composer repeats is in the user's language.
       await expect(
         h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
-      ).rejects.toThrow("blocked.adapterMissing")
+      ).rejects.toThrow("blocked.sdkMissing")
     })
 
     expect(h.store!.getConnectError(TAB)).toEqual({
       agentType: "claude_code",
-      title: "blocked.adapterMissing",
+      title: "blocked.sdkMissing",
       detail: null,
       opensAgentSettings: true,
     })
 
     // Notified once, with the way out: the settings page first, a retry second.
     expect(h.toastError).toHaveBeenCalledTimes(1)
-    expect(h.toastError.mock.calls[0][0]).toBe("blocked.adapterMissing")
+    expect(h.toastError.mock.calls[0][0]).toBe("blocked.sdkMissing")
     const options = toastOptions(h.toastError.mock.calls[0])
     expect(options.id).toBe(`acp-connect:${TAB}`)
     expect(options.action?.label).toBe("actions.openAgentsSettings")
@@ -6726,7 +6711,7 @@ describe("connect failures land on the surface that asked", () => {
     expect(alert).toMatchObject({
       key: `acp-connect:${TAB}`,
       level: "error",
-      message: "blocked.adapterMissing",
+      message: "blocked.sdkMissing",
     })
     expect(
       alert.actions.map((action: { label: string }) => action.label)
@@ -6892,11 +6877,11 @@ describe("connect failures land on the surface that asked", () => {
     await act(async () => {
       await expect(
         h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
-      ).rejects.toThrow("blocked.adapterMissing")
+      ).rejects.toThrow("blocked.sdkMissing")
     })
     expect(h.store!.getConnectError(TAB)).toEqual({
       agentType: "claude_code",
-      title: "blocked.adapterMissing",
+      title: "blocked.sdkMissing",
       detail: null,
       opensAgentSettings: true,
     })

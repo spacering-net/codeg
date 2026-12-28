@@ -29,6 +29,7 @@ from suites_provider import OWN
 AGENTS = {
     "claude_code": ("codex", "open_code", "kimi_code"),
     "codex": ("claude_code", "pi"),
+    "zcode": ("claude_code",),
 }
 # What Codeg puts ahead of the first message for an agent that takes no history
 # (codeg-acp's moves/handoff.rs, `START` and `FOOTER`).
@@ -36,8 +37,8 @@ RECORD = "This conversation continues from an earlier session ("
 RECORD_ENDS = "[end of the earlier conversation]"
 # The mode in which each does everything without asking, and the one in which it
 # asks before a command.
-FULL = {"claude_code": "bypassPermissions", "codex": "full-access"}
-ASKS = {"claude_code": "default", "codex": "read-only"}
+FULL = {"claude_code": "bypassPermissions", "codex": "full-access", "zcode": "yolo"}
+ASKS = {"claude_code": "default", "codex": "read-only", "zcode": "build"}
 # For an agent that doesn't say what it does without asking: the user agreed.
 ANY_MODE = {"unlisted_ok": True}
 
@@ -70,6 +71,13 @@ def switch(r):
             work_left,
             killed_after,
             does_not_start,
+            full_access,
+            asks_first,
+        ],
+        "zcode": [
+            there_and_back,
+            work_left,
+            forked_then_back,
             full_access,
             asks_first,
         ],

@@ -1458,10 +1458,6 @@
       "latest": "Já está na versão mais recente.",
       "unreviewedAvailable": "Há uma versão mais recente, não revisada."
     },
-    "adapter": {
-      "label": "Adaptador",
-      "learnMore": "Saiba mais"
-    },
     "cline": {
       "configDescription": "Provedor de API e credenciais do Cline, salvos em ~/.cline/data/.",
       "signInGroup": "Entrar com o Cline",
@@ -1586,8 +1582,7 @@
     "customAgentRemoveConfirm": "Remover {name}? As conversas existentes permanecem, mas o agente não poderá mais ser iniciado.",
     "customAgentRemoved": "{name} removido",
     "zcode": {
-      "adapterInfo": "O Codeg executa {adapterPackage} como ponte ACP. Instale o ZCode e entre na sua conta primeiro; são usados o ambiente e a configuração existentes.",
-      "runtimeHint": "Instale o ZCode e entre na sua conta primeiro; o Codeg instala apenas a ponte ACP. Se a detecção falhar, defina ZCODE_BIN (CLI) e ZCODE_NODE (Node.js)."
+      "runtimeHint": "O Codeg executa a CLI que vem com o aplicativo ZCode. Se não for encontrada, defina ZCODE_BIN (CLI) e ZCODE_NODE (Node.js)."
     },
     "list": {
       "columns": {
@@ -3428,8 +3423,7 @@
           "missingConfig": "Não foi possível ler a configuração atual do agente.",
           "disabled": "{agent} está desativado nas configurações de agentes. Ative-o antes de conectar.",
           "unavailable": "{agent} está indisponível na plataforma atual.",
-          "sdkMissing": "{agent} não está instalado",
-          "adapterMissing": "O adaptador ACP de {agent} não está instalado"
+          "sdkMissing": "{agent} não está instalado"
         },
         "backendErrors": {
           "initializeTimeout": "O handshake de conexão de {agent} expirou (sem resposta após 60 segundos). Abra Configurações para verificar a configuração do agente e da rede.",
@@ -3641,8 +3635,7 @@
         "prepareSessionFailed": "Não foi possível preparar a sessão de chat. Tente novamente.",
         "createConversationFailed": "Não foi possível criar a conversa. Tente novamente.",
         "askAnythingPlaceholder": "Pergunte qualquer coisa...",
-        "agentNotInstalled": "{agent} não está instalado · abra as configurações de Agents para instalá-lo",
-        "agentAdapterNotInstalled": "O adaptador ACP de {agent} não está instalado (separado da sua própria CLI) · abra as configurações de Agents para instalá-lo"
+        "agentNotInstalled": "{agent} não está instalado · abra as configurações de Agents para instalá-lo"
       },
       "welcomePanel": {
         "greeting": "O que você gostaria de <highlight>fazer</highlight>?",
@@ -7558,9 +7551,7 @@
       "homebrew_bin_not_on_path": "Instalado no bin do Homebrew, que não está no PATH do app (divisão de keg no Apple Silicon).",
       "terminal_only_path": "O comando é resolvido no seu terminal, mas não no app: uma diferença de PATH da GUI. Inicie o app por um terminal ou reinstale nas Configurações de agentes.",
       "npm_prefix_timeout": "npm prefix -g foi muito lento (mais de 1,5 s), então a detecção de fallback foi ignorada. Reinicie o app e tente novamente.",
-      "node_too_old": "Seu Node.js ativo é mais antigo do que este agente requer. Atualize o Node.js.",
-      "adapter_missing_native_present": "A sua CLI do {agent} está instalada, mas o Codeg inicia um pacote adaptador ACP separado — e esse ainda não está. Instale-o nas configurações de agentes: ele não mexe na sua CLI e compartilha o mesmo login.",
-      "adapter_missing": "O Codeg inicia um pacote adaptador ACP separado para o {agent}, e ele ainda não está instalado. Instale-o nas configurações de agentes — instalar só a CLI do fornecedor não basta."
+      "node_too_old": "Seu Node.js ativo é mais antigo do que este agente requer. Atualize o Node.js."
     }
   },
   "TokenUsage": {
@@ -15163,7 +15154,8 @@
       "unknown": "Não é possível iniciar",
       "downloading": "Baixando… {done} / {total} MB",
       "downloadingSoFar": "Baixando… {done} MB",
-      "retrying": "Conexão perdida. Tentando novamente…"
+      "retrying": "Conexão perdida. Tentando novamente…",
+      "tooOldApp": "Requer a versão {app} ou posterior do aplicativo. Abra o aplicativo: ele se atualiza sozinho"
     },
     "auth": {
       "signedIn": "Conectado",

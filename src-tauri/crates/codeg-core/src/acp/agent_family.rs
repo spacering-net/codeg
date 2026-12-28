@@ -81,15 +81,15 @@ fn family_of_distribution(distribution: &AgentDistribution) -> Option<AgentType>
 /// `agy acp`'s flags, so the native CLI's launch policy (which strips
 /// `GEMINI_HOME` and appends `acp` flags) would break it.
 ///
-/// So are the retired ACP adapters of Claude Code, Codex and Pi —
-/// `claude-agent-acp`, `codex-acp` and `pi-acp`. Those three speak no ACP
-/// themselves, so their kinds' codeg-side knobs (Claude's
-/// `_meta.claudeCode` session options and model-picker settings, Codex's
-/// merged config and initial mode, Pi's enabled-model patterns) belong to the
-/// native drivers. A custom recipe still running one of those adapters
-/// launches and chats as a generic ACP agent; a second Claude Code, Codex or
-/// Pi with another provider, environment or home is an instance of the
-/// built-in, not a custom agent.
+/// So are the retired ACP adapters of Claude Code, Codex, Pi and ZCode —
+/// `claude-agent-acp`, `codex-acp`, `pi-acp` and `zcode-acp-server` (whose
+/// package installs `zcode-acp`, too). Those four speak no ACP themselves, so
+/// their kinds' codeg-side knobs (Claude's `_meta.claudeCode` session options
+/// and model-picker settings, Codex's merged config and initial mode, Pi's
+/// enabled-model patterns) belong to the native drivers. A custom recipe still
+/// running one of those adapters launches and chats as a generic ACP agent; a
+/// second Claude Code, Codex, Pi or ZCode with another provider, environment or
+/// home is an instance of the built-in, not a custom agent.
 const COMMAND_FAMILIES: &[(&str, AgentType)] = &[
     ("gemini", AgentType::Gemini),
     ("openclaw", AgentType::OpenClaw),
@@ -100,7 +100,6 @@ const COMMAND_FAMILIES: &[(&str, AgentType)] = &[
     ("kimi", AgentType::KimiCode),
     ("grok", AgentType::Grok),
     ("cursor-agent", AgentType::Cursor),
-    ("zcode-acp-server", AgentType::ZCode),
     ("deepseek-acp", AgentType::DeepSeek),
     ("qoder", AgentType::Qoder),
     ("qodercli", AgentType::Qoder),
@@ -215,7 +214,7 @@ mod tests {
         hydrate(&[]);
     }
 
-    /// Claude Code, Codex and Pi speak no ACP themselves, so a custom recipe
+    /// Claude Code, Codex, Pi and ZCode speak no ACP themselves, so a custom recipe
     /// still running one of their retired adapters belongs to no built-in family:
     /// it is generic ACP under its own id, whatever npm scope or version it
     /// installs the adapter from.
@@ -231,12 +230,13 @@ mod tests {
             npx_def("zed-claude", "@zed-industries/claude-agent-acp@0.10.0"),
             npx_def("my-codex", "@agentclientprotocol/codex-acp@2.16.1"),
             npx_def("my-pi", "pi-acp@0.0.36"),
+            npx_def("my-zcode", "zcode-acp-server@0.118.5"),
             // Registered alongside: a CLI that still speaks ACP keeps its family.
             npx_def("my-cline", "cline@3.0.77"),
         ];
         let errors = hydrate(&defs);
         assert!(errors.is_empty(), "{errors:?}");
-        for id in ["work-claude", "zed-claude", "my-codex", "my-pi"] {
+        for id in ["work-claude", "zed-claude", "my-codex", "my-pi", "my-zcode"] {
             let agent = AgentType::custom(id).unwrap();
             assert_eq!(builtin_family(agent), agent, "{id}");
         }
@@ -310,6 +310,8 @@ mod tests {
             "claude-agent-acp",
             "codex-acp",
             "pi-acp",
+            "zcode-acp-server",
+            "zcode-acp",
             "/usr/local/bin/claude-agent-acp",
             "/opt/homebrew/bin/codex-acp",
             "./node_modules/.bin/pi-acp",
@@ -334,7 +336,12 @@ mod tests {
     /// The built-ins whose own program speaks no ACP: no launch command leads a
     /// custom agent back to them. OpenCode is driven natively too, but isn't one
     /// of them (`a_custom_opencode_keeps_its_dialect_beside_the_native_one`).
-    const NATIVE_KINDS: [AgentType; 3] = [AgentType::ClaudeCode, AgentType::Codex, AgentType::Pi];
+    const NATIVE_KINDS: [AgentType; 4] = [
+        AgentType::ClaudeCode,
+        AgentType::Codex,
+        AgentType::Pi,
+        AgentType::ZCode,
+    ];
 
     /// Every built-in that speaks ACP has to be reachable by the name its own
     /// registry entry launches, or a custom agent wrapping it would silently
@@ -392,6 +399,29 @@ mod tests {
         }
         let built_in = record(AgentType::OpenCode).expect("a catalog record");
         assert_eq!(built_in.protocol, Protocol::NativeOpenCode);
+        hydrate(&[]);
+    }
+
+    /// The built-in ZCode is driven natively. A custom agent that starts the
+    /// community's bridge to it is an ACP agent as any other, and one of its own.
+    #[test]
+    fn a_custom_zcode_bridge_is_generic_acp_beside_the_native_one() {
+        use crate::agents::catalog::{record, Protocol};
+
+        let _guard = hydrate_test_guard();
+        let mut named = npx_def("named-bridge", "zcode-acp-server@0.118.5");
+        if let Some(npx) = &mut named.spec.npx {
+            npx.cmd = Some("zcode-acp".to_string());
+        }
+        let errors = hydrate(&[npx_def("bridge", "zcode-acp-server@0.118.5"), named]);
+        assert!(errors.is_empty(), "{errors:?}");
+        for id in ["bridge", "named-bridge"] {
+            let agent = AgentType::custom(id).unwrap();
+            assert_eq!(builtin_family(agent), agent, "{id}");
+            assert!(agent.is_custom() && record(agent).is_none(), "{id}");
+        }
+        let built_in = record(AgentType::ZCode).expect("a catalog record");
+        assert_eq!(built_in.protocol, Protocol::NativeZCode);
         hydrate(&[]);
     }
 }

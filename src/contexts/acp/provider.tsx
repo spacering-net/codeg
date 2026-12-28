@@ -3956,10 +3956,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         })
       }
 
-      // Declared outside the try so the catch below can still tell whether this
-      // agent is an ACP adapter when picking its "not installed" wording.
-      let configuredAgent: AcpAgentStatus | null = null
-
       // An answer lost on the way is asked for again: only the server's own
       // word that it can't be done is a failure of this connect.
       const asking = {
@@ -3996,6 +3992,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // second, vaguer copy of it.
         await discovery
         if (signal.aborted) return
+        let configuredAgent: AcpAgentStatus
         try {
           configuredAgent = await (agent === preflight.of
             ? preflight.status
@@ -4438,12 +4435,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // bare message string and does not expose the error `code` for
           // synchronous Tauri command rejections.
           if (notInstalled) {
-            // An agent with an ACP adapter installs that, not the vendor's
-            // CLI: "{agent} is not installed" reads as a mistake to someone
-            // who has the CLI.
-            told = configuredAgent?.is_acp_adapter
-              ? t("blocked.adapterMissing", { agent: agentLabel })
-              : t("blocked.sdkMissing", { agent: agentLabel })
+            told = t("blocked.sdkMissing", { agent: agentLabel })
             publishConnectError({
               agentType: agent,
               title: told,

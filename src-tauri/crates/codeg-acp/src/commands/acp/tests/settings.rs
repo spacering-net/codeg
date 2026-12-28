@@ -207,7 +207,6 @@ fn agent_with_keys(kind: AgentType, config_json: serde_json::Value) -> AcpAgentI
         description: String::new(),
         available: true,
         distribution_type: "npx".to_string(),
-        is_acp_adapter: false,
         install_url: None,
         supports_self_update: false,
         custom_source: None,

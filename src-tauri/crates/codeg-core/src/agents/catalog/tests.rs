@@ -50,13 +50,14 @@ fn custom_agents_have_no_record_and_get_the_generic_caps() {
 }
 
 #[test]
-fn claude_codex_pi_and_opencode_are_native() {
+fn the_agents_codeg_drives_itself_are_native() {
     for record in all() {
         let expected = match record.kind {
             AgentType::ClaudeCode => Protocol::NativeClaude,
             AgentType::Codex => Protocol::NativeCodex,
             AgentType::Pi => Protocol::NativePi,
             AgentType::OpenCode => Protocol::NativeOpenCode,
+            AgentType::ZCode => Protocol::NativeZCode,
             _ => Protocol::Acp,
         };
         assert_eq!(record.protocol, expected, "{:?}", record.kind);
@@ -113,6 +114,7 @@ fn versions_parse_and_the_floor_is_at_most_the_tested_version() {
     );
     assert_eq!(versions(AgentType::Pi), (Some("1.5.1"), Some("1.11.0")));
     assert_eq!(versions(AgentType::OpenCode), (Some("2.6.6"), Some("2.6.7")));
+    assert_eq!(versions(AgentType::ZCode), (Some("0.18.4"), Some("0.18.4")));
 }
 
 #[test]
@@ -334,77 +336,44 @@ fn sign_in_methods_are_contract_interactions() {
         if let Some(login) = &record.login {
             let takes_provider = login.args.iter().any(|arg| arg == PROVIDER_PLACEHOLDER);
             assert_eq!(takes_provider, kind == AgentType::Pi, "{kind:?}");
-            assert_ne!(
-                login.program.as_deref(),
-                Some(record.command.as_str()),
-                "{kind:?}: a program equal to the command is left out"
-            );
         }
     }
 }
 
-/// The ACP agents whose docs name a terminal sign-in of their own.
+/// The agents that sign in only by a command their docs name.
 #[test]
 fn terminal_sign_ins_follow_the_agents_docs() {
-    let login = |kind| {
-        let record = kind_record(kind);
-        (record.login_program(), record.login_args(None, false))
-    };
-    assert_eq!(
-        login(AgentType::DeepSeek),
-        (Some("deepseek-acp"), Some(strings(&["--setup"])))
-    );
-    // `zcode-acp` ships in the same npm package as `zcode-acp-server`.
-    assert_eq!(
-        login(AgentType::ZCode),
-        (Some("zcode-acp"), Some(strings(&["setup"])))
-    );
-    assert_eq!(
-        login(AgentType::MiniMaxCode),
-        (Some("mcode"), Some(strings(&["login"])))
-    );
-    assert_eq!(
-        login(AgentType::OpenClaw),
-        (Some("openclaw"), Some(strings(&["onboard"])))
-    );
-    assert_eq!(
-        login(AgentType::Copilot),
-        (Some("copilot"), Some(strings(&["login"])))
-    );
-    for kind in [
-        AgentType::DeepSeek,
-        AgentType::ZCode,
-        AgentType::MiniMaxCode,
-        AgentType::OpenClaw,
-        AgentType::Copilot,
+    for (kind, command, args) in [
+        (AgentType::DeepSeek, "deepseek-acp", "--setup"),
+        (AgentType::MiniMaxCode, "mcode", "login"),
+        (AgentType::OpenClaw, "openclaw", "onboard"),
+        (AgentType::Copilot, "copilot", "login"),
+        (AgentType::ZCode, "zcode", "login"),
     ] {
-        assert_eq!(kind_record(kind).sign_in, [SignInMethod::Terminal], "{kind:?}");
+        let record = kind_record(kind);
+        assert_eq!(record.command, command, "{kind:?}");
+        assert_eq!(record.login_args(None, false), Some(strings(&[args])), "{kind:?}");
+        assert_eq!(record.sign_in, [SignInMethod::Terminal], "{kind:?}");
     }
-    for record in all() {
-        let sibling = record.login.as_ref().and_then(|login| login.program.as_deref());
-        assert_eq!(
-            sibling.is_some(),
-            record.kind == AgentType::ZCode,
-            "{:?}: only ZCode signs in through a sibling executable",
-            record.kind
-        );
-    }
+    assert_eq!(
+        kind_record(AgentType::ZCode).login_args(None, true),
+        Some(strings(&["login", "--no-browser"]))
+    );
 }
 
 #[test]
 fn a_record_without_a_login_has_no_terminal_sign_in() {
     let bare: AgentRecord = serde_json::from_str(
         r#"{
-            "kind": "zcode",
+            "kind": "cline",
             "protocol": "acp",
-            "command": "zcode-acp-server",
+            "command": "cline",
             "account_modes": [],
             "static_caps": {},
             "settings_sections": []
         }"#,
     )
     .expect("a minimal record");
-    assert_eq!(bare.login_program(), None);
     assert_eq!(bare.login_args(None, false), None);
     assert!(bare.sign_in_methods(false).is_empty());
 }
@@ -461,8 +430,9 @@ fn settings_sections_are_in_page_order_and_follow_the_record() {
             assert!(sections.contains(&required), "{kind:?}: no {required:?}");
         }
         // Codeg reads the trust records of the CLIs it drives that keep any,
-        // and OpenCode has none.
-        let keeps_trust = record.protocol.is_native() && kind != AgentType::OpenCode;
+        // and OpenCode and ZCode have none.
+        let keeps_trust = record.protocol.is_native()
+            && !matches!(kind, AgentType::OpenCode | AgentType::ZCode);
         assert_eq!(sections.contains(&SettingsSection::Trust), keeps_trust, "{kind:?}");
         let caps = &record.static_caps;
         let servers_reach_it = caps.mcp_delivery != McpDelivery::None || caps.reads_own_mcp_config;
@@ -560,28 +530,38 @@ fn native_caps_name_their_own_mcp_routes() {
         assert_eq!(caps.fork, ForkSupport::Checkpoint, "{kind:?}");
         assert_eq!(caps.steering, SteeringMode::Inject, "{kind:?}");
         assert!(caps.rewind >= RewindSupport::Conversation, "{kind:?}");
-        assert!(caps.reads_own_mcp_config, "{kind:?}");
+        // ZCode is sent the servers Codeg keeps for it.
+        assert_eq!(caps.reads_own_mcp_config, kind != AgentType::ZCode, "{kind:?}");
         assert!(caps.out_of_turn_activity, "{kind:?}");
     }
     let caps = |kind| kind_record(kind).static_caps;
     assert_eq!(caps(AgentType::ClaudeCode).rewind, RewindSupport::Files);
     assert_eq!(caps(AgentType::OpenCode).rewind, RewindSupport::Files);
+    assert_eq!(caps(AgentType::ZCode).rewind, RewindSupport::Files);
     assert_eq!(caps(AgentType::Codex).mcp_delivery, McpDelivery::Wire);
     assert_eq!(caps(AgentType::OpenCode).mcp_delivery, McpDelivery::Wire);
+    assert_eq!(caps(AgentType::ZCode).mcp_delivery, McpDelivery::Wire);
     assert_eq!(caps(AgentType::Pi).mcp_delivery, McpDelivery::Extension);
 }
 
-/// The ACP records repeat what `acp::registry` pins; this keeps them in step.
+/// The records repeat what `acp::registry` pins of an agent that Codeg doesn't
+/// install by itself; this keeps them in step.
 #[test]
-fn acp_records_follow_the_registry() {
-    for record in all().iter().filter(|record| record.protocol == Protocol::Acp) {
+fn records_follow_the_registry() {
+    for record in all() {
         let kind = record.kind;
         let meta = get_agent_meta(kind);
-        assert_eq!(
-            record.tested_version.as_deref(),
-            meta.registry_version(),
-            "{kind:?}: tested version"
-        );
+        if matches!(meta.distribution, AgentDistribution::Native { .. }) {
+            assert!(record.protocol.is_native(), "{kind:?}");
+            continue;
+        }
+        if record.protocol == Protocol::Acp {
+            assert_eq!(
+                record.tested_version.as_deref(),
+                meta.registry_version(),
+                "{kind:?}: tested version"
+            );
+        }
         match &meta.distribution {
             AgentDistribution::Npx {
                 version,
@@ -636,9 +616,7 @@ fn acp_records_follow_the_registry() {
             AgentDistribution::Uvx { .. } => {
                 panic!("{kind:?}: the catalog has no uvx route")
             }
-            AgentDistribution::Native { .. } => {
-                panic!("{kind:?}: a native agent is no ACP record")
-            }
+            AgentDistribution::Native { .. } => unreachable!("passed over above"),
         }
     }
 }

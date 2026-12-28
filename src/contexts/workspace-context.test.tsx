@@ -5264,7 +5264,6 @@ it("retains mobile conversation identity, connection and runtime through A(files
     available: true,
     installed_version: "1.0.0",
     host_tools_agent_mode: false,
-    is_acp_adapter: true,
   } as never)
   vi.mocked(api.acpFollowConversation).mockResolvedValue(null)
   vi.mocked(api.acpConnect).mockResolvedValue({

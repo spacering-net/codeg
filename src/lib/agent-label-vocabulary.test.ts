@@ -362,6 +362,7 @@ describe("the approvals Codeg's drivers word", () => {
       "codex",
       "claude_code",
       "pi",
+      "zcode",
     ])
     for (const [agentType, { options, titles = [] }] of DRIVER_APPROVALS) {
       for (const option of options) {

@@ -1,18 +1,8 @@
 import { describe, expect, it } from "vitest"
 
-import type {
-  AcpAgentInfo,
-  AdapterInfo,
-  AgentType,
-  PreflightResult,
-} from "@/lib/types"
+import type { AcpAgentInfo, AgentType, PreflightResult } from "@/lib/types"
 
-import {
-  buildAcpAdapterCheck,
-  buildVersionCheck,
-  getAgentChecks,
-  ownCliCopy,
-} from "./checks"
+import { buildVersionCheck, getAgentChecks, ownCliCopy } from "./checks"
 import { agentInfo } from "./test-fixtures"
 import {
   canCheckLatestRelease,
@@ -41,114 +31,6 @@ function fixDisabled(fix: unknown): boolean {
     (fix as Record<string, unknown>).disabled === true
   )
 }
-
-describe("buildAcpAdapterCheck", () => {
-  function makeAdapter(overrides: Partial<AdapterInfo> = {}): AdapterInfo {
-    return {
-      adapter_package: "zcode-acp-server@0.72.0",
-      adapter_cmd: "zcode-acp-server",
-      adapter_installed: true,
-      native_cmd: "zcode",
-      native_label: "ZCode CLI",
-      native_path: "/opt/homebrew/bin/zcode",
-      shared_config_dir: "~/.zcode",
-      docs_url: "https://github.com/william0wang/zcode-acp",
-      ...overrides,
-    }
-  }
-
-  // Nothing for an agent whose registry command IS the vendor CLI, and nothing
-  // before preflight resolves — the card must never appear speculatively.
-  it("produces nothing for non-adapter agents or before preflight resolves", () => {
-    expect(buildAcpAdapterCheck(null)).toBeNull()
-    expect(buildAcpAdapterCheck(undefined)).toBeNull()
-  })
-
-  // warn, not fail: the program's own row already fails; this one explains.
-  it("warns until both the bridge and the official CLI are there", () => {
-    const missing = buildAcpAdapterCheck(makeAdapter({ native_path: null }))
-    expect(missing?.check_id).toBe("acp_adapter")
-    expect(missing?.status).toBe("warn")
-    expect(missing?.message).toContain("Install and sign in")
-    expect(
-      buildAcpAdapterCheck(makeAdapter({ adapter_installed: false }))?.status
-    ).toBe("warn")
-    // Both there → pass.
-    expect(buildAcpAdapterCheck(makeAdapter())?.status).toBe("pass")
-  })
-
-  // Exactly one action, and it never duplicates the Install button that lives
-  // in the program's own row.
-  it("offers only a docs link, never a second install button", () => {
-    const check = buildAcpAdapterCheck(makeAdapter())
-    expect(check?.fixes).toHaveLength(1)
-    expect(check?.fixes[0].kind).toBe("open_url")
-    expect(check?.fixes[0].payload).toContain("zcode-acp")
-  })
-})
-
-describe("getAgentChecks with an adapter", () => {
-  // The explainer says what the bridge needs, before the checks of just that.
-  it("puts the adapter before the backend's checks", () => {
-    const { version, others } = getAgentChecks(
-      makeAgent({
-        agent_type: "zcode" as AgentType,
-        distribution_type: "npx",
-        is_acp_adapter: true,
-        registry_version: "0.72.0",
-        installed_version: null,
-      }),
-      {
-        result: {
-          agent_type: "zcode" as AgentType,
-          agent_name: "ZCode",
-          passed: true,
-          checks: [
-            {
-              check_id: "node_available",
-              label: "Node.js",
-              status: "pass",
-              message: "Node.js v22.0.0 available",
-              fixes: [],
-            },
-          ],
-          adapter: {
-            adapter_package: "zcode-acp-server@0.72.0",
-            adapter_cmd: "zcode-acp-server",
-            adapter_installed: false,
-            native_cmd: "zcode",
-            native_label: "ZCode CLI",
-            native_path: "/usr/local/bin/zcode",
-            shared_config_dir: "~/.zcode",
-            docs_url: "https://github.com/william0wang/zcode-acp",
-          },
-        },
-      }
-    )
-
-    expect(version?.fixes.map((fix) => fix.kind)).toEqual(["install_npx"])
-    expect(others.map((check) => check.check_id)).toEqual([
-      "acp_adapter",
-      "node_available",
-    ])
-  })
-
-  it("adds nothing for an agent with no adapter relation", () => {
-    const { others } = getAgentChecks(
-      makeAgent({ distribution_type: "npx", installed_version: "1.0.0" }),
-      {
-        result: {
-          agent_type: "gemini" as AgentType,
-          agent_name: "Gemini CLI",
-          passed: true,
-          checks: [],
-          adapter: null,
-        },
-      }
-    )
-    expect(others).toEqual([])
-  })
-})
 
 describe("the version of a native agent", () => {
   const claude = (overrides: Partial<AcpAgentInfo> = {}) =>
@@ -818,7 +700,6 @@ describe("getAgentChecks for a system agent", () => {
           fixes: [],
         },
       ],
-      adapter: null,
     },
   })
   // The preflight resolves the binary a launch runs; `--version` coming back
@@ -862,7 +743,6 @@ describe("getAgentChecks uv gating", () => {
           fixes: [{ label: "Install uv", kind: "install_uv", payload: "" }],
         },
       ],
-      adapter: null,
     },
   }
 

@@ -34,7 +34,6 @@ const ALL_PARSER_AGENTS: [AgentType; 21] = [
     AgentType::Qoder,
     AgentType::Antigravity,
     AgentType::Kiro,
-    // Codeg-owned ACP history only; no scan of ZCode's native SQLite store.
     AgentType::ZCode,
     // Codeg-owned ACP message history, enriched with usage from TRAE's native
     // token_usage_record rows.

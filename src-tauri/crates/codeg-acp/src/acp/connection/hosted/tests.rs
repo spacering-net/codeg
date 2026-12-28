@@ -79,6 +79,8 @@ impl Rig {
         let var = match kind {
             AgentType::ClaudeCode => "CLAUDE_CONFIG_DIR",
             AgentType::OpenCode => "XDG_DATA_HOME",
+            AgentType::ZCode if cfg!(windows) => "USERPROFILE",
+            AgentType::ZCode => "HOME",
             _ => "CODEX_HOME",
         };
         let mut home = self.home.path().to_path_buf();
@@ -1476,6 +1478,64 @@ async fn a_message_written_to_opencodes_database_is_shown_without_a_restart() {
     live.hosted.reload_if_changed().await;
     assert_eq!(live.shown(), ["hello", "from the terminal"]);
     assert_eq!(rig.factory.created(), 1, "the agent has it already");
+}
+
+/// ZCode has the session in memory, with what was taken out in its app. The mark
+/// names only what the last rewind went back to, which Codeg may not show.
+#[tokio::test]
+async fn a_session_rewound_in_zcodes_app_is_opened_again() {
+    let rig = Rig::new();
+    let folder = rig.home.path().join(".zcode/cli/db");
+    std::fs::create_dir_all(&folder).unwrap();
+    let store = rusqlite::Connection::open(folder.join("db.sqlite")).unwrap();
+    store
+        .execute_batch(
+            "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, \
+             directory TEXT NOT NULL, title TEXT NOT NULL, revert TEXT, \
+             time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);
+             CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, \
+             time_created INTEGER NOT NULL, data TEXT NOT NULL, sequence INTEGER);
+             INSERT INTO session VALUES ('sess_a', NULL, '/work', 'Hello', NULL, 1, 1);",
+        )
+        .unwrap();
+    let write = |seq: i64| {
+        store
+            .execute(
+                "INSERT INTO message VALUES (?1, 'sess_a', ?2, '{\"role\":\"user\"}', ?2)",
+                rusqlite::params![format!("msg_{seq}"), seq],
+            )
+            .unwrap();
+    };
+    write(5);
+    let (live, _) = rig.spawn(AgentType::ZCode, Some("sess_a")).await;
+    let driver = rig.factory.driver(0).await;
+    rig.prompt(&live, "hello").await.unwrap();
+    let turn = turn_of(&driver, 1).await;
+    let hello = user_item("s0:zcode:sess_a:msg_5", &turn.turn_id, "hello");
+    driver.play(vec![FakeStep::Emit(hello)]).await;
+    end(&driver, turn).await;
+    settled(&live, 1).await;
+
+    live.hosted.reload_if_changed().await;
+    assert_eq!(rig.factory.created(), 1);
+    // Another one was sent there, and taken back.
+    write(7);
+    let rewind = |kept: &[&str]| {
+        let mark = serde_json::json!({
+            "targetMessageID": "msg_7", "keptMessageIDs": kept,
+            "branchCutAfterMessageID": "msg_7",
+        });
+        store
+            .execute("UPDATE session SET revert = ?1", [mark.to_string()])
+            .unwrap();
+    };
+    rewind(&["msg_5"]);
+    live.hosted.reload_if_changed().await;
+    assert_eq!(rig.factory.created(), 1, "Codeg has what is left");
+    // The one before it was taken back first.
+    rewind(&[]);
+    live.hosted.reload_if_changed().await;
+    assert_eq!(rig.factory.created(), 2);
 }
 
 #[tokio::test]

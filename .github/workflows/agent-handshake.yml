@@ -1,12 +1,13 @@
 name: Agent schema diff
 
 # Every six hours: compares the protocol surfaces of the newest Codex, Claude
-# Agent SDK, Pi, OpenCode, ACP SDK and DeepSeek DSH releases with the baselines
-# in scripts/agent-schema-diff/baselines.json, and checks Codeg's Codex `-c`
-# keys and Pi quota patterns (agent catalog) against upstream (DESIGN §8.8). It
-# only downloads and reads files; no agent is installed or run. A red run means
-# a surface changed or a source could not be checked: read the job summary, act
-# on it, then bump the baseline. See scripts/agent-schema-diff/README.md.
+# Agent SDK, Pi, OpenCode, ZCode, ACP SDK and DeepSeek DSH releases with the
+# baselines in scripts/agent-schema-diff/baselines.json, and checks Codeg's
+# Codex `-c` keys and Pi quota patterns (agent catalog) against upstream
+# (DESIGN §8.8). It only downloads and reads files; no agent is installed or
+# run. A red run means a surface changed or a source could not be checked: read
+# the job summary, act on it, then bump the baseline. See
+# scripts/agent-schema-diff/README.md.
 on:
   schedule:
     - cron: "17 */6 * * *"

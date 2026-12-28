@@ -1,5 +1,5 @@
-//! Native drivers for Claude, Codex, Pi and OpenCode, and what the app wires
-//! around them at startup:
+//! Native drivers for Claude, Codex, Pi, OpenCode and ZCode, and what the app
+//! wires around them at startup:
 //!
 //! - [`register_builtin`]: the driver factories.
 //! - [`runtime`]: which copy of each CLI a launch runs.
@@ -20,9 +20,6 @@ pub mod pi;
 pub mod runtime;
 pub mod startup;
 pub(crate) mod unknown;
-// Nothing makes this driver until it is registered below, and parts of it wait
-// for that.
-#[allow(dead_code)]
 pub mod zcode;
 
 use codex::pool::{CodexPool, PoolConfig};
@@ -78,5 +75,6 @@ pub fn register_builtin() -> CodexPool {
     );
     register(AgentType::Pi, pi::factory());
     register(AgentType::OpenCode, opencode::factory());
+    register(AgentType::ZCode, zcode::factory());
     pool
 }

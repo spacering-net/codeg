@@ -132,7 +132,6 @@ async fn before_readiness_the_recorded_version_shows() {
         .unwrap();
     let status = acp_get_agent_status_core(codex, &db).await.unwrap();
     assert_eq!(status.installed_version.as_deref(), Some("0.160.1"));
-    assert!(!status.is_acp_adapter);
     let meta = registry::get_agent_meta(codex);
     assert_eq!(
         recommended_version(&meta).as_deref(),

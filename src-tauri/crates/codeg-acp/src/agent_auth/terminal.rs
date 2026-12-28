@@ -6,13 +6,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch};
 
 use crate::agents::catalog::AgentRecord;
+use crate::driver::process::LaunchSpec;
 use crate::terminal::manager::{SpawnOptions, TerminalManager};
 use crate::web::event_bridge::EventEmitter;
 
@@ -60,9 +61,8 @@ impl fmt::Debug for SignInCommand {
 }
 
 impl SignInCommand {
-    /// The kind's terminal sign-in for `launch`: the catalog's login program
-    /// (the instance's executable, or the sibling the catalog names next to
-    /// it), the catalog's login arguments (no provider: the agent asks for
+    /// The kind's terminal sign-in for `launch`: the instance's executable,
+    /// the catalog's login arguments (no provider: the agent asks for
     /// it; `remote_args` for a remote client, e.g. Pi's `--no-browser`), then
     /// the instance's own arguments the login needs ([`login_instance_args`]:
     /// a Codex shadow home's credential store), with the launch's env. `None`
@@ -73,7 +73,6 @@ impl SignInCommand {
         remote: bool,
         cwd: PathBuf,
     ) -> Option<Self> {
-        let program = login_program(record, &launch.program)?;
         let mut args = record.login_args(None, remote)?;
         let overrides = login_instance_args(record, &launch.args);
         let mut shown_args = args.clone();
@@ -90,7 +89,7 @@ impl SignInCommand {
             .collect();
         Some(Self {
             terminal_id: terminal_id(&launch.instance),
-            program,
+            program: launch.program.clone(),
             args,
             env_set: launch.env_set.clone(),
             env_remove: launch.env_remove.clone(),
@@ -98,6 +97,26 @@ impl SignInCommand {
             shown_env,
             shown_args,
         })
+    }
+
+    /// The same command of an agent whose command line is run by `spec`
+    /// ([`DriverFactory::command_line`](crate::driver::DriverFactory::command_line)).
+    pub fn run_by(mut self, spec: &LaunchSpec) -> Self {
+        self.program = spec.program.clone();
+        for args in [&mut self.args, &mut self.shown_args] {
+            args.splice(..0, spec.args.iter().cloned());
+        }
+        self.env_set.clear();
+        self.env_remove.clear();
+        for (name, value) in &spec.env {
+            if value.is_empty() {
+                self.env_set.remove(name);
+                self.env_remove.push(name.clone());
+            } else {
+                self.env_set.insert(name.clone(), value.clone());
+            }
+        }
+        self
     }
 
     /// The command as the sign-in dialog shows it
@@ -145,27 +164,6 @@ pub fn login_instance_args(record: &AgentRecord, instance_args: &[String]) -> Ve
         }
     }
     kept
-}
-
-/// The login's executable: `executable` itself when the login runs the
-/// kind's own command, else the sibling the catalog names, in the same folder
-/// and with the same extension (`zcode.exe` → `zcode-acp.exe`). A bare
-/// executable name gives a bare sibling name.
-pub fn login_program(record: &AgentRecord, executable: &Path) -> Option<PathBuf> {
-    let name = record.login_program()?;
-    if name == record.command {
-        return Some(executable.to_path_buf());
-    }
-    let mut sibling = match executable.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.join(name),
-        _ => PathBuf::from(name),
-    };
-    if let Some(extension) = executable.extension() {
-        if Path::new(name).extension().is_none() {
-            sibling.set_extension(extension);
-        }
-    }
-    Some(sibling)
 }
 
 fn display_quote(value: &str) -> String {

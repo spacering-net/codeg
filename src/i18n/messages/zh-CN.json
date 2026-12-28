@@ -1458,10 +1458,6 @@
       "latest": "已是最新版本。",
       "unreviewedAvailable": "有未经审查的更新版本。"
     },
-    "adapter": {
-      "label": "适配器",
-      "learnMore": "了解详情"
-    },
     "cline": {
       "configDescription": "Cline API 供应商和凭证，保存到 ~/.cline/data/。",
       "signInGroup": "使用 Cline 账号登录",
@@ -1586,8 +1582,7 @@
     "customAgentRemoveConfirm": "确定移除 {name}？已有会话会保留，但该智能体将无法再启动。",
     "customAgentRemoved": "已移除 {name}",
     "zcode": {
-      "adapterInfo": "Codeg 通过 {adapterPackage} 桥接 ACP。请先安装并登录官方 ZCode；桥接器使用其运行时和现有配置。",
-      "runtimeHint": "请先安装并登录官方 ZCode，Codeg 仅安装 ACP 桥接器。检测失败时，用 ZCODE_BIN 指定 CLI、ZCODE_NODE 指定 Node.js。"
+      "runtimeHint": "Codeg 运行 ZCode 应用自带的 CLI。找不到时，用 ZCODE_BIN 指定 CLI、ZCODE_NODE 指定 Node.js。"
     },
     "list": {
       "columns": {
@@ -3428,8 +3423,7 @@
           "missingConfig": "无法读取当前 Agent 配置。",
           "disabled": "{agent} 已在 Agents 管理中禁用，请先启用后再连接。",
           "unavailable": "{agent} 当前平台不可用。",
-          "sdkMissing": "{agent} 尚未安装",
-          "adapterMissing": "{agent} 的 ACP 适配器尚未安装"
+          "sdkMissing": "{agent} 尚未安装"
         },
         "backendErrors": {
           "initializeTimeout": "{agent} 连接握手超时（60 秒未响应），请前往设置页面检查智能体和网络配置。",
@@ -3641,8 +3635,7 @@
         "prepareSessionFailed": "无法准备聊天会话，请重试。",
         "createConversationFailed": "无法创建会话，请重试。",
         "askAnythingPlaceholder": "请开始输入...",
-        "agentNotInstalled": "{agent} 尚未安装 · 点击前往 Agents 设置安装",
-        "agentAdapterNotInstalled": "{agent} 的 ACP 适配器尚未安装（与你本地的 CLI 无关）· 点击前往 Agents 设置安装"
+        "agentNotInstalled": "{agent} 尚未安装 · 点击前往 Agents 设置安装"
       },
       "welcomePanel": {
         "greeting": "准备<highlight>做些什么</highlight>呢？",
@@ -7558,9 +7551,7 @@
       "homebrew_bin_not_on_path": "安装在 Homebrew 的 bin 目录下，但它不在应用的 PATH 上（Apple Silicon keg 拆分）。",
       "terminal_only_path": "该命令在你的终端能解析，但在应用中不能——这是 GUI PATH 差异。请从终端启动应用，或在智能体设置中重新安装。",
       "npm_prefix_timeout": "npm prefix -g 太慢（超过 1.5 秒），已跳过回退检测。请重启应用后重试。",
-      "node_too_old": "当前 Node.js 版本低于该智能体的要求。请升级 Node.js。",
-      "adapter_missing_native_present": "你本地的 {agent} CLI 确实装了，但 Codeg 启动的是另一个 ACP 适配器包，而它还没装。到「智能体设置」里安装即可 —— 它不会动你的 CLI，登录状态也是共享的。",
-      "adapter_missing": "Codeg 为 {agent} 启动的是单独的 ACP 适配器包，目前尚未安装。请到「智能体设置」里安装 —— 只装厂商 CLI 是不够的。"
+      "node_too_old": "当前 Node.js 版本低于该智能体的要求。请升级 Node.js。"
     }
   },
   "TokenUsage": {
@@ -15163,7 +15154,8 @@
       "unknown": "无法启动",
       "downloading": "正在下载… {done} / {total} MB",
       "downloadingSoFar": "正在下载… {done} MB",
-      "retrying": "连接中断，正在重试…"
+      "retrying": "连接中断，正在重试…",
+      "tooOldApp": "需要 {app} 或更高版本的应用，打开应用后它会自动更新"
     },
     "auth": {
       "signedIn": "已登录",

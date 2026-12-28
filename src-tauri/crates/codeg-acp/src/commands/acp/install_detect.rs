@@ -121,29 +121,38 @@ pub(super) fn resolve_system_agent_installer_binary(
         })
 }
 
-/// Resolve the VENDOR CLI wrapped by an ACP adapter agent (`zcode` — see
-/// [`registry::acp_adapter_relation`]). codeg never launches this: it is
-/// probed purely so preflight/diagnostics can say "we found your own CLI, but
-/// it doesn't speak ACP" instead of a bare "not installed".
-///
-/// Widest resolution of the three probes, because a false negative here loses
-/// the most convincing evidence: everything [`resolve_npx_command`] checks
-/// (PATH, `~/.local/bin`, the npm global prefix), then the vendor installers'
-/// own dirs.
-pub async fn resolve_vendor_cli(cmd: &str, extra_dirs: &[&str]) -> Option<PathBuf> {
-    if let Some(path) = resolve_npx_command(cmd).await {
-        return Some(path);
+/// The program of an agent its vendor installs
+/// ([`registry::AgentDistribution::System`]), as its launch finds it. ZCode's is
+/// inside the ZCode app ([`crate::acp::zcode`]), or where `env`, what the user set
+/// for the agent, says.
+pub async fn resolve_system_agent_program(
+    agent_type: AgentType,
+    cmd: &str,
+    env: &BTreeMap<String, String>,
+) -> Option<PathBuf> {
+    if agent_type != AgentType::ZCode {
+        return resolve_system_agent_binary_for(agent_type, cmd);
     }
-    let exe = if cfg!(windows) {
-        format!("{cmd}.exe")
+    let (env, home) = (env.clone(), home_dir_or_default());
+    // On Windows the search may ask the registry, which takes a moment.
+    tokio::task::spawn_blocking(move || crate::acp::zcode::resolve_cli_path(&env, &home).ok())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The version of what [`resolve_system_agent_program`] finds.
+pub(super) async fn system_agent_version(
+    agent_type: AgentType,
+    cmd: &str,
+    env: &BTreeMap<String, String>,
+) -> Option<String> {
+    let program = resolve_system_agent_program(agent_type, cmd, env).await?;
+    if agent_type == AgentType::ZCode {
+        zcode_probed_version(&program, env).await
     } else {
-        cmd.to_string()
-    };
-    let home = home_dir_or_default();
-    extra_dirs.iter().find_map(|dir| {
-        let cand = home.join(dir).join(&exe);
-        cand.is_file().then_some(cand)
-    })
+        system_probed_version(agent_type, &program, None).await
+    }
 }
 
 /// Resolve the `uvx` (uv tool runner) executable used to launch Python ACP
@@ -614,10 +623,12 @@ pub async fn verify_agent_installed(agent_type: AgentType) -> Result<(), AcpErro
             }
         }
         registry::AgentDistribution::System { cmd, .. } => {
-            // The same resolution `build_agent` launches with; there is no
-            // cache to consult. INVARIANT: see note above — "is not installed"
-            // is a stable substring the frontend matches against.
-            if resolve_system_agent_binary_for(agent_type, cmd).is_some() {
+            // The same resolution the launch uses; there is no cache to
+            // consult. INVARIANT: see note above — "is not installed" is a
+            // stable substring the frontend matches against.
+            let env = crate::drivers::runtime::saved_env(agent_type).await;
+            let program = resolve_system_agent_program(agent_type, cmd, &env).await;
+            if program.is_some() {
                 Ok(())
             } else {
                 Err(AcpError::SdkNotInstalled(format!(
@@ -743,8 +754,8 @@ pub(super) async fn detect_local_version(agent_type: AgentType) -> Option<String
             cmd, system_cmd, ..
         } => uvx_displayed_version(agent_type, cmd, system_cmd).await,
         registry::AgentDistribution::System { cmd, .. } => {
-            let bin = resolve_system_agent_binary_for(agent_type, cmd)?;
-            system_probed_version(agent_type, &bin, None).await
+            let env = crate::drivers::runtime::saved_env(agent_type).await;
+            system_agent_version(agent_type, cmd, &env).await
         }
         registry::AgentDistribution::Native { .. } => {
             located_native(agent_type).await.and_then(|used| used.version)
@@ -879,6 +890,45 @@ pub(super) async fn qoder_probed_version(
         );
     }
     version
+}
+
+/// The version of ZCode's program, a script that is run with the Node a launch
+/// would take. No version isn't kept: what it takes to answer can be put right
+/// without the script changing. An executable isn't asked, since it may be the
+/// app itself, which would open.
+async fn zcode_probed_version(program: &Path, env: &BTreeMap<String, String>) -> Option<String> {
+    if !crate::acp::zcode::is_js(program) {
+        return None;
+    }
+    let key = DirectProbeKey {
+        program: program.to_path_buf(),
+        args: vec!["--version".to_owned()],
+    };
+    let metadata = std::fs::metadata(program).ok()?;
+    let files = vec![(metadata.modified().ok()?, metadata.len())];
+    if let Ok(cache) = DIRECT_PROBE_CACHE.lock() {
+        if let Some(entry) = cache.as_ref().and_then(|map| map.get(&key)) {
+            if entry.files == files {
+                return entry.version.clone();
+            }
+        }
+    }
+    if was_just_slow(program) {
+        return None;
+    }
+    let runtime = crate::acp::zcode::resolve_runtime(env, &home_dir_or_default()).await.ok()?;
+    let args = [program.to_string_lossy().into_owned(), "--version".to_owned()];
+    let version = version_token_of(&runtime.node, &args, program).await?;
+    if let Ok(mut cache) = DIRECT_PROBE_CACHE.lock() {
+        cache.get_or_insert_with(HashMap::new).insert(
+            key,
+            DirectProbeEntry {
+                files,
+                version: Some(version.clone()),
+            },
+        );
+    }
+    Some(version)
 }
 
 /// First version-looking token in probe output: starts with a digit (a leading

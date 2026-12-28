@@ -10,7 +10,8 @@ without a Codeg release.
 demand). For each source it downloads the baseline version pinned in
 `baselines.json` and the newest release, and compares their protocol surfaces.
 It never runs anything it downloads: npm tarballs (checked against the
-registry's integrity hash) and GitHub raw files are only unpacked and read.
+registry's integrity hash), GitHub raw files and ZCode's package (checked
+against the sum its vendor lists) are only unpacked and read.
 
 | Source | Newest | Compared |
 |---|---|---|
@@ -18,6 +19,7 @@ registry's integrity hash) and GitHub raw files are only unpacked and read.
 | `claude` | `@anthropic-ai/claude-agent-sdk` `latest` | `sdk.d.ts`: exported names and control-request `subtype`s; the full diff is saved as `claude-sdk.d.ts.diff`. |
 | `pi` | `@earendil-works/pi-coding-agent` `latest` | `rpc-types.d.ts`: the RPC command table. `@earendil-works/pi-ai` (the version that Pi pins): `NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN` against the catalog's `pi.json` `limit_patterns`, both ways. |
 | `opencode` | latest `v*` GitHub release that isn't a pre-release | `packages/protocol/openapi.json`: routes and event types; for the routes Codeg calls (`OPENCODE_ROUTES`, kept in step with `drivers/opencode/client.rs`), also their parameters, bodies and answers and the definitions behind them. Each of these routes must still be there. |
+| `zcode` | the version the app itself is told to update to | The server in the app (`zcode.cjs`, from the vendor's package for Linux; the public source is behind it): its methods, commands and kinds of rows; for the commands Codeg sends (`ZCODE_COMMANDS`, kept in step with `drivers/zcode/types.rs`), the rows, the conversation's state, a row's changes and a command's answer, also each field and its type. The parameters of the older methods (`session/…`) aren't compared. Both packages, 190 MB each, are only fetched when there is a new version. |
 | `acp` | `@agentclientprotocol/sdk` `latest` | `schema/v1/schema.json` and `schema.unstable.json`: methods, and definition changes. |
 | `dsh` | `@deepseek-ai/dsh-sdk-protocol` `next` (`latest` is stale) | A new version prints the R10 §5 checklist and the protocol methods and notifications added or removed, for a person to judge; diffs of `types.d.ts` and `README.md` are saved. |
 

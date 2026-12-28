@@ -139,7 +139,7 @@ export function AgentSetupRow({
 
   // What is wrong with the agent itself comes first.
   const said = (): Connected => {
-    const guide = snapshot.fix === "install" ? setup.installGuide(kind) : null
+    const guide = setup.installGuide(snapshot)
     if (guide) {
       return {
         action: {

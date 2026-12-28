@@ -102,6 +102,7 @@ const ALWAYS_TOLD: ReadonlySet<AgentType> = new Set([
   "cline",
   "grok",
   "copilot",
+  "zcode",
 ])
 
 /**

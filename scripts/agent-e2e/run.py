@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs a built codeg-server against the official Claude Code, Codex, Pi,
-OpenCode, Kimi Code, Cline, Grok and GitHub Copilot CLIs, in throwaway homes,
-with a scripted model and no network. See README.md.
+OpenCode, Kimi Code, Cline, Grok and GitHub Copilot CLIs and the server in the
+ZCode app, in throwaway homes, with a scripted model and no network. See
+README.md.
 
     python3 -I scripts/agent-e2e/run.py --server DIR [--agent all]
         [--suite all] [--cli tested|latest|<version>|<folder>] [--work DIR]
@@ -11,6 +12,7 @@ macOS and Linux, and a part of it on Windows.
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -57,19 +59,24 @@ PACKAGE = {
     "copilot": "@github/copilot",
 }
 OPENCODE = "https://github.com/anomalyco/opencode/releases"
+ZCODE = "https://cdn-zcode.z.ai/zcode/electron/releases"
+# Where the app looks for its updates; the same version for every system.
+ZCODE_NEWEST = "https://zcode.z.ai/api/v1/releases/electron/manifest?platform=linux-x64&channel=1"
 AGENTS, ALL_SUITES, AT_ONCE = list(PROGRAM), list(SUITES), len(PROGRAM)
 if host_os.WINDOWS:
-    # What is known to hold there. One agent after the other: a part of Codeg
-    # and of the CLIs finds the account's own home, whatever the environment
-    # says.
-    AGENTS = [agent for agent in PROGRAM if agent not in suites_provider.OWN]
+    # What is known to hold there; ZCode's app isn't in an archive, but in an
+    # installer. One agent after the other: a part of Codeg and of the CLIs
+    # finds the account's own home, whatever the environment says.
+    AGENTS = [agent for agent in PROGRAM if agent not in (*suites_provider.OWN, "zcode")]
     ALL_SUITES, AT_ONCE = ["basics", "trouble"], 1
 
 
 def tested(agent):
-    """The version Codeg installs."""
-    if agent in suites_provider.OWN:
-        return json.loads((CATALOG / f"{agent}.json").read_text("utf-8"))["tested_version"]
+    """The version Codeg installs. It doesn't install ZCode's app: there, the
+    oldest one it takes."""
+    if agent == "zcode" or agent in suites_provider.OWN:
+        about = json.loads((CATALOG / f"{agent}.json").read_text("utf-8"))
+        return about["floor_app_version" if agent == "zcode" else "tested_version"]
     return json.loads(MANIFEST.read_text("utf-8"))["agents"][agent][0]["tested"]
 
 
@@ -87,9 +94,16 @@ def install(agent, version, work):
     folder.mkdir(parents=True, exist_ok=True)
     if agent == "open_code":
         opencode_release(version, folder)
+    elif agent == "zcode":
+        zcode_app(version, folder)
     else:
         npm_package(agent, version, folder, work)
     return folder
+
+
+def download(address, path):
+    curl = ["curl", "-fsSL", "--retry", "3", "-o", str(path), address]
+    subprocess.run(curl, env=download_env(), check=True)
 
 
 def opencode_release(version, folder):
@@ -100,8 +114,7 @@ def opencode_release(version, folder):
     name = f"opencode-{system}-{machine}" + (".tar.gz" if system == "linux" else ".zip")
     release = "latest/download" if version == "latest" else f"download/v{version}"
     for file in (name, "SHA256SUMS"):
-        curl = ["curl", "-fsSL", "--retry", "3", "-o", str(folder / file), f"{OPENCODE}/{release}/{file}"]
-        subprocess.run(curl, env=download_env(), check=True)
+        download(f"{OPENCODE}/{release}/{file}", folder / file)
     sums = dict(reversed(line.split()) for line in (folder / "SHA256SUMS").read_text().splitlines() if line.strip())
     archive = folder / name
     if hashlib.sha256(archive.read_bytes()).hexdigest() != sums[name]:
@@ -116,6 +129,32 @@ def opencode_release(version, folder):
             data = z.read(next(n for n in z.namelist() if Path(n).name == binary.name))
     binary.write_bytes(data)
     binary.chmod(0o755)
+
+
+def zcode_app(version, folder):
+    """ZCode's app for this computer, checked against the sum its own updates
+    are checked against. It is unpacked, not started."""
+    about = folder / "latest.yml"
+    if version == "latest":
+        download(ZCODE_NEWEST, about)
+        version = zcode_version(about)
+    mac = sys.platform == "darwin"
+    machine = "arm64" if platform.machine() in ("arm64", "aarch64") else "x64"
+    release = f"{ZCODE}/{version}/{'macos' if mac else 'linux'}-{machine}"
+    download(f"{release}/latest.yml", about)
+    files = re.findall(r"^  - url: (\S+)\n    sha512: (\S+)$", about.read_text("utf-8"), re.M)
+    name, digest = next(file for file in files if file[0].endswith(".zip" if mac else ".deb"))
+    archive = folder / "app"
+    download(f"{release}/{name}", archive)
+    if base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode() != digest:
+        raise SystemExit(f"{name} isn't what ZCode released")
+    unpack = ["ditto", "-x", "-k"] if mac else ["dpkg-deb", "-x"]
+    subprocess.run([*unpack, str(archive), str(folder)], check=True)
+    archive.unlink()
+
+
+def zcode_version(about):
+    return re.search(r"^version: (\d+\.\d+\.\d+)$", about.read_text("utf-8"), re.M).group(1)
 
 
 def npm_package(agent, version, folder, work):
@@ -139,6 +178,10 @@ def program(agent, folder):
         env = {**host_os.system_env(), **host_os.home_env(home, tmp)}
         said = subprocess.run([str(path), "--version"], env=env, capture_output=True, text=True, check=True).stdout
         return path, re.search(r"\d+\.\d+\.\d+", said).group()
+    if agent == "zcode":
+        # A script, which needs what else is in the app.
+        resources = "ZCode.app/Contents/Resources" if sys.platform == "darwin" else "opt/ZCode/resources"
+        return (folder / resources / "glm/zcode.cjs").resolve(strict=True), zcode_version(folder / "latest.yml")
     modules = folder / "node_modules"
     said = json.loads((modules / PACKAGE[agent] / "package.json").read_text("utf-8"))["version"]
     if agent == "grok":

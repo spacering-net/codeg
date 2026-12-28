@@ -34,6 +34,10 @@ pub struct ReadinessSnapshot {
     /// The oldest version Codeg supports (the version floor).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_version: Option<String>,
+    /// The version of its desktop app that one comes with, for an agent that is
+    /// part of an app. The app updates itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_app_version: Option<String>,
     /// The version Codeg was tested with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tested_version: Option<String>,

@@ -1458,10 +1458,6 @@
       "latest": "Already latest.",
       "unreviewedAvailable": "A newer, unreviewed release is available."
     },
-    "adapter": {
-      "label": "Adapter",
-      "learnMore": "Learn more"
-    },
     "cline": {
       "configDescription": "Cline API provider and credentials, saved to ~/.cline/data/.",
       "signInGroup": "Sign in with Cline",
@@ -1586,8 +1582,7 @@
     "customAgentRemoveConfirm": "Remove {name}? Existing conversations stay, but the agent can no longer be launched.",
     "customAgentRemoved": "Removed {name}",
     "zcode": {
-      "adapterInfo": "Codeg runs {adapterPackage} as an ACP bridge. Install and sign in to official ZCode first; the bridge uses its runtime and existing configuration.",
-      "runtimeHint": "Install and sign in to official ZCode first; Codeg installs only the ACP bridge. If detection fails, set ZCODE_BIN (CLI) and ZCODE_NODE (Node.js)."
+      "runtimeHint": "Codeg runs the CLI that comes with the ZCode app. If it isn't found, set ZCODE_BIN (CLI) and ZCODE_NODE (Node.js)."
     },
     "list": {
       "columns": {
@@ -3428,8 +3423,7 @@
           "missingConfig": "Unable to read current Agent configuration.",
           "disabled": "{agent} is disabled in Agents settings. Enable it before connecting.",
           "unavailable": "{agent} is unavailable on the current platform.",
-          "sdkMissing": "{agent} is not installed",
-          "adapterMissing": "{agent}'s ACP adapter is not installed"
+          "sdkMissing": "{agent} is not installed"
         },
         "backendErrors": {
           "initializeTimeout": "{agent} connection handshake timed out after 60 seconds. Please open Settings to check Agent configuration and network settings.",
@@ -3641,8 +3635,7 @@
         "prepareSessionFailed": "Couldn't prepare the chat session. Please try again.",
         "createConversationFailed": "Couldn't create the conversation. Please try again.",
         "askAnythingPlaceholder": "Ask anything...",
-        "agentNotInstalled": "{agent} is not installed — open Agents settings to install it",
-        "agentAdapterNotInstalled": "{agent}'s ACP adapter is not installed (separate from your own CLI) · open Agents settings to install it"
+        "agentNotInstalled": "{agent} is not installed — open Agents settings to install it"
       },
       "welcomePanel": {
         "greeting": "What would you like to <highlight>do</highlight>?",
@@ -7558,9 +7551,7 @@
       "homebrew_bin_not_on_path": "Installed under the Homebrew bin, which is not on the app PATH (Apple Silicon keg split).",
       "terminal_only_path": "The command resolves in your terminal but not in the app — a GUI PATH gap. Launch the app from a terminal, or reinstall from Agent Settings.",
       "npm_prefix_timeout": "npm prefix -g was too slow (over 1.5s), so fallback detection was skipped. Restart the app and try again.",
-      "node_too_old": "Your active Node.js is older than this agent requires. Upgrade Node.js.",
-      "adapter_missing_native_present": "Your own {agent} CLI is installed, but Codeg launches a separate ACP adapter package — and that one isn't installed yet. Install it from Agent Settings; it won't touch your CLI and shares the same sign-in.",
-      "adapter_missing": "Codeg launches a separate ACP adapter package for {agent}, and it isn't installed yet. Install it from Agent Settings — installing the vendor CLI alone is not enough."
+      "node_too_old": "Your active Node.js is older than this agent requires. Upgrade Node.js."
     }
   },
   "TokenUsage": {
@@ -15163,7 +15154,8 @@
       "unknown": "Can't start",
       "downloading": "Downloading… {done} / {total} MB",
       "downloadingSoFar": "Downloading… {done} MB",
-      "retrying": "Connection lost. Trying again…"
+      "retrying": "Connection lost. Trying again…",
+      "tooOldApp": "Needs version {app} or later of the app. Open the app: it updates itself"
     },
     "auth": {
       "signedIn": "Signed in",

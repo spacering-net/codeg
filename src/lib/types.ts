@@ -6991,13 +6991,6 @@ export interface AcpAgentInfo {
    */
   distribution_type: string
   /**
-   * Whether codeg's entry for this agent is a third-party ACP *adapter*
-   * wrapping a vendor CLI of a different name (ZCode). Surfaces without a
-   * preflight result use it to say "the ACP adapter isn't installed" rather
-   * than "the agent isn't".
-   */
-  is_acp_adapter: boolean
-  /**
    * The vendor's install page for an agent codeg launches but never installs
    * (`distribution_type === "system"`, e.g. Kiro CLI). Absent for every agent
    * codeg installs itself.
@@ -7291,8 +7284,6 @@ export interface AcpAgentStatus {
   available: boolean
   enabled: boolean
   installed_version: string | null
-  /** See AcpAgentInfo.is_acp_adapter. */
-  is_acp_adapter: boolean
 }
 
 // Environment diagnostics (returned by acp_env_diagnostics). Mirrors the Rust
@@ -8342,36 +8333,11 @@ export interface CheckItem {
   fixes: FixAction[]
 }
 
-/**
- * Structured explainer data for an agent whose codeg entry is a third-party ACP
- * adapter rather than the vendor's own CLI (ZCode). The backend
- * ships only facts — the wording lives in i18n, the same way buildVersionCheck
- * owns the version card's copy.
- */
-export interface AdapterInfo {
-  /** npm spec codeg installs, e.g. "zcode-acp-server@0.72.0". */
-  adapter_package: string
-  /** Command the launch gate resolves, e.g. "zcode-acp-server". */
-  adapter_cmd: string
-  adapter_installed: boolean
-  /** The vendor CLI, e.g. "zcode". */
-  native_cmd: string
-  /** Display name for the vendor CLI, e.g. "ZCode CLI". */
-  native_label: string
-  /** Where the vendor CLI was found; the adapter runs this installation. */
-  native_path: string | null
-  /** Config dir both read, so installing the adapter needs no second login. */
-  shared_config_dir: string
-  docs_url: string
-}
-
 export interface PreflightResult {
   agent_type: AgentType
   agent_name: string
   passed: boolean
   checks: CheckItem[]
-  /** Null unless this agent is an ACP adapter. Never affects `passed`. */
-  adapter: AdapterInfo | null
 }
 
 // ─── OpenCode Plugins ───

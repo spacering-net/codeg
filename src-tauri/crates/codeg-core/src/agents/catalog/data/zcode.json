@@ -1,17 +1,17 @@
 {
   "kind": "zcode",
-  "protocol": "acp",
-  "command": "zcode-acp-server",
-  "install": [
-    { "type": "npm", "package": "zcode-acp-server", "min_node": "22.0.0" }
-  ],
-  "tested_version": "0.118.5",
+  "protocol": "native_zcode",
+  "command": "zcode",
+  "install": [{ "type": "vendor", "url": "https://zcode.z.ai" }],
+  "floor_version": "0.18.4",
+  "floor_app_version": "4.2.1",
+  "tested_version": "0.18.4",
   "account_modes": [],
   "sign_in": ["terminal"],
-  "login": { "program": "zcode-acp", "args": ["setup"] },
+  "login": { "args": ["login"], "remote_args": ["--no-browser"] },
   "static_caps": {
-    "fork": "tip",
-    "rewind": "none",
+    "fork": "checkpoint",
+    "rewind": "files",
     "compact": true,
     "steering": "inject",
     "steering_accepts_attachments": true,
@@ -24,8 +24,8 @@
     "approval_enforcement": "agent",
     "reports_rate_limits": true,
     "context_usage": "report",
-    "resumes_after_background_work": false,
-    "out_of_turn_activity": false
+    "resumes_after_background_work": true,
+    "out_of_turn_activity": true
   },
   "settings_sections": [
     "sources",

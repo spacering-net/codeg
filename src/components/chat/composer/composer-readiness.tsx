@@ -18,6 +18,7 @@ import {
   isReady,
   missingRuntime,
   readinessStatus,
+  tooOldText,
   type ReadinessStatus,
   type RowAction,
 } from "@/components/agents/readiness-row"
@@ -75,15 +76,7 @@ function statusLabel(
     case "needs_sign_in":
       return t("status.needsSignIn")
     case "too_old":
-      if (snapshot.version && snapshot.min_version) {
-        return t("status.tooOldNeeds", {
-          version: snapshot.version,
-          min: snapshot.min_version,
-        })
-      }
-      return snapshot.version
-        ? t("status.tooOld", { version: snapshot.version })
-        : t("status.tooOldNoVersion")
+      return tooOldText(t, snapshot)
     case "needs_runtime":
       return t("status.needsRuntime", { runtime: missingRuntime(snapshot) })
     case "not_installed":
@@ -348,8 +341,7 @@ export function useComposerReadiness({
     !byKey &&
     (status === "needs_sign_in" || snapshot.auth === "signed_out")
 
-  const guide =
-    instance && snapshot?.fix === "install" ? installGuide(instance) : null
+  const guide = snapshot ? installGuide(snapshot) : null
   // Nothing is signed in to with a key: another one lets it in.
   const refused = byKey && status === "needs_sign_in" ? source : null
   const state = refused ? tStatus(shutOutBy(refused)) : undefined

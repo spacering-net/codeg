@@ -9,8 +9,9 @@ import { compareAgentType, type AgentType } from "@/lib/types"
 
 /**
  * The featured agents, in the fixed order onboarding and the agent guide list
- * them (DESIGN §8A): the agents Codeg runs itself, then Gemini. It
- * mirrors the catalog's featured order, which doesn't reach the frontend yet.
+ * them (DESIGN §8A): the agents Codeg runs itself and can install, then
+ * Gemini. It mirrors the catalog's featured order, which doesn't reach the
+ * frontend yet.
  */
 export const FEATURED_AGENT_KINDS: readonly AgentType[] = [
   "claude_code",

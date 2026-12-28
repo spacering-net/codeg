@@ -65,7 +65,9 @@ pub enum AgentDistribution {
     /// way [`AgentDistribution::Binary`]'s system fallback finds a CLI — PATH,
     /// then `~/.local/bin`, then [`binary_system_dirs`] — and the Settings page
     /// points at `install_url` instead of offering an Install button. Its
-    /// version is whatever `<cmd> --version` reports.
+    /// version is whatever `<cmd> --version` reports. ZCode is one of them
+    /// though a native driver runs it: its program is a script inside the ZCode
+    /// app, which `codeg-acp` looks for there (`acp::zcode`).
     ///
     /// UPGRADES go through the vendor's own updater when it has one
     /// (`update_args`), so the copy the user's terminal runs and the copy codeg
@@ -81,12 +83,12 @@ pub enum AgentDistribution {
         /// or `None` when the CLI has no such command (no Upgrade button then).
         update_args: Option<&'static [&'static str]>,
     },
-    /// Claude Code, Codex, Pi and OpenCode: the vendor's own CLI, run by a
-    /// native driver and never over ACP, so there is no package, argument or
-    /// variable to launch here. Which copy runs (the user's own, else the one
-    /// Codeg installed beside it) and how Codeg's copy is installed, upgraded
-    /// and removed is `runtime_store`'s in `codeg-acp`; its versions are the
-    /// catalog's ([`crate::agents::catalog`]).
+    /// Claude Code, Codex, Pi and OpenCode: the vendor's own CLI, which Codeg can
+    /// install a copy of, run by a native driver and never over ACP, so there is
+    /// no package, argument or variable to launch here. Which copy runs (the
+    /// user's own, else the one Codeg installed beside it) and how Codeg's copy
+    /// is installed, upgraded and removed is `runtime_store`'s in `codeg-acp`; its
+    /// versions are the catalog's ([`crate::agents::catalog`]).
     Native {
         /// The CLI's command name, e.g. "claude".
         cmd: &'static str,
@@ -411,57 +413,12 @@ pub fn from_registry_id(id: &str) -> Option<AgentType> {
     }
 }
 
-/// The vendor CLI wrapped by a codeg entry that is really a THIRD-PARTY ACP
-/// *adapter*.
-///
-/// Every other built-in runs the vendor's own CLI, so a user's existing install
-/// is found as it is. ZCode is the exception: `zcode` does not speak ACP, so
-/// codeg installs a community bridge (`zcode-acp-server`) whose command name
-/// has nothing to do with the vendor CLI's, and the bridge needs the official
-/// ZCode runtime besides. Preflight and diagnostics probe the vendor CLI too
-/// and explain the split, so a user who has `zcode` learns why codeg still says
-/// "not installed".
-#[derive(Debug, Clone, Copy)]
-pub struct AcpAdapterRelation {
-    /// The vendor CLI users install themselves, e.g. "zcode".
-    pub native_cmd: &'static str,
-    /// Display name for that CLI, e.g. "ZCode CLI".
-    pub native_label: &'static str,
-    /// Config/credential dir BOTH the vendor CLI and the adapter read, so
-    /// installing the adapter needs no second login.
-    pub shared_config_dir: &'static str,
-    /// Home-relative dirs the vendor's own installers use that a GUI app's PATH
-    /// commonly lacks. Probed after PATH and the npm global prefix.
-    pub extra_dirs: &'static [&'static str],
-    /// Where the "learn more" action points.
-    pub docs_url: &'static str,
-}
-
-/// Adapter relation for an agent, or `None` when codeg runs the vendor's own
-/// CLI.
-///
-/// Adding an entry here changes what preflight/diagnostics report — keep the
-/// `acp_adapter_relation_covers_only_wrapper_agents` test in sync.
-pub fn acp_adapter_relation(agent_type: AgentType) -> Option<AcpAdapterRelation> {
-    match agent_type {
-        AgentType::ZCode => Some(AcpAdapterRelation {
-            native_cmd: "zcode",
-            native_label: "ZCode CLI",
-            shared_config_dir: "~/.zcode",
-            extra_dirs: &[".local/bin"],
-            docs_url: "https://github.com/william0wang/zcode-acp",
-        }),
-        _ => None,
-    }
-}
-
 /// Home-relative directories a vendor's OWN installer drops the agent binary
 /// into, for agents codeg can also manage itself.
 ///
-/// Distinct from [`AcpAdapterRelation::extra_dirs`], which describes a vendor
-/// CLI codeg never launches; these are launchable binaries, just not where a
-/// GUI-inherited PATH can see them, for the built-in agent and a custom one of
-/// its family alike. OpenCode's official install script uses
+/// They are launchable binaries, just not where a GUI-inherited PATH can see
+/// them, for the built-in agent and a custom one of its family alike.
+/// OpenCode's official install script uses
 /// `INSTALL_DIR=$HOME/.opencode/bin` and appends it to the user's shell rc — a
 /// file a desktop app launched from Finder or the Dock never reads, which is
 /// exactly how a working install reads as missing.
@@ -4399,828 +4356,16 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             agent_type,
             supports_mcp: true,
             name: "ZCode",
-            description: "Official ZCode runtime via the community ACP bridge",
-            // Validated end to end on Windows with ZCode CLI 0.16.9 and bridge
-            // 0.69.2. The bridge requires an existing official ZCode
-            // installation; zcode::resolve_runtime supplies explicit Node/CLI
-            // paths. Codeg owns history through its ACP transcript in this
-            // phase.
-            //
-            // Bridge 0.72.0 keeps everything codeg's launch and session handling
-            // rely on: `dist/cli.js`, the runtime selection (Bun re-exec unless
-            // `ZCODE_ACP_RUNTIME=node`) and the backend resolver are
-            // byte-identical to 0.69.2's, and `initialize` answers the same
-            // apart from the version. The mode gate still works as codeg drives
-            // it (`set_mode`, then `set_config_option("mode")` echoing the
-            // mode), and fork, attachments and MCP forwarding are unchanged.
-            // Since 0.69.3 a new session's placeholder reports the configured
-            // initial mode (the bridge config's `session.mode`, then
-            // `ZCODE_ACP_MODE`, else `yolo`) where it reported `yolo`
-            // regardless; codeg's gate confirms its own choice either way.
-            // 0.72.0 adds `usage` and `turnMs` to the `_zcode/turnState`
-            // notification that ends a turn; codeg records these as per-turn
-            // metadata without adding context-occupancy usage updates. The
-            // rest (quota cards, CLIProxy, sandbox pacing when a workspace arms
-            // the sandbox) is opt-in and outside what codeg drives.
-            //
-            // Bridge 0.75.0, after 0.73.0 and 0.74.0, still ships `dist/cli.js`,
-            // the runtime selection, the backend resolver and the backend client
-            // byte for byte as 0.72.0 did, and `initialize` answers the same
-            // apart from the version, with `protocolVersion: 1`. Against a
-            // stand-in backend given codeg's env and capabilities, `session/new`
-            // (with and without `ZCODE_ACP_MODE`), the mode gate and stdio MCP
-            // forwarding produce the same client and backend frames as 0.72.0's.
-            // Since 0.73.0 the bridge writes the disabled
-            // `.zcode/acp/sandbox.json` template into a workspace only while the
-            // sandbox is armed globally (`sandbox.enabled` in the bridge's user
-            // config, or `ZCODE_ACP_SANDBOX=1`), so a bridge codeg starts no
-            // longer creates it unless the user arms the sandbox (since 0.87.0
-            // no workspace file is written at all; see below). 0.75.0 adds a
-            // `messageId` to the tool calls it replays from history. codeg
-            // reconnects through `session/resume`, which replays nothing, and its
-            // `session/load` fallback records a replay only for a session codeg
-            // has no transcript of, as typed updates whose tool calls carry no
-            // `messageId` field. The remaining changes (the remote hub, an
-            // Opencode Go quota source read from `OPENCODE_GO_API_KEY`, a
-            // CLIProxy User-Agent) are outside what codeg drives.
-            //
-            // Bridge 0.76.2, after 0.76.0 and 0.76.1, differs from 0.75.0 on the
-            // stdio path codeg launches by two lines. `package.json` changes only
-            // its version (the dependency tree resolves the same), `initialize`
-            // answers the same apart from the version (`protocolVersion: 1`),
-            // and against the stand-in backend `session/new`, the mode gate (the
-            // plan mirror still needs `set_mode` first) and stdio MCP forwarding
-            // produce the same client and backend frames as 0.75.0's. The two
-            // lines are 0.76.1's: the `_zcode/turnState` report that opens a
-            // prompt and the ones that close each of its rounds no longer name a
-            // target, so they reach every attached client. Over stdio the
-            // recipients stay the same, because the only `session/prompt`
-            // handler already passed the client registry's broadcast proxy as
-            // that target, and an untargeted report goes through the same proxy.
-            // codeg therefore still gets each start and end once under each
-            // name, with the `usage` and `turnMs` on the end that `zcode_turn`
-            // sums. The rest (a settings API that edits provider endpoints and
-            // probes model connectivity, the hub's Desktop Presence tier and
-            // heartbeat) runs only in the separate hub process or in the remote
-            // endpoint, which codeg's launch turns off with `ZCODE_ACP_REMOTE=0`
-            // unless the user's own bridge config turns it back on.
-            //
-            // Bridge 0.76.3 changes what one backend request carries, and the
-            // client side not at all. `package.json` changes only its version,
-            // and against the stand-in backend `initialize` (`protocolVersion:
-            // 1`), `session/new`, the mode gate (the plan mirror still needs
-            // `set_mode` first) and stdio MCP forwarding give the client the same
-            // frames as 0.76.2. The backend's `session/create`
-            // and `session/resume` now carry the bridge's tool denylist as
-            // `toolDenylist`: by the bridge's account the backend's `app-server`
-            // parses the `--disallowed-tools` flag it was launched with but never
-            // applies it, and upstream ZCode's `session/create` turns the key into
-            // the session's tool disallow list. codeg sets neither
-            // `ZCODE_DISALLOWED_TOOLS` nor `ZCODE_ENABLE_AUTOMATION_TOOLS`, so the
-            // list is the bridge's default, `CronCreate`, `CronList`, `CronUpdate`
-            // and `CronDelete`, and a ZCode session codeg starts no longer offers
-            // the model those four tools. A backend too old for the key gets the
-            // request again without it, and the bridge warns once on stderr. The
-            // other change keeps the remote endpoint from advertising a
-            // conversation again after a remote close.
-            //
-            // Bridge 0.78.0, after 0.77.0, changes `package.json` only in its
-            // version, and against the stand-in backend `initialize`
-            // (`protocolVersion: 1`), `session/new`, the mode gate (the plan
-            // mirror still needs `set_mode` first) and stdio MCP forwarding give
-            // the client and the backend the same frames as 0.76.3, apart from
-            // the auth method's description. The bridge now answers
-            // `authenticate` as a readiness check: `{}` when it finds a ZCode
-            // credential, else -32000 saying how to get one. codeg never sends
-            // it to ZCode. Two credential sources are new. A Coding Plan key the
-            // desktop app saved through "Use API key" (`provider_config.json`)
-            // now entitles that plan's models and supplies their request key.
-            // The new `zcode-acp setup` terminal command saves an individual
-            // Coding Plan key in `~/.zcode/v2/acp-accounts.json`, which
-            // overrides the desktop's key and enablement for that plan in
-            // memory. A `session/load` whose `_meta.zcode.intent` is `"auto"` no
-            // longer re-advertises a remotely closed conversation; codeg sends
-            // no intent, which keeps the old behaviour. A replayed tool call
-            // keeps its `messageId` only when its message also carries text, and
-            // codeg records a replay without that field. The rest (the hub's
-            // close tombstones, an orderly exit after a remote close) runs only
-            // in the separate hub process or in the remote endpoint.
-            //
-            // Bridge 0.79.1, after 0.79.0, changes `package.json` only in its
-            // version, and against the stand-in backend `initialize`
-            // (`protocolVersion: 1`), `session/new`, the mode gate (the plan
-            // mirror still needs `set_mode` first), stdio MCP forwarding,
-            // `session/fork`, `authenticate` and a completed prompt give the
-            // client and the backend the same frames as 0.78.0, apart from the
-            // version and each turn's `turnMs`. What moved is how a failed turn
-            // ends. A `turn.failed` whose cause is `model_request_failed`,
-            // `invalid_model_request` or `provider_not_configured` is now resent
-            // even when the backend marks it non-retryable, where 0.78.0
-            // rejected the prompt at once with -32603 "ZCode turn failed: …".
-            // And once the bridge has sent a prompt six times over about 15
-            // seconds, with a "[Network error, retrying (n/5)…]" text before
-            // each of the five resends, it answers `end_turn` after a "[Request
-            // failed: …. The session is still usable — please resend.]" text,
-            // where 0.78.0 rejected the prompt with -32603. A
-            // failure the bridge does not retry, such as an exceeded context
-            // window, still rejects the prompt at once. codeg treats neither
-            // ending specially: the error or the text shows in the turn. The
-            // rest runs only in the remote endpoint or the hub: a remote close
-            // (or, from 0.79.1, the hub's shutdown route) now records the
-            // conversation in `~/.zcode/v2/acp-closed-sessions.json`, which only
-            // a `session/load` whose `_meta.zcode.intent` is `"auto"` consults,
-            // and codeg sends no intent.
-            //
-            // Bridge 0.80.1, after 0.80.0, changes `package.json` only in its
-            // version, and against the stand-in backend `initialize`
-            // (`protocolVersion: 1`), `session/new`, the mode gate (the plan
-            // mirror still needs `set_mode` first), stdio MCP forwarding,
-            // `session/fork`, `authenticate` and completed, retried and failed
-            // prompts give the client and the backend the same frames as 0.79.1,
-            // apart from the version, each turn's `turnMs` and the command
-            // list. 0.80.0 makes the `session/load` replay valid ACP: a replayed
-            // tool call keeps the stored call id as its `toolCallId`, its status
-            // is an ACP one (`in_progress` and `failed` where 0.79.1 sent
-            // `running` and `error`), a failed call carries its error text, and
-            // the ids the store lacks are derived from message and part
-            // positions instead of drawn at random, so a second replay repeats
-            // them.
-            // 0.80.1 adds a `/rename <title>` command the bridge answers itself:
-            // it renames the backend session and sends a `session_info_update`
-            // with the title and a "✓ session renamed to …" reply, without
-            // usage. codeg takes that title like any the agent sends
-            // (`acp::session_title`), so the conversation is renamed unless its
-            // title was set in codeg. The bridge also adopts only the first
-            // title the backend generates, and its session list shows renamed
-            // titles.
-            //
-            // Bridge 0.82.0, after 0.81.0, changes `package.json` only in its
-            // version, and against the stand-in backend `session/new`, the mode
-            // gate (the plan mirror still needs `set_mode` first), stdio MCP
-            // forwarding, `session/fork`, `session/load`, `/rename`,
-            // `authenticate` and completed, retried and failed prompts give the
-            // client the same frames as 0.80.1, apart from the version, each
-            // turn's `turnMs` and random message ids. `initialize` (still
-            // `protocolVersion: 1`) now also advertises `_meta.steering`
-            // (`supported: true`, timings `now` and `next`) for a new
-            // `_session/steering` request that injects text into the running
-            // turn. codeg has no steering floor for ZCode
-            // (`steering_prompt_required_min_version`), so it keeps its own
-            // feedback channel and never sends that request; by the bridge's own
-            // account the request still starts a turn of its own
-            // (`startedNewTurn`) when the running one ends just before the
-            // backend takes it. The bridge's default tool denylist adds
-            // `CronPauseSelf`: the backend's `session/create` and
-            // `session/resume` now carry `CronCreate`, `CronList`, `CronUpdate`,
-            // `CronDelete` and `CronPauseSelf`. When the backend reports
-            // `turn.steerDrained` (an input steered into a running turn, which
-            // the backend stores as a user message), the bridge now sends each
-            // drained text as a `user_message_chunk` to every client that has not
-            // steered in that session itself, during a turn and also after the
-            // turn ended or was stopped. Read in the backend's source, a session
-            // codeg starts gets such input only if the user opts in: codeg sends
-            // no steering, the bridge answers a plan approval only with approve
-            // or decline, the backend's session mailbox stays off unless
-            // `ZCODE_MESSAGE_ENABLED` is set, and another client could steer only
-            // through the remote endpoint codeg's launch turns off. codeg records
-            // such a chunk, so once the turn has output it would show in the
-            // reopened history as a user message, as in ZCode's own transcript,
-            // though not live.
-            // Before reusing a session whose residency stamp is more than five
-            // minutes old, the bridge now asks the backend
-            // `session/lifecycle/getState`: `ready` skips the reload, a backend
-            // without the method keeps the old reload, and a session the backend
-            // no longer has fails the prompt at once with the same "no longer
-            // exists in the backend" error the failed reload gave. The rest
-            // (background-notification text keyed by the backend's message ids,
-            // a device id on the app-update request, which only the remote
-            // endpoint sends) changes nothing codeg reads.
-            //
-            // Bridge 0.82.1 changes `package.json` only in its version, and
-            // against the stand-in backend `initialize` (`protocolVersion: 1`),
-            // `session/new`, the mode gate (the plan mirror still needs
-            // `set_mode` first), stdio MCP forwarding, `session/fork`,
-            // `session/load`, `/rename`, `authenticate` and completed, retried
-            // and failed prompts give the client and the backend the same
-            // frames as 0.82.0, apart from each turn's `turnMs` and random ids.
-            // What is new serves the ZCode desktop app from 3.15 on, which keeps
-            // no Coding Plan key on disk after an OAuth sign-in. Read in the
-            // source: when no `config.json` provider is usable, the model list
-            // now offers the individual Coding Plan models that sign-in
-            // entitles before it falls back to the fresh-install default, and
-            // the bridge answers the backend's request for provider headers by
-            // trading the desktop's login token for a short-lived project token
-            // at api.z.ai or bigmodel.cn, kept in memory only. A key from any
-            // other source still wins, and a failed exchange reaches the backend
-            // as a message saying to sign in again or save a key with
-            // `zcode-acp setup`. A home without desktop credentials, as in the
-            // stand-in runs, still gets the old default. The rest (the hub's
-            // Desktop Presence check, now made before it sets the boot
-            // variables of a session it opens) runs only in the separate hub
-            // process.
-            //
-            // Bridge 0.82.3, after 0.82.2 (both 2026-11-07), changes
-            // `package.json` only in its version. Installed fresh on
-            // 2026-11-10, 0.82.1 and 0.82.3 resolve the same dependencies (ACP
-            // SDK 1.9.0), and against the stand-in backend `initialize`
-            // (`protocolVersion: 1`), `session/new`, the mode gate, stdio MCP
-            // forwarding, `session/fork`, `session/load`, `/rename`,
-            // `authenticate` and completed, retried and failed prompts give the
-            // client and the backend the same frames as 0.82.1, apart from each
-            // turn's `turnMs` and random ids. The two releases change only how
-            // the bridge reads the ZCode desktop app's model settings. Read in
-            // the source: the model list now also offers the Coding Plan models
-            // an OAuth sign-in entitles when `config.json` lists other
-            // providers, a custom provider the 3.12+ desktop app turned off or
-            // edited in `provider_config.json` is offered as that file says
-            // rather than as the frozen `config.json` does, and the 3.12 to 3.14
-            // availability cache is no longer read. For the backend's request
-            // for provider headers, a Coding Plan key saved in the desktop app
-            // now outranks one left in `config.json`, and with an active 3.15+
-            // OAuth sign-in a leftover static key is skipped in favour of the
-            // exchanged project token. A home without desktop credentials, as in
-            // the stand-in runs, gets the same list as before.
-            //
-            // Bridge 0.83.3, after 0.83.0 to 0.83.2 (all 2026-11-10), changes
-            // `package.json` only in its version. Installed fresh on
-            // 2026-11-11, 0.82.3 and 0.83.3 resolve the same dependencies (ACP
-            // SDK 1.9.0), and against the stand-in backend `initialize`
-            // (`protocolVersion: 1`), `session/new`, the mode gate, stdio MCP
-            // forwarding, `session/fork`, `session/load`, `/rename`,
-            // `authenticate` and completed, retried and failed prompts give the
-            // client the same frames as 0.82.3, apart from each turn's `turnMs`
-            // and random ids. The one backend frame that moved: looking up a
-            // loaded session's stored title, the bridge now asks
-            // `session/list` for that session id, and repeats the bare listing
-            // (the 50 newest sessions) only if the backend refuses the filter,
-            // so an older conversation now gets its title. The rest, read in
-            // the source: Start Plan models are offered and answered with the
-            // ZCode desktop app's stored sign-in token when its connection is
-            // Start Plan, where 0.82.3 always declined them; `ZCODE_APP_VERSION`
-            // is read from a desktop app bundled next to the CLI, which a
-            // home without the desktop app, as in the stand-in runs, does not
-            // have; `/resume` now pushes the adopted conversation's title as a
-            // `session_info_update`, which codeg applies like `/rename`'s; and
-            // the hub's stale-code check and the CLIProxyAPI quota cache run
-            // only in the hub and the CLI.
-            //
-            // Bridge 0.84.2, after 0.84.1 (both 2026-11-12; 0.84.0 was tagged
-            // but never published to npm), adds one dependency,
-            // `@napi-rs/keyring` 2.1.2, a native module shipped as per-platform
-            // optional packages; a platform where it does not load only loses
-            // the credentials below. Installed fresh on 2026-11-12,
-            // 0.83.3 and 0.84.2 otherwise resolve the same dependencies (ACP
-            // SDK 1.9.0), and against the stand-in backend `initialize`
-            // (`protocolVersion: 1`), `session/new`, the mode gate, stdio MCP
-            // forwarding, `session/fork`, `session/load`, `/rename`,
-            // `authenticate` and completed, retried and failed prompts give the
-            // client and the backend the same frames as 0.83.3, apart from each
-            // turn's `turnMs` and random ids. The rest, read in the source: the
-            // bridge now reads the `enc:v2:os:` credentials the 3.18+ ZCode
-            // desktop app migrates to, with the key the app keeps in the system
-            // credential store under "ZCode Credential Encryption", and serves
-            // the backend's `interaction/requestCredentialCipher` asks with it;
-            // 0.83.3 handed such values on still encrypted, and every turn then
-            // failed. When the store holds no key, it skips those entries and
-            // declines the asks instead of passing ciphertext on. History loaded
-            // from a 3.18+ backend, which spells message ids `messageId`, is
-            // mapped onto the ids the bridge dedups by, and at the end of a turn
-            // text that already streamed live is no longer sent a second time.
-            // A turn the backend starts on its own (a background sub-agent
-            // waking it, a `subagent_message`) now reports `_zcode/turnState`
-            // running and ended. codeg reads those reports only inside its own
-            // prompt, and a prompt that ends while such a turn still runs ends
-            // on `running: true` with no usage, so codeg keeps its own measured
-            // time for that prompt and records no billed usage for it. A
-            // `file:` link that is not a local path on the bridge's platform
-            // stays a link instead of failing the prompt, and on Windows the
-            // bridge finds `zcode` and a Node with SQLite through `PATH` and
-            // `PATHEXT`, hides the backend's console and stops it with
-            // `taskkill /T`.
-            //
-            // Bridge 0.85.2, after 0.84.3, 0.85.0 and 0.85.1 (2026-11-13 to
-            // 2026-11-15), changes `package.json` only in its version and its
-            // `smoke` script. Installed fresh on 2026-11-15, 0.84.2 and 0.85.2
-            // resolve the same dependencies (ACP SDK 1.9.0), and `dist/cli.js`
-            // only adds a `doctor` subcommand. Against a stand-in backend given
-            // codeg's env (`ZCODE_BIN`, `ZCODE_NODE`, `ZCODE_ACP_RUNTIME=node`,
-            // `ZCODE_ACP_REMOTE=0`) and capabilities, `initialize`
-            // (`protocolVersion: 1`, apart from the version), `session/new` with
-            // a stdio MCP server, the mode gate (`set_mode`, then
-            // `set_config_option("mode")`) and the backend frames it sends
-            // (`session/create` with the same tool denylist, `session/read`,
-            // `session/setMode`) match 0.84.2's. The `model` option is what
-            // moved, in 0.85.1. Once a session is materialized it lists only the
-            // backend's own model snapshot, labelling a third-party model
-            // `<provider> › <model>`, where 0.84.2 also appended the local
-            // fresh-install default; and a backend read that reports no current
-            // model now drops the `model` option rather than claim that default
-            // (with no model set up locally, the lazy `session/new` answer
-            // omits it too). The first prompt of a lazy session now sends a
-            // `config_option_update` for `model` once the backend session
-            // exists, which codeg applies like any other. Read in the source:
-            // on macOS, when `ZCODE_BIN` is the ZCode desktop app's own
-            // `zcode.cjs` at an audited version (3.18.0 or 3.18.2, pinned by
-            // its SHA-256) and the bridge's own Node can open `node:sqlite`,
-            // `session/new` also starts a separate, short-lived backend to read
-            // the real model list (a `deferred` session it then closes), and
-            // sends it as a `config_option_update` to the client that made the
-            // session, if the session is still an unprompted placeholder; any
-            // other build or platform skips the probe. A bare model id (no
-            // `provider\model`) now switches only if it names one provider's
-            // model; codeg sends the values ZCode offered. The rest runs in the
-            // hub, the serve bridge or the remote endpoint, which codeg's
-            // launch turns off: tombstone retirement and an opt-in hard delete
-            // (`delete.purge` / `ZCODE_ACP_DELETE_PURGE`) behind the remote
-            // delete route (0.84.3), a serve-mode workspace check and a remote
-            // terminal relay off unless `remote.exec.enabled` /
-            // `ZCODE_ACP_REMOTE_EXEC` is set (0.85.0), and that relay's fixes
-            // (0.85.2).
-            //
-            // Bridge 0.92.0, after 0.85.3 to 0.91.0 (2026-11-15 to 2026-11-23;
-            // 0.88.1 was pinned unaudited), changes `package.json` since 0.85.2
-            // only in its version and its postinstall, which now runs
-            // `scripts/postinstall.mjs` (the same best-effort hub notice).
-            // Installed fresh on 2026-11-23, 0.85.2, 0.88.1 and 0.92.0 resolve
-            // the same dependencies (ACP SDK 1.9.0), and `dist/cli.js` is
-            // byte-identical. Against the stand-in backend given codeg's env
-            // and capabilities, `initialize` (`protocolVersion: 1`),
-            // `session/new` (same mode, thought and model values), the mode
-            // gate, stdio MCP forwarding, text, tool and permission turns,
-            // completed, retried, failed and cancelled prompts, backend
-            // steering, `/rename` and `session/load` give the client the same
-            // frames as 0.88.1, apart from a `_meta.zcode.mid` on replayed
-            // history; the backend also gets `ZCODE_BASE_URL`. Since 0.85.2:
-            // the lazy session's model is pinned with `session/setModel` right
-            // after `session/create` (0.85.3); with the desktop's provider
-            // table present the lazy `session/new` lists coding-plan models
-            // under the backend's `account:` ids (0.87.0); the answer and the
-            // `model` option carry `_meta.zcode` provider metadata (0.88.0);
-            // and a new session starts on the newest model of the first listed
-            // plan (0.91.0), which codeg's saved-model replay still overrides.
-            // A backend read that reports no current model keeps the `model`
-            // option again and advertises the default (0.91.0, read in the
-            // source). The first backend start creates
-            // `~/.config/zcode-acp/sandbox.json` (the allowlist; the sandbox
-            // stays off) and workspaces are never written (0.87.0). Read in the
-            // source: the catalog probe also runs on Windows with the same
-            // audited 3.18.0/3.18.2 `zcode.cjs`; rewind requests
-            // (`_meta.zcode.rewind`), official MCP auth headers and settings
-            // routes are new and unused by codeg. Not measured: whether the
-            // official CLI starts a forwarded stdio MCP server (no ZCode install
-            // here); the bridge forwards `mcpServers` to `session/create`
-            // unchanged.
-            //
-            // Bridge 0.93.1, after 0.93.0 (both 2026-11-24), changes
-            // `package.json` only in its version. Installed fresh on
-            // 2026-11-25, 0.92.0 and 0.93.1 resolve the same dependencies (ACP
-            // SDK 1.9.0), and `dist/cli.js` is byte-identical. Against the
-            // stand-in backend given codeg's env and capabilities,
-            // `initialize` (`protocolVersion: 1`), `session/new` (same mode,
-            // thought and model values), the mode gate, stdio MCP forwarding,
-            // text, tool and permission turns, completed, retried, failed and
-            // cancelled prompts, backend steering, `/rename` and
-            // `session/load` give the client the same frames as 0.92.0, with
-            // two exceptions. When the bridge cannot fetch ZCode's client
-            // config (as in the stand-in runs), the dynamic-workflow gate now
-            // reads `onDemand` instead of off: the backend gets a workflow
-            // policy and `dynamicWorkflowEnabled` on `session/create`, and the
-            // command list gains `workflow` and `workflows`, which codeg lists.
-            // And when a turn leaves a background sub-agent task running,
-            // `session/prompt` now stays open until the task ends and takes the
-            // backend's follow-up turn into the same prompt, where 0.92.0
-            // answered at the end of the first turn and sent the follow-up text
-            // outside any prompt. Such a prompt ends with one
-            // `_zcode/turnState` end whose `usage` sums both turns and whose
-            // `turnMs` spans them, which `zcode_turn` records as one window. A
-            // Stop while the prompt waits answers `cancelled`, and a failed
-            // follow-up ends `end_turn` after a "[A background follow-up turn
-            // failed; …]" text, both without usage. By the bridge's account
-            // ZCode 4.0 runs every Agent call in the background by default, so
-            // with a 4.0 desktop app such prompts hold whenever the model
-            // starts a sub-agent (the bridge config's
-            // `subagents.alwaysBackground: false` turns that off). Read in the
-            // source: the catalog probe also accepts the desktop's 4.0.0
-            // `zcode.cjs`; the backend's `session/readReplyLanguage` ask is
-            // answered from `~/.zcode/v2/setting.json`; and the Node that runs
-            // the backend must also load `node:sea`, so a `ZCODE_NODE` that
-            // cannot is skipped for the next Node the bridge finds. Not
-            // measured: whether the official CLI starts a forwarded stdio MCP
-            // server; the bridge still forwards `mcpServers` unchanged.
-            //
-            // Bridge 0.94.0 (2026-11-25) changes `package.json` only in its
-            // version. Installed fresh on 2026-11-26, 0.93.1 and 0.94.0 resolve
-            // the same dependencies (ACP SDK 1.9.0), and `dist/cli.js` is
-            // byte-identical. Against the stand-in backend given codeg's env
-            // and capabilities, the same scenarios as for 0.93.1 (the
-            // background sub-agent prompt included) give all three channels
-            // the same frames as 0.93.1 apart from ids and timings. The one
-            // addition is an opt-in `session.defaultThoughtLevel` in the
-            // bridge's own `~/.config/zcode-acp/config.json`, which codeg does
-            // not write: when set, a new session advertises that level and,
-            // once created, gets `session/setThoughtLevel` if the model offers
-            // it (a level the model lacks is only warned about on stderr);
-            // codeg's saved thought, replayed after the mode gate, still lands
-            // over it. Its settings routes are remote-only and unused by codeg.
-            //
-            // Bridge 0.96.4, after 0.94.1 through 0.96.3 (2026-11-26 to
-            // 2026-11-28), changes `package.json` only in its version.
-            // Installed fresh on 2026-11-28, 0.94.0 and 0.96.4 resolve the same
-            // dependencies (ACP SDK 1.9.0), and `dist/cli.js` is byte-identical.
-            // Against the stand-in backend given codeg's env and capabilities,
-            // `initialize` (`protocolVersion: 1`), `session/new` (the same
-            // mode, thought and model values and commands), the mode gate,
-            // `/rename`, steering, `session/load`, permission turns, retried
-            // and cancelled prompts, the background sub-agent prompt and
-            // `session.defaultThoughtLevel` give the client the same frames as
-            // 0.94.0, except that an unchanged mode is no longer repeated at
-            // each turn end, and for four changes:
-            //   * A failure the bridge does not retry, such as an exceeded
-            //     context window, no longer rejects the prompt with -32603
-            //     "ZCode turn failed: …": the bridge sends a "[Turn failed: ….
-            //     This reply was not completed — resolve the cause above, then
-            //     resend.]" text and answers `end_turn` without usage. A
-            //     provider content-safety refusal (code 1301) gets a "[Request
-            //     blocked by the provider's content-safety check: …]" text the
-            //     same way and is never resent (0.96.3). Read as it comes, such
-            //     a turn completed; codeg ends it as a refusal instead, the
-            //     notice staying as its reply (`acp::dialect::zcode::turn_failed`),
-            //     so an automation run or a delegation that hits one fails as it
-            //     did on 0.94.0. The same goes for the "[Request failed: …]" text
-            //     the bridge already ended a turn with when a transient
-            //     failure ran out of retries. The content-safety text counts
-            //     only as the turn's sole reply: it also ends a prompt whose
-            //     reply was done when the background follow-up the bridge held
-            //     it open for is refused, which the bridge counts as completed.
-            //   * An Edit, Write or ApplyPatch diff and the todo `plan` now
-            //     arrive at the end of the turn; the diff comes as a second
-            //     `tool_call` with the same id, which codeg merges into the card
-            //     it already drew, live and in the transcript (0.94.1).
-            //   * The backend now gets, after codeg's `mcpServers`, the enabled
-            //     servers of the official CLI's `~/.zcode/cli/config.json` whose
-            //     names codeg's list lacks (a non-empty list only), where 0.94.0
-            //     forwarded codeg's list alone, and its `session/resume` no
-            //     longer carries `workspace` (0.95.0).
-            //   * The turn-end `_zcode/turnState` and the prompt's
-            //     `_meta.zcode.usage` gain `llmMs`, which codeg ignores
-            //     (`zcode_turn` reads `usage` and `turnMs`, unchanged) (0.96.0).
-            // Read in the source: a mode switch whose confirming read fails
-            // leaves `mode` out of the answer instead of guessing (0.95.0); the
-            // catalog probe and the desktop-version gates also run on Linux for
-            // the official bundles, `/usr/lib/zcode/glm/zcode.cjs` (Arch's
-            // `zcode-bin`) included, which codeg's own lookup now lists too
-            // (0.96.1); Project Memory stays off unless `memory.enabled` or
-            // `ZCODE_ACP_MEMORY_ENABLED` is set, which codeg does not; and
-            // per-project sandbox grants apply only with the sandbox on
-            // (0.96.0). Not measured: whether the official CLI starts a
-            // forwarded stdio MCP server.
-            //
-            // Bridge 0.100.1, after 0.97.0 to 0.100.0 (2026-11-28 to
-            // 2026-12-01), moves the ACP SDK from `^1.3.0` (1.9.0) to an
-            // exact 2.12.0 and serves an ACP V2 face beside V1: each
-            // connection's `initialize` picks one, and codeg's
-            // `protocolVersion: 1` keeps it on V1, which answers
-            // `protocolVersion: 1`. The bundled TUI (`zcode-acp-martty`)
-            // goes to 0.3.1-zcode.2; installed fresh on 2026-12-01 the rest
-            // of the tree resolves as for 0.96.4, and `dist/cli.js`, the
-            // runtime selection, the postinstall and the CLI lookup paths
-            // are unchanged. Against the stand-in backend given codeg's env
-            // and capabilities, the scenarios measured for 0.96.4 (mode,
-            // thought and model values, commands, the mode gate, stdio MCP
-            // forwarding, text, tool and permission turns, completed,
-            // retried, failed, refused and cancelled prompts, steering,
-            // `/rename`, `session/load`, background sub-agents) give the
-            // client and the backend the same frames as 0.96.4, the failure
-            // notices `zcode::turn_failed` matches included: `src/i18n.ts`
-            // only adds compaction lines and rewords the queued-prompt one,
-            // none of them bracketed. Each version resumes and prompts the
-            // sessions the other wrote. What moved:
-            //   * `initialize` adds `_meta.zcode.pendingBackgroundWork`,
-            //     naming a read-only `_zcode/pendingBackgroundWork` query,
-            //     and a background task's card adds
-            //     `_meta.backgroundTask.description`; codeg reads neither
-            //     (0.100.0).
-            //   * `mcpServers` are rewritten into the backend's strict shape
-            //     before `session/create`. codeg's entries reach it as
-            //     before; an entry's `_meta` is now dropped, and an entry with
-            //     an unknown key is refused with -32602 naming it (0.99.0).
-            //   * A ZCode 4.0 backend reports a sub-agent first as a spawn
-            //     without a task kind; the bridge now classifies it from that
-            //     spawn, so the prompt is held until the sub-agent ends, as
-            //     the 0.93.1 note describes. Through 0.99.0 such a prompt
-            //     ended with the first turn and the follow-up turn arrived
-            //     outside any prompt (measured with a stand-in that sends the
-            //     spawn first) (0.100.0).
-            //   * `session/fork` answers in the ACP shape (`sessionId`,
-            //     `modes`, `configOptions`) instead of the backend's
-            //     `forkedSessionId` (0.99.0); codeg still offers no fork for
-            //     ZCode.
-            //   * `session/load` and `session/resume` subscribe to the
-            //     backend's session events at once, and a `session/cancel`
-            //     with no prompt running now sends the backend
-            //     `session/stop` and a v4 stop command (0.100.1).
-            // Read in the source: a bare `/compact` now sends the backend a
-            // must-keep instruction list and reports the context size before
-            // and after, or that it did not shrink; the post-turn
-            // auto-compact, still off unless the user sets
-            // `autoCompact.threshold`, also runs after a cancelled turn
-            // (0.97.0). With a 4.0+ desktop app, a Coding Plan key that
-            // cannot sign requests is skipped for the next credential
-            // source (0.98.0). The backend's stderr, ignored before, is kept
-            // and written to the bridge's stderr when the backend exits on
-            // its own (0.100.0). Not measured: whether the official CLI
-            // starts a forwarded stdio MCP server.
-            //
-            // Bridge 0.101.0, after 0.100.2 and 0.100.3 (all 2026-12-02),
-            // changes `package.json` only in its version. Installed fresh on
-            // 2026-12-03, 0.100.1 and 0.101.0 resolve the same dependencies
-            // (ACP SDK 2.12.0, `zcode-acp-martty` 0.3.1-zcode.2), and
-            // `dist/cli.js`, the runtime selection and CLI lookup
-            // (`backend/resolve.js`), the postinstall, the MCP merge and the
-            // skill discovery are byte-identical. `initialize` still answers
-            // `protocolVersion: 1`. Against the stand-in backend given codeg's
-            // env and capabilities, the scenarios measured for 0.96.4 and
-            // 0.100.1 (mode, thought and model values, commands, the mode
-            // gate, stdio MCP forwarding and the `~/.zcode/cli/config.json`
-            // merge, text, edit, tool and permission turns, completed,
-            // retried, failed, refused and cancelled prompts, steering,
-            // `/rename`, `session/load`, background sub-agents) give all three
-            // channels the same frames as 0.100.1 apart from random ids, the
-            // failure notices `zcode::turn_failed` matches included: the
-            // bracketed messages of `src/i18n.ts` are unchanged. What moved:
-            //   * `/compact` now streams a "🔄 compacting conversation
-            //     context…" line ("🔄 正在压缩上下文…") under the message id
-            //     of the verdict that follows, so its reply reads as two
-            //     lines; the verdicts are unchanged, and a compaction the
-            //     backend refuses still rejects the prompt with -32603, now
-            //     after that line (0.100.3).
-            //   * The bridge records each connection's
-            //     `clientCapabilities.session`, and sends `compaction_update`
-            //     (`in_progress`, then `completed`, `failed` or `cancelled`)
-            //     to a V1 client that advertised `session.compaction` and the
-            //     turn status line as a `notice` to one that advertised
-            //     `session.notices`; 0.100.1 sent compaction updates to V2
-            //     clients only (0.101.0). codeg advertises neither to ZCode
-            //     (`build_client_capabilities`), so it still gets the status
-            //     line as an `agent_message_chunk` (on an early stop, or when
-            //     the user's bridge config sets `session.showCompletionStatus`)
-            //     and no compaction updates. With both advertised, the same
-            //     `/compact` adds an `in_progress`/`completed` pair and no
-            //     summary chunk.
-            // Read in the source: a session subscribe waits up to 15 s per
-            // attempt instead of 5 s, and a stale `prompt_failed` broadcast no
-            // longer ends a turn the backend still reports running (0.100.3);
-            // a compaction whose backend dies now fails instead of reading as
-            // done (0.101.0); a backend-owned turn now arms the post-turn
-            // auto-compact, still off unless the user sets
-            // `autoCompact.threshold`, and once stderr breaks the bridge logs
-            // only to its diary (0.100.2). Not measured: whether the official
-            // CLI starts a forwarded stdio MCP server.
-            //
-            // Bridge 0.105.0, after 0.102.0 to 0.104.0 (2026-12-03 to
-            // 2026-12-05), changes `package.json` only in its version.
-            // Installed fresh on 2026-12-05, 0.101.0 and 0.105.0 resolve the
-            // same dependencies (ACP SDK 2.12.0, `zcode-acp-martty`
-            // 0.3.1-zcode.2), and the runtime selection, the CLI lookup
-            // (`backend/resolve.js`), the postinstall and `src/i18n.ts` are
-            // byte-identical; `initialize` still answers `protocolVersion: 1`.
-            // Against the stand-in backend given codeg's env and capabilities,
-            // the scenarios measured for 0.101.0 give all three channels the
-            // same frames apart from random ids and the tool names below, and
-            // each version resumes (`session/resume`) and prompts the sessions
-            // the other wrote. What moved, all in 0.102.0:
-            //   * Every `tool_call` (live, replayed by `session/load`, and the
-            //     card before a permission request) and the request's
-            //     `toolCall` now carry the ACP `name`, which codeg does not
-            //     read (`AcpEvent::ToolCall` keeps no name); the tool still
-            //     rides `_meta.claudeCode.toolName` as before.
-            //   * When the backend's canonical name differs from the one a
-            //     card opened with (a streamed `bash` started as `Bash`), or a
-            //     card opened unnamed and the turn's history names it, the
-            //     bridge sends a `tool_call_update` carrying only `name`, which
-            //     changes nothing in codeg, and the call's later updates carry
-            //     the canonical name in `_meta.claudeCode.toolName` where
-            //     0.101.0 repeated the first one. An unnamed card now carries
-            //     no `_meta` instead of the tool name `unknown`; its title
-            //     still reads `unknown: …`.
-            //   * A failed or backend-cancelled turn with such a card reads the
-            //     backend's `session/messages` once more, for names only,
-            //     before the failure notice, which stays the turn's last reply
-            //     chunk for `zcode::turn_failed`.
-            // Read in the source: V1 `subagent_update`, child-session replay
-            // and `plan_update` / `plan_removed` go only to a client that
-            // advertises `clientCapabilities.subagents` or `plan` (0.103.0),
-            // and question forms only to one that advertises
-            // `elicitation.form` (0.102.0). codeg advertises none of them to
-            // ZCode, so it keeps the `[background]` cards, the legacy `plan`
-            // and a `session/request_permission` per question. The catalog
-            // probe also accepts the desktop's 4.1.2 `zcode.cjs` (0.102.0).
-            // The rest runs only in the hub, the remote endpoint, the V2 face
-            // or a bridge started on another engine: the V4 queue drain after
-            // a compaction (0.103.1); a generic V2-only ACP relay that
-            // `server --backend <kind>` or `ZCODE_ACP_BACKEND` runs for
-            // Antigravity or a custom agent instead of ZCode (0.104.0), where
-            // codeg passes neither; and the hub's Antigravity quota section,
-            // read by running `agy -p /usage` (0.105.0). Not measured: whether
-            // the official CLI starts a forwarded stdio MCP server.
-            //
-            // Bridge 0.109.1, after 0.106.0 to 0.109.0 (2026-12-05 to
-            // 2026-12-08), changes `package.json` only in its version.
-            // Installed fresh on 2026-12-08, 0.105.0 and 0.109.1 resolve the
-            // same dependencies (ACP SDK 2.12.0, `zcode-acp-martty`
-            // 0.3.1-zcode.2), and the runtime selection, the CLI lookup
-            // (`backend/resolve.js`), the postinstall, `dist/server.js` and
-            // `src/i18n.ts` are byte-identical; `initialize` still answers
-            // `protocolVersion: 1`. Against the stand-in backend given codeg's
-            // env and capabilities, the scenarios measured for 0.105.0 give all
-            // three channels the same frames apart from random ids and the
-            // command lists below, and each version resumes (`session/resume`)
-            // and prompts the sessions the other wrote. What moved:
-            //   * The stdio connection now runs through an engine router
-            //     (0.106.0): until a thread's first prompt, a prompt that reads
-            //     only `/engine:<name>` moves it to another agent the bridge
-            //     hosts as a child relay, `agy` (`agy acp`), `dsh` (`dsh
-            //     --profile acp`), `pi` (the bridge's adapter over the pi
-            //     coding agent) or a `custom:<id>` from the bridge's own
-            //     config. To an ACP v1 client other than its TUI, as codeg is,
-            //     the router appends `engine:agy`, `engine:pi` and `engine:dsh`
-            //     to the command list of a session `session/new` made, whether
-            //     or not those agents are installed, and sends the plain list
-            //     again when the first prompt goes out; a session codeg
-            //     resumes, or a `session/load` that replays history, gets none.
-            //     codeg lists them like any command; a moved thread runs on
-            //     another agent under ZCode's name, without its modes,
-            //     `_zcode/turnState` reports or failure notices. `/engine:agy`
-            //     with no `agy` on PATH is answered by the router
-            //     itself, never by ZCode: a "Could not move this thread to
-            //     Antigravity: …" reply and `end_turn` without usage, after
-            //     which that engine leaves the list for ten minutes; an unknown
-            //     name gets "No engine named …". 0.105.0 sent such text to the
-            //     backend as a prompt. A `session/list`, which codeg does not
-            //     send, now also starts a relay of every other engine to list
-            //     its sessions.
-            //   * With an audited desktop `zcode.cjs`, `session/new` now waits
-            //     for the cold catalog probe (15 s at most) and answers with
-            //     the probed model list, where 0.105.0 answered at once and
-            //     sent that list later as a `config_option_update` (0.107.0,
-            //     read in the source; the probe needs the pinned desktop
-            //     bundle).
-            // Read in the source: a turn the user stops no longer arms the
-            // post-turn auto-compact, still off unless the user sets
-            // `autoCompact.threshold` (0.109.1); a load or resume during a
-            // notification turn the backend started waits at most 8 s instead
-            // of 45 s, and not at all while a permission request is open
-            // (0.106.0); Team Coding Plan models with team-scoped project
-            // tokens and `enc:v2:env` credentials on Linux (0.107.0); a
-            // project-token scope that no longer follows the desktop's rotating
-            // login token, and `ZCODE_DATA_BASE_DIR` (the desktop's relocated
-            // data root, the parent of `.zcode`), read after `ZCODE_HOME`,
-            // neither of which codeg sets (0.109.0). The rest runs only in the
-            // hub, the V2 face or a relay: the hub catalogs for every engine
-            // and the quota dock (0.107.0), the Antigravity relay's history and
-            // queue (0.108.0), and the `zcode-acp agents` subcommand (0.106.0).
-            // Not measured: whether the official CLI starts a forwarded stdio
-            // MCP server.
-            //
-            // Bridge 0.116.5, after 0.110.0 to 0.116.4 (2026-12-09 to
-            // 2026-12-13), changes `package.json` only in its version.
-            // Installed fresh on 2026-12-15, 0.109.1 and 0.116.5 resolve the
-            // same dependencies (ACP SDK 2.12.0, `zcode-acp-martty`
-            // 0.3.1-zcode.2), and `dist/cli.js`, the runtime selection and the
-            // postinstall are byte-identical; `initialize` still answers
-            // `protocolVersion: 1`. Against the stand-in backend given codeg's
-            // env and capabilities, the scenarios measured for 0.109.1 give all
-            // three channels the same frames apart from random ids and a `tps`
-            // (output tokens per second of LLM time) that the turn-end
-            // `_zcode/turnState` and the prompt's `_meta.zcode.usage` now carry
-            // (0.116.0). codeg reads neither: `zcode_turn` takes `usage` and
-            // `turnMs`, and `zcode::turn_failed` only whether
-            // `_meta.zcode.usage` is there. Each version resumes
-            // (`session/resume`) and prompts the sessions the other wrote. What
-            // moved:
-            //   * Before it starts the CLI, the bridge now asks each Node it
-            //     knows (`ZCODE_NODE`, PATH's `node`, its own) whether it can
-            //     run it: ZCode CLI 0.18.4 reads `DatabaseSync#isTransaction`,
-            //     which Node 22.15 and older lack, and the 4.0 CLI imports
-            //     `node:sea` (0.113.1). With none that can (measured with Node
-            //     22.14 as `ZCODE_NODE`, on PATH and running the bridge),
-            //     `session/new` still answers, and the first prompt is rejected
-            //     with -32603 "Internal error" whose `data.details` lists each
-            //     refused Node and says to upgrade; 0.109.1 started the CLI on
-            //     22.14, where the real CLI fails its SQLite migration (the
-            //     bridge's #509, not measured here). codeg's own lookup
-            //     (`zcode::node_supports_zcode`) now asks the same of each
-            //     candidate, so an older Node first on PATH no longer hides a
-            //     newer one from a version manager.
-            //   * The version gates now read the bundle the bridge launches: a
-            //     `ZCODE_BIN` naming a desktop bundle's `glm/zcode.cjs` with
-            //     the app's metadata beside it, on every platform, else the
-            //     first install location found, `~/Applications` and, on
-            //     Windows, Program Files and the Registry's included; the
-            //     catalog probe still runs only from the fixed install layouts
-            //     (0.113.0).
-            // Read in the source: the catalog probe accepts the desktop's 4.2.0
-            // `zcode.cjs`, so with that bundle `session/new` waits for the cold
-            // probe as described for 0.107.0 (0.111.0); on a revision tie the
-            // runtime provider table now wins over the bundled one, so a CLI
-            // under Program Files no longer stalls on its table lock past
-            // `session/create`'s 15 s (0.112.1); a text delta the background
-            // listener already forwarded is not sent again (0.114.2); an
-            // absent legacy `~/.zcode/v2/config.json` reads as no providers,
-            // and a failed backend session create is logged to stderr
-            // (0.114.3). A declined sandbox ask now continues on the same
-            // backend, with a new "[Sandbox grant declined, but the automatic
-            // continuation failed: …]" notice when that fails, after which
-            // the prompt ends `cancelled` (0.114.3); the sandbox stays off
-            // unless the user arms it. The rest runs only in the hub, the V2
-            // face or a relay engine: pi modes and titles (0.110.0), relay turn
-            // clocks, compaction and forks (0.111.0, 0.114.0), the hub's
-            // task-index sweep and queued purges (0.112.0, 0.115.0), V2 replay,
-            // queue and live-rate fixes (0.114.1 to 0.116.5), and a Windows
-            // PATH install read for version checks when `ZCODE_BIN` is unset
-            // (0.116.5).
-            // Not measured: whether the official CLI starts a forwarded stdio
-            // MCP server.
-            //
-            // Bridge 0.118.3, after 0.116.6 to 0.118.2 (2026-12-16 to
-            // 2026-12-18), drops the bundled TUI, and with it
-            // `zcode-acp-martty` (0.117.0): installed fresh on 2026-12-21 its
-            // lock lists 16 packages (ACP SDK 2.12.0, `@napi-rs/keyring`
-            // 2.1.3, `ws`, `zod`) where 0.116.5's lists 68. `engines.node`
-            // rises from `>=22.0.0` to `>=24.0.0` (0.118.0), but only the
-            // declaration and upstream's CI moved: npm on Node 22.16 installs
-            // it with an EBADENGINE warning, and on Node 22.16 (as
-            // `ZCODE_NODE` and running the bridge, which
-            // `zcode::node_supports_zcode` accepts) twelve of the scenarios
-            // below give the same frames as 0.116.5 there. The CLI's own
-            // floor in `backend/resolve.js` (22.16 and `node:sea`) is
-            // unchanged, so codeg's Node probe and `node_required` stay.
-            // `initialize` still answers `protocolVersion: 1`, as 0.116.5
-            // apart from the version.
-            // Against the stand-in backend given codeg's env and
-            // capabilities, the scenarios measured for 0.116.5 give all three
-            // channels the same frames apart from random ids and `tps`, and
-            // each version resumes (`session/resume`) and prompts the sessions
-            // the other wrote. What moved:
-            //   * A Bash call whose tool result succeeds but whose command
-            //     exited non-zero, timed out or reports `status: "failed"`
-            //     now ends `failed` instead of `completed` (0.118.3; measured
-            //     with a result carrying `perf.detail.command.exitCode: 2`);
-            //     exit code 0 still ends `completed`. codeg shows the card as
-            //     failed, so a Bash `grep` that matched nothing (exit 1) does
-            //     too.
-            //   * The launcher prefers an executable compiled from the package
-            //     with Bun 1.4+ (under `~/.zcode/v2/acp-compiled`), then Bun,
-            //     then Node; the postinstall builds it when it finds such a Bun
-            //     (waiting up to 60 s), and a launch that finds none builds it
-            //     in the background (0.117.0). `ZCODE_ACP_RUNTIME=node`, which
-            //     `ZCodeRuntime::apply` sets unless the agent env picks a
-            //     runtime, turns off both the handover and that background
-            //     build, so a bridge codeg starts stays on the validated Node:
-            //     the home holds the same files as with 0.116.5. Only codeg's
-            //     `npm install`, on a machine with Bun 1.4+, may leave an
-            //     executable there that codeg's launches never use. Bare
-            //     `zcode-acp` now opens the desktop app; codeg runs
-            //     `dist/cli.js server`, still the stdio server.
-            // Read in the source: on Windows the backend is no longer started
-            // detached, so console programs it runs share the bridge's hidden
-            // console instead of opening windows (0.118.2); a CLI-only
-            // install without the desktop's `setting.json` now finds a
-            // standalone Coding Plan OAuth sign-in (0.118.2); the catalog
-            // probe accepts the desktop's 4.2.1 `zcode.cjs` (0.118.1); and a
-            // failed session subscribe no longer reports the session idle
-            // while another of its turns runs (0.116.6). The bracketed lines
-            // of the bridge's messages are unchanged (two TUI strings left),
-            // so `zcode::turn_failed` and the notice list still match. The
-            // rest runs only in the hub, the V2 face, a relay engine or the
-            // desktop-app launcher. Not measured: whether the official CLI
-            // starts a forwarded stdio MCP server.
-            //
-            // Bridge 0.118.5, after 0.118.4 (both 2026-12-22), changes nothing in
-            // `package.json` but the version, and a fresh install resolves the
-            // same dependencies. Against the stand-in backend with codeg's env and
-            // capabilities every scenario measured for 0.118.3 gives the same
-            // frames apart from random ids and `tps`, and each version resumes the
-            // sessions the other wrote. One result differs: a backend line that
-            // holds a raw U+2028 or U+2029 is no longer lost. 0.118.3 split the
-            // backend's stdout there as well, so a reply or tool result with
-            // either character never arrived; 0.118.5 splits only at LF
-            // (`backend/ndjson-lines.js`) and logs a line it cannot parse to
-            // stderr.
-            // Read in the source: the provider table, the personal rules and the
-            // release choice are read again when their file is rewritten within
-            // the same second (0.118.4), and a malformed session-alias record no
-            // longer hides the others. `i18n.js`, the runtime choice and the
-            // postinstall are unchanged. The rest runs only in the hub, the V2
-            // face or a relay engine. Not measured: whether the official CLI
-            // starts a forwarded stdio MCP server.
-            distribution: AgentDistribution::Npx {
-                version: "0.118.5",
-                package: "zcode-acp-server@0.118.5",
-                cmd: "zcode-acp-server",
-                args: &["server"],
+            description: "Z.ai's coding agent, run from the ZCode app",
+            // The app's own runtime, a script for Node inside its bundle:
+            // `acp::zcode` in `codeg-acp` finds both, and the native driver runs
+            // them. The app updates itself, so there is no update command here.
+            distribution: AgentDistribution::System {
+                cmd: "zcode",
+                args: &[],
                 env: &[],
-                node_required: Some("22.0.0"),
+                install_url: "https://zcode.z.ai",
+                update_args: None,
             },
         },
         AgentType::DeepSeek => AcpAgentMeta {
@@ -7942,7 +7087,7 @@ mod tests {
         }
     }
 
-    // Kiro is the one SYSTEM agent: its installers (a .dmg, an .msi, a Linux
+    // Kiro is a SYSTEM agent: its installers (a .dmg, an .msi, a Linux
     // install.sh) are nothing the binary cache can replay, so there is no pin,
     // no custom version, and the launch is the user's own `kiro-cli acp` —
     // upgraded in place by the CLI's own updater.
@@ -7970,14 +7115,14 @@ mod tests {
             }
             other => panic!("expected system distribution for Kiro, got {other:?}"),
         }
-        // Kiro, TRAE CLI and MiniMax Code use the system distribution; every
-        // other built-in has a pinned version codeg installs itself
+        // Kiro, ZCode, TRAE CLI and MiniMax Code use the system distribution;
+        // every other built-in has a pinned version codeg installs itself
         // (Antigravity included — its CLI ships as a plain executable per
         // release target).
         for agent_type in builtin_acp_agents() {
             if !matches!(
                 agent_type,
-                AgentType::Kiro | AgentType::Trae | AgentType::MiniMaxCode
+                AgentType::Kiro | AgentType::ZCode | AgentType::Trae | AgentType::MiniMaxCode
             ) {
                 assert!(
                     get_agent_meta(agent_type).registry_version().is_some(),
@@ -7987,7 +7132,38 @@ mod tests {
         }
     }
 
-    // TRAE CLI is the second SYSTEM agent: only its own install scripts set it
+    // ZCode is its vendor's app: nothing is installed, pinned or updated here,
+    // and there is no ACP server to start. Its registry id must stay clear of the
+    // ids its bridge could be added under by hand.
+    #[test]
+    fn zcode_comes_from_its_app() {
+        let meta = get_agent_meta(AgentType::ZCode);
+        assert!(meta.supports_mcp);
+        assert_eq!(registry_id_for(AgentType::ZCode), "codeg-zcode-acp");
+        assert_eq!(from_registry_id("codeg-zcode-acp"), Some(AgentType::ZCode));
+        for hand_registered in ["zcode", "zcode-acp", "zcode-acp-server"] {
+            assert_ne!(registry_id_for(AgentType::ZCode), hand_registered);
+        }
+        assert_eq!(meta.registry_version(), None);
+        assert!(!meta.supports_custom_version());
+        match meta.distribution {
+            AgentDistribution::System {
+                cmd,
+                args,
+                env,
+                install_url,
+                update_args,
+            } => {
+                assert_eq!(cmd, "zcode");
+                assert!(args.is_empty() && env.is_empty());
+                assert_eq!(install_url, "https://zcode.z.ai");
+                assert!(update_args.is_none());
+            }
+            other => panic!("expected system distribution for ZCode, got {other:?}"),
+        }
+    }
+
+    // TRAE CLI is another SYSTEM agent: only its own install scripts set it
     // up, so there is no pin, the launch is the user's `traecli acp serve`,
     // and Upgrade runs the CLI's own `traecli update`. Its registry id must
     // stay clear of every id a hand-registered custom TRAE entry could carry.
@@ -8006,7 +7182,6 @@ mod tests {
         );
         assert!(meta.registry_version().is_none());
         assert!(!meta.supports_custom_version());
-        assert!(acp_adapter_relation(AgentType::MiniMaxCode).is_none());
         match meta.distribution {
             AgentDistribution::System {
                 cmd,
@@ -8051,7 +7226,6 @@ mod tests {
         assert_eq!(meta.registry_version(), None);
         assert!(!meta.supports_custom_version());
         assert!(!uses_cursor_acp_backend(AgentType::Trae));
-        assert!(acp_adapter_relation(AgentType::Trae).is_none());
         match meta.distribution {
             AgentDistribution::System {
                 cmd,
@@ -8091,7 +7265,6 @@ mod tests {
             assert_ne!(registry_id_for(AgentType::CommandCode), hand_registered);
         }
         assert!(!uses_cursor_acp_backend(AgentType::CommandCode));
-        assert!(acp_adapter_relation(AgentType::CommandCode).is_none());
         match meta.distribution {
             AgentDistribution::Npx { cmd, args, env, .. } => {
                 assert_eq!(cmd, "command-code");
@@ -8116,7 +7289,6 @@ mod tests {
             assert_ne!(registry_id_for(AgentType::Copilot), hand_registered);
         }
         assert!(!uses_cursor_acp_backend(AgentType::Copilot));
-        assert!(acp_adapter_relation(AgentType::Copilot).is_none());
         match meta.distribution {
             AgentDistribution::Npx { cmd, args, env, .. } => {
                 assert_eq!(cmd, "copilot");
@@ -8288,17 +7460,16 @@ mod tests {
             assert!(meta.registry_version().is_some(), "{agent:?}");
             assert!(meta.supports_custom_version(), "{agent:?}");
         }
+        // ZCode has a native driver too, but nothing Codeg could install: it runs
+        // out of the vendor's app.
         for agent in builtin_acp_agents() {
             let native = matches!(
                 get_agent_meta(agent).distribution,
                 AgentDistribution::Native { .. }
             );
-            assert_eq!(
-                native,
-                crate::agents::catalog::record(agent)
-                    .is_some_and(|record| record.protocol.is_native()),
-                "{agent:?}"
-            );
+            let driven = crate::agents::catalog::record(agent)
+                .is_some_and(|record| record.protocol.is_native());
+            assert_eq!(native, driven && agent != AgentType::ZCode, "{agent:?}");
         }
     }
 
@@ -8372,32 +7543,6 @@ mod tests {
         assert!(!launch_spec_uses_cursor_acp("cursor-agent", &[]));
         assert!(!launch_spec_uses_cursor_acp("codex-acp", &[]));
         assert!(!launch_spec_uses_cursor_acp("cursor-agent", &["stdio"]));
-    }
-
-    // Only ZCode ships as a third-party ACP adapter wrapping a vendor CLI of a
-    // different name. Every other agent runs the vendor CLI itself, so claiming
-    // an adapter relation for one would make preflight explain a split that
-    // doesn't exist.
-    #[test]
-    fn acp_adapter_relation_covers_only_wrapper_agents() {
-        for agent_type in all_acp_agents() {
-            let relation = acp_adapter_relation(agent_type);
-            assert_eq!(
-                relation.is_some(),
-                agent_type == AgentType::ZCode,
-                "unexpected adapter relation for {agent_type:?}"
-            );
-            // The whole point is that the vendor CLI's name differs from the
-            // adapter command codeg actually launches.
-            if let Some(relation) = relation {
-                match get_agent_meta(agent_type).distribution {
-                    AgentDistribution::Npx { cmd, .. } => {
-                        assert_ne!(cmd, relation.native_cmd, "{agent_type:?}")
-                    }
-                    other => panic!("expected npx distribution for {agent_type:?}, got {other:?}"),
-                }
-            }
-        }
     }
 
     // OpenClaw rejects MCP server entries inside `mcpServers` (the empty `[]`

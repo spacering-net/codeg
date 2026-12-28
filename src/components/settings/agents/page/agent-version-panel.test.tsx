@@ -445,7 +445,6 @@ describe("what an agent needs", () => {
           agent_type: "gemini",
           agent_name: "Gemini CLI",
           passed: false,
-          adapter: null,
           checks: [
             check("node_available", "fail"),
             check("npm_available", "pass"),

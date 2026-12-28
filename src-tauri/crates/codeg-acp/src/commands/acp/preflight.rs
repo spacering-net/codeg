@@ -110,25 +110,9 @@ pub(super) struct AgentDiag {
     pub(super) direct_version_probe: bool,
     /// `agent_setting.installed_version` recorded in the DB.
     pub(super) db_version: Option<String>,
-    /// Set only for ACP *adapter* agents (ZCode): the vendor CLI the user
-    /// probably already installed, which codeg does NOT launch. See
-    /// [`registry::acp_adapter_relation`].
-    pub(super) adapter: Option<AdapterProbe>,
-}
-
-/// The vendor CLI behind an adapter agent, probed so the report can say "we
-/// found your own `zcode`, but codeg launches `zcode-acp-server`" instead of a
-/// bare "not installed" the user reads as plain wrong.
-#[derive(Default, Clone)]
-pub(super) struct AdapterProbe {
-    /// e.g. "zcode".
-    pub(super) native_cmd: String,
-    /// Where the vendor CLI resolved, if anywhere.
-    pub(super) native_path: Option<String>,
-    /// First `--version` line of the vendor CLI (bounded probe).
-    pub(super) native_version: Option<String>,
-    /// Config dir shared by the vendor CLI and the adapter.
-    pub(super) shared_config_dir: String,
+    /// ZCode only: the Node its program is run with. Without one, the code of the
+    /// verdict that comes to, and the reason.
+    pub(super) runs_on: Option<Result<String, (&'static str, String)>>,
 }
 
 #[derive(Default, Clone)]
@@ -281,15 +265,15 @@ pub(super) async fn collect_agent_diag(
 ) -> AgentDiag {
     let meta = registry::get_agent_meta(agent_type);
 
-    let db_version = agent_setting_service::get_by_agent_type(&db.conn, agent_type)
+    let setting = agent_setting_service::get_by_agent_type(&db.conn, agent_type)
         .await
         .ok()
-        .flatten()
-        .and_then(|m| m.installed_version);
+        .flatten();
+    let env = setting_env_overlay(setting.as_ref());
 
     let mut diag = AgentDiag {
         name: meta.name.to_string(),
-        db_version,
+        db_version: setting.and_then(|m| m.installed_version),
         ..Default::default()
     };
 
@@ -362,24 +346,6 @@ pub(super) async fn collect_agent_diag(
             .await
             .ok()
             .flatten();
-
-            // Adapter agents only: locate the vendor CLI the user installed
-            // themselves. Unlike preflight (path-only, runs on every Settings
-            // open) this report is on demand, so it can afford `--version` —
-            // naming the exact build is what makes "we DID see your CLI" land.
-            if let Some(relation) = registry::acp_adapter_relation(agent_type) {
-                let native_path = resolve_vendor_cli(relation.native_cmd, relation.extra_dirs).await;
-                let native_version = match &native_path {
-                    Some(p) => diag_run(p, &["--version"]).await,
-                    None => None,
-                };
-                diag.adapter = Some(AdapterProbe {
-                    native_cmd: relation.native_cmd.to_string(),
-                    native_path: native_path.map(|p| p.to_string_lossy().to_string()),
-                    native_version,
-                    shared_config_dir: relation.shared_config_dir.to_string(),
-                });
-            }
         }
         registry::AgentDistribution::Binary { cmd, platforms, .. } => {
             diag.cmd = cmd.to_string();
@@ -425,8 +391,23 @@ pub(super) async fn collect_agent_diag(
             diag.distribution = "system";
             // Mirrors `verify_agent_installed`: the system resolution is the
             // whole gate.
-            diag.launchable = resolve_system_agent_binary_for(agent_type, cmd)
-                .map(|p| p.to_string_lossy().to_string());
+            let program = resolve_system_agent_program(agent_type, cmd, &env).await;
+            if program.is_some() {
+                diag.detected_version = system_agent_version(agent_type, cmd, &env).await;
+            }
+            let is_script = program.as_deref().is_some_and(crate::acp::zcode::is_js);
+            if agent_type == AgentType::ZCode && is_script {
+                use crate::acp::zcode::{resolve_runtime, RuntimeError};
+                let runtime = resolve_runtime(&env, &home_dir_or_default()).await;
+                diag.runs_on = Some(match runtime {
+                    Ok(runtime) => Ok(runtime.node.to_string_lossy().to_string()),
+                    Err(error @ RuntimeError::NodeUnsupported) => {
+                        Err(("node_too_old", error.to_string()))
+                    }
+                    Err(error) => Err(("node_missing", error.to_string())),
+                });
+            }
+            diag.launchable = program.map(|p| p.to_string_lossy().to_string());
         }
         registry::AgentDistribution::Native { cmd } => {
             diag.cmd = cmd.to_string();
@@ -552,6 +533,9 @@ pub(super) fn compute_verdict(inp: &DiagInputs) -> DiagnosticsVerdict {
     // The other agents do not depend on Node/npm — judge them by their own
     // launch gate so a working cached-binary / uvx agent is never misreported.
     if agent.distribution != "npx" {
+        if let Some(Err((code, reason))) = &agent.runs_on {
+            return diag_verdict(DiagLevel::Fail, code, reason);
+        }
         if agent.launchable.is_some() {
             return diag_verdict(
                 DiagLevel::Ok,
@@ -609,28 +593,6 @@ pub(super) fn compute_verdict(inp: &DiagInputs) -> DiagnosticsVerdict {
                 "terminal_only_path",
                 "The command resolves in your terminal but not in the app process — a GUI PATH gap.",
             );
-        }
-        // An ACP adapter agent that was never installed is the single most
-        // reported "bug": the user has the vendor CLI and reads "not installed"
-        // as codeg failing to see it. Answer the question they're actually
-        // asking, before the generic not-installed verdict. Node problems above
-        // still win — those block the adapter install itself.
-        if let Some(adapter) = &agent.adapter {
-            if agent.db_version.is_none() && agent.detected_version.is_none() {
-                return if adapter.native_path.is_some() {
-                    diag_verdict(
-                        DiagLevel::Info,
-                        "adapter_missing_native_present",
-                        "Your own vendor CLI is installed, but codeg launches a separate ACP adapter, which is not.",
-                    )
-                } else {
-                    diag_verdict(
-                        DiagLevel::Info,
-                        "adapter_missing",
-                        "codeg launches a separate ACP adapter for this agent, which is not installed.",
-                    )
-                };
-            }
         }
         if agent.db_version.is_some() || agent.detected_version.is_some() {
             if agent.user_prefix_bin.is_some() {
@@ -776,7 +738,7 @@ pub(super) fn build_report(
         let launch_label = match a.distribution {
             "npx" => format!("{} (resolve_npx_command)", a.cmd),
             "binary" => format!("{} (cached / system binary)", a.cmd),
-            "system" => format!("{} (system CLI: PATH / ~/.local/bin)", a.cmd),
+            "system" => format!("{} (your own install)", a.cmd),
             "native" => format!("{} (your own copy or codeg's)", a.cmd),
             _ => format!("{} (uvx launchable)", a.cmd),
         };
@@ -805,7 +767,14 @@ pub(super) fn build_report(
         if let Some(p) = &a.package {
             checks.push(diag_check("package", p, DiagLevel::Info, None));
         }
-        if a.distribution == "native" {
+        if let Some(runs_on) = &a.runs_on {
+            let (value, level) = match runs_on {
+                Ok(node) => (node, DiagLevel::Ok),
+                Err((_, reason)) => (reason, DiagLevel::Fail),
+            };
+            checks.push(diag_check("node it runs on", value, level, None));
+        }
+        if matches!(a.distribution, "native" | "system") {
             checks.push(diag_check(
                 "version",
                 a.detected_version.as_deref().unwrap_or("none"),
@@ -848,30 +817,6 @@ pub(super) fn build_report(
                 } else {
                     "covers both prefixes — what the Settings badge uses"
                 }),
-            ));
-        }
-        // Adapter agents: show the vendor CLI next to the adapter it is NOT.
-        // Both rows land in `plain_text` too, so a pasted report answers the
-        // "but I have zcode installed" question without a round trip.
-        if let Some(ad) = &a.adapter {
-            checks.push(diag_check(
-                &format!("{} (your own CLI)", ad.native_cmd),
-                &match (&ad.native_path, &ad.native_version) {
-                    (Some(path), Some(ver)) => format!("{ver}  ({path})"),
-                    (Some(path), None) => path.clone(),
-                    _ => "not found".to_string(),
-                },
-                DiagLevel::Info,
-                Some(
-                    "codeg never launches this — it launches the ACP adapter above, \
-                     a separate package that shares the same config dir",
-                ),
-            ));
-            checks.push(diag_check(
-                "shared config dir",
-                &ad.shared_config_dir,
-                DiagLevel::Info,
-                Some("read by BOTH your CLI and the adapter — no second login"),
             ));
         }
         checks.push(diag_check(
@@ -1057,12 +1002,7 @@ pub async fn acp_preflight_core(
         preflight::clear_npm_env_cache();
     }
     let runtime_env = if agent_type == AgentType::ZCode {
-        agent_setting_service::get_by_agent_type(&db.conn, agent_type)
-            .await
-            .map_err(|error| AcpError::protocol(error.to_string()))?
-            .and_then(|setting| setting.env_json)
-            .and_then(|value| serde_json::from_str::<BTreeMap<String, String>>(&value).ok())
-            .unwrap_or_default()
+        agent_env_overlay_from_db(db, agent_type).await?
     } else {
         BTreeMap::new()
     };

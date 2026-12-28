@@ -299,6 +299,37 @@ describe("a source that can't run", () => {
     expect(held.agentMissing).toBe(true)
   })
 
+  it("names the version of an app that updates itself, and where to get it", async () => {
+    const user = userEvent.setup()
+    api.agents = [
+      {
+        agent_type: "zcode",
+        distribution_type: "system",
+        install_url: "https://zcode.example",
+      },
+    ]
+    api.listAgentReadiness.mockResolvedValue([
+      {
+        ...TOO_OLD,
+        instance: "zcode",
+        fix: "update_mine",
+        version: "0.17.0",
+        min_version: "0.18.4",
+        min_app_version: "4.2.1",
+        update_command: undefined,
+      },
+    ])
+    render(wrap(<Surface instance="zcode" agentType="zcode" />))
+    await waitFor(() =>
+      expect(line()).toHaveTextContent(
+        "ZCode: Needs version 4.2.1 or later of the app. Open the app: it updates itself"
+      )
+    )
+    expect(screen.queryByRole("button", { name: "Update mine" })).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Install guide" }))
+    expect(api.openUrl).toHaveBeenCalledWith("https://zcode.example")
+  })
+
   it("opens the guided setup at that source", async () => {
     const user = userEvent.setup()
     api.listAgentReadiness.mockResolvedValue([needsSignIn("codex@work")])

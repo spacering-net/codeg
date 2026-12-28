@@ -6,10 +6,10 @@
 //! [`dialect_for`] answers once per connection: a built-in agent gets its own
 //! kind's dialect, a custom agent the dialect of the CLI its launch recipe runs
 //! ([`crate::acp::agent_family::builtin_family`]; a custom recipe running `agy
-//! acp` gets [`antigravity::Antigravity`]). Claude Code, Codex and Pi no longer
-//! speak ACP, so their kinds — and a custom recipe still running one of their
-//! retired adapters, which the family table leaves `Custom` — get [`Generic`],
-//! as does every agent codeg cannot identify. `run_connection` and
+//! acp` gets [`antigravity::Antigravity`]). Claude Code, Codex, Pi and ZCode no
+//! longer speak ACP, so their kinds — and a custom recipe still running one of
+//! their retired adapters, which the family table leaves `Custom` — get
+//! [`Generic`], as does every agent codeg cannot identify. `run_connection` and
 //! `run_conversation_loop` resolve it once at their top; a helper that is handed
 //! only the agent type resolves it with the same call (a `match` for a
 //! built-in, one registry read for a custom agent — the read `builtin_family`
@@ -77,7 +77,6 @@ use crate::acp::types::{
     AcpEvent, AsyncTaskDelta, PromptCapabilitiesInfo, PromptInputBlock, SessionConfigOptionInfo,
     SessionNotice,
 };
-use crate::acp::zcode_turn::TurnMetrics;
 use crate::agents::home_view;
 use crate::models::agent::AgentType;
 use crate::models::message::MessageTurn;
@@ -100,7 +99,6 @@ pub mod opencode;
 pub mod qoder;
 pub(crate) mod selectors;
 pub mod trae;
-pub mod zcode;
 
 /// The future an async hook answers with.
 pub type BoxFuture<'a, T> = futures::future::BoxFuture<'a, T>;
@@ -146,9 +144,8 @@ pub trait SessionEvents: Send + Sync {
 /// the options the agent does take the standard way.
 pub trait DialectHost: AgentRequests + SessionEvents {
     /// Set a config option with the standard setter
-    /// (`session/set_config_option`, after a `session/set_mode` where
-    /// [`SelectorFlag::ModeAlsoViaSetMode`] asks for one) and emit the list the
-    /// agent answers with. The outcome is read off that answer.
+    /// (`session/set_config_option`) and emit the list the agent answers with.
+    /// The outcome is read off that answer.
     fn set_standard_option<'a>(
         &'a self,
         session_id: &'a str,
@@ -344,41 +341,6 @@ pub struct Launch<'a> {
     pub cwd: &'a Path,
 }
 
-/// Whatever a dialect's [`AcpDialect::prepare_launch`] wants back in
-/// [`AcpDialect::launch_program`] (ZCode's validated Node runtime, say).
-#[derive(Default)]
-pub struct LaunchPrep {
-    carried: Option<Box<dyn Any + Send>>,
-}
-
-impl LaunchPrep {
-    pub fn carrying<T: Any + Send>(value: T) -> Self {
-        Self {
-            carried: Some(Box::new(value)),
-        }
-    }
-
-    /// Take the carried value back, if it is a `T`.
-    pub fn take<T: Any + Send>(&mut self) -> Option<T> {
-        let carried = self.carried.take()?;
-        match carried.downcast::<T>() {
-            Ok(value) => Some(*value),
-            Err(other) => {
-                self.carried = Some(other);
-                None
-            }
-        }
-    }
-}
-
-impl std::fmt::Debug for LaunchPrep {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LaunchPrep")
-            .field("carrying", &self.carried.is_some())
-            .finish()
-    }
-}
-
 /// A connection being spawned (`connection/mod.rs` `spawn_agent_connection`).
 #[derive(Debug, Clone, Copy)]
 pub struct Spawn<'a> {
@@ -486,27 +448,6 @@ pub enum HandshakeFlag {
 // Sessions and selectors
 // ---------------------------------------------------------------------------
 
-/// A new session's first establishment, before any prompt
-/// (`connection/session_open.rs` `configure_new_session`).
-#[derive(Debug, Clone, Copy)]
-pub struct SessionGate<'a> {
-    pub session_id: &'a str,
-    /// The ids of the modes the new session lists.
-    pub available_modes: &'a [String],
-    pub preferred_mode: Option<&'a str>,
-    pub preferred_config: &'a BTreeMap<String, String>,
-}
-
-/// What a session gate settled.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GatedSession {
-    /// The config options the gate's last answer listed (raw JSON, as
-    /// `configOptions` is on the wire); `None` keeps the session's own.
-    pub config_options: Option<Value>,
-    /// The preferences establishment then replays.
-    pub preferred_config: BTreeMap<String, String>,
-}
-
 /// Everything selector establishment starts from
 /// (`apply_and_emit_session_config_options`).
 #[derive(Debug, Clone, Copy)]
@@ -532,12 +473,6 @@ pub enum SelectorFlag {
     /// `session/load` is sent untyped so its `models` can be read
     /// (`send_capturing_models`).
     CapturesLoadModels,
-    /// The new-session gate's confirmed mode is announced as the mode.
-    AnnouncesGatedMode,
-    /// The saved mode is not replayed after the new-session gate applied it.
-    NoModeReplayAfterGate,
-    /// A `mode` config option goes out as `session/set_mode` first.
-    ModeAlsoViaSetMode,
     /// The session's flat model list offers values its model selector no longer
     /// lists (`session_model_list_offers`).
     ModelListOffersValues,
@@ -745,16 +680,10 @@ pub enum TurnFlag {
     /// The turn's last few reply chunks are kept, for matching a failure read
     /// off the agent's store against what was streamed.
     KeepsReplyTail,
-    /// The turn's last reply chunk (and whether reply text came before it) is
-    /// kept for [`AcpDialect::stop_reason`]'s [`StopContext`].
-    TracksLastReplyChunk,
     /// A turn that answers `end_turn` is checked against the agent's own store
     /// for a failure it did not report (and retried when that failure is
     /// transient).
     ReadsTurnFailure,
-    /// The terminal compaction card is written into codeg's transcript: the
-    /// agent's history is that transcript, and the agent does not replay it.
-    RecordsCompactionCard,
     /// The agent sends `max_tokens` for a full context window, never for a
     /// reply the output token limit cut off.
     MaxTokensIsFullContext,
@@ -769,10 +698,6 @@ pub enum TurnFlag {
 pub struct StopContext<'a> {
     /// The prompt response's `_meta`.
     pub meta: Option<&'a Map<String, Value>>,
-    /// The turn's last reply chunk, trimmed.
-    pub last_reply_chunk: Option<&'a str>,
-    /// Reply text came before the last chunk.
-    pub earlier_reply: bool,
     /// The turn ran to the end (codeg did not cancel it).
     pub finished: bool,
 }
@@ -809,24 +734,12 @@ pub trait AcpDialect: Send + Sync {
         false
     }
 
-    /// Get the launch ready before the command line is built: validate a
-    /// runtime, add to the launch env. `Some`: awaited, and its value comes
-    /// back in [`AcpDialect::launch_program`].
-    fn prepare_launch<'a>(
-        &'a self,
-        launch: &'a Launch<'a>,
-        env: &'a mut Vec<(String, String)>,
-    ) -> Option<BoxFuture<'a, Result<LaunchPrep, AcpError>>> {
-        None
-    }
-
     /// The program (and its leading arguments) to run instead of the resolved
     /// launch command. `command` is the registry's, `resolved` where it was
     /// found.
     fn launch_program(
         &self,
         launch: &Launch<'_>,
-        prep: &mut LaunchPrep,
         command: &str,
         resolved: Option<&Path>,
         env: &[(String, String)],
@@ -901,15 +814,6 @@ pub trait AcpDialect: Send + Sync {
     }
 
     // -- sessions and selectors --------------------------------------------
-
-    /// Confirm a new session before its first prompt.
-    fn gate_new_session<'a>(
-        &'a self,
-        agent: &'a dyn AgentRequests,
-        gate: SessionGate<'a>,
-    ) -> Option<BoxFuture<'a, Result<GatedSession, agent_client_protocol::Error>>> {
-        None
-    }
 
     /// Config options the launch environment (`runtime_env`) froze.
     fn env_pinned_options(&self, runtime_env: &BTreeMap<String, String>) -> Option<Vec<String>> {
@@ -1192,12 +1096,6 @@ pub trait AcpDialect: Send + Sync {
         None
     }
 
-    /// What the turn's own bookkeeping ([`AcpDialect::observe_turn_frame`])
-    /// measured of it, for the recorded turn end.
-    fn turn_metrics<'m>(&self, memory: &'m DialectState) -> Option<&'m TurnMetrics> {
-        None
-    }
-
     /// The stop reason a turn really ended with, in the events' vocabulary.
     fn stop_reason(&self, reason: &'static str, stop: &StopContext<'_>) -> Option<&'static str> {
         None
@@ -1393,14 +1291,13 @@ pub fn dialect_for_family(family: AgentType) -> &'static dyn AcpDialect {
         AgentType::Qoder => &qoder::Qoder,
         AgentType::Antigravity => &antigravity::Antigravity,
         AgentType::Kiro => &kiro::Kiro,
-        AgentType::ZCode => &zcode::ZCode,
         AgentType::Trae => &trae::Trae,
         AgentType::CommandCode => &command_code::CommandCode,
         AgentType::MiniMaxCode => &minimax::MiniMax,
         AgentType::Copilot => &copilot::Copilot,
         // Driven natively; a custom recipe running their retired adapters is
         // left `Custom` by the family table and lands here too.
-        AgentType::ClaudeCode | AgentType::Codex | AgentType::Pi => &Generic,
+        AgentType::ClaudeCode | AgentType::Codex | AgentType::Pi | AgentType::ZCode => &Generic,
         AgentType::Custom(_) => &Generic,
     }
 }
@@ -1431,14 +1328,15 @@ mod tests {
             AgentType::Qoder => type_name::<qoder::Qoder>(),
             AgentType::Antigravity => type_name::<antigravity::Antigravity>(),
             AgentType::Kiro => type_name::<kiro::Kiro>(),
-            AgentType::ZCode => type_name::<zcode::ZCode>(),
             AgentType::Trae => type_name::<trae::Trae>(),
             AgentType::CommandCode => type_name::<command_code::CommandCode>(),
             AgentType::MiniMaxCode => type_name::<minimax::MiniMax>(),
             AgentType::Copilot => type_name::<copilot::Copilot>(),
-            AgentType::ClaudeCode | AgentType::Codex | AgentType::Pi | AgentType::Custom(_) => {
-                type_name::<Generic>()
-            }
+            AgentType::ClaudeCode
+            | AgentType::Codex
+            | AgentType::Pi
+            | AgentType::ZCode
+            | AgentType::Custom(_) => type_name::<Generic>(),
         }
     }
 
@@ -1453,27 +1351,35 @@ mod tests {
 
     #[test]
     fn the_native_kinds_speak_generic_acp() {
-        for agent in [AgentType::ClaudeCode, AgentType::Codex, AgentType::Pi] {
+        for agent in [
+            AgentType::ClaudeCode,
+            AgentType::Codex,
+            AgentType::Pi,
+            AgentType::ZCode,
+        ] {
             assert_eq!(dialect_for(agent).name(), type_name::<Generic>(), "{agent:?}");
         }
     }
 
     #[test]
-    fn the_eighteen_acp_kinds_each_have_their_own_dialect() {
+    fn the_other_kinds_each_have_their_own_dialect() {
         let mut names: Vec<&str> = BUILTIN_AGENT_TYPES
             .iter()
             .filter(|agent| {
                 !matches!(
                     agent,
-                    AgentType::ClaudeCode | AgentType::Codex | AgentType::Pi
+                    AgentType::ClaudeCode
+                        | AgentType::Codex
+                        | AgentType::Pi
+                        | AgentType::ZCode
                 )
             })
             .map(|agent| dialect_for(*agent).name())
             .collect();
-        assert_eq!(names.len(), 18);
+        assert_eq!(names.len(), 17);
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 18, "two kinds share a dialect: {names:?}");
+        assert_eq!(names.len(), 17, "two kinds share a dialect: {names:?}");
         assert!(!names.contains(&type_name::<Generic>()));
     }
 
@@ -1531,9 +1437,9 @@ mod tests {
         hydrate(&[]);
     }
 
-    /// Claude Code, Codex and Pi are driven natively: a custom recipe still
-    /// running one of their retired ACP adapters launches and chats as generic
-    /// ACP, with none of those kinds' quirks.
+    /// Claude Code, Codex, Pi and ZCode are driven natively: a custom recipe
+    /// still running one of their retired ACP adapters launches and chats as
+    /// generic ACP, with none of those kinds' quirks.
     #[test]
     fn a_custom_retired_adapter_speaks_generic_acp() {
         let _guard = hydrate_test_guard();
@@ -1551,9 +1457,10 @@ mod tests {
                 &[],
             ),
             npx_def("my-pi", "pi-acp@0.0.36", "pi-acp", &[]),
+            npx_def("my-zcode", "zcode-acp-server@0.118.5", "zcode-acp-server", &[]),
         ]);
         assert!(errors.is_empty(), "{errors:?}");
-        for id in ["work-claude", "my-codex", "my-pi"] {
+        for id in ["work-claude", "my-codex", "my-pi", "my-zcode"] {
             let agent = AgentType::custom(id).unwrap();
             assert_eq!(dialect_for(agent).name(), type_name::<Generic>(), "{id}");
         }
@@ -1583,15 +1490,6 @@ mod tests {
         assert_eq!(memory.get::<Counter>().map(|c| c.0), Some(3));
         memory.clear();
         assert!(memory.get::<Counter>().is_none());
-    }
-
-    #[test]
-    fn a_launch_prep_gives_back_what_it_carries() {
-        let mut prep = LaunchPrep::carrying(String::from("node"));
-        assert_eq!(prep.take::<u32>(), None);
-        assert_eq!(prep.take::<String>().as_deref(), Some("node"));
-        assert_eq!(prep.take::<String>(), None);
-        assert_eq!(LaunchPrep::default().take::<String>(), None);
     }
 
     #[test]
@@ -1708,10 +1606,8 @@ mod tests {
         assert!(!d.launch_knobs(&["acp", "--gemini-dir", "/g"], &mut knobs));
         assert_eq!(knobs, env);
         let mut launch_env = vec![("A".to_string(), "1".to_string())];
-        assert!(d.prepare_launch(&launch, &mut launch_env).is_none());
-        let mut prep = LaunchPrep::default();
         assert!(d
-            .launch_program(&launch, &mut prep, "agent", Some(cwd), &[])
+            .launch_program(&launch, "agent", Some(cwd), &[])
             .is_none());
         assert!(d.launch_root_args(&launch, &["acp"]).is_none());
         let mut args = vec!["acp".to_string()];
@@ -1777,15 +1673,7 @@ mod tests {
         let host = NoAgent {
             state: Arc::new(RwLock::new(sample_state())),
         };
-        let modes = vec!["default".to_string()];
         let prefs = BTreeMap::from([("mode".to_string(), "plan".to_string())]);
-        let gate = SessionGate {
-            session_id: "s1",
-            available_modes: &modes,
-            preferred_mode: Some("plan"),
-            preferred_config: &prefs,
-        };
-        assert!(d.gate_new_session(&host, gate).is_none());
         assert!(d.env_pinned_options(&env).is_none());
         assert!(!d.never_replays_option(AgentType::Cline, "provider"));
         let source = SelectorSource {
@@ -1811,9 +1699,6 @@ mod tests {
         for flag in [
             SelectorFlag::ReadsSessionMeta,
             SelectorFlag::CapturesLoadModels,
-            SelectorFlag::AnnouncesGatedMode,
-            SelectorFlag::NoModeReplayAfterGate,
-            SelectorFlag::ModeAlsoViaSetMode,
             SelectorFlag::ModelListOffersValues,
             SelectorFlag::AlwaysSetsModel,
         ] {
@@ -1921,11 +1806,8 @@ mod tests {
         assert!(!d.observe_turn_frame(&raw, "s1", &mut memory));
         d.turn_started(&mut memory);
         assert!(d.agent_turns(&mut memory).is_none());
-        assert!(d.turn_metrics(&memory).is_none());
         let stop = StopContext {
             meta: None,
-            last_reply_chunk: Some("turn failed"),
-            earlier_reply: false,
             finished: true,
         };
         assert!(d.stop_reason("end_turn", &stop).is_none());
@@ -1943,9 +1825,7 @@ mod tests {
             TurnFlag::RefusesWhileStopping,
             TurnFlag::KeepsFailedPrompt,
             TurnFlag::KeepsReplyTail,
-            TurnFlag::TracksLastReplyChunk,
             TurnFlag::ReadsTurnFailure,
-            TurnFlag::RecordsCompactionCard,
             TurnFlag::MaxTokensIsFullContext,
             TurnFlag::PromptOutlivesReply,
         ] {

@@ -20,6 +20,9 @@ export interface ReadinessSnapshot {
   version?: string
   /** The oldest version Codeg supports. */
   min_version?: string
+  /** The version of its desktop app that one comes with, for an agent that is
+   *  part of an app. The app updates itself. */
+  min_app_version?: string
   /** The version Codeg was tested with. */
   tested_version?: string
   /** The copyable "update mine" command. */

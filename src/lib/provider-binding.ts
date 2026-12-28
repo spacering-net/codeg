@@ -46,6 +46,8 @@ const BINDING_PROTOCOLS: Partial<
   grok: ["openai_responses", "anthropic_messages", "openai_chat"],
   // Its Gemini client is for a service of Google's alone, and an experiment.
   copilot: ["openai_responses", "anthropic_messages", "openai_chat"],
+  // It has no client for Gemini.
+  zcode: ["openai_responses", "anthropic_messages", "openai_chat"],
 }
 
 /** The formats `agent` can talk to a provider in, most preferred first. */

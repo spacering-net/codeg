@@ -333,7 +333,6 @@ function agent(
     enabled: true,
     available: true,
     installed_version: installedVersion,
-    is_acp_adapter: false,
   } as unknown as AcpAgentInfo
 }
 

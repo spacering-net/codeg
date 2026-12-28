@@ -17,6 +17,9 @@
 //!   with native drivers write it) and not the task board's event log (a
 //!   record of what ran).
 //!
+//! ZCode ran through a bridge, too. Its options kept their ids; its conversations
+//! didn't ([`zcode_sessions`]).
+//!
 //! What an existing database needs beyond that is done elsewhere: onboarding
 //! marks it done as the database opens (`onboarding_service::load_or_init`),
 //! and turns off agents neither installed nor used once the first readiness
@@ -26,11 +29,12 @@
 //! # When it runs
 //!
 //! [`run`] at startup, before any agent can launch, until it has succeeded
-//! once ([`DONE_KEY`]). Each store is one transaction, and the marker comes
-//! last: an interrupted run starts over at the next start, where what is
-//! already converted reads as native and stays. No old id is also a native
-//! one with another meaning, a value that isn't recognised stays as it is,
-//! and where both the old and the new setting are there the new one wins.
+//! once ([`DONE_KEY`]; ZCode's conversations are looked at every time). Each
+//! store is one transaction, and the marker comes last: an interrupted run
+//! starts over at the next start, where what is already converted reads as
+//! native and stays. No old id is also a native one with another meaning, a
+//! value that isn't recognised stays as it is, and where both the old and the
+//! new setting are there the new one wins.
 //!
 //! Old values that arrive later:
 //!
@@ -40,6 +44,8 @@
 //!   [`carry_imported`], in the import's own transaction;
 //! - what a client sends or remembers outside the database is mapped where it
 //!   is read, with [`to_native`].
+
+mod zcode_sessions;
 
 use std::ffi::OsString;
 
@@ -88,6 +94,7 @@ const TEXT_GENERATION_KEYS: [&str; 2] = ["commit_message_generation", "pr_text_g
 /// be converted is logged and tried again at the next one.
 #[codeg_macros::boxed_async]
 pub async fn run(conn: &DatabaseConnection) {
+    zcode_sessions::run(conn).await;
     match app_metadata_service::get_value(conn, DONE_KEY).await {
         Ok(None) => {}
         Ok(Some(_)) => return,

@@ -957,9 +957,7 @@ mod tests {
             TurnFlag::JournalsTurnTimings,
             TurnFlag::HoldsCancel,
             TurnFlag::KeepsReplyTail,
-            TurnFlag::TracksLastReplyChunk,
             TurnFlag::ReadsTurnFailure,
-            TurnFlag::RecordsCompactionCard,
         ] {
             assert!(!KimiCode.turn_flag(flag), "{flag:?}");
         }

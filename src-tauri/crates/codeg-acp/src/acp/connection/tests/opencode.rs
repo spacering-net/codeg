@@ -21,11 +21,9 @@ fn oc_live(cb: &CodeBuddyLiveState) -> &OpenCodeLiveState {
 }
 
 /// OpenCode 2.2.5's list as it sent it to codeg's capabilities, plus a
-/// `steer`. Only ZCode leaves any of them out, the commands codeg drives
-/// itself; OpenCode lists its `goal` like every other agent, though over
-/// ACP it does not work yet (see the OpenCode entry in `acp::registry`).
+/// `steer`: it lists its `goal` like every other agent.
 #[test]
-fn opencode_lists_goal_and_zcode_leaves_its_own_commands_out() {
+fn opencode_lists_its_goal() {
     let commands: Vec<agent_client_protocol::schema::v1::AvailableCommand> =
         serde_json::from_value(serde_json::json!([
             {"name": "init", "description": "guided AGENTS.md setup", "input": null},
@@ -41,7 +39,6 @@ fn opencode_lists_goal_and_zcode_leaves_its_own_commands_out() {
             .map(|command| command.name)
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(AgentType::ZCode), ["init", "review", "compact"]);
     for agent_type in [
         AgentType::OpenCode,
         AgentType::ClaudeCode,

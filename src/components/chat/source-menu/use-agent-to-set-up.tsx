@@ -162,7 +162,7 @@ export function useAgentToSetUp({
     if (snapshot && status && status !== "ready") {
       const { fix } = snapshot
       const moving = status === "installing" || status === "checking"
-      const guide = fix === "install" ? setup.installGuide(kind) : null
+      const guide = setup.installGuide(snapshot)
       const label = guide
         ? tList("action.install_guide")
         : status === "install_failed"

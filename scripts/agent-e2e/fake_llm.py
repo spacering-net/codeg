@@ -5,6 +5,7 @@ The last user text decides the reply:
   SAY <text>    the text
   RUN <cmd>     a shell tool call, then "ran it" once its result is back
   DO <cmd>      the same, without asking to leave the sandbox (Codex)
+  WRITE <file> <word>  the same with the tool that writes a file (ZCode)
   BG <cmd>      the same, left running in the background (not Pi)
   AGENT <order> a sub-agent told <order>, not waited for (not Pi)
   HELP <order>  <order> given to another agent with Codeg's own tool (not Pi)
@@ -16,8 +17,9 @@ The last user text decides the reply:
   HOLD <key>    no answer at all for the account with that key, "let through" for others
   RESETS <n>    a used-up plan that resets n seconds after it was first asked, then "carried on"
 Anything else: "ok". A reviewer of OpenCode's, asked about a goal, says that
-it is reached. A request to predict the user's next message is no turn and
-is answered with "SAY hello again" (logged as NEXT).
+it is reached, and so does ZCode's model. A request to predict the
+user's next message is no turn and is answered with "SAY hello again" (logged
+as NEXT).
 
 The log has a line for each request, <log>.turns the messages of each, by the
 same number `n`.
@@ -46,7 +48,8 @@ def text_of(c):
 
 
 def orders(text):
-    return re.findall(r"^(SAY|RUN|DO|BG|AGENT|HELP|SLOW|FAIL|LIMIT|KEY|RESETS|HOLD)\b[ ]?(.*)$", text or "", re.M)
+    known = "SAY|RUN|DO|WRITE|BG|AGENT|HELP|SLOW|FAIL|LIMIT|KEY|RESETS|HOLD"
+    return re.findall(rf"^({known})\b[ ]?(.*)$", text or "", re.M)
 
 
 def order(text):
@@ -78,6 +81,16 @@ def plan(turns):
     return ("SAY", "ok")
 
 
+def aside(system, turns):
+    """What ZCode's model says without tools: a conversation's title, whether a
+    goal is reached, or what Codeg has it write."""
+    if "concise title" in system:
+        return ("SAY", '{"title":"e2e"}')
+    if turns and "Verify whether the active session goal" in turns[-1][1]:
+        return ("SAY", '{"passed": true, "reason": "all said", "nextAction": ""}')
+    return plan(turns)
+
+
 def predicts(turns):
     return bool(turns) and re.search(PREDICTS, turns[-1][1])
 
@@ -99,6 +112,9 @@ class H(BaseHTTPRequestHandler):
 
     def key(self):
         return (self.headers.get("x-api-key") or self.headers.get("Authorization") or "").split(" ")[-1]
+
+    def of_zcode(self):
+        return (self.headers.get("User-Agent") or "").startswith("ZCode/")
 
     def limit(self, kind, arg, api):
         """Answers a used-up account or a refused key, in the words of that
@@ -126,6 +142,9 @@ class H(BaseHTTPRequestHandler):
         if api == "anthropic":
             # Claude Code shows the message, and the time is read from there.
             error = {"type": "rate_limit_error", "message": f"Claude AI usage limit reached|{at}"}
+            if self.of_zcode():
+                # Z.ai's number for it. ZCode tries again after any other 429.
+                error["code"] = "1308"
         if api == "chat":
             error = {"type": "insufficient_quota", "code": "insufficient_quota", "message": "The quota is used up",
                      "resets_at": at}
@@ -209,9 +228,15 @@ class H(BaseHTTPRequestHandler):
         for m in b.get("messages", []):
             c = m.get("content")
             tool = isinstance(c, list) and any(x.get("type") == "tool_result" for x in c)
+            if tool and self.of_zcode():
+                # What it is told after a command that was cut off is in one
+                # message with the command's end.
+                tool = not re.search("Codeg was restarted", text_of(c)) and not order(text_of(c))
             turns.append((m["role"], text_of(c), tool))
         names = [t.get("name") for t in b.get("tools") or []]
         kind, arg = plan([t for t in turns if t[0] == "user"]) if names else ("SAY", '{"title":"e2e"}')
+        if self.of_zcode() and not names:
+            kind, arg = aside(text_of(b.get("system")), [t for t in turns if t[0] == "user"])
         if predicts(turns):
             kind, arg = "NEXT", "SAY hello again"
         self.note(api="anthropic", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
@@ -232,9 +257,12 @@ class H(BaseHTTPRequestHandler):
                  "model": b.get("model"), "content": [], "stop_reason": None, "stop_sequence": None,
                  "usage": {"input_tokens": 10, "output_tokens": 1}}})
         stop = "end_turn"
-        if kind in ("RUN", "DO", "BG", "AGENT", "HELP"):
+        if kind in ("RUN", "DO", "WRITE", "BG", "AGENT", "HELP"):
             stop = "tool_use"
             tool, args = "Bash", {"command": arg, "description": "e2e"}
+            if kind == "WRITE":
+                file, _, word = arg.rpartition(" ")
+                tool, args = "Write", {"file_path": file, "content": word + "\n"}
             if kind == "BG":
                 args["run_in_background"] = True
             if kind == "AGENT":
@@ -243,7 +271,7 @@ class H(BaseHTTPRequestHandler):
                         "run_in_background": True}
             if kind == "HELP":
                 tool = f"mcp__codeg-mcp__{DELEGATE}"
-                args = {"agent_type": "claude_code", "task": arg}
+                args = {"agent_type": "zcode" if self.of_zcode() else "claude_code", "task": arg}
             self.ev({"type": "content_block_start", "index": 0, "content_block": {
                 "type": "tool_use", "id": f"toolu_{N[0]}", "name": tool, "input": {}}})
             self.ev({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta",

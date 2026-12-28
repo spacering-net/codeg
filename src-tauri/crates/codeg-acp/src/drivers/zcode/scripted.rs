@@ -336,6 +336,8 @@ struct Client {
     inbound: mpsc::UnboundedSender<Inbound>,
     /// The sessions it opened.
     opened: Vec<String>,
+    /// Those nobody else is to open.
+    claimed: Vec<String>,
     followed: Vec<String>,
 }
 
@@ -355,6 +357,7 @@ impl ServerState {
 fn send(clients: &[Client], inbound: &Inbound) -> bool {
     let is_for = |client: &&Client| match inbound {
         Inbound::Frame(frame) => client.followed.contains(&frame.session),
+        Inbound::Missed { session } => client.followed.contains(session),
         Inbound::Lifecycle(Lifecycle { session_id, .. }) => {
             client.opened.contains(session_id) || client.followed.contains(session_id)
         }
@@ -382,6 +385,7 @@ impl ScriptedServer {
             lease,
             inbound,
             opened: Vec::new(),
+            claimed: Vec::new(),
             followed: Vec::new(),
         });
         Lease {
@@ -395,6 +399,8 @@ impl ScriptedServer {
                 lease,
             }),
             version: Some("0.18.4".to_owned()),
+            home: None,
+            config: None,
             stderr: Arc::new(StderrTail::default()),
         }
     }
@@ -747,13 +753,10 @@ impl ZCodeApi for ScriptedApi {
         self.call("read_session", args, self.server.session()).await
     }
 
-    /// Nobody hears of the session any more, on whatever lease.
     async fn close_session(&self, session: &str) -> ApiResult<()> {
         let args = json!({ "session": session });
         self.call::<()>("close_session", args, Value::Null).await?;
-        for client in &mut lock(&self.server.state).clients {
-            client.followed.retain(|followed| followed != session);
-        }
+        self.change(|client| client.followed.retain(|followed| followed != session));
         Ok(())
     }
 
@@ -824,6 +827,18 @@ struct ScriptedHold {
 
 #[async_trait]
 impl Hold for ScriptedHold {
+    fn claim(&self, session: &str) -> bool {
+        let mut state = lock(&self.server.state);
+        let has_it = |client: &Client| client.claimed.iter().any(|its| its == session);
+        if state.clients.iter().any(|client| client.lease != self.lease && has_it(client)) {
+            return false;
+        }
+        if let Some(client) = state.client(self.lease) {
+            client.claimed.push(session.to_owned());
+        }
+        true
+    }
+
     fn reserve(&self) -> bool {
         let mut state = lock(&self.server.state);
         let is_alone = state.clients.len() == 1 && state.client(self.lease).is_some();

@@ -1,0 +1,18 @@
+---
+source: tests/parsers_snapshot.rs
+expression: summaries
+---
+[
+  {
+    "id": "sess_001",
+    "agent_type": "zcode",
+    "folder_path": "/tmp/demo",
+    "folder_name": "demo",
+    "title": "ZCode demo session",
+    "started_at": "[ts]",
+    "ended_at": "[ts]",
+    "message_count": 3,
+    "model": "glm-5",
+    "git_branch": null
+  }
+]

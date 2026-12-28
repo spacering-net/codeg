@@ -3555,9 +3555,9 @@ async fn the_agents_own_record_proves_a_send_and_codegs_own_copy_does_not() {
     assert!(entry.observed.unwrap().contains("own_record"));
     assert!(notice_rows(&again).await.is_empty(), "nothing to ask the owner");
     // codeg's own transcript of a custom agent answers nothing.
-    let env = crate::db::service::agent_setting_service::load_agent_env(&again.db.conn, AgentType::ZCode).await;
+    let env = crate::db::service::agent_setting_service::load_agent_env(&again.db.conn, AgentType::Trae).await;
     assert_eq!(
-        crate::parsers::build_agent_parser(AgentType::ZCode, &env).own_record_contains(session, &op_id),
+        crate::parsers::build_agent_parser(AgentType::Trae, &env).own_record_contains(session, &op_id),
         None
     );
 }

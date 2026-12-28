@@ -92,10 +92,6 @@ const VERDICT_CODES = [
   "terminal_only_path",
   "npm_prefix_timeout",
   "node_too_old",
-  // ZCode, driven through an adapter package: the vendor CLI is not what codeg
-  // launches, so "not installed" needs a different explanation.
-  "adapter_missing_native_present",
-  "adapter_missing",
 ] as const
 
 type VerdictCode = (typeof VERDICT_CODES)[number]

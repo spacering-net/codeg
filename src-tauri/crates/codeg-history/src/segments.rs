@@ -132,6 +132,13 @@ pub struct SegmentStore {
 /// OpenCode's database variable: a store variable, not a root.
 const OPENCODE_DB: &str = "OPENCODE_DB";
 
+/// What ZCode's files are found by, none of them a root: its database is in the
+/// user's home, whatever else is moved, and its longest texts are in its storage.
+const ZCODE_VARS: [&str; 2] = [
+    if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+    "ZCODE_STORAGE_DIR",
+];
+
 /// One directory root of a kind, as its history parser is pointed at it.
 #[derive(Debug, Clone, Copy)]
 struct Root {
@@ -232,6 +239,20 @@ fn roots(kind: AgentType) -> Vec<Root> {
     }
 }
 
+/// The environment of a launch with `env_set` / `env_remove` over Codeg's own.
+pub fn env_of_launch(env_set: &BTreeMap<String, String>, env_remove: &[String]) -> AgentEnv {
+    let mut overlay: BTreeMap<String, String> = env_remove
+        .iter()
+        .map(|name| (name.clone(), String::new()))
+        .collect();
+    overlay.extend(
+        env_set
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
+    AgentEnv::from_overrides(overlay)
+}
+
 /// The database the OpenCode launched with `env_set` / `env_remove` over
 /// Codeg's environment opens, by its own rule (`path.resolve(data,
 /// $OPENCODE_DB)`, `parsers::opencode::resolve_opencode_db_path_for_env`)
@@ -242,16 +263,7 @@ fn opencode_db(
     env_set: &BTreeMap<String, String>,
     env_remove: &[String],
 ) -> String {
-    let mut overlay: BTreeMap<String, String> = env_remove
-        .iter()
-        .map(|name| (name.clone(), String::new()))
-        .collect();
-    overlay.extend(
-        env_set
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone())),
-    );
-    let launch = AgentEnv::from_overrides(overlay);
+    let launch = env_of_launch(env_set, env_remove);
     match launch.var_os(OPENCODE_DB).filter(|name| !name.is_empty()) {
         None => String::new(),
         Some(name) if name == ":memory:" => ":memory:".to_owned(),
@@ -264,9 +276,10 @@ impl SegmentStore {
     /// keyed by its first home variable, and the directory it effectively
     /// names), `env_set` / `env_remove` its env, read only for a store
     /// variable (OpenCode's `OPENCODE_DB`, resolved against the resolved data
-    /// dir). Each root becomes the variable its parser reads, in the form the
-    /// parser reads it (`GEMINI_CLI_HOME` is the parent of the `.gemini`
-    /// home). `None` when `home` lacks a root the parser can't do without.
+    /// dir, and ZCode's, which has no other). Each root becomes the variable
+    /// its parser reads, in the form the parser reads it (`GEMINI_CLI_HOME` is
+    /// the parent of the `.gemini` home). `None` when `home` lacks a root the
+    /// parser can't do without.
     pub fn from_home(
         kind: AgentType,
         home: &BTreeMap<String, PathBuf>,
@@ -292,6 +305,12 @@ impl SegmentStore {
                 opencode_db(data_dir, env_set, env_remove),
             );
         }
+        if kind == AgentType::ZCode {
+            let launch = env_of_launch(env_set, env_remove);
+            for name in ZCODE_VARS {
+                env.insert(name.to_owned(), launch.var(name).unwrap_or_default());
+            }
+        }
         Some(Self { env })
     }
 
@@ -306,6 +325,9 @@ impl SegmentStore {
         let mut vars: Vec<&'static str> = roots(kind).iter().map(|root| root.var).collect();
         if kind == AgentType::OpenCode {
             vars.push(OPENCODE_DB);
+        }
+        if kind == AgentType::ZCode {
+            vars.extend(ZCODE_VARS);
         }
         vars
     }
@@ -1838,6 +1860,28 @@ mod tests {
         assert_eq!(listed(AgentType::OpenCode, &store), vec!["oc-alt"]);
         let stored = SegmentStore::from_json(AgentType::OpenCode, Some(&store.to_json()));
         assert_eq!(stored.as_ref(), Some(&store));
+    }
+
+    /// ZCode has no folder of its own that a launch could name: where its files are
+    /// is said by the user's home, and by the one variable that moves some of them.
+    #[test]
+    fn a_zcode_store_is_in_the_home_of_its_launch() {
+        let [home, storage] = ZCODE_VARS;
+        let env_set = vars(&[(home, "/homes/z")]);
+        let removed = [storage.to_owned()];
+        let store =
+            SegmentStore::from_home(AgentType::ZCode, &BTreeMap::new(), &env_set, &removed)
+                .expect("a store");
+        assert_eq!(store.env(), &vars(&[(home, "/homes/z"), (storage, "")]));
+        let read = |raw: &str| SegmentStore::from_json(AgentType::ZCode, Some(raw));
+        assert_eq!(read(&store.to_json()), Some(store));
+
+        let moved = vars(&[(home, "/homes/z"), (storage, "/data/zcode")]);
+        let store = SegmentStore::from_home(AgentType::ZCode, &BTreeMap::new(), &moved, &[])
+            .expect("a store");
+        assert_eq!(store.env(), &moved);
+        // One from before Codeg read ZCode's files itself.
+        assert_eq!(read("{}"), None);
     }
 
     /// `A:x → B:y → A:x → C:z → A:x`, each segment left at the item named.

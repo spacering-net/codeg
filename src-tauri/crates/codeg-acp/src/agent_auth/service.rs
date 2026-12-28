@@ -27,7 +27,7 @@ use crate::agents::catalog;
 use crate::agents::resolver::LaunchCommand;
 use crate::commands::acp::resolve_launch_for_instance;
 use crate::db::AppDatabase;
-use crate::driver::{AccountLogin, DriverError, LoginAttempt};
+use crate::driver::{self, AccountLogin, DriverError, LoginAttempt};
 use crate::terminal::manager::TerminalManager;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
@@ -711,6 +711,15 @@ impl Inner {
         });
         let Some(command) = command else {
             return (Outcome::Failed(no_sign_in(kind)), false);
+        };
+        let line = match driver::registry::factory_for(kind) {
+            Some(factory) => factory.command_line(launch).await,
+            None => Ok(None),
+        };
+        let (command, _files) = match line {
+            Ok(Some(line)) => (command.run_by(&line.spec), Some(line.files)),
+            Ok(None) => (command, None),
+            Err(err) => return (Outcome::Failed(err.to_string()), false),
         };
         if cancel.is_cancelled() {
             return (Outcome::Cancelled, false);

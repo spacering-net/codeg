@@ -191,5 +191,44 @@
         "intent": { "action": "reject", "scope": "once" }
       }
     ]
+  },
+  "zcode": {
+    "options": [
+      {
+        "option_id": "allowOnce",
+        "label": "Allow once",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "allowAlways",
+        "label": "Always allow in this project",
+        "intent": { "action": "allow", "scope": "always" }
+      },
+      {
+        "option_id": "fullAccess",
+        "label": "Full access",
+        "intent": { "action": "allow", "scope": "session" }
+      },
+      {
+        "option_id": "deny",
+        "label": "Deny",
+        "intent": { "action": "reject", "scope": "once" }
+      },
+      {
+        "option_id": "allowSession",
+        "label": "Allow for this session",
+        "intent": { "action": "allow", "scope": "session" }
+      },
+      {
+        "option_id": "startCoding",
+        "label": "Yes, start coding",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "keepPlanning",
+        "label": "No, keep planning",
+        "intent": { "action": "reject", "scope": "once" }
+      }
+    ]
   }
 }

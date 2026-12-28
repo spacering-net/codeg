@@ -107,7 +107,7 @@ export interface AgentVersionPanelProps {
 /** Said by the program's own row. */
 const PROGRAM_CHECKS = ["native_cli", "system_cli"]
 /** Nothing to say of before there is a program. */
-const INSTALLED_CHECKS = ["binary_cached", "zcode_bridge"]
+const INSTALLED_CHECKS = ["binary_cached"]
 
 /** What an agent is on this computer: whether it is used, which version there
  *  is and which copy, what it needs, and what can be done about each. What is
@@ -156,8 +156,7 @@ export function AgentVersionPanel({
   const shown = others.filter(({ check_id: id, status }) => {
     if (PROGRAM_CHECKS.includes(id)) return false
     if (!there && INSTALLED_CHECKS.includes(id)) return false
-    // What a bridge is for is worth knowing when it is all right too.
-    return status !== "pass" || id === "acp_adapter"
+    return status !== "pass"
   })
   return (
     <>

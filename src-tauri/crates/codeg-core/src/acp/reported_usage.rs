@@ -52,11 +52,11 @@ pub fn is_official_claude_adapter(agent: AgentType, distribution: &AgentDistribu
 /// What a prompt response's `usage` says its turn spent, cache-exclusive as
 /// the transcript keeps it; `None` where the field is not one turn's usage.
 ///
-/// A built-in agent has its own source (its store, ZCode's billing), and so
-/// has a custom agent running one of the products whose field is known to
-/// mean something else: Command Code's was the open session's running total
-/// before 1.93.6, GitHub Copilot's is its process's ([`process_total`]), and
-/// TRAE and ZCode are measured from their own records.
+/// A built-in agent has its own source (its store), and so has a custom agent
+/// running one of the products whose field is known to mean something else:
+/// Command Code's was the open session's running total before 1.93.6, GitHub
+/// Copilot's is its process's ([`process_total`]), and TRAE is measured from its
+/// own records.
 ///
 /// Adapters disagree on whether `inputTokens` includes the cached input.
 /// `totalTokens` settles it: when input plus output already make the total,
@@ -66,7 +66,7 @@ pub fn prompt_response_usage(agent: AgentType, usage: Option<&Usage>) -> Option<
     if !matches!(agent, AgentType::Custom(_))
         || matches!(
             builtin_family(agent),
-            AgentType::CommandCode | AgentType::Copilot | AgentType::Trae | AgentType::ZCode
+            AgentType::CommandCode | AgentType::Copilot | AgentType::Trae
         )
     {
         return None;

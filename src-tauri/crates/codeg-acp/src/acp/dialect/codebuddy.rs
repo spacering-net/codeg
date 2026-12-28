@@ -883,8 +883,6 @@ mod tests {
         fn stop(meta: Option<&Map<String, Value>>, finished: bool) -> StopContext<'_> {
             StopContext {
                 meta,
-                last_reply_chunk: None,
-                earlier_reply: false,
                 finished,
             }
         }

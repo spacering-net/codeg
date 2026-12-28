@@ -747,8 +747,7 @@ fn normalize_apps(apps: Vec<McpAppType>) -> Vec<McpAppType> {
 /// spec) pairs instead of writing a misrepresented entry or aborting the whole
 /// multi-agent operation. See issue #325.
 fn app_can_host_spec(app: McpAppType, canonical_spec: &Value) -> bool {
-    // ZCode's first integration validates stdio only. Do not offer remote
-    // transports merely because the bridge advertises them.
+    // Only stdio servers were tried with ZCode: the others aren't offered for it.
     if app == McpAppType::ZCode {
         return canonical_spec.get("type").and_then(Value::as_str) == Some("stdio");
     }

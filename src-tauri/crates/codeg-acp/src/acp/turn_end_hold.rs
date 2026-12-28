@@ -96,13 +96,13 @@ impl HoldTiming {
 /// of its own on its idle loop, and Copilot one for a background command's or
 /// sub-agent's end; Codex starts one for a sub-agent's end, and the
 /// driver has it start one for a command's (`drivers/codex/ended.rs`); OpenCode
-/// starts one for the end of either, which only its own server tells: one that
-/// a custom agent runs over ACP counts among the others. Those wait to be
+/// and ZCode start one for the end of either, which only their own servers tell:
+/// one that a custom agent runs over ACP counts among the others. Those wait to be
 /// prompted — keeping their connection up would only keep the run from
 /// settling, with nobody left to read what the work produced.
 /// Otherwise a custom agent is as the built-in one whose CLI it launches.
 pub fn agent_resumes_after_background_work(agent_type: AgentType) -> bool {
-    agent_type == AgentType::OpenCode
+    matches!(agent_type, AgentType::OpenCode | AgentType::ZCode)
         || matches!(
             crate::acp::agent_family::builtin_family(agent_type),
             AgentType::ClaudeCode
@@ -636,6 +636,7 @@ mod tests {
             (AgentType::Copilot, true),
             (AgentType::Codex, true),
             (AgentType::OpenCode, true),
+            (AgentType::ZCode, true),
             (AgentType::Gemini, false),
         ] {
             let manager = connection(agent_type).await;
@@ -678,9 +679,13 @@ mod tests {
             supports_mcp: true,
         };
         let _guard = hydrate_test_guard();
-        let errors = hydrate(&[def("my-copilot", "copilot"), def("other", "other-cli")]);
+        let errors = hydrate(&[
+            def("my-copilot", "copilot"),
+            def("my-zcode", "zcode-acp-server"),
+            def("other", "other-cli"),
+        ]);
         assert!(errors.is_empty(), "{errors:?}");
-        for (id, resumes) in [("my-copilot", true), ("other", false)] {
+        for (id, resumes) in [("my-copilot", true), ("my-zcode", false), ("other", false)] {
             let agent = AgentType::custom(id).unwrap();
             assert_eq!(agent_resumes_after_background_work(agent), resumes, "{id}");
         }

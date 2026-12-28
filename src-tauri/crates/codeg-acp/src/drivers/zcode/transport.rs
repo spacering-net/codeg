@@ -13,7 +13,8 @@
 //!   ([`Ask`](super::types::Ask)): the driver never sees one. What Codeg doesn't
 //!   know it refuses with -32601.
 //! - A frame in pieces is put together before it is passed on, and one of a
-//!   subscription that has been replaced is dropped.
+//!   subscription that has been replaced is dropped. One that can't be read is
+//!   told of ([`Inbound::Missed`]): there may be none after it.
 //! - ZCode does commands and subscriptions beside each other and everything else
 //!   one after the other, so a slow call holds up only those of its kind.
 //! - No error and no log line holds a key, a message, a file or an answer of the
@@ -196,8 +197,9 @@ pub trait ZCodeApi: Send + Sync {
 
     /// End whatever goes on in a session (its turn, its sub-agents, its
     /// background work, what waits in its queue), pause its goal, and take it out
-    /// of memory with its MCP servers. Returns once all of that is over. It stays
-    /// saved, and nothing more is heard of it.
+    /// of memory with its MCP servers. Returns once all of that is over, and at
+    /// once when it isn't in memory, or there is no such session. It stays saved,
+    /// and nothing more is heard of it.
     ///
     /// `session/lifecycle/stop`: `session/close` would wait its turn behind
     /// whatever ZCode writes for another conversation.
@@ -245,7 +247,11 @@ pub trait ZCodeApi: Send + Sync {
 pub enum Inbound {
     /// Of a session it [follows](ZCodeApi::follow).
     Frame(Frame),
-    /// Of a session it has opened.
+    /// The next frame of a session it follows can't be read, or didn't come
+    /// whole. What it said is told again to whoever
+    /// [follows](ZCodeApi::follow) the session on from where it was read to.
+    Missed { session: String },
+    /// Of a session it follows.
     Lifecycle(Lifecycle),
     /// The process is gone, and nothing more comes. Not after the driver let go
     /// of it ([`Hold::release`](super::pool::Hold::release)).

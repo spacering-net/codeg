@@ -8,7 +8,8 @@ import {
   isSettling,
 } from "@/components/agents/readiness-row/readiness-status"
 
-/** The agents "Set up all" sets up: the ones Codeg runs itself. */
+/** The agents "Set up all" sets up: the ones Codeg runs itself and can
+ *  install. */
 export const SET_UP_ALL_AGENTS: readonly AgentInstanceId[] = [
   "claude_code",
   "codex",

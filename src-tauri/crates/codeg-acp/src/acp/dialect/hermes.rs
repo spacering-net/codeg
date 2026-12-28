@@ -341,7 +341,6 @@ mod tests {
     fn hermes_captures_its_load_models_only() {
         assert!(Hermes.selector_flag(SelectorFlag::CapturesLoadModels));
         assert!(!Hermes.selector_flag(SelectorFlag::ReadsSessionMeta));
-        assert!(!Hermes.selector_flag(SelectorFlag::ModeAlsoViaSetMode));
     }
 
     #[test]

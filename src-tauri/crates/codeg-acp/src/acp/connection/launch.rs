@@ -594,11 +594,6 @@ pub(super) async fn build_agent(
     let agent = match meta.distribution {
         AgentDistribution::Npx { cmd, args, env, .. } => {
             let mut merged_env = merge_agent_env(env, runtime_env, scratch);
-            let prepared = match dialect.prepare_launch(&dialect_launch, &mut merged_env) {
-                Some(prepare) => Some(prepare.await?),
-                None => None,
-            };
-            let mut launch_prep = prepared.unwrap_or_default();
             apply_prompt_suggestion_env_policy(family, &mut merged_env, prompt_suggestions);
             dialect.launch_env(&dialect_launch, &mut merged_env);
             prepend_agent_install_dirs_path(&mut merged_env, agent_type);
@@ -623,7 +618,6 @@ pub(super) async fn build_agent(
             let dialect_program = dialect
                 .launch_program(
                     &dialect_launch,
-                    &mut launch_prep,
                     &bridge_command,
                     resolved_command.as_deref(),
                     &merged_env,

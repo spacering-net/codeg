@@ -726,15 +726,15 @@ async fn an_acp_session_a_folder_mate_has_open_isnt_taken_from_it() {
 #[tokio::test]
 async fn an_agent_whose_history_is_codegs_goes_on_from_the_transcript() {
     let h = Harness::new().await;
-    let folder = h.dir("zcode");
-    let target = work(AgentType::ZCode);
+    let folder = h.dir("trae");
+    let target = work(AgentType::Trae);
     h.instance(
-        &AgentInstanceId::default_for(AgentType::ZCode),
-        "ZCODE_HOME",
+        &AgentInstanceId::default_for(AgentType::Trae),
+        "OWN_HOME",
         &folder,
     );
-    h.instance(&target, "ZCODE_HOME", &folder);
-    let conv = h.conversation(AgentType::ZCode, Some("s-1")).await;
+    h.instance(&target, "OWN_HOME", &folder);
+    let conv = h.conversation(AgentType::Trae, Some("s-1")).await;
     let done = h.move_to(conv, &target, by_the_rules(Some("continue"))).await.unwrap();
     assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, false));
     let (handoff, message) = h.sent();

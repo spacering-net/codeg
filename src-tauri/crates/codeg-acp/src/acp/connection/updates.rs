@@ -172,8 +172,8 @@ pub(super) fn codex_retry_indicator(
 
 /// The commands an `available_commands_update` advertises, as codeg lists them.
 ///
-/// The commands codeg drives itself are dropped (ZCode's,
-/// [`crate::acp::dialect::AcpDialect::hides_command`]). Some agents emit
+/// The commands codeg drives itself are dropped
+/// ([`crate::acp::dialect::AcpDialect::hides_command`]). Some agents emit
 /// entries sharing a name; the first is kept, so downstream consumers don't
 /// render duplicates (the frontend reducer also dedupes as a defensive
 /// measure). A command the agent marks as a skill carries the mark (see

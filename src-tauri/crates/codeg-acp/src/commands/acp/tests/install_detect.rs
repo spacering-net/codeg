@@ -506,7 +506,6 @@ fn qoder_resolves_qodercli_outside_windows() {
     let expected = if cfg!(windows) { "qoder" } else { "qodercli" };
     assert_eq!(npx_command_name(AgentType::Qoder, "qoder"), expected);
     assert_eq!(npx_command_name(AgentType::Grok, "grok"), "grok");
-    assert_eq!(npx_command_name(AgentType::ZCode, "zcode-acp"), "zcode-acp");
 }
 
 /// The official installer's own directory, the last place its `qoder`

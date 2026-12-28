@@ -117,6 +117,11 @@ pub struct AgentRecord {
     /// The oldest version Codeg launches; `None` when it takes any.
     #[serde(default)]
     pub floor_version: Option<String>,
+    /// The version of the vendor's desktop app that `floor_version` comes with,
+    /// for a CLI that is part of one: the number its user knows. The app
+    /// updates itself.
+    #[serde(default)]
+    pub floor_app_version: Option<String>,
     /// The version Codeg is tested with and installs: the registry pin for
     /// ACP agents. `None` for an agent only the vendor installs.
     #[serde(default)]
@@ -284,14 +289,10 @@ pub enum SignInMethod {
 }
 
 /// The agent's own sign-in command, run in Codeg's terminal with the
-/// instance's resolved executable, or `program` beside it.
+/// instance's resolved executable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoginCommand {
-    /// A sibling executable from the same install; absent = the record's
-    /// command.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub program: Option<String>,
     /// The arguments; `{provider}` stands for the chosen provider id.
     pub args: Vec<String>,
     /// Added for a remote client, which must not open a browser here.
@@ -380,15 +381,6 @@ impl AgentRecord {
             .copied()
             .filter(|method| !(remote && *method == SignInMethod::Browser))
             .collect()
-    }
-
-    /// The executable the terminal sign-in runs; `None` when the kind has no
-    /// terminal sign-in. It is `command` unless the login runs a sibling
-    /// executable from the same install, which is resolved next to the
-    /// instance's resolved executable.
-    pub fn login_program(&self) -> Option<&str> {
-        let login = self.login.as_ref()?;
-        Some(login.program.as_deref().unwrap_or(self.command.as_str()))
     }
 
     /// The terminal sign-in's arguments, after the executable; `None` when

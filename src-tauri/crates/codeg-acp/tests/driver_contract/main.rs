@@ -40,6 +40,7 @@ mod parity;
 mod pi;
 mod scenarios;
 mod self_test;
+mod zcode;
 
 use codeg_acp::driver::fake::FakeOptional;
 use codeg_acp::driver::{create_driver, DriverError};
@@ -51,6 +52,7 @@ use crate::harness::{DriverUnderTest, ProcessMode, FENCE};
 use crate::host::RecordingHost;
 use crate::opencode::OpenCodeUnderTest;
 use crate::scenarios::{Grade, Scenario, TurnEndPath, SCENARIOS};
+use crate::zcode::ZCodeUnderTest;
 
 /// Pooled first: the Codex default.
 const BOTH_MODES: [ProcessMode; 2] = [ProcessMode::Pooled, ProcessMode::PerConversation];
@@ -126,6 +128,29 @@ async fn the_opencode_driver_keeps_the_contract_in_every_scenario_it_plays() {
             continue;
         }
         match harness::run(&OpenCodeUnderTest, scenario).await {
+            Ok(violations) => found.extend(violations),
+            Err(why) => found.push(format!("{scenario:?} was skipped: {why}")),
+        }
+    }
+    let unplayable = [
+        Scenario::Dispatch(Grade::Handled),
+        Scenario::UpsertWithoutStart,
+    ];
+    assert_eq!(skipped, unplayable);
+    assert!(found.is_empty(), "{}", found.join("\n\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_zcode_driver_keeps_the_contract_in_every_scenario_it_plays() {
+    let zcode = ZCodeUnderTest::default();
+    let mut found = Vec::new();
+    let mut skipped = Vec::new();
+    for &scenario in SCENARIOS {
+        if zcode.supports(scenario).is_err() {
+            skipped.push(scenario);
+            continue;
+        }
+        match harness::run(&zcode, scenario).await {
             Ok(violations) => found.extend(violations),
             Err(why) => found.push(format!("{scenario:?} was skipped: {why}")),
         }

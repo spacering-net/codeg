@@ -9,7 +9,7 @@ from host_os import KILL
 from suites import play, running_task
 
 # Who has the suite: a command left running is a task of theirs.
-AGENTS = ("claude_code", "codex", "open_code")
+AGENTS = ("claude_code", "codex", "open_code", "zcode")
 
 
 def restart(r):
@@ -17,9 +17,9 @@ def restart(r):
     play(r, [offered_after_quitting, offered_after_a_crash])
 
 
-def comes_back(r, crash):
-    """Codeg quits, or is killed with all it started, and starts again; how many
-    requests had reached the model by then."""
+def comes_back(r, crash, ready=True):
+    """Codeg quits, or is killed with all it started, and starts again, until the
+    agent is `ready`; how many requests had reached the model by then."""
     if crash:
         left = r.cli()
         r.server.kill()
@@ -29,7 +29,8 @@ def comes_back(r, crash):
         r.check(r.quit(30), "Codeg quits")
     mark = len(r.llm_log())
     r.start_server()
-    r.wait_ready(r.source)
+    if ready:
+        r.wait_ready(r.source)
     return mark
 
 

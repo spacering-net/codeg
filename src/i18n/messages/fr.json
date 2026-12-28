@@ -1458,10 +1458,6 @@
       "latest": "Déjà à jour.",
       "unreviewedAvailable": "Une version plus récente, non examinée, est disponible."
     },
-    "adapter": {
-      "label": "Adaptateur",
-      "learnMore": "En savoir plus"
-    },
     "cline": {
       "configDescription": "Fournisseur API et identifiants Cline, enregistrés dans ~/.cline/data/.",
       "signInGroup": "Se connecter avec Cline",
@@ -1586,8 +1582,7 @@
     "customAgentRemoveConfirm": "Supprimer {name} ? Les conversations existantes sont conservées, mais l'agent ne pourra plus être lancé.",
     "customAgentRemoved": "{name} supprimé",
     "zcode": {
-      "adapterInfo": "Codeg exécute {adapterPackage} comme passerelle ACP. Installez ZCode et connectez-vous d’abord ; son environnement et sa configuration existants sont utilisés.",
-      "runtimeHint": "Installez ZCode et connectez-vous d’abord ; Codeg installe uniquement la passerelle ACP. Si la détection échoue, définissez ZCODE_BIN (CLI) et ZCODE_NODE (Node.js)."
+      "runtimeHint": "Codeg lance la CLI fournie avec l’application ZCode. Si elle est introuvable, définissez ZCODE_BIN (CLI) et ZCODE_NODE (Node.js)."
     },
     "list": {
       "columns": {
@@ -3428,8 +3423,7 @@
           "missingConfig": "Impossible de lire la configuration actuelle de l'agent.",
           "disabled": "{agent} est désactivé dans les paramètres des agents. Activez-le avant de vous connecter.",
           "unavailable": "{agent} n'est pas disponible sur la plateforme actuelle.",
-          "sdkMissing": "{agent} n’est pas installé",
-          "adapterMissing": "L'adaptateur ACP de {agent} n'est pas installé"
+          "sdkMissing": "{agent} n’est pas installé"
         },
         "backendErrors": {
           "initializeTimeout": "Le handshake de connexion de {agent} a expiré (aucune réponse après 60 secondes). Ouvrez Paramètres pour vérifier la configuration de l'agent et du réseau.",
@@ -3641,8 +3635,7 @@
         "prepareSessionFailed": "Impossible de préparer la session de chat. Veuillez réessayer.",
         "createConversationFailed": "Impossible de créer la conversation. Veuillez réessayer.",
         "askAnythingPlaceholder": "Posez n'importe quelle question...",
-        "agentNotInstalled": "{agent} n'est pas installé · ouvrez les paramètres Agents pour l'installer",
-        "agentAdapterNotInstalled": "L'adaptateur ACP de {agent} n'est pas installé (distinct de votre propre CLI) · ouvrez les paramètres Agents pour l'installer"
+        "agentNotInstalled": "{agent} n'est pas installé · ouvrez les paramètres Agents pour l'installer"
       },
       "welcomePanel": {
         "greeting": "Que souhaites-tu <highlight>faire</highlight> ?",
@@ -7558,9 +7551,7 @@
       "homebrew_bin_not_on_path": "Installé sous le bin de Homebrew, qui n'est pas dans le PATH de l'app (séparation keg Apple Silicon).",
       "terminal_only_path": "La commande se résout dans votre terminal mais pas dans l'app : un écart de PATH GUI. Lancez l'app depuis un terminal ou réinstallez depuis les Paramètres des agents.",
       "npm_prefix_timeout": "npm prefix -g était trop lent (plus de 1,5 s), la détection de secours a été ignorée. Redémarrez l'app et réessayez.",
-      "node_too_old": "Votre Node.js actif est plus ancien que ce que cet agent requiert. Mettez à niveau Node.js.",
-      "adapter_missing_native_present": "Votre CLI {agent} est bien installée, mais Codeg lance un paquet adaptateur ACP distinct, et celui-ci ne l'est pas encore. Installez-le depuis les paramètres des agents : il ne touche pas à votre CLI et partage la même connexion.",
-      "adapter_missing": "Codeg lance un paquet adaptateur ACP distinct pour {agent}, et il n'est pas encore installé. Installez-le depuis les paramètres des agents — installer seulement la CLI de l'éditeur ne suffit pas."
+      "node_too_old": "Votre Node.js actif est plus ancien que ce que cet agent requiert. Mettez à niveau Node.js."
     }
   },
   "TokenUsage": {
@@ -15163,7 +15154,8 @@
       "unknown": "Ne démarre pas",
       "downloading": "Téléchargement… {done} / {total} Mo",
       "downloadingSoFar": "Téléchargement… {done} Mo",
-      "retrying": "Connexion perdue. Nouvelle tentative…"
+      "retrying": "Connexion perdue. Nouvelle tentative…",
+      "tooOldApp": "Nécessite la version {app} ou ultérieure de l’application. Ouvrez-la : elle se met à jour toute seule"
     },
     "auth": {
       "signedIn": "Connecté",

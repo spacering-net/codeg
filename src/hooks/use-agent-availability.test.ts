@@ -58,7 +58,6 @@ function agent(
     enabled: true,
     available: true,
     installed_version: null,
-    is_acp_adapter: false,
     ...overrides,
   } as AcpAgentInfo
 }
@@ -97,13 +96,6 @@ describe("useAgentAvailability", () => {
     const { result } = await availability()
     expect(result.current.notInstalled).toBe(true)
     expect(result.current.blockedMessage).toBe("agentNotInstalled")
-  })
-
-  it("names the adapter where that is what is missing", async () => {
-    registry.agents = [agent("zcode", { is_acp_adapter: true })]
-    backend.list.mockResolvedValue([notInstalled("zcode")])
-    const { result } = await availability("zcode")
-    expect(result.current.blockedMessage).toBe("agentAdapterNotInstalled")
   })
 
   it("leaves everything else about it to the backend's answer", async () => {

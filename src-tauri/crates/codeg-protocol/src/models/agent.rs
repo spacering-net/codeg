@@ -29,7 +29,7 @@ pub const MAX_CUSTOM_AGENT_ID_LEN: usize = 64;
 ///
 /// The twenty-one named variants are compile-time built-ins with hand-written
 /// launch metadata (`acp::registry`). Most use a dedicated transcript parser;
-/// ZCode, TRAE CLI, Command Code and MiniMax Code use the Codeg-owned ACP transcript.
+/// TRAE CLI, Command Code and MiniMax Code use the Codeg-owned ACP transcript.
 /// [`AgentType::Custom`] is the open end: a user-registered
 /// ACP agent whose launch metadata lives in the database
 /// (`acp::custom_registry`) and whose history comes from codeg's own ACP
@@ -105,7 +105,6 @@ impl AgentType {
         matches!(
             self,
             AgentType::Custom(_)
-                | AgentType::ZCode
                 | AgentType::Trae
                 | AgentType::CommandCode
                 | AgentType::MiniMaxCode
@@ -562,8 +561,11 @@ mod tests {
     #[test]
     fn zcode_builtin_and_existing_custom_ids_keep_distinct_wire_identities() {
         assert_eq!(AgentType::from_wire("zcode"), Some(AgentType::ZCode));
+        // It keeps its conversations itself; a custom agent's are Codeg's to record.
+        assert!(!AgentType::ZCode.uses_acp_transcript());
         for id in ["zcode", "zcode-acp"] {
             let custom = AgentType::custom(id).expect("previously valid custom id");
+            assert!(custom.uses_acp_transcript());
             let wire = format!("custom:{id}");
             assert_eq!(custom.as_wire(), wire);
             assert_eq!(AgentType::from_wire(&wire), Some(custom));

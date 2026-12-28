@@ -27,6 +27,7 @@ pub mod pi;
 pub mod qoder;
 mod summary_cache;
 mod trae_usage;
+pub mod zcode;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -44,7 +45,8 @@ pub struct ExternalSource {
     /// Live source path (a directory, or a single file when `is_file`).
     pub root: PathBuf,
     pub is_file: bool,
-    /// This source's `.db` files are SQLite databases owned by the agent CLI.
+    /// This source's `.db` and `.sqlite` files are SQLite databases owned by the
+    /// agent CLI.
     ///
     /// Backup then snapshots each one with a read-only page copy — never
     /// `VACUUM` (it renumbers implicit rowids, and we cannot audit a
@@ -181,7 +183,7 @@ pub fn external_transcript_sources() -> Vec<ExternalSource> {
         ExternalSource {
             // The default file even when `$OPENCODE_DB` moves the database the
             // history is read from: the archive keys this entry by file name,
-            // and only a `.db` name is snapshotted as SQLite.
+            // and only a database's name is snapshotted as SQLite.
             agent: "opencode",
             root: opencode::resolve_opencode_base_dir().join(opencode::OPENCODE_DB_FILE),
             is_file: true,
@@ -396,6 +398,29 @@ pub fn external_transcript_sources() -> Vec<ExternalSource> {
             indexes: &[],
         });
     }
+    // ZCode's conversations are in one database, and the texts too long for it in a
+    // folder. Never what is around them: its configuration can hold keys.
+    let var = |name: &str| std::env::var(name).ok();
+    if let Some(root) = zcode::database(var) {
+        sources.push(ExternalSource {
+            agent: "zcode",
+            root,
+            is_file: true,
+            sqlite: true,
+            include_top: None,
+            indexes: &[],
+        });
+    }
+    if let Some(root) = zcode::artifacts(var) {
+        sources.push(ExternalSource {
+            agent: "zcode-artifacts",
+            root,
+            is_file: false,
+            sqlite: false,
+            include_top: None,
+            indexes: &[],
+        });
+    }
     sources
 }
 
@@ -525,13 +550,13 @@ pub fn build_agent_parser(agent_type: AgentType, env: &AgentEnv) -> Box<dyn Agen
         AgentType::Antigravity => Box::new(antigravity::AntigravityParser::for_env(env)),
         AgentType::Kiro => Box::new(kiro::KiroParser::for_env(env)),
         AgentType::Copilot => Box::new(copilot::CopilotParser::for_env(env)),
+        AgentType::ZCode => Box::new(zcode::recorded::ZCodeHistory::for_env(env)),
         // Custom ACP agents have no native store to reverse-engineer; their
         // history is codeg's own ACP transcript. TRAE CLI takes the same route
         // for message history, but AcpNativeParser enriches those turns from
         // the precise token_usage_record rows in TRAE's native rollouts.
         // Command Code's undocumented session tree remains ACP-only.
         AgentType::Custom(_)
-        | AgentType::ZCode
         | AgentType::Trae
         | AgentType::CommandCode
         | AgentType::MiniMaxCode => {
@@ -2586,7 +2611,7 @@ mod route_sanitizer_tests {
             None
         );
         // codeg's own transcript of an agent without a store of its own.
-        let native = super::build_agent_parser(AgentType::ZCode, &AgentEnv::inherited());
+        let native = super::build_agent_parser(AgentType::Trae, &AgentEnv::inherited());
         assert_eq!(native.own_record_contains("s-1", "pa-abc123"), None);
     }
 

@@ -634,7 +634,7 @@ async fn ask_for_models(
         for model in models {
             let value = SessionConfigOptionValue::value_id(model.clone());
             let id = MODEL_OPTION_ID.to_string();
-            let set = set_session_config_option_inner(cx, session_id, agent_type, id, value).await;
+            let set = set_session_config_option_inner(cx, session_id, id, value).await;
             match set {
                 Ok(options) if offers_model(&map_session_config_options(&options), model) => {
                     return Some(options);
@@ -747,9 +747,7 @@ pub(super) async fn set_session_config_option(
         .and_then(|opts| opts.iter().find(|o| o.id == config_id))
         .is_some_and(|o| matches!(o.kind, SessionConfigKindInfo::Boolean(_)));
     let value = encode_config_option_value(is_boolean, &value_id);
-    let agent_type = state.read().await.agent_type;
-    let updated =
-        set_session_config_option_inner(cx, session_id, agent_type, config_id.clone(), value).await?;
+    let updated = set_session_config_option_inner(cx, session_id, config_id.clone(), value).await?;
     // Compare BEFORE emitting: the agent's answer is the only place a request and
     // its outcome are correlated. Once the option list is broadcast it is
     // indistinguishable from an unsolicited update.
@@ -1070,23 +1068,9 @@ pub(super) fn option_scopes_model_list(option: &SessionConfigOption) -> bool {
 pub(super) async fn set_session_config_option_inner(
     cx: &ConnectionTo<Agent>,
     session_id: &SessionId,
-    agent_type: AgentType,
     config_id: String,
     value: SessionConfigOptionValue,
 ) -> Result<Vec<SessionConfigOption>, agent_client_protocol::Error> {
-    // Of the two ACP mode requests, only session/set_mode refreshes the
-    // bridge's plan-enabled mirror; set_config_option("mode") keeps reporting
-    // "plan" while that mirror is set (bridge 0.69.2 through 0.82.0). Send
-    // set_mode first for mode changes, then read the config response; the
-    // initial-mode gate still requires an exact confirmation before prompt.
-    let mode_also_via_set_mode = crate::acp::dialect::dialect_for(agent_type)
-        .selector_flag(crate::acp::dialect::SelectorFlag::ModeAlsoViaSetMode);
-    if mode_also_via_set_mode && config_id == "mode" {
-        if let Some(mode) = value.as_value_id() {
-            let req = SetSessionModeRequest::new(session_id.clone(), mode.to_string());
-            cx.send_request_to(Agent, req).block_task().await?;
-        }
-    }
     let req = SetSessionConfigOptionRequest::new(session_id.clone(), config_id, value);
     let response = cx.send_request_to(Agent, req).block_task().await?;
     Ok(response.config_options)
@@ -1261,8 +1245,7 @@ pub(super) async fn apply_preferred_session_options(
         let is_boolean =
             advertised.is_some_and(|o| matches!(o.kind, SessionConfigKind::Boolean(_)));
         let value = encode_config_option_value(is_boolean, value_id);
-        let agent_type = state.read().await.agent_type;
-        match set_session_config_option_inner(cx, session_id, agent_type, config_id.clone(), value).await {
+        match set_session_config_option_inner(cx, session_id, config_id.clone(), value).await {
             Ok(updated) => options = updated,
             Err(e) => {
                 tracing::error!(target: "codeg_lib::acp::connection", 

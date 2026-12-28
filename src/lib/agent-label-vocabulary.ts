@@ -10,9 +10,10 @@
  *   no locale mechanism at all (no `LANG`, no setting, nothing), so an English
  *   — or Japanese, or German — codeg would render Chinese selectors and
  *   Chinese approval buttons.
- * - The approvals of Codex, Claude Code and Pi are worded by Codeg's own
- *   drivers (`drivers/{codex,claude,pi}/requests.rs`), in English. That text
- *   stays in the request, for whoever has none of its own.
+ * - The approvals of Codex, Claude Code, Pi and ZCode are worded by Codeg's
+ *   own drivers (`drivers/{codex,claude,pi,zcode}/requests.rs`) or by ZCode
+ *   itself, in English. That text stays in the request, for whoever has none
+ *   of its own.
  *
  * The fix is a lookup keyed on **agent type + the stable id**, never on the
  * text. Upstream's own comments treat those ids as stable (`off` / `high` /
@@ -195,12 +196,23 @@ const PI_PERMISSIONS = {
   no: { reject_once: { name: "approvalNo" } },
 } as const satisfies PermissionOptions
 
+const ZCODE_PERMISSIONS = {
+  allowOnce: { allow_once: { name: "approvalAllowOnce" } },
+  allowSession: { allow_always: { name: "approvalAllowSession" } },
+  allowAlways: { allow_always: { name: "approvalAllowAlways" } },
+  fullAccess: { allow_always: { name: "approvalPlanBypass" } },
+  deny: { reject_once: { name: "approvalReject" } },
+  startCoding: { allow_once: { name: "approvalPlanImplement" } },
+  keepPlanning: { reject_once: { name: "approvalPlanKeep" } },
+} as const satisfies PermissionOptions
+
 /** By agent type. */
 const PERMISSION_TABLES: Record<string, PermissionTable> = {
   deepseek: DEEPSEEK_PERMISSIONS,
   codex: CODEX_PERMISSIONS,
   claude_code: CLAUDE_PERMISSIONS,
   pi: PI_PERMISSIONS,
+  zcode: ZCODE_PERMISSIONS,
 }
 
 /**
@@ -228,6 +240,7 @@ export type AgentVocabularyKey =
   | PermissionKeys<typeof CODEX_PERMISSIONS>
   | PermissionKeys<typeof CLAUDE_PERMISSIONS>
   | PermissionKeys<typeof PI_PERMISSIONS>
+  | PermissionKeys<typeof ZCODE_PERMISSIONS>
   | TableKeys<typeof CODEX_TITLES>
 
 /**

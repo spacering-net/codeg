@@ -3,7 +3,6 @@
 import type { ReadinessSnapshot } from "@/lib/agent-contract/readiness"
 import type {
   AcpAgentInfo,
-  AdapterInfo,
   AgentLatestRelease,
   CheckStatus,
   FixAction,
@@ -109,45 +108,6 @@ export const PACKAGE_ACTION_FIX_KINDS: ReadonlyArray<UiFixAction["kind"]> = [
   "install_uv",
   "upgrade_system",
 ]
-
-/**
- * The explainer card for an agent codeg starts through a bridge installed on
- * its own: ZCode, whose bridge runs the official ZCode runtime the user
- * installs and signs in to. Without this card an installed bridge looks like
- * everything it takes.
- *
- * Returns `null` for every other agent (backend decides, via
- * `PreflightResult.adapter`), and while preflight hasn't resolved yet.
- *
- * Deliberately carries NO install action: the program's own row already has
- * one, and two install buttons in adjacent rows only breed doubt about which is
- * the right one.
- */
-export function buildAcpAdapterCheck(
-  adapter: AdapterInfo | null | undefined
-): UiCheckItem | null {
-  if (!adapter) return null
-  // Installed → `pass`: the relationship stays documented for anyone who
-  // wonders later, without nagging a working setup.
-  const ready = adapter.adapter_installed && Boolean(adapter.native_path)
-  return {
-    check_id: "acp_adapter",
-    label: acpText("adapter.label", "Adapter"),
-    status: ready ? "pass" : "warn",
-    message: acpText(
-      "zcode.adapterInfo",
-      "Codeg runs {adapterPackage} as an ACP bridge. Install and sign in to the official ZCode runtime first; the bridge uses its existing configuration.",
-      { adapterPackage: adapter.adapter_package }
-    ),
-    fixes: [
-      {
-        label: acpText("adapter.learnMore", "Learn more"),
-        kind: "open_url",
-        payload: adapter.docs_url,
-      },
-    ],
-  }
-}
 
 // `uvReady` reports whether the uv runtime (uvx) is installed — only meaningful
 // for uvx agents (custom Python-package agents; built-in Hermes moved to the
@@ -486,8 +446,5 @@ export function getAgentChecks(
     systemCliCheck ? systemCliCheck.status === "pass" : undefined,
     ownCopy
   )
-  // The adapter explainer goes FIRST: it says what the bridge needs.
-  const adapter = buildAcpAdapterCheck(current?.result?.adapter)
-  const others: UiCheckItem[] = current?.result?.checks ?? []
-  return { version, others: adapter ? [adapter, ...others] : others }
+  return { version, others: current?.result?.checks ?? [] }
 }

@@ -36,7 +36,7 @@ use serde_json::{Map, Value};
 
 use super::{
     AcpDialect, BoxFuture, ClientCapabilityExtras, DialectState, HandshakeFlag, Launch,
-    LaunchChannel, LaunchPrep, SharedState, ToolEdit, ToolFrame,
+    LaunchChannel, SharedState, ToolEdit, ToolFrame,
 };
 use crate::acp::connection::args_carry_flag;
 use crate::acp::error::AcpError;
@@ -123,7 +123,6 @@ impl AcpDialect for Qoder {
     fn launch_program(
         &self,
         launch: &Launch<'_>,
-        _prep: &mut LaunchPrep,
         _command: &str,
         resolved: Option<&Path>,
         env: &[(String, String)],
@@ -441,11 +440,9 @@ mod tests {
     #[test]
     fn the_launch_keeps_its_command_outside_windows() {
         let env = BTreeMap::new();
-        let mut prep = LaunchPrep::default();
         assert!(Qoder
             .launch_program(
                 &launch_on(LaunchChannel::Npx, &env),
-                &mut prep,
                 "qoder",
                 Some(Path::new("/usr/local/bin/qoder")),
                 &[],

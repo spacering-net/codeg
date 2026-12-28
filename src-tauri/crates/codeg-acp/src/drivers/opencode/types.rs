@@ -25,7 +25,7 @@ use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Number, Value};
 
-use crate::driver::{without_query, McpServer};
+use crate::driver::McpServer;
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -1266,9 +1266,8 @@ impl fmt::Debug for McpServerConfig {
                 .field("command", &command.first())
                 .field("environment", &environment.keys().collect::<Vec<_>>())
                 .finish(),
-            Self::Remote { url, headers, .. } => f
+            Self::Remote { headers, .. } => f
                 .debug_struct("Remote")
-                .field("url", &without_query(url))
                 .field("headers", &headers.keys().collect::<Vec<_>>())
                 .finish(),
         }

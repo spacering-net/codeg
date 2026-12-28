@@ -12,7 +12,7 @@
 //! With nothing installed (tests) [`installed`] is `None` and a launch keeps
 //! the command the registry names.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -20,6 +20,7 @@ use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch};
 
 use crate::acp::error::AcpError;
 use crate::agents::manifest::ManifestStore;
+use crate::db::service::agent_instance_service;
 use crate::db::AppDatabase;
 use crate::driver::registry;
 use crate::models::agent::AgentType;
@@ -295,10 +296,22 @@ pub fn installed() -> Option<&'static Arc<NativeClis>> {
     INSTALLED.get()
 }
 
-/// [`installed`], when a native driver hosts `kind`: what decides that a
-/// launch of `kind` runs a located CLI and not the registry's command.
+/// [`installed`], when a native driver hosts `kind` and Codeg looks after its CLI:
+/// what decides that a launch of `kind` runs a located CLI and not the registry's
+/// command. ZCode's is part of an app, and its driver finds it (`acp::zcode`).
 pub fn for_kind(kind: AgentType) -> Option<&'static Arc<NativeClis>> {
-    registry::hosts_natively(kind).then(installed).flatten()
+    let is_located = registry::hosts_natively(kind) && Cli::from_agent_type(kind).is_some();
+    is_located.then(installed).flatten()
+}
+
+/// What the user set for `kind`'s launches, for those who have no database at
+/// hand. Nothing until startup installed it.
+pub async fn saved_env(kind: AgentType) -> BTreeMap<String, String> {
+    let Some(clis) = installed() else {
+        return BTreeMap::new();
+    };
+    let own = AgentInstanceId::default_for(kind);
+    agent_instance_service::env_of(&clis.db.conn, &own).await.unwrap_or_default()
 }
 
 /// The version of the CLI `launch` runs, when it was located here

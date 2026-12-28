@@ -2,6 +2,7 @@
 //! the existing ACP detection / preflight / install pipeline for the rest,
 //! B2's resolver, B10's manifest and onboarding's agent pass.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +25,7 @@ use crate::commands::acp::{
     acp_download_agent_binary_core, acp_get_agent_status_core, acp_install_uv_tool_core,
     acp_preflight_core, acp_prepare_npx_agent_core, cached_npm_global_prefix,
     resolve_launch_for_instance, resolve_launchable_binary_for, resolve_npx_command_for,
-    resolve_system_agent_binary_for, resolve_uvx_command, slow_to_answer, uvx_own_program,
+    resolve_system_agent_program, resolve_uvx_command, slow_to_answer, uvx_own_program,
 };
 use crate::db::entities::agent_instance;
 use crate::db::error::DbError;
@@ -664,15 +665,22 @@ fn distribution_command(distribution: &AgentDistribution) -> &'static str {
     }
 }
 
-/// Where the launch finds the CLI, by the same lookups the launch uses.
-async fn detected_path(kind: AgentType, distribution: &AgentDistribution) -> Option<PathBuf> {
+/// Where the launch finds the CLI, by the same lookups the launch uses; `env` is
+/// what the user set for `kind`.
+async fn detected_path(
+    kind: AgentType,
+    distribution: &AgentDistribution,
+    env: &BTreeMap<String, String>,
+) -> Option<PathBuf> {
     match distribution {
         AgentDistribution::Npx { cmd, .. } => resolve_npx_command_for(kind, cmd).await,
         AgentDistribution::Binary { cmd, .. } => {
             resolve_launchable_binary_for(kind, cmd).ok().flatten()
         }
         AgentDistribution::Uvx { .. } => resolve_uvx_command(),
-        AgentDistribution::System { cmd, .. } => resolve_system_agent_binary_for(kind, cmd),
+        AgentDistribution::System { cmd, .. } => {
+            resolve_system_agent_program(kind, cmd, env).await
+        }
         // [`RuntimeNatives`] finds these.
         AgentDistribution::Native { .. } => None,
     }
@@ -709,7 +717,11 @@ impl AcpRuntime for ExistingAcp {
             AgentDistribution::Uvx { cmd, system_cmd, .. } if version.is_none() => {
                 uvx_own_program(cmd, system_cmd)
             }
-            _ => detected_path(kind, &meta.distribution).await,
+            _ => {
+                let own = AgentInstanceId::default_for(kind);
+                let env = agent_instance_service::env_of(&self.db.conn, &own).await;
+                detected_path(kind, &meta.distribution, &env.unwrap_or_default()).await
+            }
         };
         let codeg_roots: Vec<PathBuf> = [binary_cache::cache_dir(), binary_cache::uv_tool_dir()]
             .into_iter()

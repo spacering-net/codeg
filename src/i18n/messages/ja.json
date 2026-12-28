@@ -1458,10 +1458,6 @@
       "latest": "すでに最新です。",
       "unreviewedAvailable": "未レビューの新しいリリースがあります。"
     },
-    "adapter": {
-      "label": "アダプター",
-      "learnMore": "詳細"
-    },
     "cline": {
       "configDescription": "Cline API プロバイダーと認証情報。~/.cline/data/ に保存されます。",
       "signInGroup": "Cline アカウントでサインイン",
@@ -1586,8 +1582,7 @@
     "customAgentRemoveConfirm": "{name} を削除しますか？既存の会話は残りますが、起動できなくなります。",
     "customAgentRemoved": "{name} を削除しました",
     "zcode": {
-      "adapterInfo": "Codeg は {adapterPackage} を ACP ブリッジとして起動します。先に公式 ZCode をインストールしてログインしてください。既存の実行環境と設定を使用します。",
-      "runtimeHint": "先に公式 ZCode をインストールしてログインしてください。Codeg は ACP ブリッジのみ入れます。検出に失敗したら ZCODE_BIN（CLI）と ZCODE_NODE（Node.js）を指定します。"
+      "runtimeHint": "Codeg は ZCode アプリに付属する CLI を実行します。見つからない場合は ZCODE_BIN（CLI）と ZCODE_NODE（Node.js）を指定します。"
     },
     "list": {
       "columns": {
@@ -3428,8 +3423,7 @@
           "missingConfig": "現在のエージェント設定を読み取れません。",
           "disabled": "{agent} はエージェント設定で無効になっています。接続前に有効化してください。",
           "unavailable": "{agent} は現在のプラットフォームでは利用できません。",
-          "sdkMissing": "{agent} がインストールされていません",
-          "adapterMissing": "{agent} の ACP アダプターがインストールされていません"
+          "sdkMissing": "{agent} がインストールされていません"
         },
         "backendErrors": {
           "initializeTimeout": "{agent} の接続ハンドシェイクがタイムアウトしました（60 秒以内に応答なし）。設定を開いてエージェントとネットワーク設定を確認してください。",
@@ -3641,8 +3635,7 @@
         "prepareSessionFailed": "チャットセッションを準備できませんでした。もう一度お試しください。",
         "createConversationFailed": "会話を作成できませんでした。もう一度お試しください。",
         "askAnythingPlaceholder": "何でも質問してください...",
-        "agentNotInstalled": "{agent} はインストールされていません · クリックして Agents 設定でインストール",
-        "agentAdapterNotInstalled": "{agent} の ACP アダプターが未インストールです（お使いの CLI とは別物）· クリックして Agents 設定でインストール"
+        "agentNotInstalled": "{agent} はインストールされていません · クリックして Agents 設定でインストール"
       },
       "welcomePanel": {
         "greeting": "<highlight>何を</highlight>しましょうか？",
@@ -7558,9 +7551,7 @@
       "homebrew_bin_not_on_path": "Homebrew の bin にインストールされていますが、アプリの PATH に含まれていません（Apple Silicon の keg 分割）。",
       "terminal_only_path": "このコマンドはターミナルでは解決されますが、アプリでは解決されません。GUI の PATH のずれです。ターミナルからアプリを起動するか、エージェント設定から再インストールしてください。",
       "npm_prefix_timeout": "npm prefix -g が遅すぎました（1.5 秒超）。フォールバック検出をスキップしました。アプリを再起動して再試行してください。",
-      "node_too_old": "使用中の Node.js がこのエージェントの要件より古いです。Node.js をアップグレードしてください。",
-      "adapter_missing_native_present": "お使いの {agent} CLI は確かにインストールされていますが、Codeg が起動するのは別の ACP アダプターパッケージで、そちらが未インストールです。エージェント設定からインストールしてください。既存の CLI には触れず、ログインも共有されます。",
-      "adapter_missing": "Codeg は {agent} 用に別個の ACP アダプターパッケージを起動しますが、まだインストールされていません。エージェント設定からインストールしてください。ベンダー CLI を入れるだけでは足りません。"
+      "node_too_old": "使用中の Node.js がこのエージェントの要件より古いです。Node.js をアップグレードしてください。"
     }
   },
   "TokenUsage": {
@@ -15163,7 +15154,8 @@
       "unknown": "起動できません",
       "downloading": "ダウンロード中… {done} / {total} MB",
       "downloadingSoFar": "ダウンロード中… {done} MB",
-      "retrying": "接続が切れました。再試行しています…"
+      "retrying": "接続が切れました。再試行しています…",
+      "tooOldApp": "アプリのバージョン {app} 以降が必要です。アプリを開くと自動で更新されます"
     },
     "auth": {
       "signedIn": "サインイン済み",

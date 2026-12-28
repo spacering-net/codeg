@@ -24,7 +24,8 @@
 //! table per kind, and per case what only that recording shows. Anything
 //! else fails, and so does a case's allowance that nothing needed.
 //!
-//! No recording is written by hand. What has no pair yet:
+//! No recording is written by hand, but for those under
+//! `tests/recordings/zcode/by-source`, which say so. What has no pair yet:
 //!
 //! - Claude: a compaction, `TodoWrite`, a plan, an `Edit` (only `Write`), a
 //!   steer sent `now` as Codeg sends it (into a compaction).
@@ -36,12 +37,15 @@
 //!   become `AcpEvent`s in the connection, which has no replay seam).
 //! - OpenCode over its own server: the output limit, a compaction it starts
 //!   itself, a command of the user's, an image, a sub-agent's sub-agent.
+//! - ZCode: an image, a goal that is cleared or changed, a workflow, a frame
+//!   sent in parts.
 
 mod acp;
 mod claude;
 mod codex;
 mod opencode;
 mod pi;
+mod zcode;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;

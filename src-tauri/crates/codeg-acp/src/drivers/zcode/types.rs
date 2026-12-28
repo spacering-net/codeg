@@ -671,6 +671,10 @@ pub struct State {
     pub config: Config,
     pub usage: Usage,
     pub queue: Queue,
+    /// The messages it has taken that neither wait in the queue nor have a turn
+    /// yet. The first one of a conversation is here until the `SessionStart`
+    /// hooks have run, for as long as they take.
+    pub accepted: Vec<PendingCommand>,
     /// What the user is asked, the oldest first. A sub-agent's, at any depth,
     /// are the main conversation's, and answered there.
     pub pending: Vec<PendingInteraction>,
@@ -709,6 +713,7 @@ impl State {
                 "config" => set(&mut self.config, value),
                 "usage" => set(&mut self.usage, value),
                 "queue" => set(&mut self.queue, value),
+                "pendingCommands" => set_list(&mut self.accepted, value),
                 "pendingInteractions" => set_list(&mut self.pending, value),
                 "backgroundWorks" => set_list(&mut self.background, value),
                 "subagents" => set(&mut self.subagents, value),
@@ -890,6 +895,23 @@ pub struct QueueItem {
     pub source_command_id: String,
     #[serde(default)]
     pub text: String,
+    #[serde(default, deserialize_with = "if_readable")]
+    pub delivery: Option<QueuedAs>,
+}
+
+/// How a message waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct QueuedAs {
+    /// [`Delivery::Guide`] for as long as it is to join the turn that runs.
+    /// [`Delivery::Queue`] once it isn't, whatever was asked for: one with files
+    /// never is.
+    pub admitted: Delivery,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCommand {
+    pub command_id: String,
 }
 
 /// `PendingInteraction`: a request to the user. It is gone once it has its
@@ -1691,6 +1713,8 @@ pub enum McpServerConfig {
         /// Always `session`.
         isolation: &'static str,
     },
+    /// One of the user's own in ZCode, as ZCode writes it in a command.
+    Own(Map<String, Value>),
 }
 
 /// `[{name, value}]`, as ZCode writes a map in a command.
@@ -1730,6 +1754,13 @@ impl McpServerConfig {
             },
         }
     }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Stdio { name, .. } | Self::Http { name, .. } => name,
+            Self::Own(server) => server.get("name").and_then(Value::as_str).unwrap_or_default(),
+        }
+    }
 }
 
 impl fmt::Debug for McpServerConfig {
@@ -1748,6 +1779,9 @@ impl fmt::Debug for McpServerConfig {
                 .field("name", name)
                 .field("headers", &headers.keys().collect::<Vec<_>>())
                 .finish_non_exhaustive(),
+            Self::Own(_) => {
+                f.debug_struct("Own").field("name", &self.name()).finish_non_exhaustive()
+            }
         }
     }
 }
@@ -2048,7 +2082,7 @@ pub struct CommandInfo {
 pub struct GenerateText {
     pub selection: ModelSelection,
     pub messages: Vec<TextMessage>,
-    /// What it is for, in ZCode's own statistics.
+    /// What it is for, by one of ZCode's own names.
     pub query_source: String,
     /// What it can be cancelled by.
     pub operation_id: String,

@@ -5,8 +5,8 @@ use super::*;
 /// Transcript directory for an agent that codeg must record itself, or `None`
 /// for agents with their own store parser.
 ///
-/// Custom ACP agents and ZCode use Codeg-owned transcripts. Agents with
-/// native store parsers are excluded to avoid duplicate history.
+/// Custom ACP agents use Codeg-owned transcripts. Agents with native store
+/// parsers are excluded to avoid duplicate history.
 pub(super) fn transcript_dir_for(agent_type: AgentType) -> Option<&'static str> {
     agent_type
         .uses_acp_transcript()
@@ -166,10 +166,6 @@ pub(super) async fn record_steer_rejected(agent_type: AgentType, session_id: &st
 /// right after `TurnComplete`; without it, a reopened conversation could be
 /// read before the final lines were flushed. The bound means a stalled writer
 /// delays nothing more than this.
-///
-/// `metrics` is what the dialect measured of the turn itself
-/// ([`crate::acp::dialect::AcpDialect::turn_metrics`]: ZCode's billing per busy
-/// window), over Codeg's own duration and the response's usage.
 pub(super) async fn record_turn_end(
     agent_type: AgentType,
     session_id: &str,
@@ -177,7 +173,6 @@ pub(super) async fn record_turn_end(
     started_at_ms: u64,
     model: Option<String>,
     usage: Option<&agent_client_protocol::schema::v1::Usage>,
-    metrics: Option<&crate::acp::zcode_turn::TurnMetrics>,
 ) {
     let Some(dir) = transcript_dir_for(agent_type) else {
         return;
@@ -189,9 +184,6 @@ pub(super) async fn record_turn_end(
     });
     if let Some(usage) = usage.and_then(|usage| serde_json::to_value(usage).ok()) {
         payload["usage"] = usage;
-    }
-    if let Some(metrics) = metrics {
-        metrics.apply_to(&mut payload);
     }
     // ACP puts no model on the prompt response, so the session's model selector
     // is the only honest answer at turn end — and it is the same value the

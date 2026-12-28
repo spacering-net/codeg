@@ -37,6 +37,7 @@ pub mod registry;
 pub mod shell;
 pub mod turn;
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,7 @@ use codeg_protocol::agent::{
 };
 
 use self::capabilities::CapabilityError;
+use self::process::LaunchSpec;
 
 /// A connection generation. ConnectionShell bumps it on every (re)connect and
 /// creates the driver with it; every call and every event carries it.
@@ -276,13 +278,8 @@ pub enum McpServer {
     },
 }
 
-/// An address without its query, where a key may be.
-pub(crate) fn without_query(url: &str) -> &str {
-    url.split_once('?').map_or(url, |(address, _)| address)
-}
-
 /// Without what a key may be in: the arguments (only how many there are), the
-/// query of the address, the values of variables and headers.
+/// address, the values of variables and headers.
 impl fmt::Debug for McpServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -298,10 +295,9 @@ impl fmt::Debug for McpServer {
                 .field("args", &args.len())
                 .field("env", &env.keys().collect::<Vec<_>>())
                 .finish(),
-            Self::Http { name, url, headers } => f
+            Self::Http { name, headers, .. } => f
                 .debug_struct("Http")
                 .field("name", name)
-                .field("url", &without_query(url))
                 .field("headers", &headers.keys().collect::<Vec<_>>())
                 .finish(),
         }
@@ -552,6 +548,23 @@ pub trait DriverFactory: Send + Sync {
         launch: ResolvedLaunch,
         ctx: DriverContext,
     ) -> Result<Arc<dyn AgentDriver>, DriverError>;
+
+    /// How the agent's own command line is run for `launch`: its sign-in is a
+    /// command of it. `None`: `launch.program` is that.
+    async fn command_line(
+        &self,
+        _launch: &ResolvedLaunch,
+    ) -> Result<Option<CommandLine>, DriverError> {
+        Ok(None)
+    }
+}
+
+/// [`DriverFactory::command_line`].
+pub struct CommandLine {
+    /// The program, and the arguments that come before those of a command.
+    pub spec: LaunchSpec,
+    /// The files it reads, which go with this.
+    pub files: Box<dyn Any + Send + Sync>,
 }
 
 /// Create a driver and check that it implements everything its factory
@@ -767,7 +780,8 @@ mod tests {
     fn mcp_server_debug_hides_secrets() {
         let server = McpServer::Http {
             name: "srv".to_string(),
-            url: "https://example.invalid/mcp?key=secret-token".to_string(),
+            url: "https://me:secret-token@example.invalid/secret-token/mcp?key=secret-token"
+                .to_string(),
             headers: BTreeMap::from([(
                 "Authorization".to_string(),
                 "Bearer secret-token".to_string(),
@@ -775,7 +789,6 @@ mod tests {
         };
         let printed = format!("{server:?}");
         assert!(printed.contains("Authorization"));
-        assert!(printed.contains("https://example.invalid/mcp"));
         assert!(!printed.contains("secret-token"));
 
         let server = McpServer::Stdio {

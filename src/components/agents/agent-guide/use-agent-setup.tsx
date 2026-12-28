@@ -56,9 +56,9 @@ export interface AgentSetup {
    * their dialogs, the rest are applied.
    */
   fix: (instance: AgentInstanceId, fix: ReadinessFix) => void
-  /** Where the maker of an agent Codeg can't install says how to; `null` for
-   *  the others. */
-  installGuide: (instance: AgentInstanceId) => string | null
+  /** Where the maker of an agent says how to get it, or a newer one, when that
+   *  is what it needs and Codeg can do neither; `null` for any other. */
+  installGuide: (snapshot: ReadinessSnapshot) => string | null
   /** Stops the running install of the instance's agent. */
   cancelInstall: (instance: AgentInstanceId) => void
   /** "Add connection" for an agent, straight at signing in or at a key. */
@@ -341,7 +341,8 @@ export function useAgentSetup({
   )
 
   const installGuide = useCallback(
-    (instance: AgentInstanceId) => {
+    ({ instance, fix }: ReadinessSnapshot) => {
+      if (fix !== "install" && fix !== "update_mine") return null
       const agent = agentOf(instance)
       return (
         (agent?.distribution_type === "system" && agent.install_url) || null

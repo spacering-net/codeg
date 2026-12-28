@@ -1,0 +1,3808 @@
+{
+ "session": [
+  {
+   "id": "sess_long",
+   "directory": "/NDLIVE/ws/long",
+   "title": "Read all the notes",
+   "version": "0.18.4",
+   "time_created": 1798500000000,
+   "time_updated": 1798500000000,
+   "task_type": "interactive"
+  }
+ ],
+ "message": [
+  {
+   "id": "msg_u1",
+   "session_id": "sess_long",
+   "time_created": 1798500000101,
+   "time_updated": 1798500000101,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000101
+    },
+    "agent": "zcode-agent",
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "metadata": {
+     "inputIntent": {
+      "sourceCommandId": "cmd-2",
+      "kind": "sendText",
+      "text": "Read all the notes"
+     }
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "msg_r1",
+   "session_id": "sess_long",
+   "time_created": 1798500000182,
+   "time_updated": 1798500000182,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000182,
+     "completed": 1798500000182
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 1
+  },
+  {
+   "id": "msg_r2",
+   "session_id": "sess_long",
+   "time_created": 1798500000283,
+   "time_updated": 1798500000283,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000283,
+     "completed": 1798500000283
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 2
+  },
+  {
+   "id": "msg_r3",
+   "session_id": "sess_long",
+   "time_created": 1798500000384,
+   "time_updated": 1798500000384,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000384,
+     "completed": 1798500000384
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 3
+  },
+  {
+   "id": "msg_r4",
+   "session_id": "sess_long",
+   "time_created": 1798500000485,
+   "time_updated": 1798500000485,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000485,
+     "completed": 1798500000485
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 4
+  },
+  {
+   "id": "msg_r5",
+   "session_id": "sess_long",
+   "time_created": 1798500000586,
+   "time_updated": 1798500000586,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000586,
+     "completed": 1798500000586
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 5
+  },
+  {
+   "id": "msg_r6",
+   "session_id": "sess_long",
+   "time_created": 1798500000707,
+   "time_updated": 1798500000707,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000707,
+     "completed": 1798500000707
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 6
+  },
+  {
+   "id": "msg_r7",
+   "session_id": "sess_long",
+   "time_created": 1798500000788,
+   "time_updated": 1798500000788,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000788,
+     "completed": 1798500000788
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 7
+  },
+  {
+   "id": "msg_r8",
+   "session_id": "sess_long",
+   "time_created": 1798500000869,
+   "time_updated": 1798500000869,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000869,
+     "completed": 1798500000869
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 8
+  },
+  {
+   "id": "msg_r9",
+   "session_id": "sess_long",
+   "time_created": 1798500000950,
+   "time_updated": 1798500000950,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000950,
+     "completed": 1798500000950
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 9
+  },
+  {
+   "id": "msg_r10",
+   "session_id": "sess_long",
+   "time_created": 1798500001031,
+   "time_updated": 1798500001031,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001031,
+     "completed": 1798500001031
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 10
+  },
+  {
+   "id": "msg_r11",
+   "session_id": "sess_long",
+   "time_created": 1798500001112,
+   "time_updated": 1798500001112,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001112,
+     "completed": 1798500001112
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 11
+  },
+  {
+   "id": "msg_r12",
+   "session_id": "sess_long",
+   "time_created": 1798500001193,
+   "time_updated": 1798500001193,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001193,
+     "completed": 1798500001193
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 12
+  },
+  {
+   "id": "msg_r13",
+   "session_id": "sess_long",
+   "time_created": 1798500001274,
+   "time_updated": 1798500001274,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001274,
+     "completed": 1798500001274
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 13
+  },
+  {
+   "id": "msg_r14",
+   "session_id": "sess_long",
+   "time_created": 1798500001355,
+   "time_updated": 1798500001355,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001355,
+     "completed": 1798500001355
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 14
+  },
+  {
+   "id": "msg_r15",
+   "session_id": "sess_long",
+   "time_created": 1798500001436,
+   "time_updated": 1798500001436,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001436,
+     "completed": 1798500001436
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 15
+  },
+  {
+   "id": "msg_r16",
+   "session_id": "sess_long",
+   "time_created": 1798500001517,
+   "time_updated": 1798500001517,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001517,
+     "completed": 1798500001517
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 16
+  },
+  {
+   "id": "msg_r17",
+   "session_id": "sess_long",
+   "time_created": 1798500001598,
+   "time_updated": 1798500001598,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001598,
+     "completed": 1798500001598
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 17
+  },
+  {
+   "id": "msg_r18",
+   "session_id": "sess_long",
+   "time_created": 1798500001679,
+   "time_updated": 1798500001679,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001679,
+     "completed": 1798500001679
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 18
+  },
+  {
+   "id": "msg_r19",
+   "session_id": "sess_long",
+   "time_created": 1798500001760,
+   "time_updated": 1798500001760,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001760,
+     "completed": 1798500001760
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 19
+  },
+  {
+   "id": "msg_r20",
+   "session_id": "sess_long",
+   "time_created": 1798500001841,
+   "time_updated": 1798500001841,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001841,
+     "completed": 1798500001841
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 20
+  },
+  {
+   "id": "msg_r21",
+   "session_id": "sess_long",
+   "time_created": 1798500001922,
+   "time_updated": 1798500001922,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001922,
+     "completed": 1798500001922
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 21
+  },
+  {
+   "id": "msg_r22",
+   "session_id": "sess_long",
+   "time_created": 1798500002003,
+   "time_updated": 1798500002003,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002003,
+     "completed": 1798500002003
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 22
+  },
+  {
+   "id": "msg_r23",
+   "session_id": "sess_long",
+   "time_created": 1798500002084,
+   "time_updated": 1798500002084,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002084,
+     "completed": 1798500002084
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 23
+  },
+  {
+   "id": "msg_r24",
+   "session_id": "sess_long",
+   "time_created": 1798500002165,
+   "time_updated": 1798500002165,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002165,
+     "completed": 1798500002165
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 24
+  },
+  {
+   "id": "msg_r25",
+   "session_id": "sess_long",
+   "time_created": 1798500002246,
+   "time_updated": 1798500002246,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002246,
+     "completed": 1798500002246
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 25
+  },
+  {
+   "id": "msg_r26",
+   "session_id": "sess_long",
+   "time_created": 1798500002327,
+   "time_updated": 1798500002327,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002327,
+     "completed": 1798500002327
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 26
+  },
+  {
+   "id": "msg_r27",
+   "session_id": "sess_long",
+   "time_created": 1798500002408,
+   "time_updated": 1798500002408,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002408,
+     "completed": 1798500002408
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 27
+  },
+  {
+   "id": "msg_r28",
+   "session_id": "sess_long",
+   "time_created": 1798500002489,
+   "time_updated": 1798500002489,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002489,
+     "completed": 1798500002489
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 28
+  },
+  {
+   "id": "msg_r29",
+   "session_id": "sess_long",
+   "time_created": 1798500002570,
+   "time_updated": 1798500002570,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002570,
+     "completed": 1798500002570
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 29
+  },
+  {
+   "id": "msg_r30",
+   "session_id": "sess_long",
+   "time_created": 1798500002651,
+   "time_updated": 1798500002651,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002651,
+     "completed": 1798500002651
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 30
+  },
+  {
+   "id": "msg_r31",
+   "session_id": "sess_long",
+   "time_created": 1798500002732,
+   "time_updated": 1798500002732,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002732,
+     "completed": 1798500002732
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 31
+  },
+  {
+   "id": "msg_r32",
+   "session_id": "sess_long",
+   "time_created": 1798500002813,
+   "time_updated": 1798500002813,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002813,
+     "completed": 1798500002813
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 32
+  },
+  {
+   "id": "msg_r33",
+   "session_id": "sess_long",
+   "time_created": 1798500002894,
+   "time_updated": 1798500002894,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002894,
+     "completed": 1798500002894
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 33
+  },
+  {
+   "id": "msg_r34",
+   "session_id": "sess_long",
+   "time_created": 1798500002975,
+   "time_updated": 1798500002975,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500002975,
+     "completed": 1798500002975
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 34
+  },
+  {
+   "id": "msg_r35",
+   "session_id": "sess_long",
+   "time_created": 1798500003056,
+   "time_updated": 1798500003056,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003056,
+     "completed": 1798500003056
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 35
+  },
+  {
+   "id": "msg_r36",
+   "session_id": "sess_long",
+   "time_created": 1798500003137,
+   "time_updated": 1798500003137,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003137,
+     "completed": 1798500003137
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 36
+  },
+  {
+   "id": "msg_r37",
+   "session_id": "sess_long",
+   "time_created": 1798500003218,
+   "time_updated": 1798500003218,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003218,
+     "completed": 1798500003218
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 37
+  },
+  {
+   "id": "msg_r38",
+   "session_id": "sess_long",
+   "time_created": 1798500003299,
+   "time_updated": 1798500003299,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003299,
+     "completed": 1798500003299
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 38
+  },
+  {
+   "id": "msg_r39",
+   "session_id": "sess_long",
+   "time_created": 1798500003380,
+   "time_updated": 1798500003380,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003380,
+     "completed": 1798500003380
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 39
+  },
+  {
+   "id": "msg_r40",
+   "session_id": "sess_long",
+   "time_created": 1798500003461,
+   "time_updated": 1798500003461,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003461,
+     "completed": 1798500003461
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 40
+  },
+  {
+   "id": "msg_r41",
+   "session_id": "sess_long",
+   "time_created": 1798500003582,
+   "time_updated": 1798500003582,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003582,
+     "completed": 1798500003582
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 41
+  },
+  {
+   "id": "msg_r42",
+   "session_id": "sess_long",
+   "time_created": 1798500003683,
+   "time_updated": 1798500003683,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003683,
+     "completed": 1798500003683
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 42
+  },
+  {
+   "id": "msg_r43",
+   "session_id": "sess_long",
+   "time_created": 1798500003784,
+   "time_updated": 1798500003784,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003784,
+     "completed": 1798500003784
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 43
+  },
+  {
+   "id": "msg_r44",
+   "session_id": "sess_long",
+   "time_created": 1798500003885,
+   "time_updated": 1798500003885,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003885,
+     "completed": 1798500003885
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 44
+  },
+  {
+   "id": "msg_r45",
+   "session_id": "sess_long",
+   "time_created": 1798500003986,
+   "time_updated": 1798500003986,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500003986,
+     "completed": 1798500003986
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 45
+  },
+  {
+   "id": "msg_last",
+   "session_id": "sess_long",
+   "time_created": 1798500004067,
+   "time_updated": 1798500004067,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500004067,
+     "completed": 1798500004067
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "stop"
+   },
+   "sequence": 46
+  }
+ ],
+ "part": [
+  {
+   "id": "part_u1_0",
+   "message_id": "msg_u1",
+   "session_id": "sess_long",
+   "time_created": 1798500000101,
+   "time_updated": 1798500000101,
+   "data": {
+    "type": "text",
+    "text": "Read all the notes"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r1_0",
+   "message_id": "msg_r1",
+   "session_id": "sess_long",
+   "time_created": 1798500000182,
+   "time_updated": 1798500000182,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r1_1",
+   "message_id": "msg_r1",
+   "session_id": "sess_long",
+   "time_created": 1798500000182,
+   "time_updated": 1798500000182,
+   "data": {
+    "type": "text",
+    "text": "Note 1.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r1_2",
+   "message_id": "msg_r1",
+   "session_id": "sess_long",
+   "time_created": 1798500000182,
+   "time_updated": 1798500000182,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_1",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-1.md"
+     },
+     "output": "1\tThis is note 1.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r2_0",
+   "message_id": "msg_r2",
+   "session_id": "sess_long",
+   "time_created": 1798500000283,
+   "time_updated": 1798500000283,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r2_1",
+   "message_id": "msg_r2",
+   "session_id": "sess_long",
+   "time_created": 1798500000283,
+   "time_updated": 1798500000283,
+   "data": {
+    "type": "text",
+    "text": "Note 2.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r2_2",
+   "message_id": "msg_r2",
+   "session_id": "sess_long",
+   "time_created": 1798500000283,
+   "time_updated": 1798500000283,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_2",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-2.md"
+     },
+     "output": "1\tThis is note 2.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r3_0",
+   "message_id": "msg_r3",
+   "session_id": "sess_long",
+   "time_created": 1798500000384,
+   "time_updated": 1798500000384,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r3_1",
+   "message_id": "msg_r3",
+   "session_id": "sess_long",
+   "time_created": 1798500000384,
+   "time_updated": 1798500000384,
+   "data": {
+    "type": "text",
+    "text": "Note 3.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r3_2",
+   "message_id": "msg_r3",
+   "session_id": "sess_long",
+   "time_created": 1798500000384,
+   "time_updated": 1798500000384,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_3",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-3.md"
+     },
+     "output": "1\tThis is note 3.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r4_0",
+   "message_id": "msg_r4",
+   "session_id": "sess_long",
+   "time_created": 1798500000485,
+   "time_updated": 1798500000485,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r4_1",
+   "message_id": "msg_r4",
+   "session_id": "sess_long",
+   "time_created": 1798500000485,
+   "time_updated": 1798500000485,
+   "data": {
+    "type": "text",
+    "text": "Note 4.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r4_2",
+   "message_id": "msg_r4",
+   "session_id": "sess_long",
+   "time_created": 1798500000485,
+   "time_updated": 1798500000485,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_4",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-4.md"
+     },
+     "output": "1\tThis is note 4.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r5_0",
+   "message_id": "msg_r5",
+   "session_id": "sess_long",
+   "time_created": 1798500000586,
+   "time_updated": 1798500000586,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r5_1",
+   "message_id": "msg_r5",
+   "session_id": "sess_long",
+   "time_created": 1798500000586,
+   "time_updated": 1798500000586,
+   "data": {
+    "type": "text",
+    "text": "Note 5.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r5_2",
+   "message_id": "msg_r5",
+   "session_id": "sess_long",
+   "time_created": 1798500000586,
+   "time_updated": 1798500000586,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_5",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-5.md"
+     },
+     "output": "1\tThis is note 5.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r6_0",
+   "message_id": "msg_r6",
+   "session_id": "sess_long",
+   "time_created": 1798500000707,
+   "time_updated": 1798500000707,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r6_1",
+   "message_id": "msg_r6",
+   "session_id": "sess_long",
+   "time_created": 1798500000707,
+   "time_updated": 1798500000707,
+   "data": {
+    "type": "text",
+    "text": "Note 6.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r6_2",
+   "message_id": "msg_r6",
+   "session_id": "sess_long",
+   "time_created": 1798500000707,
+   "time_updated": 1798500000707,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_6",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-6.md"
+     },
+     "output": "1\tThis is note 6.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r7_0",
+   "message_id": "msg_r7",
+   "session_id": "sess_long",
+   "time_created": 1798500000788,
+   "time_updated": 1798500000788,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r7_1",
+   "message_id": "msg_r7",
+   "session_id": "sess_long",
+   "time_created": 1798500000788,
+   "time_updated": 1798500000788,
+   "data": {
+    "type": "text",
+    "text": "Note 7.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r7_2",
+   "message_id": "msg_r7",
+   "session_id": "sess_long",
+   "time_created": 1798500000788,
+   "time_updated": 1798500000788,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_7",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-7.md"
+     },
+     "output": "1\tThis is note 7.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r8_0",
+   "message_id": "msg_r8",
+   "session_id": "sess_long",
+   "time_created": 1798500000869,
+   "time_updated": 1798500000869,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r8_1",
+   "message_id": "msg_r8",
+   "session_id": "sess_long",
+   "time_created": 1798500000869,
+   "time_updated": 1798500000869,
+   "data": {
+    "type": "text",
+    "text": "Note 8.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r8_2",
+   "message_id": "msg_r8",
+   "session_id": "sess_long",
+   "time_created": 1798500000869,
+   "time_updated": 1798500000869,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_8",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-8.md"
+     },
+     "output": "1\tThis is note 8.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r9_0",
+   "message_id": "msg_r9",
+   "session_id": "sess_long",
+   "time_created": 1798500000950,
+   "time_updated": 1798500000950,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r9_1",
+   "message_id": "msg_r9",
+   "session_id": "sess_long",
+   "time_created": 1798500000950,
+   "time_updated": 1798500000950,
+   "data": {
+    "type": "text",
+    "text": "Note 9.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r9_2",
+   "message_id": "msg_r9",
+   "session_id": "sess_long",
+   "time_created": 1798500000950,
+   "time_updated": 1798500000950,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_9",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-9.md"
+     },
+     "output": "1\tThis is note 9.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r10_0",
+   "message_id": "msg_r10",
+   "session_id": "sess_long",
+   "time_created": 1798500001031,
+   "time_updated": 1798500001031,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r10_1",
+   "message_id": "msg_r10",
+   "session_id": "sess_long",
+   "time_created": 1798500001031,
+   "time_updated": 1798500001031,
+   "data": {
+    "type": "text",
+    "text": "Note 10.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r10_2",
+   "message_id": "msg_r10",
+   "session_id": "sess_long",
+   "time_created": 1798500001031,
+   "time_updated": 1798500001031,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_10",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-10.md"
+     },
+     "output": "1\tThis is note 10.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r11_0",
+   "message_id": "msg_r11",
+   "session_id": "sess_long",
+   "time_created": 1798500001112,
+   "time_updated": 1798500001112,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r11_1",
+   "message_id": "msg_r11",
+   "session_id": "sess_long",
+   "time_created": 1798500001112,
+   "time_updated": 1798500001112,
+   "data": {
+    "type": "text",
+    "text": "Note 11.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r11_2",
+   "message_id": "msg_r11",
+   "session_id": "sess_long",
+   "time_created": 1798500001112,
+   "time_updated": 1798500001112,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_11",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-11.md"
+     },
+     "output": "1\tThis is note 11.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r12_0",
+   "message_id": "msg_r12",
+   "session_id": "sess_long",
+   "time_created": 1798500001193,
+   "time_updated": 1798500001193,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r12_1",
+   "message_id": "msg_r12",
+   "session_id": "sess_long",
+   "time_created": 1798500001193,
+   "time_updated": 1798500001193,
+   "data": {
+    "type": "text",
+    "text": "Note 12.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r12_2",
+   "message_id": "msg_r12",
+   "session_id": "sess_long",
+   "time_created": 1798500001193,
+   "time_updated": 1798500001193,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_12",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-12.md"
+     },
+     "output": "1\tThis is note 12.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r13_0",
+   "message_id": "msg_r13",
+   "session_id": "sess_long",
+   "time_created": 1798500001274,
+   "time_updated": 1798500001274,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r13_1",
+   "message_id": "msg_r13",
+   "session_id": "sess_long",
+   "time_created": 1798500001274,
+   "time_updated": 1798500001274,
+   "data": {
+    "type": "text",
+    "text": "Note 13.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r13_2",
+   "message_id": "msg_r13",
+   "session_id": "sess_long",
+   "time_created": 1798500001274,
+   "time_updated": 1798500001274,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_13",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-13.md"
+     },
+     "output": "1\tThis is note 13.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r14_0",
+   "message_id": "msg_r14",
+   "session_id": "sess_long",
+   "time_created": 1798500001355,
+   "time_updated": 1798500001355,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r14_1",
+   "message_id": "msg_r14",
+   "session_id": "sess_long",
+   "time_created": 1798500001355,
+   "time_updated": 1798500001355,
+   "data": {
+    "type": "text",
+    "text": "Note 14.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r14_2",
+   "message_id": "msg_r14",
+   "session_id": "sess_long",
+   "time_created": 1798500001355,
+   "time_updated": 1798500001355,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_14",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-14.md"
+     },
+     "output": "1\tThis is note 14.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r15_0",
+   "message_id": "msg_r15",
+   "session_id": "sess_long",
+   "time_created": 1798500001436,
+   "time_updated": 1798500001436,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r15_1",
+   "message_id": "msg_r15",
+   "session_id": "sess_long",
+   "time_created": 1798500001436,
+   "time_updated": 1798500001436,
+   "data": {
+    "type": "text",
+    "text": "Note 15.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r15_2",
+   "message_id": "msg_r15",
+   "session_id": "sess_long",
+   "time_created": 1798500001436,
+   "time_updated": 1798500001436,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_15",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-15.md"
+     },
+     "output": "1\tThis is note 15.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r16_0",
+   "message_id": "msg_r16",
+   "session_id": "sess_long",
+   "time_created": 1798500001517,
+   "time_updated": 1798500001517,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r16_1",
+   "message_id": "msg_r16",
+   "session_id": "sess_long",
+   "time_created": 1798500001517,
+   "time_updated": 1798500001517,
+   "data": {
+    "type": "text",
+    "text": "Note 16.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r16_2",
+   "message_id": "msg_r16",
+   "session_id": "sess_long",
+   "time_created": 1798500001517,
+   "time_updated": 1798500001517,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_16",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-16.md"
+     },
+     "output": "1\tThis is note 16.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r17_0",
+   "message_id": "msg_r17",
+   "session_id": "sess_long",
+   "time_created": 1798500001598,
+   "time_updated": 1798500001598,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r17_1",
+   "message_id": "msg_r17",
+   "session_id": "sess_long",
+   "time_created": 1798500001598,
+   "time_updated": 1798500001598,
+   "data": {
+    "type": "text",
+    "text": "Note 17.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r17_2",
+   "message_id": "msg_r17",
+   "session_id": "sess_long",
+   "time_created": 1798500001598,
+   "time_updated": 1798500001598,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_17",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-17.md"
+     },
+     "output": "1\tThis is note 17.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r18_0",
+   "message_id": "msg_r18",
+   "session_id": "sess_long",
+   "time_created": 1798500001679,
+   "time_updated": 1798500001679,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r18_1",
+   "message_id": "msg_r18",
+   "session_id": "sess_long",
+   "time_created": 1798500001679,
+   "time_updated": 1798500001679,
+   "data": {
+    "type": "text",
+    "text": "Note 18.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r18_2",
+   "message_id": "msg_r18",
+   "session_id": "sess_long",
+   "time_created": 1798500001679,
+   "time_updated": 1798500001679,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_18",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-18.md"
+     },
+     "output": "1\tThis is note 18.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r19_0",
+   "message_id": "msg_r19",
+   "session_id": "sess_long",
+   "time_created": 1798500001760,
+   "time_updated": 1798500001760,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r19_1",
+   "message_id": "msg_r19",
+   "session_id": "sess_long",
+   "time_created": 1798500001760,
+   "time_updated": 1798500001760,
+   "data": {
+    "type": "text",
+    "text": "Note 19.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r19_2",
+   "message_id": "msg_r19",
+   "session_id": "sess_long",
+   "time_created": 1798500001760,
+   "time_updated": 1798500001760,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_19",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-19.md"
+     },
+     "output": "1\tThis is note 19.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r20_0",
+   "message_id": "msg_r20",
+   "session_id": "sess_long",
+   "time_created": 1798500001841,
+   "time_updated": 1798500001841,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r20_1",
+   "message_id": "msg_r20",
+   "session_id": "sess_long",
+   "time_created": 1798500001841,
+   "time_updated": 1798500001841,
+   "data": {
+    "type": "text",
+    "text": "Note 20.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r20_2",
+   "message_id": "msg_r20",
+   "session_id": "sess_long",
+   "time_created": 1798500001841,
+   "time_updated": 1798500001841,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_20",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-20.md"
+     },
+     "output": "1\tThis is note 20.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r21_0",
+   "message_id": "msg_r21",
+   "session_id": "sess_long",
+   "time_created": 1798500001922,
+   "time_updated": 1798500001922,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r21_1",
+   "message_id": "msg_r21",
+   "session_id": "sess_long",
+   "time_created": 1798500001922,
+   "time_updated": 1798500001922,
+   "data": {
+    "type": "text",
+    "text": "Note 21.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r21_2",
+   "message_id": "msg_r21",
+   "session_id": "sess_long",
+   "time_created": 1798500001922,
+   "time_updated": 1798500001922,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_21",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-21.md"
+     },
+     "output": "1\tThis is note 21.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r22_0",
+   "message_id": "msg_r22",
+   "session_id": "sess_long",
+   "time_created": 1798500002003,
+   "time_updated": 1798500002003,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r22_1",
+   "message_id": "msg_r22",
+   "session_id": "sess_long",
+   "time_created": 1798500002003,
+   "time_updated": 1798500002003,
+   "data": {
+    "type": "text",
+    "text": "Note 22.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r22_2",
+   "message_id": "msg_r22",
+   "session_id": "sess_long",
+   "time_created": 1798500002003,
+   "time_updated": 1798500002003,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_22",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-22.md"
+     },
+     "output": "1\tThis is note 22.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r23_0",
+   "message_id": "msg_r23",
+   "session_id": "sess_long",
+   "time_created": 1798500002084,
+   "time_updated": 1798500002084,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r23_1",
+   "message_id": "msg_r23",
+   "session_id": "sess_long",
+   "time_created": 1798500002084,
+   "time_updated": 1798500002084,
+   "data": {
+    "type": "text",
+    "text": "Note 23.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r23_2",
+   "message_id": "msg_r23",
+   "session_id": "sess_long",
+   "time_created": 1798500002084,
+   "time_updated": 1798500002084,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_23",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-23.md"
+     },
+     "output": "1\tThis is note 23.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r24_0",
+   "message_id": "msg_r24",
+   "session_id": "sess_long",
+   "time_created": 1798500002165,
+   "time_updated": 1798500002165,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r24_1",
+   "message_id": "msg_r24",
+   "session_id": "sess_long",
+   "time_created": 1798500002165,
+   "time_updated": 1798500002165,
+   "data": {
+    "type": "text",
+    "text": "Note 24.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r24_2",
+   "message_id": "msg_r24",
+   "session_id": "sess_long",
+   "time_created": 1798500002165,
+   "time_updated": 1798500002165,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_24",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-24.md"
+     },
+     "output": "1\tThis is note 24.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r25_0",
+   "message_id": "msg_r25",
+   "session_id": "sess_long",
+   "time_created": 1798500002246,
+   "time_updated": 1798500002246,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r25_1",
+   "message_id": "msg_r25",
+   "session_id": "sess_long",
+   "time_created": 1798500002246,
+   "time_updated": 1798500002246,
+   "data": {
+    "type": "text",
+    "text": "Note 25.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r25_2",
+   "message_id": "msg_r25",
+   "session_id": "sess_long",
+   "time_created": 1798500002246,
+   "time_updated": 1798500002246,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_25",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-25.md"
+     },
+     "output": "1\tThis is note 25.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r26_0",
+   "message_id": "msg_r26",
+   "session_id": "sess_long",
+   "time_created": 1798500002327,
+   "time_updated": 1798500002327,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r26_1",
+   "message_id": "msg_r26",
+   "session_id": "sess_long",
+   "time_created": 1798500002327,
+   "time_updated": 1798500002327,
+   "data": {
+    "type": "text",
+    "text": "Note 26.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r26_2",
+   "message_id": "msg_r26",
+   "session_id": "sess_long",
+   "time_created": 1798500002327,
+   "time_updated": 1798500002327,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_26",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-26.md"
+     },
+     "output": "1\tThis is note 26.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r27_0",
+   "message_id": "msg_r27",
+   "session_id": "sess_long",
+   "time_created": 1798500002408,
+   "time_updated": 1798500002408,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r27_1",
+   "message_id": "msg_r27",
+   "session_id": "sess_long",
+   "time_created": 1798500002408,
+   "time_updated": 1798500002408,
+   "data": {
+    "type": "text",
+    "text": "Note 27.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r27_2",
+   "message_id": "msg_r27",
+   "session_id": "sess_long",
+   "time_created": 1798500002408,
+   "time_updated": 1798500002408,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_27",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-27.md"
+     },
+     "output": "1\tThis is note 27.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r28_0",
+   "message_id": "msg_r28",
+   "session_id": "sess_long",
+   "time_created": 1798500002489,
+   "time_updated": 1798500002489,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r28_1",
+   "message_id": "msg_r28",
+   "session_id": "sess_long",
+   "time_created": 1798500002489,
+   "time_updated": 1798500002489,
+   "data": {
+    "type": "text",
+    "text": "Note 28.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r28_2",
+   "message_id": "msg_r28",
+   "session_id": "sess_long",
+   "time_created": 1798500002489,
+   "time_updated": 1798500002489,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_28",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-28.md"
+     },
+     "output": "1\tThis is note 28.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r29_0",
+   "message_id": "msg_r29",
+   "session_id": "sess_long",
+   "time_created": 1798500002570,
+   "time_updated": 1798500002570,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r29_1",
+   "message_id": "msg_r29",
+   "session_id": "sess_long",
+   "time_created": 1798500002570,
+   "time_updated": 1798500002570,
+   "data": {
+    "type": "text",
+    "text": "Note 29.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r29_2",
+   "message_id": "msg_r29",
+   "session_id": "sess_long",
+   "time_created": 1798500002570,
+   "time_updated": 1798500002570,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_29",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-29.md"
+     },
+     "output": "1\tThis is note 29.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r30_0",
+   "message_id": "msg_r30",
+   "session_id": "sess_long",
+   "time_created": 1798500002651,
+   "time_updated": 1798500002651,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r30_1",
+   "message_id": "msg_r30",
+   "session_id": "sess_long",
+   "time_created": 1798500002651,
+   "time_updated": 1798500002651,
+   "data": {
+    "type": "text",
+    "text": "Note 30.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r30_2",
+   "message_id": "msg_r30",
+   "session_id": "sess_long",
+   "time_created": 1798500002651,
+   "time_updated": 1798500002651,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_30",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-30.md"
+     },
+     "output": "1\tThis is note 30.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r31_0",
+   "message_id": "msg_r31",
+   "session_id": "sess_long",
+   "time_created": 1798500002732,
+   "time_updated": 1798500002732,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r31_1",
+   "message_id": "msg_r31",
+   "session_id": "sess_long",
+   "time_created": 1798500002732,
+   "time_updated": 1798500002732,
+   "data": {
+    "type": "text",
+    "text": "Note 31.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r31_2",
+   "message_id": "msg_r31",
+   "session_id": "sess_long",
+   "time_created": 1798500002732,
+   "time_updated": 1798500002732,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_31",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-31.md"
+     },
+     "output": "1\tThis is note 31.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r32_0",
+   "message_id": "msg_r32",
+   "session_id": "sess_long",
+   "time_created": 1798500002813,
+   "time_updated": 1798500002813,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r32_1",
+   "message_id": "msg_r32",
+   "session_id": "sess_long",
+   "time_created": 1798500002813,
+   "time_updated": 1798500002813,
+   "data": {
+    "type": "text",
+    "text": "Note 32.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r32_2",
+   "message_id": "msg_r32",
+   "session_id": "sess_long",
+   "time_created": 1798500002813,
+   "time_updated": 1798500002813,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_32",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-32.md"
+     },
+     "output": "1\tThis is note 32.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r33_0",
+   "message_id": "msg_r33",
+   "session_id": "sess_long",
+   "time_created": 1798500002894,
+   "time_updated": 1798500002894,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r33_1",
+   "message_id": "msg_r33",
+   "session_id": "sess_long",
+   "time_created": 1798500002894,
+   "time_updated": 1798500002894,
+   "data": {
+    "type": "text",
+    "text": "Note 33.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r33_2",
+   "message_id": "msg_r33",
+   "session_id": "sess_long",
+   "time_created": 1798500002894,
+   "time_updated": 1798500002894,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_33",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-33.md"
+     },
+     "output": "1\tThis is note 33.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r34_0",
+   "message_id": "msg_r34",
+   "session_id": "sess_long",
+   "time_created": 1798500002975,
+   "time_updated": 1798500002975,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r34_1",
+   "message_id": "msg_r34",
+   "session_id": "sess_long",
+   "time_created": 1798500002975,
+   "time_updated": 1798500002975,
+   "data": {
+    "type": "text",
+    "text": "Note 34.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r34_2",
+   "message_id": "msg_r34",
+   "session_id": "sess_long",
+   "time_created": 1798500002975,
+   "time_updated": 1798500002975,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_34",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-34.md"
+     },
+     "output": "1\tThis is note 34.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r35_0",
+   "message_id": "msg_r35",
+   "session_id": "sess_long",
+   "time_created": 1798500003056,
+   "time_updated": 1798500003056,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r35_1",
+   "message_id": "msg_r35",
+   "session_id": "sess_long",
+   "time_created": 1798500003056,
+   "time_updated": 1798500003056,
+   "data": {
+    "type": "text",
+    "text": "Note 35.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r35_2",
+   "message_id": "msg_r35",
+   "session_id": "sess_long",
+   "time_created": 1798500003056,
+   "time_updated": 1798500003056,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_35",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-35.md"
+     },
+     "output": "1\tThis is note 35.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r36_0",
+   "message_id": "msg_r36",
+   "session_id": "sess_long",
+   "time_created": 1798500003137,
+   "time_updated": 1798500003137,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r36_1",
+   "message_id": "msg_r36",
+   "session_id": "sess_long",
+   "time_created": 1798500003137,
+   "time_updated": 1798500003137,
+   "data": {
+    "type": "text",
+    "text": "Note 36.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r36_2",
+   "message_id": "msg_r36",
+   "session_id": "sess_long",
+   "time_created": 1798500003137,
+   "time_updated": 1798500003137,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_36",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-36.md"
+     },
+     "output": "1\tThis is note 36.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r37_0",
+   "message_id": "msg_r37",
+   "session_id": "sess_long",
+   "time_created": 1798500003218,
+   "time_updated": 1798500003218,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r37_1",
+   "message_id": "msg_r37",
+   "session_id": "sess_long",
+   "time_created": 1798500003218,
+   "time_updated": 1798500003218,
+   "data": {
+    "type": "text",
+    "text": "Note 37.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r37_2",
+   "message_id": "msg_r37",
+   "session_id": "sess_long",
+   "time_created": 1798500003218,
+   "time_updated": 1798500003218,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_37",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-37.md"
+     },
+     "output": "1\tThis is note 37.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r38_0",
+   "message_id": "msg_r38",
+   "session_id": "sess_long",
+   "time_created": 1798500003299,
+   "time_updated": 1798500003299,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r38_1",
+   "message_id": "msg_r38",
+   "session_id": "sess_long",
+   "time_created": 1798500003299,
+   "time_updated": 1798500003299,
+   "data": {
+    "type": "text",
+    "text": "Note 38.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r38_2",
+   "message_id": "msg_r38",
+   "session_id": "sess_long",
+   "time_created": 1798500003299,
+   "time_updated": 1798500003299,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_38",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-38.md"
+     },
+     "output": "1\tThis is note 38.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r39_0",
+   "message_id": "msg_r39",
+   "session_id": "sess_long",
+   "time_created": 1798500003380,
+   "time_updated": 1798500003380,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r39_1",
+   "message_id": "msg_r39",
+   "session_id": "sess_long",
+   "time_created": 1798500003380,
+   "time_updated": 1798500003380,
+   "data": {
+    "type": "text",
+    "text": "Note 39.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r39_2",
+   "message_id": "msg_r39",
+   "session_id": "sess_long",
+   "time_created": 1798500003380,
+   "time_updated": 1798500003380,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_39",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-39.md"
+     },
+     "output": "1\tThis is note 39.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r40_0",
+   "message_id": "msg_r40",
+   "session_id": "sess_long",
+   "time_created": 1798500003461,
+   "time_updated": 1798500003461,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r40_1",
+   "message_id": "msg_r40",
+   "session_id": "sess_long",
+   "time_created": 1798500003461,
+   "time_updated": 1798500003461,
+   "data": {
+    "type": "text",
+    "text": "Note 40.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r40_2",
+   "message_id": "msg_r40",
+   "session_id": "sess_long",
+   "time_created": 1798500003461,
+   "time_updated": 1798500003461,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_40",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-40.md"
+     },
+     "output": "1\tThis is note 40.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r41_0",
+   "message_id": "msg_r41",
+   "session_id": "sess_long",
+   "time_created": 1798500003582,
+   "time_updated": 1798500003582,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r41_1",
+   "message_id": "msg_r41",
+   "session_id": "sess_long",
+   "time_created": 1798500003582,
+   "time_updated": 1798500003582,
+   "data": {
+    "type": "text",
+    "text": "Note 41.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r41_2",
+   "message_id": "msg_r41",
+   "session_id": "sess_long",
+   "time_created": 1798500003582,
+   "time_updated": 1798500003582,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_41",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-41.md"
+     },
+     "output": "1\tThis is note 41.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r42_0",
+   "message_id": "msg_r42",
+   "session_id": "sess_long",
+   "time_created": 1798500003683,
+   "time_updated": 1798500003683,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r42_1",
+   "message_id": "msg_r42",
+   "session_id": "sess_long",
+   "time_created": 1798500003683,
+   "time_updated": 1798500003683,
+   "data": {
+    "type": "text",
+    "text": "Note 42.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r42_2",
+   "message_id": "msg_r42",
+   "session_id": "sess_long",
+   "time_created": 1798500003683,
+   "time_updated": 1798500003683,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_42",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-42.md"
+     },
+     "output": "1\tThis is note 42.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r43_0",
+   "message_id": "msg_r43",
+   "session_id": "sess_long",
+   "time_created": 1798500003784,
+   "time_updated": 1798500003784,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r43_1",
+   "message_id": "msg_r43",
+   "session_id": "sess_long",
+   "time_created": 1798500003784,
+   "time_updated": 1798500003784,
+   "data": {
+    "type": "text",
+    "text": "Note 43.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r43_2",
+   "message_id": "msg_r43",
+   "session_id": "sess_long",
+   "time_created": 1798500003784,
+   "time_updated": 1798500003784,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_43",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-43.md"
+     },
+     "output": "1\tThis is note 43.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r44_0",
+   "message_id": "msg_r44",
+   "session_id": "sess_long",
+   "time_created": 1798500003885,
+   "time_updated": 1798500003885,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r44_1",
+   "message_id": "msg_r44",
+   "session_id": "sess_long",
+   "time_created": 1798500003885,
+   "time_updated": 1798500003885,
+   "data": {
+    "type": "text",
+    "text": "Note 44.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r44_2",
+   "message_id": "msg_r44",
+   "session_id": "sess_long",
+   "time_created": 1798500003885,
+   "time_updated": 1798500003885,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_44",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-44.md"
+     },
+     "output": "1\tThis is note 44.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_r45_0",
+   "message_id": "msg_r45",
+   "session_id": "sess_long",
+   "time_created": 1798500003986,
+   "time_updated": 1798500003986,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_r45_1",
+   "message_id": "msg_r45",
+   "session_id": "sess_long",
+   "time_created": 1798500003986,
+   "time_updated": 1798500003986,
+   "data": {
+    "type": "text",
+    "text": "Note 45.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_r45_2",
+   "message_id": "msg_r45",
+   "session_id": "sess_long",
+   "time_created": 1798500003986,
+   "time_updated": 1798500003986,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_45",
+    "blockIndex": 0,
+    "tool": "Read",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "file_path": "/NDLIVE/ws/long/note-45.md"
+     },
+     "output": "1\tThis is note 45.",
+     "title": "Read"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_last_0",
+   "message_id": "msg_last",
+   "session_id": "sess_long",
+   "time_created": 1798500004067,
+   "time_updated": 1798500004067,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_last_1",
+   "message_id": "msg_last",
+   "session_id": "sess_long",
+   "time_created": 1798500004067,
+   "time_updated": 1798500004067,
+   "data": {
+    "type": "text",
+    "text": "That is all.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  }
+ ],
+ "session_input": [],
+ "session_entry": []
+}

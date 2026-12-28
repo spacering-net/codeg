@@ -9,6 +9,7 @@ use codeg_protocol::agent::ReadinessFix;
 use serde_json::json;
 
 use super::*;
+use crate::models::agent::AgentType;
 use crate::runtime_store::detect::parse_login_shell_path;
 use crate::runtime_store::install::{decide_upgrade, UpgradeFacts};
 use crate::runtime_store::shim::{
@@ -688,10 +689,11 @@ fn an_agent_has_a_cli_when_the_catalog_calls_it_native() {
             "{cli}"
         );
     }
+    // ZCode's comes with its app: Codeg installs none.
     for record in crate::agents::catalog::all() {
         assert_eq!(
             Cli::from_agent_type(record.kind).is_some(),
-            record.protocol.is_native(),
+            record.protocol.is_native() && record.kind != AgentType::ZCode,
             "{:?}",
             record.kind
         );

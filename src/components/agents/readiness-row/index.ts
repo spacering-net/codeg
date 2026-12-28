@@ -5,6 +5,7 @@ export {
   readinessFixLabel,
   readinessSourceText,
   readinessStatusText,
+  tooOldText,
   type ReadinessRowProps,
   type RowAction,
 } from "./readiness-row"

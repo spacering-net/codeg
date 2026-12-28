@@ -515,12 +515,11 @@ async fn set_default_model(db: &AppDatabase, id: &AgentInstanceId, model: Option
 }
 
 /// The variables that put `kind`'s own folder, and the config it reads, into
-/// `dir`.
+/// `dir`; none for ZCode, which has no variable for it.
 fn own_folder(kind: AgentType, dir: &str) -> Vec<(&'static str, String)> {
-    let var = catalog::record(kind)
-        .and_then(|record| record.instance_home_var())
-        .unwrap();
-    let mut env = vec![(var, dir.to_owned())];
+    let var = catalog::record(kind).and_then(|record| record.instance_home_var());
+    assert!(var.is_some() || kind == AgentType::ZCode, "{kind}");
+    let mut env: Vec<_> = var.map(|var| (var, dir.to_owned())).into_iter().collect();
     if kind == AgentType::OpenCode {
         env.push(("XDG_CONFIG_HOME", dir.to_owned()));
     }
@@ -2314,7 +2313,7 @@ fn a_later_root_follows_its_own_variable_else_sits_under_the_home() {
 
 /// The agents a model provider can be a source of, with the variable its key
 /// goes over in. A star stands for what is the provider's own in its id.
-const KEY_VARS: [(AgentType, &str); 11] = [
+const KEY_VARS: [(AgentType, &str); 12] = [
     (AgentType::ClaudeCode, "ANTHROPIC_AUTH_TOKEN"),
     (AgentType::Codex, CODEX_PROVIDER_KEY_VAR),
     (AgentType::Gemini, "GEMINI_API_KEY"),
@@ -2326,6 +2325,7 @@ const KEY_VARS: [(AgentType, &str); 11] = [
     (AgentType::Cline, "CLINE_API_KEY"),
     (AgentType::Grok, "CODEG_GROK_*_KEY"),
     (AgentType::Copilot, "COPILOT_PROVIDER_API_KEY"),
+    (AgentType::ZCode, crate::drivers::zcode::account::KEY_VAR),
 ];
 
 /// The key `launch` brings under `key_var`, one of [`KEY_VARS`].

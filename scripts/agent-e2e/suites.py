@@ -200,6 +200,8 @@ def accounts(r):
         another_key(r, conv, c)
     if r.agent == "open_code":
         return opencode_settings(r, conv, c)
+    if r.agent == "zcode":
+        return zcode_settings(r, conv, c)
     if r.agent == "codex":
         c = shared_history(r, conv, c)
 
@@ -283,6 +285,21 @@ def opencode_settings(r, conv, c):
     reaches(r, d, other, "let in", "sk-one", "until the settings let it again", 3)
     move(r, conv, r.source, c)
     reaches(r, c, conv, "again", "sk-one", "and so does the switch", 13)
+
+
+def zcode_settings(r, conv, c):
+    """The provider that the user added in ZCode's app: a conversation on one of
+    Codeg's has nothing to do with it, and can go on with it."""
+    keys = {x["key"] for x in r.asked_since(0)}
+    r.check(keys == {"sk-one", "sk-two"}, "nothing went to the app's own provider, titles included", keys)
+    mark = len(r.llm_log())
+    move(r, conv, r.agent, c)
+    reaches(r, c, conv, "own", "sk-mine", "it goes on with the settings of the app", 7)
+    only(r, mark, r.agent, "and with nothing else")
+    mark = len(r.llm_log())
+    move(r, conv, r.source, c)
+    reaches(r, c, conv, "again", "sk-one", "and back on the first source", 9)
+    only(r, mark, r.source, "and there alone")
 
 
 def shared_history(r, conv, c):
@@ -376,6 +393,25 @@ def trouble(r):
             # Leaves no OpenCode but the one it is about.
             downloaded_before,
         ],
+        "zcode": [
+            frozen,
+            background_command,
+            agent_comes_back,
+            agent_stopped,
+            command_comes_back,
+            said_meanwhile,
+            refused_resume,
+            hands_over,
+            deleted,
+            rewound,
+            forked,
+            goal_stopped,
+            quit_app,
+            quit_behind_a_turn,
+            killed_app,
+            # Leaves the hook where it is.
+            slow_hook,
+        ],
     }
     if WINDOWS:
         # Nothing can be frozen there, and whether Claude ends a command it
@@ -417,7 +453,9 @@ def frozen(r):
     old = freeze_and_stop(r, c, conv, "and in a later one")
     r.turn(c, conv, "SAY after the hang", "and the next message is answered")
     got = r.llm_log("after the hang")
-    r.check(got and got[-1]["messages"] > 3, "with the old context", got[-1:])
+    # A message that was cut off and the next one are one to ZCode's model.
+    before = 2 if r.agent == "zcode" else 3
+    r.check(got and got[-1]["messages"] > before, "with the old context", got[-1:])
     r.check(until(lambda: not alive(old), 10), "the frozen process is gone", alive(old))
     r.check(len(r.notices(c, "agent_restarted")) == 2, "the transcript says so", r.items(c, "notice"))
     r.must("acp_disconnect", {"connectionId": c})
@@ -530,8 +568,9 @@ def agent_comes_back(r):
     if task:
         status = task_ends(r, c, task["task_id"], 30)
         r.check(status == "completed", "it ends by itself", status)
-    done = lambda: card().get("status") == "completed" and card().get("duration_ms", 0) >= 4000
-    r.check(until(done, 5), "its card says how long it took", card())
+    least = 0 if r.agent == "zcode" else 4000  # which doesn't tell
+    done = lambda: card().get("status") == "completed" and card().get("duration_ms", 0) >= least
+    r.check(until(done, 5), "its card says so, and how long it took", card())
     woken = r.settled(c, 2, 30)
     r.check(woken and woken["stop_reason"] == "end_turn", "its end starts a turn", r.snap(c)["turns"])
     said = [i.get("text") for i in r.items(c, "assistant_text")]
@@ -610,8 +649,8 @@ def agents_command(r):
 
 
 def agent_stopped(r):
-    """One left at work can be stopped. That starts nothing, but OpenCode
-    tells its agent, which says something to it once."""
+    """One left at work can be stopped. That starts nothing, but OpenCode and
+    ZCode tell their agent, which says something to it once."""
     conv = r.new()
     c, _ = r.connect(conv)
     r.turn(c, conv, "AGENT SLOW 90", "a turn leaves an agent at work", answering=True)
@@ -623,7 +662,7 @@ def agent_stopped(r):
     status = task_ends(r, c, task["task_id"])
     r.check(status == "cancelled", "and shows as stopped", status)
     time.sleep(3)
-    turns, told = r.snap(c)["turns"], 2 if r.agent == "open_code" else 1
+    turns, told = r.snap(c)["turns"], 2 if r.agent in ("open_code", "zcode") else 1
     over = len(turns) == told and all(t.get("stop_reason") for t in turns)
     r.check(over, "which starts no work", turns)
     r.turn(c, conv, "SAY goes on", "and the conversation goes on")
@@ -722,8 +761,8 @@ def refused_resume(r):
     r.must("acp_disconnect", {"connectionId": c})
     time.sleep(1)
     moved = 0
-    # OpenCode has all its sessions in one database.
-    name = "opencode.db*" if r.agent == "open_code" else f"*{session}*"
+    # Two of them have all their sessions in one database.
+    name = {"open_code": "opencode.db*", "zcode": "db.sqlite*"}.get(r.agent, f"*{session}*")
     for f in list(r.home.rglob(name)):
         if f.exists():
             shutil.move(str(f), str(r.root / "tmp" / f"{moved}-{f.name}"))
@@ -761,12 +800,17 @@ def rewound(r):
     try:
         conv = r.new()
         c, _ = r.connect(conv)
-        note = r.ws / "note.txt"
+        note, kept = r.ws / "note.txt", r.ws / "kept.txt"
+        # What a command did to a file, ZCode doesn't know. Its own tool writes
+        # over none that changed since it did.
+        writes = "WRITE {1} {0}" if r.agent == "zcode" else "RUN echo {0} > {1}"
 
         def edited(word, files):
             last = r.items(c, "user_message")[-1]
             text = "".join(b.get("text") or "" for b in last["content"])
-            n, size = len(r.snap(c)["turns"]), r.asked_since(0)[-1]["messages"]
+            n = len(r.snap(c)["turns"])
+            # Without tools it is a title.
+            size = [x["messages"] for x in r.asked_since(0) if x["tools"]][-1]
             r.prompt(c, conv, "SAY " + word, rewind={"itemId": item_id(last), "text": text, "restoreFiles": files})
             until(lambda: word in json.dumps(r.items(c, "assistant_text")), 30)
             end = r.settled(c, n)
@@ -777,13 +821,13 @@ def rewound(r):
             r.check(got and got[-1]["messages"] < size, "for the model, too", [size, got[-1:]])
 
         for word in ("one", "two"):
-            r.turn(c, conv, f"RUN echo {word} > {note}", f"the agent writes {word}", answering=True)
+            r.turn(c, conv, writes.format(word, note), f"the agent writes {word}", answering=True)
         r.check(r.must("acp_get_session_snapshot", {"connectionId": c}).get("rewind_files"), "files can be put back")
         edited("put back", True)
         r.check(note.read_text() == "one\n", "the file is as it was before it", note.read_text())
-        r.turn(c, conv, f"RUN echo three > {note}", "the agent writes three", answering=True)
+        r.turn(c, conv, writes.format("three", kept), "the agent writes three", answering=True)
         edited("left alone", False)
-        r.check(note.read_text() == "three\n", "the file stays unless that is asked for", note.read_text())
+        r.check(kept.read_text() == "three\n", "the file stays unless that is asked for", kept.read_text())
         same_in_history(r, c, conv)
         r.must("acp_disconnect", {"connectionId": c})
     finally:
@@ -844,6 +888,51 @@ def goal_survives(r):
     same_in_history(r, c, conv)
     for x in (c, d):
         r.must("acp_disconnect", {"connectionId": x})
+
+
+def goal_stopped(r):
+    """A stop pauses ZCode's goal, which goes on when it is resumed. Its card
+    says both."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    steps = lambda: [
+        json.loads(i["output"])["goal"]["status"] for i in r.items(c, "tool_call") if i["name"] == "update_goal"
+    ]
+    r.prompt(c, conv, "/goal SLOW 30")
+    going = until(lambda: "w1 " in json.dumps(r.items(c, "assistant_text")), 30)
+    if not r.check(going, "a goal is worked on", [brief(i) for i in r.snap(c)["items"]]):
+        return
+    # The first one only sets it.
+    n = len(r.snap(c)["turns"])
+    r.must("acp_cancel", {"connectionId": c})
+    end = r.settled(c, n, 15)
+    r.check(end and end["stop_reason"] == "cancelled", "stop ends the turn", end)
+    r.check(until(lambda: steps()[-1:] == ["paused"], 10), "its card says that it is paused", steps())
+    time.sleep(3)
+    r.check(len(r.snap(c)["turns"]) == n, "and it stays so", r.snap(c)["turns"])
+    r.must("acp_goal_control", {"connectionId": c, "action": "resume"})
+    end = r.settled(c, n + 1, 60)
+    r.check(end and end["stop_reason"] == "end_turn", "resumed, it goes on", end)
+    r.check(until(lambda: steps()[-1:] == ["complete"], 10), "until it is reached", steps())
+    same_in_history(r, c, conv)
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def said_meanwhile(r):
+    """A message sent during a turn is answered in it."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    n = r.streaming(c, conv, total=8)
+    status, said = r.api("submit_session_feedback", {"connectionId": c, "text": "SAY by the way"})
+    r.check(status == 200 and said.get("kind") == "submitted", "a message goes into the running turn", said)
+    end = r.settled(c, n)
+    r.check(end and end["stop_reason"] == "end_turn", "which goes on to its end", end)
+    answers = lambda: "by the way" in json.dumps(r.items(c, "assistant_text"))
+    r.check(until(answers, 20) and len(r.snap(c)["turns"]) == n, "with the answer", r.snap(c)["turns"])
+    asked = r.llm_log("by the way")
+    r.check(len(asked) == 1, "once", asked)
+    same_in_history(r, c, conv)
+    r.must("acp_disconnect", {"connectionId": c})
 
 
 def offers_to_continue(r, conv, how):
@@ -919,6 +1008,26 @@ def killed_app(r):
     r.must("acp_disconnect", {"connectionId": c})
 
 
+def slow_hook(r):
+    """What the user has ZCode run as a conversation begins takes a while: the
+    first message has no turn until that is done."""
+    told = r.root / "hook"
+    hook = {"type": "command", "command": f"sleep 4; touch {shlex.quote(str(told))}"}
+    settings = r.home / ".zcode/cli/config.json"
+    now = json.loads(settings.read_text()) if settings.exists() else {}
+    now["hooks"] = {"enabled": True, "events": {"SessionStart": [{"hooks": [hook]}]}}
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(now))
+    r.restart()
+    r.wait_ready(r.source)
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.check(not told.exists(), "the hook hasn't run yet")
+    r.turn(c, conv, "SAY waited", "the first message waits for a hook that takes its time")
+    r.check(told.exists(), "which has run")
+    r.must("acp_disconnect", {"connectionId": c})
+
+
 def downloaded_before(r):
     """The first start after an update: the only OpenCode there is is the one
     Codeg downloaded while it ran it over ACP."""
@@ -970,8 +1079,14 @@ def sources(r):
         # Claude Code tries a refused key again for minutes by itself.
         "codex": [refused_key, *common],
         "pi": [pi_provider, pi_built_in, pi_fork, one_shot],
-        # What OpenCode's own settings name is a part of `accounts`.
+        # What the own settings of these two name is a part of `accounts`.
         "open_code": [refused_key, one_shot, *[x for x in common if x is not terminal_settings]],
+        # It never says when a limit resets.
+        "zcode": [
+            refused_key,
+            one_shot,
+            *[x for x in common if x not in (terminal_settings, waits_over_a_restart)],
+        ],
     }
     r.setup()
     r.second = r.add_provider("second", "sk-two")

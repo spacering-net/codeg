@@ -535,7 +535,6 @@ mod tests {
         assert!(Trae.handshake_flag(HandshakeFlag::ReadsOwnMcpConfig, AgentType::Trae, None));
         assert!(!Trae.handshake_flag(HandshakeFlag::NoWireMcp, AgentType::Trae, None));
         assert!(Trae.selector_flag(SelectorFlag::CapturesLoadModels));
-        assert!(!Trae.selector_flag(SelectorFlag::ModeAlsoViaSetMode));
     }
 
     #[test]

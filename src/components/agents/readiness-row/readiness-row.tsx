@@ -104,6 +104,16 @@ export function readinessSourceText(
     : null
 }
 
+/** That it is too old, and what it takes. */
+export function tooOldText(
+  t: ReadinessT,
+  { version, min_version: min, min_app_version: app }: ReadinessSnapshot
+): string {
+  if (app) return t("status.tooOldApp", { app })
+  if (version && min) return t("status.tooOldNeeds", { version, min })
+  return version ? t("status.tooOld", { version }) : t("status.tooOldNoVersion")
+}
+
 /** How it stands, in words. */
 export function readinessStatusText(
   t: ReadinessT,
@@ -130,15 +140,7 @@ export function readinessStatusText(
     case "needs_sign_in":
       return t("status.needsSignIn")
     case "too_old":
-      if (snapshot.version && snapshot.min_version) {
-        return t("status.tooOldNeeds", {
-          version: snapshot.version,
-          min: snapshot.min_version,
-        })
-      }
-      return snapshot.version
-        ? t("status.tooOld", { version: snapshot.version })
-        : t("status.tooOldNoVersion")
+      return tooOldText(t, snapshot)
     case "needs_runtime":
       return t("status.needsRuntime", { runtime: missingRuntime(snapshot) })
     case "not_installed":

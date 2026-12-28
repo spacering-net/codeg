@@ -54,6 +54,7 @@ describe("provider binding table", () => {
         "cline",
         "grok",
         "copilot",
+        "zcode",
       ].every(acceptsProvider)
     ).toBe(true)
     expect(["minimax_code", "cursor", "custom:x"].some(acceptsProvider)).toBe(
@@ -68,6 +69,7 @@ describe("provider binding table", () => {
       "cline",
       "grok",
       "copilot",
+      "zcode",
     ])
     expect(agentsTalking("gemini")).toEqual([
       "gemini",
@@ -84,6 +86,7 @@ describe("provider binding table", () => {
       "cline",
       "grok",
       "copilot",
+      "zcode",
     ])
   })
 

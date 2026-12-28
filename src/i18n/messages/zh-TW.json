@@ -1458,10 +1458,6 @@
       "latest": "已是最新版本。",
       "unreviewedAvailable": "有未經審查的較新版本。"
     },
-    "adapter": {
-      "label": "轉接器",
-      "learnMore": "了解詳情"
-    },
     "cline": {
       "configDescription": "Cline API 供應商和憑證，儲存到 ~/.cline/data/。",
       "signInGroup": "使用 Cline 帳號登入",
@@ -1586,8 +1582,7 @@
     "customAgentRemoveConfirm": "確定移除 {name}？既有會話會保留，但該智慧體將無法再啟動。",
     "customAgentRemoved": "已移除 {name}",
     "zcode": {
-      "adapterInfo": "Codeg 透過 {adapterPackage} 橋接 ACP。請先安裝並登入官方 ZCode；橋接器使用其執行環境與現有設定。",
-      "runtimeHint": "請先安裝並登入官方 ZCode，Codeg 僅安裝 ACP 橋接器。偵測失敗時，用 ZCODE_BIN 指定 CLI、ZCODE_NODE 指定 Node.js。"
+      "runtimeHint": "Codeg 執行 ZCode 應用程式內附的 CLI。找不到時，用 ZCODE_BIN 指定 CLI、ZCODE_NODE 指定 Node.js。"
     },
     "list": {
       "columns": {
@@ -3428,8 +3423,7 @@
           "missingConfig": "無法讀取目前 Agent 設定。",
           "disabled": "{agent} 已在 Agents 管理中停用，請先啟用後再連線。",
           "unavailable": "{agent} 目前平台不可用。",
-          "sdkMissing": "{agent} 尚未安裝",
-          "adapterMissing": "{agent} 的 ACP 轉接器尚未安裝"
+          "sdkMissing": "{agent} 尚未安裝"
         },
         "backendErrors": {
           "initializeTimeout": "{agent} 連線交握逾時（60 秒未回應），請前往設定頁面檢查智能體與網路設定。",
@@ -3641,8 +3635,7 @@
         "prepareSessionFailed": "無法準備聊天工作階段，請重試。",
         "createConversationFailed": "無法建立會話，請重試。",
         "askAnythingPlaceholder": "請開始輸入...",
-        "agentNotInstalled": "{agent} 尚未安裝 · 點擊前往 Agents 設定安裝",
-        "agentAdapterNotInstalled": "{agent} 的 ACP 轉接器尚未安裝（與你本機的 CLI 無關）· 點擊前往 Agents 設定安裝"
+        "agentNotInstalled": "{agent} 尚未安裝 · 點擊前往 Agents 設定安裝"
       },
       "welcomePanel": {
         "greeting": "準備<highlight>做些什麼</highlight>呢？",
@@ -7558,9 +7551,7 @@
       "homebrew_bin_not_on_path": "安裝在 Homebrew 的 bin 目錄下，但它不在應用程式的 PATH 上（Apple Silicon keg 拆分）。",
       "terminal_only_path": "此命令在你的終端機能解析，但在應用程式中不能——這是 GUI PATH 差異。請從終端機啟動應用程式，或在智能體設定中重新安裝。",
       "npm_prefix_timeout": "npm prefix -g 太慢（超過 1.5 秒），已略過回退偵測。請重新啟動應用程式後再試。",
-      "node_too_old": "目前 Node.js 版本低於此智能體的要求。請升級 Node.js。",
-      "adapter_missing_native_present": "你本機的 {agent} CLI 確實安裝了，但 Codeg 啟動的是另一個 ACP 轉接器套件，而它還沒安裝。到「智能體設定」中安裝即可 —— 它不會動到你的 CLI，登入狀態也是共用的。",
-      "adapter_missing": "Codeg 為 {agent} 啟動的是獨立的 ACP 轉接器套件，目前尚未安裝。請到「智能體設定」中安裝 —— 只安裝廠商 CLI 是不夠的。"
+      "node_too_old": "目前 Node.js 版本低於此智能體的要求。請升級 Node.js。"
     }
   },
   "TokenUsage": {
@@ -15163,7 +15154,8 @@
       "unknown": "無法啟動",
       "downloading": "正在下載… {done} / {total} MB",
       "downloadingSoFar": "正在下載… {done} MB",
-      "retrying": "連線中斷，正在重試…"
+      "retrying": "連線中斷，正在重試…",
+      "tooOldApp": "需要 {app} 以上版本的應用程式，開啟後它會自動更新"
     },
     "auth": {
       "signedIn": "已登入",

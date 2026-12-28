@@ -125,8 +125,8 @@ pub(crate) async fn set_session_model<A: AgentRequests + ?Sized>(
 }
 
 /// Switch the mode with the standard `session/set_mode`, the request alone:
-/// Kiro's agent config, Hermes' edit-approval mode, or the first half of
-/// ZCode's. The caller keeps the selectors and the session's mode up to date.
+/// Kiro's agent config, or Hermes' edit-approval mode. The caller keeps the
+/// selectors and the session's mode up to date.
 pub(crate) async fn set_session_mode<A: AgentRequests + ?Sized>(
     agent: &A,
     session_id: &str,

@@ -1196,6 +1196,30 @@ fn snapshot_reports_source_versions_and_update_command() {
     assert_eq!(snapshot.version.as_deref(), Some("0.0.1"));
 }
 
+/// The CLI inside an app is one its user can only update with the app.
+#[test]
+fn an_app_that_is_too_old_is_there_and_says_which_one_it_takes() {
+    let program = "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs";
+    let zcode = |version: &str| Case {
+        instance: AgentInstanceId::default_for(AgentType::ZCode),
+        ..case(
+            "ZCode",
+            Some(Detected {
+                managed_available: false,
+                ..installed(program, version, mine(program))
+            }),
+        )
+    };
+    let old = run_case(&zcode("0.17.0"), &StaticCompat::default());
+    assert_eq!(blocked_on(&old), Some(BlockReason::TooOld));
+    assert_eq!(old.fix, Some(ReadinessFix::UpdateMine));
+    assert_eq!(old.version.as_deref(), Some("0.17.0"));
+    assert_eq!(old.min_version.as_deref(), Some("0.18.4"));
+    assert_eq!(old.min_app_version.as_deref(), Some("4.2.1"));
+    let oldest = run_case(&zcode("0.18.4"), &StaticCompat::default());
+    assert_eq!(oldest.launch, LaunchState::Ready);
+}
+
 // ---------------------------------------------------------------------------
 // Detection mapping (natives through B6's shapes, ACP through the probes')
 // ---------------------------------------------------------------------------

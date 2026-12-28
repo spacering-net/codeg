@@ -16,7 +16,7 @@ use std::path::Path;
 use codeg_history::parsers::{
     claude::ClaudeParser, cline::ClineParser, codex::CodexParser, gemini::GeminiParser,
     hermes::HermesParser, kimi_code::KimiCodeParser, kiro::KiroParser, openclaw::OpenClawParser,
-    opencode::OpenCodeParser, AgentParser,
+    opencode::OpenCodeParser, zcode::ZCodeParser, AgentParser,
 };
 use insta::assert_json_snapshot;
 use serde_json::json;
@@ -2033,6 +2033,93 @@ fn kiro_minimal_session_snapshot() {
         ".**.ended_at" => "[ts]",
     });
     assert_json_snapshot!("kiro_detail", detail, {
+        ".**.started_at" => "[ts]",
+        ".**.ended_at" => "[ts]",
+        ".**.timestamp" => "[ts]",
+        ".**.completed_at" => "[ts]",
+    });
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// ZCode
+// ────────────────────────────────────────────────────────────────────────────
+
+/// One turn, in the tables and the shapes ZCode 4.2.1 writes: a prompt, a command
+/// and what ZCode says of it.
+#[test]
+fn zcode_minimal_session_snapshot() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let base = temp.path().to_path_buf();
+    let session_id = "sess_001";
+    fs::create_dir_all(base.join("cli/db")).expect("create the folder");
+    let db = rusqlite::Connection::open(base.join("cli/db/db.sqlite")).expect("open sqlite");
+    db.execute_batch(
+        "CREATE TABLE session (id text primary key, parent_id text, directory text not null, \
+         title text not null, revert text, time_created integer not null, \
+         time_updated integer not null, task_type text not null, time_deleted integer);
+         CREATE TABLE message (id text primary key, session_id text not null, \
+         time_created integer not null, data text not null, sequence integer);
+         CREATE TABLE part (id text primary key, message_id text not null, \
+         session_id text not null, time_created integer not null, data text not null, \
+         sequence integer);
+         CREATE TABLE session_entry (id text primary key, session_id text not null, \
+         type text not null, time_created integer not null, data text not null);
+         INSERT INTO session VALUES ('sess_001', NULL, '/tmp/demo', 'ZCode demo session', NULL, \
+         1772020800000, 1772020804000, 'interactive', NULL);",
+    )
+    .expect("create the tables");
+
+    let tokens = json!({ "input": 12, "output": 15, "cache": { "read": 0, "write": 0 } });
+    let reply = |created: i64, completed: i64| {
+        json!({
+            "role": "assistant", "modelId": "glm-5", "tokens": tokens,
+            "time": { "created": created, "completed": completed },
+            "semantics": { "origin": "agent_runtime", "uiVisibility": "visible" },
+        })
+    };
+    let prompt = json!({
+        "role": "user",
+        "semantics": { "origin": "real_user", "uiVisibility": "visible" },
+    });
+    let command = json!({
+        "type": "tool", "callID": "call_1", "tool": "Bash", "metadata": {},
+        "state": {
+            "status": "completed", "input": { "command": "ls" }, "output": "a.txt",
+        },
+    });
+    let t0: i64 = 1_772_020_800_000;
+    let messages = [
+        ("msg_1", t0, prompt, json!({ "type": "text", "text": "what is here" })),
+        ("msg_2", t0 + 1_000, reply(t0 + 1_000, t0 + 2_000), command),
+        (
+            "msg_3",
+            t0 + 2_000,
+            reply(t0 + 2_000, t0 + 3_500),
+            json!({ "type": "text", "text": "One file." }),
+        ),
+    ];
+    for (sequence, (id, created, data, part)) in messages.into_iter().enumerate() {
+        db.execute(
+            "INSERT INTO message VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![id, session_id, created, data.to_string(), sequence as i64],
+        )
+        .expect("insert message");
+        db.execute(
+            "INSERT INTO part VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            rusqlite::params![format!("part_{id}"), id, session_id, created, part.to_string()],
+        )
+        .expect("insert part");
+    }
+
+    let parser = ZCodeParser::with_base_dir(base);
+    let summaries = parser.list_conversations().expect("list zcode");
+    let detail = parser.get_conversation(session_id).expect("detail zcode");
+
+    assert_json_snapshot!("zcode_list", summaries, {
+        ".**.started_at" => "[ts]",
+        ".**.ended_at" => "[ts]",
+    });
+    assert_json_snapshot!("zcode_detail", detail, {
         ".**.started_at" => "[ts]",
         ".**.ended_at" => "[ts]",
         ".**.timestamp" => "[ts]",

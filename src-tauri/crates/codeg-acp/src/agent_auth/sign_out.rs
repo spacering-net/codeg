@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use codeg_protocol::agent::ResolvedLaunch;
 
-use super::terminal::{login_instance_args, login_program};
+use super::terminal::login_instance_args;
 use crate::agents::catalog::{self, AgentRecord};
 use crate::agents::shadow_home;
 
@@ -56,9 +56,7 @@ fn catalog_home<'a>(
 }
 
 async fn run_command(record: &AgentRecord, launch: &ResolvedLaunch) -> Result<(), String> {
-    let program =
-        login_program(record, &launch.program).unwrap_or_else(|| launch.program.clone());
-    let mut command = crate::process::tokio_command(&program);
+    let mut command = crate::process::tokio_command(&launch.program);
     command
         .args(logout_args(record))
         .args(login_instance_args(record, &launch.args));
@@ -70,7 +68,7 @@ async fn run_command(record: &AgentRecord, launch: &ResolvedLaunch) -> Result<()
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let shown = program.display();
+    let shown = launch.program.display();
     match tokio::time::timeout(LIMIT, command.status()).await {
         Ok(Ok(status)) if status.success() => Ok(()),
         Ok(Ok(status)) => Err(format!("{shown} could not sign out ({status})")),

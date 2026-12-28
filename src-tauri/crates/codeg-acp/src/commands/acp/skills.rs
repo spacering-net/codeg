@@ -298,8 +298,7 @@ pub fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSpec> {
             project_rel_dirs: vec![".commandcode/skills", ".agents/skills"],
         }),
         // The skills a ZCode session can use are the ones the official ZCode
-        // runtime (`zcode app-server`, which the bridge spawns) loads — not the
-        // bridge's own `$name` command list. The runtime's roots are
+        // runtime (`zcode app-server`) loads. Its roots are
         // `resolveDefaultSkillRoots` in apps/zcode-cli/packages/adapters/src/
         // skills/roots.ts (read at the 0.16.9 and 0.17.0 sources): user
         // `<os home>/.zcode/skills` then `<os home>/.agents/skills`, and for
@@ -310,24 +309,16 @@ pub fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSpec> {
         //
         // The OS home is what Node's `os.homedir()` answers, which on Windows
         // is `USERPROFILE`, not the profile folder `dirs::home_dir()` asks the
-        // OS for ([`inherited_node_home_dir`]). It is never `ZCODE_HOME`: no
-        // runtime caller passes a home directory to that function, and the
-        // bridge hands `ZCODE_HOME` to the runtime only as its data root
-        // (`ZCODE_DATA_BASE_DIR`, and only when the path ends in `.zcode`),
-        // which the skill roots do not use. The bridge's command list reads
-        // `$ZCODE_HOME/skills` instead, so with `ZCODE_HOME` pointing anywhere
-        // but `~/.zcode`, a skill installed there would be offered as a
-        // command that none of the runtime's default roots contains.
+        // OS for ([`inherited_node_home_dir`]). It is never `ZCODE_HOME`, nor
+        // `ZCODE_DATA_BASE_DIR`: no runtime caller passes a home directory to
+        // that function.
         //
         // `.zcode/skills` leads both pairs. It is where ZCode's own settings
         // create skills, global and project alike; the runtime prefers it over
         // `.agents/skills` in the same folder, so with a copy in each, the one
         // listed and edited here is the one ZCode uses; and installing there
-        // leaves the shared store, which other agents read, alone. Of the
-        // project folders, the bridge's command list reads only the cwd's
-        // `.agents/skills`, so project skills created here are not offered as
-        // commands, though the runtime loads them. Codeg runs the agent in the
-        // session cwd, which is what both the bridge and the runtime scan from.
+        // leaves the shared store, which other agents read, alone. The runtime
+        // scans from the session's cwd.
         AgentType::ZCode => {
             let home = inherited_node_home_dir();
             Some(SkillStorageSpec {

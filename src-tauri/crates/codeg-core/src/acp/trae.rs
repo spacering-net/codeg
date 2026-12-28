@@ -8,8 +8,8 @@
 //! (`history_mutation` / `world_state` records under
 //! `<TRAE_HOME>/cli/sessions/YYYY/MM/DD/rollout-*.jsonl`, plus SQLite state
 //! beside them) that no public contract describes, so message history comes
-//! from codeg's own ACP transcript (`parsers::acp_native`), like ZCode and
-//! custom agents. The flat `token_usage_record` rows in those rollouts are
+//! from codeg's own ACP transcript (`parsers::acp_native`), like a custom
+//! agent's. The flat `token_usage_record` rows in those rollouts are
 //! read separately by `parsers::trae_usage` to enrich that history with exact
 //! usage.
 //!

@@ -1423,8 +1423,6 @@ async fn run_connection(
             // check until it moves.
             let reads_session_meta = dialect
                 .selector_flag(crate::acp::dialect::SelectorFlag::ReadsSessionMeta);
-            let announces_gated_mode = dialect
-                .selector_flag(crate::acp::dialect::SelectorFlag::AnnouncesGatedMode);
             let on_provider = state.read().await.launch_provider.is_some();
 
             // The sign-in the agent's dialect runs before any session is opened.
@@ -2429,12 +2427,6 @@ async fn run_connection(
                         };
                         state.write().await.standard.fresh_session = true;
                         let mut session = AgentSession::attach(&cx, new_resp)?;
-                        let (initial_config_options, preferred_config_values) = configure_new_session(
-                            dialect, &cx, &session, &handshake, preferred_mode_id.as_deref(),
-                            &preferred_config_values, initial_config_options,
-                        ).await?;
-                        let preferred_mode_id =
-                            mode_to_replay_after_gate(dialect, preferred_mode_id.clone());
                         // Same conversation, new agent session: link the fresh
                         // transcript to the one the failed load was for, so the
                         // turns codeg already recorded keep rendering.
@@ -2458,14 +2450,6 @@ async fn run_connection(
                         )
                         .await;
                         emit_session_modes(&state, &emitter_clone, session.modes()).await;
-                        // A gate that confirmed no mode leaves nothing to announce.
-                        if announces_gated_mode {
-                            if let Some(mode_id) = preferred_config_values.get("mode") {
-                                emit_with_state(&state, &emitter_clone, AcpEvent::ModeChanged {
-                                    mode_id: mode_id.clone(),
-                                }).await;
-                            }
-                        }
                         unless_cancelled(
                             &handshake,
                             apply_and_emit_session_config_options(
@@ -2553,12 +2537,6 @@ async fn run_connection(
                 };
                 state.write().await.standard.fresh_session = true;
                 let mut session = AgentSession::attach(&cx, new_resp)?;
-                let (initial_config_options, preferred_config_values) = configure_new_session(
-                    dialect, &cx, &session, &handshake, preferred_mode_id.as_deref(),
-                    &preferred_config_values, initial_config_options,
-                ).await?;
-                let preferred_mode_id =
-                    mode_to_replay_after_gate(dialect, preferred_mode_id.clone());
                 record_transcript_header(agent_type, &sid, &cwd.to_string_lossy());
                 emit_with_state(
                     &state,
@@ -2569,14 +2547,6 @@ async fn run_connection(
                 )
                 .await;
                 emit_session_modes(&state, &emitter_clone, session.modes()).await;
-                // A gate that confirmed no mode leaves nothing to announce.
-                if announces_gated_mode {
-                    if let Some(mode_id) = preferred_config_values.get("mode") {
-                        emit_with_state(&state, &emitter_clone, AcpEvent::ModeChanged {
-                            mode_id: mode_id.clone(),
-                        }).await;
-                    }
-                }
                 unless_cancelled(
                     &handshake,
                     apply_and_emit_session_config_options(
@@ -3014,8 +2984,7 @@ async fn run_conversation_loop(
                         .and_then(|frame| dialect.compaction_frame(&frame))
                         .or_else(|| session_compaction_event(&dispatch))
                     {
-                        emit_session_compaction(&st, &h, agent_type, &agent_turn_session_id, event)
-                            .await;
+                        emit_with_state(&st, &h, event).await;
                     } else if raw_frame(&dispatch).is_some_and(|frame| {
                         dialect.frame_flag(crate::acp::dialect::FrameFlag::Internal, &frame)
                             || crate::acp::dialect::codebuddy::frame_is_compact_internal(&frame)
@@ -3117,7 +3086,6 @@ async fn run_conversation_loop(
                                 began_at_ms,
                                 current_session_model_id(state).await,
                                 Some(&usage),
-                                None,
                             )
                             .await;
                         }
@@ -3425,7 +3393,6 @@ async fn run_conversation_loop(
                         turn_started_at_ms,
                         current_session_model_id(state).await,
                         None,
-                        None,
                     )
                     .await;
                     drain_permissions_then_emit(
@@ -3620,11 +3587,9 @@ async fn run_conversation_loop(
                                 }
                                 None => {}
                             }
-                            // A dialect's own turn bookkeeping (ZCode's
-                            // billing per busy window, see `zcode_turn`) is
-                            // observed in this prompt's drain only: load
-                            // replay and idle notifications cannot seed the
-                            // next turn.
+                            // A dialect's own turn bookkeeping is observed in
+                            // this prompt's drain only: load replay and idle
+                            // notifications cannot seed the next turn.
                             if raw_frame(&dispatch).is_some_and(|frame| {
                                 dialect.observe_turn_frame(
                                     &frame,
@@ -3749,8 +3714,7 @@ async fn run_conversation_loop(
                                 // `/compact` turn produces nothing else
                                 // at all.
                                 probe.saw_agent_output = true;
-                                emit_session_compaction(&st, &h, agent_type, sid.0.as_ref(), event)
-                                    .await;
+                                emit_with_state(&st, &h, event).await;
                             } else if raw_frame(&dispatch).is_some_and(|frame| {
                                 dialect.frame_flag(crate::acp::dialect::FrameFlag::Internal, &frame)
                                     || crate::acp::dialect::codebuddy::frame_is_compact_internal(
@@ -4106,7 +4070,6 @@ async fn run_conversation_loop(
                                         turn_started_at_ms,
                                         model,
                                         usage.as_ref(),
-                                        dialect.turn_metrics(&cb_state.dialect_state),
                                     )
                                     .await;
                                     // Same wedge guard as the normal turn exit
@@ -4293,8 +4256,6 @@ async fn run_conversation_loop(
                                 stop_reason_to_str(response.stop_reason),
                                 &crate::acp::dialect::StopContext {
                                     meta: response.meta.as_ref(),
-                                    last_reply_chunk: probe.last_reply_chunk.as_deref(),
-                                    earlier_reply: probe.earlier_reply,
                                     finished: true,
                                 },
                             );
@@ -4426,7 +4387,6 @@ async fn run_conversation_loop(
                                 turn_started_at_ms,
                                 model,
                                 usage.as_ref(),
-                                dialect.turn_metrics(&cb_state.dialect_state),
                             )
                             .await;
                             // Publish task ownership BEFORE TurnComplete lets
@@ -4718,9 +4678,9 @@ async fn run_conversation_loop(
                                         .release_all_for_session(sid.0.as_ref())
                                         .await;
                                     tracked_terminal_tool_calls.clear();
-                                    // No turn end is recorded here, for ZCode
-                                    // as for every agent whose history is
-                                    // codeg's transcript: the agent's last
+                                    // No turn end is recorded here, for any
+                                    // agent whose history is codeg's
+                                    // transcript: the agent's last
                                     // frames are still on their way and land
                                     // on the idle loop, and a turn end ahead of
                                     // them would make the history parser read

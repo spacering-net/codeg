@@ -11,9 +11,9 @@
 //! What the driver does with what [`Rows::apply`] answers:
 //!
 //! - [`Applied::News`]: go through it, in order.
-//! - [`Applied::Gap`]: a frame is missing. Follow the conversation on from
-//!   [`Rows::position`]; ZCode sends what is missing, or a snapshot. Until then
-//!   nothing is new.
+//! - [`Applied::Gap`]: a frame is missing, or [couldn't be read](Rows::miss).
+//!   Follow the conversation on from [`Rows::goes_on_from`]; ZCode sends what is
+//!   missing, or a snapshot. Until then nothing is new.
 //! - [`Applied::Hole`]: rows before the ones it has are needed to say what is
 //!   new. Read a page of them and [fill](Rows::fill) it in, until the answer is
 //!   another one. The news wait for that.
@@ -41,7 +41,7 @@ use std::mem;
 
 use super::types::{
     Base, Delta, Frame, FramePayload, Position, Row, RowBody, RowId, RowsPage, SessionError,
-    Snapshot, State, TextPath, TurnHeader, TurnState,
+    Snapshot, State, TextPath, ToolCall, TurnHeader, TurnState, WorkStatus,
 };
 
 /// How many rows a page has: as many as ZCode gives.
@@ -74,8 +74,9 @@ pub enum News {
     /// The agent has the message, or the goal, that was sent as the command
     /// `command_id`, in this turn: the one it began with, or one that joined it.
     Taken { command_id: String, turn_id: String },
-    /// These rows are new, or changed, in order, the turn's header too. All are
-    /// of one turn, which may have ended long ago.
+    /// These rows are new, or changed in more than their
+    /// [actions](super::types::RowActions), in order, the turn's header too. All
+    /// are of one turn, which may have ended long ago.
     Rows(Vec<Changed>),
     /// These rows are gone, as they were, and there were none after them: the
     /// last message was sent anew, or the conversation rewound, here or
@@ -144,6 +145,8 @@ pub struct Rows {
     first_row: RowId,
     /// A gap was told, and nothing came since that follows on.
     is_lost: bool,
+    /// How many frames couldn't be read since then.
+    misses: usize,
     hole: Option<Hole>,
     untold: Untold,
 }
@@ -218,6 +221,7 @@ impl Rows {
             opening_turn: None,
             first_row: if has_past { RowId::MAX } else { 0 },
             is_lost: false,
+            misses: 0,
             hole: None,
             untold: Untold::default(),
         }
@@ -249,6 +253,14 @@ impl Rows {
     /// How far it was read: `None` before the first snapshot.
     pub fn position(&self) -> Option<&Position> {
         self.position.as_ref()
+    }
+
+    /// From where to follow it on; `None` for all of it anew. A frame that couldn't
+    /// be read may have been another conversation's, and then nothing is missing:
+    /// for the position it is at itself ZCode sends nothing at all, and a snapshot
+    /// is what says so.
+    pub fn goes_on_from(&self) -> Option<&Position> {
+        self.position.as_ref().filter(|_| self.misses == 0)
     }
 
     /// Whether all that ZCode said was told: it has opened, and nothing is
@@ -304,6 +316,7 @@ impl Rows {
                 }
                 position.seq = frame.to;
                 self.is_lost = false;
+                self.misses = 0;
                 if let Some(hole) = &mut self.hole {
                     hole.held.push(Held {
                         from: frame.from,
@@ -318,6 +331,18 @@ impl Rows {
             }
         }
         self.tell()
+    }
+
+    /// The next frame can't be read: what it says is missing.
+    pub fn miss(&mut self) -> Applied {
+        self.is_lost = true;
+        self.misses += 1;
+        Applied::Gap
+    }
+
+    /// How many frames in a row couldn't be read.
+    pub fn misses(&self) -> usize {
+        self.misses
     }
 
     /// Take in the page of rows that [`Applied::Hole`] with this `before` asked
@@ -365,10 +390,11 @@ impl Rows {
             }
             self.untold.state = Some(Box::new(before));
         }
-        self.state = state;
+        let known = mem::replace(&mut self.state, state);
         self.note_error();
         self.position = Some(Position { log_epoch, seq });
         self.is_lost = false;
+        self.misses = 0;
 
         let last_known = self.rows.keys().next_back().copied();
         let first = rows.first_row_id.unwrap_or(0);
@@ -396,7 +422,8 @@ impl Rows {
             };
             // What wasn't finished may be by now.
             let mut before = self.rows.range(..from);
-            let open = before.find(|(_, row)| row.is_open()).map(|(id, _)| *id);
+            let open = before.find(|(_, row)| row.is_open() || tells_of_its_end(row, &known));
+            let open = open.map(|(id, _)| *id);
             let earlier = self.hole.as_ref().map(|hole| hole.until);
             [missing, open, earlier].into_iter().flatten().min()
         };
@@ -526,10 +553,16 @@ impl Rows {
     }
 
     fn put(&mut self, row: Row) {
-        if self.rows.get(&row.id) != Some(&row) {
-            self.touch(row.id, None);
-            self.rows.insert(row.id, row);
+        if let Some(known) = self.rows.get_mut(&row.id) {
+            // What a row can be named for changes with every message after it,
+            // and is no news of what it says.
+            known.actions = row.actions;
+            if *known == row {
+                return;
+            }
         }
+        self.touch(row.id, None);
+        self.rows.insert(row.id, row);
     }
 
     /// The row `id`, which is as it was before, changes, or its text `grew`.
@@ -748,6 +781,25 @@ fn is_running(row: &Row) -> bool {
         .is_some_and(|header| header.state == TurnState::Running)
 }
 
+/// Whether `call` started the command that goes on in the background as the work
+/// `work_id`: the agent was told so in words.
+pub fn has_started(call: &ToolCall, work_id: &str) -> bool {
+    let said = call.output.as_ref().map_or("", |output| output.text.as_str());
+    call.work_id.as_deref() == Some(work_id) || said.contains(&format!("ID: {work_id}"))
+}
+
+/// Whether `row` is the call of a command or a sub-agent that went on in the
+/// background in the state `known`. Once that has ended, the row says how.
+fn tells_of_its_end(row: &Row, known: &State) -> bool {
+    let RowBody::ToolCall(call) = &row.body else {
+        return false;
+    };
+    let mut works = known.background.iter();
+    let mut agents = known.subagents.running.iter();
+    works.any(|work| work.status == WorkStatus::Running && has_started(call, &work.work_id))
+        || agents.any(|agent| agent.tool_call_id.as_deref() == Some(call.tool_call_id.as_str()))
+}
+
 /// What the turn with this `header` failed with: the last error there was while
 /// it ran.
 fn error_of(header: &TurnHeader, errors: &[SessionError]) -> Option<Box<SessionError>> {
@@ -777,7 +829,7 @@ mod tests {
 
     use super::*;
     use crate::drivers::zcode::scripted::Recording;
-    use crate::drivers::zcode::types::topic_of;
+    use crate::drivers::zcode::types::{topic_of, RowActions};
 
     fn frame_of(session: &str, from: u64, to: u64, payload: Value) -> Frame {
         let topic = topic_of(session);
@@ -873,9 +925,18 @@ mod tests {
         conversations
     }
 
+    /// `row` without its actions, which no news are of.
+    fn said(row: &Row) -> Row {
+        Row {
+            actions: RowActions::default(),
+            ..row.clone()
+        }
+    }
+
     /// What somebody knows who goes by the news alone.
     #[derive(Default)]
     struct Heard {
+        /// As [`said`].
         rows: BTreeMap<RowId, Row>,
         began: Vec<String>,
         ended: Vec<String>,
@@ -920,19 +981,20 @@ mod tests {
                     }
                     News::Removed(gone) => {
                         let known = self.rows.split_off(&gone[0].id);
-                        assert!(known.values().eq(&gone), "{gone:?} isn't {known:?}");
+                        let is_known = known.values().cloned().eq(gone.iter().map(said));
+                        assert!(is_known, "{gone:?} isn't {known:?}");
                     }
                     News::CutOutOfSight => panic!("all of {rows:?} is known"),
                     News::State(before) => assert_ne!(*before, *rows.state()),
                     News::Subagent { .. } => {}
                 }
             }
-            let all = self.rows.values().eq(rows.iter());
+            let all = self.rows.values().cloned().eq(rows.iter().map(said));
             assert!(all, "not all was told of {rows:?}");
         }
 
         fn change(&mut self, change: Changed, rows: &Rows) {
-            let row = rows.get(change.row_id).unwrap().clone();
+            let row = said(rows.get(change.row_id).unwrap());
             if let Some(Grew { path, from }) = change.grew {
                 self.grew += 1;
                 let mut longer = self.rows[&row.id].clone();
@@ -1183,6 +1245,16 @@ mod tests {
     }
 
     #[test]
+    fn after_a_frame_that_cant_be_read_it_is_followed_anew() {
+        let mut rows = new();
+        assert_eq!(told(rows.miss()), ["gap"]);
+        assert_eq!((rows.goes_on_from(), rows.is_caught_up()), (None, false));
+        // It was another conversation's.
+        assert_eq!(told(rows.apply(snapshot(1, vec![], json!({})))), NOTHING);
+        assert_eq!((rows.goes_on_from(), rows.is_caught_up()), (rows.position(), true));
+    }
+
+    #[test]
     fn a_turn_that_passed_in_a_gap_begins_and_ends_all_the_same() {
         let mut rows = new();
         let late = deltas(4, 5, vec![appended(reply(3, "t1", "done", "complete"))]);
@@ -1218,6 +1290,37 @@ mod tests {
         assert_eq!(told(next), ["gap"], "another one");
     }
 
+    #[test]
+    fn what_can_be_done_with_a_message_is_kept_and_is_no_news() {
+        let editable = |row: Value| {
+            let mut row = row;
+            row["actions"] = json!({ "canEdit": true });
+            row
+        };
+        // The conversation's last message, until the next one.
+        let window = vec![
+            header(1, "t1", "completedSuccess"),
+            editable(input(2, "t1", "c_1")),
+        ];
+        let mut rows = Rows::of_conversation("sess_a");
+        assert_eq!(told(rows.apply(snapshot(9, window, json!({})))), NOTHING);
+        assert!(rows.get(2).unwrap().actions.can_edit);
+
+        let next = vec![
+            appended(header(3, "t2", "running")),
+            appended(input(4, "t2", "c_2")),
+            upserted(input(2, "t1", "c_1")),
+        ];
+        assert_eq!(
+            told(rows.apply(deltas(9, 10, next))),
+            ["t2 began", "t2 took c_2", "rows [3, 4]"]
+        );
+        assert!(!rows.get(2).unwrap().actions.can_edit);
+        let last = vec![upserted(editable(input(4, "t2", "c_2")))];
+        assert_eq!(told(rows.apply(deltas(10, 11, last))), NOTHING);
+        assert!(rows.get(4).unwrap().actions.can_edit);
+    }
+
     /// A turn runs, and by the next snapshot much came after it.
     fn with_a_hole() -> Rows {
         let mut rows = new();
@@ -1239,6 +1342,66 @@ mod tests {
             header(1, "t1", "completedSuccess"),
             reply(3, "t1", text, "complete"),
         ]
+    }
+
+    #[test]
+    fn the_call_of_a_command_that_ended_in_the_background_is_read_again() {
+        let call = |said: &str| {
+            json!({
+                "rowId": 3, "turnId": "t1", "kind": "toolCall", "toolCallId": "c1",
+                "toolName": "Bash", "status": "success", "output": { "text": said },
+            })
+        };
+        let last = || vec![header(4, "t2", "completedSuccess"), input(5, "t2", "c_2")];
+        let mut begin = vec![
+            appended(header(1, "t1", "completedSuccess")),
+            appended(call("Command running in background with ID: exec_1. Go on.")),
+        ];
+        begin.extend(last().into_iter().map(appended));
+        let work = json!({ "workId": "exec_1", "kind": "bash", "status": "running" });
+        begin.push(patched(json!({ "backgroundWorks": [work] })));
+        let mut rows = new();
+        rows.apply(deltas(1, 2, begin));
+
+        let applied = rows.apply(snapshot(9, last(), json!({ "backgroundWorks": [] })));
+        assert_eq!(told(applied), ["hole before 4"]);
+        let first = vec![header(1, "t1", "completedSuccess"), call("It has ended.")];
+        assert_eq!(told(rows.fill(4, page(9, first, false))), ["rows [3]", "state"]);
+        let again = rows.apply(snapshot(10, last(), json!({ "backgroundWorks": [] })));
+        assert_eq!(told(again), NOTHING, "nothing goes on any more");
+    }
+
+    #[test]
+    fn the_call_of_a_sub_agent_that_ended_in_the_background_is_read_again() {
+        let call = |status: &str| {
+            json!({
+                "rowId": 2, "turnId": "t1", "kind": "toolCall", "toolCallId": "c1",
+                "toolName": "Agent", "status": status,
+            })
+        };
+        let agent = |status: &str| {
+            json!({
+                "rowId": 3, "turnId": "t1", "kind": "subagent", "parentToolCallId": "c1",
+                "subagentType": "Explore", "childSessionId": "s1", "status": status,
+            })
+        };
+        let running = json!([{ "childSessionId": "s1", "toolCallId": "c1" }]);
+        let begin = vec![
+            appended(header(1, "t1", "completedSuccess")),
+            appended(call("success")),
+            appended(agent("running")),
+            patched(json!({ "subagents": { "childSessionIds": ["s1"], "running": running } })),
+        ];
+        let mut rows = new();
+        rows.apply(deltas(1, 2, begin));
+
+        // The window begins with the sub-agent's own row.
+        let over = json!({ "subagents": { "childSessionIds": ["s1"], "running": [] } });
+        let applied = rows.apply(snapshot(9, vec![agent("cancelled")], over));
+        assert_eq!(told(applied), ["hole before 3"]);
+        let first = vec![header(1, "t1", "completedSuccess"), call("cancelled")];
+        let filled = rows.fill(3, page(9, first, false));
+        assert_eq!(told(filled), ["rows [2, 3]", "state"]);
     }
 
     #[test]

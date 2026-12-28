@@ -324,8 +324,6 @@ fn the_flags_are_the_clis() {
         TurnFlag::ResendsWhenBusy,
         TurnFlag::StopLeavesTail,
         TurnFlag::HoldsCancel,
-        TurnFlag::TracksLastReplyChunk,
-        TurnFlag::RecordsCompactionCard,
     ] {
         assert!(!Antigravity.turn_flag(flag), "{flag:?}");
     }

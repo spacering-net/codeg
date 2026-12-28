@@ -1662,13 +1662,6 @@ pub struct AcpAgentInfo {
     pub description: String,
     pub available: bool,
     pub distribution_type: String,
-    /// Whether codeg's entry for this agent is a third-party ACP *adapter*
-    /// wrapping a vendor CLI of a different name (ZCode — see
-    /// `registry::acp_adapter_relation`). Lets the surfaces that have no
-    /// preflight result (composer block banner, settings header badge) say
-    /// "the adapter isn't installed" instead of "the agent isn't", without
-    /// hardcoding a second copy of the agent list frontend-side.
-    pub is_acp_adapter: bool,
     /// The vendor's install page for an agent codeg does not install itself
     /// (`AgentDistribution::System`, i.e. `distribution_type == "system"`):
     /// the Settings page links it where other agents get an Install button.
@@ -2116,9 +2109,6 @@ pub struct AcpAgentStatus {
     pub available: bool,
     pub enabled: bool,
     pub installed_version: Option<String>,
-    /// See [`AcpAgentInfo::is_acp_adapter`] — the connect pre-check uses it to
-    /// pick the right "not installed" wording.
-    pub is_acp_adapter: bool,
 }
 
 /// Severity of a single diagnostics check / the overall verdict.

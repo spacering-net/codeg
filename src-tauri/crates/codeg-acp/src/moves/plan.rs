@@ -18,7 +18,6 @@ pub fn history_is_codeg_transcript(kind: AgentType) -> bool {
     matches!(
         kind,
         AgentType::Custom(_)
-            | AgentType::ZCode
             | AgentType::Trae
             | AgentType::CommandCode
             | AgentType::MiniMaxCode
@@ -47,7 +46,11 @@ pub(crate) fn takes_history(kind: AgentType) -> bool {
 pub(super) fn returns_to_sessions(kind: AgentType) -> bool {
     matches!(
         kind,
-        AgentType::ClaudeCode | AgentType::Codex | AgentType::Pi | AgentType::OpenCode
+        AgentType::ClaudeCode
+            | AgentType::Codex
+            | AgentType::Pi
+            | AgentType::OpenCode
+            | AgentType::ZCode
     )
 }
 
@@ -132,8 +135,8 @@ fn native(kind: AgentType, facts: &MoveFacts) -> Result<MovePlan, HandoffReason>
         return Err(HandoffReason::DestinationDiffers);
     }
     // Only Codex sessions hold what no other account can read. Claude Code
-    // leaves foreign thinking out itself, Pi and OpenCode take a session over
-    // to another provider.
+    // leaves foreign thinking out itself, Pi, OpenCode and ZCode take a session
+    // over to another provider.
     if kind == AgentType::Codex {
         match facts.issuer {
             Issuer::Same => {}
@@ -358,6 +361,7 @@ mod tests {
             AgentType::Codex,
             AgentType::Pi,
             AgentType::OpenCode,
+            AgentType::ZCode,
         ] {
             let target = AgentInstanceId::default_for(kind);
             let source = from(kind);
@@ -388,7 +392,7 @@ mod tests {
             full(HandoffReason::OtherAgent)
         );
         // The others start anew each time.
-        for kind in [AgentType::Gemini, AgentType::ZCode] {
+        for kind in [AgentType::Gemini, AgentType::Trae] {
             let target = AgentInstanceId::default_for(kind);
             assert_eq!(
                 plan_move(&from(kind), &target, &same_folder()),
@@ -542,7 +546,7 @@ mod tests {
 
     #[test]
     fn other_kinds_go_on_natively_in_their_folder_only() {
-        for kind in [AgentType::Gemini, AgentType::OpenCode] {
+        for kind in [AgentType::Gemini, AgentType::OpenCode, AgentType::ZCode] {
             assert_eq!(plan(kind, &same_folder()), MovePlan::ResumeInGroup);
             assert_eq!(
                 plan(kind, &elsewhere()),
@@ -558,12 +562,7 @@ mod tests {
 
     #[test]
     fn a_history_only_codeg_keeps_goes_along_as_text() {
-        for kind in [
-            AgentType::ZCode,
-            AgentType::Trae,
-            AgentType::CommandCode,
-            AgentType::MiniMaxCode,
-        ] {
+        for kind in [AgentType::Trae, AgentType::CommandCode, AgentType::MiniMaxCode] {
             for facts in [same_folder(), elsewhere()] {
                 assert_eq!(
                     plan(kind, &facts),

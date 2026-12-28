@@ -23,7 +23,6 @@ fn an_agent_without_its_own_channel_stays_on_the_wire() {
         AgentType::Cursor,
         AgentType::Qoder,
         AgentType::DeepSeek,
-        AgentType::ZCode,
     ] {
         assert!(agent_delivers_wire_mcp(agent_type), "{agent_type}");
     }
@@ -88,6 +87,20 @@ fn minimax_code_forwards_client_mcp_and_keeps_delegation_on_the_wire() {
     assert_ne!(
         transcript_dir_for(AgentType::MiniMaxCode),
         transcript_dir_for(AgentType::Custom("mcode"))
+    );
+}
+
+/// An agent that keeps its conversations itself is read there: Codeg would list a
+/// record of its own next to them.
+#[test]
+fn only_an_agent_without_a_record_of_its_own_is_recorded() {
+    for agent in [AgentType::ClaudeCode, AgentType::DeepSeek, AgentType::ZCode] {
+        assert_eq!(transcript_dir_for(agent), None, "{agent}");
+    }
+    assert_eq!(transcript_dir_for(AgentType::Trae), Some("codeg-trae-cli"));
+    assert_eq!(
+        transcript_dir_for(AgentType::Custom("zcode-acp")),
+        Some("zcode-acp")
     );
 }
 

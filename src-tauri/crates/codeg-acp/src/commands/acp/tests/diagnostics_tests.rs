@@ -18,8 +18,8 @@ fn base_inputs() -> DiagInputs {
 
 fn agent_installed_unresolved() -> AgentDiag {
     AgentDiag {
-        name: "ZCode".to_string(),
-        cmd: "zcode-acp-server".to_string(),
+        name: "Gemini CLI".to_string(),
+        cmd: "gemini".to_string(),
         distribution: "npx",
         db_version: Some("1.1.2".to_string()),
         ..Default::default()
@@ -52,7 +52,7 @@ fn verdict_ok_without_agent() {
 fn verdict_user_prefix_not_on_path() {
     let mut inp = base_inputs();
     let mut a = agent_installed_unresolved();
-    a.user_prefix_bin = Some("/home/u/.codeg/npm-global/bin/zcode-acp-server".to_string());
+    a.user_prefix_bin = Some("/home/u/.codeg/npm-global/bin/gemini".to_string());
     inp.agent = Some(a);
     let v = compute_verdict(&inp);
     assert_eq!(v.code, "user_prefix_not_on_path");
@@ -63,7 +63,7 @@ fn verdict_user_prefix_not_on_path() {
 fn verdict_homebrew_bin_not_on_path() {
     let mut inp = base_inputs();
     let mut a = agent_installed_unresolved();
-    a.homebrew_bin = Some("/opt/homebrew/bin/zcode-acp-server".to_string());
+    a.homebrew_bin = Some("/opt/homebrew/bin/gemini".to_string());
     inp.agent = Some(a);
     assert_eq!(compute_verdict(&inp).code, "homebrew_bin_not_on_path");
 }
@@ -75,7 +75,7 @@ fn verdict_terminal_only_path() {
     a.detected_version = Some("1.1.2".to_string());
     inp.agent = Some(a);
     inp.terminal.cmd_resolved =
-        Some("/Users/u/.nvm/versions/node/v20/bin/zcode-acp-server".to_string());
+        Some("/Users/u/.nvm/versions/node/v20/bin/gemini".to_string());
     assert_eq!(compute_verdict(&inp).code, "terminal_only_path");
 }
 
@@ -95,7 +95,7 @@ fn verdict_terminal_only_path_without_npm_evidence() {
 }
 
 // That no-record check sits after the Node checks, so Node problems are
-// still reported first, as for every npx agent...
+// still reported first, as for every npx agent.
 #[test]
 fn verdict_node_missing_outranks_terminal_only_path() {
     let mut inp = DiagInputs {
@@ -111,26 +111,13 @@ fn verdict_node_missing_outranks_terminal_only_path() {
     assert_eq!(compute_verdict(&inp).code, "node_missing");
 }
 
-// ...and before the adapter explainer: when the adapter's OWN command
-// resolves in the login shell, the adapter is installed, so "the adapter
-// is not installed" would be wrong.
-#[test]
-fn verdict_terminal_only_path_outranks_adapter_explainer() {
-    let mut inp = base_inputs();
-    inp.agent = Some(adapter_agent_never_installed(Some(
-        "/opt/homebrew/bin/zcode",
-    )));
-    inp.terminal.cmd_resolved = Some("/Users/u/bin/zcode-acp-server".to_string());
-    assert_eq!(compute_verdict(&inp).code, "terminal_only_path");
-}
-
 #[test]
 fn verdict_node_too_old() {
     let mut inp = base_inputs();
     inp.node.version = Some("v18.19.0".to_string());
     let mut a = agent_installed_unresolved();
     a.node_required = Some("20.0.0".to_string());
-    a.resolve_npx = Some("/x/zcode-acp-server".to_string()); // resolves, but node too old
+    a.resolve_npx = Some("/x/gemini".to_string()); // resolves, but node too old
     inp.agent = Some(a);
     assert_eq!(compute_verdict(&inp).code, "node_too_old");
 }
@@ -144,7 +131,7 @@ fn verdict_node_too_old_within_the_required_major() {
     inp.node.version = Some("v20.2.0".to_string());
     let mut a = agent_installed_unresolved();
     a.node_required = Some("20.3.0".to_string());
-    a.resolve_npx = Some("/x/zcode-acp-server".to_string());
+    a.resolve_npx = Some("/x/gemini".to_string());
     inp.agent = Some(a);
     assert_eq!(compute_verdict(&inp).code, "node_too_old");
 
@@ -173,7 +160,7 @@ fn node_requirement_compares_whole_versions() {
 fn verdict_ok_when_resolved() {
     let mut inp = base_inputs();
     let mut a = agent_installed_unresolved();
-    a.resolve_npx = Some("/usr/local/bin/zcode-acp-server".to_string());
+    a.resolve_npx = Some("/usr/local/bin/gemini".to_string());
     inp.agent = Some(a);
     assert_eq!(compute_verdict(&inp).code, "ok");
 }
@@ -182,7 +169,7 @@ fn verdict_ok_when_resolved() {
 fn verdict_not_installed_when_nothing_recorded() {
     let mut inp = base_inputs();
     inp.agent = Some(AgentDiag {
-        cmd: "zcode-acp-server".to_string(),
+        cmd: "gemini".to_string(),
         distribution: "npx",
         ..Default::default()
     });
@@ -269,101 +256,35 @@ fn a_native_agent_is_judged_by_the_copy_a_launch_runs() {
     assert_eq!(compute_verdict(&native(None)).code, "not_installed");
 }
 
-fn adapter_agent_never_installed(native_path: Option<&str>) -> AgentDiag {
-    AgentDiag {
-        name: "ZCode".to_string(),
-        cmd: "zcode-acp-server".to_string(),
-        distribution: "npx",
-        adapter: Some(AdapterProbe {
-            native_cmd: "zcode".to_string(),
-            native_path: native_path.map(str::to_string),
-            native_version: native_path.map(|_| "0.16.9".to_string()),
-            shared_config_dir: "~/.zcode".to_string(),
+/// ZCode is an app: npm and the Node on PATH don't matter, the one its program
+/// would be run with does.
+#[test]
+fn zcode_is_judged_by_its_app_and_the_node_that_runs_it() {
+    const APP: &str = "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs";
+    let zcode = |runs_on| DiagInputs {
+        agent: Some(AgentDiag {
+            name: "ZCode".to_string(),
+            cmd: "zcode".to_string(),
+            distribution: "system",
+            launchable: Some(APP.to_string()),
+            detected_version: Some("0.18.4".to_string()),
+            runs_on: Some(runs_on),
+            ..Default::default()
         }),
         ..Default::default()
-    }
-}
-
-// The canonical support ticket: `zcode` is on the machine, the adapter is
-// not. The generic "not installed" verdict reads as codeg being wrong, so
-// this case gets its own code.
-#[test]
-fn verdict_adapter_missing_while_vendor_cli_present() {
-    let mut inp = base_inputs();
-    inp.agent = Some(adapter_agent_never_installed(Some("/opt/homebrew/bin/zcode")));
-    let v = compute_verdict(&inp);
-    assert_eq!(v.code, "adapter_missing_native_present");
-    assert_eq!(v.level, DiagLevel::Info);
-}
-
-#[test]
-fn verdict_adapter_missing_without_vendor_cli() {
-    let mut inp = base_inputs();
-    inp.agent = Some(adapter_agent_never_installed(None));
-    assert_eq!(compute_verdict(&inp).code, "adapter_missing");
-}
-
-// Node problems still win: they block installing the adapter in the first
-// place, so explaining the adapter split there would bury the real fix.
-#[test]
-fn verdict_node_missing_outranks_adapter_missing() {
-    let inp = DiagInputs {
-        agent: Some(adapter_agent_never_installed(Some(
-            "/opt/homebrew/bin/zcode",
-        ))),
-        ..Default::default()
     };
-    assert_eq!(compute_verdict(&inp).code, "node_missing");
-}
+    let ready = zcode(Ok("/opt/node/bin/node".to_string()));
+    assert_eq!(compute_verdict(&ready).code, "ok");
+    let report = build_report(&ready, "FIXED-TS".to_string(), Some(AgentType::ZCode), None);
+    for shown in [APP, "0.18.4", "/opt/node/bin/node"] {
+        assert!(report.plain_text.contains(shown), "{shown}");
+    }
 
-// Once the adapter resolves the split is irrelevant — plain ok, no special
-// casing that would leave an adapter agent permanently "explaining itself".
-#[test]
-fn verdict_ok_when_adapter_resolves_even_with_vendor_cli() {
-    let mut inp = base_inputs();
-    let mut a = adapter_agent_never_installed(Some("/opt/homebrew/bin/zcode"));
-    a.resolve_npx = Some("/usr/local/bin/zcode-acp-server".to_string());
-    inp.agent = Some(a);
-    assert_eq!(compute_verdict(&inp).code, "ok");
-}
-
-// A previously-installed adapter that stopped resolving is a PATH problem,
-// not an explainer case — the adapter branch must not swallow it.
-#[test]
-fn verdict_installed_but_unresolved_still_wins_for_adapter_agents() {
-    let mut inp = base_inputs();
-    let mut a = adapter_agent_never_installed(Some("/opt/homebrew/bin/zcode"));
-    a.db_version = Some("1.1.7".to_string());
-    inp.agent = Some(a);
-    assert_eq!(compute_verdict(&inp).code, "installed_but_unresolved");
-}
-
-// The pasted report has to answer "but I have zcode installed" on its own.
-#[test]
-fn report_names_the_vendor_cli_and_shared_config_dir() {
-    let mut inp = base_inputs();
-    inp.agent = Some(adapter_agent_never_installed(Some("/opt/homebrew/bin/zcode")));
-    let r = build_report(&inp, "FIXED-TS".to_string(), Some(AgentType::ZCode), None);
-    assert!(r.plain_text.contains("zcode (your own CLI)"));
-    assert!(r.plain_text.contains("/opt/homebrew/bin/zcode"));
-    assert!(r.plain_text.contains("~/.zcode"));
-    assert!(r.plain_text.contains("verdict [adapter_missing_native_present]"));
-}
-
-// Non-adapter agents keep the old shape exactly — no stray rows.
-#[test]
-fn report_omits_adapter_rows_for_plain_agents() {
-    let mut inp = base_inputs();
-    inp.agent = Some(AgentDiag {
-        name: "Gemini CLI".to_string(),
-        cmd: "gemini".to_string(),
-        distribution: "npx",
-        resolve_npx: Some("/usr/local/bin/gemini".to_string()),
-        ..Default::default()
-    });
-    let r = build_report(&inp, "FIXED-TS".to_string(), Some(AgentType::Gemini), None);
-    assert!(!r.plain_text.contains("your own CLI"));
-    assert!(!r.plain_text.contains("shared config dir"));
+    let too_old = zcode(Err(("node_too_old", "needs Node.js 22.16".to_string())));
+    let verdict = compute_verdict(&too_old);
+    assert_eq!((verdict.code.as_str(), verdict.level), ("node_too_old", DiagLevel::Fail));
+    let report = build_report(&too_old, "FIXED-TS".to_string(), Some(AgentType::ZCode), None);
+    assert!(report.plain_text.contains("needs Node.js 22.16"));
 }
 
 #[test]

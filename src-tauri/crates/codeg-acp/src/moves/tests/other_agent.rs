@@ -286,6 +286,7 @@ async fn a_conversation_goes_back_only_to_a_session_that_can_be_trusted() {
         (AgentType::Codex, &returns),
         (AgentType::Pi, &returns),
         (AgentType::OpenCode, &returns),
+        (AgentType::ZCode, &returns),
         (AgentType::Gemini, &starts(AgentType::Gemini)),
     ] {
         let h = Harness::new().await;

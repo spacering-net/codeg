@@ -60,6 +60,9 @@ pub fn binding_protocols(agent: AgentType) -> &'static [ProviderProtocol] {
         // `COPILOT_PROVIDER_TYPE` and `COPILOT_PROVIDER_WIRE_API`. Its Gemini
         // client is for a service of Google's alone, and an experiment.
         AgentType::Copilot => &[OpenaiResponses, AnthropicMessages, OpenaiChat],
+        // The `api.type` of a provider (`drivers::zcode::account`). It has no
+        // client for Gemini.
+        AgentType::ZCode => &[OpenaiResponses, AnthropicMessages, OpenaiChat],
         _ => &[],
     }
 }
@@ -74,7 +77,11 @@ pub fn accepts_provider(agent: AgentType) -> bool {
 pub fn needs_model(agent: AgentType) -> bool {
     matches!(
         agent,
-        AgentType::KimiCode | AgentType::Cline | AgentType::Grok | AgentType::Copilot
+        AgentType::KimiCode
+            | AgentType::Cline
+            | AgentType::Grok
+            | AgentType::Copilot
+            | AgentType::ZCode
     )
 }
 
@@ -93,7 +100,7 @@ pub fn default_protocol(
 /// How [`provider_id`]'s ids start.
 pub const PROVIDER_ID_START: &str = "codeg-";
 
-/// The id a CLI knows a provider of codeg's by (Codex, OpenCode, Pi): only
+/// The id a CLI knows a provider of codeg's by (Codex, OpenCode, Pi, ZCode): only
 /// `[A-Za-z0-9_-]`, the same at every start and on every computer, and
 /// another one when the address changes. A CLI ties a conversation to the id,
 /// so a conversation never carries one service's encrypted thinking to the
@@ -296,6 +303,7 @@ mod tests {
                     | AgentType::Cline
                     | AgentType::Grok
                     | AgentType::Copilot
+                    | AgentType::ZCode
             );
             assert_eq!(accepts_provider(*agent), expected, "{agent:?}");
             assert!(expected || !needs_model(*agent), "{agent:?}");

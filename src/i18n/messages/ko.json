@@ -1458,10 +1458,6 @@
       "latest": "이미 최신입니다.",
       "unreviewedAvailable": "검토되지 않은 새 릴리스가 있습니다."
     },
-    "adapter": {
-      "label": "어댑터",
-      "learnMore": "자세히 보기"
-    },
     "cline": {
       "configDescription": "Cline API 제공업체와 자격 증명. ~/.cline/data/에 저장됩니다.",
       "signInGroup": "Cline 계정으로 로그인",
@@ -1586,8 +1582,7 @@
     "customAgentRemoveConfirm": "{name}을(를) 제거할까요? 기존 대화는 유지되지만 더 이상 실행할 수 없습니다.",
     "customAgentRemoved": "{name} 제거됨",
     "zcode": {
-      "adapterInfo": "Codeg는 {adapterPackage}를 ACP 브리지로 실행합니다. 먼저 공식 ZCode를 설치하고 로그인하세요. 기존 런타임과 설정을 사용합니다.",
-      "runtimeHint": "먼저 공식 ZCode를 설치하고 로그인하세요. Codeg는 ACP 브리지만 설치합니다. 감지가 실패하면 ZCODE_BIN(CLI)과 ZCODE_NODE(Node.js)를 지정하세요."
+      "runtimeHint": "Codeg는 ZCode 앱에 포함된 CLI를 실행합니다. 찾지 못하면 ZCODE_BIN(CLI)과 ZCODE_NODE(Node.js)를 지정하세요."
     },
     "list": {
       "columns": {
@@ -3428,8 +3423,7 @@
           "missingConfig": "현재 에이전트 구성을 읽을 수 없습니다.",
           "disabled": "{agent}은(는) 에이전트 설정에서 비활성화되어 있습니다. 연결 전에 활성화하세요.",
           "unavailable": "{agent}은(는) 현재 플랫폼에서 사용할 수 없습니다.",
-          "sdkMissing": "{agent}이(가) 설치되어 있지 않습니다",
-          "adapterMissing": "{agent}의 ACP 어댑터가 설치되어 있지 않습니다"
+          "sdkMissing": "{agent}이(가) 설치되어 있지 않습니다"
         },
         "backendErrors": {
           "initializeTimeout": "{agent} 연결 핸드셰이크가 시간 초과되었습니다(60초 동안 응답 없음). 설정을 열어 에이전트 및 네트워크 구성을 확인하세요.",
@@ -3641,8 +3635,7 @@
         "prepareSessionFailed": "채팅 세션을 준비하지 못했습니다. 다시 시도해 주세요.",
         "createConversationFailed": "대화를 만들지 못했습니다. 다시 시도해 주세요.",
         "askAnythingPlaceholder": "무엇이든 물어보세요...",
-        "agentNotInstalled": "{agent}이(가) 설치되지 않았습니다 · 클릭하여 Agents 설정에서 설치하세요",
-        "agentAdapterNotInstalled": "{agent}의 ACP 어댑터가 설치되지 않았습니다(사용 중인 CLI와는 별개) · 클릭하여 Agents 설정에서 설치하세요"
+        "agentNotInstalled": "{agent}이(가) 설치되지 않았습니다 · 클릭하여 Agents 설정에서 설치하세요"
       },
       "welcomePanel": {
         "greeting": "<highlight>무엇을</highlight> 해볼까요?",
@@ -7558,9 +7551,7 @@
       "homebrew_bin_not_on_path": "Homebrew bin에 설치되었지만 앱 PATH에 없습니다(Apple Silicon keg 분리).",
       "terminal_only_path": "이 명령은 터미널에서는 확인되지만 앱에서는 확인되지 않습니다. GUI PATH 불일치입니다. 터미널에서 앱을 실행하거나 에이전트 설정에서 다시 설치하세요.",
       "npm_prefix_timeout": "npm prefix -g가 너무 느립니다(1.5초 초과). 폴백 감지를 건너뛰었습니다. 앱을 재시작한 후 다시 시도하세요.",
-      "node_too_old": "현재 Node.js가 이 에이전트의 요구 버전보다 낮습니다. Node.js를 업그레이드하세요.",
-      "adapter_missing_native_present": "사용 중인 {agent} CLI는 설치되어 있지만, Codeg가 실행하는 것은 별도의 ACP 어댑터 패키지이며 그것이 아직 설치되지 않았습니다. 에이전트 설정에서 설치하세요. 기존 CLI는 건드리지 않으며 로그인도 공유됩니다.",
-      "adapter_missing": "Codeg는 {agent}에 대해 별도의 ACP 어댑터 패키지를 실행하는데, 아직 설치되지 않았습니다. 에이전트 설정에서 설치하세요 — 벤더 CLI만 설치하는 것으로는 충분하지 않습니다."
+      "node_too_old": "현재 Node.js가 이 에이전트의 요구 버전보다 낮습니다. Node.js를 업그레이드하세요."
     }
   },
   "TokenUsage": {
@@ -15163,7 +15154,8 @@
       "unknown": "시작할 수 없음",
       "downloading": "다운로드 중… {done} / {total} MB",
       "downloadingSoFar": "다운로드 중… {done} MB",
-      "retrying": "연결이 끊겼습니다. 다시 시도하는 중…"
+      "retrying": "연결이 끊겼습니다. 다시 시도하는 중…",
+      "tooOldApp": "앱 버전 {app} 이상이 필요합니다. 앱을 열면 자동으로 업데이트됩니다"
     },
     "auth": {
       "signedIn": "로그인됨",

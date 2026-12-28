@@ -1458,10 +1458,6 @@
       "latest": "Ya está en la última versión.",
       "unreviewedAvailable": "Hay una versión más reciente sin revisar."
     },
-    "adapter": {
-      "label": "Adaptador",
-      "learnMore": "Más información"
-    },
     "cline": {
       "configDescription": "Proveedor de API y credenciales de Cline, guardados en ~/.cline/data/.",
       "signInGroup": "Iniciar sesión con Cline",
@@ -1586,8 +1582,7 @@
     "customAgentRemoveConfirm": "¿Eliminar {name}? Las conversaciones existentes se conservan, pero el agente ya no podrá iniciarse.",
     "customAgentRemoved": "{name} eliminado",
     "zcode": {
-      "adapterInfo": "Codeg ejecuta {adapterPackage} como puente ACP. Instala ZCode e inicia sesión primero; utiliza su entorno y configuración existentes.",
-      "runtimeHint": "Instala ZCode e inicia sesión primero; Codeg solo instala el puente ACP. Si falla la detección, usa ZCODE_BIN (CLI) y ZCODE_NODE (Node.js)."
+      "runtimeHint": "Codeg ejecuta la CLI que incluye la aplicación ZCode. Si no la encuentra, usa ZCODE_BIN (CLI) y ZCODE_NODE (Node.js)."
     },
     "list": {
       "columns": {
@@ -3428,8 +3423,7 @@
           "missingConfig": "No se puede leer la configuración actual del agente.",
           "disabled": "{agent} está deshabilitado en Ajustes de agentes. Actívalo antes de conectar.",
           "unavailable": "{agent} no está disponible en la plataforma actual.",
-          "sdkMissing": "{agent} no está instalado",
-          "adapterMissing": "El adaptador ACP de {agent} no está instalado"
+          "sdkMissing": "{agent} no está instalado"
         },
         "backendErrors": {
           "initializeTimeout": "Se agotó el tiempo del handshake de conexión de {agent} (sin respuesta tras 60 segundos). Abre Ajustes para revisar la configuración del agente y de la red.",
@@ -3641,8 +3635,7 @@
         "prepareSessionFailed": "No se pudo preparar la sesión de chat. Inténtalo de nuevo.",
         "createConversationFailed": "No se pudo crear la conversación. Inténtalo de nuevo.",
         "askAnythingPlaceholder": "Pregunta lo que sea...",
-        "agentNotInstalled": "{agent} no está instalado · abre la configuración de Agents para instalarlo",
-        "agentAdapterNotInstalled": "El adaptador ACP de {agent} no está instalado (es aparte de tu propia CLI) · abre la configuración de Agents para instalarlo"
+        "agentNotInstalled": "{agent} no está instalado · abre la configuración de Agents para instalarlo"
       },
       "welcomePanel": {
         "greeting": "¿Qué te gustaría <highlight>hacer</highlight>?",
@@ -7558,9 +7551,7 @@
       "homebrew_bin_not_on_path": "Se instaló en el bin de Homebrew, que no está en el PATH de la app (división de keg en Apple Silicon).",
       "terminal_only_path": "El comando se resuelve en tu terminal pero no en la app: una diferencia de PATH de la GUI. Inicia la app desde una terminal o reinstala desde Ajustes de agentes.",
       "npm_prefix_timeout": "npm prefix -g fue demasiado lento (más de 1,5 s), por lo que se omitió la detección de reserva. Reinicia la app e inténtalo de nuevo.",
-      "node_too_old": "Tu Node.js activo es más antiguo de lo que requiere este agente. Actualiza Node.js.",
-      "adapter_missing_native_present": "Tu CLI de {agent} sí está instalada, pero Codeg ejecuta un paquete adaptador ACP aparte, y ese todavía no lo está. Instálalo desde la configuración de agentes: no toca tu CLI y comparte la misma sesión.",
-      "adapter_missing": "Codeg ejecuta un paquete adaptador ACP aparte para {agent} y aún no está instalado. Instálalo desde la configuración de agentes: instalar solo la CLI del proveedor no basta."
+      "node_too_old": "Tu Node.js activo es más antiguo de lo que requiere este agente. Actualiza Node.js."
     }
   },
   "TokenUsage": {
@@ -15163,7 +15154,8 @@
       "unknown": "No se puede iniciar",
       "downloading": "Descargando… {done} / {total} MB",
       "downloadingSoFar": "Descargando… {done} MB",
-      "retrying": "Se perdió la conexión. Intentándolo de nuevo…"
+      "retrying": "Se perdió la conexión. Intentándolo de nuevo…",
+      "tooOldApp": "Requiere la versión {app} o posterior de la aplicación. Ábrela: se actualiza sola"
     },
     "auth": {
       "signedIn": "Sesión iniciada",
