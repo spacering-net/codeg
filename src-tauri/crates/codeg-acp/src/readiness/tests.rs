@@ -1302,6 +1302,20 @@ fn acp_detection_maps_status_path_and_preflight() {
     assert_eq!(used.source, mine("/usr/local/bin/kiro-cli"));
     assert_eq!(used.version, None);
 
+    let mute = acp_detected(AcpParts {
+        kind: GEMINI,
+        installed: false,
+        version: None,
+        path: Some(PathBuf::from("/usr/local/bin/gemini")),
+        command: "gemini",
+        checks: &checks,
+        codeg_roots: &roots,
+        installable: true,
+    });
+    assert_eq!(mute.used, None);
+    assert_eq!(mute.candidates[0].path, "/usr/local/bin/gemini");
+    assert_eq!(mute.candidates[0].verdict, CliVerdict::UnreadableVersion);
+
     let missing = acp_detected(AcpParts {
         kind: GEMINI,
         installed: false,

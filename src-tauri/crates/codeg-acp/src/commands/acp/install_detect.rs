@@ -193,6 +193,16 @@ pub fn uvx_python_args(python: Option<&str>) -> Vec<String> {
     }
 }
 
+/// A `uvx` agent's own program, where the user installed one: the package's
+/// console script, else the one a launch falls back to.
+pub(crate) fn uvx_own_program(
+    cmd: &str,
+    system_cmd: Option<(&'static str, &'static [&'static str])>,
+) -> Option<PathBuf> {
+    resolve_command_on_path(cmd)
+        .or_else(|| system_cmd.and_then(|(cmd, _)| resolve_command_on_path(cmd)))
+}
+
 /// The version to display for a `Uvx` agent, shared by `detect_local_version`
 /// and the status/list paths so they can't disagree: codeg's prepared marker
 /// first, then the package's console script on PATH, then the system-fallback
@@ -204,9 +214,7 @@ pub(super) async fn uvx_displayed_version(
 ) -> Option<String> {
     let mut version = binary_cache::uvx_prepared_version(agent_type);
     if version.is_none() {
-        let bin = resolve_command_on_path(cmd)
-            .or_else(|| system_cmd.and_then(|(c, _)| resolve_command_on_path(c)));
-        if let Some(bin) = bin {
+        if let Some(bin) = uvx_own_program(cmd, system_cmd) {
             version = system_probed_version(agent_type, &bin, None).await;
         }
     }
@@ -831,7 +839,11 @@ pub(super) struct DirectProbeEntry {
 pub(super) static DIRECT_PROBE_CACHE: std::sync::Mutex<Option<HashMap<DirectProbeKey, DirectProbeEntry>>> =
     std::sync::Mutex::new(None);
 
-pub(super) async fn qoder_probed_version(launch: &crate::acp::qoder::QoderWindowsLaunch) -> Option<String> {
+/// The version of what the launcher at `resolved_bin` starts, `launch`.
+pub(super) async fn qoder_probed_version(
+    launch: &crate::acp::qoder::QoderWindowsLaunch,
+    resolved_bin: &std::path::Path,
+) -> Option<String> {
     let key = DirectProbeKey {
         program: launch.program.clone(),
         args: launch.version_probe_args(),
@@ -850,7 +862,13 @@ pub(super) async fn qoder_probed_version(launch: &crate::acp::qoder::QoderWindow
             }
         }
     }
-    let version = probe_cli_version_token(&launch.program, &key.args).await;
+    if was_just_slow(resolved_bin) {
+        return None;
+    }
+    let version = version_token_of(&launch.program, &key.args, resolved_bin).await;
+    if version.is_none() && slow_to_answer(resolved_bin) {
+        return None;
+    }
     if let Ok(mut cache) = DIRECT_PROBE_CACHE.lock() {
         cache.get_or_insert_with(HashMap::new).insert(
             key,
@@ -925,8 +943,8 @@ fn was_just_slow(bin: &std::path::Path) -> bool {
     })
 }
 
-/// What `bin` printed when run by `cmd`; `None` when it couldn't be run or
-/// didn't end in time, which [`slow_to_answer`] knows from then on.
+/// What `cmd` printed; `None` when it couldn't be run or didn't end in time,
+/// which [`slow_to_answer`] knows of `bin` from then on.
 async fn output_in_time(
     bin: &std::path::Path,
     mut cmd: tokio::process::Command,
@@ -945,7 +963,17 @@ async fn output_in_time(
 /// stderr (some CLIs print their banner there). Bounded like every other
 /// status-path probe.
 pub(super) async fn probe_cli_version_token(bin: &std::path::Path, args: &[String]) -> Option<String> {
-    let mut cmd = crate::process::tokio_command(bin);
+    version_token_of(bin, args, bin).await
+}
+
+/// [`probe_cli_version_token`] of `program`, which `bin` starts: it is `bin`
+/// that is slow when it takes too long.
+async fn version_token_of(
+    program: &std::path::Path,
+    args: &[String],
+    bin: &std::path::Path,
+) -> Option<String> {
+    let mut cmd = crate::process::tokio_command(program);
     cmd.args(args);
     let output = output_in_time(bin, cmd).await?;
     if !output.status.success() {
@@ -981,7 +1009,7 @@ pub async fn system_probed_version(
         let Ok(launch) = crate::acp::qoder::resolve_launch(resolved_bin, &BTreeMap::new()) else {
             return None;
         };
-        return qoder_probed_version(&launch).await;
+        return qoder_probed_version(&launch, resolved_bin).await;
     }
     system_probed_version_with(declared_probe, resolved_bin, npm_package).await
 }

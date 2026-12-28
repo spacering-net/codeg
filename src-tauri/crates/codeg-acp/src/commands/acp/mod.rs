@@ -194,6 +194,7 @@ pub use self::install_detect::{
     system_dir_agent_version, system_probed_version, uvx_python_args, verify_agent_installed,
     QODER_CLI_CMD,
 };
+pub(crate) use self::install_detect::uvx_own_program;
 #[cfg(feature = "tauri-runtime")]
 pub use self::install_detect::{
     __cmd__acp_detect_agent_local_version, __tauri_command_name_acp_detect_agent_local_version,

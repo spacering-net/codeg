@@ -111,7 +111,7 @@ async fn qoder_version_cache_distinguishes_entries_and_refreshes_after_a_change(
         kind: QoderInstallKind::NpmPackage,
     };
     for _ in 0..2 {
-        assert_eq!(qoder_probed_version(&launch).await.as_deref(), Some("1.2.3"));
+        assert_eq!(qoder_probed_version(&launch, &entry).await.as_deref(), Some("1.2.3"));
     }
     assert_eq!(std::fs::read(dir.path().join("probes")).unwrap(), b"x");
     // A different file length makes invalidation deterministic even on a
@@ -121,12 +121,12 @@ async fn qoder_version_cache_distinguishes_entries_and_refreshes_after_a_change(
         "printf x >> \"${0%/*}/probes\"\nprintf '10.20.30\\n'\n",
     )
     .unwrap();
-    assert_eq!(qoder_probed_version(&launch).await.as_deref(), Some("10.20.30"));
+    assert_eq!(qoder_probed_version(&launch, &entry).await.as_deref(), Some("10.20.30"));
     assert_eq!(std::fs::read(dir.path().join("probes")).unwrap(), b"xx");
     let other = dir.path().join("other.sh");
     std::fs::write(&other, "printf '4.5.6\\n'\n").unwrap();
     launch.prefix_args = vec![other.into_os_string()];
-    assert_eq!(qoder_probed_version(&launch).await.as_deref(), Some("4.5.6"));
+    assert_eq!(qoder_probed_version(&launch, &entry).await.as_deref(), Some("4.5.6"));
 }
 
 #[cfg(unix)]
@@ -138,11 +138,11 @@ async fn qoder_version_cache_also_caches_failed_probes() {
     std::fs::write(&entry, "printf x >> \"${0%/*}/probes\"\nexit 1\n").unwrap();
     let launch = QoderWindowsLaunch {
         program: PathBuf::from("/bin/sh"),
-        prefix_args: vec![entry.into_os_string()],
+        prefix_args: vec![entry.clone().into_os_string()],
         kind: QoderInstallKind::NpmPackage,
     };
     for _ in 0..2 {
-        assert_eq!(qoder_probed_version(&launch).await, None);
+        assert_eq!(qoder_probed_version(&launch, &entry).await, None);
     }
     assert_eq!(std::fs::read(dir.path().join("probes")).unwrap(), b"x");
 }

@@ -24,7 +24,7 @@ use crate::commands::acp::{
     acp_download_agent_binary_core, acp_get_agent_status_core, acp_install_uv_tool_core,
     acp_preflight_core, acp_prepare_npx_agent_core, cached_npm_global_prefix,
     resolve_launch_for_instance, resolve_launchable_binary_for, resolve_npx_command_for,
-    resolve_system_agent_binary_for, resolve_uvx_command, slow_to_answer,
+    resolve_system_agent_binary_for, resolve_uvx_command, slow_to_answer, uvx_own_program,
 };
 use crate::db::entities::agent_instance;
 use crate::db::error::DbError;
@@ -554,19 +554,24 @@ pub(crate) fn acp_detected(parts: AcpParts<'_>) -> Detected {
             extra_env: Vec::new(),
         }
     });
-    let candidates = used
-        .iter()
-        .map(|used| CliCandidate {
-            path: used.program.to_string_lossy().into_owned(),
-            version: used.version.clone(),
+    // A program that said no version isn't used, but it is there.
+    let (program, verdict) = match &used {
+        Some(used) => (Some(&used.program), CliVerdict::Used),
+        None => (parts.path.as_ref(), CliVerdict::UnreadableVersion),
+    };
+    let candidates = program
+        .map(|program| CliCandidate {
+            path: program.to_string_lossy().into_owned(),
+            version: used.as_ref().and_then(|used| used.version.clone()),
             origin: if codeg {
                 CliOrigin::Managed
             } else {
                 CliOrigin::Path
             },
-            verdict: CliVerdict::Used,
+            verdict,
             detail: None,
         })
+        .into_iter()
         .collect();
     // "Update mine" is for the user's own copy only.
     let update_command = used
@@ -698,13 +703,19 @@ impl AcpRuntime for ExistingAcp {
                 Vec::new()
             }
         };
-        let path = detected_path(kind, &meta.distribution).await;
+        let version = status.as_ref().and_then(|status| status.installed_version.clone());
+        let path = match meta.distribution {
+            // `uvx` is there without the agent too.
+            AgentDistribution::Uvx { cmd, system_cmd, .. } if version.is_none() => {
+                uvx_own_program(cmd, system_cmd)
+            }
+            _ => detected_path(kind, &meta.distribution).await,
+        };
         let codeg_roots: Vec<PathBuf> = [binary_cache::cache_dir(), binary_cache::uv_tool_dir()]
             .into_iter()
             .flatten()
             .collect();
         let available = status.as_ref().is_none_or(|status| status.available);
-        let version = status.and_then(|status| status.installed_version);
         let system = matches!(meta.distribution, AgentDistribution::System { .. });
         let installable = available && !system;
         acp_detected(AcpParts {
