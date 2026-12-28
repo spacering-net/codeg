@@ -869,6 +869,9 @@ command_code plan: Ask
 command_code dont-ask: Ask
 command_code auto-accept: Edits
 command_code bypass: Full
+copilot https://agentclientprotocol.com/protocol/session-modes#agent: Ask
+copilot https://agentclientprotocol.com/protocol/session-modes#plan: Ask
+copilot https://agentclientprotocol.com/protocol/session-modes#autopilot: Full
 ";
     assert_eq!(table, expected);
 }
@@ -906,7 +909,9 @@ fn a_mode_is_listed_once_and_nothing_leads_into_planning() {
         let ids: HashSet<&str> = modes.iter().map(|(mode, _)| mode.as_str()).collect();
         assert_eq!(ids.len(), modes.len(), "{:?}", record.kind);
         for level in [Ask, Edits, Auto, Full] {
-            assert_ne!(record.mode_within(level), Some("plan"), "{:?}", record.kind);
+            let given = record.mode_within(level).unwrap_or_default();
+            // Copilot's modes are the protocol's addresses.
+            assert!(!given.ends_with("plan"), "{:?}", record.kind);
         }
     }
 }
