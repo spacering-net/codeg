@@ -132,6 +132,7 @@ pub struct PromptSource {
     origin: Option<Origin>,
     supersedes: Vec<PromptHandle>,
     going_on: bool,
+    by_client: bool,
 }
 
 impl PromptSource {
@@ -140,6 +141,7 @@ impl PromptSource {
             origin: Some(origin),
             supersedes: Vec::new(),
             going_on: false,
+            by_client: false,
         }
     }
 
@@ -191,6 +193,7 @@ impl PromptSource {
             origin: None,
             supersedes: Vec::new(),
             going_on: false,
+            by_client: false,
         }
     }
 
@@ -215,6 +218,18 @@ impl PromptSource {
 
     pub fn goes_on(&self) -> bool {
         self.going_on
+    }
+
+    /// The same source, for the message a client sends: what becomes of it goes on
+    /// record under the id the client gave it (`acp::send_requests`).
+    #[must_use]
+    pub(crate) fn by_client(mut self) -> Self {
+        self.by_client = true;
+        self
+    }
+
+    pub(crate) fn is_by_client(&self) -> bool {
+        self.by_client
     }
 
     /// The `origin` of the `prompt.before` input; `None` for a source no hook
@@ -251,12 +266,13 @@ impl PromptSource {
     }
 
     /// The source as an admission keeps it: who sent it, without the handles
-    /// this one send released.
+    /// this one send released, and whether it goes on record.
     fn kept(&self) -> Self {
         Self {
             origin: self.origin.clone(),
             supersedes: Vec::new(),
             going_on: self.going_on,
+            by_client: false,
         }
     }
 }

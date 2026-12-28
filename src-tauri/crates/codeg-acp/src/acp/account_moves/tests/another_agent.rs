@@ -137,7 +137,7 @@ pub(super) async fn now_at(rig: &Rig, id: i32) -> Live {
 
 /// The connection the conversation of `left` goes to `on` on, once it asks
 /// something before its session opens.
-async fn asks_at(rig: &Rig, id: i32, left: &Live, on: &AgentInstanceId) -> Live {
+pub(super) async fn asks_at(rig: &Rig, id: i32, left: &Live, on: &AgentInstanceId) -> Live {
     eventually("its connection is replaced", || {
         rig.manager.replaced(&left.connection_id) == Some(id)
     })
@@ -153,21 +153,21 @@ async fn asks_at(rig: &Rig, id: i32, left: &Live, on: &AgentInstanceId) -> Live 
 
 /// The next connection asks whether the folder is trusted before it opens
 /// anything.
-fn next_asks_first(rig: &Rig) {
+pub(super) fn next_asks_first(rig: &Rig) {
     let asks = vec![FakeStep::OpenRequest(trust_card("trust-1"))];
     rig.factory
         .prepare_next(move |driver| driver.script(FakeCall::Initialize, asks));
 }
 
 /// The question of the connection `driver` runs is settled.
-async fn is_trusted(driver: &FakeDriver) {
+pub(super) async fn is_trusted(driver: &FakeDriver) {
     let answered = FakeStep::Withdraw(RequestId::new("trust-1"), CancelCause::AgentWithdrew);
     driver.play(vec![answered]).await;
 }
 
 /// Script the session that another agent gets the message in: the second one of
 /// its connection.
-fn prepare_arrival(rig: &Rig, prepare: impl FnOnce(&FakeDriver) + Send + 'static) {
+pub(super) fn prepare_arrival(rig: &Rig, prepare: impl FnOnce(&FakeDriver) + Send + 'static) {
     let factory = Arc::clone(&rig.factory);
     rig.factory
         .prepare_next(move |_| factory.prepare_next(prepare));

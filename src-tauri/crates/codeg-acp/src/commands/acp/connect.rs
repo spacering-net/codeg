@@ -10,6 +10,8 @@ use crate::acp::connect_requests::Connected;
 use crate::acp::connect_requests::ConnectReply;
 use crate::acp::current_connection::RunsOn;
 use crate::acp::delegation::instances::conversation_of_session;
+#[cfg(feature = "tauri-runtime")]
+use crate::acp::send_requests::{ClientPrompt, PromptDelivery};
 use crate::acp::stderr_tail::sanitize_diagnostic;
 use crate::db::service::{agent_instance_service, conversation_source_service};
 use crate::sources::before::{self, SourceError};
@@ -920,74 +922,30 @@ pub async fn acp_prompt(
     db: State<'_, crate::db::AppDatabase>,
     manager: State<'_, ConnectionManager>,
 ) -> Result<crate::acp::types::PromptSendOutcome, AcpError> {
-    let connection_id = manager.sends_on(connection_id, conversation_id).await?;
-    let outcome = match (rewind, prompt_handle) {
-        (Some(_), Some(_)) => {
-            return Err(AcpError::protocol(
-                "a prompt handle cannot carry an edited message's rewind".to_string(),
-            ));
-        }
-        (Some(rewind), None) => {
-            manager
-                .send_prompt_linked_rewinding(
-                    &db,
-                    &connection_id,
-                    blocks,
-                    folder_id,
-                    conversation_id,
-                    client_message_id,
-                    rewind,
-                )
-                .await?
-        }
-        (None, Some(handle)) => {
-            manager
-                .send_prompt_by_handle(
-                    &db,
-                    &connection_id,
-                    handle,
-                    folder_id,
-                    conversation_id,
-                    client_message_id,
-                )
-                .await?
-        }
-        (None, None) if continues_cut_off.unwrap_or(false) => {
-            manager
-                .send_prompt_continuing(
-                    &db,
-                    &connection_id,
-                    blocks,
-                    folder_id,
-                    conversation_id,
-                    client_message_id,
-                )
-                .await?
-        }
-        (None, None) => {
-            manager
-                .send_prompt_linked_with_message_id(
-                    &db,
-                    &connection_id,
-                    blocks,
-                    folder_id,
-                    conversation_id,
-                    None,
-                    client_message_id,
-                    crate::acp::prompt_admission::PromptSource::user(),
-                )
-                .await?
-        }
+    let prompt = ClientPrompt {
+        connection_id,
+        blocks,
+        folder_id,
+        conversation_id,
+        client_message_id,
+        rewind,
+        prompt_handle,
+        continues_cut_off,
     };
-    // A person typed this in a codeg window: a dispatch they write in is
-    // theirs from now on — once it went out.
-    if matches!(
-        outcome,
-        crate::acp::types::PromptSendOutcome::Admitted { .. }
-    ) {
-        crate::acp::pa_bridge::note_owner_prompt(&connection_id, conversation_id);
-    }
-    Ok(outcome)
+    manager.send_for_client(&db, prompt).await
+}
+
+/// What is known of messages by the ids they were sent under
+/// (`client_message_id`), for a page that didn't hear what became of them. Sends
+/// nothing.
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_prompts_sent(
+    ids: Vec<String>,
+    db: State<'_, crate::db::AppDatabase>,
+    manager: State<'_, ConnectionManager>,
+) -> Result<BTreeMap<String, PromptDelivery>, AcpError> {
+    manager.prompts_sent(&db, ids).await
 }
 
 /// "View original" for a prompt an extension rewrote (plan §7.3 "显示"):

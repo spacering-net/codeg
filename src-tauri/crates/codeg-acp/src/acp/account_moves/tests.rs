@@ -2,8 +2,8 @@
 //! the manager and the shell as they are, between sources whose launches exist
 //! only here. The agents are FakeDrivers, or over ACP the scripted processes of
 //! [`acp`]. What is looked at before a message is in [`before`], what clients
-//! ask for in [`commands`], and what goes to another agent in
-//! [`another_agent`].
+//! ask for in [`commands`], what goes to another agent in [`another_agent`],
+//! and what is known of a message whose answer got lost in [`delivery`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -37,6 +37,7 @@ mod acp;
 mod another_agent;
 mod before;
 mod commands;
+mod delivery;
 
 const SESSION: &str = "5d0f4c1e-0000-4000-8000-0000000000a1";
 /// The native session a move opens afresh, and one opened after that.

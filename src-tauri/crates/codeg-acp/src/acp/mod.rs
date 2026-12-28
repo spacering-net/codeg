@@ -90,6 +90,7 @@ pub mod result_tool;
 pub mod rewind;
 pub mod scratch_dir;
 pub mod selection;
+pub mod send_requests;
 pub use codeg_history::acp::service_error;
 pub mod session_info;
 pub mod session_title;

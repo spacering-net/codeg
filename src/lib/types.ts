@@ -6619,6 +6619,19 @@ export type PromptSendOutcome =
    *  another message went out first, and this one was not sent. */
   | { kind: "alreadyContinued" }
 
+/** What `acp_send_prompt` answers (Rust `SendAnswer`): what became of the
+ *  message, or that it is still being sent (ask again, under the same id), or
+ *  that it went out before and nobody knows whether the agent has it. */
+export type PromptSendAnswer =
+  | PromptSendOutcome
+  | { sending: true }
+  | { unknown: true }
+
+/** What `acp_prompts_sent` knows of a message by its id (Rust
+ *  `PromptDelivery`): it went out, it is being sent, the agent certainly
+ *  doesn't have it, or nobody knows whether it does. */
+export type PromptDelivery = "sent" | "sending" | "notSent" | "unknown"
+
 /** What `submit_session_feedback` answers (Rust `FeedbackSubmitOutcome`).
  *  `rerouted` stands for every case that used to fail with `NoActiveTurn`. */
 export type FeedbackSubmitOutcome =

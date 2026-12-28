@@ -57,6 +57,10 @@ pub struct SubmitSessionFeedbackParams {
     /// like `/acp_prompt`, and are re-hydrated server-side.
     #[serde(default)]
     pub blocks: Option<Vec<crate::acp::types::PromptInputBlock>>,
+    /// The client's own id for this note: submitted again under it, the answer
+    /// is what became of the first one.
+    #[serde(default)]
+    pub request_id: Option<String>,
 }
 
 pub async fn submit_session_feedback(
@@ -69,7 +73,12 @@ pub async fn submit_session_feedback(
     // ordinary prompt), as the Tauri command answers it.
     let outcome = state
         .connection_manager
-        .submit_feedback(&params.connection_id, params.text, params.blocks)
+        .submit_feedback_for_client(
+            &params.connection_id,
+            params.text,
+            params.blocks,
+            params.request_id,
+        )
         .await
         .map_err(|e| {
             let message = e.to_string();
@@ -85,10 +94,6 @@ pub async fn submit_session_feedback(
                 _ => AppCommandError::task_execution_failed(message),
             }
         })?;
-    if matches!(outcome, FeedbackSubmitOutcome::Submitted { .. }) {
-        // A person steering a dispatched conversation has taken it over.
-        crate::personal_agent::note_owner_prompt(&params.connection_id, None);
-    }
     Ok(Json(outcome))
 }
 

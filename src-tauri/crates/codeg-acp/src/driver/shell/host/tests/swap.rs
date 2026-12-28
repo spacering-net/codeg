@@ -4,7 +4,7 @@ use chrono::Utc;
 use codeg_protocol::agent::{AgentInstanceId, InitialOptionOutcome, MoveMethod, MoveReason};
 
 use super::*;
-use crate::driver::turn::OpenTurn;
+use crate::driver::turn::{OpenTurn, TurnObserver};
 use crate::driver::TurnHold;
 
 fn limit() -> Failure {
@@ -593,6 +593,65 @@ async fn an_attempt_takes_the_prompts_place() {
         let dispatch = open_turn(&h).and_then(|open| open.dispatch);
         let recorded = dispatch.expect("the attempt's").outcome;
         assert_eq!(recorded, None, "recording it is the caller's");
+        disconnect(&h).await;
+    };
+    let (result, ()) = tokio::join!(host, test);
+    result.expect("a clean end");
+}
+
+/// What someone who follows a turn heard of its dispatches.
+#[derive(Default)]
+struct Follower(Mutex<Vec<(String, DispatchOutcome)>>);
+
+impl TurnObserver for Follower {
+    fn delivery(&self, op_id: &str, _turn: &TurnRef, outcome: &DispatchOutcome) {
+        lock(&self.0).push((op_id.to_string(), outcome.clone()));
+    }
+}
+
+/// A stop lets the next prompt go, whose turn is over before the stopped
+/// attempt's call returns.
+#[tokio::test]
+async fn who_follows_a_turn_hears_of_an_attempt_that_comes_back_late() {
+    let (h, _wire) = harness(every_capability());
+    let host = h.shell.host(h.launch());
+    let test = async {
+        let (driver, turn) = limited(&h).await;
+        assert!(h.shell.turns.take_parked(&turn));
+        let next = h.shell.turns.begin_attempt(&turn, Some("op-2"));
+        let next = next.expect("the turn is held");
+        let follower = Arc::new(Follower::default());
+        h.shell.turns.follow(&next, follower.clone());
+        driver.script(FakeCall::Prompt, held_call());
+        let meanwhile = async {
+            eventually("the attempt is out", || prompts(&driver).len() == 2).await;
+            request_open(&h.shell, "hold").await;
+            h.tx.send(ConnectionCommand::Cancel).await.unwrap();
+            eventually("the cancel reaches the driver", || {
+                driver.commands().contains(&FakeCommand::Cancel)
+            })
+            .await;
+            driver.play(vec![ended(&next, StopReason::Cancelled)]).await;
+            h.tx.send(prompt("next")).await.unwrap();
+            eventually("the next prompt goes out", || prompts(&driver).len() == 3).await;
+            let after = prompts(&driver).remove(2).turn;
+            driver.play(vec![ended(&after, StopReason::EndTurn)]).await;
+            eventually("its turn is over", || h.shell.turn_status().completed == 2).await;
+            assert!(lock(&follower.0).is_empty(), "nothing came back yet");
+            assert_eq!(Arc::strong_count(&follower), 2);
+            driver
+                .play(vec![FakeStep::Withdraw(
+                    RequestId::new("hold"),
+                    CancelCause::AgentWithdrew,
+                )])
+                .await;
+        };
+        let attempt = h.shell.dispatch_attempt(attempt_of(&next, "op-2"));
+        let (outcome, ()) = tokio::join!(attempt, meanwhile);
+        assert_eq!(outcome, DispatchOutcome::Accepted);
+        let heard = ("op-2".to_string(), DispatchOutcome::Accepted);
+        assert_eq!(*lock(&follower.0), [heard]);
+        assert_eq!(Arc::strong_count(&follower), 1, "it is let go of");
         disconnect(&h).await;
     };
     let (result, ()) = tokio::join!(host, test);

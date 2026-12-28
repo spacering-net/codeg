@@ -8,9 +8,11 @@ use crate::acp::connect_requests::{connect_error, ConnectAnswer, ConnectReply, C
 use crate::acp::error::AcpError;
 use crate::acp::opencode_plugins::PluginList;
 use crate::acp::preflight::PreflightResult;
+use crate::acp::send_requests::{ClientPrompt, PromptDelivery, SendAnswer};
 use crate::acp::types::{
     AcpAgentInfo, AcpAgentStatus, AgentDiagnosticsReport, AgentSkillContent, AgentSkillItem,
     AgentSkillLayout, AgentSkillScope, AgentSkillsListResult, ConnectionInfo, ForkResultInfo,
+    PromptSendOutcome,
 };
 use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::app_state::AppState;
@@ -315,133 +317,73 @@ pub async fn acp_touch_connection(
     Ok(Json(touched))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpPromptParams {
-    /// Omitted: the conversation's own (see the Tauri command).
-    #[serde(default)]
-    pub connection_id: Option<String>,
-    pub blocks: Vec<crate::acp::types::PromptInputBlock>,
-    pub folder_id: Option<i32>,
-    pub conversation_id: Option<i32>,
-    #[serde(default)]
-    pub client_message_id: Option<String>,
-    /// An edited message's rewind (see the Tauri command of the same name).
-    #[serde(default)]
-    pub rewind: Option<crate::acp::rewind::RewindTarget>,
-    /// A queued prompt sent by the one-shot handle its admission left (plan
-    /// §7.3); `blocks` is then ignored (see the Tauri command).
-    #[serde(default)]
-    pub prompt_handle: Option<crate::acp::types::PromptHandle>,
-    /// An ordinary message that continues the turn codeg went away in the
-    /// middle of (see the Tauri command).
-    #[serde(default)]
-    pub continues_cut_off: Option<bool>,
+/// Why a message wasn't sent, as a client over the network is told.
+fn send_error(error: AcpError) -> AppCommandError {
+    let message = error.to_string();
+    // A concurrent send while a turn is in flight is an expected,
+    // recoverable condition (409), not a server fault (500). The
+    // frontend re-queues the draft. Other errors stay 500.
+    match error {
+        AcpError::TurnInProgress => AppCommandError::new(AppErrorCode::TurnInProgress, message),
+        // The source is the user's to choose first: nothing was sent.
+        AcpError::NoSource(refused) => *refused,
+        // An edited message's rewind was declined: expected, nothing
+        // changed, and the client keeps its editor open.
+        AcpError::RewindRefused(_) => AppCommandError::new(AppErrorCode::InvalidInput, message),
+        // The conversation was moved to another folder: expected, and
+        // the client recovers by re-pointing its tab — not a fault.
+        AcpError::ConversationMoved { .. } => {
+            AppCommandError::new(AppErrorCode::InvalidInput, message)
+        }
+        // It goes on with another agent, at another connection: expected,
+        // and the client looks it up.
+        AcpError::ConnectionReplaced { .. } => {
+            AppCommandError::new(AppErrorCode::InvalidInput, message)
+        }
+        // A stale or foreign queued handle: expected, nothing was sent.
+        AcpError::PromptHandleRejected(_) => {
+            AppCommandError::new(AppErrorCode::InvalidInput, message)
+        }
+        _ => AppCommandError::task_execution_failed(message),
+    }
 }
 
 pub async fn acp_prompt(
     Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpPromptParams>,
-) -> Result<Json<crate::acp::types::PromptSendOutcome>, AppCommandError> {
+    Json(prompt): Json<ClientPrompt>,
+) -> Result<Json<PromptSendOutcome>, AppCommandError> {
     let manager = &state.connection_manager;
-    let connection_id = manager
-        .sends_on(params.connection_id, params.conversation_id)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    let sent = match (params.rewind, params.prompt_handle) {
-        (Some(_), Some(_)) => Err(AcpError::protocol(
-            "a prompt handle cannot carry an edited message's rewind".to_string(),
-        )),
-        (Some(rewind), None) => {
-            manager
-                .send_prompt_linked_rewinding(
-                    &state.db,
-                    &connection_id,
-                    params.blocks,
-                    params.folder_id,
-                    params.conversation_id,
-                    params.client_message_id,
-                    rewind,
-                )
-                .await
-        }
-        (None, Some(handle)) => {
-            manager
-                .send_prompt_by_handle(
-                    &state.db,
-                    &connection_id,
-                    handle,
-                    params.folder_id,
-                    params.conversation_id,
-                    params.client_message_id,
-                )
-                .await
-        }
-        (None, None) if params.continues_cut_off.unwrap_or(false) => {
-            manager
-                .send_prompt_continuing(
-                    &state.db,
-                    &connection_id,
-                    params.blocks,
-                    params.folder_id,
-                    params.conversation_id,
-                    params.client_message_id,
-                )
-                .await
-        }
-        (None, None) => {
-            manager
-                .send_prompt_linked_with_message_id(
-                    &state.db,
-                    &connection_id,
-                    params.blocks,
-                    params.folder_id,
-                    params.conversation_id,
-                    None,
-                    params.client_message_id,
-                    crate::acp::prompt_admission::PromptSource::user(),
-                )
-                .await
-        }
-    };
-    let outcome = sent.map_err(|e| {
-        let message = e.to_string();
-        // A concurrent send while a turn is in flight is an expected,
-        // recoverable condition (409), not a server fault (500). The
-        // frontend re-queues the draft. Other errors stay 500.
-        match e {
-            AcpError::TurnInProgress => AppCommandError::new(AppErrorCode::TurnInProgress, message),
-            // The source is the user's to choose first: nothing was sent.
-            AcpError::NoSource(refused) => *refused,
-            // An edited message's rewind was declined: expected, nothing
-            // changed, and the client keeps its editor open.
-            AcpError::RewindRefused(_) => AppCommandError::new(AppErrorCode::InvalidInput, message),
-            // The conversation was moved to another folder: expected, and
-            // the client recovers by re-pointing its tab — not a fault.
-            AcpError::ConversationMoved { .. } => {
-                AppCommandError::new(AppErrorCode::InvalidInput, message)
-            }
-            // It goes on with another agent, at another connection: expected,
-            // and the client looks it up.
-            AcpError::ConnectionReplaced { .. } => {
-                AppCommandError::new(AppErrorCode::InvalidInput, message)
-            }
-            // A stale or foreign queued handle: expected, nothing was sent.
-            AcpError::PromptHandleRejected(_) => {
-                AppCommandError::new(AppErrorCode::InvalidInput, message)
-            }
-            _ => AppCommandError::task_execution_failed(message),
-        }
-    })?;
-    // A person typed this in a codeg window: a dispatch they write in is
-    // theirs from now on — once it went out.
-    if matches!(
-        outcome,
-        crate::acp::types::PromptSendOutcome::Admitted { .. }
-    ) {
-        crate::personal_agent::note_owner_prompt(&connection_id, params.conversation_id);
-    }
-    Ok(Json(outcome))
+    let sent = manager.send_for_client(&state.db, prompt).await;
+    sent.map(Json).map_err(send_error)
+}
+
+/// `acp_prompt` for a client that may lose the answer: it asks again under the
+/// same `clientMessageId`, and the message goes out once. A command of its own: a
+/// server without it says so, and is not asked for the same message twice.
+pub async fn acp_send_prompt(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(prompt): Json<ClientPrompt>,
+) -> Result<Json<SendAnswer>, AppCommandError> {
+    let manager = &state.connection_manager;
+    let answer = manager.ask_to_send(&state.db, prompt).await;
+    answer.map(Json).map_err(send_error)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPromptsSentParams {
+    /// `clientMessageId`s.
+    pub ids: Vec<String>,
+}
+
+/// What is known of messages by their ids (the Tauri command of the same name).
+pub async fn acp_prompts_sent(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpPromptsSentParams>,
+) -> Result<Json<BTreeMap<String, PromptDelivery>>, AppCommandError> {
+    let manager = &state.connection_manager;
+    let known = manager.prompts_sent(&state.db, params.ids).await;
+    known.map(Json).map_err(send_error)
 }
 
 #[derive(Deserialize)]
@@ -1953,7 +1895,7 @@ mod tests {
 
     #[test]
     fn prompt_params_deserialize_camel_case_fields() {
-        let params: AcpPromptParams = serde_json::from_value(serde_json::json!({
+        let params: ClientPrompt = serde_json::from_value(serde_json::json!({
             "connectionId": "conn-1",
             "blocks": [{"type": "text", "text": "delegate this"}],
             "folderId": 7,
@@ -1967,7 +1909,7 @@ mod tests {
         assert_eq!(params.client_message_id.as_deref(), Some("optimistic-1"));
         assert_eq!(params.continues_cut_off, None);
 
-        let params: AcpPromptParams = serde_json::from_value(serde_json::json!({
+        let params: ClientPrompt = serde_json::from_value(serde_json::json!({
             "connectionId": "conn-1",
             "blocks": [{"type": "text", "text": "go on"}],
             "continuesCutOff": true
@@ -1977,7 +1919,7 @@ mod tests {
 
         // A conversation nobody has open, whose next message takes it to another
         // agent.
-        let params: AcpPromptParams = serde_json::from_value(serde_json::json!({
+        let params: ClientPrompt = serde_json::from_value(serde_json::json!({
             "connectionId": null,
             "blocks": [{"type": "text", "text": "go on"}],
             "conversationId": 9
@@ -1990,7 +1932,7 @@ mod tests {
     fn an_older_clients_agent_mentions_sidecar_is_ignored_not_rejected() {
         // The sidecar was removed; a client that still posts it must keep
         // working, since routing now comes from the prompt's own visible link.
-        let params: AcpPromptParams = serde_json::from_value(serde_json::json!({
+        let params: ClientPrompt = serde_json::from_value(serde_json::json!({
             "connectionId": "conn-1",
             "blocks": [{
                 "type": "text",

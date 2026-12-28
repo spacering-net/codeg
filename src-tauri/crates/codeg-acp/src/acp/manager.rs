@@ -34,6 +34,7 @@ use crate::acp::question::{
     build_outcome, QuestionAnswer, QuestionOutcome, QuestionSpec, RegisteredQuestion,
     SessionQuestionAccess,
 };
+use crate::acp::send_requests::SendRequests;
 use crate::acp::terminal_runtime::TerminalShellRuntimeConfig;
 use crate::acp::types::{
     AcpEvent, AgentOptionsSnapshot, ConfigStaleKind, ConnectionInfo, ConnectionStatus,
@@ -735,6 +736,8 @@ pub struct ConnectionManager {
     replaced: Arc<std::sync::Mutex<VecDeque<(String, i32)>>>,
     /// The connects clients ask for over a network, by the id they gave them.
     pub(crate) connect_requests: Arc<ConnectRequests>,
+    /// The messages and notes clients send, by the id they gave them.
+    pub(crate) send_requests: Arc<SendRequests>,
     /// The forks given up last, the oldest first: the connection each was made
     /// on, and its session ([`Self::give_up_fork`]).
     pub(crate) forks_given_up: Arc<std::sync::Mutex<VecDeque<(String, String)>>>,
@@ -1128,6 +1131,7 @@ impl ConnectionManager {
             moves: Arc::default(),
             replaced: Arc::default(),
             connect_requests: Arc::default(),
+            send_requests: Arc::default(),
             forks_given_up: Arc::default(),
         }
     }
@@ -1153,6 +1157,7 @@ impl ConnectionManager {
             moves: self.moves.clone(),
             replaced: self.replaced.clone(),
             connect_requests: self.connect_requests.clone(),
+            send_requests: self.send_requests.clone(),
             forks_given_up: self.forks_given_up.clone(),
         }
     }
@@ -1244,6 +1249,7 @@ impl ConnectionManager {
             moves: Arc::default(),
             replaced: Arc::default(),
             connect_requests: Arc::default(),
+            send_requests: Arc::default(),
             forks_given_up: Arc::default(),
         }
     }
@@ -2553,7 +2559,7 @@ impl ConnectionManager {
             None,
             None,
             None,
-            PromptSource::user(),
+            PromptSource::user().by_client(),
             true,
         )
         .await
@@ -2594,7 +2600,7 @@ impl ConnectionManager {
                 prompt_admission::reserve_prompt_handle(&handle, conn_id, id)?;
             let draft = Draft {
                 message_id: client_message_id,
-                ..Draft::new(blocks, source)
+                ..Draft::new(blocks, source.by_client())
             };
             return another_agent::send(self, id, draft, None, Some(reservation)).await;
         }
@@ -2612,7 +2618,7 @@ impl ConnectionManager {
                 return Ok(PromptSendOutcome::Denied(denial));
             }
         };
-        let source = admitted.source.clone();
+        let source = admitted.source.clone().by_client();
         let visible = admitted.visible.clone();
         self.send_on_connection(
             db,
@@ -3732,7 +3738,7 @@ impl ConnectionManager {
                     // untrusted (the web/Tauri prompt API accepts it verbatim), so
                     // reject that shape and fall back to a connection-scoped id;
                     // legitimate UI senders use `optimistic-<uuid>`.
-                    let message_id = match client_message_id {
+                    let message_id = match client_message_id.clone() {
                         Some(id) if !is_reserved_turn_id(&id) => id,
                         _ => format!("user-{}-{}", conn_id, state_arc.read().await.event_seq),
                     };
@@ -3777,20 +3783,42 @@ impl ConnectionManager {
         } else {
             admission.as_ref()
         };
-        let sent = self
-            .send_prompt_gated(
-                conn_id,
-                blocks,
-                user_message,
-                internal_suffix,
-                reply_token,
-                receipt,
-                hold_token.as_deref(),
-                extras,
-                commit_with,
-                prompt_guard.cut_off(),
-            )
-            .await;
+        // Last of all a client's message is put on record. The one that takes its
+        // conversation to another agent is by the move.
+        let on_record = match (&client_message_id, conversation_id_for_status) {
+            (Some(id), Some(cid)) if source.is_by_client() && !there => {
+                self.put_on_record(&db.conn, conn_id, id, cid)
+                    .await
+                    .map(Some)
+            }
+            _ => Ok(None),
+        };
+        let sent = match on_record {
+            Ok(on_record) => {
+                let (heard, on_record) = on_record.unzip();
+                let sent = self
+                    .send_prompt_gated(
+                        conn_id,
+                        blocks,
+                        user_message,
+                        internal_suffix,
+                        reply_token,
+                        receipt.or(heard),
+                        hold_token.as_deref(),
+                        extras,
+                        commit_with,
+                        prompt_guard.cut_off(),
+                    )
+                    .await;
+                match on_record {
+                    Some(on_record) if sent.is_ok() => on_record.follow(),
+                    Some(on_record) => on_record.take_back().await,
+                    None => {}
+                }
+                sent
+            }
+            Err(error) => Err(SendGateError::Failed(error)),
+        };
         drop(admission_in_flight);
         match sent {
             Ok(()) => {
@@ -4299,7 +4327,7 @@ impl ConnectionManager {
             None,
             None,
             Some(rewind),
-            PromptSource::user(),
+            PromptSource::user().by_client(),
             false,
         )
         .await

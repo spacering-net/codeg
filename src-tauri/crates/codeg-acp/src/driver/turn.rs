@@ -52,9 +52,11 @@
 //!
 //! Prompt receipts (`acp::prompt_receipt`) stay with the shell: it fires
 //! them from [`TurnObserver::delivery`], which reports every change of a
-//! dispatch's recorded outcome. Steers are recorded per turn; an injected
-//! steer is consumed and never resent, a `PromptRequired` one goes out again
-//! as a prompt (the shell's job).
+//! dispatch's recorded outcome. Who wants to know of one turn alone follows it
+//! ([`TurnController::follow`]), and hears of a later attempt also when that
+//! comes back long after the turn's end ([`TurnController::attempt_out`]).
+//! Steers are recorded per turn; an injected steer is consumed and never
+//! resent, a `PromptRequired` one goes out again as a prompt (the shell's job).
 //!
 //! Delivery: nothing is called out while the state lock is held. A step that
 //! publishes (any method that may start or settle a turn, or tell the
@@ -205,8 +207,8 @@ pub struct TerminalRecord {
     /// lands here.
     pub dispatch: Option<DispatchRecord>,
     pub cancel_requested: bool,
-    /// It ended as it rested ([`TurnController::rest`]): its agent had nothing
-    /// left to stop.
+    /// It was stopped, or closed with its session, as it rested
+    /// ([`TurnController::rest`]): its agent had nothing left to stop.
     pub rested: bool,
     /// Its end had been deferred: whoever held it knew of its failure then, and
     /// what that said may be over by now.
@@ -316,7 +318,9 @@ pub trait HeldTurns: Send + Sync {
 pub trait TurnObserver: Send + Sync {
     /// The recorded outcome of the dispatch `op_id` of `turn` changed: the
     /// shell's report, or later evidence from the driver. The shell fires the
-    /// prompt's receipt from here.
+    /// prompt's receipt from here. Who follows the turn is also told what each
+    /// attempt came back with, recorded or not
+    /// ([`TurnController::attempt_out`]).
     fn delivery(&self, _op_id: &str, _turn: &TurnRef, _outcome: &DispatchOutcome) {}
 
     /// `turn.completed` went out for `record.turn`: what the turn left behind
@@ -346,6 +350,10 @@ struct State {
     last_terminal: Option<TerminalRecord>,
     completed: u64,
     cancel_applied_for: Option<TurnRef>,
+    /// [`TurnController::follow`], by the turn followed.
+    followers: Vec<(TurnId, Arc<dyn TurnObserver>)>,
+    /// The attempts that aren't back yet ([`TurnController::attempt_out`]).
+    attempts_out: Vec<TurnRef>,
 }
 
 impl State {
@@ -355,6 +363,14 @@ impl State {
 
     fn open_turn(&mut self, turn: &TurnRef) -> Option<&mut OpenTurn> {
         self.open.as_mut().filter(|open| open.turn == *turn)
+    }
+
+    /// Whether nothing more comes of the turn `id`: it ended, and no attempt of
+    /// it is out.
+    fn is_over(&self, id: &TurnId) -> bool {
+        let open = self.open.as_ref().map(|open| &open.turn);
+        let mut goes_on = open.into_iter().chain(&self.attempts_out);
+        !goes_on.any(|turn| turn.turn_id == *id)
     }
 }
 
@@ -371,7 +387,19 @@ enum Outgoing {
         turn: TurnRef,
         outcome: DispatchOutcome,
     },
-    Settled(Box<TerminalRecord>),
+    /// An attempt is back ([`TurnController::attempt_out`]).
+    Answered {
+        op_id: String,
+        turn: TurnRef,
+        outcome: DispatchOutcome,
+        /// [`State::is_over`].
+        over: bool,
+    },
+    Settled {
+        record: Box<TerminalRecord>,
+        /// [`State::is_over`].
+        over: bool,
+    },
     Held {
         turn: TurnRef,
         failure: Failure,
@@ -433,6 +461,30 @@ impl Drop for GateGuard<'_> {
     }
 }
 
+/// An attempt that is with the driver, or on its way there
+/// ([`TurnController::attempt_out`]). Dropped, it is over: nobody waits for its
+/// answer any more.
+pub(crate) struct AttemptOut<'a> {
+    turns: &'a TurnController,
+    op_id: String,
+    turn: TurnRef,
+    outcome: DispatchOutcome,
+}
+
+impl AttemptOut<'_> {
+    /// It is back.
+    pub(crate) fn came_to(mut self, outcome: DispatchOutcome) {
+        self.outcome = outcome;
+    }
+}
+
+impl Drop for AttemptOut<'_> {
+    fn drop(&mut self) {
+        let outcome = self.outcome.clone();
+        self.turns.attempt_back(&self.op_id, &self.turn, outcome);
+    }
+}
+
 /// One publishing step: the gate, the state, and what the step decided to
 /// tell the world, in order.
 struct Txn<'a> {
@@ -455,6 +507,8 @@ impl TurnController {
                 last_terminal: None,
                 completed: 0,
                 cancel_applied_for: None,
+                followers: Vec::new(),
+                attempts_out: Vec::new(),
             }),
             gate: Gate::default(),
             outbox: Mutex::new(VecDeque::new()),
@@ -471,6 +525,46 @@ impl TurnController {
     /// Install the shell's observer. `false` when one is installed already.
     pub fn set_observer(&self, observer: Arc<dyn TurnObserver>) -> bool {
         self.observer.set(observer).is_ok()
+    }
+
+    /// Have `by` told of `turn` too, whatever attempt it is at, until nothing
+    /// more comes of it. Then it is let go of; at once when `turn` isn't open.
+    pub(crate) fn follow(&self, turn: &TurnRef, by: Arc<dyn TurnObserver>) {
+        let mut state = self.locked();
+        if state.open_turn(turn).is_some() {
+            state.followers.push((turn.turn_id.clone(), by));
+        }
+    }
+
+    /// The dispatch `op_id` is sent now, for the attempt `turn`. Who follows that
+    /// turn hears from here what it comes to, whether or not anybody records it
+    /// and whatever ended meanwhile, and isn't let go of before.
+    pub(crate) fn attempt_out(&self, op_id: &str, turn: &TurnRef) -> AttemptOut<'_> {
+        let mut state = self.locked();
+        // One of a turn that is over isn't written any more.
+        if state.open_turn(turn).is_some() {
+            state.attempts_out.push(turn.clone());
+        }
+        drop(state);
+        AttemptOut {
+            turns: self,
+            op_id: op_id.to_string(),
+            turn: turn.clone(),
+            outcome: DispatchOutcome::Unknown,
+        }
+    }
+
+    fn attempt_back(&self, op_id: &str, turn: &TurnRef, outcome: DispatchOutcome) {
+        let mut txn = self.begin();
+        txn.state.attempts_out.retain(|out| out != turn);
+        let over = txn.state.is_over(&turn.turn_id);
+        txn.out.push(Outgoing::Answered {
+            op_id: op_id.to_string(),
+            turn: turn.clone(),
+            outcome,
+            over,
+        });
+        self.finish(txn, ())
     }
 
     /// A new generation: from now on only `fence` is accepted from drivers,
@@ -649,10 +743,11 @@ impl TurnController {
     /// `false` when it isn't open and deferred.
     pub fn release_deferred(&self, turn: &TurnRef) -> bool {
         let mut txn = self.begin();
-        let outcome = txn
-            .state
-            .open_turn(turn)
-            .and_then(|open| open.deferred.clone());
+        let outcome = txn.state.open_turn(turn).and_then(|open| {
+            // Whatever it rested on doesn't matter any more.
+            open.rest = None;
+            open.deferred.clone()
+        });
         let released = outcome.is_some();
         if let Some(outcome) = outcome {
             txn.settle(outcome);
@@ -783,6 +878,17 @@ impl TurnController {
         self.outbox.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Who follows the turn `id`.
+    fn followers(&self, id: &TurnId) -> Vec<Arc<dyn TurnObserver>> {
+        let state = self.locked();
+        let theirs = state.followers.iter().filter(|(turn, _)| turn == id);
+        theirs.map(|(_, by)| Arc::clone(by)).collect()
+    }
+
+    fn let_go_of(&self, id: &TurnId) {
+        self.locked().followers.retain(|(turn, _)| turn != id);
+    }
+
     /// The next item to deliver; the outbox is not locked while it is.
     fn next_outgoing(&self) -> Option<Outgoing> {
         self.lock_outbox().pop_front()
@@ -805,10 +911,32 @@ impl TurnController {
                 if let Some(observer) = self.observer.get() {
                     observer.delivery(&op_id, &turn, &outcome);
                 }
+                for by in self.followers(&turn.turn_id) {
+                    by.delivery(&op_id, &turn, &outcome);
+                }
             }
-            Outgoing::Settled(record) => {
+            Outgoing::Answered {
+                op_id,
+                turn,
+                outcome,
+                over,
+            } => {
+                for by in self.followers(&turn.turn_id) {
+                    by.delivery(&op_id, &turn, &outcome);
+                }
+                if over {
+                    self.let_go_of(&turn.turn_id);
+                }
+            }
+            Outgoing::Settled { record, over } => {
                 if let Some(observer) = self.observer.get() {
                     observer.turn_settled(&record);
+                }
+                for by in self.followers(&record.turn.turn_id) {
+                    by.turn_settled(&record);
+                }
+                if over {
+                    self.let_go_of(&record.turn.turn_id);
                 }
                 if let Some(held_turns) = self.held_turns.get() {
                     held_turns.settled(&record);
@@ -940,7 +1068,11 @@ impl Txn<'_> {
         };
         self.state.completed = self.state.completed.saturating_add(1);
         self.state.last_terminal = Some(record.clone());
-        self.out.push(Outgoing::Settled(Box::new(record)));
+        let over = self.state.is_over(&record.turn.turn_id);
+        self.out.push(Outgoing::Settled {
+            record: Box::new(record),
+            over,
+        });
     }
 
     /// The open turn's attempt ended with `outcome`: published, unless the hook
@@ -2002,6 +2134,74 @@ mod tests {
         assert!(turns.rest(&third, Some(Rest::UntilTime)));
         assert_eq!(turns.request_cancel(None), Some(third));
         assert!(turns.status().last_terminal.expect("settled").rested);
+
+        let fourth = turns.begin_prompt("op3").expect("idle");
+        turns.turn_ended(Fence(1), ended(&fourth, StopReason::Error, Some(limit())));
+        assert!(turns.rest(&fourth, Some(Rest::ForAnswer)));
+        assert!(turns.release_deferred(&fourth));
+        let last = turns.status().last_terminal.expect("settled");
+        assert!(!last.rested, "it was let go of");
+    }
+
+    /// Whoever follows a turn hears of each attempt and of its end, and isn't
+    /// kept longer than there is something to hear.
+    #[test]
+    fn a_turn_is_followed_until_nothing_more_comes_of_it() {
+        let host = FakeHost::new(Fence(1));
+        let turns = TurnController::new(host.clone(), Fence(1));
+        let _holder = with_holder(&turns);
+        let watcher = Arc::new(Watcher::default());
+        let settled = || watcher.settled.lock().unwrap().len();
+        let turn = turns.begin_prompt("op1").expect("idle");
+        turns.follow(&turn, watcher.clone());
+        let refused = DispatchOutcome::Rejected { failure: limit() };
+        turns.record_dispatch("op1", &turn, refused.clone());
+        let next = turns.continue_held(&turn, Some("op2")).expect("held");
+        assert_eq!(settled(), 0);
+        // It is stopped while that one is out, and another turn is over before
+        // that comes back.
+        let out = turns.attempt_out("op2", &next);
+        assert!(turns.settle_cancelled(&next));
+        let other = turns.begin_prompt("op3").expect("idle");
+        turns.turn_ended(Fence(1), ended(&other, StopReason::EndTurn, None));
+        assert_eq!(settled(), 1);
+        assert_eq!(Arc::strong_count(&watcher), 2);
+        out.came_to(DispatchOutcome::Accepted);
+        assert_eq!(
+            *watcher.deliveries.lock().unwrap(),
+            [
+                ("op1".to_string(), turn.clone(), refused.clone()),
+                ("op2".to_string(), next, DispatchOutcome::Accepted),
+            ]
+        );
+        assert_eq!(Arc::strong_count(&watcher), 1);
+
+        turns.follow(&turn, watcher.clone());
+        assert_eq!(Arc::strong_count(&watcher), 1, "it is over");
+
+        // Refused, and nobody records that: the turn's own end is the last.
+        let turn = turns.begin_prompt("op4").expect("idle");
+        turns.follow(&turn, watcher.clone());
+        turns.record_dispatch("op4", &turn, refused.clone());
+        let next = turns.continue_held(&turn, Some("op5")).expect("held");
+        turns.attempt_out("op5", &next).came_to(refused);
+        assert_eq!(Arc::strong_count(&watcher), 2, "it is open");
+        turns.session_ended(SessionEnd::Closed { failure: None });
+        assert_eq!(settled(), 2);
+        assert_eq!(Arc::strong_count(&watcher), 1);
+
+        // Nobody waits any more for what is out.
+        reconnect(&host, &turns, Fence(2));
+        let turn = turns.begin_prompt("op6").expect("idle");
+        turns.follow(&turn, watcher.clone());
+        let out = turns.attempt_out("op6", &turn);
+        turns.turn_ended(Fence(2), ended(&turn, StopReason::EndTurn, None));
+        assert_eq!(Arc::strong_count(&watcher), 2);
+        drop(out);
+        let last = watcher.deliveries.lock().unwrap().pop();
+        let unknown = ("op6".to_string(), turn, DispatchOutcome::Unknown);
+        assert_eq!(last, Some(unknown));
+        assert_eq!(Arc::strong_count(&watcher), 1);
     }
 
     /// An attempt cut off with its session ends the turn the way it was carried

@@ -675,6 +675,7 @@ mod group_15 {
         crate::commands::acp::codex_bundled_catalog,
         crate::commands::acp::opencode_add_plugin,
         crate::commands::acp::opencode_remove_plugin,
+        crate::commands::acp::acp_prompts_sent,
     }
 }
 

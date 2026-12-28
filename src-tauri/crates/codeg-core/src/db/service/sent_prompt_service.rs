@@ -11,17 +11,19 @@ use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
 use crate::db::entities::sent_prompt::{ActiveModel, Column, Entity, Model};
 use crate::db::error::DbError;
 
-/// The message goes to the agent now. `false`: one with this id was noted
-/// before, and stays as it is.
+/// The message goes to the agent now: since when it is noted, which tells this
+/// sending from a later one under the same id ([`take_back`]). `None`: one with
+/// this id was noted before, and stays as it is.
 pub async fn note_sent<C: ConnectionTrait>(
     conn: &C,
     client_message_id: &str,
     conversation_id: i32,
-) -> Result<bool, DbError> {
+) -> Result<Option<DateTime<Utc>>, DbError> {
+    let sent_at = Utc::now();
     let row = ActiveModel {
         client_message_id: Set(client_message_id.to_owned()),
         conversation_id: Set(conversation_id),
-        sent_at: Set(Utc::now()),
+        sent_at: Set(sent_at),
         confirmed_at: Set(None),
     };
     let added = Entity::insert(row)
@@ -32,7 +34,7 @@ pub async fn note_sent<C: ConnectionTrait>(
         )
         .exec_without_returning(conn)
         .await?;
-    Ok(added > 0)
+    Ok((added > 0).then_some(sent_at))
 }
 
 /// The agent has the message.
@@ -57,6 +59,22 @@ pub async fn forget<C: ConnectionTrait>(
 ) -> Result<(), DbError> {
     Entity::delete_many()
         .filter(Column::ClientMessageId.eq(client_message_id))
+        .filter(Column::ConfirmedAt.is_null())
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
+/// [`forget`] the sending noted at `sent_at`. The message may have been sent again
+/// since, under the same id: that one stays.
+pub async fn take_back<C: ConnectionTrait>(
+    conn: &C,
+    client_message_id: &str,
+    sent_at: DateTime<Utc>,
+) -> Result<(), DbError> {
+    Entity::delete_many()
+        .filter(Column::ClientMessageId.eq(client_message_id))
+        .filter(Column::SentAt.eq(sent_at))
         .filter(Column::ConfirmedAt.is_null())
         .exec(conn)
         .await?;
@@ -99,11 +117,13 @@ mod tests {
         let id = seed_conversation(&db, folder, AgentType::Codex).await;
         let conn = &db.conn;
         assert_eq!(get(conn, "m-1").await.unwrap(), None);
-        assert!(note_sent(conn, "m-1", id).await.unwrap());
-        assert!(!note_sent(conn, "m-1", id).await.unwrap());
+        let sent_at = note_sent(conn, "m-1", id).await.unwrap();
+        assert!(sent_at.is_some());
+        assert_eq!(note_sent(conn, "m-1", id).await.unwrap(), None);
 
         let noted = get(conn, "m-1").await.unwrap().expect("noted");
         assert_eq!((noted.conversation_id, noted.confirmed_at), (id, None));
+        assert_eq!(Some(noted.sent_at), sent_at);
         note_confirmed(conn, "m-1").await.unwrap();
         let had = get(conn, "m-1").await.unwrap().unwrap().confirmed_at;
         assert!(had.is_some());
@@ -120,9 +140,15 @@ mod tests {
         let folder = seed_folder(&db, "/work/unsent").await;
         let id = seed_conversation(&db, folder, AgentType::Codex).await;
         let conn = &db.conn;
-        note_sent(conn, "m-1", id).await.unwrap();
+        let first = note_sent(conn, "m-1", id).await.unwrap().expect("noted");
         forget(conn, "m-1").await.unwrap();
-        assert!(note_sent(conn, "m-1", id).await.unwrap());
+        let second = note_sent(conn, "m-1", id).await.unwrap().expect("noted");
+        // Late news of the first sending is none of the second.
+        take_back(conn, "m-1", first).await.unwrap();
+        assert!(get(conn, "m-1").await.unwrap().is_some());
+        take_back(conn, "m-1", second).await.unwrap();
+        assert_eq!(get(conn, "m-1").await.unwrap(), None);
+        note_sent(conn, "m-1", id).await.unwrap();
 
         let now = Utc::now();
         let day = Duration::days(1);

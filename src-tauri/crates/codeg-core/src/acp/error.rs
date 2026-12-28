@@ -6,7 +6,7 @@ use crate::app_error::{AppCommandError, AppErrorCode};
 /// driver's failure that means the same.
 pub const SOURCE_NOT_IN_EFFECT: &str = "source_not_in_effect";
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum AcpError {
     #[error("agent process failed to spawn: {0}")]
     SpawnFailed(String),
@@ -134,6 +134,11 @@ pub enum AcpError {
     /// the conversation up and sends it there.
     #[error("the conversation goes on at another connection (conversation {conversation_id})")]
     ConnectionReplaced { conversation_id: i32 },
+    /// A message was sent before under the id it came with, and nobody knows
+    /// whether the agent has it: Codeg went away, or the agent did, before it
+    /// was confirmed. Nothing was sent now; to send it again it needs another id.
+    #[error("it isn't known whether this message reached the agent")]
+    DeliveryUnknown,
     /// An edited message's rewind (`crate::acp::rewind`) was declined: the
     /// agent's session is exactly as it was and the prompt was not sent.
     /// Carries the agent's `reason` (`busy`, `beforeCompaction`, …, or codeg's
@@ -223,6 +228,7 @@ impl AcpError {
             Self::CursorWorkspaceTrustRequired { .. } => Some("cursor_workspace_trust_required"),
             Self::ConversationMoved { .. } => Some("conversation_moved"),
             Self::ConnectionReplaced { .. } => Some("connection_replaced"),
+            Self::DeliveryUnknown => Some("delivery_unknown"),
             Self::RewindRefused(_) => Some("rewind_refused"),
             Self::AlreadyContinued => Some("already_continued"),
             Self::NoSource(refused) => Some(match refused.code {

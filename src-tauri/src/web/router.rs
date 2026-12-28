@@ -1879,6 +1879,8 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/opencode_remove_plugin",
             post(handlers::acp::opencode_remove_plugin),
         )
+        .route("/acp_send_prompt", post(handlers::acp::acp_send_prompt))
+        .route("/acp_prompts_sent", post(handlers::acp::acp_prompts_sent))
         // ─── Experts ───
         .route("/experts_list", post(handlers::experts::experts_list))
         .route(

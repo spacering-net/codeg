@@ -14,8 +14,10 @@ use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 
 use super::another_agent::{now_at, pick, picked, said_no, sending, talking, MESSAGE};
+use super::delivery::{comes_to, known, message, send};
 use super::*;
 use crate::acp::error::AcpError;
+use crate::acp::send_requests::PromptDelivery;
 use crate::acp::types::{EventEnvelope, PromptSendOutcome};
 use crate::commands::conversation_source::conversation_source_get_core;
 use crate::db::service::conversation_stop_service;
@@ -738,9 +740,9 @@ async fn a_new_conversation_picked_another_source_starts_in_another_process() {
 
 // ── In a fresh session ──────────────────────────────────────────────────
 
-/// A conversation that is to go on with `work` in a new session, which waits
-/// for the next message.
-async fn waiting(rig: &Rig) -> (Live, i32, Arc<Process>) {
+/// A conversation with a turn behind it, which goes on with `work` in a new
+/// session only.
+async fn set_apart(rig: &Rig) -> (Live, i32, Arc<Process>) {
     let (live, id, first) = opened(rig).await;
     let mut ends = Ends::of(rig, &live).await;
     rig.prompt(&live, "fix the build").await;
@@ -753,7 +755,13 @@ async fn waiting(rig: &Rig) -> (Live, i32, Arc<Process>) {
     row.external_id = Set(Some(SESSION.to_owned()));
     row.agent_instance = Set(Some(rig.there().to_string()));
     row.update(&rig.db.conn).await.unwrap();
+    (live, id, first)
+}
 
+/// A conversation that is to go on with `work` in a new session, which waits
+/// for the next message.
+async fn waiting(rig: &Rig) -> (Live, i32, Arc<Process>) {
+    let (live, id, _first) = set_apart(rig).await;
     let switched = rig.switch(id, &rig.there()).await;
     assert_eq!(switched.carried, Carried::Recent);
     assert!(live.host.is_moving());
@@ -810,6 +818,29 @@ async fn a_first_message_an_acp_agent_refuses_leaves_the_conversation_where_it_w
     let back = rig.agents.process(2).await;
     assert_eq!(back.loaded().as_deref(), Some(SESSION));
     assert!(back.prompted().is_empty(), "nothing is sent twice unasked");
+}
+
+/// The limit is reached, and the fresh process doesn't want the message either,
+/// for a reason that ends the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_a_fresh_process_refuses_as_well_was_not_sent() {
+    let rig = over_acp().await;
+    rig.switches_by_itself().await;
+    let (live, id, first) = set_apart(&rig).await;
+    rig.watch(&live);
+    let sent = send(&rig, message(&rig, id, "m-1", Some(&live))).await;
+    sent.expect("it goes out");
+    first.prompt(1).await;
+    first.hits_the_limit();
+    let next = rig.agents.process(1).await;
+    let again = next.prompt(0).await;
+    assert_eq!(next.loaded(), None);
+    assert_eq!(again.last().map(String::as_str), Some(MESSAGE));
+    next.answers(Err(Error::new(-32603, "not now")));
+
+    live.settled(2).await;
+    comes_to(&rig, "m-1", None).await;
+    assert_eq!(known(&rig, "m-1").await, PromptDelivery::NotSent);
 }
 
 /// Whether it took the message, nothing tells.

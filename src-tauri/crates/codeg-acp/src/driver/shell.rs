@@ -1480,8 +1480,10 @@ impl<C> ConnectionShell<C> {
     /// stopped first (it settles `cancelled`), the attempt isn't the open one,
     /// or no session is open. `Unknown` when the session ended while the
     /// driver had it. The caller records the outcome
-    /// (`TurnController::record_dispatch`).
+    /// (`TurnController::record_dispatch`); who follows the turn hears it from
+    /// here.
     pub async fn dispatch_attempt(&self, dispatch: Dispatch) -> DispatchOutcome {
+        let out = self.turns.attempt_out(&dispatch.op_id, &dispatch.turn);
         let (reply, done) = oneshot::channel();
         let order = AttemptOrder {
             dispatch,
@@ -1495,7 +1497,9 @@ impl<C> ConnectionShell<C> {
             Some(hosting) => drop(hosting.attempts.send(order)),
             None => self.attempt_acp(order),
         }
-        done.await.unwrap_or(DispatchOutcome::Unknown)
+        let outcome = done.await.unwrap_or(DispatchOutcome::Unknown);
+        out.came_to(outcome.clone());
+        outcome
     }
 
     /// The native session file changed outside Codeg (another CLI, a

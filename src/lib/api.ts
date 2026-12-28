@@ -154,9 +154,11 @@ import type {
   FeedbackItem,
   FeedbackSubmitOutcome,
   PermissionSettlement,
+  PromptDelivery,
   PromptHandle,
   PromptOriginal,
   PromptReroute,
+  PromptSendAnswer,
   PromptSendOutcome,
   QuestionAnswer,
   PlanApprovalAnswer,
@@ -516,6 +518,16 @@ export interface PromptRewindTarget {
   text: string
 }
 
+/** What a prompt is sent with, besides its blocks. */
+interface PromptSendOptions {
+  folderId?: number | null
+  conversationId?: number | null
+  clientMessageId?: string | null
+  rewind?: PromptRewindTarget | null
+  promptHandle?: PromptHandle | null
+  continuesCutOff?: boolean
+}
+
 /**
  * Send a prompt and read what the backend did with it (`PromptSendOutcome`):
  * `admitted`, `rerouted` (admitted but not consumed — queue the handle) or
@@ -529,19 +541,25 @@ export interface PromptRewindTarget {
 export async function acpPromptOutcome(
   connectionId: string | null,
   blocks: PromptInputBlock[],
-  opts: {
-    folderId?: number | null
-    conversationId?: number | null
-    clientMessageId?: string | null
-    rewind?: PromptRewindTarget | null
-    promptHandle?: PromptHandle | null
-    continuesCutOff?: boolean
-  } = {},
+  opts: PromptSendOptions = {},
   call?: CallOptions
 ): Promise<PromptSendOutcome> {
+  return readPromptOutcome(
+    await sendPrompt("acp_prompt", connectionId, blocks, opts, call)
+  )
+}
+
+/** Send a prompt by `command`: its answer, unread. */
+async function sendPrompt(
+  command: "acp_prompt" | "acp_send_prompt",
+  connectionId: string | null,
+  blocks: PromptInputBlock[],
+  opts: PromptSendOptions,
+  call?: CallOptions
+): Promise<unknown> {
   try {
-    const raw = await getTransport().call<unknown>(
-      "acp_prompt",
+    return await getTransport().call<unknown>(
+      command,
       {
         connectionId,
         // Strip in every mode where the prompt leaves through an HTTP body:
@@ -559,7 +577,6 @@ export async function acpPromptOutcome(
       },
       call
     )
-    return readPromptOutcome(raw)
   } catch (e) {
     if (isTurnInProgressRejection(e)) throw new TurnBusyError()
     throw (
@@ -569,6 +586,44 @@ export async function acpPromptOutcome(
       e
     )
   }
+}
+
+/**
+ * `acpPromptOutcome` for a client on a network, which can lose the answer: a
+ * server answers within seconds, if need be that the message is still being
+ * sent, and one asked again under the same `clientMessageId` tells what became
+ * of that message instead of sending it twice. Rejects as `acpPromptOutcome`;
+ * a message that was refused may be sent again under its id.
+ */
+export async function acpSendPrompt(
+  connectionId: string | null,
+  blocks: PromptInputBlock[],
+  opts: PromptSendOptions & { clientMessageId: string },
+  call?: CallOptions
+): Promise<PromptSendAnswer> {
+  const answer = await sendPrompt(
+    "acp_send_prompt",
+    connectionId,
+    blocks,
+    opts,
+    call
+  )
+  if (answer && typeof answer === "object") {
+    if ("sending" in answer) return { sending: true }
+    if ("unknown" in answer) return { unknown: true }
+  }
+  return readPromptOutcome(answer)
+}
+
+/** What is known of the messages with the client ids `ids`. Asking sends
+ *  nothing. */
+export async function acpPromptsSent(
+  ids: string[]
+): Promise<Record<string, PromptDelivery>> {
+  return getTransport().call<Record<string, PromptDelivery>>(
+    "acp_prompts_sent",
+    { ids }
+  )
 }
 
 /**
@@ -7278,14 +7333,25 @@ export async function setFeedbackSettings(
  * path (same `NoActiveTurn` fallback) so an attachment is never silently
  * dropped. Uploaded payloads are stripped to their `file://` markers in every
  * HTTP-body mode, exactly like `acpPrompt`; the backend re-hydrates them.
+ *
+ * `requestId` (optional) names this note: submitted again under it, it goes in
+ * once, and the answer is what became of it then, also after its turn's end.
  */
 export async function submitSessionFeedback(
   connectionId: string,
   text: string,
-  blocks?: PromptInputBlock[] | null
+  blocks?: PromptInputBlock[] | null,
+  requestId?: string,
+  call?: CallOptions
 ): Promise<FeedbackItem> {
   return feedbackItemOrThrow(
-    await submitSessionFeedbackOutcome(connectionId, text, blocks)
+    await submitSessionFeedbackOutcome(
+      connectionId,
+      text,
+      blocks,
+      requestId,
+      call
+    )
   )
 }
 
@@ -7298,19 +7364,26 @@ export async function submitSessionFeedback(
 export async function submitSessionFeedbackOutcome(
   connectionId: string,
   text: string,
-  blocks?: PromptInputBlock[] | null
+  blocks?: PromptInputBlock[] | null,
+  requestId?: string,
+  call?: CallOptions
 ): Promise<FeedbackSubmitOutcome> {
-  const raw = await getTransport().call<unknown>("submit_session_feedback", {
-    connectionId,
-    text,
-    blocks:
-      blocks && blocks.length > 0
-        ? stripUploadedImagePayloads(
-            blocks,
-            !isDesktop() || getActiveRemoteConnectionId() !== null
-          )
-        : null,
-  })
+  const raw = await getTransport().call<unknown>(
+    "submit_session_feedback",
+    {
+      connectionId,
+      text,
+      blocks:
+        blocks && blocks.length > 0
+          ? stripUploadedImagePayloads(
+              blocks,
+              !isDesktop() || getActiveRemoteConnectionId() !== null
+            )
+          : null,
+      ...(requestId ? { requestId } : {}),
+    },
+    call
+  )
   return readFeedbackOutcome(raw)
 }
 
