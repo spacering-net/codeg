@@ -61,7 +61,6 @@ import {
   resolveActiveSessionDetails,
   type ActiveSessionDetails,
 } from "./active-session-details"
-import { AskPanelToggle } from "./ask-panel-slot"
 import { SessionDetailsDialog } from "./session-details-dialog"
 import { ConversationHeaderTags } from "./conversation-tag-picker"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -315,10 +314,6 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center">
-        <AskPanelToggle
-          conversationId={conversationId}
-          className="flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground aria-pressed:text-primary"
-        />
         {/* Extension session actions (plan §8.5); nothing while extensions
             are off. */}
         <ExtensionSessionHeaderActions

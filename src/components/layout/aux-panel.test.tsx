@@ -380,41 +380,38 @@ describe("AuxPanel", () => {
     expect(rail()).toBeVisible()
   })
 
-  it.each(["ask", "check"] as const)(
-    "seats the active %s beside the existing tabs and inside the island",
-    async (kind) => {
-      scene.initialTab = "ask"
-      const container = document.createElement("div")
-      const label =
-        kind === "ask"
-          ? enMessages.Folder.askConversations.title
-          : enMessages.Folder.checkConversations.title
-      render(
-        <NextIntlClientProvider locale="en" messages={enMessages}>
-          <AskPanelContext.Provider
-            value={{
-              container,
-              kind,
-              parentId: 1,
-              visible: true,
-              toggle: vi.fn(),
-            }}
-          >
-            <AuxPanel />
-          </AskPanelContext.Provider>
-        </NextIntlClientProvider>
+  it("shows a linked conversation inside Session Details without adding a rail entry", async () => {
+    const container = document.createElement("div")
+    function Details() {
+      const [reading, setReading] = useState(true)
+      return (
+        <AskPanelContext.Provider
+          value={
+            reading ? { container, onBack: () => setReading(false) } : null
+          }
+        >
+          <AuxPanel />
+        </AskPanelContext.Provider>
       )
-      expect(railTabs()).toEqual([BUILT_IN[0], label, ...BUILT_IN.slice(1)])
-      expect(shownTitle()).toHaveTextContent(label)
-      expect(container.closest("[data-island]")).toBeInTheDocument()
-      const user = userEvent.setup()
-      await user.click(within(rail()).getByRole("tab", { name: "Files" }))
-      expect(shownTitle()).toHaveTextContent("Files")
-      expect(container).not.toBeInTheDocument()
-      await user.click(within(rail()).getByRole("tab", { name: label }))
-      expect(container.closest("[data-island]")).toBeInTheDocument()
     }
-  )
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <Details />
+      </NextIntlClientProvider>
+    )
+    expect(railTabs()).toEqual(BUILT_IN)
+    expect(shownTitle()).toHaveTextContent("Session Details")
+    expect(container.closest('[role="tabpanel"]')).toHaveAccessibleName(
+      "Session Details"
+    )
+    expect(screen.queryByTestId("body-session_details")).toBeNull()
+    await userEvent
+      .setup()
+      .click(within(rail()).getByRole("tab", { name: "Session Details" }))
+    expect(container).not.toBeInTheDocument()
+    expect(screen.getByTestId("body-session_details")).toBeVisible()
+    expect(railTabs()).toEqual(BUILT_IN)
+  })
 
   it("names the selected tab in a tab seated on its island, the rail inside it", () => {
     scene.initialTab = "git_log"
@@ -611,8 +608,7 @@ describe("AuxPanel", () => {
     expect(document.body).toHaveClass("select-none")
 
     act(() => motion.dragEnd.get("changes")?.())
-    // The hidden ask tab keeps its slot until a question is opened.
-    expect(storedOrder()).toEqual([dragged[0], "ask", ...dragged.slice(1)])
+    expect(storedOrder()).toEqual(dragged)
     expect(railTabs()).toEqual(draggedNames)
     expect(document.body).not.toHaveClass("select-none")
   })
@@ -654,7 +650,6 @@ describe("AuxPanel", () => {
     ])
     expect(storedOrder()).toEqual([
       "session_details",
-      "ask",
       "changes",
       "file_tree",
       "git_log",
@@ -804,7 +799,6 @@ describe("AuxPanel", () => {
     expect(railTabs()).toEqual(["Files", "Session Details"])
     expect(storedOrder()).toEqual([
       "file_tree",
-      "ask",
       "changes",
       "session_details",
       "git_log",

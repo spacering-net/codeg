@@ -2567,7 +2567,6 @@
       "cancel": "Cancel",
       "converted": "Converted to a normal conversation",
       "convertFailed": "Couldn't convert the conversation",
-      "openInTab": "Open in workspace tab",
       "collapse": "Collapse panel",
       "resize": "Drag to resize the conversation panel",
       "pendingFirstMessage": "Your question is waiting for the agent to be ready. Do that again to discard it.",

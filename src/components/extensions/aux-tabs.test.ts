@@ -158,7 +158,6 @@ describe("useExtensionAuxTabs", () => {
   it("keeps an absent extension tab's place in the stored order", () => {
     const stored: AuxTabKey[] = [
       "session_details",
-      "ask",
       "file_tree",
       BOARD,
       "changes",
@@ -180,7 +179,6 @@ describe("useExtensionAuxTabs", () => {
     saveAuxTabOrder(mergeAuxTabOrder(getAuxTabOrder(), moved))
     expect(getAuxTabOrder()).toEqual([
       "session_details",
-      "ask",
       "changes",
       BOARD,
       "file_tree",
@@ -195,7 +193,6 @@ describe("useExtensionAuxTabs", () => {
     // Back: shown where it was; a newly contributed tab goes last.
     expect(visibleAuxTabOrder(getAuxTabOrder(), [NOTES, BOARD])).toEqual([
       "session_details",
-      "ask",
       "changes",
       BOARD,
       "file_tree",

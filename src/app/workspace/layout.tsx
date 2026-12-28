@@ -10,6 +10,7 @@ import { useFolderTabsStore } from "@/stores/folder-tabs-store"
 import {
   useMemo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -47,6 +48,8 @@ import { TerminalPanel } from "@/components/terminal/terminal-panel"
 import { AuxPanel } from "@/components/layout/aux-panel"
 import { AskConversationDock } from "@/components/conversations/ask-conversation-panel"
 import {
+  ASK_TOUCH_RESIZE_CLASS,
+  AskPanelContext,
   resolveAskColumns,
   StackedAskPanel,
 } from "@/components/conversations/ask-panel-slot"
@@ -617,11 +620,11 @@ function MobileFolderWorkspaceShell({
   } = useSidebarContext()
   const {
     isOpen: auxOpen,
-    activeTab: auxTab,
     restored: auxRestored,
     toggle: toggleAux,
     setOpen: setAuxOpen,
   } = useAuxPanelContext()
+  const asking = useContext(AskPanelContext) != null
   const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
 
   // A full-page route opened from inside the aux drawer — a work tab's "open
@@ -673,13 +676,13 @@ function MobileFolderWorkspaceShell({
       </Drawer>
 
       <main className="flex h-full min-h-0 w-full flex-col overflow-hidden">
-        <StackedAskPanel open={auxRestored && auxOpen && auxTab === "ask"}>
+        <StackedAskPanel open={auxRestored && asking}>
           <MobileWorkspaceContent>{children}</MobileWorkspaceContent>
         </StackedAskPanel>
       </main>
 
       <Drawer
-        open={auxRestored && auxOpen && auxTab !== "ask"}
+        open={auxRestored && auxOpen && !asking}
         onOpenChange={setAuxOpen}
         swipeDirection="right"
         disablePointerDismissal={false}
@@ -722,7 +725,6 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
   } = useSidebarContext()
   const {
     isOpen: auxOpenRequested,
-    activeTab: auxTab,
     restored: auxRestored,
     width: auxWidth,
     minWidth: auxBaseMinWidth,
@@ -749,7 +751,7 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
   const { islandGap } = useIslandGap()
   const { zoomLevel } = useZoomLevel()
   const gapPx = islandGapPx(islandGap, zoomLevel)
-  const asking = auxTab === "ask" && auxOpenRequested && isConversations
+  const asking = useContext(AskPanelContext) != null
   const askColumns = asking
     ? resolveAskColumns({
         width: shellWidth,
@@ -1268,7 +1270,10 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
           ref={shellGroupRef}
           direction="horizontal"
           onLayout={handleShellLayout}
-          className={shellSlideAnimating ? "panel-slide-animating" : undefined}
+          className={cn(
+            shellSlideAnimating && "panel-slide-animating",
+            askColumns && ASK_TOUCH_RESIZE_CLASS
+          )}
         >
           <ResizablePanel
             id={FOLDER_SHELL_LEFT_PANEL_ID}

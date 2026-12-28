@@ -12,7 +12,6 @@ import {
 import { createPortal } from "react-dom"
 import { useTranslations } from "next-intl"
 import {
-  ArrowUpRight,
   ChevronLeft,
   PanelBottomClose,
   PanelRightClose,
@@ -31,8 +30,7 @@ import {
   useConnectionStore,
 } from "@/contexts/acp-connections-context"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
-import { useMobileUi } from "@/contexts/mobile-ui-context"
-import { useTabActions, useTabStore } from "@/contexts/tab-context"
+import { useTabStore } from "@/contexts/tab-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useLinkedConversations } from "@/hooks/use-ask-conversations"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -76,8 +74,7 @@ import { ConvertAskDialog } from "./convert-ask-dialog"
  * disconnect a first send each time the window crossed the breakpoint.
  */
 export function AskConversationDock({ children }: { children: ReactNode }) {
-  const { isOpen, activeTab, openTab, setOpen, setActiveTab } =
-    useAuxPanelContext()
+  const { isOpen, activeTab, openTab, setOpen } = useAuxPanelContext()
   const { isConversations } = useWorkbenchRoute()
   const parentId = useTabStore(
     (s) =>
@@ -86,10 +83,15 @@ export function AskConversationDock({ children }: { children: ReactNode }) {
   const hasTarget = useAskConversationStore(
     (s) => selectedAsk(s, parentId) != null
   )
-  const reveal = useCallback(() => openTab("ask"), [openTab])
-  const visible = isConversations && isOpen && activeTab === "ask"
+  // A question is a detail of the selected session. Leaving Session Details
+  // returns to its list, while the editor and draft can stay mounted.
+  const [reading, setReading] = useState(false)
+  const narrow = useIsMobile()
+  const inDetails = isOpen && activeTab === "session_details"
+  if (reading && (!inDetails || (!hasTarget && !narrow))) setReading(false)
+  const visible = isConversations && inDetails && reading
   const collapse = useCallback(() => setOpen(false), [setOpen])
-  const back = useCallback(() => openTab("session_details"), [openTab])
+  const back = useCallback(() => setReading(false), [])
 
   useEffect(
     () =>
@@ -101,25 +103,22 @@ export function AskConversationDock({ children }: { children: ReactNode }) {
         )
         if (!source) return
         if (source.id !== tabs.activeTabId) tabs.switchTab(source.id)
-        openTab("ask")
+        openTab("session_details")
+        setReading(true)
       }),
     [openTab]
   )
 
-  // Deleting the open row or changing to a conversation without a question
-  // takes the rail back to details. On narrow screens avoid opening a drawer.
-  const narrow = useIsMobile()
+  // When the selected question disappears in a narrow window, close the
+  // panel before returning to details so the drawer never covers the page.
   useEffect(() => {
-    if (activeTab !== "ask" || hasTarget) return
-    if (narrow) collapse()
-    setActiveTab("session_details")
-  }, [activeTab, hasTarget, narrow, collapse, setActiveTab])
+    if (narrow && reading && !hasTarget) collapse()
+  }, [narrow, reading, hasTarget, collapse])
 
   return (
     <AskPanelHost
       parentId={parentId}
       visible={visible}
-      onOpen={reveal}
       onCollapse={collapse}
       onBack={back}
     >
@@ -140,6 +139,10 @@ export function PhoneAskDock({
   children: ReactNode
 }) {
   const [open, setOpen] = useState(false)
+  const hasTarget = useAskConversationStore(
+    (s) => selectedAsk(s, parentId) != null
+  )
+  if (open && !hasTarget) setOpen(false)
   const show = useCallback(() => {
     onReveal()
     setOpen(true)
@@ -160,8 +163,7 @@ export function PhoneAskDock({
   return (
     <AskPanelHost
       parentId={parentId}
-      visible={open && parentId != null}
-      onOpen={show}
+      visible={open && hasTarget}
       onCollapse={collapse}
     >
       <StackedAskPanel open={open}>{children}</StackedAskPanel>
@@ -172,14 +174,12 @@ export function PhoneAskDock({
 const AskPanelHost = memo(function AskPanelHost({
   parentId,
   visible,
-  onOpen,
   onCollapse,
   onBack,
   children,
 }: {
   parentId: number | null
   visible: boolean
-  onOpen: () => void
   onCollapse: () => void
   onBack?: () => void
   children: ReactNode
@@ -187,7 +187,6 @@ const AskPanelHost = memo(function AskPanelHost({
   const hasTargets = useAskConversationStore(
     (s) => Object.keys(s.targets).length > 0
   )
-  const kind = useAskConversationStore((s) => selectedAsk(s, parentId)?.kind)
   const [container] = useState(() => {
     if (typeof document === "undefined") return null
     const node = document.createElement("div")
@@ -195,17 +194,8 @@ const AskPanelHost = memo(function AskPanelHost({
     return node
   })
   const slot = useMemo(
-    () =>
-      container && kind
-        ? {
-            container,
-            kind,
-            parentId,
-            visible,
-            toggle: visible ? onCollapse : onOpen,
-          }
-        : null,
-    [container, kind, parentId, visible, onCollapse, onOpen]
+    () => (visible && container ? { container, onBack } : null),
+    [container, visible, onBack]
   )
   return (
     <AskPanelContext.Provider value={slot}>
@@ -489,10 +479,7 @@ function AskHeader({
   const t = useTranslations("Folder.askConversations")
   const tCheck = useTranslations("Folder.checkConversations")
   const tDetails = useTranslations("Folder.sessionDetails")
-  const { conversationId, parentConversationId, kind, agentType, folderId } =
-    target
-  const { openTab } = useTabActions()
-  const mobileUi = useMobileUi()
+  const { conversationId, parentConversationId, kind, agentType } = target
   const rows = useLinkedConversations(parentConversationId, kind)
   const listed = rows?.find((row) => row.id === conversationId)
   const unlinked = useAppWorkspaceStore((s) =>
@@ -535,26 +522,6 @@ function AskHeader({
           {title}
         </h2>
       </div>
-      {conversationId != null && !mobileUi && (
-        <button
-          type="button"
-          className={ACTION}
-          title={t("openInTab")}
-          aria-label={t("openInTab")}
-          onClick={() => {
-            onCollapse()
-            openTab(
-              folderId,
-              conversationId,
-              agentType,
-              true,
-              summary?.title ?? undefined
-            )
-          }}
-        >
-          <ArrowUpRight className="size-4" />
-        </button>
-      )}
       {listed && (
         <>
           <button

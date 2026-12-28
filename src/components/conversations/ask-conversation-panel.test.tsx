@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
+import { useContext } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
@@ -19,15 +20,14 @@ import {
 } from "@/stores/ask-conversation-store"
 import { AskConversationDock, PhoneAskDock } from "./ask-conversation-panel"
 import {
+  AskPanelContext,
   AskPanelSlot,
-  AskPanelToggle,
   StackedAskPanel,
   resolveAskColumns,
 } from "./ask-panel-slot"
 
 const given = vi.hoisted(() => ({
   narrow: false,
-  openTab: vi.fn(),
   connections: {
     getActiveKey: vi.fn(),
     getConnection: () => ({ status: "connected" }),
@@ -45,7 +45,7 @@ vi.mock("@/contexts/tab-context", async () => {
     activeTabId: "one",
     switchTab: (id: string) => set({ activeTabId: id }),
   }))
-  return { useTabStore, useTabActions: () => ({ openTab: given.openTab }) }
+  return { useTabStore }
 })
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({ isConversations: true }),
@@ -102,24 +102,28 @@ const source = {
   workingDir: "/work",
   agentType: "codex" as const,
 }
-function existing(parentConversationId = 1) {
+function existing(
+  parentConversationId = 1,
+  conversationId = parentConversationId + 10
+) {
   act(() => {
     ask().openExisting({
       ...source,
       parentConversationId,
-      conversationId: parentConversationId + 10,
+      conversationId,
       kind: "ask",
     })
   })
 }
 
 function Workspace() {
-  const { isOpen, activeTab } = useAuxPanelContext()
-  const open = isOpen && activeTab === "ask"
+  const { isOpen, activeTab, openTab } = useAuxPanelContext()
+  const open = useContext(AskPanelContext) != null
   const main = (
     <main>
       <input aria-label="original" />
-      <AskPanelToggle conversationId={1} className="" />
+      <button onClick={() => openTab("session_details")}>Details</button>
+      <button onClick={() => openTab("file_tree")}>Files</button>
     </main>
   )
   return given.narrow ? (
@@ -127,9 +131,13 @@ function Workspace() {
   ) : (
     <>
       {main}
-      {open && (
+      {isOpen && activeTab === "session_details" && (
         <aside>
-          <AskPanelSlot />
+          {open ? (
+            <AskPanelSlot />
+          ) : (
+            <button onClick={() => existing()}>Question row</button>
+          )}
         </aside>
       )}
     </>
@@ -214,7 +222,8 @@ describe("linked conversation layout", () => {
     click(t.askConversations.collapse)
     expect(screen.getByLabelText("original")).toBe(original)
     expect(editor).not.toBeInTheDocument()
-    click(t.askConversations.title)
+    click("Details")
+    click("Question row")
     given.narrow = true
     view.rerender(workspace())
     expect(
@@ -227,6 +236,26 @@ describe("linked conversation layout", () => {
     click(t.askConversations.collapse)
     expect(screen.queryByRole("separator")).toBeNull()
     expect(screen.getByLabelText("original")).toBe(main)
+  })
+
+  it("returns to the existing list when leaving Session Details, with no extra entry", () => {
+    render(workspace())
+    click("Details")
+    click("Question row")
+    const editor = screen.getByLabelText("question")
+    expect(
+      screen.queryByRole("button", { name: t.askConversations.title })
+    ).toBeNull()
+    fireEvent.change(editor, { target: { value: "second question" } })
+    click("Files")
+    expect(editor).not.toBeInTheDocument()
+    click("Details")
+    expect(editor).not.toBeInTheDocument()
+    click("Question row")
+    expect(screen.getByLabelText("question")).toBe(editor)
+    expect(editor).toHaveValue("second question")
+    click(t.sessionDetails.menuLabel)
+    expect(screen.getByRole("button", { name: "Question row" })).toBeVisible()
   })
 
   it("follows the source tab, isolates other tabs and removes a deleted row", () => {
@@ -299,17 +328,8 @@ describe("linked conversation layout", () => {
       ask().setCreating(key, false)
     })
     expect(screen.queryByLabelText("question")).toBeNull()
-    click(t.askConversations.title)
+    existing(1, 123)
     expect(screen.getByLabelText("question")).toBe(editor)
-    click(t.askConversations.openInTab)
-    expect(given.openTab).toHaveBeenCalledWith(
-      10,
-      123,
-      "codex",
-      true,
-      undefined
-    )
-    expect(editor).not.toBeInTheDocument()
   })
 
   it("saves the follow-up under the row's permanent key without restarting the first turn", () => {
@@ -363,7 +383,6 @@ describe("linked conversation layout", () => {
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <PhoneAskDock parentId={1} onReveal={hideSheet}>
           <input aria-label="original" />
-          <AskPanelToggle conversationId={1} className="" />
         </PhoneAskDock>
       </NextIntlClientProvider>
     )
@@ -374,8 +393,27 @@ describe("linked conversation layout", () => {
     expect(hideSheet).toHaveBeenCalledOnce()
     expect(screen.getByRole("separator")).toBeInTheDocument()
     expect(screen.getByLabelText("original")).toBe(main)
+    expect(
+      screen.queryByRole("button", { name: t.askConversations.title })
+    ).toBeNull()
     click(t.askConversations.collapse)
     expect(screen.queryByLabelText("question")).toBeNull()
     expect(main).toBeInTheDocument()
+    existing()
+    const active = screen.getByLabelText("question", {
+      selector: '[data-active="true"]',
+    })
+    expect(active).toHaveAttribute(
+      "data-session",
+      selectedAsk(ask(), 1)!.contextKey
+    )
+    expect(active).toBeVisible()
+    expect(
+      screen
+        .getByLabelText("question", {
+          selector: '[data-active="false"]',
+        })
+        .closest("section")
+    ).toHaveAttribute("inert")
   })
 })

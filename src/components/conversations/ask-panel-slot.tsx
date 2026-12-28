@@ -1,7 +1,6 @@
 "use client"
 
 import { createContext, useCallback, useContext, type ReactNode } from "react"
-import { MessageCircleQuestionMark } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Island } from "@/components/layout/island"
 import {
@@ -9,7 +8,13 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable"
-import type { LinkedConversationKind } from "@/hooks/use-ask-conversations"
+import { cn } from "@/lib/utils"
+
+// On a touch screen with a mouse, disabling the panels during a drag
+// sends a mouse pointerleave that the splitter mistakes for touch-up.
+// Inherit hit testing so a modal can still block the whole group.
+export const ASK_TOUCH_RESIZE_CLASS =
+  "any-pointer-coarse:[&>[data-panel]]:[pointer-events:inherit]!"
 
 /**
  * The editor and rail scale with the interface. At 100% zoom the rail
@@ -45,40 +50,8 @@ export function resolveAskColumns({
 
 export const AskPanelContext = createContext<{
   container: HTMLElement
-  kind: LinkedConversationKind
-  parentId: number | null
-  visible: boolean
-  toggle: () => void
+  onBack?: () => void
 } | null>(null)
-
-/** Reopen the same question even before its first message has a row. */
-export function AskPanelToggle({
-  conversationId,
-  className,
-}: {
-  conversationId: number | null
-  className: string
-}) {
-  const panel = useContext(AskPanelContext)
-  const t = useTranslations("Folder")
-  if (!panel || panel.parentId !== conversationId) return null
-  const label =
-    panel.kind === "check"
-      ? t("checkConversations.title")
-      : t("askConversations.title")
-  return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      aria-pressed={panel.visible}
-      className={className}
-      onClick={panel.toggle}
-    >
-      <MessageCircleQuestionMark className="size-4" aria-hidden />
-    </button>
-  )
-}
 
 /** A check opened from inside an ask belongs in the same side panel. */
 export const AskSourceContext = createContext<number | undefined>(undefined)
@@ -120,9 +93,14 @@ export function StackedAskPanel({
     <ResizablePanelGroup
       direction="vertical"
       autoSaveId="workspace:stacked-ask"
-      className="min-h-0 flex-1"
+      className={cn("min-h-0 flex-1", shown && ASK_TOUCH_RESIZE_CLASS)}
     >
-      <ResizablePanel id="ask-main" order={1} minSize={30}>
+      <ResizablePanel
+        id="ask-main"
+        order={1}
+        minSize={30}
+        defaultSize={shown ? 52 : 100}
+      >
         {children}
       </ResizablePanel>
       {shown && (

@@ -3,6 +3,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -17,6 +18,7 @@ import {
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { AskPanelContext } from "@/components/conversations/ask-panel-slot"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useMessageTextareaKeys } from "@/hooks/use-message-textarea-keys"
@@ -212,7 +214,7 @@ interface MessageListViewProps {
    * conversation page sets it: they move to the Session Details side panel
    * (published to `transcript-insights-store` for the panel to read) and the
    * transcript draws none of them over its messages. Every other surface — a
-   * canvas card, the read-only sub-agent and task panels — leaves it unset and
+   * canvas card, the read-only sub-agent and task drawers — leaves it unset and
    * keeps the plan and sub-agent chips in the transcript's top inline-start
    * corner, with no navigator.
    */
@@ -282,7 +284,7 @@ interface MessageListViewProps {
    * The connection's work that can outlive a turn, for the "N running" chip
    * on the live activity row above the composer (see `LiveRunsChip`). Every
    * surface with a connection passes it — the conversation page, a canvas
-   * card, the read-only sub-agent and task panels (those without the stop).
+   * card, the read-only sub-agent and task drawers (those without the stop).
    * Omitted, the row shows the running turn's figures only. MUST be
    * referentially stable while its contents are unchanged.
    */
@@ -1808,12 +1810,14 @@ export function MessageListView({
   // automations) collapses the panel; it is only on screen on the
   // conversations route.
   const workbenchRoute = useOptionalWorkbenchRoute()
+  const question = useContext(AskPanelContext)
   const sessionDetailsShowing =
     insightsInSidebar &&
     isActive &&
     auxPanel !== null &&
     auxPanel.isOpen &&
     auxPanel.activeTab === "session_details" &&
+    !question &&
     (workbenchRoute === null || workbenchRoute.isConversations)
   const surfaceVisible = documentVisible && isVisible && !hostHidden
   const runtimeLive =

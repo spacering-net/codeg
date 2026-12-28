@@ -2567,7 +2567,6 @@
       "cancel": "取消",
       "converted": "已转为普通会话",
       "convertFailed": "转为普通会话失败",
-      "openInTab": "在主标签页打开",
       "collapse": "收起面板",
       "resize": "拖动调整会话面板大小",
       "pendingFirstMessage": "问题正等待智能体就绪后发送，再操作一次将放弃它。",

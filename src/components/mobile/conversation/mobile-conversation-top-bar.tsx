@@ -58,7 +58,6 @@ import { MOBILE_ICON_BUTTON } from "../mobile-metrics"
 import { useMobileNavigator } from "../mobile-navigator"
 import { MobileTopBar } from "../mobile-top-bar"
 import { setConversationCompleted } from "../rows/set-conversation-completed"
-import { AskPanelToggle } from "@/components/conversations/ask-panel-slot"
 import { MobileFilesDrawer } from "./mobile-files-drawer"
 
 /** The header's buttons: the back button's (`mobile-metrics`). */
@@ -266,10 +265,6 @@ export function MobileConversationTopBar({
           // A draft has them too: its folder's files and changes, and a
           // "⋯" that has nothing to act on until its first message.
           <>
-            <AskPanelToggle
-              conversationId={id}
-              className={cn(ICON_BUTTON, "aria-pressed:bg-muted")}
-            />
             <button
               type="button"
               aria-label={t("files")}

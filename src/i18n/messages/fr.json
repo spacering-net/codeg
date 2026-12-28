@@ -2567,7 +2567,6 @@
       "cancel": "Annuler",
       "converted": "Convertie en conversation normale",
       "convertFailed": "Impossible de convertir la conversation",
-      "openInTab": "Ouvrir dans un onglet de l’espace de travail",
       "collapse": "Replier le panneau",
       "resize": "Faire glisser pour redimensionner le panneau de conversation",
       "pendingFirstMessage": "Votre question attend que l’agent soit prêt. Recommencez pour l’abandonner.",
