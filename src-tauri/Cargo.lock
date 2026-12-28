@@ -1742,7 +1742,6 @@ name = "codeg-extension"
 version = "0.60.0"
 dependencies = [
  "async-trait",
- "codeg-base",
  "codeg-protocol",
  "flate2",
  "libc",

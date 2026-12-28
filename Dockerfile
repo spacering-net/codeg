@@ -176,6 +176,17 @@ COPY --from=backend /app/src-tauri/target/release/codeg-cli /usr/local/bin/codeg
 COPY --from=speech /out/codeg-speech /usr/local/bin/codeg-speech
 COPY --from=frontend /app/out /app/web
 
+# What npm installs globally goes into the data volume, so the agents installed
+# with it are still there in the next container. npm creates the folder itself,
+# as the user the server runs as. The prefix is set in npm's global config, not
+# as NPM_CONFIG_PREFIX: nvm refuses to run with that in the environment. A login
+# shell (a terminal in Codeg) starts from Debian's own PATH, hence the profile
+# script.
+RUN mkdir -p /usr/local/etc \
+    && echo 'prefix=/data/npm-global' > /usr/local/etc/npmrc \
+    && echo 'PATH="/data/npm-global/bin:$PATH"' > /etc/profile.d/npm-global.sh
+ENV PATH=/data/npm-global/bin:$PATH
+
 ENV CODEG_STATIC_DIR=/app/web
 ENV CODEG_DATA_DIR=/data
 ENV CODEG_PORT=3080
@@ -192,9 +203,9 @@ EXPOSE 3080
 # Not needed when CODEG_BRIDGE_HOST_PATTERN names the dev servers by hostname
 # instead: those answer on 3080, and no range has to be guessed in advance.
 EXPOSE 3081-3090
-# /data is Codeg's own. The agents keep their sign-ins, settings and sessions in
-# the home directory (`~/.claude`, `~/.codex`, `~/.pi` …), which has to outlive
-# the container as well.
+# /data is Codeg's own, with the agents installed through npm. The agents keep
+# their sign-ins, settings and sessions in the home directory (`~/.claude`,
+# `~/.codex`, `~/.pi` …), which has to outlive the container as well.
 VOLUME ["/data", "/root"]
 
 # Run under the built-in supervisor (PID 1) so an in-place upgrade can swap

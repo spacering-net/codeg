@@ -12,6 +12,8 @@ services:
       # Drop this line if you set CODEG_BRIDGE_HOST_PATTERN below.
       - "3081-3090:3081-3090"
     volumes:
+      # Codeg's own data, and the agents installed through npm
+      # (`/data/npm-global`).
       - codeg-data:/data
       # The agents' sign-ins, settings and sessions (`~/.claude`, `~/.codex` …).
       # Coming from a compose file without this line? Copy them out of the old

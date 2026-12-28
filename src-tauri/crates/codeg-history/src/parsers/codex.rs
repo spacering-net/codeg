@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
@@ -10230,13 +10230,18 @@ fn normalize_user_text(raw: &str) -> String {
 }
 
 fn strip_blocked_resource_mentions(input: &str) -> String {
-    let blocked_re = Regex::new(r"@([^\s@]+)\s*\[blocked[^\]]*\]").expect("valid blocked regex");
-    let image_tag_re = Regex::new(r"(?i)</?image\s*/?>").expect("valid image tag regex");
-    let collapsed_ws_re = Regex::new(r"[ \t]{2,}").expect("valid whitespace regex");
+    static BLOCKED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"@([^\s@]+)\s*\[blocked[^\]]*\]").expect("valid blocked regex")
+    });
+    static IMAGE_TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)</?image\s*/?>").expect("valid image tag regex"));
+    static SPACES: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[ \t]{2,}").expect("valid whitespace regex"));
+
     let visible = strip_internal_frames(input);
-    let text = blocked_re.replace_all(&visible, "").to_string();
-    let text = image_tag_re.replace_all(&text, "").to_string();
-    let text = collapsed_ws_re.replace_all(&text, " ").to_string();
+    let text = BLOCKED.replace_all(&visible, "");
+    let text = IMAGE_TAG.replace_all(&text, "");
+    let text = SPACES.replace_all(&text, " ");
     text.trim().to_string()
 }
 

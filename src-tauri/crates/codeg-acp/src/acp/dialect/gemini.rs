@@ -6,6 +6,11 @@
 //! - **Tool inputs**: gemini puts no `rawInput` on the wire at all, so the
 //!   input of the tools whose title identifies them exactly is rebuilt from
 //!   the title and locations ([`synthesize_tool_input`]).
+//! - **Retries**: from 0.69.0 on, gemini tells a retry in the reasoning: first
+//!   a prose line, which becomes the retry banner ([`retry_notice`]), then,
+//!   as the new attempt starts, a chunk marked `_meta.retry`, which voids what
+//!   the model request streamed so far ([`RequestText`]). Its history keeps
+//!   only the attempt that came through.
 //! - **`max_tokens`** means a full context window
 //!   ([`TurnFlag::MaxTokensIsFullContext`]).
 //! - **Folder**: a launch that runs in a view of the user's folder has its
@@ -15,7 +20,7 @@ use agent_client_protocol::schema::v1::ToolCallLocation;
 
 use super::{
     run_in_view, AcpDialect, BoxFuture, ChunkEdit, ChunkFrame, ChunkStream, DialectState, Launch,
-    SharedState, ToolEdit, ToolFrame, TurnFlag,
+    RawFrame, SharedState, ToolEdit, ToolFrame, TurnFlag,
 };
 use crate::acp::connection::{json_value_to_text, synthesize_edit_input_from_diffs};
 use crate::acp::types::AcpEvent;
@@ -31,13 +36,30 @@ impl AcpDialect for Gemini {
         &'a self,
         chunk: ChunkFrame<'a>,
         state: &'a SharedState,
-        _memory: &'a mut DialectState,
+        memory: &'a mut DialectState,
     ) -> Option<BoxFuture<'a, ChunkEdit>> {
-        if chunk.stream != ChunkStream::Message {
-            return None;
+        if chunk.stream == ChunkStream::Thought {
+            let retried = chunk.meta.and_then(|meta| meta.get("retry")?.as_bool());
+            let events = if retried == Some(true) {
+                memory.get_or_default::<RequestText>().take_back()
+            } else if let Some((error, notice)) = retry_notice(chunk.text) {
+                memory.get_or_default::<RequestText>().failed(error);
+                vec![notice]
+            } else {
+                memory.get_or_default::<RequestText>().thought();
+                return None;
+            };
+            return Some(Box::pin(std::future::ready(ChunkEdit {
+                drop: true,
+                events,
+                ..ChunkEdit::default()
+            })));
         }
         // Ordinary prose returns here, before touching the lock.
-        mode_update_marker(chunk.text)?;
+        if mode_update_marker(chunk.text).is_none() {
+            memory.get_or_default::<RequestText>().text(chunk.text);
+            return None;
+        }
         Some(Box::pin(async move {
             match mode_update_chunk(state, chunk.text).await {
                 Some(mode_id) => ChunkEdit {
@@ -45,7 +67,10 @@ impl AcpDialect for Gemini {
                     events: vec![AcpEvent::ModeChanged { mode_id }],
                     ..ChunkEdit::default()
                 },
-                None => ChunkEdit::default(),
+                None => {
+                    memory.get_or_default::<RequestText>().text(chunk.text);
+                    ChunkEdit::default()
+                }
             }
         }))
     }
@@ -54,15 +79,17 @@ impl AcpDialect for Gemini {
     /// and no `Diff` the shared handling rebuilds a better one from
     /// (`synthesize_edit_input_from_diffs`). An update needs both its kind and
     /// its title: gemini repeats title, kind and locations on its SUCCESS
-    /// completion frame, which is all a permission-gated call gets (it never
-    /// sends an opening `tool_call`), while the FAILURE frame carries status,
+    /// completion frame, which is all a permission-gated call gets before
+    /// 0.64.0 (no opening `tool_call`), while the FAILURE frame carries status,
     /// content and kind only.
     fn tool_frame<'a>(
         &'a self,
         frame: ToolFrame<'a>,
         _state: &'a SharedState,
-        _memory: &'a mut DialectState,
+        memory: &'a mut DialectState,
     ) -> Option<BoxFuture<'a, ToolEdit>> {
+        // Calls run once their request came through: what it said stands.
+        memory.clear();
         let own_input = json_value_to_text(&*frame.raw_input).filter(|text| !text.trim().is_empty());
         if own_input.is_some() || frame.content.and_then(synthesize_edit_input_from_diffs).is_some() {
             return None;
@@ -78,12 +105,137 @@ impl AcpDialect for Gemini {
         })))
     }
 
+    fn turn_started(&self, memory: &mut DialectState) {
+        memory.clear();
+    }
+
+    /// The usage of a model request comes with its last chunk
+    /// ([`RequestText::finished`]).
+    fn observe_turn_frame(
+        &self,
+        frame: &RawFrame<'_>,
+        _session_id: &str,
+        memory: &mut DialectState,
+    ) -> bool {
+        if frame.session_update_kind() == Some("usage_update") {
+            memory.get_or_default::<RequestText>().finished();
+        }
+        false
+    }
+
     /// gemini-cli sends `max_tokens` only for `ContextWindowWillOverflow`: the
     /// next request would not fit. A reply cut off at the output limit it ends
     /// as a plain `end_turn`.
     fn turn_flag(&self, flag: TurnFlag) -> bool {
         flag == TurnFlag::MaxTokensIsFullContext
     }
+}
+
+/// The reply text of the model request under way, one run per text the reply
+/// shows (a thought ends a run). A retry sends the whole request again, so
+/// none of it stands then.
+///
+/// The mark is the thought that starts the new attempt. Gemini marks the first
+/// reply chunk after it as well (`_meta.reset`), but that one can be late:
+/// thoughts come before it, and an attempt that only calls tools has none.
+///
+/// Gemini can go on after an answer without a call or a prompt between (its
+/// next-speaker check, a hook), and no frame says which request a retry is of.
+/// So once a request has sent its usage its text stands, unless the retry names
+/// one of the [`LAST_CHUNK_ERRORS`]. Where that leaves a doubt the text stays: a
+/// text shown twice until the history is read is better than an answer gone.
+#[derive(Default)]
+struct RequestText {
+    runs: Vec<String>,
+    /// The request sent its usage.
+    ended: bool,
+}
+
+/// The errors a request can still fail with after its usage, having said
+/// something: they are read off the chunk both come in (`geminiChat.ts`,
+/// 0.74.1). A reply without a finish reason never sends a usage, and the other
+/// errors of a finished one are for a reply without text.
+const LAST_CHUNK_ERRORS: [&str; 2] = ["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL"];
+
+impl RequestText {
+    fn text(&mut self, text: &str) {
+        self.begin();
+        match self.runs.last_mut() {
+            Some(run) => run.push_str(text),
+            None => self.runs.push(text.to_string()),
+        }
+    }
+
+    fn thought(&mut self) {
+        self.begin();
+        if self.runs.last().is_some_and(|run| !run.is_empty()) {
+            self.runs.push(String::new());
+        }
+    }
+
+    /// A frame of a request that isn't through: a finished one's text stands.
+    fn begin(&mut self) {
+        if std::mem::take(&mut self.ended) {
+            self.runs.clear();
+        }
+    }
+
+    /// The request sent its usage. A second one with nothing said since is the
+    /// next request's, which had no text.
+    fn finished(&mut self) {
+        self.begin();
+        self.ended = true;
+    }
+
+    /// An attempt broke off with `error`, and is made again.
+    fn failed(&mut self, error: &str) {
+        if LAST_CHUNK_ERRORS.contains(&error) {
+            self.ended = false;
+        } else {
+            self.begin();
+        }
+    }
+
+    /// Take the runs out of the reply, the last one first: each event cuts the
+    /// reply's last text.
+    fn take_back(&mut self) -> Vec<AcpEvent> {
+        self.begin();
+        std::mem::take(&mut self.runs)
+            .into_iter()
+            .rev()
+            .filter(|run| !run.trim().is_empty())
+            .map(|run| AcpEvent::TurnRetrying {
+                message: String::new(),
+                error_status: None,
+                attempt: None,
+                max_retries: None,
+                retry_delay_ms: None,
+                echoed_in_reply: true,
+                echoed_text: Some(run),
+            })
+            .collect()
+    }
+}
+
+/// The error and the retry banner for a thought that is gemini's retry line,
+/// `[Retry <n>/<max>] <error>. Retrying in <s>s...` (`handleRetryAttempt`,
+/// packages/cli/src/acp/acpSession.ts, 0.74.1). `<max>` counts the first
+/// attempt too, the banner counts retries.
+fn retry_notice(text: &str) -> Option<(&str, AcpEvent)> {
+    let (count, rest) = text.strip_prefix("[Retry ")?.split_once("] ")?;
+    let (attempt, max_attempts) = count.split_once('/')?;
+    let (error, delay) = rest.strip_suffix("s...")?.rsplit_once(". Retrying in ")?;
+    let delay_s: u64 = delay.parse().ok()?;
+    let notice = AcpEvent::TurnRetrying {
+        message: error.to_string(),
+        error_status: None,
+        attempt: Some(attempt.parse().ok()?),
+        max_retries: Some(max_attempts.parse::<u32>().ok()?.saturating_sub(1)),
+        retry_delay_ms: Some(delay_s.saturating_mul(1000)),
+        echoed_in_reply: false,
+        echoed_text: None,
+    };
+    Some((error, notice))
 }
 
 /// The mode id a chunk would carry if it is a whole `[MODE_UPDATE] <mode>`
@@ -241,13 +393,15 @@ mod tests {
     use std::sync::Arc;
 
     use agent_client_protocol::schema::v1::{Diff, ToolCallContent};
-    use serde_json::Value;
+    use codeg_protocol::agent::{AgentEvent, ItemBody, TurnId, TurnOrigin};
+    use serde_json::{json, Value};
     use tokio::sync::RwLock;
 
     use super::*;
     use crate::acp::dialect::{dialect_for, LaunchChannel};
-    use crate::acp::session_state::SessionState;
-    use crate::acp::types::{SessionModeInfo, SessionModeStateInfo};
+    use crate::acp::items::ItemMapper;
+    use crate::acp::session_state::{LiveContentBlock, SessionState, Transcript};
+    use crate::acp::types::{ConnectionStatus, SessionModeInfo, SessionModeStateInfo};
     use crate::agents::home_view;
     use crate::models::agent::AgentType;
 
@@ -406,6 +560,299 @@ mod tests {
         assert!(chunk_edit(&state, ChunkStream::Thought, "[MODE_UPDATE] yolo").await.is_none());
     }
 
+    fn said(text: &str) -> Value {
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text},
+        })
+    }
+
+    fn thought(text: &str) -> Value {
+        json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": text},
+        })
+    }
+
+    /// The last chunk's usage, once a request is through.
+    fn usage() -> Value {
+        json!({"sessionUpdate": "usage_update", "used": 10, "size": 100})
+    }
+
+    /// What gemini 0.74.1 sends for a retry: the line when an attempt fails
+    /// with `error`, then, the wait over, the thought that starts the next one.
+    fn retry(error: &str) -> [Value; 2] {
+        [
+            thought(&format!("[Retry 1/4] {error}. Retrying in 1s...")),
+            json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {
+                    "type": "text",
+                    "text": "_[Stream interrupted. Retrying response...]_",
+                },
+                "_meta": {"retry": true},
+            }),
+        ]
+    }
+
+    /// The first reply chunk after a retry.
+    fn said_again(text: &str) -> Value {
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text},
+            "_meta": {"retry": true, "reset": true},
+        })
+    }
+
+    /// The events a turn's updates become, read as the connection reads them.
+    async fn turn_events(updates: impl IntoIterator<Item = Value>) -> Vec<AcpEvent> {
+        let state = gemini_state();
+        let mut memory = DialectState::default();
+        let mut events = Vec::new();
+        Gemini.turn_started(&mut memory);
+        for update in updates {
+            let params = json!({ "update": update });
+            let frame = RawFrame {
+                method: "session/update",
+                params: &params,
+            };
+            assert!(!Gemini.observe_turn_frame(&frame, "s1", &mut memory));
+            let stream = match frame.session_update_kind() {
+                Some("agent_message_chunk") => ChunkStream::Message,
+                Some("agent_thought_chunk") => ChunkStream::Thought,
+                _ => continue,
+            };
+            let text = update["content"]["text"].as_str().expect("a text chunk");
+            let chunk = ChunkFrame {
+                agent: AgentType::Gemini,
+                stream,
+                text,
+                message_id: None,
+                meta: update["_meta"].as_object(),
+            };
+            let edit = match Gemini.chunk_frame(chunk, &state, &mut memory) {
+                Some(edit) => edit.await,
+                None => ChunkEdit::default(),
+            };
+            events.extend(edit.events);
+            if edit.drop {
+                continue;
+            }
+            let text = text.to_string();
+            events.push(match stream {
+                ChunkStream::Message => AcpEvent::ContentDelta {
+                    text,
+                    parent_tool_use_id: None,
+                    message_id: None,
+                },
+                ChunkStream::Thought => AcpEvent::Thinking {
+                    text,
+                    parent_tool_use_id: None,
+                    message_id: None,
+                },
+            });
+        }
+        events
+    }
+
+    /// The reply's texts after `events`, which the live message, the
+    /// transcript's items and a personal assistant's reply must agree on.
+    fn reply_texts(events: &[AcpEvent]) -> Vec<String> {
+        let now = chrono::Utc::now();
+        let turn = TurnId::new("t1");
+        let mut live = SessionState::new(
+            "conn-gemini-dialect".to_string(),
+            AgentType::Gemini,
+            None,
+            "main".to_string(),
+            None,
+        );
+        live.turn_in_flight = true;
+        live.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        live.reply_turns.open("reply".to_string());
+        let mut mapper = ItemMapper::new(AgentType::Gemini, "seg");
+        let mut told = vec![AgentEvent::TurnStarted {
+            turn_id: turn.clone(),
+            attempt: 1,
+            origin: TurnOrigin::Prompt,
+        }];
+        for event in events {
+            live.apply_event(event);
+            told.extend(mapper.map(event, Some(&turn), now));
+        }
+        let mut transcript = Transcript::new();
+        for (seq, event) in (1..).zip(&told) {
+            transcript.apply_event(seq, event, now);
+        }
+
+        let shown: Vec<String> = live
+            .live_message
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                LiveContentBlock::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let items: Vec<String> = transcript
+            .items()
+            .filter_map(|item| match &item.body {
+                ItemBody::AssistantText { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items, shown);
+        let reply = live.reply_turns.snapshot("reply").expect("the reply");
+        let runs: Vec<&str> = reply.texts.iter().map(|run| run.text.as_str()).collect();
+        let shown_runs: Vec<&str> = shown.iter().map(|text| text.trim()).collect();
+        assert_eq!(runs, shown_runs);
+        shown
+    }
+
+    /// A reply that broke off and was asked for again shows once, and the wait
+    /// before it is the retry banner, not reasoning.
+    #[tokio::test]
+    async fn a_reply_after_a_retry_shows_once() {
+        let [failed, again] = retry("NO_FINISH_REASON");
+        let mut updates = vec![
+            thought("**Plan**\nAnswer it"),
+            said("The answer "),
+            said("is"),
+            failed,
+        ];
+        let events = turn_events(updates.clone()).await;
+        assert!(
+            matches!(
+                events.last(),
+                Some(AcpEvent::TurnRetrying {
+                    message,
+                    attempt: Some(1),
+                    max_retries: Some(3),
+                    retry_delay_ms: Some(1000),
+                    echoed_in_reply: false,
+                    ..
+                }) if message == "NO_FINISH_REASON"
+            ),
+            "{events:?}"
+        );
+        assert_eq!(reply_texts(&events), ["The answer is"]);
+
+        updates.extend([again, said_again("The answer "), said("is 42.")]);
+        let events = turn_events(updates).await;
+        assert_eq!(reply_texts(&events), ["The answer is 42."]);
+        let thoughts = events
+            .iter()
+            .filter(|event| matches!(event, AcpEvent::Thinking { .. }))
+            .count();
+        assert_eq!(thoughts, 1, "{events:?}");
+    }
+
+    /// Everything the request said goes, however its thoughts split it, and an
+    /// attempt can break off more than once.
+    #[tokio::test]
+    async fn a_retry_takes_back_every_text_of_its_request() {
+        let mut updates = vec![said("One. "), thought("**Next**\nThe rest"), said("Two")];
+        updates.extend(retry("NO_FINISH_REASON"));
+        updates.extend([thought("**Again**\nFrom the start"), said_again("One")]);
+        updates.extend(retry("fetch failed"));
+        updates.push(said_again("One. Two."));
+        assert_eq!(reply_texts(&turn_events(updates).await), ["One. Two."]);
+    }
+
+    /// A reply that ended in a malformed call sent its usage before it failed.
+    /// It goes all the same, and what the request before it said stays.
+    #[tokio::test]
+    async fn a_retry_takes_back_a_reply_that_ended_in_a_malformed_call() {
+        let mut updates = vec![said("Now b"), usage()];
+        updates.extend(retry("MALFORMED_FUNCTION_CALL"));
+        updates.push(said_again("Then b."));
+        assert_eq!(
+            reply_texts(&turn_events(updates.clone()).await),
+            ["Then b."]
+        );
+
+        let mut after_another = vec![said("Done with a."), usage()];
+        after_another.extend(updates);
+        assert_eq!(
+            reply_texts(&turn_events(after_another).await),
+            ["Done with a.\n\nThen b."]
+        );
+    }
+
+    /// Gemini goes on by itself after a whole answer, and that request breaks
+    /// off before it said anything: the retry is not the answer's.
+    #[tokio::test]
+    async fn a_retry_leaves_a_finished_answer_alone() {
+        for error in ["NO_FINISH_REASON", "NO_RESPONSE_TEXT", "fetch failed"] {
+            let mut updates = vec![said("Done with a. "), usage()];
+            updates.extend(retry(error));
+            updates.push(said_again("Now b"));
+            updates.extend(retry(error));
+            updates.push(said_again("Then b."));
+            assert_eq!(
+                reply_texts(&turn_events(updates).await),
+                ["Done with a.\n\nThen b."],
+                "{error}"
+            );
+        }
+
+        // The second usage is that of the request that failed.
+        let mut updates = vec![said("Done with a. "), usage(), usage()];
+        updates.extend(retry("MALFORMED_FUNCTION_CALL"));
+        updates.push(said_again("Then b."));
+        assert_eq!(
+            reply_texts(&turn_events(updates).await),
+            ["Done with a. Then b."]
+        );
+    }
+
+    /// Once a call runs, or another turn, there is nothing to take back.
+    #[tokio::test]
+    async fn a_call_or_a_new_turn_settles_the_text_before_it() {
+        let mut memory = DialectState::default();
+        memory.get_or_default::<RequestText>().text("Listing.");
+        frame_input_with(&mut memory, Some("ls"), Some("execute"), None, None).await;
+        let left = memory.get_or_default::<RequestText>().take_back();
+        assert!(left.is_empty(), "{left:?}");
+
+        memory.get_or_default::<RequestText>().text("Two files.");
+        Gemini.turn_started(&mut memory);
+        let left = memory.get_or_default::<RequestText>().take_back();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn only_the_whole_retry_line_is_a_retry_notice() {
+        let quota = "You exceeded your quota. Please wait. Retrying in 20s. [429]";
+        match retry_notice(&format!("[Retry 2/10] {quota}. Retrying in 21s...")) {
+            Some((
+                error,
+                AcpEvent::TurnRetrying {
+                    message,
+                    attempt,
+                    max_retries,
+                    retry_delay_ms,
+                    ..
+                },
+            )) => {
+                assert_eq!((error, message.as_str()), (quota, quota));
+                assert_eq!((attempt, max_retries), (Some(2), Some(9)));
+                assert_eq!(retry_delay_ms, Some(21_000));
+            }
+            other => panic!("not read: {other:?}"),
+        }
+        for prose in [
+            "**Retry**\nRetrying in 1s...",
+            "[Retry 1/4] It failed.",
+            "[Retry later] It failed. Retrying in 1s...",
+            "I saw [Retry 1/4] It failed. Retrying in 1s...",
+        ] {
+            assert!(retry_notice(prose).is_none(), "{prose}");
+        }
+    }
+
     fn gemini_location(path: &str, line: Option<u32>) -> ToolCallLocation {
         ToolCallLocation::new(path).line(line)
     }
@@ -513,10 +960,20 @@ mod tests {
         title: Option<&str>,
         kind: Option<&str>,
         content: Option<&[ToolCallContent]>,
+        raw_input: Option<Value>,
+    ) -> Option<String> {
+        let mut memory = DialectState::default();
+        frame_input_with(&mut memory, title, kind, content, raw_input).await
+    }
+
+    async fn frame_input_with(
+        memory: &mut DialectState,
+        title: Option<&str>,
+        kind: Option<&str>,
+        content: Option<&[ToolCallContent]>,
         mut raw_input: Option<Value>,
     ) -> Option<String> {
         let state = gemini_state();
-        let mut memory = DialectState::default();
         let mut raw_output = None;
         let mut meta = None;
         let edit = Gemini.tool_frame(
@@ -535,7 +992,7 @@ mod tests {
                 meta: &mut meta,
             },
             &state,
-            &mut memory,
+            memory,
         )?;
         edit.await.input_text
     }
