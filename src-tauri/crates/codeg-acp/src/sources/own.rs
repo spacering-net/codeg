@@ -625,8 +625,8 @@ fn has_a_key_in(
     match look_at(kind, &EffectiveEnv::new(with), keychain).uses {
         Uses::Endpoint(endpoint) => endpoint.login.is_none(),
         Uses::Ask { then, .. } => *then == Uses::Several,
-        Uses::Several | Uses::Elsewhere | Uses::Unknown => true,
-        Uses::Nothing | Uses::Login { .. } => false,
+        Uses::Several | Uses::Unknown => true,
+        Uses::Nothing | Uses::Elsewhere | Uses::Login { .. } => false,
     }
 }
 
@@ -1557,7 +1557,10 @@ fn gemini_cli(env: &EffectiveEnv) -> Look {
         "gemini-api-key" | "gateway" => {
             let key = found("GEMINI_API_KEY");
             // The CLI keeps a key typed into its sign-in dialog in storage of
-            // its own; without a choice there it has none.
+            // its own; without a choice there it has none. One that only a
+            // project's `.env` has counts as none too: were this unknown, own
+            // settings with nothing in them would be listed wherever the CLI
+            // is installed.
             if key.is_none() && method == "gemini-api-key" {
                 match selected {
                     Some(_) => Uses::Unknown,
