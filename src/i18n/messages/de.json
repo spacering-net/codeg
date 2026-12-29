@@ -16035,7 +16035,7 @@
       "retry": "Erneut versuchen"
     },
     "detail": {
-      "ownNote": "Das verwendet das Terminal. Wechselst du dort (oder mit cc-switch) Konto oder Adresse, zieht diese Verbindung mit.",
+      "ownNote": "Das verwendet das Terminal. Wechselst du dort Konto oder Adresse, zieht diese Verbindung mit.",
       "name": "Name",
       "color": "Farbe",
       "save": "Speichern",

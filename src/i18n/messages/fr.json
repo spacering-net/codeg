@@ -16035,7 +16035,7 @@
       "retry": "Réessayer"
     },
     "detail": {
-      "ownNote": "C’est ce qu’utilise le terminal. Si vous y changez de compte ou d’adresse (ou avec cc-switch), elle suit.",
+      "ownNote": "C’est ce qu’utilise le terminal. Si vous y changez de compte ou d’adresse, elle suit.",
       "name": "Nom",
       "color": "Couleur",
       "save": "Enregistrer",
