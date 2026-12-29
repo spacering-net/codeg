@@ -211,7 +211,8 @@ export function TrustCard({
               key={option.optionId}
               variant={option.emphasized ? "default" : "outline"}
               className={cn(
-                "h-auto min-h-9 whitespace-normal wrap-break-word text-start",
+                // A path in it breaks anywhere rather than run out of the card.
+                "h-auto min-h-9 max-w-full whitespace-normal wrap-anywhere text-start",
                 described && "flex-col items-start gap-0.5 py-1.5"
               )}
               disabled={answer.sending}

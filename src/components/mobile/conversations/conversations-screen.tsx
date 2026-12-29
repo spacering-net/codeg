@@ -149,6 +149,13 @@ export function ConversationsScreen() {
   const conversationsHydrated = useAppWorkspaceStore(
     (s) => s.conversationsHydrated
   )
+  // The conversations did not load, and none are known from before.
+  const conversationsFailed = useAppWorkspaceStore(
+    (s) => s.conversationsError !== null && s.conversations.length === 0
+  )
+  const refreshConversations = useAppWorkspaceStore(
+    (s) => s.refreshConversations
+  )
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const folders = useAppWorkspaceStore((s) => s.folders)
   const foldersHydrated = useAppWorkspaceStore((s) => s.foldersHydrated)
@@ -315,20 +322,25 @@ export function ConversationsScreen() {
       </section>
     ) : null
 
+  const loadFailed = (
+    <div className="flex flex-col items-center gap-3 px-6 py-16 text-center text-sm text-muted-foreground">
+      <p>{t("conversations.loadFailed")}</p>
+      <Button
+        size="sm"
+        variant="secondary"
+        onClick={() => {
+          void refreshInbox()
+          if (conversationsFailed) void refreshConversations()
+        }}
+      >
+        {t("conversations.retry")}
+      </Button>
+    </div>
+  )
+
   let body: ReactNode
   if (summary === null && failed) {
-    body = (
-      <div className="flex flex-col items-center gap-3 px-6 py-16 text-center text-sm text-muted-foreground">
-        <p>{t("conversations.loadFailed")}</p>
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => void refreshInbox()}
-        >
-          {t("conversations.retry")}
-        </Button>
-      </div>
-    )
+    body = loadFailed
   } else if (summary === null || (!anything && !conversationsHydrated)) {
     // Nothing to show until both have come: "no conversations" before the
     // list has is only a flash of something untrue.
@@ -426,10 +438,16 @@ export function ConversationsScreen() {
         {/* Nothing yet, and no agent to start with: how to get one, as on a
             new conversation's screen. Beside a list it is in the screen next
             to it (`MobileEmptyDetail`). */}
-        {compact && !anything && !filtered && !sections.hiddenCompleted ? (
+        {compact &&
+        !anything &&
+        !filtered &&
+        !conversationsFailed &&
+        !sections.hiddenCompleted ? (
           <AgentGuide className="mx-4 mt-3 w-auto" />
         ) : null}
-        {anything ? null : (
+        {conversationsFailed ? (
+          loadFailed
+        ) : anything ? null : (
           <div className="flex flex-col items-center gap-2 px-10 py-16 text-center text-sm text-muted-foreground">
             <CircleCheckBig className="size-8 opacity-40" aria-hidden />
             <p>

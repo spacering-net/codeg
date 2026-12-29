@@ -18,6 +18,11 @@ import {
   type FolderGroupChange,
 } from "@/lib/types"
 
+/** How long after a failed first load of the folders they are asked for
+ *  again, twice as long each time up to the second. */
+const FOLDERS_RETRY_MS = 1_000
+const FOLDERS_RETRY_MAX_MS = 30_000
+
 interface AppWorkspaceProviderProps {
   children: ReactNode
 }
@@ -31,10 +36,25 @@ interface AppWorkspaceProviderProps {
  */
 export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
   useEffect(() => {
-    const { fetchFolders, refreshConversations } =
-      useAppWorkspaceStore.getState()
-    void fetchFolders()
-    void refreshConversations()
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let wait = FOLDERS_RETRY_MS
+    // Asked for again until they are in: a conversation opens only with them,
+    // and nothing on the screen says that one request was lost.
+    const loadFolders = async () => {
+      await useAppWorkspaceStore.getState().fetchFolders()
+      if (stopped || useAppWorkspaceStore.getState().foldersHydrated) return
+      timer = setTimeout(() => {
+        if (!useAppWorkspaceStore.getState().foldersHydrated) void loadFolders()
+      }, wait)
+      wait = Math.min(wait * 2, FOLDERS_RETRY_MAX_MS)
+    }
+    void loadFolders()
+    void useAppWorkspaceStore.getState().refreshConversations()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
   }, [])
 
   // Subscribe to the global `conversation://changed` side-channel so any

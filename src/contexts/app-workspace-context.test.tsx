@@ -461,6 +461,31 @@ describe("AppWorkspaceProvider folder://changed sync", () => {
     expect(h.listAllFolders).toHaveBeenCalledTimes(2)
   })
 
+  it("asks for the folders again until the first load is in", async () => {
+    vi.useFakeTimers()
+    try {
+      h.listAllFolders
+        .mockRejectedValueOnce(new Error("lost"))
+        .mockRejectedValueOnce(new Error("lost"))
+      await mountProvider()
+      expect(h.listAllFolders).toHaveBeenCalledTimes(1)
+      const later = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms)
+        })
+      await later(1_000)
+      expect(h.listAllFolders).toHaveBeenCalledTimes(2)
+      expect(useAppWorkspaceStore.getState().foldersHydrated).toBe(false)
+      await later(2_000)
+      expect(h.listAllFolders).toHaveBeenCalledTimes(3)
+      expect(useAppWorkspaceStore.getState().foldersHydrated).toBe(true)
+      await later(120_000)
+      expect(h.listAllFolders).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("disposes the folder subscription + reconnect handler on unmount", async () => {
     const { unmount } = await mountProvider()
     unmount()

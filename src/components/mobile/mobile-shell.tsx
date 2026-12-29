@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type ReactNode,
@@ -15,6 +16,7 @@ import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useAssistantsBadge } from "@/components/personal-agent/use-assistants-badge"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { usePrimaryAgent } from "@/contexts/personal-agent-context"
+import { useReleaseEditing } from "@/hooks/use-release-editing"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
 import { DESKTOP_UI_PATH } from "@/lib/mobile-ui"
@@ -413,8 +415,11 @@ function Layer({
   className?: string
   children: ReactNode
 }) {
+  const ref = useRef<HTMLElement | null>(null)
+  useReleaseEditing(ref, !shown)
   return (
     <section
+      ref={ref}
       hidden={!shown}
       className={cn("absolute inset-0 flex flex-col", className)}
     >

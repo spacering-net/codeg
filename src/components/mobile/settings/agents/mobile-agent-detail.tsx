@@ -1,8 +1,10 @@
 "use client"
 
+import { useRef } from "react"
 import { useTranslations } from "next-intl"
 
 import type { AgentSettingsParts } from "@/components/settings/agents/agent-settings-parts"
+import { useReleaseEditing } from "@/hooks/use-release-editing"
 import { cn } from "@/lib/utils"
 
 import { MobileSettingsBar } from "../mobile-settings-bar"
@@ -34,10 +36,13 @@ export function MobileAgentDetail({
   // While the agents load there is nothing yet to draw a source.
   const detail = parts.loading ? null : parts.detail
   const covered = sourceOpen && detail !== null
+  const below = useRef<HTMLDivElement | null>(null)
+  useReleaseEditing(below, covered)
   return (
     <>
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
+          ref={below}
           inert={covered || undefined}
           className={cn("flex min-h-0 flex-1 flex-col", covered && "invisible")}
         >

@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   markConversationRead: vi.fn(),
   deleteConversation: vi.fn(),
   getInboxSummary: vi.fn(),
+  listAllConversations: vi.fn(),
   updateConversationPinned: vi.fn(),
   updateConversationStatus: vi.fn(),
   toastError: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   markConversationRead: h.markConversationRead,
   deleteConversation: h.deleteConversation,
   getInboxSummary: h.getInboxSummary,
+  listAllConversations: h.listAllConversations,
   updateConversationPinned: h.updateConversationPinned,
   updateConversationStatus: h.updateConversationStatus,
 }))
@@ -168,6 +170,7 @@ beforeEach(() => {
   h.markConversationRead.mockReset()
   h.deleteConversation.mockReset()
   h.getInboxSummary.mockReset()
+  h.listAllConversations.mockReset()
   h.updateConversationPinned.mockReset()
   h.updateConversationStatus.mockReset()
   h.toastError.mockReset()
@@ -325,6 +328,22 @@ describe("ConversationsScreen", () => {
     expect(screen.queryByText(I.empty)).toBeNull()
     act(() => useAppWorkspaceStore.setState({ conversationsHydrated: true }))
     expect(screen.getByText(I.empty)).toBeTruthy()
+  })
+
+  it("does not say there are none when they did not load", async () => {
+    h.listAllConversations.mockRejectedValueOnce(new Error("lost"))
+    renderConversations()
+    publish([])
+    await act(() => useAppWorkspaceStore.getState().refreshConversations())
+    expect(screen.queryByText(I.empty)).toBeNull()
+    expect(screen.getByText(I.loadFailed)).toBeTruthy()
+
+    h.listAllConversations.mockResolvedValueOnce([conv(1)])
+    fireEvent.click(screen.getByRole("button", { name: I.retry }))
+    expect(
+      await screen.findByRole("button", { name: /Conversation 1/ })
+    ).toBeTruthy()
+    expect(screen.queryByText(I.loadFailed)).toBeNull()
   })
 
   it("opens a row's conversation as the pushed screen", () => {
