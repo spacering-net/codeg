@@ -688,6 +688,7 @@ impl Change {
                 None | Some(Value::Null) => Default::default(),
                 Some(values) => serde_json::from_value(values.clone()).ok()?,
             },
+            unchosen: Default::default(),
         };
         let after = to_native(kind, before.clone());
         if after == before {

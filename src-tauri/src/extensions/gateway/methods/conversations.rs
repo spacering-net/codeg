@@ -850,6 +850,7 @@ fn launch_selection(model: Option<String>, mode: Option<String>) -> Option<Conve
         composer_mode_id: None,
         picked_mode: None,
         config_values,
+        unchosen: BTreeMap::new(),
     })
 }
 

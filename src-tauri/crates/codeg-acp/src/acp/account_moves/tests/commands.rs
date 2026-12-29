@@ -345,10 +345,12 @@ async fn a_conversation_says_what_it_last_ran_with() {
 
     let options = BTreeMap::from([(MODEL_OPTION.to_owned(), SMALL.to_owned())]);
     let saved = crate::models::ConversationSelection {
-        mode_id: Some("plan".to_owned()),
+        mode_id: None,
         composer_mode_id: Some("default".to_owned()),
         picked_mode: None,
         config_values: options.clone(),
+        // What the agent came to by itself.
+        unchosen: BTreeMap::from([("mode".to_owned(), "plan".to_owned())]),
     };
     conversation_service::set_selector_state(&rig.db.conn, id, &saved)
         .await

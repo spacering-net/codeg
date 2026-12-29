@@ -474,6 +474,7 @@ fn selection_of(with: &NextSource) -> Option<ConversationSelection> {
         // The user's own, or one that does no more without asking than theirs did.
         picked_mode: with.start.mode.clone(),
         config_values,
+        unchosen: Default::default(),
     };
     (selection != ConversationSelection::default()).then_some(selection)
 }

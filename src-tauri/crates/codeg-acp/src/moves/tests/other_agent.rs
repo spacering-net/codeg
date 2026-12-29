@@ -76,6 +76,7 @@ fn settings(mode: &str, options: &[(&str, &str)]) -> ConversationSelection {
             .iter()
             .map(|(id, value)| (id.to_string(), value.to_string()))
             .collect(),
+        unchosen: Default::default(),
     }
 }
 

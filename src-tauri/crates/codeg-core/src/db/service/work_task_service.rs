@@ -2861,6 +2861,7 @@ pub async fn freeze_outgoing_task_conversation<C: ConnectionTrait>(
             mode_id,
             composer_mode_id: None,
             config_values,
+            unchosen: Default::default(),
         }
     } else {
         crate::models::ConversationSelection::default()

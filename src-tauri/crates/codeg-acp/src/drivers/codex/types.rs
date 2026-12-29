@@ -1678,6 +1678,9 @@ pub struct ThreadStartResponse {
     /// The speed it runs at (`priority` for Fast); `None` is standard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// The permission profile in use, when Codex knows it (0.179.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_permission_profile: Option<ActivePermissionProfile>,
 }
 
 pub type ThreadForkResponse = ThreadStartResponse;
@@ -1763,6 +1766,9 @@ pub struct ThreadResumeResponse {
     /// The speed it runs at (`priority` for Fast); `None` is standard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// The permission profile in use, when Codex knows it (0.179.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_permission_profile: Option<ActivePermissionProfile>,
     pub collaboration_mode: Option<CollaborationMode>,
     pub initial_turns_page: Option<TurnsPage>,
     pub turns_backwards_cursor: Option<String>,

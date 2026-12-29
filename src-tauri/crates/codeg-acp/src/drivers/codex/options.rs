@@ -4,7 +4,9 @@
 //! (DESIGN §2.5, §7, §16.3, §16.9):
 //!
 //! - **model** and **effort** (the effort levels each model allows) from
-//!   `model/list`, sent per turn (`turn/start.model` / `.effort`);
+//!   `model/list`, sent per turn (`turn/start.model` / `.effort`), and the
+//!   model that the user's configuration names or the thread is on where Codex
+//!   doesn't list it (a custom provider's);
 //! - **mode**: Codex's own presets Read Only · Default · Auto-review · Full
 //!   Access plus the user's named permission profiles, each an approval
 //!   policy + sandbox (+ reviewer). Presets the admin's `configRequirements`
@@ -41,11 +43,11 @@ use serde_json::{Map, Value};
 
 use super::requests::invalid_input;
 use super::types::{
-    ApprovalsReviewer, AskForApproval, CollaborationMode, CollaborationModeMask,
-    CollaborationSettings, ConfigReadResponse, ConfigRequirements, GranularApproval, ModeKind,
-    Model, ReadOnlySandbox, SandboxMode, SandboxPolicy, ThreadResumeResponse, ThreadSettings,
-    ThreadSettingsUpdateParams, ThreadStartParams, ThreadStartResponse, TurnStartParams,
-    WorkspaceWriteSandbox,
+    ActivePermissionProfile, ApprovalsReviewer, AskForApproval, CollaborationMode,
+    CollaborationModeMask, CollaborationSettings, ConfigReadResponse, ConfigRequirements,
+    GranularApproval, ModeKind, Model, ReadOnlySandbox, SandboxMode, SandboxPolicy,
+    ThreadForkResponse, ThreadResumeResponse, ThreadSettings, ThreadSettingsUpdateParams,
+    ThreadStartParams, ThreadStartResponse, TurnStartParams, WorkspaceWriteSandbox,
 };
 use crate::acp::model_capacity::{self, CodexWindow};
 use crate::driver::DriverError;
@@ -139,9 +141,20 @@ pub enum ProfileReport {
     NotReported,
     /// A resumed thread: the profile it was saved with may be back.
     Unknown,
-    /// Codex reported it (`thread/settings/updated.activePermissionProfile`
-    /// `.id`; `None`: no profile), folded in by [`Effective::update`].
+    /// Codex reported it (`activePermissionProfile.id`, as it opened the
+    /// thread or in a `thread/settings/updated`; `None`: no profile).
     Reported(Option<String>),
+}
+
+impl ProfileReport {
+    /// What the answer that opened a thread says, else `otherwise`: a `null`
+    /// there only says that Codex doesn't know.
+    fn opened(active: Option<&ActivePermissionProfile>, otherwise: Self) -> Self {
+        match active {
+            Some(profile) => Self::Reported(Some(profile.id.clone())),
+            None => otherwise,
+        }
+    }
 }
 
 impl Effective {
@@ -154,7 +167,22 @@ impl Effective {
             sandbox: response.sandbox.clone(),
             service_tier: response.service_tier.clone(),
             collaboration_mode: None,
-            profile: ProfileReport::NotReported,
+            profile: ProfileReport::opened(
+                response.active_permission_profile.as_ref(),
+                ProfileReport::NotReported,
+            ),
+        }
+    }
+
+    /// The answer to a fork, which gets its parent's profile back as a
+    /// resumed thread does.
+    pub fn from_fork(response: &ThreadForkResponse) -> Self {
+        Self {
+            profile: ProfileReport::opened(
+                response.active_permission_profile.as_ref(),
+                ProfileReport::Unknown,
+            ),
+            ..Self::from_start(response)
         }
     }
 
@@ -170,7 +198,10 @@ impl Effective {
                 .collaboration_mode
                 .as_ref()
                 .map(|mode| mode.mode.clone()),
-            profile: ProfileReport::Unknown,
+            profile: ProfileReport::opened(
+                response.active_permission_profile.as_ref(),
+                ProfileReport::Unknown,
+            ),
         }
     }
 
@@ -402,9 +433,9 @@ pub struct Overrides {
 
 impl Overrides {
     /// Drop stored choices the sources no longer allow: a mode the
-    /// requirements forbid becomes the first allowed mode, a model no longer
-    /// listed and an effort the model doesn't offer are cleared (Codex's
-    /// default applies). Returns the ids of the options that changed.
+    /// requirements forbid becomes the first allowed mode, a model Codex
+    /// doesn't have any more and an effort the model doesn't offer are cleared
+    /// (Codex's default applies). Returns the ids of the options that changed.
     pub fn reconcile(&mut self, sources: &OptionSources) -> Vec<&'static str> {
         let mut changed = Vec::new();
         if let Some(mode) = &self.mode {
@@ -414,11 +445,8 @@ impl Overrides {
                 changed.push(MODE);
             }
         }
-        if let (Some(model), Some(models)) = (&self.model, &sources.models) {
-            if find_model(models, model).is_none() {
-                self.model = None;
-                changed.push(MODEL);
-            }
+        if self.forget_unknown_model(sources) {
+            changed.push(MODEL);
         }
         if let Some(effort) = &self.effort {
             if let Some(model) = current_model(sources, self).and_then(|(model, _)| {
@@ -434,6 +462,19 @@ impl Overrides {
             }
         }
         changed
+    }
+
+    /// Clear a chosen model that Codex doesn't have; whether there was one.
+    /// Codex doesn't say so itself: it takes any name, and fails at the turn.
+    pub fn forget_unknown_model(&mut self, sources: &OptionSources) -> bool {
+        let unknown = self
+            .model
+            .as_deref()
+            .is_some_and(|model| !has_model(sources, model));
+        if unknown {
+            self.model = None;
+        }
+        unknown
     }
 
     /// What a new thread gets: the chosen model and mode, and always an
@@ -541,9 +582,9 @@ impl Overrides {
         }
     }
 
-    /// Whether a named permission profile may be active on the thread: Codex
-    /// reports one; or, when it hasn't said, one was chosen through Codeg,
-    /// one is configured as the default (`default_permissions`, the user's or
+    /// Whether a named permission profile may be active on the thread: one was
+    /// chosen through Codeg; Codex reports one; or, when it hasn't said, one is
+    /// configured as the default (`default_permissions`, the user's or
     /// the admin's), the thread was resumed with whatever it was saved with,
     /// or the configuration isn't known.
     fn named_profile_possible(&self, sources: &OptionSources) -> bool {
@@ -553,12 +594,14 @@ impl Overrides {
             .as_ref()
             .map(|effective| &effective.profile)
             .unwrap_or(&ProfileReport::NotReported);
+        if self.profile_applied {
+            return true;
+        }
         match report {
             ProfileReport::Reported(active) => active.as_deref().is_some_and(named),
             ProfileReport::Unknown => true,
             ProfileReport::NotReported => {
-                self.profile_applied
-                    || sources.config.is_none()
+                sources.config.is_none()
                     || config_value::<String>(sources, "default_permissions")
                         .is_some_and(|name| named(&name))
                     || sources
@@ -571,21 +614,13 @@ impl Overrides {
     }
 
     /// The approval policy to send: the chosen mode's, else the configured
-    /// one, else the current mode's, else `on-request`.
+    /// one, else `on-request`. A configuration that only turns the sandbox off
+    /// shows as Full Access and asks all the same: nobody chose otherwise.
     pub fn approval_policy(&self, sources: &OptionSources) -> AskForApproval {
-        let requirements = sources.requirements.as_ref();
         if let Some(mode) = self.chosen_mode(sources) {
             return mode_policy(&mode, sources);
         }
-        if let Some(policy) = config_value::<AskForApproval>(sources, "approval_policy")
-            .filter(|policy| policy_allowed(requirements, policy))
-        {
-            return policy;
-        }
-        match current_mode(sources, self) {
-            Some((mode, _)) => mode_policy(&mode, sources),
-            None => AskForApproval::OnRequest,
-        }
+        configured_policy(sources)
     }
 }
 
@@ -767,14 +802,19 @@ fn policy_allowed(requirements: Option<&ConfigRequirements>, policy: &AskForAppr
 /// The mode's approval policy. Full Access is always its granular policy;
 /// where the requirements don't allow it, Full Access isn't offered at all.
 fn mode_policy(mode: &Mode, sources: &OptionSources) -> AskForApproval {
-    let requirements = sources.requirements.as_ref();
     match mode {
         Mode::FullAccess => full_access_policy(),
-        Mode::Profile(_) => config_value::<AskForApproval>(sources, "approval_policy")
-            .filter(|policy| policy_allowed(requirements, policy))
-            .unwrap_or(AskForApproval::OnRequest),
+        Mode::Profile(_) => configured_policy(sources),
         _ => AskForApproval::OnRequest,
     }
+}
+
+/// The user's own approval policy, where the requirements allow it.
+fn configured_policy(sources: &OptionSources) -> AskForApproval {
+    let requirements = sources.requirements.as_ref();
+    config_value::<AskForApproval>(sources, "approval_policy")
+        .filter(|policy| policy_allowed(requirements, policy))
+        .unwrap_or(AskForApproval::OnRequest)
 }
 
 /// The user's named permission profiles (`[permissions.<name>]`, the
@@ -815,9 +855,16 @@ fn profiles(sources: &OptionSources) -> Vec<String> {
 
 /// The current mode and where it comes from: the choice, else what Codex
 /// reported, else the configuration; a mode no longer allowed falls back.
+///
+/// One that nobody chose is a [`ValueSource::Default`], reported or not: it is
+/// the mode closest to what the user's configuration comes to, which may say
+/// more (its own approval policy). As a choice it would replace that.
 fn current_mode(sources: &OptionSources, overrides: &Overrides) -> Option<(Mode, ValueSource)> {
     let allowed = allowed_modes(sources);
-    let reported = sources.effective.as_ref().and_then(reported_mode);
+    let reported = sources
+        .effective
+        .as_ref()
+        .and_then(|effective| reported_mode(effective, &allowed));
     let found = match &overrides.mode {
         Some(mode) => {
             let source = if overrides.settings_pending || reported.as_ref() != Some(mode) {
@@ -828,8 +875,8 @@ fn current_mode(sources: &OptionSources, overrides: &Overrides) -> Option<(Mode,
             Some((mode.clone(), source))
         }
         None => reported
-            .map(|mode| (mode, ValueSource::Reported))
-            .or_else(|| configured_mode(sources).map(|mode| (mode, ValueSource::Default))),
+            .or_else(|| configured_mode(sources))
+            .map(|mode| (mode, ValueSource::Default)),
     };
     match found {
         Some((mode, source)) if allowed.contains(&mode) => Some((mode, source)),
@@ -881,7 +928,15 @@ fn configured_workspace_write(sources: &OptionSources) -> WorkspaceWriteSandbox 
     }
 }
 
-fn reported_mode(effective: &Effective) -> Option<Mode> {
+/// The profile the thread runs in, when it is one of `allowed`, else the preset
+/// with its sandbox and reviewer.
+fn reported_mode(effective: &Effective, allowed: &[Mode]) -> Option<Mode> {
+    if let ProfileReport::Reported(Some(name)) = &effective.profile {
+        let profile = Mode::Profile(name.clone());
+        if allowed.contains(&profile) {
+            return Some(profile);
+        }
+    }
     let reviewer = effective.approvals_reviewer.as_ref();
     match effective.sandbox.as_ref()? {
         SandboxPolicy::DangerFullAccess(_) => Some(Mode::FullAccess),
@@ -944,8 +999,28 @@ fn offers_effort(model: &Model, effort: &str) -> bool {
         .any(|option| option.reasoning_effort == effort)
 }
 
-/// The current model: the choice, else reported, else configured, else the
-/// default; one no longer listed falls back to the default.
+/// The model the user's configuration names.
+fn configured_model(sources: &OptionSources) -> Option<String> {
+    config_value::<String>(sources, "model").filter(|model| !model.trim().is_empty())
+}
+
+/// Whether Codex has `model`: it lists it, or hasn't said what it has. It also
+/// runs a model that it doesn't list, a custom provider's: the one that the
+/// configuration names or that the thread is on.
+fn has_model(sources: &OptionSources, model: &str) -> bool {
+    let models = sources.models.as_deref().unwrap_or_default();
+    let reported = sources
+        .effective
+        .as_ref()
+        .and_then(|effective| effective.model.as_deref());
+    models.is_empty()
+        || find_model(models, model).is_some()
+        || reported == Some(model)
+        || configured_model(sources).as_deref() == Some(model)
+}
+
+/// The current model: the choice, unless Codex doesn't have it any more, else
+/// reported, else configured, else the default.
 fn current_model(sources: &OptionSources, overrides: &Overrides) -> Option<(String, ValueSource)> {
     let reported = sources
         .effective
@@ -954,6 +1029,7 @@ fn current_model(sources: &OptionSources, overrides: &Overrides) -> Option<(Stri
     let found = overrides
         .model
         .clone()
+        .filter(|model| has_model(sources, model))
         .map(|model| {
             let source = if reported.as_deref() == Some(model.as_str()) {
                 ValueSource::Applied
@@ -963,19 +1039,16 @@ fn current_model(sources: &OptionSources, overrides: &Overrides) -> Option<(Stri
             (model, source)
         })
         .or_else(|| reported.map(|model| (model, ValueSource::Reported)))
-        .or_else(|| config_value::<String>(sources, "model").map(|m| (m, ValueSource::Default)));
-    let Some(models) = sources.models.as_deref().filter(|models| !models.is_empty()) else {
-        return found;
-    };
-    let fallback = || {
-        default_model(models).map(|model| (model_value(model).to_owned(), ValueSource::Default))
-    };
+        .or_else(|| configured_model(sources).map(|model| (model, ValueSource::Default)));
+    let models = sources.models.as_deref().unwrap_or_default();
     match found {
-        Some((model, source)) => match find_model(models, &model) {
-            Some(listed) => Some((model_value(listed).to_owned(), source)),
-            None => fallback(),
-        },
-        None => fallback(),
+        Some((model, source)) => {
+            let listed = find_model(models, &model).map(|listed| model_value(listed).to_owned());
+            Some((listed.unwrap_or(model), source))
+        }
+        None => {
+            default_model(models).map(|model| (model_value(model).to_owned(), ValueSource::Default))
+        }
     }
 }
 
@@ -1039,11 +1112,20 @@ fn model_option(sources: &OptionSources, overrides: &Overrides) -> Option<Config
     let (choices, recommended, disabled_reason) = match sources.models.as_deref() {
         Some(models) => {
             let current_value = current.as_ref().map(|(model, _)| model.as_str());
-            let choices: Vec<ConfigChoice> = models
+            let mut choices: Vec<ConfigChoice> = models
                 .iter()
                 .filter(|model| !model.hidden || Some(model_value(model)) == current_value)
                 .map(|model| model_choice(sources, model))
                 .collect();
+            for model in [configured_model(sources), current_value.map(str::to_owned)] {
+                let unlisted = model.filter(|model| {
+                    find_model(models, model).is_none()
+                        && choices.iter().all(|choice| choice.value != *model)
+                });
+                if let Some(model) = unlisted {
+                    choices.insert(0, unlisted_choice(sources, model));
+                }
+            }
             let recommended = models
                 .iter()
                 .find(|model| model.is_default)
@@ -1094,6 +1176,17 @@ fn model_choice(sources: &OptionSources, model: &Model) -> ConfigChoice {
         model_id: Some(value.clone()),
         context_window: context_window(sources, &value),
         value,
+    }
+}
+
+/// A model Codex has but doesn't list ([`has_model`]).
+fn unlisted_choice(sources: &OptionSources, model: String) -> ConfigChoice {
+    ConfigChoice {
+        name: model.clone(),
+        description: None,
+        model_id: Some(model.clone()),
+        context_window: context_window(sources, &model),
+        value: model,
     }
 }
 
@@ -1516,13 +1609,86 @@ mod tests {
         });
         let options = catalog(&sources, &Overrides::default());
         assert_eq!(select(option(&options, MODE)).0, Some(AUTO_REVIEW));
-        assert_eq!(option(&options, MODE).value_source, ValueSource::Reported);
+        assert_eq!(option(&options, MODE).value_source, ValueSource::Default);
         assert_eq!(select(option(&options, MODEL)).0, Some("gpt-6.3-mini"));
+        assert_eq!(option(&options, MODEL).value_source, ValueSource::Reported);
         assert_eq!(
             select(option(&options, EFFORT)),
             (Some("low"), vec!["low", "medium"])
         );
         assert_eq!(select(option(&options, COLLABORATION_MODE)).0, Some("plan"));
+    }
+
+    /// What the user's own configuration comes to shows as the closest mode.
+    /// Nobody chose that one, and what is sent stays what the user wrote.
+    #[test]
+    fn a_configuration_of_the_users_own_is_no_chosen_mode() {
+        let granular = json!({"granular": {
+            "sandbox_approval": true, "rules": false, "skill_approval": false,
+            "request_permissions": true, "mcp_elicitations": true
+        }});
+        let on_request = json!("on-request");
+        let full = SandboxPolicy::DangerFullAccess(Default::default());
+        for (config, sandbox, profile, shown, policy) in [
+            (
+                json!({"approval_policy": "never", "sandbox_mode": "workspace-write"}),
+                workspace(&[], false),
+                ":workspace",
+                AUTO,
+                json!("never"),
+            ),
+            (
+                json!({"approval_policy": granular, "sandbox_mode": "workspace-write"}),
+                workspace(&[], false),
+                ":workspace",
+                AUTO,
+                granular.clone(),
+            ),
+            (
+                json!({"approval_policy": on_request, "sandbox_mode": "danger-full-access"}),
+                full.clone(),
+                ":danger-full-access",
+                FULL_ACCESS,
+                on_request.clone(),
+            ),
+            (
+                json!({"sandbox_mode": "danger-full-access"}),
+                full,
+                ":danger-full-access",
+                FULL_ACCESS,
+                on_request.clone(),
+            ),
+            (
+                json!({"default_permissions": "locked", "permissions": {"locked": {}}}),
+                workspace(&[], false),
+                "locked",
+                "profile:locked",
+                on_request,
+            ),
+        ] {
+            let case = config.to_string();
+            let mut sources = sources();
+            let written = config.as_object().expect("a table").clone();
+            sources.config.as_mut().unwrap().config.extend(written);
+            let nobody = Overrides::default();
+            let mut start = ThreadStartParams::default();
+            nobody.thread_start(&sources, &mut start);
+            assert_eq!(json!(start.approval_policy), policy, "{case}");
+            assert_eq!((start.sandbox, start.permissions), (None, None), "{case}");
+
+            sources.effective = Some(Effective {
+                approval_policy: start.approval_policy,
+                sandbox: Some(sandbox),
+                profile: ProfileReport::Reported(Some(profile.to_owned())),
+                ..Effective::default()
+            });
+            let options = catalog(&sources, &nobody);
+            let mode = option(&options, MODE);
+            assert_eq!(select(mode).0, Some(shown), "{case}");
+            assert_eq!(mode.value_source, ValueSource::Default, "{case}");
+            assert!(!full_access(&sources, &nobody), "{case}");
+            assert_eq!(json!(nobody.approval_policy(&sources)), policy, "{case}");
+        }
     }
 
     #[test]
@@ -2040,6 +2206,62 @@ mod tests {
         assert_eq!(overrides.model, None);
     }
 
+    /// A custom provider's model, which only the user's configuration names.
+    #[test]
+    fn a_model_codex_does_not_list_is_one_of_its_models() {
+        const OWN: &str = "house-model";
+        let mut sources = sources();
+        let config = sources.config.as_mut().unwrap();
+        config.config.insert(MODEL.to_owned(), json!(OWN));
+        let all = [OWN, "gpt-6.3-astra", "gpt-6.3-mini"];
+        let shown = |sources: &OptionSources, overrides: &Overrides| {
+            let options = catalog(sources, overrides);
+            let model = option(&options, MODEL);
+            let (value, choices) = select(model);
+            assert_eq!(choices, all);
+            (value.map(str::to_owned), model.value_source)
+        };
+        let own = || Some(OWN.to_owned());
+        let mut overrides = Overrides::default();
+        assert_eq!(shown(&sources, &overrides), (own(), ValueSource::Default));
+        let on = |model: &str| {
+            Some(Effective {
+                model: Some(model.to_owned()),
+                ..Effective::default()
+            })
+        };
+        sources.effective = on(OWN);
+        assert_eq!(shown(&sources, &overrides), (own(), ValueSource::Reported));
+        assert!(takes_images(&sources, &overrides), "nobody says that it doesn't");
+
+        // Plan mode names a model with every turn.
+        apply(&mut overrides, COLLABORATION_MODE, &text("plan")).unwrap();
+        let mut turn = TurnStartParams::default();
+        overrides.turn_start(&sources, &mut turn);
+        assert_eq!(turn.model, None);
+        assert_eq!(turn.collaboration_mode.unwrap().settings.model, OWN);
+
+        // Another one is picked, and then this one again.
+        for (picked, runs) in [("gpt-6.3-mini", "gpt-6.3-mini"), (OWN, "gpt-6.3-mini")] {
+            apply(&mut overrides, MODEL, &text(picked)).unwrap();
+            assert!(overrides.reconcile(&sources).is_empty(), "{picked}");
+            let mut turn = TurnStartParams::default();
+            overrides.turn_start(&sources, &mut turn);
+            assert_eq!(turn.model.as_deref(), Some(picked));
+            sources.effective = on(runs);
+            assert_eq!(shown(&sources, &overrides).0.as_deref(), Some(picked));
+        }
+
+        // Out of the configuration it is still there while the thread is on it.
+        sources.config = Some(recorded_config());
+        sources.effective = on(OWN);
+        assert_eq!(shown(&sources, &overrides), (own(), ValueSource::Applied));
+        assert!(!overrides.forget_unknown_model(&sources));
+        sources.effective = on("gpt-6.3-mini");
+        assert!(overrides.forget_unknown_model(&sources));
+        assert_eq!(overrides.model, None);
+    }
+
     #[test]
     fn models_not_yet_read_show_the_configured_model_disabled() {
         let mut sources = sources();
@@ -2104,5 +2326,22 @@ mod tests {
         );
         effective.update(&settings(Some(Value::Null)));
         assert_eq!(effective.profile, ProfileReport::Reported(None));
+
+        // The answer that opens a thread has a `null` where Codex can't tell.
+        for (active, started, forked) in [
+            (Value::Null, ProfileReport::NotReported, ProfileReport::Unknown),
+            (
+                json!({"id": "locked", "extends": ":workspace"}),
+                ProfileReport::Reported(Some("locked".to_owned())),
+                ProfileReport::Reported(Some("locked".to_owned())),
+            ),
+        ] {
+            let answer = json!({"thread": {"id": "t"}, "activePermissionProfile": active});
+            let response = serde_json::from_value(answer.clone()).expect("a start");
+            assert_eq!(Effective::from_start(&response).profile, started);
+            assert_eq!(Effective::from_fork(&response).profile, forked);
+            let response = serde_json::from_value(answer).expect("a resume");
+            assert_eq!(Effective::from_resume(&response).profile, forked);
+        }
     }
 }

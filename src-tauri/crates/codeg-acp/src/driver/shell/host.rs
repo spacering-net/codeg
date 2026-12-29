@@ -86,7 +86,7 @@ use codeg_protocol::agent::{
     NoticeSeverity, OptionApply, OptionCategory, OptionIntent, OptionKind, OptionValue, Request,
     RequestAnswer, RequestId, RequestPayload, ResolvedLaunch, RespondOutcome, RewindSupport,
     SessionCapabilities, SessionPatch, SetterOutcome as DriverSetterOutcome,
-    SteerOutcome as DriverSteerOutcome, SteeringMode, StopReason, TurnId, TurnOrigin,
+    SteerOutcome as DriverSteerOutcome, SteeringMode, StopReason, TurnId, TurnOrigin, ValueSource,
 };
 use futures::future::LocalBoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -516,7 +516,8 @@ enum Halt {
 }
 
 /// The mode and options `options` stand at, as a conversation's row keeps them
-/// (and a fork inherits them).
+/// (and a fork inherits them). Nobody chose what is a default: it is kept apart,
+/// so that nobody asks for it when the conversation is opened again.
 pub(crate) fn selection_of(options: Vec<ConfigOption>) -> ConversationSelection {
     let mut selection = ConversationSelection::default();
     for option in options {
@@ -527,7 +528,15 @@ pub(crate) fn selection_of(options: Vec<ConfigOption>) -> ConversationSelection 
             OptionKind::Boolean { value } => value.to_string(),
             OptionKind::Select { value: None, .. } => continue,
         };
-        if option.category == OptionCategory::Mode {
+        let is_mode = option.category == OptionCategory::Mode;
+        if option.value_source == ValueSource::Default {
+            let id = if is_mode {
+                ConversationSelection::MODE.to_owned()
+            } else {
+                option.id
+            };
+            selection.unchosen.insert(id, value);
+        } else if is_mode {
             selection.mode_id = Some(value);
         } else {
             selection.config_values.insert(option.id, value);

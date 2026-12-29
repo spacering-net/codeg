@@ -1253,7 +1253,7 @@ def sources(r):
     scenes = {
         "claude_code": [*common[:-1], out_of_credit, all_removed],
         # Claude Code tries a refused key again for minutes by itself.
-        "codex": [refused_key, *common],
+        "codex": [refused_key, own_settings, *common],
         "pi": [pi_provider, pi_built_in, pi_fork, one_shot],
         # What the own settings of these two name is a part of `accounts`.
         "open_code": [refused_key, one_shot, *[x for x in common if x is not terminal_settings]],
@@ -1326,6 +1326,50 @@ experimental_bearer_token = "sk-old"
         r.must("acp_disconnect", {"connectionId": c})
     finally:
         file.write_text(before) if before is not None else file.unlink()
+
+
+def own_settings(r):
+    """What the user wrote for Codex themselves holds, also once a conversation is
+    opened again: a model that Codex doesn't list, and what the project says of
+    approvals."""
+    before = r.ws, r.folder
+    r.ws = repository(r, "house")
+    r.folder = r.must("open_folder_in_workspace", {"path": str(r.ws)})["id"]
+    project = r.ws / ".codex/config.toml"
+    project.parent.mkdir()
+    project.write_text('approval_policy = "never"\n')
+    file = r.home / ".codex/config.toml"
+    held = file.read_text() if file.exists() else None
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f"""model = "house-1"
+model_provider = "house"
+[model_providers.house]
+name = "house"
+base_url = "http://127.0.0.1:{r.llm}/v1"
+wire_api = "responses"
+experimental_bearer_token = "sk-house"
+""")
+    r.keys[r.agent] = "sk-house"
+    out = r.root / "unasked.txt"
+    try:
+        mark = len(r.llm_log())
+        conv = r.new(agentInstance=r.agent)
+        session = None
+        for what in ("a new conversation", "the same one opened again"):
+            c, s = r.connect(conv, session)
+            options = {o["id"]: (o.get("kind") or {}).get("current_value") for o in s.get("config_options") or []}
+            r.check(options.get("model") == "house-1", f"{what} shows the user's own model", options)
+            r.turn(c, conv, f"SAY {what}", "runs on it")
+            # An open question would hold the turn up.
+            r.turn(c, conv, f"RUN touch {shlex.quote(str(out))}", "and asks nothing, as the project says")
+            session = r.session_of(conv)
+            r.must("acp_disconnect", {"connectionId": c})
+        only(r, mark, r.agent, "with the user's own provider alone")
+        models = {x["model"] for x in r.asked_since(mark)}
+        r.check(models == {"house-1"}, "and model", models)
+    finally:
+        r.ws, r.folder = before
+        file.write_text(held) if held is not None else file.unlink()
 
 
 def next_message(r):

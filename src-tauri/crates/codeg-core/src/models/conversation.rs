@@ -22,6 +22,11 @@ use crate::db::entities::conversation::ConversationKind;
 /// `picked_mode` is the mode the user last picked in Codeg, whatever the session
 /// went to since: while it is in that mode, that is the user's own word, and not
 /// what the agent's settings come to. `None`: nobody knows of a pick.
+///
+/// `unchosen` is what the agent's own settings came to where nobody chose: by
+/// option id, the mode under [`Self::MODE`]. It is there to show and to go by
+/// ([`Self::in_force`]) and is never replayed, so the settings decide again
+/// each time the conversation is opened.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSelection {
@@ -33,9 +38,28 @@ pub struct ConversationSelection {
     pub picked_mode: Option<String>,
     #[serde(default)]
     pub config_values: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unchosen: std::collections::BTreeMap<String, String>,
 }
 
 impl ConversationSelection {
+    /// The mode's id in `unchosen`.
+    pub const MODE: &'static str = "mode";
+
+    /// All that the session ran with, whoever decided it: to show or to go by,
+    /// not to replay.
+    pub fn in_force(mut self) -> Self {
+        let chose_mode = self.mode_id.is_some() || self.config_values.contains_key(Self::MODE);
+        for (id, value) in std::mem::take(&mut self.unchosen) {
+            if id != Self::MODE {
+                self.config_values.entry(id).or_insert(value);
+            } else if !chose_mode {
+                self.mode_id = Some(value);
+            }
+        }
+        self
+    }
+
     /// Parse the stored column. Malformed JSON is treated as absent (logged):
     /// the conversation then takes the legacy one-time fallback instead of
     /// failing to connect.
@@ -483,6 +507,39 @@ pub struct ImportSelectedResult {
     pub folders: Vec<ImportFolderOutcome>,
     /// Human-readable per-folder failure messages, capped by the command.
     pub errors: Vec<String>,
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::ConversationSelection;
+
+    fn selection(stored: &str) -> ConversationSelection {
+        ConversationSelection::parse(Some(stored)).expect("a selection")
+    }
+
+    #[test]
+    fn what_nobody_chose_counts_where_nothing_was_chosen() {
+        let stored = concat!(
+            r#"{"modeId":null,"composerModeId":null,"configValues":{"model":"a"},"#,
+            r#""unchosen":{"effort":"low","mode":"auto","model":"b"}}"#
+        );
+        let left = selection(stored);
+        assert_eq!(left.to_json(), stored);
+        assert_eq!(left.mode_id, None);
+        let ran = left.in_force();
+        assert_eq!(ran.mode_id.as_deref(), Some("auto"));
+        assert_eq!(ran.config_values["effort"], "low");
+        assert_eq!(ran.config_values["model"], "a");
+        assert!(ran.unchosen.is_empty());
+
+        // A mode chosen since, however it is kept.
+        for chosen in [r#""modeId":"plan""#, r#""configValues":{"mode":"plan"}"#] {
+            let stored = format!(r#"{{{chosen},"unchosen":{{"mode":"auto"}}}}"#);
+            let ran = selection(&stored).in_force();
+            let mode = ran.mode_id.as_ref().or(ran.config_values.get("mode"));
+            assert_eq!(mode.map(String::as_str), Some("plan"));
+        }
+    }
 }
 
 #[cfg(test)]

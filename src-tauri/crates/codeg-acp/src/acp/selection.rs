@@ -6,7 +6,8 @@
 //! user's picks from any client, agent-initiated mode switches, a fork's
 //! re-application. On connect, a conversation with a stored selection
 //! replays only that (`commands::acp::resolve_connect_selection`); the
-//! client's new-conversation default never reaches it.
+//! client's new-conversation default never reaches it. What nobody chose is
+//! stored apart (`ConversationSelection::unchosen`) and not replayed.
 //!
 //! Writes are serialized under one manager-wide mutex, and each write reads
 //! the state AT THAT MOMENT, so whichever writer runs last leaves the row on
@@ -49,7 +50,7 @@ pub struct SelectionPersister {
 /// The mode a session currently runs with.
 fn applied_mode(s: &SessionState) -> Option<String> {
     if let Some(hosted) = hosted::of(&s.connection_id) {
-        return hosted.selection().mode_id;
+        return hosted.selection().in_force().mode_id;
     }
     s.modes
         .as_ref()
@@ -84,6 +85,8 @@ pub fn selection_snapshot(s: &SessionState) -> ConversationSelection {
             .as_deref()
             .map(crate::acp::connection::current_config_option_values)
             .unwrap_or_default(),
+        // ACP doesn't say who chose a value.
+        unchosen: Default::default(),
     }
 }
 

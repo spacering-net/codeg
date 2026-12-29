@@ -661,7 +661,7 @@ impl AccountMoves {
                 tracing::warn!(target: "codeg_lib::acp::account_moves",
                     conversation_id, %error, "the conversation's model couldn't be read");
             });
-        saved.ok()??.config_values.remove(MODEL_OPTION)
+        saved.ok()??.in_force().config_values.remove(MODEL_OPTION)
     }
 
     /// What the conversation goes on with on `to`: the same model where `to`

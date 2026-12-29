@@ -652,7 +652,7 @@ impl AccountMoves {
         }
         let until = Instant::now() + MODE_WAIT;
         let selection = loop {
-            let selection = selection_snapshot(&*live.state.read().await);
+            let selection = selection_snapshot(&*live.state.read().await).in_force();
             let mode = &selection.mode_id;
             let told = mode.is_some() && (start.mode.is_none() || *mode == start.mode);
             if told || Instant::now() >= until {

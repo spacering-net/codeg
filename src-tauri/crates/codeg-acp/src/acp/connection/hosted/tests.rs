@@ -1227,6 +1227,56 @@ async fn the_conversations_selection_is_the_sessions_options() {
     assert_eq!(stored.config_values["model"], "slow");
 }
 
+/// Kept on the row to show, and not asked for when the conversation is opened
+/// again: the agent's own settings decide then too.
+#[tokio::test]
+async fn what_nobody_chose_is_stored_as_such() {
+    let rig = Rig::new();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, &rig.folder()).await;
+    let row = seed_conversation(&db, folder, AgentType::Codex).await;
+    rig.manager.install_selection_db(db.conn.clone());
+    let (live, driver) = rig.codex().await;
+    let unchosen = |option: ConfigOption| ConfigOption {
+        value_source: ValueSource::Default,
+        ..option
+    };
+    let options = vec![
+        unchosen(select("mode", OptionCategory::Mode, "build", &["plan", "build"])),
+        unchosen(select("effort", OptionCategory::ThoughtLevel, "low", &["low", "high"])),
+        select("model", OptionCategory::Model, "fast", &["fast", "slow"]),
+    ];
+    let patch = codeg_protocol::agent::SessionPatch {
+        options: Some(options),
+        ..Default::default()
+    };
+    driver
+        .play(vec![FakeStep::Emit(AgentEvent::SessionPatch {
+            patch: Box::new(patch),
+        })])
+        .await;
+    rig.manager
+        .bind_selection_conversation(&live.connection_id, row, None)
+        .await
+        .unwrap();
+    let stored = conversation_service::get_selector_state(&db.conn, row)
+        .await
+        .unwrap()
+        .expect("stored as it is bound");
+    assert_eq!(stored.mode_id, None);
+    assert_eq!(
+        stored.config_values,
+        BTreeMap::from([("model".to_string(), "fast".to_string())])
+    );
+    assert_eq!(
+        stored.unchosen,
+        BTreeMap::from([
+            ("effort".to_string(), "low".to_string()),
+            ("mode".to_string(), "build".to_string()),
+        ])
+    );
+}
+
 #[tokio::test]
 async fn an_old_clients_mode_and_effort_are_set_natively() {
     let rig = Rig::new();

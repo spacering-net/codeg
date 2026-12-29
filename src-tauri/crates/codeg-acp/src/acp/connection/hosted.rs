@@ -188,7 +188,7 @@ impl Hosted {
         })
     }
 
-    /// The mode and options the session runs with.
+    /// The mode and options the session runs with, those nobody chose apart.
     pub(crate) fn selection(&self) -> ConversationSelection {
         selection_of(self.options())
     }
@@ -1430,6 +1430,7 @@ fn initial_options(
             composer_mode_id: None,
             picked_mode: None,
             config_values,
+            unchosen: BTreeMap::new(),
         },
     );
     let configured = config_values.remove("mode");

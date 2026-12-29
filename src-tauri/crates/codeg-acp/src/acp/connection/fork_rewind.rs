@@ -140,6 +140,7 @@ pub(super) async fn handle_fork_or_exit(
             composer_mode_id: state.composer_mode_id.clone(),
             picked_mode: state.picked_mode.clone(),
             config_values: inherited_config_values.clone(),
+            unchosen: Default::default(),
         }
     };
     let _ = fork_info

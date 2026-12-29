@@ -366,6 +366,7 @@ fn codex_modes_become_ones_the_driver_reads() {
             composer_mode_id: Some(old.into()),
             picked_mode: None,
             config_values: [("mode".to_string(), old.to_string())].into(),
+            ..Default::default()
         };
         let got = to_native(AgentType::Codex, sel);
         assert_eq!(got.mode_id.as_deref(), Some(native));
@@ -383,6 +384,7 @@ fn what_is_not_an_old_value_stays() {
         composer_mode_id: Some(mode.into()),
         picked_mode: None,
         config_values: [("mode".to_string(), mode.to_string())].into(),
+        ..Default::default()
     };
     for (kind, mode) in [
         (AgentType::Codex, "auto"),
@@ -420,6 +422,7 @@ fn the_newer_choice_wins() {
                 composer_mode_id: composer.map(str::to_string),
                 picked_mode: None,
                 config_values: [("thought_level".to_string(), "medium".to_string())].into(),
+                ..Default::default()
             },
         )
     };

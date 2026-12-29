@@ -1224,6 +1224,24 @@ async fn full_access_that_nobody_picked_in_codeg_counts_as_asking() {
     }
 }
 
+/// A mode that asks for something counts as what it is, also in a closed
+/// conversation where only the agent's own settings came to it.
+#[tokio::test]
+async fn a_mode_that_nobody_picked_counts_once_the_conversation_is_closed() {
+    let rig = Rig::new().await;
+    rig.another(AgentType::Codex).await;
+    let id = rig.saved(&rig.here(), SESSION).await;
+    let saved = crate::models::ConversationSelection {
+        unchosen: BTreeMap::from([("mode".to_owned(), "auto".to_owned())]),
+        ..Default::default()
+    };
+    conversation_service::set_selector_state(&rig.db.conn, id, &saved)
+        .await
+        .unwrap();
+    let options = agent_switch_options_core(&rig.manager, id).await.unwrap();
+    assert_eq!(options.agents[0].start.mode.as_deref(), Some("auto"));
+}
+
 #[tokio::test]
 async fn the_rail_says_how_much_of_the_conversation_goes_along() {
     let rig = Rig::new().await;

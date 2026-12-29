@@ -18,10 +18,10 @@ use codeg_history::parsers::codex::CodexParser;
 use codeg_history::parsers::AgentParser;
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, BackgroundTaskKind, CancelCause, ContextUsage, CredentialBinding,
-    DispatchOutcome, Failure, FailureClass, GoalAction, Item, ItemBody, ItemId, ItemStatus,
-    LimitScope, NoticeCode, OptionKind, OptionValue, QuestionReply, Request, RequestAnswer,
-    ResolvedLaunch, SessionPatch, SetterOutcome, SteerOutcome, StopReason, ToolCall, ToolCanonical,
-    TurnId,
+    DispatchOutcome, Failure, FailureClass, GoalAction, InitialOption, InitialOptionOutcome, Item,
+    ItemBody, ItemId, ItemStatus, LimitScope, NoticeCode, OptionKind, OptionValue, QuestionReply,
+    Request, RequestAnswer, ResolvedLaunch, SessionPatch, SetterOutcome, SteerOutcome, StopReason,
+    ToolCall, ToolCanonical, TurnId,
 };
 use codeg_protocol::cli_run::CLI_CALLER_ENV;
 use codeg_protocol::models::agent::AgentType;
@@ -886,6 +886,90 @@ async fn resume_sends_the_path_and_never_a_model_provider() {
     assert_eq!(resume["excludeTurns"], true);
     assert!(resume.get("modelProvider").is_none(), "{resume}");
     assert!(rig.fake.requests("thread/unsubscribe").is_empty());
+}
+
+/// A trusted project has settings of its own: what they say of approvals is
+/// sent with the thread, and not what the user's say elsewhere.
+#[tokio::test(start_paused = true)]
+async fn a_projects_own_approval_policy_goes_with_its_threads() {
+    for method in ["thread/start", "thread/resume"] {
+        let rig = rig(|fake: &FakeCodex, frame: &Value| {
+            if frame["method"] != "config/read" {
+                return false;
+            }
+            let policy = match frame["params"]["cwd"].as_str() {
+                Some("codex-fixture-ws") => "on-request",
+                _ => "never",
+            };
+            let config = json!({ "approval_policy": policy });
+            fake.respond(frame, json!({ "config": config, "origins": {} }));
+            true
+        })
+        .await;
+        rig.driver.initialize(FENCE).await.expect("initialize");
+        let opened = if method == "thread/start" {
+            rig.driver.new_session(FENCE, open_session()).await
+        } else {
+            let resume = ResumeSession {
+                session_id: THREAD.to_owned(),
+                store: None,
+                open: open_session(),
+            };
+            rig.driver.resume_session(FENCE, resume).await
+        };
+        opened.expect("opened");
+        let params = params_of(&rig.fake, method).await;
+        assert_eq!(params["approvalPolicy"], "on-request", "{method}: {params}");
+        assert!(params.get("sandbox").is_none(), "{method}: {params}");
+    }
+}
+
+/// Codex takes any name for a model and fails at the turn. One that the user's
+/// configuration names is there, listed or not.
+#[tokio::test(start_paused = true)]
+async fn a_conversation_isnt_opened_on_a_model_that_is_gone() {
+    use InitialOptionOutcome::{Confirmed, NotExecuted};
+    for (saved, outcome, sent) in [
+        ("gpt-retired", NotExecuted, Value::Null),
+        ("house-model", Confirmed, json!("house-model")),
+        ("gpt-listed", Confirmed, json!("gpt-listed")),
+    ] {
+        let rig = rig(|fake: &FakeCodex, frame: &Value| {
+            let answer = match frame["method"].as_str() {
+                Some("config/read") => json!({
+                    "config": { "model": "house-model" }, "origins": {},
+                }),
+                Some("model/list") => json!({
+                    "data": [{
+                        "id": "gpt-listed", "model": "gpt-listed", "displayName": "Listed",
+                        "description": "", "hidden": false, "supportedReasoningEfforts": [],
+                        "defaultReasoningEffort": null, "inputModalities": [], "isDefault": true,
+                    }],
+                    "nextCursor": null,
+                }),
+                _ => return false,
+            };
+            fake.respond(frame, answer);
+            true
+        })
+        .await;
+        rig.driver.initialize(FENCE).await.expect("initialize");
+        let mut open = open_session();
+        open.initial_options = vec![InitialOption {
+            id: "model".to_owned(),
+            value: OptionValue::String(saved.to_owned()),
+        }];
+        let resume = ResumeSession {
+            session_id: "thread-r".to_owned(),
+            store: None,
+            open,
+        };
+        let opened = rig.driver.resume_session(FENCE, resume).await;
+        let opened = opened.expect("resumed");
+        assert_eq!(opened.initial_options[0].outcome, outcome, "{saved}");
+        let params = params_of(&rig.fake, "thread/resume").await;
+        assert_eq!(params["model"], sent, "{saved}");
+    }
 }
 
 /// Codex goes on with a thread on the provider it was started with, and says so

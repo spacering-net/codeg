@@ -59,6 +59,11 @@ async fn a_stored_selection_is_replayed_alone() {
             composer_mode_id: Some("plan".into()),
             picked_mode: Some("build".into()),
             config_values: values.clone(),
+            // What nobody chose isn't replayed.
+            unchosen: BTreeMap::from([
+                ("mode".to_string(), "auto".to_string()),
+                ("effort".to_string(), "high".to_string()),
+            ]),
         },
     )
     .await

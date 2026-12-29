@@ -142,7 +142,7 @@ async fn conversation_selection_of(
     let stored = crate::models::ConversationSelection::parse(row.selector_state.as_deref());
     let legacy = stored.is_none();
     let config_values = match stored {
-        Some(sel) => sel.config_values,
+        Some(sel) => sel.in_force().config_values,
         None if task_agent == Some(row.agent_type.as_str()) => task_values,
         None => Default::default(),
     };

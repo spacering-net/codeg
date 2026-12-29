@@ -111,6 +111,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
@@ -137,7 +138,7 @@ use self::ended::EndedCommands;
 use self::goal::GoalCards;
 use self::items::{ChildRun, ItemCx, Items, StoppedCommands, Terminal};
 use self::limits::LimitCx;
-use self::options::{Effective, OptionApply as NativeApply, OptionSources, Overrides, ProfileReport};
+use self::options::{Effective, OptionApply as NativeApply, OptionSources, Overrides};
 use self::pool::{CodexPool, PoolConfig, ServerLease};
 use self::requests::{Opened, Refusal, RequestCx};
 use self::session::{Settings, SplitLaunch, ThreadDefaults};
@@ -148,13 +149,13 @@ use self::transport::{
 use self::turn::{Dispatching, Echo, NativeTurn, Owner, Turns};
 use self::types::{
     AgentMessageItem, CollabAgentTool, CollaborationModeList, ConfigOverrides, ConfigRead,
-    ConfigReadParams, ConfigRequirementsRead, Empty, GetAccountRateLimitsResponse,
-    McpServerStartupState, Model, ModelList, ModelListParams, PlanItem, RequestId as RpcId,
-    ServerNotification, ThreadCompactStart, ThreadFork, ThreadForkParams, ThreadGoal,
-    ThreadGoalClear, ThreadGoalClearParams, ThreadGoalGet, ThreadGoalSet, ThreadGoalSetParams,
-    ThreadGoalStatus, ThreadIdParams, ThreadItem,
-    ThreadRead, ThreadReadParams, ThreadResume, ThreadResumeParams, ThreadRevert,
-    ThreadRevertParams, ThreadSample, ThreadSetName, ThreadSetNameParams, ThreadSettingsUpdate,
+    ConfigReadParams, ConfigReadResponse, ConfigRequirementsRead, Empty,
+    GetAccountRateLimitsResponse, McpServerStartupState, Model, ModelList, ModelListParams,
+    PlanItem, RequestId as RpcId, ServerNotification, ThreadCompactStart, ThreadFork,
+    ThreadForkParams, ThreadGoal, ThreadGoalClear, ThreadGoalClearParams, ThreadGoalGet,
+    ThreadGoalSet, ThreadGoalSetParams, ThreadGoalStatus, ThreadIdParams, ThreadItem, ThreadRead,
+    ThreadReadParams, ThreadResume, ThreadResumeParams, ThreadRevert, ThreadRevertParams,
+    ThreadSample, ThreadSetName, ThreadSetNameParams, ThreadSettingsUpdate,
     ThreadSettingsUpdateParams, ThreadStart, ThreadStartParams, ThreadStatus, ThreadTokenUsage,
     ThreadUnsubscribe, ThreadUnsubscribeStatus, TurnError, TurnInterrupt, TurnInterruptParams,
     TurnStart, TurnStartParams, TurnStatus, TurnSteer, TurnSteerParams, UserInput, UserMessageItem,
@@ -2723,9 +2724,7 @@ impl Inner {
     /// fails or takes too long is left out.
     async fn option_sources(&self) -> OptionSources {
         let models = self.list_models();
-        let config_params = ConfigReadParams::default();
-        let config =
-            tokio::time::timeout(QUERY_WAIT, self.transport.call::<ConfigRead>(&config_params));
+        let config = self.read_config(ConfigReadParams::default());
         let requirements = tokio::time::timeout(
             QUERY_WAIT,
             self.transport.call::<ConfigRequirementsRead>(&()),
@@ -2736,7 +2735,6 @@ impl Inner {
         );
         let (models, config, requirements, modes) =
             tokio::join!(models, config, requirements, modes);
-        let config = config.ok().and_then(Result::ok);
         let catalog = match &config {
             Some(config) => options::read_catalog(config).await,
             None => Vec::new(),
@@ -2757,6 +2755,27 @@ impl Inner {
             catalog,
             windows: BTreeMap::new(),
         }
+    }
+
+    async fn read_config(&self, params: ConfigReadParams) -> Option<ConfigReadResponse> {
+        let read = self.transport.call::<ConfigRead>(&params);
+        tokio::time::timeout(QUERY_WAIT, read).await.ok()?.ok()
+    }
+
+    /// Read the configuration again as it is in `cwd`, now that the folder is
+    /// known and its trust decided: a trusted project has settings of its own,
+    /// and what is said there of approvals is sent with the thread. The one read
+    /// before stays when this fails.
+    async fn read_config_in(&self, cwd: &Path) -> Result<(), DriverError> {
+        let params = ConfigReadParams {
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            ..ConfigReadParams::default()
+        };
+        let read = self.guarded(self.read_config(params)).await;
+        if let Some(config) = read.ok_or(DriverError::Closed)? {
+            self.state().sources.config = Some(config);
+        }
+        Ok(())
     }
 
     /// `model/list`, every page, hidden models included; `None` when the
@@ -2801,9 +2820,12 @@ impl Inner {
             .iter()
             .map(|option| {
                 let applied = options::apply(&mut state.overrides, &option.id, &option.value);
+                // The thread isn't opened on a model that is gone.
+                let gone = option.id == options::MODEL
+                    && state.overrides.forget_unknown_model(&state.sources);
                 let outcome = match applied {
-                    Ok(_) => InitialOptionOutcome::Confirmed,
-                    Err(_) => InitialOptionOutcome::NotExecuted,
+                    Ok(_) if !gone => InitialOptionOutcome::Confirmed,
+                    _ => InitialOptionOutcome::NotExecuted,
                 };
                 InitialOptionResult {
                     id: option.id.clone(),
@@ -2860,6 +2882,7 @@ impl Inner {
             store,
             open,
         } = resume;
+        self.read_config_in(&open.cwd).await?;
         let (initial, config, defaults) = self.prepare(&open);
         {
             let mut state = self.state();
@@ -3234,6 +3257,7 @@ impl AgentDriver for CodexDriver {
             // Codex never saves a trust for it in the user's config.
             open.trust = TrustDecision::Unattended;
         }
+        inner.read_config_in(&open.cwd).await?;
         let (initial, mut config, _) = inner.prepare(&open);
         if one_shot {
             let state = inner.state();
@@ -3769,9 +3793,7 @@ impl Forking for CodexDriver {
                 inner.transport.call::<ThreadFork>(&params)
             }))
             .await?;
-        let mut effective = Effective::from_start(&forked);
-        // Like a resumed thread, it gets the parent's saved profile back.
-        effective.profile = ProfileReport::Unknown;
+        let effective = Effective::from_fork(&forked);
         let session_id = forked.thread.id;
         // The last step that can fail comes before the parent is let go.
         let subscription = match inner.subscribe(&session_id) {

@@ -353,7 +353,9 @@ fn may_come_back(
     if level == PermissionLevel::Full || start.unlisted_ok {
         return Ok(());
     }
-    let left = ConversationSelection::parse(row.selector_state.as_deref()).unwrap_or_default();
+    let left = ConversationSelection::parse(row.selector_state.as_deref())
+        .unwrap_or_default()
+        .in_force();
     let does = catalog::record(source_of(row)?.kind())
         .and_then(|record| record.level_in(left.mode_id.as_deref(), &left.config_values));
     match does {
@@ -726,6 +728,8 @@ impl AccountMoves {
                 return Ok(false);
             }
             let mut saved = saved.unwrap_or_default();
+            // The one its last session came to by itself.
+            saved.unchosen.remove(MODEL_OPTION);
             match model {
                 Some(model) => {
                     saved
@@ -758,7 +762,8 @@ impl AccountMoves {
             Some((live, _)) => selection_snapshot(&*live.state.read().await),
             // The session is opened in what is saved.
             None => ConversationSelection::parse(row.selector_state.as_deref()).unwrap_or_default(),
-        };
+        }
+        .in_force();
         let next = selection.composer_mode_id.as_deref();
         let (mode, picked) = (
             next.or(selection.mode_id.as_deref()),

@@ -124,7 +124,8 @@ pub async fn conversation_source_get_core(
     };
     // Another agent's say nothing of this one, until the conversation is its.
     let selection = ConversationSelection::parse(row.selector_state.as_deref())
-        .filter(|_| home.kind() == instance.kind());
+        .filter(|_| home.kind() == instance.kind())
+        .map(ConversationSelection::in_force);
     Ok(ConversationSource {
         conversation_id,
         instance,
