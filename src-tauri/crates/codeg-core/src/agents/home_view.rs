@@ -7,7 +7,7 @@
 //! the wrong place, or send its key there. Where a file does say otherwise
 //! ([`needed`]), the agent runs in a view of the folder ([`make`]): a
 //! directory of Codeg's in which every entry is a link to the folder's own
-//! (Windows: a junction to a directory, a copy of a file), so sessions,
+//! (Windows: a junction to a directory, a hard link to a file), so sessions,
 //! skills and instructions are the same ones, except the few files that
 //! decide where a launch goes. Those are left out, or copied without that
 //! part.
@@ -462,8 +462,8 @@ fn link(target: &Path, at: &Path) -> io::Result<()> {
     link_to(target, at)
 }
 
-/// Whether `at` is a copy of `target` as it is now, where files are copied: a
-/// running agent may have it open.
+/// Whether `at` holds what `target` does now, where a file is a hard link or a
+/// copy: a running agent may have it open.
 fn same_copy(target: &Path, at: &Path) -> bool {
     cfg!(windows)
         && target.is_file()
@@ -478,14 +478,24 @@ fn link_to(target: &Path, at: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, at)
 }
 
-/// A file can only be linked with a right most users don't have: it is copied.
+/// A symbolic link to a file takes a right most users don't have: it gets a
+/// second name instead, and is copied where it can't, on another drive. So is
+/// a database: SQLite goes by its name for the files beside it, and two agents
+/// that open it by different ones would ruin it.
 #[cfg(windows)]
 fn link_to(target: &Path, at: &Path) -> io::Result<()> {
     if target.is_dir() {
-        junction::create(target, at)
-    } else {
-        fs::copy(target, at).map(drop)
+        return junction::create(target, at);
     }
+    let file = fs::canonicalize(target)?;
+    let name = file.to_string_lossy().to_ascii_lowercase();
+    let is_database = [".db", ".sqlite", ".sqlite3", "-wal", "-shm", "-journal"]
+        .iter()
+        .any(|end| name.ends_with(end));
+    if !is_database && fs::hard_link(&file, at).is_ok() {
+        return Ok(());
+    }
+    fs::copy(&file, at).map(drop)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -1115,6 +1125,29 @@ endpoints = { models_base_url = "https://mine" }
         assert_eq!(fs::read_to_string(view.join("DeepSeek-ACP/other")).unwrap(), "kept");
         for file in ["Settings.yaml", "DeepSeek-ACP/Settings.YAML"] {
             assert_eq!(fs::read_to_string(folder.join(file)).unwrap(), route, "{file}");
+        }
+    }
+
+    /// The agent may be asked to remember something in its instructions.
+    #[test]
+    fn what_the_agent_writes_to_a_file_of_its_folder_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, view) = (dir.path().join(".gemini"), dir.path().join("view"));
+        write(folder.join("GEMINI.md"), "rules");
+        write(folder.join("state.db"), "the user's");
+        let env = env(GEMINI_ENV);
+        make(AgentType::Gemini, &folder, &view, &env).unwrap();
+        let inside = view.join(".gemini");
+        fs::write(inside.join("GEMINI.md"), "rules, and one more").unwrap();
+        #[cfg(windows)]
+        fs::write(inside.join("state.db"), "the view's").unwrap();
+
+        make(AgentType::Gemini, &folder, &view, &env).unwrap();
+        for at in [&folder, &inside] {
+            let said = fs::read_to_string(at.join("GEMINI.md")).unwrap();
+            assert_eq!(said, "rules, and one more", "{}", at.display());
+            let held = fs::read_to_string(at.join("state.db")).unwrap();
+            assert_eq!(held, "the user's", "{}", at.display());
         }
     }
 
