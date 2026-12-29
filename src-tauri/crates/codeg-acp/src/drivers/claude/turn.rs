@@ -515,9 +515,20 @@ impl Inner {
             if self.turns[at].prompt.as_deref() == Some(uuid.as_str()) {
                 self.turns[at].started = true;
                 self.evidence(uuid, out);
+                self.own_turn_over(out);
             } else {
                 self.consume_steer(at, uuid, out);
             }
+        }
+    }
+
+    /// A prompt runs, so a turn the CLI began itself is over. It has no result
+    /// of its own when the prompt reached the CLI in the middle of it: the CLI
+    /// takes it in there, and the result is the prompt's.
+    fn own_turn_over(&mut self, out: &mut Vec<Call>) {
+        while let Some(at) = self.agent_turn(None) {
+            let turn = self.turns.remove(at);
+            self.finish(turn, StopReason::Superseded, None, None, out);
         }
     }
 
@@ -2908,6 +2919,59 @@ mod tests {
         let ends = ends(&host.log());
         assert_eq!(ends.len(), 1);
         assert_eq!(ends[0].turn, started);
+    }
+
+    /// The CLI began a turn of its own just before a prompt went out, and takes
+    /// the prompt into it: what it says from then on is the prompt's answer.
+    #[test]
+    fn a_prompt_taken_into_a_turn_of_the_clis_has_the_rest_of_it() {
+        let (host, state) = state("sess", None);
+        // Something else runs on in the background.
+        send(
+            &state,
+            json!({"type": "system", "subtype": "task_started", "session_id": "sess",
+                "task_id": "b2", "task_type": "local_bash", "is_backgrounded": true}),
+        );
+        send(&state, json!({"type": "system", "subtype": "init", "session_id": "sess"}));
+        send(
+            &state,
+            json!({"type": "system", "subtype": "status", "status": "requesting",
+                "session_id": "sess"}),
+        );
+        let own = state.open_turn().expect("the CLI's own turn");
+        state
+            .register_prompt(&dispatch_for(PROMPT, turn_ref(PROMPT)), PROMPT, Vec::new())
+            .unwrap();
+        assert_eq!(state.open_turn(), Some(own.clone()), "it is still at its own");
+
+        let lifecycle = |state: &str| {
+            json!({"type": "command_lifecycle", "command_uuid": PROMPT, "state": state,
+                "session_id": "sess"})
+        };
+        send(&state, lifecycle("queued"));
+        send(&state, lifecycle("started"));
+        assert_eq!(state.open_turn(), Some(turn_ref(PROMPT)));
+        send(
+            &state,
+            json!({"type": "assistant", "uuid": "a1", "session_id": "sess",
+                "parent_tool_use_id": null, "message": {"id": "m1", "model": "claude-opus-5-5",
+                    "content": [{"type": "text", "text": "Hello"}]}}),
+        );
+        send(&state, result("Hello", None));
+
+        let log = host.log();
+        let answer = log.events.iter().find_map(|event| match event {
+            AgentEvent::ItemUpsert { item }
+                if matches!(item.body, ItemBody::AssistantText { .. }) =>
+            {
+                item.turn_id.clone()
+            }
+            _ => None,
+        });
+        assert_eq!(answer, Some(turn_ref(PROMPT).turn_id));
+        let ended: Vec<TurnRef> = ends(&log).into_iter().map(|end| end.turn).collect();
+        assert_eq!(ended, [own, turn_ref(PROMPT)]);
+        assert_eq!(state.running_work(), Some(RunningWork::Background));
     }
 
     /// A session opened again, in which a command or an agent was still running
