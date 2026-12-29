@@ -1676,6 +1676,21 @@ fn a_window_ends_at_an_amount_with_its_pictures() {
     assert_eq!(snapshot.items.len(), 5);
 }
 
+/// A client that shows the history when the agent comes up keeps the turns it
+/// has of it, and goes on from the oldest.
+#[test]
+fn a_cursor_of_the_history_is_good_in_a_transcript_that_starts_with_it() {
+    let history = long_transcript(5);
+    let cursor = history.snapshot_with_tail(2).older.expect("older turns");
+    let page = history.older_page(&cursor, 2).expect("a fresh cursor");
+    let mut live = Transcript::new();
+    live.seed(history, 0);
+    apply_all(&mut live, &[started("turn-5")]);
+    let same = live.older_page(&cursor, 2).expect("a fresh cursor");
+    assert_eq!(same.items, page.items);
+    assert_eq!(same.older, page.older);
+}
+
 #[test]
 fn a_cursor_from_before_a_truncate_or_reset_is_stale() {
     let mut transcript = long_transcript(5);

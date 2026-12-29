@@ -209,6 +209,8 @@ export function keepOlderTurns(
     turns,
     items,
     trimmed: items.map(({ id }) => id).filter((id) => shown.trimmed.has(id)),
+    // Good there too, as a connection starts with the history; one that isn't
+    // reads as stale, and the transcript is loaded again.
     older: shown.older ?? undefined,
   })
 }
