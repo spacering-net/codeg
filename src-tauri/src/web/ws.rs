@@ -471,12 +471,26 @@ async fn handle_client_msg(
             subscription_id,
             connection_id,
             since_seq,
+            reads_transcript,
         } => {
             // Re-attach with the same subscription_id replaces the prior
             // forwarder. Abort the old one first so its receiver drops
             // and we don't leak a broadcaster slot.
             if let Some(old) = subscriptions.remove(&subscription_id) {
                 old.handle.abort();
+            }
+
+            if !reads_transcript {
+                let refusal = ws_attach::refuse_old_client(
+                    &state.connection_manager,
+                    &subscription_id,
+                    &connection_id,
+                )
+                .await;
+                if let Some(msg) = refusal {
+                    let _ = outbound_tx.send(msg).await;
+                    return;
+                }
             }
 
             match ws_attach::handle_attach(

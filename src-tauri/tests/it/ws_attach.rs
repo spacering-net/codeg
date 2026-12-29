@@ -147,7 +147,8 @@ async fn ws_attach_unknown_connection_detaches() {
         "action": "attach",
         "subscription_id": "sub-1",
         "connection_id": "does-not-exist",
-        "since_seq": null
+        "since_seq": null,
+        "reads_transcript": true
     }))
     .await;
 
@@ -187,7 +188,8 @@ async fn ws_cold_attach_receives_snapshot_then_live_events() {
         "action": "attach",
         "subscription_id": "sub-cold",
         "connection_id": conn_id,
-        "since_seq": null
+        "since_seq": null,
+        "reads_transcript": true
     }))
     .await;
 
@@ -217,6 +219,61 @@ async fn ws_cold_attach_receives_snapshot_then_live_events() {
     assert_eq!(envelope["seq"], 1, "the words before it leave no gap");
     assert_eq!(envelope["type"], "usage_update");
     assert_eq!(envelope["used"], 42);
+}
+
+/// A client of Codeg 0.60 looks for the reply in the attach stream, which no
+/// longer carries it, and doesn't say that it reads the transcript. It is told
+/// to update, and given nothing it would let the user send messages with.
+#[tokio::test]
+async fn ws_tells_an_old_client_to_update() {
+    let (server, state, _d, _s) = build_ws_server().await;
+    let conn_id = "test-conn-old";
+    state
+        .connection_manager
+        .insert_test_connection(conn_id, AgentType::ClaudeCode, None, state.emitter.clone())
+        .await;
+    let mut ws = server
+        .get_websocket("/ws/events")
+        .add_header(SEC_WEBSOCKET_PROTOCOL, ws_auth_protocol(TEST_TOKEN))
+        .await
+        .into_websocket()
+        .await;
+    let _ready = next_json(&mut ws).await;
+
+    let attach = |subscription: &str, connection: &str| {
+        json!({
+            "action": "attach",
+            "subscription_id": subscription,
+            "connection_id": connection,
+            "since_seq": null
+        })
+    };
+    ws.send_json(&attach("sub-old", conn_id)).await;
+    let told = next_json(&mut ws).await;
+    assert_eq!(told["type"], "event");
+    assert_eq!(told["subscription_id"], "sub-old");
+    let envelope = &told["envelope"];
+    assert_eq!(envelope["connection_id"], conn_id);
+    assert_eq!(envelope["seq"], 1, "a new connection there is at 0");
+    assert_eq!(envelope["type"], "error");
+    let message = envelope["message"].as_str().expect("message");
+    assert!(message.contains("Update Codeg"), "{message}");
+
+    // Nothing of the connection follows.
+    let state_arc = state
+        .connection_manager
+        .get_state(conn_id)
+        .await
+        .expect("registered connection");
+    emit_with_state(&state_arc, &state.emitter, usage(42)).await;
+    ws.send_json(&json!({ "action": "ping" })).await;
+    assert_eq!(next_json(&mut ws).await["type"], "pong");
+
+    // A connection that ended with the server's update is still reported gone.
+    ws.send_json(&attach("sub-gone", "ended")).await;
+    let gone = next_json(&mut ws).await;
+    assert_eq!(gone["type"], "detached");
+    assert_eq!(gone["reason"], "connection_gone");
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -261,7 +318,8 @@ async fn attached_socket(
         "action": "attach",
         "subscription_id": "sub",
         "connection_id": conn_id,
-        "since_seq": null
+        "since_seq": null,
+        "reads_transcript": true
     }))
     .await;
     let snapshot = next_json(&mut ws).await;
@@ -416,7 +474,8 @@ async fn ws_hot_attach_with_cursor_receives_replay() {
         "action": "attach",
         "subscription_id": "sub-replay",
         "connection_id": conn_id,
-        "since_seq": 1
+        "since_seq": 1,
+        "reads_transcript": true
     }))
     .await;
 

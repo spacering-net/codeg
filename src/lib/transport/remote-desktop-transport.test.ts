@@ -157,6 +157,7 @@ describe("remote desktop event recovery", () => {
       subscription_id: sub.subscriptionId,
       connection_id: "session-1",
       since_seq: 10,
+      reads_transcript: true,
     })
     const missed = { seq: 11, event: { content: "during the drop" } }
     emit({

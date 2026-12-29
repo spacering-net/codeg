@@ -480,6 +480,7 @@ describe("RemoteDesktopTransport manual retry", () => {
       subscription_id: sub.subscriptionId,
       connection_id: "agent-connection",
       since_seq: 10,
+      reads_transcript: true,
     })
     const replay = [envelope(11), envelope(12)]
     emit({
@@ -604,6 +605,7 @@ describe("RemoteDesktopTransport manual retry", () => {
         subscription_id: sub.subscriptionId,
         connection_id: "agent-connection",
         since_seq: 22,
+        reads_transcript: true,
       })
       emit({
         type: "event",
@@ -776,6 +778,7 @@ describe("RemoteDesktopTransport attach stream", () => {
         action: "attach",
         subscription_id: sub.subscriptionId,
         connection_id: "agent-connection",
+        reads_transcript: true,
       },
     ])
 
@@ -905,12 +908,14 @@ describe("RemoteDesktopTransport attach stream", () => {
         subscription_id: first.subscriptionId,
         connection_id: "agent-connection",
         since_seq: 8,
+        reads_transcript: true,
       },
       {
         action: "attach",
         subscription_id: second.subscriptionId,
         connection_id: "other-connection",
         since_seq: 20,
+        reads_transcript: true,
       },
     ])
     expect(vi.getTimerCount()).toBe(0)

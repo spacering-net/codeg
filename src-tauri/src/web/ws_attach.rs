@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use crate::acp::internal_bus::EventBusMetrics;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::LiveSessionSnapshot;
-use crate::acp::types::EventEnvelope;
+use crate::acp::types::{AcpEvent, EventEnvelope};
 use crate::driver::shell::shell_of;
 
 /// Maximum number of events delivered in a single `replay` response. Larger
@@ -36,6 +36,9 @@ pub const REPLAY_BATCH_THRESHOLD: usize = 32;
 /// memory blow up if the client stops reading.
 pub const OUTBOUND_CAPACITY: usize = 64;
 
+const OLD_CLIENT_MESSAGE: &str = "This window's Codeg is older than the one it is connected to and \
+     can't show its conversations. Update Codeg on this device, or reload the page in a browser.";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ClientMsg {
@@ -47,6 +50,11 @@ pub enum ClientMsg {
         connection_id: String,
         #[serde(default)]
         since_seq: Option<u64>,
+        /// The client reads the transcript (`agent://event`), where the
+        /// replies and requests are. One of Codeg 0.60 or older doesn't say
+        /// so, and is told to update ([`refuse_old_client`]).
+        #[serde(default)]
+        reads_transcript: bool,
     },
     /// Cancel a prior `attach` by `subscription_id`.
     Detach { subscription_id: String },
@@ -207,6 +215,38 @@ pub async fn handle_attach(
     Ok(AttachOutcome {
         initial_msg,
         receiver,
+    })
+}
+
+/// The answer to a client that doesn't read the transcript: it would send
+/// messages and show neither the reply nor what the agent asks. It is told to
+/// update, in an event it knows, and gets nothing else of the connection:
+/// without a snapshot it goes on "connecting", which keeps its composer from
+/// sending. The words are English, as it has no translation of them.
+///
+/// `None` for a connection that is gone, which [`handle_attach`] reports.
+pub async fn refuse_old_client(
+    manager: &ConnectionManager,
+    subscription_id: &str,
+    connection_id: &str,
+) -> Option<ServerMsg> {
+    let state = manager.get_state(connection_id).await?;
+    let agent_type = state.read().await.agent_type.to_string();
+    Some(ServerMsg::Event {
+        subscription_id: subscription_id.to_string(),
+        envelope: Arc::new(EventEnvelope {
+            // The first it takes for the connection. The same one after a
+            // reconnect is a repeat, which it drops.
+            seq: 1,
+            connection_id: connection_id.to_string(),
+            payload: AcpEvent::Error {
+                message: OLD_CLIENT_MESSAGE.to_string(),
+                agent_type,
+                code: Some("client_outdated".to_string()),
+                details: None,
+                terminal: false,
+            },
+        }),
     })
 }
 

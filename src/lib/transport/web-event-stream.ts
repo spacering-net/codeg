@@ -191,6 +191,8 @@ export class WebEventStream implements EventStream {
       subscription_id: subscriptionId,
       connection_id: sub.connectionId,
       since_seq: sub.lastAppliedSeq,
+      // A server answers a client that doesn't say so by telling it to update.
+      reads_transcript: true,
     })
   }
 
