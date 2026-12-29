@@ -322,6 +322,12 @@ impl TrustStore for ClaudeTrustStore {
         blocking(move || pending_card(&host, &launch, &cwd, &answered)).await
     }
 
+    /// "No, exit"; "no" on its later cards goes on without what they are about.
+    fn ends_start(&self, answer: &TrustAnswer) -> bool {
+        answer.subject == ApprovalSubject::WorkspaceTrust
+            && matches!(accepted(answer, "workspace trust"), Ok(false))
+    }
+
     async fn record(
         &self,
         launch: &ResolvedLaunch,

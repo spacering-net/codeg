@@ -102,9 +102,11 @@ pub fn store_for(kind: AgentType) -> Option<Arc<dyn TrustStore>> {
 
 #[cfg(test)]
 mod tests {
+    use codeg_protocol::agent::{ApprovalSubject, RequestAnswer};
     use codeg_protocol::models::agent::BUILTIN_AGENT_TYPES;
 
     use super::*;
+    use crate::driver::TrustAnswer;
 
     #[test]
     fn only_the_native_kinds_have_a_trust_store() {
@@ -124,5 +126,32 @@ mod tests {
             [AgentType::ClaudeCode, AgentType::Codex, AgentType::Pi]
         );
         assert!(stores.store_for(AgentType::Custom("my-agent")).is_none());
+    }
+
+    /// The other two run on without the folder's own config.
+    #[test]
+    fn only_claude_s_refusal_ends_the_start() {
+        let data = tempfile::tempdir().unwrap();
+        let stores = TrustStores::new(
+            data.path(),
+            Arc::new(|_| None),
+            CodexPool::new(PoolConfig::default()),
+        );
+        let ends = |kind: AgentType, subject: ApprovalSubject, option: &str| {
+            let answer = RequestAnswer::Option {
+                option_id: option.to_owned(),
+                feedback: None,
+            };
+            let store = stores.store_for(kind).unwrap();
+            store.ends_start(&TrustAnswer { subject, answer })
+        };
+        let folder = ApprovalSubject::WorkspaceTrust;
+        assert!(ends(AgentType::ClaudeCode, folder, claude::OPTION_NO));
+        assert!(!ends(AgentType::ClaudeCode, folder, claude::OPTION_YES));
+        for later in [ApprovalSubject::McpServers, ApprovalSubject::ExternalImports] {
+            assert!(!ends(AgentType::ClaudeCode, later, claude::OPTION_NO));
+        }
+        assert!(!ends(AgentType::Codex, folder, crate::drivers::codex::trust::UNTRUSTED));
+        assert!(!ends(AgentType::Pi, folder, crate::drivers::pi::trust::DENY));
     }
 }

@@ -1295,7 +1295,8 @@ pub(crate) async fn spawn_hosted_connection(
 
 /// Who answers the folder's trust questions (§6): nobody watches a run
 /// Codeg's assistants, the work board, an automation or another agent
-/// started, nor a probe of the agent's options or a one-shot generation.
+/// started, a headless one ([`SpawnSeed::of_cli_run`]), nor a probe of the
+/// agent's options or a one-shot generation.
 pub(super) fn trust_policy(owner_window_label: &str, seed: &SpawnSeed) -> TrustPolicy {
     let origin = crate::acp::ext_launch::launch_origin(owner_window_label);
     if seed.unattended

@@ -675,6 +675,14 @@ pub trait TrustStore: Send + Sync {
         Ok(None)
     }
 
+    /// Whether an option of the card refuses the start itself, as the CLI's
+    /// own "No, exit" does: no session opens in the folder. Declining a card
+    /// always does. Default: `false`, what the CLI offers beside its yes is to
+    /// start without the folder's own config.
+    fn ends_start(&self, _answer: &TrustAnswer) -> bool {
+        false
+    }
+
     /// Write an answer where the CLI stores it. Default: nothing to write.
     async fn record(
         &self,

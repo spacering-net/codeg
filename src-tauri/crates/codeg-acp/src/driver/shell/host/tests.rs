@@ -385,6 +385,95 @@ async fn a_declined_trust_card_fails_the_start_with_a_typed_error() {
     assert_eq!(h.shell.close_cause(), Some(CloseCause::Exited));
 }
 
+/// A folder Claude Code would ask about, with a server of its own, over the
+/// store that asks.
+fn asked_by_claude(h: &Harness, root: &std::path::Path) -> HostLaunch {
+    let folder = root.join("project");
+    for dir in [&folder, &root.join("home/.claude")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"team-db":{}}}"#).unwrap();
+    let mut launch = h.launch();
+    launch.cwd = folder;
+    launch.trust_store = Some(Arc::new(crate::drivers::claude::trust::fixture_store(root)));
+    launch
+}
+
+/// Answer the card that offers it with the option of its own that reads
+/// `label`.
+async fn answer_labelled(shell: &ConnectionShell, label: &str) {
+    let mut offered = None;
+    eventually("a card offers it", || {
+        let open = shell.transcript_snapshot().open_requests;
+        offered = open.iter().find_map(|request| {
+            let RequestPayload::Approval { options, .. } = &request.payload else {
+                return None;
+            };
+            let option = options.iter().find(|option| option.label == label)?;
+            Some((request.request_id.clone(), option.option_id.clone()))
+        });
+        offered.is_some()
+    })
+    .await;
+    let (card, option_id) = offered.expect("offered");
+    let answer = RequestAnswer::Option {
+        option_id,
+        feedback: None,
+    };
+    let outcome = shell
+        .respond(&card, answer, AnswerOrigin::User)
+        .await
+        .expect("a hosted connection answers");
+    assert_eq!(outcome, RespondOutcome::Applied, "{label}");
+}
+
+/// Claude Code's card has its own way to refuse, the only one its users are
+/// shown: an option like any other.
+#[tokio::test]
+async fn the_card_s_own_no_exit_fails_the_start_too() {
+    let root = tempfile::tempdir().unwrap();
+    let (h, _wire) = harness(every_capability());
+    let launch = asked_by_claude(&h, root.path());
+
+    let host = h.shell.host(launch);
+    let test = async {
+        let driver = h.factory.driver(0).await;
+        answer_labelled(&h.shell, "No, exit").await;
+        driver
+    };
+    let (result, driver) = tokio::join!(host, test);
+
+    let error = result.expect_err("refusing fails the start");
+    assert_eq!(error.code(), Some("workspace_trust_declined"));
+    let project = root.path().join("project");
+    assert!(error.to_string().contains(&project.display().to_string()));
+    assert_eq!(
+        driver.commands(),
+        vec![FakeCommand::Initialize, FakeCommand::Close],
+        "no session was opened in the folder"
+    );
+    let saved = root.path().join("home/.claude.json");
+    assert!(!saved.exists(), "and nothing was saved");
+}
+
+/// "No" to what a trusted folder brings along starts without that.
+#[tokio::test]
+async fn a_no_to_a_server_of_the_folder_goes_on_without_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (h, _wire) = harness(every_capability());
+    let launch = asked_by_claude(&h, root.path());
+
+    let host = h.shell.host(launch);
+    let test = async {
+        answer_labelled(&h.shell, "Yes, I trust this folder").await;
+        answer_labelled(&h.shell, "Continue without using this MCP server").await;
+        opened(&h.shell).await;
+        h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(host, test);
+    result.expect("a clean end");
+}
+
 #[tokio::test]
 async fn an_unattended_start_never_shows_a_trust_card() {
     let (h, mut wire) = harness(every_capability());

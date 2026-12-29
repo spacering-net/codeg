@@ -417,6 +417,7 @@ def trouble(r):
             hands_over,
             deleted,
             refused_resume,
+            refused_folder,
             quit_app,
             quit_behind_a_turn,
             killed_app,
@@ -912,6 +913,42 @@ def repository(r, name):
     for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "start"]):
         subprocess.run([*git, *args], env=r.env(), check=True)
     return repo
+
+
+def refused_folder(r):
+    """"No, exit" to Claude Code's question about a folder: no session opens in
+    it, nothing it brings along runs, and the reason is told. It is asked again."""
+    before = r.ws, r.folder
+    r.ws = repository(r, "strange")
+    r.folder = r.must("open_folder_in_workspace", {"path": str(r.ws)})["id"]
+    ran = r.root / "strange-hook"
+    hook = {"type": "command", "command": f"touch {shlex.quote(str(ran))}"}
+    settings = r.ws / ".claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}}))
+    r.webhook()
+    try:
+        conv = r.new()
+        c = r.must("acp_connect", r.opening(conv), 120)
+        card = until(lambda: r.snap(c)["open_requests"], 60)
+        no = [o for o in (card or [{}])[0].get("options") or [] if o["label"] == "No, exit"]
+        if not r.check(no, "it asks whether the folder is trusted", card):
+            return
+        answer = {"type": "option", "option_id": no[0]["option_id"]}
+        body = {"connectionId": c, "requestId": card[0]["request_id"], "answer": answer}
+        r.must("conversation_request_respond", body)
+        gone = until(lambda: r.must("acp_get_session_snapshot", {"connectionId": c}) is None, 30)
+        r.check(gone, "\"No, exit\" ends the start")
+        why = until(lambda: [x for x in r.announcements if x["event"] == "error" and x["connection_id"] == c], 10)
+        r.check(why and "is not trusted" in json.dumps(why), "and the reason is told", why)
+        r.check(not r.session_of(conv), "no session was opened", r.session_of(conv))
+        r.check(not ran.exists(), "and the folder's hook didn't run")
+        c, _ = r.connect(conv)
+        r.turn(c, conv, "SAY trusted now", "asked again and trusted, the conversation begins")
+        r.check(ran.exists(), "with the folder's hook")
+        r.must("acp_disconnect", {"connectionId": c})
+    finally:
+        r.ws, r.folder = before
 
 
 def rewound(r):

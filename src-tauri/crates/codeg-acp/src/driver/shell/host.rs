@@ -13,9 +13,9 @@
 //!    `StatusChanged{Connected}` and `SessionStarted` on `acp://event`, as
 //!    from the ACP loop; [`super::feed`] tells the second. A trust card is a
 //!    shell card on the broker: the loop waits for its answer, writes it to
-//!    the kind's store and asks again until nothing is pending. Declining
-//!    fails the start with
-//!    [`HostError::TrustDeclined`]; an unattended run (assistant, work
+//!    the kind's store and asks again until nothing is pending. Declining,
+//!    or an option that refuses the start ([`TrustStore::ends_start`]), fails
+//!    it with [`HostError::TrustDeclined`]; an unattended run (assistant, work
 //!    board, automation, a delegated child) never shows one and runs without
 //!    the folder's own config instead. A session the agent has nothing of
 //!    ([`SessionTarget::NOT_FOUND`]) fails the start, except in a chat that
@@ -1129,13 +1129,13 @@ impl<'a> Host<'a> {
                     return Err(HostError::TrustWithdrawn(cause).into());
                 }
             };
-            if matches!(answer, RequestAnswer::Decline { .. }) {
+            let answer = TrustAnswer { subject, answer };
+            if matches!(answer.answer, RequestAnswer::Decline { .. }) || store.ends_start(&answer) {
                 return Err(HostError::TrustDeclined {
                     path: self.cwd.display().to_string(),
                 }
                 .into());
             }
-            let answer = TrustAnswer { subject, answer };
             during(shell, &self.state, live, store.record(&self.launch, &self.cwd, &answer))
                 .await?
                 .map_err(|source| HostError::Driver {

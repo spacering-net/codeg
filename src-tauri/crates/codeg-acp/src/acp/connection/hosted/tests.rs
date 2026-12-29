@@ -19,6 +19,7 @@ use crate::acp::prompt_admission::PromptSource;
 use crate::acp::rewind::{RewindTarget, REASON_UNAVAILABLE};
 use crate::acp::turn_end_hold::{wait_until_settled, HoldOutcome, HoldTiming};
 use crate::acp::types::EventEnvelope;
+use crate::cli_run::{CliRunTag, PermissionPolicy, RootSeed, CLI_OWNER_LABEL};
 use crate::db::entities::conversation;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::service::conversation_service;
@@ -1808,6 +1809,19 @@ fn nobody_is_asked_to_trust_a_folder_in_a_run_nobody_watches() {
         ..SpawnSeed::default()
     };
     assert_eq!(trust_policy("main", &delegated), TrustPolicy::Unattended);
+    for policy in PermissionPolicy::ALL {
+        let run = SpawnSeed::of_cli_run(RootSeed {
+            tag: CliRunTag {
+                run_id: "run".to_string(),
+                policy,
+                depth: 0,
+            },
+            output_schema: None,
+            instance: AgentInstanceId::default_for(AgentType::ClaudeCode),
+        });
+        let asked = trust_policy(CLI_OWNER_LABEL, &run) == TrustPolicy::Interactive;
+        assert_eq!(asked, policy == PermissionPolicy::Wait, "{policy:?}");
+    }
 }
 
 #[test]

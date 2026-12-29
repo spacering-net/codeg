@@ -399,6 +399,10 @@ either, the run ends with exit code 5. A plan the agent wants approved (Grok)
 is approved under `allow`, left for you under `wait`, and abandoned otherwise.
 Sub-agents the run delegates to answer by the same policy.
 
+Whether you trust the folder is asked under `wait` alone. Any other run starts
+without asking and saves no answer: Claude Code works there as `claude -p`
+does, Codex and Pi without the folder's own settings.
+
 Every request, and what became of it, is an event. The refused ones are listed
 in the result's `permission_denials`, and under `deny` `codeg-cli` says on
 stderr how many there were.

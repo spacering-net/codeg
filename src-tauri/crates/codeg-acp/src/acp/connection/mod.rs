@@ -493,8 +493,9 @@ pub struct SpawnSeed {
     pub conversation_id: Option<i32>,
     /// See `conversation_id`.
     pub folder_id: Option<i32>,
-    /// Nobody watches this session (a delegated child, an options probe): it
-    /// asks no trust question. Natively hosted connections only.
+    /// Nobody watches this session (a delegated child, an options probe, a
+    /// headless run): it asks no trust question. Natively hosted connections
+    /// only.
     pub unattended: bool,
     /// Opened for a conversation nobody has open to move into: there is no one
     /// yet to answer a trust question.
@@ -516,6 +517,19 @@ pub struct SpawnSeed {
     /// Stands in for each process of an ACP agent.
     #[cfg(test)]
     pub(crate) scripted: Option<process::ScriptedAgent>,
+}
+
+impl SpawnSeed {
+    /// The root of a `codeg-cli` run. Only one that leaves its requests to a
+    /// person has someone to ask: any other policy would refuse the folder in
+    /// the user's place, and the run with it.
+    pub fn of_cli_run(root: crate::cli_run::RootSeed) -> Self {
+        Self {
+            unattended: root.tag.policy != crate::cli_run::PermissionPolicy::Wait,
+            cli_root: Some(root),
+            ..Self::default()
+        }
+    }
 }
 
 /// Spawn an ACP agent process and run the connection loop in a background task.

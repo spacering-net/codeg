@@ -1530,10 +1530,7 @@ impl ConnectionManager {
             emitter,
             preferred_mode_id,
             preferred_config_values,
-            crate::acp::connection::SpawnSeed {
-                cli_root: Some(seed),
-                ..Default::default()
-            },
+            crate::acp::connection::SpawnSeed::of_cli_run(seed),
         )
         .await
         .map(|outcome| outcome.connection_id)

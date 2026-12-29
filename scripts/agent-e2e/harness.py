@@ -101,6 +101,7 @@ class Run:
         self.keys = {}  # source -> the key its requests carry
         self.seen = {}  # every process that ever ran under the server
         self.others = {}  # agent -> program, of those the suite needs beside this one
+        self.announcements = []  # what `webhook` heard
 
     # --- telling ------------------------------------------------------------
 
@@ -247,12 +248,15 @@ class Run:
         return answer
 
     def webhook(self):
-        """A webhook for what Codeg announces; the kinds of it so far, in order."""
-        heard = []
+        """A webhook for what Codeg announces; the kinds of it so far, in order.
+        `self.announcements` has all of each."""
+        heard, announcements = [], self.announcements
 
         class Hook(BaseHTTPRequestHandler):
             def do_POST(self):
-                heard.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["event"])
+                told = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                announcements.append(told)
+                heard.append(told["event"])
                 self.send_response(204)
                 self.end_headers()
 
