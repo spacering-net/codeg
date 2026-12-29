@@ -222,11 +222,15 @@ def used_up_meanwhile(r):
     last = lambda: (r.snap(c)["turns"] or [{}])[-1]
     ended = lambda: r.asked_since(mark) and last().get("stop_reason") == "end_turn"
     if r.check(until(ended, 60), "an answer to the card has it go on", last()):
-        asked = r.asked_since(mark)[0]
-        # In its own session or in a new one that is told the conversation.
-        given = "\n".join(text for _, text in turns_of(r)[asked["n"]])
-        knows = asked["key"] == "sk-two" and "LIMIT sk-one" in given and TURN in given
-        r.check(knows, "with the other key, and what it was asked", [asked, given[-600:]])
+        # In its own session or in a new one that is told the conversation. An
+        # agent may ask for a title, or whether it is there, before.
+        asked = r.asked_since(mark)
+        turns = turns_of(r)
+        given = ["\n".join(text for _, text in turns[x["n"]]) for x in asked]
+        knows = any("LIMIT sk-one" in text and TURN in text for text in given)
+        keys = {x["key"] for x in asked}
+        shown = [keys, [text[-300:] for text in given]]
+        r.check(knows and keys == {"sk-two"}, "with the other key, and what it was asked", shown)
     r.must("acp_disconnect", {"connectionId": c})
 
 

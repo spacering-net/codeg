@@ -496,12 +496,15 @@ async fn bump<C: ConnectionTrait>(
     Ok(())
 }
 
-/// Codeg rewound the conversation: what it said from `at` on is no longer
-/// part of it. `renamed`: the ids that messages before it had, and have now.
+/// Codeg rewound the conversation: the items `cut`, and what else it said from
+/// `at` on, are no longer part of it. An item can have been said a moment
+/// before `at`: its time here is the agent's own, and `at` may be Codeg's.
+/// `renamed`: the ids that messages before it had, and have now.
 pub async fn forget_from(
     conn: &DatabaseConnection,
     conversation_id: i32,
     at: DateTime<Utc>,
+    cut: &[&str],
     renamed: &[(&str, &str)],
 ) -> Result<(), DbError> {
     let txn = begin_write(conn).await?;
@@ -510,6 +513,13 @@ pub async fn forget_from(
         .filter(doc::Column::At.gte(at.timestamp_millis()))
         .exec(&txn)
         .await?;
+    for ids in cut.chunks(CHUNK) {
+        doc::Entity::delete_many()
+            .filter(doc::Column::ConversationId.eq(conversation_id))
+            .filter(doc::Column::ItemId.is_in(ids.iter().copied()))
+            .exec(&txn)
+            .await?;
+    }
     for (from, to) in renamed {
         txn.execute_raw(sql(
             "UPDATE OR IGNORE conversation_search_doc SET item_id = ? \

@@ -8,7 +8,7 @@
 //! conversation and no move record leads into the folder either, the whole of
 //! it goes to `<data>/agent-homes/.trash` in one rename.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use codeg_history::segments::SegmentStore;
@@ -25,6 +25,7 @@ use crate::agents::home_view;
 use crate::agents::resolver::{managed_home_dir, LaunchCommand};
 use crate::agents::shadow_home::{self, ShadowError};
 use crate::app_error::AppCommandError;
+use crate::commands::acp::agent_native_home;
 use crate::db::entities::{agent_instance, conversation, conversation_instance_move};
 use crate::db::service::agent_instance_service;
 use crate::db::AppDatabase;
@@ -323,9 +324,28 @@ pub(super) async fn other_in_folder_of(
     }
 }
 
+/// The source of `kind` that has the folder a further login would with `dir`
+/// for its home.
+pub(super) async fn holder_of(
+    db: &AppDatabase,
+    data_dir: &Path,
+    kind: AgentType,
+    dir: &str,
+) -> Result<Option<AgentInstanceId>, AppCommandError> {
+    let home = catalog::record(kind)
+        .and_then(|record| record.instance_home_var())
+        .map(|var| BTreeMap::from([(var.to_owned(), dir.to_owned())]))
+        // Gemini CLI has a folder of its own in it.
+        .and_then(|env| agent_native_home(kind, &env));
+    match home {
+        Some(home) => runs_in(db, data_dir, &AgentInstanceId::default_for(kind), &home).await,
+        None => Ok(None),
+    }
+}
+
 /// The first source of `id`'s kind beside `id` whose own folder is `dir`,
 /// however either is written.
-pub(super) async fn runs_in(
+async fn runs_in(
     db: &AppDatabase,
     data_dir: &Path,
     id: &AgentInstanceId,

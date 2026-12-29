@@ -196,7 +196,7 @@ async fn a_rewind_in_codeg_takes_the_rest_and_refuses_a_read_from_before_it() {
     read(&db, id, &all_said("s0", &[("A", 1), ("B", 2), ("C", 3)])).await;
     from_before(&db, id, "7", "user", "O", 2).await;
     let begun = begin(&db, id).await;
-    forget_from(&db.conn, id, millis(2), &[])
+    forget_from(&db.conn, id, millis(2), &[], &[])
         .await
         .expect("forget");
     assert_eq!(texts(&db, id).await, ["A"]);
@@ -208,13 +208,26 @@ async fn a_rewind_in_codeg_takes_the_rest_and_refuses_a_read_from_before_it() {
     let id = conversation(&db, folder).await;
     let begun = begin(&db, id).await;
     assert_eq!(begun.revision, 0);
-    forget_from(&db.conn, id, millis(1), &[])
+    forget_from(&db.conn, id, millis(1), &[], &[])
         .await
         .expect("forget");
     let late = all_said("s0", &[("A", 1)]);
     assert_eq!(finish(&db, &begun, &late).await, Stored::Refused);
     assert!(texts(&db, id).await.is_empty());
     assert!(all_due(&db).await.contains(&id));
+    index_is_sound(&db).await;
+}
+
+/// Codex writes a message down a moment before Codeg shows it.
+#[tokio::test]
+async fn what_a_rewind_cut_goes_though_the_agent_dates_it_earlier() {
+    let (db, folder) = seed().await;
+    let id = conversation(&db, folder).await;
+    read(&db, id, &all_said("s0", &[("A", 1), ("B", 2), ("C", 5)])).await;
+    forget_from(&db.conn, id, millis(3), &["s0:B", "s0:C"], &[])
+        .await
+        .expect("forget");
+    assert_eq!(texts(&db, id).await, ["A"]);
     index_is_sound(&db).await;
 }
 
@@ -233,7 +246,7 @@ async fn what_a_rewind_left_is_the_same_message_under_its_new_name() {
         .zip(&after)
         .map(|(from, to)| (from.item_id.as_str(), to.item_id.as_str()))
         .collect();
-    forget_from(&db.conn, id, millis(3), &renamed)
+    forget_from(&db.conn, id, millis(3), &[], &renamed)
         .await
         .expect("forget");
     assert_eq!(texts(&db, id).await, ["A", "B"]);
@@ -246,7 +259,7 @@ async fn what_a_rewind_left_is_the_same_message_under_its_new_name() {
     read(&db, id, &before).await;
     read(&db, id, &after).await;
     assert_eq!(texts(&db, id).await, ["A", "A", "B", "D"]);
-    forget_from(&db.conn, id, millis(3), &renamed)
+    forget_from(&db.conn, id, millis(3), &[], &renamed)
         .await
         .expect("forget");
     assert_eq!(texts(&db, id).await, ["A", "B"]);
@@ -694,7 +707,7 @@ async fn it_is_on_until_turned_off_and_no_read_outlives_a_switch() {
     read(&db, id, &messages).await;
     assert_eq!(find(&db, "needle").await, [id]);
     // The index follows the rows as before.
-    forget_from(&db.conn, id, millis(1), &[])
+    forget_from(&db.conn, id, millis(1), &[], &[])
         .await
         .expect("forget");
     assert!(find(&db, "needle").await.is_empty());

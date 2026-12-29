@@ -456,8 +456,7 @@ pub async fn source_add_login_core(
     if let Some(dir) = &new.home_dir {
         give_up_unfinished_in(db, sign_in, data_dir, kind, dir).await?;
         // Signing in there would replace the login that is in it.
-        let own = AgentInstanceId::default_for(kind);
-        if let Some(other) = homes::runs_in(db, data_dir, &own, Path::new(dir)).await? {
+        if let Some(other) = homes::holder_of(db, data_dir, kind, dir).await? {
             return Err(AppCommandError::already_exists(format!(
                 "{dir} is already the home of {other}"
             )));

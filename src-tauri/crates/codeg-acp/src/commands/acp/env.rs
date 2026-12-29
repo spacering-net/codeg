@@ -7,7 +7,8 @@ use super::*;
 
 use codeg_history::segments::SegmentStore;
 use codeg_protocol::agent::{
-    AgentInstanceId, CredentialBinding, LastRoute, ProviderBinding, ResolvedLaunch, SourceType,
+    AgentInstanceId, AuthState, CredentialBinding, LastRoute, ProviderBinding, ResolvedLaunch,
+    SourceType,
 };
 
 use crate::acp::cline_source;
@@ -23,7 +24,9 @@ use crate::agents::resolver::{
     LaunchEnv, LaunchEnvironment, RootDirError, CODEX_PROVIDER_KEY_VAR, CODEX_SQLITE_HOME_VAR,
 };
 use crate::db::service::agent_instance_service;
+use crate::driver::AuthProbe;
 use crate::models::model_provider::host_of;
+use crate::sources::own::CopilotAuthProbe;
 use crate::usage_limits::model::NotApplicable;
 use crate::usage_limits::ownership::BindingView;
 use crate::usage_limits::service::{account_of, Discovered, LaunchAccount};
@@ -785,9 +788,25 @@ pub(super) async fn resolve_for_spawn_with(
         environment,
     )
     .await?;
+    check_own_login(&launch).await?;
     make_home_view(&launch).await?;
     write_cline_files(&launch, data_dir).await?;
     Ok(launch)
+}
+
+/// Without a login in its folder GitHub Copilot goes on with the account of
+/// `gh`. An added login is for another account, so nothing starts on it until
+/// it is signed in to.
+async fn check_own_login(launch: &ResolvedLaunch) -> Result<(), AcpError> {
+    if launch.instance.kind() != AgentType::Copilot
+        || CopilotAuthProbe.probe(launch).await.state != AuthState::SignedOut
+    {
+        return Ok(());
+    }
+    Err(AcpError::agent_auth_required(format!(
+        "{} is not signed in",
+        launch.instance
+    )))
 }
 
 /// Write the files a Cline launch on a model provider reads

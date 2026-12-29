@@ -3054,6 +3054,42 @@ async fn a_github_token_of_the_shell_reaches_no_other_agent() {
     }
 }
 
+/// It would run on the account of `gh`, whoever opens it and with whatever
+/// session. The user's own settings may, and a provider needs no login.
+#[tokio::test]
+async fn an_added_copilot_login_starts_only_signed_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = dir_in(&tmp, "data");
+    let kind = AgentType::Copilot;
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    add_kind(&db, kind, &borrowed(&own_folder(kind, &dir_in(&tmp, "own")))).await;
+    let provider = add_provider(&db, "Relay", "https://relay.example/v1", "sk-relay").await;
+    add_on_provider(&db, kind, "relay", &provider, &[]).await;
+    let work = dir_in(&tmp, "work");
+    let apart = AccountMode::SeparateFolder;
+    add_instance(&db, kind, "work", apart, Some(work.as_str()), None, &[]).await;
+    let codeg = outside(&["PATH", "GH_TOKEN"]);
+    let start = |instance: &str, session: Option<&'static str>| {
+        let instance = instance_id(instance);
+        let (db, codeg, data_dir) = (&db, &codeg, Path::new(&data_dir));
+        async move {
+            let command = LaunchCommand::default();
+            resolve_for_spawn_with(db, &instance, command, session, data_dir, codeg).await
+        }
+    };
+
+    for session in [None, Some("a-session")] {
+        let error = start("copilot@work", session).await.unwrap_err();
+        assert_eq!(error.code(), Some("agent_auth_required"), "{error}");
+        for instance in ["copilot", "copilot@relay"] {
+            start(instance, session).await.expect(instance);
+        }
+    }
+    let signed_in = r#"{"lastLoggedInUser": {"host": "https://github.com", "login": "octo"}}"#;
+    std::fs::write(Path::new(&work).join("config.json"), signed_in).unwrap();
+    start("copilot@work", None).await.expect("signed in");
+}
+
 /// The model picked for a source starts its sessions; without one, only what
 /// is the same service's as the kind's own settings says it.
 #[tokio::test]

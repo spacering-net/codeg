@@ -49,14 +49,20 @@ impl Shown {
         let Some(at) = cut.iter().map(|(_, at)| *at).min() else {
             return;
         };
+        let cut: Vec<&str> = cut.iter().map(|(id, _)| id.as_str()).collect();
         let renamed: Vec<(&str, &str)> = left
             .iter()
             .zip(&now.0)
             .filter(|((id, _), (id_now, _))| id != id_now)
             .map(|((id, _), (id_now, _))| (id.as_str(), id_now.as_str()))
             .collect();
-        let forgotten =
-            conversation_search_service::forget_from(&db.conn, conversation_id, at, &renamed);
+        let forgotten = conversation_search_service::forget_from(
+            &db.conn,
+            conversation_id,
+            at,
+            &cut,
+            &renamed,
+        );
         if let Err(error) = forgotten.await {
             tracing::warn!(target: "codeg_lib::conversation_search",
                 conversation_id,

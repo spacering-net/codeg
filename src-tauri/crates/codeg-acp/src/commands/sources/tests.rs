@@ -657,21 +657,25 @@ async fn an_abandoned_login_leaves_the_folder_to_the_next() {
 /// Signing in there would replace the login that is in it.
 #[tokio::test]
 async fn a_folder_another_source_runs_in_is_no_home_for_a_login() {
+    // Gemini CLI has a folder of its own in the one it is given.
+    for kind in [AgentType::Codex, AgentType::Gemini] {
+        let f = Fixture::new(&[kind]).await;
+        let made = f.login(&format!("{}@work", kind.as_wire())).await;
+        let own = f.own_home(kind);
+        let mut taken = vec![own.clone(), own.join("."), made.join(".")];
+        #[cfg(unix)]
+        {
+            let link = f.tmp.path().join("link");
+            std::os::unix::fs::symlink(&made, &link).unwrap();
+            taken.push(link);
+        }
+        for dir in taken {
+            let login = json!({ "kind": kind, "homeDir": dir });
+            let error = f.add_login(login).await.unwrap_err();
+            assert!(refused_as(&error, AppErrorCode::AlreadyExists), "{error:?}");
+        }
+    }
     let f = Fixture::new(&[AgentType::Codex, AgentType::Pi]).await;
-    let made = f.login("codex@work").await;
-    let own = f.own_home(AgentType::Codex);
-    let mut taken = vec![own.clone(), own.join("."), made.join(".")];
-    #[cfg(unix)]
-    {
-        let link = f.tmp.path().join("link");
-        std::os::unix::fs::symlink(&made, &link).unwrap();
-        taken.push(link);
-    }
-    for dir in taken {
-        let login = json!({ "kind": "codex", "homeDir": dir });
-        let error = f.add_login(login).await.unwrap_err();
-        assert!(refused_as(&error, AppErrorCode::AlreadyExists), "{error:?}");
-    }
     // Another agent's folder has no login of this one.
     let pis = json!({ "kind": "codex", "homeDir": f.own_home(AgentType::Pi) });
     f.add_login(pis).await.expect("free");
