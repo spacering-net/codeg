@@ -37,6 +37,12 @@ pub struct TimeSpan {
     pub until: Option<DateTime<Utc>>,
 }
 
+impl TimeSpan {
+    fn contains(&self, at: DateTime<Utc>) -> bool {
+        self.from.is_none_or(|from| from <= at) && self.until.is_none_or(|until| at < until)
+    }
+}
+
 /// One turn's usage, ready to persist. The service assigns nothing itself —
 /// the caller (which owns the parser) fills every field.
 #[derive(Debug, Clone)]
@@ -367,7 +373,8 @@ pub async fn replace_conversation_facts(
 
 /// [`replace_conversation_facts`] for a conversation that can't be read whole:
 /// the rows of the `unread` times stay as they were counted, and `facts` take the
-/// place of the others.
+/// place of the others. One of those times takes the place of its own row: the
+/// session was written to in a terminal while the conversation was in another.
 pub async fn replace_facts_outside(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -389,6 +396,18 @@ pub async fn replace_facts_outside(
         replaced = replaced.filter(Condition::any().add_option(before).add_option(after));
     }
     replaced.exec(&txn).await?;
+    let read_there: Vec<DateTime<Utc>> = facts
+        .iter()
+        .map(|fact| fact.occurred_at)
+        .filter(|at| unread.iter().any(|span| span.contains(*at)))
+        .collect();
+    for times in read_there.chunks(INSERT_CHUNK) {
+        token_usage_turn::Entity::delete_many()
+            .filter(token_usage_turn::Column::ConversationId.eq(conversation_id))
+            .filter(token_usage_turn::Column::OccurredAt.is_in(times.iter().copied()))
+            .exec(&txn)
+            .await?;
+    }
     let kept: Vec<i64> = token_usage_turn::Entity::find()
         .select_only()
         .column(token_usage_turn::Column::TotalTokens)
@@ -973,7 +992,8 @@ mod tests {
 
         // Two of its sessions are gone: the first, and the one from 12 to 13. The
         // turn at 11 reads otherwise now, the last one grew, and another followed.
-        // The turns of a session are numbered from the start again.
+        // The turns of a session are numbered from the start again. The one at
+        // 12:30 was typed into the last session while the conversation was away.
         let unread = [
             TimeSpan {
                 from: None,
@@ -988,21 +1008,22 @@ mod tests {
             fact("t1", "2026-08-01T11:00:00Z", 201, 0),
             fact("t2", "2026-08-01T13:00:00Z", 450, 0),
             fact("t3", "2026-08-01T14:00:00Z", 7, 0),
+            fact("t4", "2026-08-01T12:30:00Z", 50, 0),
         ];
         for _ in 0..2 {
             let written = replace_facts_outside(&db.conn, conv, read_at, &left, &unread)
                 .await
                 .expect("what is left of it");
-            assert_eq!(written, (3, 658));
+            assert_eq!(written, (4, 708));
 
             let mut rows = fetch_facts(&db.conn, &FactQuery::default(), 1000)
                 .await
                 .expect("fetch");
             rows.sort_by_key(|row| row.occurred_at);
             let tokens: Vec<i64> = rows.iter().map(|row| row.total_tokens).collect();
-            assert_eq!(tokens, [100, 201, 300, 450, 7]);
+            assert_eq!(tokens, [100, 201, 300, 50, 450, 7]);
             let candidate = list_sync_candidates(&db.conn).await.expect("c")[0].clone();
-            assert_eq!(candidate.synced_turn_count, Some(5));
+            assert_eq!(candidate.synced_turn_count, Some(6));
         }
     }
 
