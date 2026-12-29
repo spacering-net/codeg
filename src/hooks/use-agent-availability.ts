@@ -126,6 +126,17 @@ function isMissing({ launch }: ReadinessSnapshot): boolean {
   return launch.type === "blocked" && launch.reason === "not_installed"
 }
 
+/** What the user can put right in a terminal, out of Codeg's sight: getting
+ *  the agent, a newer one, or the Node.js it needs. */
+function isGotElsewhere({ launch }: ReadinessSnapshot): boolean {
+  return (
+    launch.type === "blocked" &&
+    (launch.reason === "not_installed" ||
+      launch.reason === "too_old" ||
+      launch.reason === "needs_runtime")
+  )
+}
+
 /**
  * The agents nothing was found of, whichever of their sources they run on. One
  * that was found is never among them, though it is too old or something else is
@@ -152,20 +163,23 @@ const LOOK_AGAIN_MS = 5000
 const lookedAgainAt = new Map<AgentType, number>()
 
 /**
- * Has the backend look for a missing agent again, on every source that lacks
- * it. By itself it looks for each once, and the user may have installed this
- * one in a terminal since.
+ * Has the backend look for an agent again, on every source that lacks it or
+ * what it needs. By itself it looks for each once, and the user may have
+ * installed or updated this one in a terminal since.
  */
 async function lookAgainFor(agentType: AgentType): Promise<void> {
   const { snapshots, lookedFor } = useReadinessStore.getState()
   const instances = snapshots
-    .filter((one) => instanceKind(one.instance) === agentType && isMissing(one))
+    .filter(
+      (one) => instanceKind(one.instance) === agentType && isGotElsewhere(one)
+    )
     .map((one) => one.instance)
   if (instances.length === 0 || lookedFor.includes(agentType)) return
   const now = Date.now()
   if (now - (lookedAgainAt.get(agentType) ?? 0) < LOOK_AGAIN_MS) return
   lookedAgainAt.set(agentType, now)
-  useReadinessStore.setState({ lookedFor: [...lookedFor, agentType] })
+  if (kindsNotInstalled(snapshots, lookedFor).includes(agentType))
+    useReadinessStore.setState({ lookedFor: [...lookedFor, agentType] })
   const answers = await Promise.allSettled(
     instances.map((instance) => refreshAgentReadiness(instance))
   )
@@ -228,13 +242,18 @@ export function useAgentAvailability(agentType: AgentType): AgentAvailability {
     }
     return { usable, notInstalled, noneEnabled, blockedMessage }
   }, [agents, fresh, missing, agentType, t, tSelector])
-  const { notInstalled } = availability
+  const { usable } = availability
+  const gotElsewhere = useReadinessStore((state) =>
+    state.snapshots.some(
+      (one) => instanceKind(one.instance) === agentType && isGotElsewhere(one)
+    )
+  )
   useEffect(() => {
-    if (!notInstalled) return
+    if (!usable || !gotElsewhere) return
     const lookAgain = () => void lookAgainFor(agentType)
     window.addEventListener("focus", lookAgain)
     return () => window.removeEventListener("focus", lookAgain)
-  }, [notInstalled, agentType])
+  }, [usable, gotElsewhere, agentType])
   return availability
 }
 

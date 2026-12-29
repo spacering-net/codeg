@@ -244,6 +244,29 @@ describe("coming back to the window", () => {
     expect(result.current.notInstalled).toBe(true)
   })
 
+  it.each(["too_old", "needs_runtime"] as const)(
+    "has one that is there, but %s, looked at again",
+    async (reason) => {
+      backend.list.mockResolvedValue([
+        {
+          ...notInstalled("codex"),
+          launch: { type: "blocked", reason },
+          version: "0.1.0",
+        },
+      ])
+      backend.refresh.mockResolvedValue([ready("codex")])
+      const { result } = await availability()
+
+      await focus()
+      expect(backend.refresh.mock.calls).toEqual([["codex"]])
+      expect(result.current.notInstalled).toBe(false)
+
+      now += 60_000
+      await focus()
+      expect(backend.refresh).toHaveBeenCalledTimes(1)
+    }
+  )
+
   it("asks nothing about an agent that is there", async () => {
     backend.list.mockResolvedValue([needsSignIn("codex"), notInstalled("pi")])
     await availability()

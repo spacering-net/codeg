@@ -269,8 +269,13 @@ export function useComposerReadiness({
   const setup = useAgentSetup({ enabled: enabled && instance !== null })
   const { fix, installGuide, changeKey, busy, errors, snapshots, dialogs } =
     setup
-  const snapshot =
+  const found =
     snapshots?.find((candidate) => candidate.instance === instance) ?? null
+  // Being looked at again: what was found before stands until then.
+  const checking = found !== null && readinessStatus(found) === "checking"
+  const [settled, setSettled] = useState<ReadinessSnapshot | null>(null)
+  if (found !== null && !checking && found !== settled) setSettled(found)
+  const snapshot = checking && settled?.instance === instance ? settled : found
   const choices = useSourceChoices(agentType, instance)
   const held = choices.shown
     ? choices.options.find((choice) => choice.id === choices.selected)
@@ -303,7 +308,7 @@ export function useComposerReadiness({
 
   const ready = snapshot !== null && isReady(snapshot)
   const status = snapshot ? readinessStatus(snapshot) : null
-  // `checking` passes on its own and settles into one of the others.
+  // A first `checking` passes on its own and settles into one of the others.
   const blocked =
     snapshot !== null && !ready && !answering && status !== "checking"
   const agentMissing =

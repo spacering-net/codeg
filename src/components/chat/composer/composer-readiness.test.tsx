@@ -382,6 +382,20 @@ describe("a source that can't run", () => {
     expect(onReady).toHaveBeenCalledTimes(1)
   })
 
+  it("stays put while the agent is looked at again", async () => {
+    api.listAgentReadiness.mockResolvedValue([TOO_OLD])
+    render(wrap(<Surface />))
+    await waitFor(() => expect(line()).toHaveTextContent("is too old"))
+    act(() =>
+      emit({ ...TOO_OLD, launch: { type: "checking" }, fix: undefined })
+    )
+    expect(line()).toHaveTextContent("is too old")
+    expect(held.blocked).toBe(true)
+    act(() => emit(ready("codex")))
+    expect(line()).toBeNull()
+    expect(onReady).toHaveBeenCalledTimes(1)
+  })
+
   it("doesn't take a switch to a ready source for a recovery", async () => {
     api.listAgentReadiness.mockResolvedValue([
       needsSignIn("codex"),
