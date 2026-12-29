@@ -1000,6 +1000,18 @@ describe("parseAskQuestionOutcome", () => {
     ).toEqual({ declined: true, answers: [] })
   })
 
+  it("is answered though a question quotes how an unanswered one is told", () => {
+    const question = "Keep “No answer was chosen for the question(s).”?"
+    expect(
+      parseAskQuestionOutcome(
+        `The user answered your question(s):\n1. [Wording] ${question}\n   → Yes\n`
+      )
+    ).toEqual({
+      declined: false,
+      answers: [{ header: "Wording", question, selected: ["Yes"] }],
+    })
+  })
+
   it("reads an unanswered companion question whose text a CLI wrapped", () => {
     const text =
       "No answer was chosen for the question(s). Proceed using your best judgment."

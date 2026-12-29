@@ -347,7 +347,10 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                         Err(e) => ToolOutcome::refused(e),
                     }
                 };
-                if outcome.ok && given(&args, "intent").is_some() {
+                // Not where the same suggestion is on a card already: nothing
+                // was added then.
+                let is_new = outcome.data["earlier"] != json!(true);
+                if outcome.ok && is_new && given(&args, "intent").is_some() {
                     outcome.text.push_str(
                         " Sources take precedence over intent. If the task is in review when the material arrives, it starts a revise round.",
                     );

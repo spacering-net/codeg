@@ -88,7 +88,7 @@
   },
   {
     "name": "resume_delegation",
-    "description": "Resume canceled work or work interrupted by a crash or restart. Keeps the session, work, context and task_id. Takes no new instructions. Collect with get_delegation_status. Use delegate_to_agent for new work after completion or failure.",
+    "description": "Resume canceled work or work interrupted by a crash or restart. Keeps the session, work, context and task_id. Takes no new instructions. Use delegate_to_agent for new work after completion or failure.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -198,7 +198,7 @@
   },
   {
     "name": "get_session_info",
-    "description": "Read-only. Look up each user-referenced session once when its history matters, e.g. [Fix auth](codeg://session/214). Returns title, agent, status, folder, branch, model, message count, token usage and optional recent messages. Missing sessions return found: false.",
+    "description": "Read-only. Look up a user-referenced session when its history matters, e.g. [Fix auth](codeg://session/214). Returns title, agent, status, folder, branch, model, message count, token usage and optional recent messages. Missing sessions return found: false.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -219,7 +219,7 @@
   },
   {
     "name": "create_automation",
-    "description": "Save a codeg automation: a prompt and project run unattended on a `cron` schedule or on demand. For work that repeats or happens at a set time ('every morning'), not work to do now. Runs can't see this chat. Saving doesn't run it. If `created` is false, `note` says why.",
+    "description": "Save a codeg automation: a prompt and project run unattended on a `cron` schedule or on demand. For work that repeats or happens at a set time ('every morning'), not work to do now. Runs can't see this chat. Saving doesn't run it.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -270,7 +270,7 @@
   },
   {
     "name": "create_work_task",
-    "description": "Queue a task on codeg's to-dos: an agent later does it on its own branch and hands it back for review. For work the user wants parked ('add a task to…'), not what they asked you to do now. That agent can't see this chat: put the full briefing in `prompt`. If `created` is false, `note` says why.",
+    "description": "Queue a task on codeg's to-dos: an agent later does it on its own branch and hands it back for review. For work the user wants parked ('add a task to…'), not what they asked you to do now. That agent can't see this chat: put the full briefing in `prompt`.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -309,7 +309,7 @@
   },
   {
     "name": "task_progress",
-    "description": "Report a short progress milestone of the work task you are executing, shown on its card. At meaningful checkpoints, not every step. If `recorded` is false, it was not saved.",
+    "description": "Report a short progress milestone of the work task you are executing, shown on its card. At meaningful checkpoints, not every step.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -325,7 +325,7 @@
   },
   {
     "name": "task_complete",
-    "description": "Report the work task's outcome, once, just before you end your reply: 'success' (done, ready for review), 'needs_review' (works, but say what a human should check) or 'blocked' (couldn't finish; say why). Without it the task still settles when your turn ends. If `recorded` is false, it was not saved.",
+    "description": "Report the work task's outcome, once, just before you end your reply: 'success' (done, ready for review), 'needs_review' (works, but say what a human should check) or 'blocked' (couldn't finish; say why). Without it the task still settles when your turn ends.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -703,7 +703,7 @@
   },
   {
     "name": "computer_launch_app",
-    "description": "Start an installed app in the background, by `key` (bundle id or path) or `name`, at least one. Needs the user's \"Let agents open applications and move windows\" setting, else `computer_unavailable`. Launching shares nothing.",
+    "description": "Start an installed app in the background, by `key` (bundle id or path) or `name`. Needs the user's \"Let agents open applications and move windows\" setting, else `computer_unavailable`. Launching shares nothing.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1177,7 +1177,7 @@
   },
   {
     "name": "computer_hold_key",
-    "description": "Hold a key for `durationMs`: repeats about every 50 ms after 0.5 s. Apps polling key state don't see it. Rules (`ref` + `generation` too) as computer_press_key; result counts presses.",
+    "description": "Hold a key for `durationMs`: repeats about every 50 ms after 0.5 s. Apps polling key state don't see it. Rules as computer_press_key; result counts presses.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1230,7 +1230,7 @@
   },
   {
     "name": "computer_set_value",
-    "description": "Replace the entire value of `ref` in one call (max 10000 characters): field text, slider, stepper, pop-up choice (by option title). Works on minimized windows; secret fields refused. Needs control sharing; refusals as computer_click.",
+    "description": "Replace the entire value of `ref` in one call: field text, slider, stepper, pop-up choice (by option title). Works on minimized windows; secret fields refused. Needs control sharing; refusals as computer_click.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1430,7 +1430,7 @@
   },
   {
     "name": "dispatch_followup",
-    "description": "Continue your dispatch. Guidance reaches the running turn or automatically stops it and starts the next turn in the same session. Queued tasks keep your message as a note for their run. Failed tasks retry and stopped conversations resume. For a new review round use message and intent without sources. Nonempty sources override intent. They add the owner's words with message as notes. Delivery during review starts a revise round. Check the outcome or refusal.",
+    "description": "Continue your dispatch. Guidance reaches the running turn or automatically stops it and starts the next turn in the same session. Queued tasks keep your message as a note for their run. Failed tasks retry and stopped conversations resume. The owner's new words and files always go in sources, with message as your notes. In review they start a revise round, whatever intent says. A round of your own takes message and intent. Check the outcome or refusal.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1836,7 +1836,7 @@
   },
   {
     "name": "bot_message",
-    "description": "Message another assistant from bot_list. To relay a request, list input IDs in sources. The owner's words go verbatim. Use text for notes marked as yours: the recipient's part, context and findings. Let them decide how to work. Returns immediately. Replies arrive as <codeg-message>.",
+    "description": "Message another assistant from bot_list. To relay a request, list input IDs in sources. The owner's words go verbatim. With sources, text is only your notes: the recipient's part, context and findings. Let them decide how to work. Returns immediately. Replies arrive as <codeg-message>.",
     "inputSchema": {
       "type": "object",
       "required": [

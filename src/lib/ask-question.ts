@@ -618,11 +618,14 @@ export function parseAskQuestionOutcome(
   // the dismissal wording it used before (older transcripts keep it), and
   // qodercli's "did not answer" sentence (an unanswered native ask), which is
   // the whole result. Anywhere else that one is just text, e.g. a typed answer.
-  // The companion's own two are matched anywhere: a CLI may wrap its text.
+  // The companion's own two are matched anywhere, since a CLI may wrap its
+  // text, but not in its report of answers: that quotes the questions.
+  const isAnswered = body.includes("The user answered your question(s):")
   if (
-    /\bNo answer was chosen for the question\(s\)\./.test(body) ||
-    /\bdismissed the question/i.test(body) ||
-    DID_NOT_ANSWER_RE.test(body.trim())
+    !isAnswered &&
+    (/\bNo answer was chosen for the question\(s\)\./.test(body) ||
+      /\bdismissed the question/i.test(body) ||
+      DID_NOT_ANSWER_RE.test(body.trim()))
   ) {
     return { declined: true, answers: [] }
   }

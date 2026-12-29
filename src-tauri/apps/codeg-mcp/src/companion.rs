@@ -2382,7 +2382,10 @@ fn authoring_text(
 ) -> Result<String, String> {
     let value = required_string(arguments, field, tool)?;
     if value.chars().count() > limit {
-        return Err(format!("{tool} `{field}` must be at most {limit} characters"));
+        return Err(format!(
+            "{tool} `{field}` must be at most {limit} characters. Nothing was saved: shorten it \
+             and call again."
+        ));
     }
     Ok(value)
 }
@@ -5889,7 +5892,7 @@ mod tests {
             "description must forbid a follow-up confirm call, got {desc}"
         );
         assert!(
-            desc.contains("execute") || desc.contains("proceed"),
+            desc.contains("proceed once answered"),
             "description must tell the model to act after an answer, got {desc}"
         );
     }
@@ -6566,6 +6569,7 @@ mod tests {
         let task = parse_work_task_spec(&json!({"title": title, "prompt": prompt})).unwrap();
         assert_eq!(automation.prompt, prompt);
         assert_eq!(task.prompt, prompt);
+        assert!(task.agent_type.is_none() && task.folder_path.is_none());
 
         let long_prompt = format!("{prompt}!");
         let long_title = format!("{title}!");
