@@ -35,6 +35,10 @@ vi.mock("@/lib/api/onboarding", () => ({
 vi.mock("@/hooks/use-acp-agents", () => ({
   useAcpAgents: () => ({ agents: [], fresh: true }),
 }))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  onTransportReconnect: () => null,
+}))
 vi.mock("@/lib/api/agent-readiness", () => ({
   listAgentReadiness: async () => [
     {

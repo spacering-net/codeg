@@ -53,6 +53,17 @@ export async function submitAgentSignInCode(
   return readFlow(value)
 }
 
+/** How the instance's sign-in stands, or how its last one ended; `null`: the
+ *  backend knows of none. */
+export async function getAgentSignIn(
+  instance: AgentInstanceId
+): Promise<SignInFlow | null> {
+  const value = await getTransport().call<unknown>("agent_auth_flow", {
+    instance,
+  })
+  return value == null ? null : readFlow(value)
+}
+
 /** Cancel the running sign-in; nothing when none runs. */
 export async function cancelAgentSignIn(
   instance: AgentInstanceId

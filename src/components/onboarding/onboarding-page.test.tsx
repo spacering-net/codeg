@@ -43,6 +43,7 @@ type ApplyFix = (
   instance: AgentInstanceId,
   fix: ReadinessFix
 ) => Promise<ReadinessSnapshot>
+type Subscribe = (cb: (snapshot: ReadinessSnapshot) => void) => () => void
 type SaveLanguage = (
   settings: SystemLanguageSettings
 ) => Promise<SystemLanguageSettings>
@@ -59,7 +60,7 @@ const api = vi.hoisted(() => ({
   listAgentReadiness: vi.fn<() => Promise<ReadinessSnapshot[]>>(),
   refreshAgentReadiness: vi.fn<Refresh>(),
   applyReadinessFix: vi.fn<ApplyFix>(),
-  subscribeAgentReadiness: vi.fn(() => () => {}),
+  subscribeAgentReadiness: vi.fn<Subscribe>(() => () => {}),
   openSettingsWindow: vi.fn(async () => {}),
   updateSystemLanguageSettings: vi.fn<SaveLanguage>(),
   openFolder: vi.fn<(path: string) => Promise<FolderDetail>>(),
@@ -82,6 +83,14 @@ vi.mock("@/lib/api/agent-readiness", () => ({
   refreshAgentReadiness: api.refreshAgentReadiness,
   applyReadinessFix: api.applyReadinessFix,
   subscribeAgentReadiness: api.subscribeAgentReadiness,
+}))
+const link = vi.hoisted(() => ({ isBack: () => {} }))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  onTransportReconnect: (callback: () => void) => {
+    link.isBack = callback
+    return () => {}
+  },
 }))
 vi.mock("@/lib/api", () => ({
   openSettingsWindow: api.openSettingsWindow,
@@ -432,6 +441,33 @@ describe("Agents step", () => {
       expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
     )
     expect(screen.queryByRole("button", { name: "Set up all" })).toBeNull()
+  })
+
+  // A phone that was locked: nothing tells it afterwards.
+  it("Set up all is over when the install ended while the connection was gone", async () => {
+    let emit: (snapshot: ReadinessSnapshot) => void = () => {}
+    api.subscribeAgentReadiness.mockImplementationOnce((listener) => {
+      emit = listener
+      return () => {}
+    })
+    const installing: ReadinessSnapshot = {
+      ...notInstalled("codex"),
+      install: { type: "installing" },
+    }
+    api.listAgentReadiness.mockResolvedValue([notInstalled("codex")])
+    api.applyReadinessFix.mockResolvedValue(installing)
+    renderPage()
+    await screen.findByRole("list", { name: "Agents" })
+    await userEvent.click(button("Set up all"))
+    await waitFor(() => expect(api.applyReadinessFix).toHaveBeenCalled())
+    act(() => emit(installing))
+    expect(button("Re-detect")).toBeDisabled()
+
+    api.listAgentReadiness.mockResolvedValue([ready("codex")])
+    act(() => link.isBack())
+    await step("1 agent ready")
+    await waitFor(() => expect(button("Re-detect")).toBeEnabled())
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
   })
 
   // Signing in would add another connection instead of mending that one.

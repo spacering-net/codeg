@@ -16,6 +16,7 @@ vi.mock("@/lib/platform", () => ({
 import {
   AGENT_SIGN_IN_FLOW_EVENT,
   cancelAgentSignIn,
+  getAgentSignIn,
   startAgentSignIn,
   submitAgentSignInCode,
   subscribeAgentSignIn,
@@ -86,6 +87,20 @@ describe("agent-auth api", () => {
     expect(mocks.call).toHaveBeenCalledWith("agent_auth_submit_code", {
       instance: "claude_code",
       code: "fixture-code",
+    })
+  })
+
+  it("reads how a sign-in stands, or that there is none", async () => {
+    mocks.call.mockResolvedValueOnce({
+      instance: "codex@work",
+      phase: "succeeded",
+    })
+    const flow = await getAgentSignIn("codex@work")
+    expect(flow?.phase).toBe("succeeded")
+    mocks.call.mockResolvedValueOnce(null)
+    await expect(getAgentSignIn("codex@work")).resolves.toBeNull()
+    expect(mocks.call).toHaveBeenCalledWith("agent_auth_flow", {
+      instance: "codex@work",
     })
   })
 

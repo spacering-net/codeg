@@ -11,6 +11,7 @@ import {
 } from "@/lib/agent-contract"
 import {
   cancelAgentSignIn,
+  getAgentSignIn,
   startAgentSignIn,
   submitAgentSignInCode,
   subscribeAgentSignIn,
@@ -21,6 +22,7 @@ import {
   toLocalizedErrorMessage,
   type AppErrorTranslator,
 } from "@/lib/app-error"
+import { onTransportReconnect } from "@/lib/platform"
 
 import { acceptFlow, isFinished, type FlowSource } from "./sign-in-flow"
 
@@ -111,12 +113,33 @@ export function useAgentSignIn(instance: AgentInstanceId): AgentSignIn {
       if (next.phase === "cancelled" && !acknowledged.current) return
       receive(next, "event")
     })
+    // Whatever was said while the connection was gone was missed: on a phone
+    // that is the whole sign-in, done in its browser.
+    const offReconnect = onTransportReconnect(() => {
+      // Until the start is answered, the backend's last flow may be another.
+      if (!acknowledged.current) return
+      const token = attempt.current
+      const known = latest.current
+      getAgentSignIn(instance).then(
+        (current) => {
+          if (token !== attempt.current) return
+          // Without one the backend was restarted: nothing waits any more. An
+          // event since then is newer than the answer.
+          receive(
+            current ?? { instance, phase: "cancelled" },
+            latest.current === known ? "event" : "response"
+          )
+        },
+        () => {}
+      )
+    })
     // A tick later, so that React's development double mount (mount, unmount,
     // mount in one go) sends one start rather than start, cancel, start —
     // requests that could reach the backend out of order.
     const timer = setTimeout(() => begin(), 0)
     return () => {
       clearTimeout(timer)
+      offReconnect?.()
       unsubscribe()
       attempt.current += 1
       const last = latest.current

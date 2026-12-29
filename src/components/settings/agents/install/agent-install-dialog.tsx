@@ -28,6 +28,7 @@ import {
   applyReadinessFix,
   cancelAgentInstall,
   getAgentInstallPlan,
+  listAgentReadiness,
   subscribeAgentReadiness,
   type InstallPlan,
   type InstallPrerequisite,
@@ -35,6 +36,7 @@ import {
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { formatBytes } from "@/lib/harness/display"
+import { onTransportReconnect } from "@/lib/platform"
 import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -199,7 +201,28 @@ function InstallBody({
       if (!next || next.instance !== instance || !startedRef.current) return
       receive(next, "event")
     })
-    return unsubscribe
+    // How the install went on while the connection was gone was missed.
+    const offReconnect = onTransportReconnect(() => {
+      const token = attempt.current
+      const known = latest.current
+      if (!known) return
+      listAgentReadiness().then(
+        (list) => {
+          if (token !== attempt.current) return
+          const next = list
+            .map(parseReadinessSnapshot)
+            .find((one) => one?.instance === instance)
+          // An event since then is newer than the list.
+          const newest = latest.current === known
+          if (next) receive(next, newest ? "event" : "response")
+        },
+        () => {}
+      )
+    })
+    return () => {
+      offReconnect?.()
+      unsubscribe()
+    }
   }, [instance, receive])
 
   const install = () => {

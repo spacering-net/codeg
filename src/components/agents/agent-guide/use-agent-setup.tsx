@@ -31,6 +31,7 @@ import {
   subscribeAgentReadiness,
 } from "@/lib/api/agent-readiness"
 import { toErrorMessage } from "@/lib/app-error"
+import { onTransportReconnect } from "@/lib/platform"
 import type { AgentType } from "@/lib/types"
 import { refreshSources } from "@/stores/sources-store"
 
@@ -196,6 +197,7 @@ export function useAgentSetup({
     let latest = 0
     const load = () => {
       const request = ++latest
+      changed = []
       listAgentReadiness()
         .then((list) => {
           if (cancelled || request !== latest) return
@@ -217,8 +219,12 @@ export function useAgentSetup({
       changed = upsertSnapshot(changed, snapshot)
       upsert(snapshot)
     }, load)
+    // Whatever changed while the connection was gone was missed too: an
+    // install that ended meanwhile, which "Set up all" may be waiting for.
+    const offReconnect = onTransportReconnect(load)
     return () => {
       cancelled = true
+      offReconnect?.()
       unsubscribe()
     }
   }, [enabled, commit, upsert])

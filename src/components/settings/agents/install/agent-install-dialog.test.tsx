@@ -35,16 +35,27 @@ type Subscribe = (cb: (snapshot: ReadinessSnapshot) => void) => () => void
 
 const api = vi.hoisted(() => ({
   getAgentInstallPlan: vi.fn<GetPlan>(),
+  listAgentReadiness: vi.fn<() => Promise<ReadinessSnapshot[]>>(),
   applyReadinessFix: vi.fn<ApplyFix>(),
   cancelAgentInstall: vi.fn<Cancel>(),
   subscribeAgentReadiness: vi.fn<Subscribe>(),
 }))
+const link = vi.hoisted(() => ({ isBack: () => {} }))
 
 vi.mock("@/lib/api/agent-readiness", () => ({
   getAgentInstallPlan: api.getAgentInstallPlan,
+  listAgentReadiness: api.listAgentReadiness,
   applyReadinessFix: api.applyReadinessFix,
   cancelAgentInstall: api.cancelAgentInstall,
   subscribeAgentReadiness: api.subscribeAgentReadiness,
+}))
+
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  onTransportReconnect: (callback: () => void) => {
+    link.isBack = callback
+    return () => {}
+  },
 }))
 
 // Keep cn() real; only stub the clipboard write.
@@ -315,6 +326,41 @@ describe("AgentInstallDialog install", () => {
     ).toBeInTheDocument()
     await userEvent.click(button(dialog, "Done"))
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+
+  it("reads how it went on while the connection was gone", async () => {
+    api.applyReadinessFix.mockResolvedValue(installing(5))
+    renderDialog()
+    const dialog = await openedDialog()
+    // Nothing is being installed yet.
+    act(() => link.isBack())
+    expect(api.listAgentReadiness).not.toHaveBeenCalled()
+
+    await userEvent.click(button(dialog, "Install"))
+    await within(dialog).findByText("Installing… 5%")
+    api.listAgentReadiness.mockResolvedValue([ready("pi"), installing(60)])
+    act(() => link.isBack())
+    expect(
+      await within(dialog).findByText("Installing… 60%")
+    ).toBeInTheDocument()
+
+    // An event that comes before the answer is newer than it.
+    let answer: (list: ReadinessSnapshot[]) => void = () => {}
+    api.listAgentReadiness.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
+    act(() => link.isBack())
+    emit(installing(80))
+    await act(async () => answer([installing(70)]))
+    expect(within(dialog).getByText("Installing… 80%")).toBeInTheDocument()
+
+    api.listAgentReadiness.mockResolvedValue([ready("codex")])
+    act(() => link.isBack())
+    expect(
+      await within(dialog).findByText("Codex is installed.")
+    ).toBeInTheDocument()
   })
 
   it("keeps the install going when closed", async () => {

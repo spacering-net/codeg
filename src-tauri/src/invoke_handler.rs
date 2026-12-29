@@ -1167,6 +1167,7 @@ mod agent_auth {
         crate::commands::agent_auth::agent_auth_submit_code,
         crate::commands::agent_auth::agent_auth_cancel,
         crate::commands::agent_auth::agent_auth_sign_out,
+        crate::commands::agent_auth::agent_auth_flow,
     }
 }
 

@@ -62,6 +62,10 @@ vi.mock("@/lib/api/agent-readiness", () => ({
   getAgentInstallPlan: api.getAgentInstallPlan,
   chooseAgentBinary: api.chooseAgentBinary,
 }))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  onTransportReconnect: () => null,
+}))
 vi.mock("@/lib/api", () => ({
   openSettingsWindow: api.openSettingsWindow,
 }))

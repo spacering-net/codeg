@@ -36,6 +36,7 @@ pub fn routes() -> Router {
         .route("/agent_auth_submit_code", post(agent_auth_submit_code))
         .route("/agent_auth_cancel", post(agent_auth_cancel))
         .route("/agent_auth_sign_out", post(agent_auth_sign_out))
+        .route("/agent_auth_flow", post(agent_auth_flow))
 }
 
 /// Headers a reverse proxy adds when it passes a request on.
@@ -136,6 +137,13 @@ pub async fn agent_auth_sign_out(
     )
     .await
     .map(Json)
+}
+
+pub async fn agent_auth_flow(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<InstanceParams>,
+) -> Json<Option<SignInFlow>> {
+    Json(commands::agent_auth_flow_core(&state.sign_in, params.instance))
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ import type {
 } from "@/lib/agent-contract"
 import {
   cancelAgentSignIn,
+  getAgentSignIn,
   startAgentSignIn,
   submitAgentSignInCode,
   subscribeAgentSignIn,
@@ -42,12 +43,16 @@ vi.mock("@/lib/api/agent-auth", () => ({
   startAgentSignIn: vi.fn(),
   submitAgentSignInCode: vi.fn(),
   cancelAgentSignIn: vi.fn(),
+  getAgentSignIn: vi.fn(),
   subscribeAgentSignIn: vi.fn(),
 }))
 
 const platform = vi.hoisted(() => ({
   isDesktop: vi.fn(() => false),
   openUrl: vi.fn<(url: string) => Promise<void>>(async () => {}),
+  onTransportReconnect: vi.fn<(callback: () => void) => () => void>(
+    () => () => {}
+  ),
 }))
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),
@@ -128,6 +133,11 @@ function push(flow: SignInFlow) {
   act(() => {
     for (const listener of [...listeners]) listener(flow)
   })
+}
+
+/** The connection is back; whatever was pushed meanwhile was missed. */
+function reconnect() {
+  act(() => vi.mocked(platform.onTransportReconnect).mock.lastCall?.[0]())
 }
 
 function never<T>(): Promise<T> {
@@ -599,6 +609,84 @@ describe("AgentSignInDialog", () => {
     await started()
     const title = within(screen.getByRole("dialog")).getByText(/^title /)
     expect(title).toHaveTextContent('{"agent":"Work"}')
+  })
+})
+
+// What was pushed while a phone's page was suspended never reaches it.
+describe("AgentSignInDialog after the connection was gone", () => {
+  it("shows a sign-in that went through meanwhile as done", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(DEVICE))
+    vi.mocked(getAgentSignIn).mockResolvedValue({
+      instance: "codex",
+      phase: "succeeded",
+    })
+    const onSucceeded = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness onSucceeded={onSucceeded} />)
+    await screen.findByText("ABCD-1234")
+
+    reconnect()
+    expect(await screen.findByText("succeeded.title")).toBeInTheDocument()
+    expect(getAgentSignIn).toHaveBeenCalledWith("codex")
+    expect(onSucceeded).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole("button", { name: "done" }))
+    expect(cancelAgentSignIn).not.toHaveBeenCalled()
+  })
+
+  it("shows the code that came meanwhile, and one that is asked for again", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue({
+      instance: "claude_code",
+      phase: "starting",
+    })
+    vi.mocked(getAgentSignIn).mockResolvedValue(waiting(PASTE, "claude_code"))
+    render(<Harness instance="claude_code" />)
+    await started()
+    await act(async () => {})
+    reconnect()
+    expect(await screen.findByLabelText("pasteCode.label")).toBeInTheDocument()
+
+    push({ instance: "claude_code", phase: "verifying", interaction: PASTE })
+    vi.mocked(getAgentSignIn).mockResolvedValue({
+      ...waiting(PASTE, "claude_code"),
+      error: "That code didn't work",
+    })
+    reconnect()
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That code didn't work"
+    )
+  })
+
+  it("goes by an event that is newer than the answer", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(PASTE))
+    let answer: (flow: SignInFlow) => void = () => {}
+    vi.mocked(getAgentSignIn).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
+    render(<Harness />)
+    await screen.findByLabelText("pasteCode.label")
+    reconnect()
+    push({ instance: "codex", phase: "verifying", interaction: PASTE })
+    await act(async () => answer(waiting(PASTE)))
+    expect(screen.getByText("verifying")).toBeInTheDocument()
+  })
+
+  it("asks nothing before its own start is answered", async () => {
+    render(<Harness />)
+    await started()
+    reconnect()
+    expect(getAgentSignIn).not.toHaveBeenCalled()
+  })
+
+  it("is over when the backend no longer knows of it", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(DEVICE))
+    vi.mocked(getAgentSignIn).mockResolvedValue(null)
+    render(<Harness />)
+    await screen.findByText("ABCD-1234")
+    reconnect()
+    expect(await screen.findByText("cancelled.title")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "tryAgain" })).toBeEnabled()
   })
 })
 

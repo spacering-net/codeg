@@ -8,7 +8,8 @@
 //! [`SignInService`] keeps one flow per instance, `Starting → Waiting →
 //! Verifying → Succeeded | Failed | Cancelled` (the contract's
 //! `SignInFlow`), and publishes every change as `agent-sign-in-flow` through
-//! the `EventEmitter` (Tauri event and web broadcast). Starting an instance
+//! the `EventEmitter` (Tauri event and web broadcast); [`SignInService::flow`]
+//! says how it stands to a client that missed some. Starting an instance
 //! that has a flow running returns that flow, unless the user asks for
 //! another method ("Use a terminal instead", "Use a code instead"): the
 //! running one ends and the new one takes its place. There is never a second

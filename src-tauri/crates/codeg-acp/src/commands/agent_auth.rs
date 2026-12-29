@@ -1,9 +1,9 @@
-//! Signing a source in (start, hand over a pasted code, cancel) and out. Each
-//! command is a `_core` fn over the [`SignInService`], shared by its Tauri
-//! command (the desktop webview: a local client) and its web handler
-//! (`web::handlers::agent_auth`, which tells local from remote by the
-//! request); the frontend calls them through `src/lib/api/agent-auth.ts` and
-//! follows the `agent-sign-in-flow` event.
+//! Signing a source in (start, hand over a pasted code, cancel, how it
+//! stands) and out. Each command is a `_core` fn over the [`SignInService`],
+//! shared by its Tauri command (the desktop webview: a local client) and its
+//! web handler (`web::handlers::agent_auth`, which tells local from remote by
+//! the request); the frontend calls them through `src/lib/api/agent-auth.ts`
+//! and follows the `agent-sign-in-flow` event.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -73,6 +73,15 @@ pub fn agent_auth_cancel_core(
     Ok(())
 }
 
+/// How the sign-in stands, or how the last one ended, for a client that was
+/// away while it went on; `None` when this process knows of none.
+pub fn agent_auth_flow_core(
+    service: &SignInService,
+    instance: AgentInstanceId,
+) -> Option<SignInFlow> {
+    service.flow(&instance)
+}
+
 /// Sign a login out; the source stays. Only one with a folder of its own that
 /// no other source runs in: nothing else is signed out with it.
 #[codeg_macros::boxed_async]
@@ -140,6 +149,15 @@ pub async fn agent_auth_sign_out(
         instance,
     )
     .await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn agent_auth_flow(
+    service: tauri::State<'_, std::sync::Arc<SignInService>>,
+    instance: AgentInstanceId,
+) -> Result<Option<SignInFlow>, AppCommandError> {
+    Ok(agent_auth_flow_core(&service, instance))
 }
 
 #[cfg(test)]
