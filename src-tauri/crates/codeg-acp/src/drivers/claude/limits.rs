@@ -23,7 +23,8 @@ use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
-    CredentialBinding, Failure, FailureClass, LimitHit, LimitScope, RetryStatus, StopReason,
+    CredentialBinding, Failure, FailureClass, LimitHit, LimitKind, LimitScope, RetryStatus,
+    StopReason,
 };
 use codeg_protocol::models::agent::AgentType;
 use regex::Regex;
@@ -406,7 +407,8 @@ pub fn classify_error(
 }
 
 /// The usage-limit failure, when the error is one: a rejection seen during
-/// the turn, a catalog pattern, or the CLI's own limit texts.
+/// the turn, a catalog pattern, the CLI's own limit texts, or a balance that
+/// is used up.
 fn usage_limit(
     message: &str,
     lower: &str,
@@ -416,10 +418,11 @@ fn usage_limit(
     let pattern = crate::agents::catalog::record(AgentType::ClaudeCode)
         .and_then(|record| record.limit_pattern_for(message));
     let texts = usage_limit_text().is_match(message);
+    let no_balance = status == Some(402) || is_no_balance_text(lower);
     let rejected = cx
         .rejection
-        .filter(|_| status.is_none_or(|status| status == 429) || texts);
-    if pattern.is_none() && !texts && rejected.is_none() {
+        .filter(|_| !no_balance && (status.is_none_or(|status| status == 429) || texts));
+    if pattern.is_none() && !texts && !no_balance && rejected.is_none() {
         return None;
     }
     let model = cx.model.unwrap_or("");
@@ -438,6 +441,11 @@ fn usage_limit(
         hit.scope = LimitScope::Model {
             model_id: model.to_string(),
         };
+    }
+    // The balance is the account's, whichever model the turn ran on.
+    if no_balance {
+        hit.kind = LimitKind::Credits;
+        hit.scope = LimitScope::Account;
     }
     let mut failure = Failure::new(FailureClass::UsageLimit, display_limit_text(message));
     failure.native_code = Some(
@@ -477,6 +485,15 @@ fn usage_limit_text() -> &'static Regex {
         )
         .expect("the usage-limit pattern is valid")
     })
+}
+
+/// Anthropic's words for an API key without credit, and those of providers
+/// that are paid as one goes.
+fn is_no_balance_text(lower: &str) -> bool {
+    lower.contains("credit balance is too low")
+        || lower.contains("credit balance too low")
+        || lower.contains("insufficient balance")
+        || lower.contains("billing_error")
 }
 
 fn is_context_text(lower: &str) -> bool {
@@ -796,6 +813,32 @@ mod tests {
         assert_eq!(hit.scope, LimitScope::Account);
         assert_eq!(hit.provider, "anthropic");
         assert_eq!(hit.credential_binding.as_str(), "claude_code:fixture");
+    }
+
+    #[test]
+    fn a_balance_that_is_used_up_is_a_limit_of_the_account() {
+        for (status, text) in [
+            (Some(400), "Credit balance is too low"),
+            (None, "Credit balance is too low"),
+            (
+                Some(402),
+                "API Error: 402 {\"error\":{\"message\":\"Insufficient Balance\"}}",
+            ),
+            (Some(402), "API Error: 402 Payment required"),
+        ] {
+            let failure = failure(json!({
+                "is_error": true,
+                "terminal_reason": "api_error",
+                "api_error_status": status,
+                "result": text,
+            }));
+            assert_eq!(failure.class, FailureClass::UsageLimit, "{text}");
+            assert_eq!(failure.message, text);
+            assert_eq!(failure.reset_at, None, "{text}");
+            let hit = failure.limit.unwrap();
+            assert_eq!(hit.kind, LimitKind::Credits, "{text}");
+            assert_eq!(hit.scope, LimitScope::Account, "{text}");
+        }
     }
 
     #[test]
