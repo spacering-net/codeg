@@ -8013,9 +8013,16 @@ async fn a_round_the_agent_told_failed_as_its_reply_fails_the_dispatch() {
 }
 
 /// The owner writes into work that waits for its limit: the turn that stopped
-/// gives way, and what the next one ends with is the work's end.
+/// gives way, and what the next one ends with is the work's end. However the
+/// agent told the limit: as its turn's failure, or by refusing the prompt.
 #[tokio::test]
 async fn the_owners_message_is_the_next_turn_of_work_that_waits() {
+    for told in [("end_turn", Some("You've hit your limit")), ("rejected", None)] {
+        the_next_turn_after(told).await;
+    }
+}
+
+async fn the_next_turn_after((stop_reason, said): (&str, Option<&str>)) {
     use crate::db::service::conversation_stop_service::{self, NewStop, StopState};
 
     let (engine, tmp) = ready().await;
@@ -8051,17 +8058,17 @@ async fn the_owners_message_is_the_next_turn_of_work_that_waits() {
         connection_id: conn.into(),
         payload,
     };
-    let mut stopped = turn_complete("end_turn");
+    let mut stopped = turn_complete(stop_reason);
     if let AcpEvent::TurnComplete { failure, .. } = &mut stopped {
-        *failure = Some("You've hit your limit".into());
+        *failure = said.map(str::to_owned);
     }
     engine.on_event(&event(1, stopped)).await;
-    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Running);
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Running, "{stop_reason}");
 
     conversation_stop_service::clear(&engine.db.conn, conversation, None).await.unwrap();
     engine.on_event(&event(2, turn_complete("end_turn"))).await;
     let d = dispatch_state(&engine, id).await;
-    assert_eq!((d.state, d.error), (DispatchState::Completed, None));
+    assert_eq!((d.state, d.error), (DispatchState::Completed, None), "{stop_reason}");
 }
 
 #[tokio::test]

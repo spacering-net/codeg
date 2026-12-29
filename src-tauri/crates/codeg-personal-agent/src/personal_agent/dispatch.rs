@@ -28,8 +28,10 @@ use codeg_protocol::agent::Picked;
 use super::engine::{enum_str, settings_of, PersonalAgentEngine};
 use super::read_check::OrFailed;
 use super::DISPATCH_OWNER_LABEL;
+use crate::acp::lifecycle::turn_end_status;
 use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope, PromptInputBlock};
+use crate::db::entities::conversation::ConversationStatus;
 use crate::db::entities::folder::FolderKind;
 use crate::db::entities::personal_agent_dispatch::{self as dispatch_entity, DispatchMode, DispatchState};
 use crate::db::entities::personal_agent_item::{ItemKind, ItemStatus, WaitsFor};
@@ -2128,7 +2130,9 @@ impl PersonalAgentEngine {
                 let (slot, mut held) = super::guide::hold_slot(conn_id).await;
                 // It failed, and the work goes on: the round stays open for
                 // the turn that comes next, whose failure this isn't.
-                if failure.is_some() && self.goes_on_after(id, conn_id, env.seq).await {
+                let failed = turn_end_status(stop_reason, failure.as_deref())
+                    == Some(ConversationStatus::Cancelled);
+                if failed && self.goes_on_after(id, conn_id, env.seq).await {
                     set_round_failure(conn_id, None);
                     super::guide::release_slot(conn_id, &slot, &held).await;
                     return;

@@ -346,6 +346,7 @@ impl Played {
                 }
                 Out::Reply(reply) => panic!("nobody was asked: {reply:?}"),
                 Out::Declined { name } => panic!("{name} can be asked for"),
+                Out::Unattended { session, what } => panic!("{session} asked for {what}"),
             }
         }
     }
