@@ -156,8 +156,7 @@ export function StatusBarAgentUpdates() {
       : offered.length > 0
         ? tBar("available", { count: offered.length })
         : t("toasts.upgradedAll", { count: updates.length })
-  const label =
-    underWay > 0 ? t("list.state.upgrading") : speaks ? text : null
+  const label = underWay > 0 ? t("list.state.upgrading") : speaks ? text : null
 
   const onOpenChange = (next: boolean) => {
     if (next) forgetDone()

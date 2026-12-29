@@ -46,6 +46,7 @@ vi.mock("@/lib/platform", () => ({
 import {
   resetAgentAvailability,
   useAgentAvailability,
+  useAgentSnapshots,
   useNotInstalledAgents,
 } from "./use-agent-availability"
 
@@ -298,5 +299,19 @@ describe("useNotInstalledAgents", () => {
     expect(backend.stopped).not.toHaveBeenCalled()
     second.unmount()
     expect(backend.stopped).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("useAgentSnapshots", () => {
+  it("follows what is done to an agent while it is looked at again", async () => {
+    const upgrading = { type: "installing", upgrading: true } as const
+    backend.list.mockResolvedValue([{ ...ready("gemini"), install: upgrading }])
+    const { result } = renderHook(() => useAgentSnapshots())
+    await act(async () => {})
+    expect(result.current[0]?.install).toEqual(upgrading)
+
+    // Upgraded: what was found before stands until it was looked at.
+    act(() => backend.changed?.(readinessFor("gemini", "checking")))
+    expect(result.current).toEqual([ready("gemini")])
   })
 })
