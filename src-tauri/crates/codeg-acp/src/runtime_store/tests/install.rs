@@ -417,7 +417,7 @@ async fn a_codex_package_missing_a_helper_switches_nothing() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn pi_unwraps_its_archive_folder() {
+async fn pi_leaves_its_archive_folder_behind() {
     let (_dir, store) = new_store();
     let cli = Cli::Pi;
     let pi = script_body(&version_line(cli, "1.11.0"));
@@ -434,7 +434,16 @@ async fn pi_unwraps_its_archive_folder() {
             package,
         );
     let compat = TestCompat::tested("1.11.0");
-    let progress = no_progress();
+    // Nothing is moved before the commit: Windows can't while an antivirus
+    // looks at the new files, and only the commit waits for it.
+    let stayed = AtomicUsize::new(0);
+    let progress = |phase: InstallPhase| {
+        if phase == InstallPhase::Validating {
+            let staging = store.cli_dir(cli).join(&leftovers(&store, cli)[0]);
+            assert!(staging.join("unpacked").join("pi").join("pi").is_file());
+            stayed.fetch_add(1, Ordering::Relaxed);
+        }
+    };
     let ctx = InstallContext {
         fetch: &fetch,
         compat: &compat,
@@ -444,6 +453,7 @@ async fn pi_unwraps_its_archive_folder() {
         cancel: CancellationToken::new(),
     };
     let installed = store.install(cli, None, &ctx).await.unwrap();
+    assert_eq!(stayed.load(Ordering::Relaxed), 1);
     assert_eq!(
         installed.executable,
         store.cli_dir(cli).join("1.11.0").join("pi")

@@ -909,14 +909,13 @@ impl RuntimeStore {
         activation: &Activation,
         log: &mut InstallLog,
     ) -> Result<Installed, StoreError> {
-        let tree = staging.join(TREE_DIR);
-        let receipt = match source {
+        let (tree, receipt) = match source {
             Source::Download {
                 artifact,
                 signature,
             } => {
-                let entry = stage_download(cli, artifact, staging, &tree, ctx, log).await?;
-                Receipt {
+                let (tree, entry) = stage_download(cli, artifact, staging, ctx, log).await?;
+                let receipt = Receipt {
                     version: version.to_owned(),
                     entry,
                     sha256: artifact.sha256.clone(),
@@ -925,15 +924,17 @@ impl RuntimeStore {
                     platform: ctx.platform.as_label(),
                     signature: *signature,
                     installed_at: Utc::now(),
-                }
+                };
+                (tree, receipt)
             }
             Source::PiNpm {
                 spec,
                 lock_sha256,
                 ..
             } => {
+                let tree = staging.join(TREE_DIR);
                 let entry = stage_pi_npm(source, &tree, ctx, log).await?;
-                Receipt {
+                let receipt = Receipt {
                     version: version.to_owned(),
                     entry,
                     sha256: lock_sha256.clone(),
@@ -942,7 +943,8 @@ impl RuntimeStore {
                     platform: ctx.platform.as_label(),
                     signature: SignatureState::Unchecked,
                     installed_at: Utc::now(),
-                }
+                };
+                (tree, receipt)
             }
         };
         self.validate_and_commit(cli, &tree, receipt, ctx, activation)
@@ -1316,21 +1318,26 @@ async fn latest_release(
     }
 }
 
-/// Downloads and unpacks into `tree`; returns the entry.
+/// Downloads and unpacks in `staging`; returns the folder that is to become
+/// the version's, and the entry in it.
+///
+/// An unpacked package stays where it is until the commit, which waits for
+/// other programs ([`RuntimeStore::commit_patiently`]): an antivirus still
+/// looks at the new files, and Windows doesn't move a folder then.
 async fn stage_download(
     cli: Cli,
     artifact: &Artifact,
     staging: &Path,
-    tree: &Path,
     ctx: &InstallContext<'_>,
     log: &mut InstallLog,
-) -> Result<String, StoreError> {
+) -> Result<(PathBuf, String), StoreError> {
     if artifact.kind == ArtifactKind::Binary {
-        std::fs::create_dir_all(tree).map_err(|err| io(tree, err))?;
+        let tree = staging.join(TREE_DIR);
+        std::fs::create_dir_all(&tree).map_err(|err| io(&tree, err))?;
         let program = tree.join(&artifact.file_name);
         download_verified(artifact, &program, ctx, log).await?;
         set_executable(&program)?;
-        return Ok(artifact.file_name.clone());
+        return Ok((tree, artifact.file_name.clone()));
     }
     let downloads = staging.join(DOWNLOAD_DIR);
     std::fs::create_dir_all(&downloads).map_err(|err| io(&downloads, err))?;
@@ -1340,24 +1347,23 @@ async fn stage_download(
     let unpacked = staging.join(UNPACK_DIR);
     unpack(artifact.kind, archive, unpacked.clone()).await?;
     ctx.go_on()?;
-    let root = single_folder(&unpacked).unwrap_or(unpacked);
-    std::fs::rename(&root, tree).map_err(|err| io(tree, err))?;
+    let tree = single_folder(&unpacked).unwrap_or(unpacked);
     let _ = std::fs::remove_dir_all(&downloads);
-    // Links were checked while unpacking; again now that the tree may have
-    // been lifted out of its wrapper folder.
-    check_links(tree)?;
+    // Links were checked while unpacking; again now that the tree may leave
+    // its wrapper folder behind.
+    check_links(&tree)?;
     let entry = archive_entry(cli, ctx.platform);
-    let mut executables = required_members(cli, tree, ctx.platform);
+    let mut executables = required_members(cli, &tree, ctx.platform);
     executables.push(entry.clone());
     for member in &executables {
         // A regular file inside the tree, not a link: chmod and `--version`
         // follow links.
-        let path = contained_file(tree, member, false)
+        let path = contained_file(&tree, member, false)
             .map_err(|reason| StoreError::Unpack(format!("the package's {member}: {reason}")))?;
         set_executable(&path)?;
     }
     log.line(format!("unpacked {}", executables.join(", ")));
-    Ok(entry)
+    Ok((tree, entry))
 }
 
 /// The executable inside an unpacked package.

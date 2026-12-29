@@ -44,10 +44,13 @@ const STALE_STAGING: Duration = Duration::from_secs(24 * 60 * 60);
 /// sessions; a process of the other mode keeps running on such a version at
 /// most until it restarts, and a week covers that.
 const KEEP_INACTIVE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// How often and how far apart a folder is tried again that another program
-/// holds on to ([`held_open`]).
-const HELD_OPEN_TRIES: u32 = 10;
-const HELD_OPEN_WAIT: Duration = Duration::from_millis(100);
+/// The waits, in milliseconds, for another program that holds on to a new
+/// copy ([`held_open`]), twelve seconds in all: a scanner may take that long
+/// over a package's files, and giving up throws the download away.
+const COMMIT_WAITS: [u64; 10] = [100, 200, 400, 800, 1500, 1500, 1500, 2000, 2000, 2000];
+/// How often and how far apart a staging folder is tried to be deleted.
+const DISCARD_TRIES: u32 = 10;
+const DISCARD_WAIT: Duration = Duration::from_millis(100);
 /// Releases whose first-seen time is remembered.
 const FIRST_SEEN_LIMIT: usize = 16;
 /// Failed versions remembered.
@@ -959,7 +962,7 @@ impl RuntimeStore {
         activation: &Activation,
     ) -> Result<Committed, StoreError> {
         let mut placed = false;
-        for _ in 0..HELD_OPEN_TRIES {
+        for wait in COMMIT_WAITS {
             match self.commit(cli, tree, receipt, activation) {
                 Err(StoreError::Io { path, source }) if held_open(&source) => {
                     tracing::debug!(
@@ -970,7 +973,7 @@ impl RuntimeStore {
                     // Only switching to it was left: the copy the next try
                     // finds in place is this one.
                     placed |= !tree.exists();
-                    tokio::time::sleep(HELD_OPEN_WAIT).await;
+                    tokio::time::sleep(Duration::from_millis(wait)).await;
                 }
                 Ok(mut committed) => {
                     committed.already_present &= !placed;
@@ -1156,9 +1159,9 @@ fn held_open(err: &std::io::Error) -> bool {
 /// Deletes the staging folder of an install that ended. What is left after
 /// the last try, GC removes.
 pub(crate) async fn discard(staging: &Path) {
-    for _ in 0..HELD_OPEN_TRIES {
+    for _ in 0..DISCARD_TRIES {
         match std::fs::remove_dir_all(staging) {
-            Err(err) if held_open(&err) => tokio::time::sleep(HELD_OPEN_WAIT).await,
+            Err(err) if held_open(&err) => tokio::time::sleep(DISCARD_WAIT).await,
             _ => return,
         }
     }
