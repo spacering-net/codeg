@@ -502,30 +502,28 @@ mod unix {
     }
 
     #[test]
-    fn removing_a_login_takes_only_top_level_regular_files() {
+    fn removing_a_login_takes_only_regular_files_of_the_home() {
         let t = tree();
         let home = t.data_dir.join(AGENT_HOMES_DIR).join("codex@work");
         fs::create_dir_all(home.join("sub")).unwrap();
         fs::write(home.join("auth.json"), "{\"mine\":true}").unwrap();
         fs::write(home.join("sub/auth.json"), "{\"nested\":true}").unwrap();
+        fs::write(home.join("sub/other.json"), "kept").unwrap();
         fs::write(home.join("notes.txt"), "kept").unwrap();
         let other = t.data_dir.join(AGENT_HOMES_DIR).join("codex@other");
         fs::create_dir_all(&other).unwrap();
         symlink(t.base.join("auth.json"), other.join("auth.json")).unwrap();
         fs::create_dir_all(other.join(".credentials.json")).unwrap();
+        symlink(home.join("sub"), other.join("sub")).unwrap();
         let files = vec![
             "auth.json".to_owned(),
             ".credentials.json".to_owned(),
             "../escape".to_owned(),
             "sub/auth.json".to_owned(),
+            "sub/../notes.txt".to_owned(),
         ];
 
-        assert_eq!(remove_login(&home, &files).unwrap(), [home.join("auth.json")]);
-        assert!(!exists(&home.join("auth.json")));
-        assert!(home.join("sub/auth.json").is_file(), "never below the top");
-        assert!(home.join("notes.txt").is_file());
-
-        // A link and a directory are left; the link's target too.
+        // A link and a directory are left; what the link leads to as well.
         assert!(remove_login(&other, &files).unwrap().is_empty());
         assert!(fs::symlink_metadata(other.join("auth.json"))
             .unwrap()
@@ -536,6 +534,15 @@ mod unix {
             fs::read_to_string(t.base.join("auth.json")).unwrap(),
             "{\"base\":true}"
         );
+
+        assert_eq!(
+            remove_login(&home, &files).unwrap(),
+            [home.join("auth.json"), home.join("sub/auth.json")]
+        );
+        assert!(!exists(&home.join("auth.json")));
+        assert!(!exists(&home.join("sub/auth.json")));
+        assert!(home.join("sub/other.json").is_file());
+        assert!(home.join("notes.txt").is_file());
     }
 
     #[test]

@@ -22,6 +22,7 @@ use sea_orm::{
     IntoActiveModel, QueryFilter, QueryOrder, Set,
 };
 
+use crate::agents::resolver::is_routing_var;
 use crate::db::begin_write;
 use crate::db::entities::{agent_instance, agent_setting, model_provider};
 use crate::db::error::DbError;
@@ -1091,16 +1092,21 @@ pub async fn reorder_in<C: ConnectionTrait>(
 }
 
 /// Remove a source in the database: tombstone it (`removed_at`), turned off
-/// and never picked. The row, its home and its id stay. `true` when this call
-/// did it, `false` when it already was. No file is touched, and nothing is
-/// refused here for a source others share with: that is the caller's to
-/// decide (`agents::shadow_home`).
+/// and never picked. The row, its home and its id stay, a key of its own
+/// doesn't. `true` when this call did it, `false` when it already was. No file
+/// is touched, and nothing is refused here for a source others share with: that
+/// is the caller's to decide (`agents::shadow_home`).
 pub async fn tombstone<C: ConnectionTrait>(
     conn: &C,
     id: &AgentInstanceId,
 ) -> Result<bool, DbError> {
+    let Some(row) = get_row(conn, id).await? else {
+        return Err(DbError::NotFound(format!("source {id}")));
+    };
+    let env = row.env_json.map(|raw| without_key(id.kind(), &raw));
     let now = Utc::now();
     let done = agent_instance::Entity::update_many()
+        .col_expr(agent_instance::Column::EnvJson, Expr::value(env))
         .col_expr(agent_instance::Column::RemovedAt, Expr::value(now))
         .col_expr(agent_instance::Column::Enabled, Expr::value(false))
         .col_expr(agent_instance::Column::AutoUse, Expr::value(false))
@@ -1109,13 +1115,16 @@ pub async fn tombstone<C: ConnectionTrait>(
         .filter(agent_instance::Column::RemovedAt.is_null())
         .exec(conn)
         .await?;
-    if done.rows_affected > 0 {
-        return Ok(true);
-    }
-    match get_row(conn, id).await? {
-        Some(_) => Ok(false),
-        None => Err(DbError::NotFound(format!("source {id}"))),
-    }
+    Ok(done.rows_affected > 0)
+}
+
+/// `env`, the stored one of a source of `kind`, without what says what it runs
+/// on. The rest (where its files are) is what its conversations are read by.
+/// Never none: that is a source without a key.
+fn without_key(kind: AgentType, env: &str) -> String {
+    let mut vars: BTreeMap<String, String> = serde_json::from_str(env).unwrap_or_default();
+    vars.retain(|name, _| !is_routing_var(kind, name, cfg!(windows)));
+    serde_json::json!(vars).to_string()
 }
 
 /// How `kind`'s sources are picked; the defaults until the user says
@@ -1573,6 +1582,24 @@ mod tests {
                 Err(DbError::NotFound(_))
             ));
         }
+    }
+
+    /// Nothing runs on it any more, and the database goes into every backup.
+    #[tokio::test]
+    async fn a_tombstone_keeps_no_key() {
+        let db = db_with(&[AgentType::Grok]).await;
+        let env = [
+            ("XAI_API_KEY", "xai-test-1"),
+            ("GROK_XAI_API_BASE_URL", "https://gw.example/v1"),
+            ("GROK_HOME", "/work/grok"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        create(&db.conn, NewInstance::key(AgentType::Grok, "key", env.into()))
+            .await
+            .expect("created");
+        tombstone(&db.conn, &id("grok@key")).await.expect("deleted");
+        let row = get_row(&db.conn, &id("grok@key")).await.unwrap().unwrap();
+        assert_eq!(row.env_json.as_deref(), Some(r#"{"GROK_HOME":"/work/grok"}"#));
     }
 
     #[tokio::test]

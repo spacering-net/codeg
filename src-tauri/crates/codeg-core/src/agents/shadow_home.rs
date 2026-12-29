@@ -642,28 +642,43 @@ pub fn managed_home(dir: &Path, data_dir: &Path) -> bool {
     fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir())
 }
 
-/// Remove a deleted account's sign-in from its home: each of `login_files`
-/// (names at the top of `home`, the catalog's `login_files`) that is a
-/// regular file. A link, a directory or anything below the top is left as
-/// it is: nothing is followed or walked. Returns what was removed. The
-/// caller checks [`managed_home`] first.
-pub fn remove_login(home: &Path, login_files: &[String]) -> Result<Vec<PathBuf>, ShadowError> {
+/// Remove a deleted account's sign-in from its home: each of `files` (paths
+/// below `home` with `/`, the catalog's `login_files` and `secret_files`) that
+/// is a regular file. A link, a directory and whatever is behind a link are
+/// left as they are: nothing is followed or walked. Returns what was removed.
+/// The caller checks [`managed_home`] first.
+pub fn remove_login<'a>(
+    home: &Path,
+    files: impl IntoIterator<Item = &'a String>,
+) -> Result<Vec<PathBuf>, ShadowError> {
     let mut removed = Vec::new();
-    for name in login_files {
-        let plain = !name.is_empty()
-            && !name.contains(['/', '\\'])
-            && name != "."
-            && name != "..";
-        if !plain {
+    for file in files {
+        let Some(path) = below(home, file)? else {
             continue;
-        }
-        let path = home.join(name);
+        };
         if matches!(state_of(&path)?, State::Real { file: true, .. }) {
             fs::remove_file(&path).map_err(io_at(&path))?;
             removed.push(path);
         }
     }
     Ok(removed)
+}
+
+/// Where `file`, a path with `/`, is below `home`; `None` when it would lead
+/// out of it or through a link.
+fn below(home: &Path, file: &str) -> Result<Option<PathBuf>, ShadowError> {
+    let mut path = home.to_path_buf();
+    let mut parts = file.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if matches!(part, "" | "." | "..") || part.contains('\\') {
+            return Ok(None);
+        }
+        path.push(part);
+        if parts.peek().is_some() && !matches!(state_of(&path)?, State::Real { dir: true, .. }) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(path))
 }
 
 /// Move a home Codeg made into the trash in one rename, nothing in it read

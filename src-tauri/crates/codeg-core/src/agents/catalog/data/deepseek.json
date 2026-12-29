@@ -34,5 +34,6 @@
     "instructions",
     "mcp",
     "advanced"
-  ]
+  ],
+  "secret_files": [".credentials.yaml"]
 }

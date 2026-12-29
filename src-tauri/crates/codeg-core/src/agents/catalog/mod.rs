@@ -201,10 +201,16 @@ pub struct AgentRecord {
     /// The files of an account's sign-in, at the top of its first home root
     /// (Codex `auth.json`, Claude `.credentials.json`): what deleting an
     /// account removes from a home Codeg made for it
-    /// (`agents::shadow_home::remove_login`). Plain names only; a kind that
-    /// lists none keeps its login with the home.
+    /// (`agents::shadow_home::remove_login`), and what signs an account out.
+    /// Plain names only.
     #[serde(default)]
     pub login_files: Vec<String>,
+    /// The files below that root where a kind Codeg can't sign out keeps its
+    /// sign-in and the keys it was given, as paths with `/`: they go from a
+    /// home Codeg made as `login_files` do. A kind that lists neither keeps
+    /// them somewhere else, or nobody knows where.
+    #[serde(default)]
+    pub secret_files: Vec<String>,
     /// `limit_patterns`, compiled, in the same order.
     #[serde(skip)]
     limit_matchers: Vec<Regex>,

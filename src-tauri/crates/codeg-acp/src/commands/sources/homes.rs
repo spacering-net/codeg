@@ -292,10 +292,11 @@ pub(super) fn discard(
 }
 
 fn remove_login(id: &AgentInstanceId, home: &Path) -> Result<(), AppCommandError> {
-    let login_files = catalog::record(id.kind())
-        .map(|record| record.login_files.as_slice())
-        .unwrap_or_default();
-    shadow_home::remove_login(home, login_files)
+    let Some(record) = catalog::record(id.kind()) else {
+        return Ok(());
+    };
+    let files = record.login_files.iter().chain(&record.secret_files);
+    shadow_home::remove_login(home, files)
         .map(drop)
         .map_err(shadow_error)
 }

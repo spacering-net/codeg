@@ -796,6 +796,15 @@ fn the_codex_shadow_layout_never_shares_the_login() {
         assert_eq!(kind_record(kind).login_files, strings(&[login]), "{kind:?}");
     }
     for record in all() {
+        assert!(
+            record.login_files.is_empty() || record.secret_files.is_empty(),
+            "{:?}",
+            record.kind
+        );
+        for file in &record.secret_files {
+            let plain = |part: &str| !matches!(part, "" | "." | "..") && !part.contains('\\');
+            assert!(file.split('/').all(plain), "{:?}: {file}", record.kind);
+        }
         for file in &record.login_files {
             assert!(
                 !file.is_empty() && !file.contains(['/', '\\']) && file != "..",

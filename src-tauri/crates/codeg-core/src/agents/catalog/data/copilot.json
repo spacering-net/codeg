@@ -40,5 +40,6 @@
     ["https://agentclientprotocol.com/protocol/session-modes#plan", "ask"],
     ["https://agentclientprotocol.com/protocol/session-modes#autopilot", "full"]
   ],
-  "full_access_option": "allow_all"
+  "full_access_option": "allow_all",
+  "secret_files": ["config.json"]
 }

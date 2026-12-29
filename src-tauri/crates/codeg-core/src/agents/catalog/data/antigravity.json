@@ -43,5 +43,6 @@
     "instructions",
     "mcp",
     "advanced"
-  ]
+  ],
+  "secret_files": ["antigravity-cli/antigravity-oauth-token"]
 }

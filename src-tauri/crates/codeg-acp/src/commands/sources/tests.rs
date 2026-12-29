@@ -1394,6 +1394,31 @@ async fn an_unreferenced_folder_goes_to_the_trash() {
     assert!(moved.join("sessions").join("rollout.jsonl").is_file());
 }
 
+/// The sign-in of an agent Codeg can't sign out goes too, wherever in the
+/// folder that agent keeps it.
+#[tokio::test]
+async fn a_folder_in_the_trash_has_no_sign_in_of_any_agent() {
+    for (kind, secret) in [
+        (AgentType::Grok, "auth.json"),
+        (AgentType::Gemini, ".gemini/oauth_creds.json"),
+        (AgentType::KimiCode, "credentials/kimi-code.json"),
+    ] {
+        let f = Fixture::new(&[kind]).await;
+        let raw = format!("{}@work", kind.as_wire());
+        let file = f.login(&raw).await.join(secret);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "token").unwrap();
+        assert!(!f.impact(&raw).await.can_sign_out, "{raw}");
+
+        f.remove(&raw).await;
+        let names = f.trashed();
+        assert_eq!(names.len(), 1, "{names:?}");
+        let moved = shadow_home::trash_dir(&f.data_dir).join(&names[0]);
+        assert!(moved.join("config.toml").is_file(), "{raw}");
+        assert!(!moved.join(secret).exists(), "{raw}");
+    }
+}
+
 /// What the page says after the upgrade tells of the list as it was.
 #[tokio::test]
 async fn the_note_after_the_upgrade_goes_with_the_first_one_removed() {

@@ -41,5 +41,9 @@
     ["plan", "ask"],
     ["autoEdit", "edits"],
     ["yolo", "full"]
+  ],
+  "secret_files": [
+    ".gemini/oauth_creds.json",
+    ".gemini/gemini-credentials.json"
   ]
 }

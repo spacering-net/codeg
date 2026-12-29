@@ -32,5 +32,6 @@
     "instructions",
     "mcp",
     "advanced"
-  ]
+  ],
+  "secret_files": ["settings/providers.json", "secrets.json"]
 }

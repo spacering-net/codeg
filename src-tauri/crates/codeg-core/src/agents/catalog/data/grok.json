@@ -35,5 +35,6 @@
     "instructions",
     "mcp",
     "advanced"
-  ]
+  ],
+  "secret_files": ["auth.json"]
 }
