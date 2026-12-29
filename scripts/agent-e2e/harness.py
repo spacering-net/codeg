@@ -290,9 +290,13 @@ class Run:
 
     def asked_since(self, mark):
         """The model's requests after the first `mark` of the log; lists of
-        models aren't any, nor are predictions of the next message, which come
-        when a turn is over."""
-        return [x for x in self.llm_log()[mark:] if x.get("api") and x.get("kind") != "NEXT"]
+        models aren't any, nor are predictions of the next message and titles
+        of conversations, which come when a turn is over."""
+        aside = ("NEXT", '{"title":"e2e"}')
+        return [
+            x for x in self.llm_log()[mark:]
+            if x.get("api") and x.get("kind") not in aside and x.get("arg") not in aside
+        ]
 
     # --- setting up ---------------------------------------------------------
 

@@ -662,14 +662,15 @@ async fn a_folder_another_source_runs_in_is_no_home_for_a_login() {
         let f = Fixture::new(&[kind]).await;
         let made = f.login(&format!("{}@work", kind.as_wire())).await;
         let own = f.own_home(kind);
-        let mut taken = vec![own.clone(), own.join("."), made.join(".")];
         #[cfg(unix)]
-        {
+        let other_name = {
             let link = f.tmp.path().join("link");
             std::os::unix::fs::symlink(&made, &link).unwrap();
-            taken.push(link);
-        }
-        for dir in taken {
+            link
+        };
+        #[cfg(not(unix))]
+        let other_name = made.clone();
+        for dir in [own.clone(), own.join("."), made.join("."), other_name] {
             let login = json!({ "kind": kind, "homeDir": dir });
             let error = f.add_login(login).await.unwrap_err();
             assert!(refused_as(&error, AppErrorCode::AlreadyExists), "{error:?}");

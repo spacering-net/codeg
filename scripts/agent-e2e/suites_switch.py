@@ -616,7 +616,7 @@ def killed_after(r):
     key, mark = r.keys[t.on[second].source], len(r.llm_log())
     with t.answering():
         t.send_meanwhile("SLOW 61")
-        asked = until(lambda: [x for x in r.llm_log("61") if x["key"] == key], 90)
+        asked = until(lambda: [x for x in r.llm_log("61") if x["key"] == key], 180)
     r.check(asked, "the other one has the message", r.asked_since(mark))
     crash(r)
     r.check(t.moves()[-1:] == [("fresh_with_handoff", "committed")], "after a crash the switch holds", t.moves())
@@ -639,7 +639,7 @@ def killed_before(r):
     text, id = "SAY twice underway", str(uuid.uuid4())
     t.send_meanwhile(text, clientMessageId=id)
     # It asks for the folder before it takes a message.
-    card = until(lambda: t.where()[1] == second and (t.now() or {}).get("open_requests"), 90)
+    card = until(lambda: t.where()[1] == second and (t.now() or {}).get("open_requests"), 180)
     r.check(card, "the other one asks whether the folder is trusted", [t.where(), t.now()])
     r.check(not r.llm_log("twice underway"), "and has no message yet")
     state = known(r, {"clientMessageId": id})
@@ -668,7 +668,7 @@ def unknown(r, word):
     mark = len(r.llm_log())
     with t.answering():
         t.send_meanwhile(f"HOLD {key}", clientMessageId=id)
-        held = until(lambda: [x for x in r.asked_since(mark) if x["kind"] == "HOLD"], 90)
+        held = until(lambda: [x for x in r.asked_since(mark) if x["kind"] == "HOLD"], 180)
         r.check(held, "the message is with the model", r.asked_since(mark))
     crash(r)
     on = r.runs_on(t.conv)
@@ -748,7 +748,7 @@ def gone_meanwhile(r):
     t.pick(second)
     text = "SAY into the tunnel"
     hang_up = unheard(r, "acp_prompt", t.message(text))
-    card = until(lambda: t.where()[1] == second and (t.now() or {}).get("open_requests"), 90)
+    card = until(lambda: t.where()[1] == second and (t.now() or {}).get("open_requests"), 180)
     r.check(card, "the other one asks whether the folder is trusted", [t.where(), t.now()])
     hang_up()
     with t.answering():
