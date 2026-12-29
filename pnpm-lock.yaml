@@ -60,8 +60,8 @@ importers:
         specifier: ^1.2.2
         version: 1.2.3(@types/react@19.2.13)(react@19.2.4)
       '@streamdown/cjk':
-        specifier: ^1.0.5
-        version: 1.0.5(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.2)(react@19.2.4)(unified@11.0.5)
+        specifier: ^1.0.7
+        version: 1.0.7(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.2)(react@19.2.4)(unified@11.0.5)
       '@streamdown/math':
         specifier: ^1.0.4
         version: 1.0.4(react@19.2.4)
@@ -2437,8 +2437,8 @@ packages:
   '@standard-schema/utils@0.3.0':
     resolution: {integrity: sha512-e7Mew686owMaPJVNNLs55PUvgz371nKgwsc4vxE49zsODpJEnxgxRo2y/OKrqueavXgZNMDVj3DdHFlaSAeU8g==}
 
-  '@streamdown/cjk@1.0.5':
-    resolution: {integrity: sha512-ScrHOYy0uO3ry34mRsW6sfBOJz0j8evoj72c0W2rscFiALEJQMXwyKYMeajkk1fUl7oemVGNThf3nrSL8OFBSg==}
+  '@streamdown/cjk@1.0.7':
+    resolution: {integrity: sha512-nw9kWYxbhoFGxscFpVmKQPXg52m7XPcenVDDEwZrdhBM+paNhhJpxfb0Ntns+vX+zkweClqF6aPRlwKQjDPuZw==}
     peerDependencies:
       react: ^18.0.0 || ^19.0.0
 
@@ -9017,7 +9017,7 @@ snapshots:
 
   '@standard-schema/utils@0.3.0': {}
 
-  '@streamdown/cjk@1.0.5(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.2)(react@19.2.4)(unified@11.0.5)':
+  '@streamdown/cjk@1.0.7(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.2)(react@19.2.4)(unified@11.0.5)':
     dependencies:
       mdast-util-gfm-autolink-literal: 2.1.2
       react: 19.2.4
