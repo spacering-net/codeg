@@ -3,6 +3,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -13,6 +14,10 @@ import type { ReactNode } from "react"
 import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import {
+  discardTexts,
+  useUnsavedText,
+} from "@/components/settings/agents/page/text-drafts"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
 import {
@@ -247,6 +252,7 @@ const paragraph = (text: string) => (_: string, element: Element | null) =>
 
 beforeEach(() => {
   resetSourcesForTest()
+  discardTexts()
   vi.clearAllMocks()
   push = null
   serve(claude([WORK, HOME, ZHIPU]))
@@ -757,6 +763,65 @@ describe("the details", () => {
       env: { TOKEN: "••••9f3e", A: "1" },
     })
   })
+
+  it("keeps what is typed when they are closed, until it is saved", async () => {
+    const unsaved = () =>
+      renderHook(() => useUnsavedText("claude_code")).result.current
+    const key = source("claude_code@key", { name: "Key", by_key: true })
+    serve(claude([key, HOME], { add: { key: { env: "VENDOR_KEY" } } }))
+    vi.mocked(getSourceEnv).mockResolvedValue({ VENDOR_KEY: "••••9f3e" })
+    show()
+    await open("Key")
+    const field = () => screen.getByLabelText(/^API key/)
+    await waitFor(() => expect(field()).toBeEnabled())
+    fireEvent.change(field(), { target: { value: "sk-new" } })
+    const name = screen.getByLabelText("Name")
+    fireEvent.change(name, { target: { value: "Office" } })
+    await open("Key")
+    expect(screen.queryByLabelText("Name")).toBeNull()
+    expect(unsaved()).toBe(true)
+
+    await open("Key")
+    expect(screen.getByLabelText("Name")).toHaveValue("Office")
+    fireEvent.keyDown(screen.getByLabelText("Name"), { key: "Enter" })
+    await waitFor(() => expect(screen.getByLabelText("Name")).toBeEnabled())
+    expect(field()).toHaveValue("sk-new")
+    expect(unsaved()).toBe(true)
+    fireEvent.click(await screen.findByRole("button", { name: "Save" }))
+    expect(updateSource).toHaveBeenLastCalledWith(key.id, {
+      env: { VENDOR_KEY: "sk-new" },
+    })
+    await waitFor(() => expect(unsaved()).toBe(false))
+  })
+
+  it("shows variables typed before, and never saves them before the read", async () => {
+    const env = () => screen.findByLabelText("Environment variables")
+    vi.mocked(getSourceEnv).mockResolvedValue({ TOKEN: "••••9f3e" })
+    show()
+    await open("Work")
+    fireEvent.click(screen.getByRole("button", { name: "Advanced" }))
+    const field = await env()
+    await waitFor(() => expect(field).toHaveValue("TOKEN=••••9f3e"))
+    fireEvent.change(field, { target: { value: "TOKEN=••••9f3e\nA=1" } })
+    await open("Work")
+
+    let read: (env: Record<string, string>) => void = () => {}
+    vi.mocked(getSourceEnv).mockReturnValue(
+      new Promise((resolve) => {
+        read = resolve
+      })
+    )
+    await open("Work")
+    expect(await env()).toHaveValue("TOKEN=••••9f3e\nA=1")
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull()
+    // Another one was added meanwhile: saving would take it away.
+    await act(async () => read({ TOKEN: "••••9f3e", B: "2" }))
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled()
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load the new content" })
+    )
+    expect(await env()).toHaveValue("TOKEN=••••9f3e\nB=2")
+  })
 })
 
 describe("using one in the terminal too", () => {
@@ -934,6 +999,22 @@ describe("removing one", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
     expect(removeSource).toHaveBeenCalledWith(WORK.id, true)
     await waitFor(async () => expect(await rows()).toEqual([HOME.id, ZHIPU.id]))
+  })
+
+  it("takes what was typed for it along", async () => {
+    show()
+    await open("Work")
+    const name = screen.getByLabelText("Name")
+    fireEvent.change(name, { target: { value: "Office" } })
+    const unsaved = () =>
+      renderHook(() => useUnsavedText("claude_code")).result.current
+    expect(unsaved()).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }))
+    const dialog = within(await screen.findByRole("alertdialog"))
+    const remove = dialog.getByRole("button", { name: "Remove" })
+    await waitFor(() => expect(remove).toBeEnabled())
+    fireEvent.click(remove)
+    await waitFor(() => expect(unsaved()).toBe(false))
   })
 
   it("says that the same settings of the terminal leave the list with it", async () => {

@@ -42,7 +42,7 @@ import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 import { AddSourceDialog, type AddStart } from "./add-source-dialog"
 import { ChangeKeyDialog } from "./change-key-dialog"
 import { RemoveSourceDialog } from "./remove-source-dialog"
-import { SourceDetail } from "./source-detail"
+import { discardSourceTexts, SourceDetail } from "./source-detail"
 import { mainModelOf } from "./source-models"
 import { SourceRules } from "./source-rules"
 import {
@@ -552,6 +552,7 @@ function SourcesHolder({
             setRemoving((held) => (held ? { ...held, open } : held))
           }
           onRemoved={(id) => {
+            discardSourceTexts(kind, id)
             if (selectedId === id) select(null)
             void refreshSources(kind)
             if (removing) {

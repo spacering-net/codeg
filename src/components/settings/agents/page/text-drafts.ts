@@ -39,12 +39,17 @@ function setText(
   })
 }
 
-/** Drops what was typed for an agent, or for all of them. */
-export function discardTexts(agentType?: AgentType): void {
+/** Drops what was typed for an agent, or for all of them; with `prefix` only
+ *  the agent's fields that begin so. */
+export function discardTexts(agentType?: AgentType, prefix = ""): void {
   useTextDrafts.setState(({ texts }) => {
     if (agentType === undefined) return { texts: {} }
+    const kept = Object.entries(texts[agentType] ?? {}).filter(
+      ([field]) => !field.startsWith(prefix)
+    )
     const next = { ...texts }
-    delete next[agentType]
+    if (kept.length === 0) delete next[agentType]
+    else next[agentType] = Object.fromEntries(kept)
     return { texts: next }
   })
 }

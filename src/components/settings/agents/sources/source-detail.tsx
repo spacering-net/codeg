@@ -12,6 +12,12 @@ import {
 import { useTranslations } from "next-intl"
 
 import { SourceColorPicker } from "@/components/agents/source-picker"
+import { OutdatedNotice } from "@/components/settings/agents/page/save-row"
+import {
+  discardTexts,
+  useFormDraft,
+  useTextDraft,
+} from "@/components/settings/agents/page/text-drafts"
 import { SettingRow } from "@/components/shared/setting-card"
 import { Button } from "@/components/ui/button"
 import {
@@ -23,6 +29,7 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { WindowBar } from "@/components/usage-limits/usage-limit-card"
 import type {
+  AgentInstanceId,
   AuthState,
   FoundIn,
   KeyForm,
@@ -50,6 +57,19 @@ import type { OtherWay } from "./sources-parts"
 
 /** The longest name a source can have, as the backend counts it. */
 const MAX_NAME_CHARS = 64
+
+/** What is typed for a source is held with the agent's other texts, by these
+ *  names: closing its details takes nothing with it. */
+const draftOf = (id: AgentInstanceId, field: "name" | "key" | "env" | "") =>
+  `source:${id}:${field}`
+
+/** Drops what was typed for a source that is gone. */
+export function discardSourceTexts(
+  kind: KindSources["kind"],
+  id: AgentInstanceId
+): void {
+  discardTexts(kind, draftOf(id, ""))
+}
 
 export interface SourceDetailProps {
   item: SourceItem
@@ -96,7 +116,13 @@ export function SourceDetail(props: SourceDetailProps) {
           {t("ownNote")}
         </p>
       ) : null}
-      <NameRow source={source} agent={agent} busy={busy} onUpdate={onUpdate} />
+      <NameRow
+        kind={kind}
+        source={source}
+        agent={agent}
+        busy={busy}
+        onUpdate={onUpdate}
+      />
       <SettingRow
         title={<span id={colorId}>{t("color")}</span>}
         control={
@@ -126,6 +152,7 @@ export function SourceDetail(props: SourceDetailProps) {
       ) : null}
       {vendorKey ? (
         <VendorKeyRow
+          kind={kind}
           source={source}
           form={vendorKey}
           busy={busy}
@@ -195,7 +222,7 @@ export function SourceDetail(props: SourceDetailProps) {
       ) : null}
 
       {source.source_type === "login" && !vendorKey ? (
-        <Advanced source={source} busy={busy} onUpdate={onUpdate} />
+        <Advanced kind={kind} source={source} busy={busy} onUpdate={onUpdate} />
       ) : null}
       <Actions {...props} />
     </div>
@@ -203,10 +230,12 @@ export function SourceDetail(props: SourceDetailProps) {
 }
 
 type RowProps = Pick<SourceDetailProps, "busy" | "onUpdate"> & {
+  kind: KindSources["kind"]
   source: SourceSummary
 }
 
 function NameRow({
+  kind,
   source,
   agent,
   busy,
@@ -215,15 +244,14 @@ function NameRow({
   const t = useTranslations("SourceSettings.detail")
   const tLabel = useTranslations("Sources.label")
   const id = useId()
-  // `null`: as saved.
-  const [typed, setTyped] = useState<string | null>(null)
-  const saved = source.name ?? ""
-  const name = typed ?? saved
-  const changed = name.trim() !== saved
+  const stored = source.name ?? ""
+  const draft = useTextDraft(kind, draftOf(source.id, "name"), stored)
+  const name = draft.text
+  const changed = name.trim() !== stored
   const save = () => {
     if (busy || !changed) return
     void onUpdate({ name: name.trim() }).then((done) => {
-      if (done) setTyped(null)
+      if (done) draft.saved(name)
     })
   }
   return (
@@ -244,7 +272,11 @@ function NameRow({
             )}
             disabled={busy}
             className="h-8 min-w-0 flex-1 bg-background"
-            onChange={(event) => setTyped(event.target.value)}
+            onChange={(event) => draft.setText(event.target.value)}
+            // Only spaces around it: nothing to save, or to ask about.
+            onBlur={() => {
+              if (!changed) draft.discard()
+            }}
             onKeyDown={(event) => {
               if (event.key !== "Enter" || event.nativeEvent.isComposing) return
               event.preventDefault()
@@ -433,6 +465,7 @@ function useSourceEnv(id: SourceSummary["id"]) {
 
 /** The key of the agent's vendor, with what goes with it. */
 function VendorKeyRow({
+  kind,
   source,
   form,
   busy,
@@ -440,13 +473,17 @@ function VendorKeyRow({
 }: RowProps & { form: KeyForm }) {
   const t = useTranslations("SourceSettings.detail")
   const { env, error, reload } = useSourceEnv(source.id)
-  // What was typed; the rest is as saved.
-  const [typed, setTyped] = useState<Record<string, string>>({})
   const saved = env ?? {}
-  const extra = Object.fromEntries(
-    (form.extra ?? []).map((name) => [name, saved[name] ?? ""])
+  // The key's field is empty until another one is typed.
+  const draft = useFormDraft<Record<string, string>>(
+    kind,
+    draftOf(source.id, "key"),
+    Object.fromEntries([
+      [form.env, ""],
+      ...(form.extra ?? []).map((name) => [name, saved[name] ?? ""]),
+    ])
   )
-  const values = { ...extra, ...typed }
+  const values = draft.value
   const next = filledIn({
     ...saved,
     ...values,
@@ -456,7 +493,7 @@ function VendorKeyRow({
   const save = () =>
     void onUpdate({ env: next }).then((done) => {
       if (!done) return
-      setTyped({})
+      draft.saved(draft.text)
       reload()
     })
   return (
@@ -466,7 +503,7 @@ function VendorKeyRow({
         values={values}
         storedKey={saved[form.env]}
         disabled={busy || env === null}
-        onChange={setTyped}
+        onChange={draft.change}
       />
       {error ? <LoadError>{t("envLoadFailed", { error })}</LoadError> : null}
       {changed ? (
@@ -489,10 +526,12 @@ function LoadError({ children }: { children: string }) {
 }
 
 /** What few need of a login: its folder, its variables, its id. */
-function Advanced({ source, busy, onUpdate }: RowProps) {
+function Advanced({ kind, source, busy, onUpdate }: RowProps) {
   const t = useTranslations("SourceSettings.detail")
+  // Variables typed before are shown, not hidden in it.
+  const { dirty } = useTextDraft(kind, draftOf(source.id, "env"), "")
   return (
-    <Collapsible>
+    <Collapsible defaultOpen={dirty}>
       <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-1.5 p-3 text-sm font-medium outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
         {t("advanced")}
         <ChevronRight
@@ -508,7 +547,7 @@ function Advanced({ source, busy, onUpdate }: RowProps) {
           />
         ) : null}
         <SettingRow title={t("id")} description={<Mono>{source.id}</Mono>} />
-        <EnvRow source={source} busy={busy} onUpdate={onUpdate} />
+        <EnvRow kind={kind} source={source} busy={busy} onUpdate={onUpdate} />
       </CollapsibleContent>
     </Collapsible>
   )
@@ -518,19 +557,20 @@ function Mono({ children }: { children: ReactNode }) {
   return <span className="font-mono break-all select-text">{children}</span>
 }
 
-function EnvRow({ source, busy, onUpdate }: RowProps) {
+function EnvRow({ kind, source, busy, onUpdate }: RowProps) {
   const t = useTranslations("SourceSettings.detail")
   const id = useId()
   const { env, error, reload } = useSourceEnv(source.id)
-  // `null`: as saved.
-  const [typed, setTyped] = useState<string | null>(null)
-  const saved = env ? formatEnv(env) : ""
-  const text = typed ?? saved
+  const { text, setText, dirty, outdated, discard, saved } = useTextDraft(
+    kind,
+    draftOf(source.id, "env"),
+    env ? formatEnv(env) : ""
+  )
   const lines = parseEnvLines(text)
   const save = () =>
     void onUpdate({ env: lines.env }).then((done) => {
       if (!done) return
-      setTyped(null)
+      saved(text)
       reload()
     })
   return (
@@ -543,15 +583,16 @@ function EnvRow({ source, busy, onUpdate }: RowProps) {
         placeholder={env === null && !error ? t("envLoading") : "NAME=value"}
         aria-invalid={lines.badLines.length > 0 || undefined}
         className="min-h-20 font-mono text-xs"
-        onChange={(event) => setTyped(event.target.value)}
+        onChange={(event) => setText(event.target.value)}
       />
       {error ? <LoadError>{t("envLoadFailed", { error })}</LoadError> : null}
+      {env !== null && outdated ? <OutdatedNotice onLoad={discard} /> : null}
       {lines.badLines.length > 0 ? (
         <LoadError>
           {t("envBadLines", { lines: lines.badLines.join(", ") })}
         </LoadError>
       ) : null}
-      {text !== saved ? (
+      {env !== null && dirty ? (
         <div className="flex justify-end">
           <Button
             type="button"
