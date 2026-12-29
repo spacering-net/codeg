@@ -1,5 +1,6 @@
 //! Sign-in and auth status for the settings page: Antigravity, Cursor, Qoder.
 
+use super::connect::probed_instance;
 use super::*;
 use crate::acp::connection::CURSOR_GROK_API_KEY_ENV;
 use crate::agents::resolver::LaunchCommand;
