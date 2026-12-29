@@ -141,6 +141,12 @@ pub struct AgentRecord {
     /// resolver sets them for a source with a folder of its own.
     #[serde(default)]
     pub store_vars: Vec<String>,
+    /// The `store_vars` a folder of its own comes with, each with the path in
+    /// that folder: a store the agent keeps in one place for the whole computer,
+    /// whatever its home variable says. Kiro's holds the sign-in, so without it
+    /// a second login would take the place of the first.
+    #[serde(default)]
+    pub folder_stores: BTreeMap<String, String>,
     /// How a login of this kind can be kept beside the one in the kind's own
     /// folder; empty for a kind that can't have two.
     pub account_modes: Vec<AccountMode>,

@@ -189,6 +189,20 @@ fn home_vars_are_variable_names() {
                 record.kind
             );
         }
+        // Where one leads in a folder: down into it, for a kind that has such.
+        for (var, path) in &record.folder_stores {
+            assert!(record.store_vars.contains(var), "{:?}: {var}", record.kind);
+            assert!(
+                path.split('/').all(|part| !matches!(part, "" | "." | "..")),
+                "{:?}: {path:?}",
+                record.kind
+            );
+            assert!(
+                record.account_modes.contains(&AccountMode::SeparateFolder),
+                "{:?}",
+                record.kind
+            );
+        }
         // A store sits in a root: a kind without one has none to move.
         assert!(
             record.store_vars.is_empty() || !record.home_vars.is_empty(),

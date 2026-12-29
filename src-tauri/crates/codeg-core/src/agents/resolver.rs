@@ -1056,6 +1056,19 @@ impl Ctx<'_> {
         Ok((var.to_owned(), dir))
     }
 
+    /// The stores the kind keeps elsewhere, moved into the folder `dir`.
+    fn stores_in(&self, dir: &str) -> BTreeMap<String, String> {
+        let stores = self.record().map(|record| &record.folder_stores);
+        stores
+            .into_iter()
+            .flatten()
+            .map(|(var, path)| {
+                let at = path.split('/').fold(PathBuf::from(dir), |at, part| at.join(part));
+                (var.clone(), at.to_string_lossy().into_owned())
+            })
+            .collect()
+    }
+
     /// The variables of the kind's later roots that outrank the ones `set`
     /// sets: left inherited, they would move that root out of the home; and
     /// the kind's store variables `set` doesn't set, which would move a store
@@ -1158,7 +1171,8 @@ impl Ctx<'_> {
         match mode {
             AccountMode::SeparateFolder => {
                 let (var, dir) = self.own_folder(id, row)?;
-                let set = BTreeMap::from([(var, dir)]);
+                let mut set = self.stores_in(&dir);
+                set.insert(var, dir);
                 let remove = self.outranking(&set);
                 Ok(HomePlan {
                     set,
@@ -2025,6 +2039,42 @@ mod tests {
                 Some(typed)
             );
             assert!(!env_of(&typed_plan).contains_key("HOME"), "{instance}");
+        }
+    }
+
+    /// Kiro keeps its sign-in in one database for the computer, wherever its
+    /// home is (kiro-cli 3.14.0): a second login there replaces the first.
+    #[test]
+    fn a_login_kept_outside_the_home_moves_into_a_folder_of_its_own() {
+        const DATABASE: &str = "KIRO_TEST_DB_PATH";
+        let fixture = Fixture::new().inheriting(&[DATABASE]);
+        let kiro = kind_row(AgentType::Kiro, &[]);
+        let mut beside = row("kiro@key", "same_folder", None, None);
+        beside.env_json = Some(format!(r#"{{"{DATABASE}":"/mine.sqlite3"}}"#));
+        let mut within = row("kiro@within", "same_folder", None, None);
+        within.share_with = Some("kiro@work".to_owned());
+        let added = [
+            row("kiro@work", "separate_folder", Some("/work/kiro"), None),
+            within,
+            beside,
+        ];
+        let folder = Path::new("/work/kiro");
+        let database = folder.join("data").join("data.sqlite3");
+        let expected = [
+            ("KIRO_HOME", "/work/kiro"),
+            (DATABASE, database.to_str().unwrap()),
+        ];
+        for id in ["kiro@work", "kiro@within"] {
+            let plan = plan_of(id, &kiro, &added, &fixture).unwrap();
+            assert_eq!(plan.home_set, map(&expected), "{id}");
+            assert!(plan.home_remove.is_empty(), "{id}");
+            let env = split_env(&plan, env_of(&plan), &fixture);
+            assert_eq!(env.env_set.get(DATABASE).map(String::as_str), database.to_str());
+        }
+        // The user's own login stays where Kiro has it.
+        for id in ["kiro", "kiro@key"] {
+            let plan = plan_of(id, &kiro, &added, &fixture).unwrap();
+            assert!(!env_of(&plan).contains_key(DATABASE), "{id}");
         }
     }
 
