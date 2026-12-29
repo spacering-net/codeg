@@ -20,7 +20,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use codeg_protocol::agent::{
-    AgentInstanceId, DispatchOutcome, ItemBody, ItemId, MoveError, MoveMethod, MoveOutcome,
+    AgentInstanceId, DispatchOutcome, Item, ItemBody, ItemId, MoveError, MoveMethod, MoveOutcome,
     MoveReason, PickReason, RefuseReason, Request, RequestPayload, SwitchStart,
 };
 use tokio::sync::{oneshot, watch};
@@ -780,11 +780,20 @@ impl AccountMoves {
     /// it.
     pub(super) async fn last_saved(&self, conversation_id: i32) -> Option<ItemId> {
         let items = conversation_items(&self.db, &self.data_dir, conversation_id).await;
+        // A divider the session went on behind doesn't end it.
+        let is_start = |item: &Item| {
+            matches!(&item.body, ItemBody::SegmentBoundary { method, .. } if method.opens_segment())
+        };
         items
             .into_iter()
             .rev()
-            .take_while(|item| !matches!(item.body, ItemBody::SegmentBoundary { .. }))
-            .find(|item| !matches!(item.body, ItemBody::Notice { .. }))
+            .take_while(|item| !is_start(item))
+            .find(|item| {
+                !matches!(
+                    item.body,
+                    ItemBody::SegmentBoundary { .. } | ItemBody::Notice { .. }
+                )
+            })
             .map(|item| item.id)
     }
 }

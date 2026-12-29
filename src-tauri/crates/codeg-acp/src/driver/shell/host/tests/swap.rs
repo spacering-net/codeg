@@ -76,6 +76,7 @@ fn afresh_on_backup(seq: i32) -> SessionSwap {
             window: None,
             model: None,
             anchor_item: None,
+            began: Utc::now(),
             at: Utc::now(),
         }),
         ..on_backup()

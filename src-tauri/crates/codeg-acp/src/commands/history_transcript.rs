@@ -19,9 +19,10 @@
 //!    again, shows there only ([`moves::said_again`]). An inner boundary
 //!    (a native resume inside the segment) goes right after the
 //!    `turn.completed` of the turn holding the move's `anchor_item`. When the
-//!    segment doesn't hold the anchor (a move with no anchor, an item the
-//!    parser keys differently, a turn that never completes), it goes after the
-//!    segment's last event.
+//!    segment doesn't hold the anchor (nobody had the conversation open, an
+//!    item the parser keys differently, a fork's session, a message that was
+//!    edited since), it goes before the first message written after the move
+//!    began; without one, after the segment's last event.
 //! 2. A turn id an earlier segment already used (kinds whose turn ids are
 //!    ordinals, `t0`, `t1`…) becomes `<label>:<turn id>`, so the reducer keeps
 //!    the two turns apart. The first segment to use an id keeps it.
@@ -98,12 +99,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use codeg_history::history_events::native_call_id;
 use codeg_history::reply_stats::{counted_replies, reply_stats, shown_replies, ReplyStats};
 use codeg_history::segments::{
-    opening_seq, segment_label, segments_of, Segment, SegmentAt, SegmentReader, SegmentStore,
-    Stretch,
+    opening_seq, segment_label, segments_of, Boundary, Segment, SegmentAt, SegmentReader,
+    SegmentStore, Stretch,
 };
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, AnswerOrigin, IntentAction, IntentScope, Item, ItemBody, ItemId,
@@ -866,32 +867,22 @@ fn stitch(segments: Vec<(Segment, Vec<AgentEvent>)>) -> Vec<AgentEvent> {
             }));
         }
         keep_turns_apart(&mut events, &segment.label, &mut used_turns);
-        let places: Vec<Option<usize>> = segment
+        let end = events.len();
+        let places: Vec<usize> = segment
             .inner_boundaries
             .iter()
-            .map(|boundary| {
-                boundary
-                    .anchor_item
-                    .as_deref()
-                    .and_then(|anchor| completion_of_anchor(&events, anchor))
-            })
+            .map(|boundary| place_of(boundary, &events).unwrap_or(end))
             .collect();
-        for (index, event) in events.into_iter().enumerate() {
-            out.push(event);
+        let mut events = events.into_iter();
+        for index in 0..=end {
             for (boundary, place) in segment.inner_boundaries.iter().zip(&places) {
-                if *place == Some(index) {
+                if *place == index {
                     out.push(AgentEvent::ItemUpsert {
                         item: boundary.item(&segment.label),
                     });
                 }
             }
-        }
-        for (boundary, place) in segment.inner_boundaries.iter().zip(&places) {
-            if place.is_none() {
-                out.push(AgentEvent::ItemUpsert {
-                    item: boundary.item(&segment.label),
-                });
-            }
+            out.extend(events.next());
         }
     }
     out
@@ -902,6 +893,37 @@ fn items_of(events: &[AgentEvent]) -> impl DoubleEndedIterator<Item = &Item> {
         AgentEvent::ItemUpsert { item } => Some(item),
         _ => None,
     })
+}
+
+/// Before which of its segment's `events` the inner `boundary` goes; `None`: after
+/// all of them (module docs, step 1).
+fn place_of(boundary: &Boundary, events: &[AgentEvent]) -> Option<usize> {
+    boundary
+        .anchor_item
+        .as_deref()
+        .and_then(|anchor| completion_of_anchor(events, anchor))
+        .map(|completed| completed + 1)
+        .or_else(|| first_said_after(events, boundary.began))
+}
+
+/// Where in `events` the first message written after `then` is: where the turn
+/// it opens starts, or the message itself in a turn that was going on.
+fn first_said_after(events: &[AgentEvent], then: DateTime<Utc>) -> Option<usize> {
+    let mut opened = None;
+    for (index, event) in events.iter().enumerate() {
+        match event {
+            AgentEvent::TurnStarted { .. } => opened = Some(index),
+            AgentEvent::ItemUpsert { item } => {
+                let turn = opened.take();
+                let is_message = matches!(item.body, ItemBody::UserMessage { .. });
+                if is_message && item.at.is_some_and(|at| at > then) {
+                    return Some(turn.unwrap_or(index));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Where in `events` the turn holding item `anchor` completes.

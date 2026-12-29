@@ -382,6 +382,8 @@ pub struct Boundary {
     pub model: Option<String>,
     /// The item the move happened after, as the move engine recorded it.
     pub anchor_item: Option<String>,
+    /// When it began: a message written later was written after it.
+    pub began: DateTime<Utc>,
     /// When it committed (when it was written, for a row with no commit time).
     pub at: DateTime<Utc>,
 }
@@ -1091,6 +1093,7 @@ pub fn boundary_of(
         window: row.window_id.clone(),
         model: row.to_model.clone(),
         anchor_item: row.anchor_item.clone(),
+        began: row.created_at,
         at: row.committed_at.unwrap_or(row.created_at),
     })
 }

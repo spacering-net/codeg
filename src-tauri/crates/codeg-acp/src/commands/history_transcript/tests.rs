@@ -90,6 +90,7 @@ fn boundary(seq: i32, method: MoveMethod, anchor: Option<&str>) -> Boundary {
         window: None,
         model: None,
         anchor_item: anchor.map(str::to_owned),
+        began: Utc.with_ymd_and_hms(2026, 12, 22, 8, 59, 57).unwrap(),
         at: Utc.with_ymd_and_hms(2026, 12, 22, 9, 0, 0).unwrap(),
     }
 }
@@ -166,6 +167,73 @@ fn an_inner_boundary_follows_the_turn_holding_its_anchor() {
             ..
         }
     ));
+}
+
+/// Nobody had the conversation open, or the anchor goes by another id here.
+#[test]
+fn an_inner_boundary_without_its_anchor_comes_before_what_was_written_since() {
+    let at = |hour, minute, second| {
+        Utc.with_ymd_and_hms(2026, 12, 22, hour, minute, second)
+            .unwrap()
+    };
+    let asked = |id: &str, turn: &str, at: DateTime<Utc>| AgentEvent::ItemUpsert {
+        item: Item {
+            id: ItemId::from(id),
+            turn_id: Some(TurnId::from(turn)),
+            parent_id: None,
+            status: ItemStatus::Completed,
+            at: Some(at),
+            body: ItemBody::UserMessage {
+                source: UserMessageSource::Prompt,
+                content: vec![UserBlock::Text {
+                    text: id.to_owned(),
+                }],
+                op_id: None,
+            },
+        },
+    };
+    let mut events = Vec::new();
+    for (turn, at) in [
+        ("t0", at(8, 0, 0)),
+        // Sent as soon as the move was done, by a clock of whole seconds.
+        ("t1", at(8, 59, 59)),
+        ("t2", at(10, 0, 0)),
+    ] {
+        let said = asked(&format!("s0:u{turn}"), turn, at);
+        events.extend([started(turn), said, completed(turn)]);
+    }
+    // One the running turn took in.
+    events.insert(events.len() - 1, asked("s0:steer", "t2", at(12, 0, 0)));
+    let later = |seq, began| Boundary {
+        began,
+        ..boundary(seq, MoveMethod::ResumeInGroup, None)
+    };
+    let inner = vec![
+        boundary(1, MoveMethod::ResumeInGroup, Some("live:t0:3")),
+        later(2, at(9, 30, 0)),
+        later(3, at(11, 0, 0)),
+        later(4, at(13, 0, 0)),
+    ];
+    assert_eq!(
+        shape(&stitch(vec![(segment("s0", None, inner), events)])),
+        vec![
+            "start:t0",
+            "item:s0:ut0@t0",
+            "done:t0",
+            "item:s0:move:1@-",
+            "start:t1",
+            "item:s0:ut1@t1",
+            "done:t1",
+            "item:s0:move:2@-",
+            "start:t2",
+            "item:s0:ut2@t2",
+            "item:s0:move:3@-",
+            "item:s0:steer@t2",
+            "done:t2",
+            // Nothing was written since.
+            "item:s0:move:4@-",
+        ]
+    );
 }
 
 #[test]
@@ -1025,6 +1093,48 @@ async fn a_moved_conversation_reads_each_segment_once_from_its_own_store() {
         assert!(matches!(stale.code, AppErrorCode::InvalidInput), "{stale:?}");
         assert_eq!(stale.i18n_key.as_deref(), Some(STALE_CURSOR_I18N_KEY));
     }
+}
+
+/// What B wrote stays under the divider when the conversation is read again,
+/// though its anchor isn't in the session.
+#[tokio::test]
+async fn a_move_inside_a_session_stays_where_it_happened() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let home = homes.path().join("both");
+    let mut x = plain_turns("x", 1);
+    // The day after, when the move was a few hours old.
+    x.extend([
+        prompt("x", "xu2", 86_400),
+        reply("x", "xa2", 86_401, json!([{"type": "text", "text": "on B"}])),
+    ]);
+    write_session(&home, "x", &x);
+    let db = fresh_in_memory_db().await;
+    let (id, _) = moved_conversation(&db, "x", "claude_code@b").await;
+    let within = Move {
+        seq: 1,
+        method: "resume_in_group",
+        instances: ("claude_code", "claude_code@b"),
+        external_ids: ("x", "x"),
+        stores: (&home, &home),
+        anchor: Some("s0:claude:forked:a:xa1:0"),
+        status: MoveStatus::Committed,
+    };
+    record_move(&db, id, within).await;
+
+    let snapshot = conversation_history_transcript_core(&db, &homes.path().join("data"), id)
+        .await
+        .expect("the history");
+    let ids: Vec<&str> = snapshot.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "s0:claude:x:u:xu1",
+            "s0:claude:x:a:xa1:0",
+            "s0:move:1",
+            "s0:claude:x:u:xu2",
+            "s0:claude:x:a:xa2:0",
+        ]
+    );
 }
 
 #[tokio::test]

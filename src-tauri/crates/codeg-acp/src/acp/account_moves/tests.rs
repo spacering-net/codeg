@@ -971,6 +971,30 @@ async fn a_conversation_nobody_has_open_switches_too() {
     assert_eq!(after, Some(saved));
 }
 
+/// It goes back to a session only when it is known where it left it: also right
+/// after a switch inside that session.
+#[tokio::test]
+async fn a_switch_inside_a_session_leaves_its_end_where_it_is() {
+    let rig = Rig::new().await;
+    let id = rig.saved(&rig.here(), SESSION).await;
+    let said = serde_json::json!({
+        "type": "user",
+        "uuid": "u1",
+        "sessionId": SESSION,
+        "version": "2.1.0",
+        "timestamp": "2026-12-20T09:00:00.000Z",
+        "message": {"role": "user", "content": "fix the build"}
+    });
+    write(
+        &session_file(rig.kind, &rig.dir("home"), SESSION),
+        &format!("{said}\n"),
+    );
+    let end = rig.moves.last_saved(id).await.expect("something is saved");
+    let switched = rig.switch(id, &rig.there()).await;
+    assert_eq!(switched.carried, Carried::Native);
+    assert_eq!(rig.moves.last_saved(id).await, Some(end));
+}
+
 #[tokio::test]
 async fn nothing_switches_while_a_turn_runs() {
     let rig = Rig::new().await;
