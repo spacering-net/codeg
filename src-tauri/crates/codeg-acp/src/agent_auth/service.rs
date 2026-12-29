@@ -35,9 +35,10 @@ use crate::web::event_bridge::{emit_event, EventEmitter};
 /// [`SignInFlow`].
 pub const SIGN_IN_FLOW_EVENT: &str = "agent-sign-in-flow";
 
-/// Kinds whose sign-ins run one at a time, whichever account: `codex login`
-/// and the app-server's browser login both listen on the fixed callback port
-/// 1455 (§16.3). The Codex driver (D3) needs nothing more.
+/// Kinds whose sign-ins in this computer's browser run one at a time,
+/// whichever account: `codex login` and the app-server's browser login both
+/// listen on the fixed callback port 1455 (§16.3). The Codex driver (D3) needs
+/// nothing more.
 const EXCLUSIVE_KINDS: &[AgentType] = &[AgentType::Codex];
 
 /// Kinds never signed in through the terminal: `codex login` signs the
@@ -217,6 +218,8 @@ impl Method {
 struct FlowEntry {
     generation: u64,
     method: Method,
+    /// Without this computer's browser: it takes no turn of an exclusive kind.
+    remote: bool,
     flow: SignInFlow,
     cancel: CancellationToken,
     /// Cancelled once nothing of the flow runs any more, its hooks included.
@@ -238,7 +241,8 @@ impl FlowEntry {
     }
 }
 
-/// A flow's turn: the exclusive kind's gate, if any, and its credential's.
+/// A flow's turn: the exclusive kind's gate, if it needs that, and its
+/// credential's.
 type Turns = (Option<OwnedMutexGuard<()>>, OwnedMutexGuard<()>);
 
 enum Outcome {
@@ -311,8 +315,9 @@ impl SignInService {
         lock(&self.inner.logins).insert(kind, login);
     }
 
-    /// Run `kind`'s sign-ins one at a time, across all its accounts and
-    /// methods (Codex: the fixed callback port). Idempotent.
+    /// Run `kind`'s sign-ins on this computer one at a time, across all its
+    /// accounts (Codex: the fixed callback port). One that needs no browser
+    /// here takes no turn. Idempotent.
     pub fn exclusive(&self, kind: AgentType) {
         lock(&self.inner.exclusive).entry(kind).or_default();
     }
@@ -334,7 +339,8 @@ impl SignInService {
     ///
     /// Sign-ins on one credential (sources in one folder) run one after
     /// another: a second one waits in `Starting` until the first ended, then
-    /// runs. So do all sign-ins of an [`Self::exclusive`] kind.
+    /// runs. One of an [`Self::exclusive`] kind that needs the browser here
+    /// ends the one before it instead.
     #[codeg_macros::boxed_async]
     pub async fn start(
         &self,
@@ -344,6 +350,7 @@ impl SignInService {
     ) -> Result<SignInFlow, SignInError> {
         let method = Method::asked(instance.kind(), preferred.as_ref());
         let remote = !origin.is_local() || method == Method::Code;
+        let alone = !remote && lock(&self.inner.exclusive).contains_key(&instance.kind());
         let generation = self.inner.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = CancellationToken::new();
         let ended = CancellationToken::new();
@@ -368,11 +375,26 @@ impl SignInService {
                     entry.cancel.cancel();
                 }
             }
+            if alone {
+                // Whoever signs another account in has left this one, its
+                // window closed maybe: it would hold the turn until the agent
+                // gives it up, many minutes later.
+                let left = flows.iter().filter(|(other, entry)| {
+                    *other != &instance
+                        && other.kind() == instance.kind()
+                        && !entry.remote
+                        && !is_final(entry.flow.phase)
+                });
+                for (_, entry) in left {
+                    entry.cancel.cancel();
+                }
+            }
             flows.insert(
                 instance.clone(),
                 FlowEntry {
                     generation,
                     method,
+                    remote,
                     flow: starting.clone(),
                     cancel: cancel.clone(),
                     ended,
@@ -554,7 +576,7 @@ impl Inner {
         let instance = launch.instance.clone();
         // The gates stay held until the hooks below ran, so the next sign-in
         // on this credential starts after the restarts were asked for.
-        let turns = self.take_turns(&launch, &cancel).await;
+        let turns = self.take_turns(&launch, remote, &cancel).await;
         let (outcome, probed) = if turns.is_some() {
             self.sign_in(generation, &launch, method, remote, &cancel)
                 .await
@@ -598,15 +620,21 @@ impl Inner {
         drop(turns);
     }
 
-    /// Wait for the kind's gate (an exclusive kind) and then the
-    /// credential's; `None` once the flow is cancelled meanwhile.
+    /// Wait for the kind's gate (an exclusive kind, signed in with the browser
+    /// here) and then the credential's; `None` once the flow is cancelled
+    /// meanwhile.
     async fn take_turns(
         &self,
         launch: &ResolvedLaunch,
+        remote: bool,
         cancel: &CancellationToken,
     ) -> Option<Turns> {
         let kind = launch.instance.kind();
-        let kind_gate = lock(&self.exclusive).get(&kind).cloned();
+        let kind_gate = if remote {
+            None
+        } else {
+            lock(&self.exclusive).get(&kind).cloned()
+        };
         let kind_turn = match kind_gate {
             Some(gate) => Some(acquire(gate, cancel).await?),
             None => None,

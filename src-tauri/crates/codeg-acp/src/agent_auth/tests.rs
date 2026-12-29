@@ -795,34 +795,60 @@ async fn different_credentials_sign_in_side_by_side() {
     assert_eq!(login.begins().len(), 2);
 }
 
-#[tokio::test]
-async fn an_exclusive_kind_signs_in_one_account_at_a_time() {
-    let first = id("codex@a");
-    let second = id("codex@b");
+/// Codex as [`SignInService::new`] sets it up, with two accounts.
+fn two_codex_accounts() -> (Harness, Arc<FakeLogin>, [AgentInstanceId; 2]) {
     let h = harness(
         FakeResolver::default()
             .with(launch("codex@a", "codex:a"))
             .with(launch("codex@b", "codex:b")),
     );
-    let login = FakeLogin::offering(SignInInteraction::Browser {
-        url: "http://localhost:1455/auth".to_owned(),
-    });
+    let login = FakeLogin::codex();
     h.service.register(AgentType::Codex, login.clone());
     h.service.exclusive(AgentType::Codex);
+    (h, login, [id("codex@a"), id("codex@b")])
+}
 
+/// The first one's window was closed: nobody cancels it, and Codex itself
+/// gives it up only many minutes later.
+#[tokio::test]
+async fn an_exclusive_kind_leaves_the_sign_in_before_for_the_next() {
+    let (h, login, [first, second]) = two_codex_accounts();
     h.service.start(first.clone(), None, LOCAL).await.unwrap();
     until_phase(&h, &first, SignInPhase::Waiting).await;
-    h.service.start(second.clone(), None, LOCAL).await.unwrap();
-    settle().await;
-    assert_eq!(login.begins().len(), 1, "one browser login on port 1455");
 
-    // Cancelling the waiting one ends it without a login.
+    h.service.start(second.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &second, SignInPhase::Waiting).await;
+    assert!(login.attempt(0).cancelled.load(Ordering::SeqCst));
+    // It had let go of port 1455 before the next one listened there.
+    let told = h.recorder.all();
+    let when = |instance: &AgentInstanceId, phase: SignInPhase| {
+        told.iter()
+            .position(|flow| &flow.instance == instance && flow.phase == phase)
+            .expect("told")
+    };
+    assert!(when(&first, SignInPhase::Cancelled) < when(&second, SignInPhase::Waiting));
+
+    login.attempt(1).finish(Ok(AuthState::SignedIn));
+    until_phase(&h, &second, SignInPhase::Succeeded).await;
+}
+
+/// A code needs no port here.
+#[tokio::test]
+async fn an_exclusive_kind_signs_in_with_codes_side_by_side() {
+    let (h, login, [first, second]) = two_codex_accounts();
+    h.service.start(first.clone(), None, REMOTE).await.unwrap();
+    until_phase(&h, &first, SignInPhase::Waiting).await;
+    h.service.start(second.clone(), None, REMOTE).await.unwrap();
+    until_phase(&h, &second, SignInPhase::Waiting).await;
+    assert_eq!(h.service.flow(&first).unwrap().phase, SignInPhase::Waiting);
+
+    // Nor does one with the browser here end one with a code.
     h.service.cancel(&second);
     until_phase(&h, &second, SignInPhase::Cancelled).await;
-    login.attempt(0).finish(Ok(AuthState::SignedIn));
-    until_phase(&h, &first, SignInPhase::Succeeded).await;
-    settle().await;
-    assert_eq!(login.begins().len(), 1);
+    h.service.start(second.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &second, SignInPhase::Waiting).await;
+    assert_eq!(login.begins()[2], (second, false));
+    assert_eq!(h.service.flow(&first).unwrap().phase, SignInPhase::Waiting);
 }
 
 /// "Use a code instead" and "Use a terminal instead" come while a flow is

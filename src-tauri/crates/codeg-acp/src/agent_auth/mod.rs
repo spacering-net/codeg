@@ -41,9 +41,11 @@
 //! Credential changes are serialized per `credential_binding`: a sign-in on
 //! a credential another flow is signing in (two sources in one folder)
 //! **waits** in `Starting` until that one ended, then runs. A kind marked
-//! [`SignInService::exclusive`] runs one sign-in at a time across all its
-//! accounts: Codex, whose browser login listens on the fixed port 1455
-//! (§16.3), is marked by [`SignInService::new`]. Cancelling a waiting flow
+//! [`SignInService::exclusive`] runs one sign-in with this computer's browser
+//! at a time across all its accounts: Codex, whose browser login listens on
+//! the fixed port 1455 (§16.3), is marked by [`SignInService::new`]. Another
+//! one **ends** the one before, which nobody may be watching any more; those
+//! with a code need no port and run side by side. Cancelling a waiting flow
 //! ends it without a login.
 //!
 //! # Hooks ([`hooks`])
