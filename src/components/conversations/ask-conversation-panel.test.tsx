@@ -273,9 +273,12 @@ describe("linked conversation layout", () => {
     view.rerender(workspace())
     expect(screen.getByRole("separator")).toBeInTheDocument()
     expect(screen.getByText("Child transcript")).toBe(child)
+    const stack = child.closest(".stacked-ask")
+    expect(stack).toContainElement(screen.getByLabelText("original"))
     expect(child).toHaveAttribute("data-connection", "reconnected")
     click(t.askConversations.collapse)
     expect(child).not.toBeInTheDocument()
+    expect(screen.getByLabelText("original").closest(".stacked-ask")).toBeNull()
     expect(screen.queryByRole("separator")).toBeNull()
   })
 

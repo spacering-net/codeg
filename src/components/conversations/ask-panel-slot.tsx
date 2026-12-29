@@ -101,7 +101,11 @@ export function StackedAskPanel({
     <ResizablePanelGroup
       direction="vertical"
       autoSaveId="workspace:stacked-ask"
-      className={cn("min-h-0 min-w-0 flex-1", shown && ASK_TOUCH_RESIZE_CLASS)}
+      className={cn(
+        "min-h-0 min-w-0 flex-1",
+        shown && "stacked-ask",
+        shown && ASK_TOUCH_RESIZE_CLASS
+      )}
     >
       <ResizablePanel
         id="ask-main"
@@ -129,7 +133,6 @@ export function StackedAskPanel({
           </ResizableHandle>
           <ResizablePanel
             id="ask-linked"
-            className="stacked-ask"
             order={2}
             defaultSize={48}
             minSize={30}
