@@ -30,6 +30,7 @@ import {
 import {
   applyAgentEvent,
   applyAgentEvents,
+  keepOlderTurns,
   knowsSeveralAgents,
   prependPage,
   replaceItems,
@@ -347,7 +348,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       const next =
         shown !== null && live !== null && shown.connectionId === live
           ? shown
-          : transcriptFromSnapshot(snapshot, null)
+          : keepOlderTurns(transcriptFromSnapshot(snapshot, null), shown)
       update(conversationId, (s) => withTranscript(s, next), false)
       return null
     } catch (error) {
@@ -412,7 +413,9 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
   ): void => {
     // Supersedes a history load, and an older page, still out.
     supersedeTranscript(conversationId)
-    update(conversationId, (s) => withTranscript(s, transcript))
+    update(conversationId, (s) =>
+      withTranscript(s, keepOlderTurns(transcript, s.transcript))
+    )
   }
 
   const liveTranscriptFailed = (

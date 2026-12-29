@@ -179,6 +179,41 @@ export function prependPage(
 }
 
 /**
+ * `t`, read from somewhere else than `shown` (the agent came up, or its
+ * connection ended), with the turns `shown` has above it in front: who reads
+ * there keeps the place. Just `t` where the two don't line up, or where one of
+ * those items isn't final.
+ */
+export function keepOlderTurns(
+  t: ClientTranscript,
+  shown: ClientTranscript | null
+): ClientTranscript {
+  const first = t.items[0]
+  // Read again from where it was, it replaces all there is.
+  if (!first || !t.older || !shown || shown.connectionId === t.connectionId) {
+    return t
+  }
+  const above = t.older.before - (shown.older?.before ?? 0)
+  const at = shown.index.get(first.id)
+  if (above <= 0 || at === undefined) return t
+  // By the item, as a turn the agent ran has another id in its history.
+  if (shown.turns[above]?.turn_id !== turnOfItem(shown, shown.items[at])) {
+    return t
+  }
+  const turns = shown.turns.slice(0, above)
+  const kept = new Set<TurnId | null>(turns.map((turn) => turn.turn_id))
+  const items = shown.items.filter((item) => kept.has(turnOfItem(shown, item)))
+  if (items.some((item) => isOpen(item) || shown.resync.has(item.id))) return t
+  return prependPage(t, {
+    seq: t.seq,
+    turns,
+    items,
+    trimmed: items.map(({ id }) => id).filter((id) => shown.trimmed.has(id)),
+    older: shown.older ?? undefined,
+  })
+}
+
+/**
  * `t` with what changed since it was as `answer` was asked for (its `changes`
  * say how that fits in): the window a whole snapshot from where `t` starts
  * would have given, but with every item that didn't change the same object.
@@ -616,8 +651,7 @@ function turnCompleted(d: Draft, summary: TurnSummary): void {
       item.turn_id !== undefined
         ? item.turn_id === turnId
         : d.membership.get(item.id) === turnId
-    const open = item.status === "pending" || item.status === "in_progress"
-    if (!ofTurn || !open || outlivesTurn(item)) return
+    if (!ofTurn || !isOpen(item) || outlivesTurn(item)) return
     d.setItem(pos, { ...item, status: closed })
     d.setRevs(item.id, { ...(d.revs.get(item.id) ?? NO_REVS), rev })
   })
@@ -628,6 +662,10 @@ function replaceTurn(d: Draft, index: number, summary: TurnSummary): void {
   const turns = [...d.turns]
   turns[index] = summary
   d.setTurns(turns)
+}
+
+function isOpen(item: Item): boolean {
+  return item.status === "pending" || item.status === "in_progress"
 }
 
 /** Work a turn's end leaves running: its producer closes it. */

@@ -388,8 +388,9 @@ export class ConversationJumper {
   /**
    * Whether the message the jump landed at is taken from under its reader.
    * A conversation opens on its history while the agent comes up, and the
-   * connection's transcript then takes the place of that one with its latest
-   * turns alone. Resolves once that happened, or can't any more.
+   * connection's transcript then takes the place of that one: with its latest
+   * turns alone, where the two don't line up. Resolves once that happened, or
+   * can't any more.
    */
   private async losesPlace(conversationId: number): Promise<boolean> {
     const { landing, thread } = this

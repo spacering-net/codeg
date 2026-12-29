@@ -705,6 +705,84 @@ describe("older pages", () => {
   })
 })
 
+describe("a reader far back", () => {
+  const above: TranscriptPage = {
+    ...page(117),
+    items: [user("u118", "t118"), whole("a118", "t118", "zero")],
+    trimmed: ["a118"],
+  }
+  const loaded = () => session()!.transcript!.items.map((item) => item.id)
+  const latest = tail().items!.map((item) => item.id)
+
+  /** Has the history, and a page above it. */
+  async function readsBack(older = above) {
+    api.getConversationTranscript.mockResolvedValue(tail())
+    api.getConversationTranscriptPage.mockResolvedValue(older)
+    await actions().loadTranscript(CID)
+    await actions().loadOlderTurns(CID)
+    expect(loaded()).toEqual(["u118", "a118", ...latest])
+  }
+
+  it("keeps the turns there when the agent comes up", async () => {
+    await readsBack()
+    const live = transcriptFromSnapshot(tail({ seq: 3 }), CONN)
+    actions().setTranscript(CID, live)
+    const t = session()!.transcript!
+    expect(loaded()).toEqual(["u118", "a118", ...latest])
+    expect(t.turns.map((turn) => turn.turn_id)).toEqual([
+      "t118",
+      "t119",
+      "t120",
+    ])
+    expect(t).toMatchObject({ connectionId: CONN, seq: 3, older: above.older })
+    expect([...t.trimmed]).toEqual(["a118"])
+    // Still the snapshot the connection goes on from.
+    expect(t.loaded).toBe(live.loaded)
+  })
+
+  it("keeps them when the connection has ended", async () => {
+    // The turns it ran have other ids in the history.
+    const ran = (turn: string) => turn.replace("t", "live-")
+    const history = tail()
+    showLive({
+      ...history,
+      turns: history.turns!.map((turn) => ({
+        ...turn,
+        turn_id: ran(turn.turn_id),
+      })),
+      items: history.items!.map((item) => ({
+        ...item,
+        turn_id: ran(item.turn_id!),
+      })),
+    })
+    api.getTranscriptPage.mockResolvedValue(above)
+    await actions().loadOlderTurns(CID)
+    api.getConversationTranscript.mockResolvedValue(history)
+    await actions().loadTranscript(CID)
+    expect(session()!.transcript!.connectionId).toBeNull()
+    expect(loaded()).toEqual(["u118", "a118", ...latest])
+  })
+
+  it("has the latest turns alone where the two don't line up", async () => {
+    await readsBack()
+    showLive(tail({ older: { before: 119, prefix_hash: "h119" } }))
+    expect(loaded()).toEqual(latest)
+  })
+
+  it("has the latest turns alone where one above may have changed", async () => {
+    // Its reply was still being written.
+    await readsBack(page(117))
+    showLive()
+    expect(loaded()).toEqual(latest)
+  })
+
+  it("has the latest turns alone once the same history is read again", async () => {
+    await readsBack()
+    await actions().loadTranscript(CID)
+    expect(loaded()).toEqual(latest)
+  })
+})
+
 describe("live events", () => {
   it("apply on top of the connection's transcript only", () => {
     showLive()

@@ -634,14 +634,14 @@ describe("a jump to a message a search found", () => {
 })
 
 describe("a jump while the agent's transcript replaces the history", () => {
-  const connect = () => {
+  const connect = (snapshot = TAIL) => {
     placed.key = null
     act(() =>
       useConversationRuntimeStore
         .getState()
         .actions.setTranscript(
           CID,
-          transcriptFromSnapshot(TAIL, FIXTURE_CONNECTION)
+          transcriptFromSnapshot(snapshot, FIXTURE_CONNECTION)
         )
     )
   }
@@ -676,7 +676,13 @@ describe("a jump while the agent's transcript replaces the history", () => {
     // Its highlight is over by the time the agent is up.
     await pass(2_000)
 
-    connect()
+    // With a turn the history doesn't have, so nothing of that one stays.
+    connect({
+      ...TAIL,
+      turns: [ended("t4")],
+      items: [userItem("u4", "t4", "Question u4"), reply("a4", "t4")],
+      older: { before: 3, prefix_hash: "h" },
+    })
     await pass()
     expect(api.livePage).toHaveBeenCalledTimes(1)
     expect(scrolledTo).toEqual(["user-u1", "user-u1"])
