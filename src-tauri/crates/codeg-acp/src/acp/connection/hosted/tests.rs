@@ -1375,15 +1375,20 @@ impl OnFile {
     }
 
     async fn delete_conversation(&self, deleted: bool) {
-        conversation::ActiveModel {
-            id: Set(self.conversation_id),
-            deleted_at: Set(deleted.then(Utc::now)),
-            ..Default::default()
-        }
-        .update(&self.db.conn)
-        .await
-        .unwrap();
+        delete_conversation(&self.db, self.conversation_id, deleted).await;
     }
+}
+
+/// While it is deleted, the history of the conversation can't be read.
+async fn delete_conversation(db: &crate::db::AppDatabase, id: i32, deleted: bool) {
+    conversation::ActiveModel {
+        id: Set(id),
+        deleted_at: Set(deleted.then(Utc::now)),
+        ..Default::default()
+    }
+    .update(&db.conn)
+    .await
+    .unwrap();
 }
 
 /// The conversation went `from` one agent `to` the other: into a new session,
@@ -1582,15 +1587,8 @@ async fn a_changed_file_that_could_not_be_read_is_read_again() {
     assert_eq!(on.shown(), ["hello", "from the terminal"]);
 }
 
-/// OpenCode reads the session from its database for every turn.
-#[tokio::test]
-async fn a_message_written_to_opencodes_database_is_shown_without_a_restart() {
-    let rig = Rig::new();
-    let db = fresh_in_memory_db().await;
-    let folder = seed_folder(&db, &rig.folder()).await;
-    let conversation_id = seed_conversation(&db, folder, AgentType::OpenCode).await;
-    rig.manager
-        .install_history(db.conn.clone(), rig.home.path().join("data"));
+/// OpenCode's database in the rig's home, with the session `ses_a`.
+fn opencode_database(rig: &Rig) -> rusqlite::Connection {
     let data_dir = rig.home.path().join("opencode");
     std::fs::create_dir_all(&data_dir).unwrap();
     let store = rusqlite::Connection::open(data_dir.join("opencode.db")).unwrap();
@@ -1605,15 +1603,108 @@ async fn a_message_written_to_opencodes_database_is_shown_without_a_restart() {
              INSERT INTO session_v2 VALUES ('ses_a', NULL, '/work', 'A greeting', 1, 1);",
         )
         .unwrap();
-    let write = |seq: i64, text: &str| {
-        let data = serde_json::json!({ "text": text, "time": { "created": seq } });
-        store
-            .execute(
-                "INSERT INTO session_message VALUES (?1, 'ses_a', 'user', ?2, ?2, ?2, ?3)",
-                rusqlite::params![format!("msg_{seq}"), seq, data.to_string()],
-            )
-            .unwrap();
+    store
+}
+
+/// The user message `msg_<seq>` in that session.
+fn opencode_message(store: &rusqlite::Connection, seq: i64, text: &str) {
+    let data = serde_json::json!({ "text": text, "time": { "created": seq } });
+    store
+        .execute(
+            "INSERT INTO session_message VALUES (?1, 'ses_a', 'user', ?2, ?2, ?2, ?3)",
+            rusqlite::params![format!("msg_{seq}"), seq, data.to_string()],
+        )
+        .unwrap();
+}
+
+/// Nothing is new in the session: what was sent since is shown. The messages
+/// before it are owed all the same.
+#[tokio::test]
+async fn opencodes_history_is_shown_once_it_can_be_read_though_nothing_is_new() {
+    let rig = Rig::new();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, &rig.folder()).await;
+    let conversation_id = seed_conversation(&db, folder, AgentType::OpenCode).await;
+    rig.manager
+        .install_history(db.conn.clone(), rig.home.path().join("data"));
+    let store = opencode_database(&rig);
+    opencode_message(&store, 1, "hello");
+    delete_conversation(&db, conversation_id, true).await;
+    let (live, _) = rig
+        .spawn_for(AgentType::OpenCode, Some("ses_a"), Some(conversation_id))
+        .await;
+    let driver = rig.factory.driver(0).await;
+    rig.prompt(&live, "go on").await.unwrap();
+    let turn = turn_of(&driver, 1).await;
+    opencode_message(&store, 2, "go on");
+    let message_id = "msg_2";
+    let sent = history_id("s0", "ses_a", HistoryRef::Message { message_id });
+    let sent = user_item(sent.as_str(), &turn.turn_id, "go on");
+    driver.play(vec![FakeStep::Emit(sent)]).await;
+    end(&driver, turn).await;
+    settled(&live, 1).await;
+    live.hosted.reload_if_changed().await;
+    assert_eq!(live.shown(), ["go on"], "the history can't be read");
+
+    delete_conversation(&db, conversation_id, false).await;
+    live.hosted.reload_if_changed().await;
+    assert_eq!(live.shown(), ["hello", "go on"]);
+    assert_eq!(rig.factory.created(), 1, "the agent had it all along");
+}
+
+/// Codex lets no other program write to a session it has open, so there is no
+/// file to watch.
+#[tokio::test]
+async fn codexs_history_is_shown_once_it_can_be_read() {
+    let rig = Rig::new();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, &rig.folder()).await;
+    let conversation_id = seed_conversation(&db, folder, AgentType::Codex).await;
+    rig.manager
+        .install_history(db.conn.clone(), rig.home.path().join("data"));
+    let day = rig.home.path().join("sessions").join("2026").join("12").join("24");
+    std::fs::create_dir_all(&day).unwrap();
+    let record = |kind: &str, payload: serde_json::Value| {
+        let timestamp = "2026-12-24T08:00:00.000Z";
+        serde_json::json!({ "timestamp": timestamp, "type": kind, "payload": payload }).to_string()
     };
+    let rollout = [
+        record("session_meta", serde_json::json!({ "id": SESSION, "cwd": "/work" })),
+        record(
+            "event_msg",
+            serde_json::json!({ "type": "task_started", "turn_id": "turn-1" }),
+        ),
+        record(
+            "event_msg",
+            serde_json::json!({ "type": "user_message", "message": "hello" }),
+        ),
+    ];
+    let file = day.join(format!("rollout-2026-12-24T08-00-00-{SESSION}.jsonl"));
+    std::fs::write(file, rollout.join("\n")).unwrap();
+
+    delete_conversation(&db, conversation_id, true).await;
+    let (live, _) = rig
+        .spawn_for(AgentType::Codex, Some(SESSION), Some(conversation_id))
+        .await;
+    live.hosted.reload_if_changed().await;
+    assert!(live.shown().is_empty(), "the history can't be read");
+    delete_conversation(&db, conversation_id, false).await;
+    live.hosted.reload_if_changed().await;
+    assert_eq!(live.shown(), ["hello"]);
+    assert_eq!(rig.factory.created(), 1);
+}
+
+/// OpenCode reads the session from its database for every turn.
+#[tokio::test]
+async fn a_message_written_to_opencodes_database_is_shown_without_a_restart() {
+    let rig = Rig::new();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, &rig.folder()).await;
+    let conversation_id = seed_conversation(&db, folder, AgentType::OpenCode).await;
+    rig.manager
+        .install_history(db.conn.clone(), rig.home.path().join("data"));
+    let store = opencode_database(&rig);
+    let write = |seq: i64, text: &str| opencode_message(&store, seq, text);
     write(1, "hello");
     let (live, _) = rig
         .spawn_for(AgentType::OpenCode, Some("ses_a"), Some(conversation_id))

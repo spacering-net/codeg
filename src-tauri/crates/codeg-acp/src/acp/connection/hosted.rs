@@ -98,6 +98,12 @@ enum Owed {
     Show,
 }
 
+/// Whether another process can write to a session of `kind` meanwhile, in a file
+/// of the session's own. Codex keeps a writer lock on its.
+fn is_file_watched(kind: AgentType) -> bool {
+    matches!(kind, AgentType::ClaudeCode | AgentType::Pi)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -404,8 +410,8 @@ impl Hosted {
 
     // ── Writes from outside Codeg (§16.8) ───────────────────────────────
 
-    /// The native session file, for the kinds whose session another process
-    /// can write to meanwhile. Codex keeps a writer lock on its own.
+    /// The native session file, for the kinds whose file is watched
+    /// ([`is_file_watched`]).
     fn native_file(&self, session_id: &str) -> Option<PathBuf> {
         let launch = self.launch();
         let StoreLocation::Dir(dir) = store_location(&launch) else {
@@ -475,6 +481,14 @@ impl Hosted {
             self.reload_if_behind(database).await;
             return;
         }
+        if !is_file_watched(self.launch().instance.kind()) {
+            // Nothing can be new; a history the transcript had to start
+            // without is owed.
+            if self.shell.lacks_history() && !self.is_busy().await {
+                self.show_history().await;
+            }
+            return;
+        }
         let watching = match (self.session_id(), lock(&self.watched).as_ref()) {
             (None, _) => return,
             (Some(now), Some(watched)) => now == *watched,
@@ -531,12 +545,12 @@ impl Hosted {
         // last word: it leaves out what it can't show.
         let behind = is_rewound || (lacks && self.has_foreign_message().await == Some(true));
         // The agent may have started a turn of its own meanwhile.
-        if !behind || self.is_busy().await {
+        if !(behind || self.shell.lacks_history()) || self.is_busy().await {
             return;
         }
         // A look before this one may have opened it, and not shown it.
         let is_owed = *lock(&self.owed) == Some(Owed::Show);
-        if self.launch().instance.kind() == AgentType::ZCode && !is_owed {
+        if self.launch().instance.kind() == AgentType::ZCode && behind && !is_owed {
             if !self.open_again().await {
                 return;
             }
