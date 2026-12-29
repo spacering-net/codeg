@@ -65,6 +65,7 @@ use codeg_protocol::agent::{
 };
 use codeg_protocol::models::agent::AgentType;
 use serde_json::{json, Value};
+use tempfile::TempPath;
 use tokio::sync::{mpsc, watch, Notify};
 
 use self::items::Projector;
@@ -230,6 +231,8 @@ struct Live {
     ended: watch::Receiver<Option<Ended>>,
     /// How it was opened, for the processes a fork or rewind starts.
     open: OpenSession,
+    /// The file with its instructions, there as long as the process is.
+    _instructions: Option<TempPath>,
 }
 
 /// How a session's process ended.
@@ -695,12 +698,13 @@ impl PiDriver {
         records: Option<Vec<Value>>,
         replay: bool,
     ) -> Result<(SessionOpened, Arc<Live>), DriverError> {
+        let instructions = instructions_of(&open).await?;
         let mut spec = session::launch_spec(
             &self.launch,
             &open.cwd,
             &start,
             &open.trust,
-            open.instructions.as_deref(),
+            instructions.as_deref(),
         );
         let limit = Limit::of(&self.launch);
         if let Some(one_shot) = &open.one_shot {
@@ -789,6 +793,7 @@ impl PiDriver {
                     opened,
                     start,
                     open,
+                    instructions,
                     records,
                     replay,
                     initial_options,
@@ -833,6 +838,7 @@ impl PiDriver {
         opened: OpenedState,
         start: Start,
         open: OpenSession,
+        instructions: Option<TempPath>,
         records: Option<Vec<Value>>,
         replay: bool,
         initial_options: Vec<InitialOptionResult>,
@@ -959,6 +965,7 @@ impl PiDriver {
             transport,
             ended,
             open,
+            _instructions: instructions,
         });
         Ok((
             SessionOpened {
@@ -1056,12 +1063,16 @@ impl PiDriver {
             from: file.to_path_buf(),
             session_id: session::new_session_id(),
         };
+        let instructions = match instructions_of(open).await {
+            Ok(instructions) => instructions,
+            Err(error) => return (None, Err(error)),
+        };
         let mut spec = session::launch_spec(
             &self.launch,
             &open.cwd,
             &start,
             &open.trust,
-            open.instructions.as_deref(),
+            instructions.as_deref(),
         );
         // It only forks, so it needs no server. But the extension is what
         // takes the source's key out of its environment, and without it Pi
@@ -1146,6 +1157,23 @@ impl PiDriver {
         withdraw_dialogs(&self.ctx, self.fence, orphans);
         Ok(opened)
     }
+}
+
+/// The file with the instructions of `open`, if it has any.
+async fn instructions_of(open: &OpenSession) -> Result<Option<TempPath>, DriverError> {
+    let text = open.instructions.clone();
+    let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || session::instructions_file(&text))
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error.to_string())))
+        .map(Some)
+        .map_err(|error| {
+            DriverError::failed(limits::transport_failure(format!(
+                "could not write codeg's instructions for pi: {error}"
+            )))
+        })
 }
 
 /// Check what `get_state` says the process opened against the plan, make

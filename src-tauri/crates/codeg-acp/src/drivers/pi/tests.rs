@@ -870,6 +870,25 @@ async fn a_new_session_launches_with_its_own_id_and_no_trust_flag() {
     assert!(notices(&rig.host.events()).is_empty());
 }
 
+/// Pi of npm's is a `.cmd` on Windows, which takes no argument with a line
+/// break: the instructions are in a file, there as long as the process.
+#[tokio::test]
+async fn instructions_of_several_lines_reach_pi_in_a_file() {
+    let rig = Rig::scripted(|_| Script::new()).await;
+    let instructions = "Use the issue tracker.\n\nWrite \"why\", not 100% of what.";
+    let open = OpenSession {
+        instructions: Some(instructions.to_owned()),
+        ..open_session(&rig.cwd())
+    };
+    rig.driver.new_session(FENCE, open).await.expect("new_session");
+    let pi = rig.pi(0);
+    assert!(!pi.spec().args.iter().any(|arg| arg.contains('\n')));
+    let file = PathBuf::from(pi.arg(session::INSTRUCTIONS_FLAG).expect("the flag"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), instructions);
+    rig.close().await;
+    assert!(!file.exists());
+}
+
 #[tokio::test]
 async fn a_resume_opens_the_file_by_path_and_appends_to_it() {
     let session = "b99595c4-def2-447b-916a-9b5c81ffba13";

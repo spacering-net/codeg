@@ -28,11 +28,13 @@
 
 use std::fmt;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use codeg_history::parsers::pi::pi_active_records;
 use codeg_protocol::agent::{ApprovalSubject, RequestAnswer, ResolvedLaunch};
 use serde_json::Value;
+use tempfile::TempPath;
 
 use super::trust;
 use crate::driver::process::LaunchSpec;
@@ -44,6 +46,8 @@ pub const SESSION_DIR_FLAG: &str = "--session-dir";
 pub const SESSION_DIR_VAR: &str = "PI_CODING_AGENT_SESSION_DIR";
 /// Pi's agent directory; sessions default to `<it>/sessions`.
 pub const AGENT_DIR_VAR: &str = "PI_CODING_AGENT_DIR";
+/// The flag of what is added to Pi's system prompt: a text, or a file with it.
+pub const INSTRUCTIONS_FLAG: &str = "--append-system-prompt";
 
 /// What a process opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,12 +83,12 @@ pub fn new_session_id() -> String {
 }
 
 /// The argv after the program: the launch's own arguments (`--mode rpc` made
-/// sure of), the session, the trust flag, Codeg's instructions.
+/// sure of), the session, the trust flag, the file with Codeg's instructions.
 pub fn rpc_args(
     launch: &ResolvedLaunch,
     start: &Start,
     trust: &TrustDecision,
-    instructions: Option<&str>,
+    instructions: Option<&Path>,
 ) -> Vec<String> {
     let mut args = launch.args.clone();
     if !args.iter().any(|arg| arg == "--mode") {
@@ -125,10 +129,25 @@ pub fn rpc_args(
     if let Some(flag) = trust_flag(trust) {
         args.push(flag.to_owned());
     }
-    if let Some(text) = instructions.filter(|text| !text.trim().is_empty()) {
-        args.extend(["--append-system-prompt".to_owned(), text.to_owned()]);
+    if let Some(file) = instructions {
+        args.extend([
+            INSTRUCTIONS_FLAG.to_owned(),
+            file.to_string_lossy().into_owned(),
+        ]);
     }
     args
+}
+
+/// Codeg's instructions in a file, which is gone once this is dropped. Pi takes
+/// the text itself, too, but npm's Pi on Windows is a `.cmd`: no argument of one
+/// may have a line break, and all of them together at most 8191 characters.
+pub fn instructions_file(text: &str) -> std::io::Result<TempPath> {
+    let mut file = tempfile::Builder::new()
+        .prefix("codeg-pi-")
+        .suffix(".md")
+        .tempfile()?;
+    file.write_all(text.as_bytes())?;
+    Ok(file.into_temp_path())
 }
 
 /// The whole launch: program, argv, environment (removals first, then the
@@ -138,7 +157,7 @@ pub fn launch_spec(
     cwd: &Path,
     start: &Start,
     trust: &TrustDecision,
-    instructions: Option<&str>,
+    instructions: Option<&Path>,
 ) -> LaunchSpec {
     let mut env: Vec<(String, String)> = launch
         .env_remove
@@ -608,7 +627,7 @@ mod tests {
                 session_id: "x".into(),
             },
             &TrustDecision::Unattended,
-            Some("Be brief."),
+            Some(Path::new("/fixture/instructions.md")),
         );
         assert_eq!(spec.env[0], ("PI_API_KEY".to_string(), String::new()));
         assert_eq!(
@@ -618,8 +637,8 @@ mod tests {
         assert_eq!(spec.current_dir.as_deref(), Some(Path::new("/fixture/project")));
         assert!(spec.args.ends_with(&[
             "--no-approve".to_string(),
-            "--append-system-prompt".to_string(),
-            "Be brief.".to_string()
+            INSTRUCTIONS_FLAG.to_string(),
+            "/fixture/instructions.md".to_string()
         ]));
     }
 
