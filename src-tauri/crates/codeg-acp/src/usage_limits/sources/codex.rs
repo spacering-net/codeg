@@ -1,15 +1,16 @@
-//! Codex's limits through its own app-server — `account/read`, then
-//! `account/rateLimits/read` — run from the codex the account's sessions use,
-//! started as they are (its home, env and provider arguments), which reads
-//! (and itself refreshes) its login wherever it keeps it.
+//! Codex's limits: one request to the ChatGPT backend's `wham/usage`, which is
+//! where Codex has them from, with the token in `auth.json` while that lasts.
 //!
-//! When the app-server cannot even be asked — it does not start, or fails
-//! before the rate-limit request goes out — the ChatGPT backend's `wham/usage`
-//! is read with the token in `auth.json` instead. Once the request has gone
-//! out, nothing else is tried: a second read would only spend the same budget
-//! twice.
+//! Without such a token (a login in the keyring, one that ran out), or where
+//! the request brings neither figures nor a wait, Codex's own app-server is
+//! asked — `account/read`, then `account/rateLimits/read`. It is run from the
+//! codex the account's sessions use, started as they are (its home, env and
+//! provider arguments), and reads (and itself refreshes) its login wherever it
+//! keeps it. That takes several times as long: the program starts, and asks
+//! for the account's workspaces before the limits.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -37,7 +38,8 @@ use super::{
 const RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const WHAM_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 const WHAM_HOSTS: &[&str] = &["chatgpt.com"];
-const WHAM_TIMEOUT: Duration = Duration::from_secs(15);
+/// The app-server may still be asked after it.
+const WHAM_TIMEOUT: Duration = Duration::from_secs(10);
 /// The least a `wham` 429 waits.
 const WHAM_MIN_WAIT_SECS: u64 = 60;
 const SESSION_MINS: f64 = 300.0;
@@ -94,6 +96,8 @@ pub struct AuthFile {
     pub account_id: Option<String>,
     /// The person within the workspace, from the ID token's claims.
     user_id: Option<String>,
+    /// Codex runs on the ChatGPT login in it, not on a key beside that.
+    is_chatgpt: bool,
     raw_digest: String,
 }
 
@@ -130,6 +134,10 @@ impl AuthFile {
             access_token: token("access_token"),
             account_id: token("account_id"),
             user_id: token("id_token").as_deref().and_then(id_token_user),
+            is_chatgpt: match value.get("auth_mode").and_then(Value::as_str) {
+                Some(mode) => mode == "chatgpt",
+                None => value.get("OPENAI_API_KEY").is_none_or(Value::is_null),
+            },
             raw_digest: digest(&["codex-auth", raw]),
         }
     }
@@ -142,6 +150,16 @@ impl AuthFile {
             (Some(account), Some(user)) => digest(&["codex-account", account, user]),
             _ => self.raw_digest.clone(),
         }
+    }
+
+    /// The token to ask the backend with, unless it ran out: only Codex renews
+    /// it.
+    fn live_token(&self, now: DateTime<Utc>) -> Option<&str> {
+        let token = self.access_token.as_deref().filter(|_| self.is_chatgpt)?;
+        let ends = jwt_claims(token)
+            .and_then(|claims| number(claims.get("exp")))
+            .and_then(super::epoch);
+        ends.is_none_or(|at| at > now).then_some(token)
     }
 }
 
@@ -162,35 +180,51 @@ async fn read_auth_file(home: &Path) -> Option<AuthFile> {
 }
 
 pub async fn fetch(location: &CodexLocation, now: DateTime<Utc>) -> Attempt {
-    let program = native_cli::program_of(&location.instance).await;
-    fetch_with(program.as_deref(), location, now).await
+    let program = native_cli::program_of(&location.instance);
+    let ask = |token: String, account_id: Option<String>| async move {
+        wham(&token, account_id.as_deref(), now).await
+    };
+    fetch_with(ask, program, location, now).await
 }
 
-/// [`fetch`] through the codex at `program`; `None` when none is installed.
-async fn fetch_with(
-    program: Option<&Path>,
+/// [`fetch`] with `ask` for the request (its token and account id), and the
+/// codex `program` finds; that is looked for only when it is needed.
+async fn fetch_with<F, Fut>(
+    ask: F,
+    program: impl Future<Output = Option<PathBuf>>,
     location: &CodexLocation,
     now: DateTime<Utc>,
-) -> Attempt {
+) -> Attempt
+where
+    F: FnOnce(String, Option<String>) -> Fut,
+    Fut: Future<Output = Result<Fetched, Failure>>,
+{
     let auth = read_auth_file(&location.home).await;
     // In the keyring the login cannot be seen, so nothing ties old figures to
     // it: `None` keeps none on a failure (plan §5.3).
     let fingerprint = auth.as_ref().map(AuthFile::fingerprint);
-    let result = match app_server(program, location).await {
+    let mut refused = None;
+    if let Some(auth) = &auth {
+        if let Some(token) = auth.live_token(now) {
+            match ask(token.to_owned(), auth.account_id.clone()).await {
+                // Codex may do better: it renews its login, and has a proxy of
+                // its own where the account's env names one.
+                Err(failure) if failure.retry_after_secs == 0 => refused = Some(failure),
+                // A wait holds for the account, whoever asks.
+                answer => {
+                    return Attempt {
+                        fingerprint,
+                        result: answer,
+                    };
+                }
+            }
+        }
+    }
+    let result = match app_server(program.await.as_deref(), location).await {
         Ok(fetched) => Ok(fetched),
         Err(RpcOutcome::Answered(failure)) => Err(failure),
         Err(RpcOutcome::NotAsked(reason)) => {
-            match auth.as_ref().and_then(|a| a.access_token.clone()) {
-                Some(token) => {
-                    wham(
-                        &token,
-                        auth.as_ref().and_then(|a| a.account_id.as_deref()),
-                        now,
-                    )
-                    .await
-                }
-                None => Err(Failure::failed(reason)),
-            }
+            Err(refused.unwrap_or_else(|| Failure::failed(reason)))
         }
     };
     Attempt {
@@ -201,7 +235,7 @@ async fn fetch_with(
 
 /// How an app-server read ended without figures.
 enum RpcOutcome {
-    /// The rate-limit request never went out: the backend may be asked.
+    /// The rate-limit request never went out.
     NotAsked(String),
     /// Codex answered (or the request went out): this is the result.
     Answered(Failure),
@@ -588,16 +622,23 @@ pub fn parse_wham(body: &Value) -> (UsageFigures, Option<String>, Option<String>
         }
     }
     let mut balances = Vec::new();
-    if let Some(balance) = number(body.get("credits").and_then(|c| c.get("balance"))) {
-        let mut entry = UsageBalance::new("credits", "Credits", BalanceUnit::Credits);
-        entry.remaining = Some(balance);
-        balances.push(entry);
+    if let Some(credits) = body.get("credits").filter(|v| v.is_object()) {
+        let unlimited = credits.get("unlimited").and_then(Value::as_bool) == Some(true);
+        if let (false, Some(balance)) = (unlimited, number(credits.get("balance"))) {
+            let mut entry = UsageBalance::new("credits", "Credits", BalanceUnit::Credits);
+            entry.remaining = Some(balance);
+            balances.push(entry);
+        }
     }
+    let reset_credits = body
+        .get("rate_limit_reset_credits")
+        .and_then(|credits| number(credits.get("available_count")))
+        .map(|count| count.max(0.0) as u32);
     (
         UsageFigures {
             windows,
             balances,
-            reset_credits: None,
+            reset_credits,
         },
         plan_id.and_then(title_case),
         body.get("email")
@@ -726,8 +767,11 @@ mod tests {
         assert_eq!(ids, ["five_hour", "weekly", "monthly_spend"]);
         assert_eq!(figures.windows[2].used_percent, 25.0);
         assert_eq!(figures.balances[0].remaining, Some(3.0));
+        assert_eq!(figures.reset_credits, Some(2));
         assert_eq!(plan.as_deref(), Some("Plus"));
         assert_eq!(email.as_deref(), Some("x@example.com"));
+        let unlimited = json!({"credits": {"unlimited": true, "balance": "0"}});
+        assert!(parse_wham(&unlimited).0.balances.is_empty());
     }
 
     fn id_token(claims: &str) -> String {
@@ -768,6 +812,23 @@ mod tests {
         assert_eq!(api_key.access_token, None);
     }
 
+    #[test]
+    fn only_a_chatgpt_token_that_lasts_is_asked_with() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let asks = |more: &str, token: &str| {
+            let raw = format!(r#"{{{more}"tokens":{{"access_token":"{token}"}}}}"#);
+            AuthFile::parse(&raw).live_token(now).is_some()
+        };
+        let lasting = id_token(r#"{"exp":1800000060}"#);
+        assert!(asks("", &lasting));
+        assert!(asks(r#""OPENAI_API_KEY":null,"#, &lasting));
+        assert!(asks(r#""auth_mode":"chatgpt","OPENAI_API_KEY":"sk-x","#, &lasting));
+        assert!(!asks("", &id_token(r#"{"exp":1800000000}"#)));
+        // Codex runs on the key then, whatever login is left beside it.
+        assert!(!asks(r#""auth_mode":"apikey","#, &lasting));
+        assert!(!asks(r#""OPENAI_API_KEY":"sk-x","#, &lasting));
+    }
+
     fn location_at(home: &Path) -> CodexLocation {
         CodexLocation {
             instance: AgentInstanceId::default_for(AgentType::Codex),
@@ -777,15 +838,11 @@ mod tests {
         }
     }
 
-    /// The account's own codex is started as its sessions are: `app-server`,
-    /// its provider arguments, its home.
+    /// A codex in `dir` whose session window is at 42 %; it writes down how it
+    /// was started.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn the_limits_are_read_through_the_accounts_native_codex() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let program = dir.path().join("codex");
+    fn fake_codex(dir: &Path) -> PathBuf {
+        let program = dir.join("codex");
         crate::process::write_test_script(
             &program,
             r#"#!/bin/sh
@@ -801,6 +858,80 @@ while IFS= read -r line; do
 done
 "#,
         );
+        program
+    }
+
+    const LOGIN: &str = r#"{"tokens":{"access_token":"a","account_id":"ws"}}"#;
+
+    async fn not_asked(_: String, _: Option<String>) -> Result<Fetched, Failure> {
+        panic!("there is no token to ask with")
+    }
+
+    async fn not_looked_for() -> Option<PathBuf> {
+        panic!("codex is not needed")
+    }
+
+    /// The backend has the figures: no codex is even looked for.
+    #[tokio::test]
+    async fn the_backend_is_asked_with_the_token_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("auth.json"), LOGIN).unwrap();
+        let ask = |token: String, account_id: Option<String>| async move {
+            assert_eq!((token.as_str(), account_id.as_deref()), ("a", Some("ws")));
+            let (figures, plan_label, account_label) = parse_wham(&fixture("wham"));
+            Ok(Fetched {
+                figures,
+                account_label,
+                plan_label,
+            })
+        };
+        let location = location_at(dir.path());
+        let attempt = fetch_with(ask, not_looked_for(), &location, Utc::now()).await;
+        assert_eq!(attempt.result.unwrap().figures.windows.len(), 3);
+        assert_eq!(
+            attempt.fingerprint,
+            Some(AuthFile::parse(LOGIN).fingerprint())
+        );
+    }
+
+    /// Codex renews a login the backend refuses; a wait is the account's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_is_asked_after_a_refusal_but_not_after_a_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("auth.json"), LOGIN).unwrap();
+        let program = fake_codex(dir.path());
+        let location = location_at(dir.path());
+        let failure = |retry_after_secs| Failure {
+            retry_after_secs,
+            ..Failure::new(UsageProblem::Rejected { status: 401 })
+        };
+
+        let refuse = |_, _| async move { Err(failure(0)) };
+        let found = async { Some(program.clone()) };
+        let attempt = fetch_with(refuse, found, &location, Utc::now()).await;
+        let figures = attempt.result.unwrap().figures;
+        assert_eq!(figures.windows[0].used_percent, 42.0);
+
+        let refuse = |_, _| async move { Err(failure(0)) };
+        let missing = async { None };
+        let attempt = fetch_with(refuse, missing, &location, Utc::now()).await;
+        assert_eq!(attempt.result.unwrap_err(), failure(0));
+
+        let wait = |_, _| async move { Err(failure(60)) };
+        let attempt = fetch_with(wait, not_looked_for(), &location, Utc::now()).await;
+        assert_eq!(attempt.result.unwrap_err(), failure(60));
+    }
+
+    /// The account's own codex is started as its sessions are: `app-server`,
+    /// its provider arguments, its home.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_a_token_the_accounts_native_codex_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let program = fake_codex(dir.path());
         let store = "cli_auth_credentials_store=\"file\"";
         let location = location_at(&home).launched_as(
             &"codex@work".parse().unwrap(),
@@ -808,7 +939,8 @@ done
         );
         assert_eq!(location.instance.to_string(), "codex@work");
 
-        let attempt = fetch_with(Some(&program), &location, Utc::now()).await;
+        let found = async { Some(program) };
+        let attempt = fetch_with(not_asked, found, &location, Utc::now()).await;
         let fetched = attempt.result.expect("the fake codex answers");
         assert_eq!(fetched.account_label.as_deref(), Some("a@example.com"));
         assert_eq!(fetched.figures.windows.len(), 1);
@@ -823,7 +955,8 @@ done
     async fn a_codex_that_is_not_installed_says_so() {
         let dir = tempfile::tempdir().unwrap();
         // No token in a file either, so nothing else can be asked.
-        let attempt = fetch_with(None, &location_at(dir.path()), Utc::now()).await;
+        let missing = async { None };
+        let attempt = fetch_with(not_asked, missing, &location_at(dir.path()), Utc::now()).await;
         assert_eq!(attempt.fingerprint, None);
         let failure = attempt.result.unwrap_err();
         assert!(
