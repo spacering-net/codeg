@@ -92,11 +92,8 @@ interface SessionDetailsInsightsProps {
  * between the sections: rows run from where they start to where they end, and
  * take no fill.
  *
- * The navigator's sub-agent cards open their "查看会话" drawer through a host
- * of their own: the transcript's host is in another branch of the tree, and
- * keeping the drawer here rather than in a card means a card leaving the list
- * doesn't close it. File rows use it too, to open a file beside the transcript
- * on routes that cover the workspace's file column.
+ * The navigator opens delegated conversations in the session details dock.
+ * Its own viewer host handles files and serves as a fallback outside a dock.
  */
 export function SessionDetailsInsights({
   conversationId,

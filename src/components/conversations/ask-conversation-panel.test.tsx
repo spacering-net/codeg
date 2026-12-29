@@ -22,12 +22,15 @@ import { AskConversationDock, PhoneAskDock } from "./ask-conversation-panel"
 import {
   AskPanelContext,
   AskPanelSlot,
+  OpenNavSubAgentContext,
   StackedAskPanel,
   resolveAskColumns,
 } from "./ask-panel-slot"
 
 const given = vi.hoisted(() => ({
   narrow: false,
+  childConnectionId: "connection-9",
+  activateConversationPane: vi.fn(),
   connections: {
     getActiveKey: vi.fn(),
     getConnection: () => ({ status: "connected" }),
@@ -50,6 +53,11 @@ vi.mock("@/contexts/tab-context", async () => {
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({ isConversations: true }),
 }))
+vi.mock("@/contexts/workspace-context", () => ({
+  useOptionalWorkspaceActions: () => ({
+    activateConversationPane: given.activateConversationPane,
+  }),
+}))
 vi.mock("@/contexts/active-folder-context", () => ({
   useActiveFolder: () => ({ activeFolderId: 10 }),
 }))
@@ -71,6 +79,33 @@ vi.mock("@/stores/app-workspace-store", () => ({
   useAppWorkspaceStore: () => undefined,
 }))
 vi.mock("@/components/agent-icon", () => ({ AgentIcon: () => null }))
+vi.mock("@/hooks/use-delegation-card-model", () => ({
+  useDelegationCardModel: ({
+    parentToolUseId,
+  }: {
+    parentToolUseId: string
+  }) => ({
+    identity: { agentType: "codex", assistantId: null },
+    task: "Check the build",
+    childConversationId: parentToolUseId === "tool-1" ? 9 : null,
+    childConnectionId: given.childConnectionId,
+  }),
+}))
+vi.mock("@/components/message/live-transcript-view", () => ({
+  LiveTranscriptView: ({
+    conversationId,
+    connectionId,
+    kickoffText,
+  }: {
+    conversationId: number
+    connectionId: string
+    kickoffText: string
+  }) => (
+    <div data-child={conversationId} data-connection={connectionId}>
+      {kickoffText}
+    </div>
+  ),
+}))
 vi.mock("@/components/canvas/canvas-conversation-surface", () => ({
   draftRuntimeConversationId: () => -111,
   CanvasConversationSurface: ({
@@ -116,6 +151,15 @@ function existing(
   })
 }
 
+function NavRow() {
+  const open = useContext(OpenNavSubAgentContext)
+  return (
+    <button onClick={() => open?.({ parentToolUseId: "tool-1" })}>
+      Child row
+    </button>
+  )
+}
+
 function Workspace() {
   const { isOpen, activeTab, openTab } = useAuxPanelContext()
   const open = useContext(AskPanelContext) != null
@@ -136,7 +180,10 @@ function Workspace() {
           {open ? (
             <AskPanelSlot />
           ) : (
-            <button onClick={() => existing()}>Question row</button>
+            <>
+              <button onClick={() => existing()}>Question row</button>
+              <NavRow />
+            </>
           )}
         </aside>
       )}
@@ -161,6 +208,7 @@ beforeEach(() => {
   localStorage.clear()
   vi.clearAllMocks()
   given.narrow = false
+  given.childConnectionId = "connection-9"
   given.connections.getActiveKey.mockReturnValue(null)
   ask().reset()
   useTabStore.setState({ activeTabId: "one" })
@@ -204,6 +252,52 @@ describe("space for two conversations", () => {
 })
 
 describe("linked conversation layout", () => {
+  it("docks the live child across layouts without creating an ask or changing tabs", () => {
+    const view = render(workspace())
+    click("Details")
+    click("Child row")
+    const child = screen.getByText("Check the build")
+    expect(given.activateConversationPane).toHaveBeenCalledOnce()
+    expect(child.closest("aside")).toBeInTheDocument()
+    expect(child).toHaveAttribute("data-child", "9")
+    expect(child).toHaveAttribute("data-connection", "connection-9")
+    expect(screen.queryByLabelText("question")).toBeNull()
+    expect(screen.queryByTitle(t.askConversations.convertToRegular)).toBeNull()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(ask().targets).toEqual({})
+    expect(useTabStore.getState().activeTabId).toBe("one")
+
+    given.narrow = true
+    given.childConnectionId = "reconnected"
+    view.rerender(workspace())
+    expect(screen.getByRole("separator")).toBeInTheDocument()
+    expect(screen.getByText("Check the build")).toBe(child)
+    expect(child).toHaveAttribute("data-connection", "reconnected")
+    click(t.askConversations.collapse)
+    expect(child).not.toBeInTheDocument()
+    expect(screen.queryByRole("separator")).toBeNull()
+  })
+
+  it("returns to the navigator and preserves the draft without following the child to another tab", () => {
+    render(workspace())
+    existing()
+    const editor = screen.getByLabelText("question")
+    fireEvent.change(editor, { target: { value: "unsent" } })
+    click(t.sessionDetails.menuLabel)
+    click("Child row")
+    expect(editor.closest("section")).toHaveAttribute("inert")
+    click(t.sessionDetails.menuLabel)
+    expect(screen.queryByText("Check the build")).toBeNull()
+    click("Question row")
+    expect(screen.getByLabelText("question")).toBe(editor)
+    expect(editor).toHaveValue("unsent")
+    click(t.sessionDetails.menuLabel)
+    click("Child row")
+    act(() => useTabStore.getState().switchTab("two"))
+    expect(screen.queryByText("Check the build")).toBeNull()
+    expect(screen.getByText("Child row")).toBeInTheDocument()
+  })
+
   it("keeps the same editor through back, repeat click, collapse and a change of layout", () => {
     const view = render(workspace())
     const original = screen.getByLabelText("original")
@@ -382,15 +476,23 @@ describe("linked conversation layout", () => {
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <PhoneAskDock parentId={1} onReveal={hideSheet}>
-          <input aria-label="original" />
+          <StackedAskPanel open>
+            <input aria-label="original" />
+          </StackedAskPanel>
+          <NavRow />
         </PhoneAskDock>
       </NextIntlClientProvider>
     )
     const main = screen.getByLabelText("original")
     existing(2)
     expect(hideSheet).not.toHaveBeenCalled()
-    existing()
+    click("Child row")
     expect(hideSheet).toHaveBeenCalledOnce()
+    expect(screen.getByText("Check the build")).toBeVisible()
+    expect(screen.getByRole("separator")).toBeInTheDocument()
+    existing()
+    expect(hideSheet).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText("Check the build")).toBeNull()
     expect(screen.getByRole("separator")).toBeInTheDocument()
     expect(screen.getByLabelText("original")).toBe(main)
     expect(

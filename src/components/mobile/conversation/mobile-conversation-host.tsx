@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { PhoneAskDock } from "@/components/conversations/ask-conversation-panel"
+import { StackedAskPanel } from "@/components/conversations/ask-panel-slot"
 import { ConversationTabView } from "@/components/conversations/conversation-detail-panel"
 import { ConversationReadMarker } from "@/components/conversations/conversation-read-marker"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
@@ -455,11 +456,11 @@ export function MobileConversationHost({
 
   return (
     <div ref={hostRef} className="flex h-full min-h-0">
-      <div className="flex min-w-0 flex-1 flex-col">
-        <PhoneAskDock
-          parentId={onConversation ? (shownTab?.conversationId ?? null) : null}
-          onReveal={hideFiles}
-        >
+      <PhoneAskDock
+        parentId={onConversation ? (shownTab?.conversationId ?? null) : null}
+        onReveal={hideFiles}
+      >
+        <StackedAskPanel open>
           <div className="flex h-full min-h-0 flex-col">
             {shownTab ? (
               <MobileConversationTopBar
@@ -514,16 +515,16 @@ export function MobileConversationHost({
               })}
             </div>
           </div>
-        </PhoneAskDock>
-      </div>
-      {/* Not keyed by the conversation: it follows the active one, as the
-          panel does, and keeps its place across them. */}
-      {pinnedShown && shownTab ? (
-        <MobileFilesColumn
-          workingDir={workingDirOf(shownTab)}
-          onClose={() => setPinned(false)}
-        />
-      ) : null}
+        </StackedAskPanel>
+        {/* Both the files sheet and the pinned navigator open in the same
+            row under the active conversation. */}
+        {pinnedShown && shownTab ? (
+          <MobileFilesColumn
+            workingDir={workingDirOf(shownTab)}
+            onClose={() => setPinned(false)}
+          />
+        ) : null}
+      </PhoneAskDock>
     </div>
   )
 }

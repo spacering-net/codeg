@@ -23,6 +23,11 @@ import {
   draftRuntimeConversationId,
 } from "@/components/canvas/canvas-conversation-surface"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
+import {
+  DelegationIdentityAvatar,
+  DelegationIdentityName,
+} from "@/components/message/delegation-identity"
+import { LiveTranscriptView } from "@/components/message/live-transcript-view"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { OverlayPortalContainerProvider } from "@/components/ui/overlay-portal-container"
 import {
@@ -32,7 +37,12 @@ import {
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useTabStore } from "@/contexts/tab-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
 import { useLinkedConversations } from "@/hooks/use-ask-conversations"
+import {
+  useDelegationCardModel,
+  type DelegationCardSource,
+} from "@/hooks/use-delegation-card-model"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { createAskConversation } from "@/lib/api"
 import {
@@ -63,9 +73,45 @@ import {
 import {
   AskPanelContext,
   AskSourceContext,
-  StackedAskPanel,
+  OpenNavSubAgentContext,
 } from "./ask-panel-slot"
 import { ConvertAskDialog } from "./convert-ask-dialog"
+
+// Viewing a delegation is temporary. Keep the selected ask (and any draft
+// or pending first send) intact, and never carry a child to another parent.
+type NavDelegation = { parentId: number; source: DelegationCardSource }
+
+function usePanelDetail(parentId: number | null, onReveal: () => void) {
+  const [detail, setDetail] = useState<"linked" | NavDelegation | null>(null)
+  const activate = useOptionalWorkspaceActions()?.activateConversationPane
+  const hasLinked = useAskConversationStore(
+    (s) => selectedAsk(s, parentId) != null
+  )
+  const openLinked = useCallback(() => {
+    onReveal()
+    setDetail("linked")
+  }, [onReveal])
+  const openAgent = useCallback(
+    (source: DelegationCardSource) => {
+      if (parentId == null) return
+      // Reveal the parent too if a maximized file had hidden it.
+      activate?.()
+      onReveal()
+      setDetail({ parentId, source })
+    },
+    [parentId, activate, onReveal]
+  )
+  const back = useCallback(() => setDetail(null), [])
+  const delegation = detail === "linked" ? null : detail
+  return {
+    reading: detail != null,
+    hasTarget: delegation ? delegation.parentId === parentId : hasLinked,
+    delegation,
+    openAgent: parentId == null ? null : openAgent,
+    openLinked,
+    back,
+  }
+}
 
 /**
  * The conversation stays mounted above the two responsive layouts. Only
@@ -80,18 +126,14 @@ export function AskConversationDock({ children }: { children: ReactNode }) {
     (s) =>
       s.tabs.find((tab) => tab.id === s.activeTabId)?.conversationId ?? null
   )
-  const hasTarget = useAskConversationStore(
-    (s) => selectedAsk(s, parentId) != null
-  )
-  // A question is a detail of the selected session. Leaving Session Details
-  // returns to its list, while the editor and draft can stay mounted.
-  const [reading, setReading] = useState(false)
+  const reveal = useCallback(() => openTab("session_details"), [openTab])
+  const { reading, hasTarget, delegation, openAgent, openLinked, back } =
+    usePanelDetail(parentId, reveal)
   const narrow = useIsMobile()
   const inDetails = isOpen && activeTab === "session_details"
-  if (reading && (!inDetails || (!hasTarget && !narrow))) setReading(false)
+  if (reading && (!inDetails || (!hasTarget && !narrow))) back()
   const visible = isConversations && inDetails && reading
   const collapse = useCallback(() => setOpen(false), [setOpen])
-  const back = useCallback(() => setReading(false), [])
 
   useEffect(
     () =>
@@ -103,13 +145,12 @@ export function AskConversationDock({ children }: { children: ReactNode }) {
         )
         if (!source) return
         if (source.id !== tabs.activeTabId) tabs.switchTab(source.id)
-        openTab("session_details")
-        setReading(true)
+        openLinked()
       }),
-    [openTab]
+    [openLinked]
   )
 
-  // When the selected question disappears in a narrow window, close the
+  // When the selected detail disappears in a narrow window, close the
   // panel before returning to details so the drawer never covers the page.
   useEffect(() => {
     if (narrow && reading && !hasTarget) collapse()
@@ -119,6 +160,8 @@ export function AskConversationDock({ children }: { children: ReactNode }) {
     <AskPanelHost
       parentId={parentId}
       visible={visible}
+      delegation={delegation}
+      openAgent={openAgent}
       onCollapse={collapse}
       onBack={back}
     >
@@ -138,16 +181,9 @@ export function PhoneAskDock({
   onReveal: () => void
   children: ReactNode
 }) {
-  const [open, setOpen] = useState(false)
-  const hasTarget = useAskConversationStore(
-    (s) => selectedAsk(s, parentId) != null
-  )
-  if (open && !hasTarget) setOpen(false)
-  const show = useCallback(() => {
-    onReveal()
-    setOpen(true)
-  }, [onReveal])
-  const collapse = useCallback(() => setOpen(false), [])
+  const { reading, hasTarget, delegation, openAgent, openLinked, back } =
+    usePanelDetail(parentId, onReveal)
+  if (reading && !hasTarget) back()
   useEffect(
     () =>
       useAskConversationStore.subscribe((state, previous) => {
@@ -156,17 +192,19 @@ export function PhoneAskDock({
           state.reveal !== previous.reveal &&
           state.reveal.parentId === parentId
         )
-          show()
+          openLinked()
       }),
-    [parentId, show]
+    [parentId, openLinked]
   )
   return (
     <AskPanelHost
       parentId={parentId}
-      visible={open && hasTarget}
-      onCollapse={collapse}
+      visible={reading && hasTarget}
+      delegation={delegation}
+      openAgent={openAgent}
+      onCollapse={back}
     >
-      <StackedAskPanel open={open}>{children}</StackedAskPanel>
+      {children}
     </AskPanelHost>
   )
 }
@@ -174,12 +212,16 @@ export function PhoneAskDock({
 const AskPanelHost = memo(function AskPanelHost({
   parentId,
   visible,
+  delegation,
+  openAgent,
   onCollapse,
   onBack,
   children,
 }: {
   parentId: number | null
   visible: boolean
+  delegation: NavDelegation | null
+  openAgent: ((source: DelegationCardSource) => void) | null
   onCollapse: () => void
   onBack?: () => void
   children: ReactNode
@@ -193,19 +235,33 @@ const AskPanelHost = memo(function AskPanelHost({
     node.className = "h-full min-h-0 min-w-0 select-text"
     return node
   })
+  const keepNavigator = delegation != null
   const slot = useMemo(
-    () => (visible && container ? { container, onBack } : null),
-    [container, visible, onBack]
+    () => (visible && container ? { container, onBack, keepNavigator } : null),
+    [container, visible, onBack, keepNavigator]
   )
   return (
     <AskPanelContext.Provider value={slot}>
-      {children}
+      <OpenNavSubAgentContext.Provider value={openAgent}>
+        {children}
+      </OpenNavSubAgentContext.Provider>
+      {container &&
+        visible &&
+        delegation?.parentId === parentId &&
+        createPortal(
+          <DelegationPanel
+            source={delegation.source}
+            onCollapse={onCollapse}
+            onBack={onBack}
+          />,
+          container
+        )}
       {container &&
         hasTargets &&
         createPortal(
           <AskSurfaces
             parentId={parentId}
-            visible={visible}
+            visible={visible && !delegation}
             onCollapse={onCollapse}
             onBack={onBack}
           />,
@@ -318,7 +374,6 @@ function AskSurface({
   useEffect(() => {
     if (!visible) return
     return () => {
-      clearAskPanelFocusElement()
       if (connections.getActiveKey() === contextKey) {
         setActiveKey(useTabStore.getState().activeTabId)
       }
@@ -337,7 +392,6 @@ function AskSurface({
     () => conversationId ?? draftRuntimeConversationId(contextKey)
   )
   const [initialSend] = useState(target.initialSend)
-  const [section, setSection] = useState<HTMLElement | null>(null)
 
   // A question can also be open in a normal tab. Either view can be closed
   // first without taking the shared transcript away from the other.
@@ -424,9 +478,108 @@ function AskSurface({
   )
   if (!remembered && !busy) return null
   return (
+    <PanelSurface
+      visible={visible}
+      header={<AskTitle target={target} />}
+      onBack={onBack}
+      onCollapse={onCollapse}
+    >
+      <CanvasConversationSurface
+        contextKey={contextKey}
+        draftStorageKey={draftStorageKey}
+        conversationId={mountConversationId}
+        agentType={agentType}
+        draftTarget={draftTarget}
+        createDraftConversation={createDraftConversation}
+        initialSend={initialSend}
+        onInitialSendConsumed={handleInitialSendConsumed}
+        onCreatingChange={handleCreatingChange}
+        folderPickerOverride={folderPickerOverride}
+        checksOpenInPanel
+        isActive={visible}
+        connectInBackground={target.initialSend != null}
+        className="min-h-0 min-w-0 flex-1"
+      />
+    </PanelSurface>
+  )
+}
+
+// Resolve again above the list: the card can unmount and the child's
+// live connection can change while its transcript is being read.
+function DelegationPanel({
+  source,
+  onBack,
+  onCollapse,
+}: {
+  source: DelegationCardSource
+  onBack?: () => void
+  onCollapse: () => void
+}) {
+  const t = useTranslations("Folder.chat.delegation")
+  const { identity, task, childConversationId, childConnectionId } =
+    useDelegationCardModel(source)
+
+  useEffect(() => {
+    if (childConversationId == null) onCollapse()
+  }, [childConversationId, onCollapse])
+  if (childConversationId == null) return null
+
+  return (
+    <PanelSurface
+      visible
+      label={t("detailTitle")}
+      header={
+        <h2 className="flex min-w-0 flex-1 items-center gap-1.5">
+          <DelegationIdentityAvatar identity={identity} size="overlay" />
+          <DelegationIdentityName
+            identity={identity}
+            className="min-w-0 truncate text-sm text-foreground/90"
+          />
+        </h2>
+      }
+      onBack={onBack}
+      onCollapse={onCollapse}
+    >
+      <LiveTranscriptView
+        key={childConversationId}
+        conversationId={childConversationId}
+        connectionId={childConnectionId}
+        agentType={identity.agentType}
+        kickoffText={task}
+      />
+    </PanelSurface>
+  )
+}
+
+const ACTION =
+  "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+
+function PanelSurface({
+  visible,
+  label,
+  header,
+  onBack,
+  onCollapse,
+  children,
+}: {
+  visible: boolean
+  label?: string
+  header: ReactNode
+  onBack?: () => void
+  onCollapse: () => void
+  children: ReactNode
+}) {
+  const t = useTranslations("Folder.askConversations")
+  const tDetails = useTranslations("Folder.sessionDetails")
+  const [section, setSection] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    if (visible) return () => clearAskPanelFocusElement()
+  }, [visible])
+  return (
     <section
       ref={setSection}
       data-ask-panel=""
+      aria-label={label}
       className={cn(
         "flex h-full min-h-0 min-w-0 flex-col",
         !visible && "hidden"
@@ -436,49 +589,45 @@ function AskSurface({
       onBlurCapture={(event) => clearAskPanelFocusElement(event.target)}
     >
       {visible && (
-        <AskHeader target={target} onBack={onBack} onCollapse={onCollapse} />
+        <div className="flex h-10 min-w-0 shrink-0 items-center gap-1 border-b border-border/50 px-2">
+          {onBack && (
+            <button
+              type="button"
+              className={ACTION}
+              title={tDetails("menuLabel")}
+              aria-label={tDetails("menuLabel")}
+              onClick={onBack}
+            >
+              <ChevronLeft className="size-4 rtl:rotate-180" />
+            </button>
+          )}
+          {header}
+          <button
+            type="button"
+            className={ACTION}
+            title={t("collapse")}
+            aria-label={t("collapse")}
+            onClick={onCollapse}
+          >
+            <PanelRightClose className="size-4 [.stacked-ask_&]:hidden" />
+            <PanelBottomClose className="hidden size-4 [.stacked-ask_&]:block" />
+          </button>
+        </div>
       )}
       {/* Keep the editor mounted like the main conversation tabs. Its
           popovers travel with it when the panel moves or is detached. */}
       <OverlayHostHiddenProvider hidden={!visible}>
         <OverlayPortalContainerProvider container={section}>
-          <CanvasConversationSurface
-            contextKey={contextKey}
-            draftStorageKey={draftStorageKey}
-            conversationId={mountConversationId}
-            agentType={agentType}
-            draftTarget={draftTarget}
-            createDraftConversation={createDraftConversation}
-            initialSend={initialSend}
-            onInitialSendConsumed={handleInitialSendConsumed}
-            onCreatingChange={handleCreatingChange}
-            folderPickerOverride={folderPickerOverride}
-            checksOpenInPanel
-            isActive={visible}
-            connectInBackground={target.initialSend != null}
-            className="min-h-0 min-w-0 flex-1"
-          />
+          {children}
         </OverlayPortalContainerProvider>
       </OverlayHostHiddenProvider>
     </section>
   )
 }
 
-const ACTION =
-  "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-
-function AskHeader({
-  target,
-  onBack,
-  onCollapse,
-}: {
-  target: AskTarget
-  onBack?: () => void
-  onCollapse: () => void
-}) {
+function AskTitle({ target }: { target: AskTarget }) {
   const t = useTranslations("Folder.askConversations")
   const tCheck = useTranslations("Folder.checkConversations")
-  const tDetails = useTranslations("Folder.sessionDetails")
   const { conversationId, parentConversationId, kind, agentType } = target
   const rows = useLinkedConversations(parentConversationId, kind)
   const listed = rows?.find((row) => row.id === conversationId)
@@ -492,18 +641,7 @@ function AskHeader({
     (kind === "check" ? tCheck("untitled") : t("untitled"))
   const [confirm, setConfirm] = useState(false)
   return (
-    <div className="flex h-10 min-w-0 shrink-0 items-center gap-1 border-b border-border/50 px-2">
-      {onBack && (
-        <button
-          type="button"
-          className={ACTION}
-          title={tDetails("menuLabel")}
-          aria-label={tDetails("menuLabel")}
-          onClick={onBack}
-        >
-          <ChevronLeft className="size-4 rtl:rotate-180" />
-        </button>
-      )}
+    <>
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         <AgentIcon agentType={agentType} className="size-4 shrink-0" />
         {status && (
@@ -540,16 +678,6 @@ function AskHeader({
           />
         </>
       )}
-      <button
-        type="button"
-        className={ACTION}
-        title={t("collapse")}
-        aria-label={t("collapse")}
-        onClick={onCollapse}
-      >
-        <PanelRightClose className="size-4 [.stacked-ask_&]:hidden" />
-        <PanelBottomClose className="hidden size-4 [.stacked-ask_&]:block" />
-      </button>
-    </div>
+    </>
   )
 }

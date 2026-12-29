@@ -8,6 +8,7 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable"
+import type { DelegationCardSource } from "@/hooks/use-delegation-card-model"
 import { cn } from "@/lib/utils"
 
 // On a touch screen with a mouse, disabling the panels during a drag
@@ -51,10 +52,17 @@ export function resolveAskColumns({
 export const AskPanelContext = createContext<{
   container: HTMLElement
   onBack?: () => void
+  keepNavigator?: boolean
 } | null>(null)
 
 /** A check opened from inside an ask belongs in the same side panel. */
 export const AskSourceContext = createContext<number | undefined>(undefined)
+
+/** Only the message navigator opts into the dock. Transcript rows keep
+ * their own viewer host, including for nested delegations. */
+export const OpenNavSubAgentContext = createContext<
+  ((source: DelegationCardSource) => void) | null
+>(null)
 
 export function AskPanelSlot() {
   const container = useContext(AskPanelContext)?.container
@@ -93,7 +101,7 @@ export function StackedAskPanel({
     <ResizablePanelGroup
       direction="vertical"
       autoSaveId="workspace:stacked-ask"
-      className={cn("min-h-0 flex-1", shown && ASK_TOUCH_RESIZE_CLASS)}
+      className={cn("min-h-0 min-w-0 flex-1", shown && ASK_TOUCH_RESIZE_CLASS)}
     >
       <ResizablePanel
         id="ask-main"

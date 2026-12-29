@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  Activity,
   useCallback,
   useContext,
   useEffect,
@@ -228,10 +229,10 @@ export function AuxPanel({
     : activeFolderId
   const narrow = useIsMobile()
   const isMobile = phoneLayout || narrow
-  const question = useContext(AskPanelContext)
+  const panel = useContext(AskPanelContext)
   // A narrow window shows the conversation below the source, even while
   // the details drawer is animating out. Only one slot may own the editor.
-  const detail = !isMobile && activeTab === "session_details" ? question : null
+  const detail = !isMobile && activeTab === "session_details" ? panel : null
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
   // Extension workspace buttons widen the right chrome (extensions plan §8.5).
@@ -406,7 +407,14 @@ export function AuxPanel({
         forceMount
         className="mt-0 flex-1 min-h-0 overflow-hidden"
       >
-        {detail ? <AskPanelSlot /> : <SessionDetailsTab />}
+        {/* Returning from a child should leave the same message expanded.
+            Pause the hidden navigator's subscription to transcript changes. */}
+        {(!detail || detail.keepNavigator) && (
+          <Activity mode={detail ? "hidden" : "visible"}>
+            <SessionDetailsTab />
+          </Activity>
+        )}
+        {detail && <AskPanelSlot />}
       </TabsContent>
       <TabsContent
         value="file_tree"

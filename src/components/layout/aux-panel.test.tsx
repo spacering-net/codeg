@@ -413,6 +413,29 @@ describe("AuxPanel", () => {
     expect(railTabs()).toEqual(BUILT_IN)
   })
 
+  it("returns from a sub-agent to the same navigator without a new tab", () => {
+    const container = document.createElement("div")
+    const tree = (reading: boolean) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <AskPanelContext.Provider
+          value={reading ? { container, keepNavigator: true } : null}
+        >
+          <AuxPanel />
+        </AskPanelContext.Provider>
+      </NextIntlClientProvider>
+    )
+    const view = render(tree(false))
+    const details = screen.getByTestId("body-session_details")
+    view.rerender(tree(true))
+    expect(details).not.toBeVisible()
+    expect(container).toBeInTheDocument()
+    expect(railTabs()).toEqual(BUILT_IN)
+    view.rerender(tree(false))
+    expect(container).not.toBeInTheDocument()
+    expect(screen.getByTestId("body-session_details")).toBe(details)
+    expect(details).toBeVisible()
+  })
+
   it("names the selected tab in a tab seated on its island, the rail inside it", () => {
     scene.initialTab = "git_log"
     renderPanel()
