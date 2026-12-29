@@ -33,8 +33,8 @@ conversations and project, and anything done there can be undone with
 - `seed/todo-app`: the sample project. `TodoList.add` reuses ids after a
   removal, and one test fails until the agent fixes it.
 - `init.sh` recreates the data from scratch; `scripts/setup.py` then registers
-  the agent, switches the built-in agents off and seeds two conversations over
-  the API; `snapshot.sh` saves that state, and `reset.sh` goes back to it
+  the agent, switches the built-in agents and voice input off (the container is
+  too small for a speech model) and seeds two conversations over the API; `snapshot.sh` saves that state, and `reset.sh` goes back to it
   (devices added since are removed too, so they need adding again).
 
 ## Setting it up

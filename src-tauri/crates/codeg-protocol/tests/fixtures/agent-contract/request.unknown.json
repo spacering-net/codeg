@@ -1,0 +1,6 @@
+{
+  "request_id": "future:1",
+  "response_route": "live",
+  "type": "biometric",
+  "sensor": "fingerprint"
+}

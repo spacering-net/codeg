@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => {
     connections,
     openProjectBootWindow: vi.fn(() => Promise.resolve()),
     openPetWindow: vi.fn(() => Promise.resolve()),
+    openWelcomePage: vi.fn(() => Promise.resolve()),
     openLocalWorkspace: vi.fn(() => Promise.resolve()),
     openRemoteWorkspace: vi.fn(() => Promise.resolve()),
     listRemoteWorkspaceConnections: vi.fn(() => Promise.resolve(connections)),
@@ -49,6 +50,10 @@ vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }))
 
 vi.mock("@/lib/api", () => ({
   openProjectBootWindow: mocks.openProjectBootWindow,
+}))
+
+vi.mock("@/lib/api/onboarding", () => ({
+  openWelcomePage: mocks.openWelcomePage,
 }))
 
 vi.mock("@/lib/pet/api", () => ({ openPetWindow: mocks.openPetWindow }))
@@ -234,6 +239,7 @@ describe("Quick actions, in the status bar's account menu", () => {
       "Open remote workspace",
       "Open browser tab",
       "Show pet",
+      "Welcome and setup",
       "—",
       "Sign in to SRN",
     ])
@@ -426,6 +432,7 @@ describe("Quick actions, in the status bar's account menu", () => {
       HARNESS_ROW,
       "—",
       "Open project",
+      "Welcome and setup",
       "—",
       "Sign in to SRN",
     ])
@@ -459,6 +466,7 @@ describe("Quick actions, in the status bar's account menu", () => {
       "Open local workspace",
       "Open browser tab",
       "Show pet",
+      "Welcome and setup",
       "Sign in to SRN",
     ])
     const local = screen.getByRole("menuitem", { name: "Open local workspace" })
@@ -552,6 +560,16 @@ describe("Quick actions, in the status bar's account menu", () => {
     expect(rows).toEqual(labels)
     expect(labels[labels.length - 1]).toBe("Harness Engineering")
   })
+
+  it.each([true, false])(
+    "leads back to the welcome page (desktop: %s)",
+    async (onDesktop) => {
+      desktop = onDesktop
+      await mountAndOpen()
+      await clickItem("Welcome and setup")
+      expect(mocks.openWelcomePage).toHaveBeenCalledWith({ section: "welcome" })
+    }
+  )
 
   it("keeps Harness reachable off the desktop", async () => {
     desktop = false

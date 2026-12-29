@@ -36,6 +36,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
+use crate::acp::connection::{hosted, session_host};
 use crate::acp::manager::{ConnectionBusy, ConnectionManager};
 use crate::acp::session_state::{background_keepalive_max_age, SessionState};
 use crate::acp::types::{
@@ -92,14 +93,24 @@ impl HoldTiming {
 /// starts a turn for every `<task-notification>`, and so does the native
 /// Antigravity CLI (the legacy 1.5.0 adapter has no task store, so its
 /// connections never count background work and never hold); Grok starts turns
-/// of its own on its idle loop. The others (codex's background terminals among
-/// them) wait to be prompted — keeping their connection up would only keep the
-/// run from settling, with nobody left to read what the work produced.
+/// of its own on its idle loop, and Copilot one for a background command's or
+/// sub-agent's end; Codex starts one for a sub-agent's end, and the
+/// driver has it start one for a command's (`drivers/codex/ended.rs`); OpenCode
+/// and ZCode start one for the end of either, which only their own servers tell:
+/// one that a custom agent runs over ACP counts among the others. Those wait to be
+/// prompted — keeping their connection up would only keep the run from
+/// settling, with nobody left to read what the work produced.
+/// Otherwise a custom agent is as the built-in one whose CLI it launches.
 pub fn agent_resumes_after_background_work(agent_type: AgentType) -> bool {
-    matches!(
-        agent_type,
-        AgentType::ClaudeCode | AgentType::Grok | AgentType::Antigravity
-    )
+    matches!(agent_type, AgentType::OpenCode | AgentType::ZCode)
+        || matches!(
+            crate::acp::agent_family::builtin_family(agent_type),
+            AgentType::ClaudeCode
+                | AgentType::Codex
+                | AgentType::Grok
+                | AgentType::Antigravity
+                | AgentType::Copilot
+        )
 }
 
 /// A wire label for a [`ConnectionBusy`] reason (timeline payloads, logs).
@@ -111,6 +122,7 @@ pub fn busy_label(reason: ConnectionBusy) -> &'static str {
         ConnectionBusy::RemoteControl => "remote_control",
         ConnectionBusy::DelegatedChild => "delegated_child",
         ConnectionBusy::Goal => "goal",
+        ConnectionBusy::ScheduledJob => "scheduled_job",
     }
 }
 
@@ -135,6 +147,9 @@ pub struct TurnEndProbe {
     /// background task's terminal frame, say, just before the turn that reads
     /// it opens.
     pub activity: ActivityClocks,
+    /// How many events a natively hosted session has published: a change is
+    /// activity like the clocks'. 0 for an ACP connection, which has them.
+    pub events: u64,
     /// See [`SessionState::last_background_reply`].
     pub last_background_reply: Option<(DateTime<Utc>, String)>,
     /// When the connection's last turn ended
@@ -142,6 +157,9 @@ pub struct TurnEndProbe {
     /// any — on the same clock as `last_background_reply`, so the two can be
     /// ordered.
     pub last_turn: Option<(DateTime<Utc>, Option<String>)>,
+    /// The turn in flight waits for a usage limit to reset, which can take
+    /// hours: it shows nothing meanwhile, and that is no sign of a stall.
+    pub waits_on_limit: bool,
     /// The background work still running, one short description each.
     pub running: Vec<String>,
 }
@@ -160,9 +178,9 @@ pub struct TurnEndProbe {
 ///   someone sent the session meanwhile. Last, because it alone never STARTS
 ///   a hold (see [`should_hold`]); it only keeps one going.
 ///
-/// Not Remote Control or an open goal loop: neither is work the turn left
-/// behind, and both kept their old behaviour (the run settles, the connection
-/// ends).
+/// Not Remote Control, an open goal loop or a job the agent scheduled: none is
+/// work the turn left behind, and a run doesn't wait for them (it settles, the
+/// connection ends).
 pub fn turn_end_blocker(
     state: &SessionState,
     agent_type: AgentType,
@@ -244,9 +262,9 @@ fn background_work_running(
 
 /// Most descriptions kept per probe — what a card or a timeline entry has room
 /// for, not a functional limit.
-const MAX_RUNNING_LISTED: usize = 8;
+pub(crate) const MAX_RUNNING_LISTED: usize = 8;
 /// Longest single description, in chars.
-const MAX_DESCRIPTION_CHARS: usize = 120;
+pub(crate) const MAX_DESCRIPTION_CHARS: usize = 120;
 
 /// The background work still running on this connection, described: the
 /// async-task rows that are not terminal (the agent's own autonomous turn
@@ -305,6 +323,9 @@ pub fn probe(
     ) {
         return None;
     }
+    if let Some(hosted) = hosted::of(&state.connection_id) {
+        return Some(hosted.turn_end_probe(state, now, child_live));
+    }
     Some(TurnEndProbe {
         blocker: turn_end_blocker(state, agent_type, now, child_live),
         activity: (
@@ -312,10 +333,13 @@ pub fn probe(
             state.async_task_activity_at,
             state.latest_async_task_output(),
         ),
+        events: 0,
         last_background_reply: state.last_background_reply.clone(),
         last_turn: state
             .last_turn_completed_at
             .map(|at| (at, turn_reply_of(state).map(|(_, text)| text))),
+        waits_on_limit: session_host::of(&state.connection_id)
+            .is_some_and(|host| host.shell().turn_status().waiting_on_limit()),
         running: running_work(state, agent_type),
     })
 }
@@ -373,6 +397,9 @@ impl HoldOutcome {
 /// The answer the connection's last turn gave, stamped when that turn ended
 /// ([`SessionState::last_turn_completed_at`]).
 fn turn_reply_of(state: &SessionState) -> Option<(DateTime<Utc>, String)> {
+    if let Some(hosted) = hosted::of(&state.connection_id) {
+        return hosted.last_reply();
+    }
     let at = state.last_turn_completed_at?;
     let text = state
         .last_assistant_text
@@ -532,9 +559,9 @@ pub async fn wait_until_settled(
         let now = tokio::time::Instant::now();
         let moved = last
             .as_ref()
-            .is_some_and(|prev| prev.activity != probe.activity);
+            .is_some_and(|prev| (prev.activity, prev.events) != (probe.activity, probe.events));
         let busy = probe.blocker.is_some() || moved;
-        if moved {
+        if moved || probe.waits_on_limit {
             last_moved = now;
         }
         last = Some(probe);
@@ -607,7 +634,11 @@ mod tests {
             (AgentType::ClaudeCode, true),
             (AgentType::Grok, true),
             (AgentType::Antigravity, true),
-            (AgentType::Codex, false),
+            (AgentType::Copilot, true),
+            (AgentType::Codex, true),
+            (AgentType::OpenCode, true),
+            (AgentType::ZCode, true),
+            (AgentType::Gemini, false),
         ] {
             let manager = connection(agent_type).await;
             apply(&manager, delta("b1", "shell", "running", true)).await;
@@ -618,6 +649,48 @@ mod tests {
                 assert_eq!(probe.running, vec!["run b1".to_string()]);
             }
         }
+    }
+
+    /// Its turns end with work running as the built-in one's do.
+    #[test]
+    fn a_custom_agent_resumes_as_the_cli_it_launches_does() {
+        use crate::acp::custom_registry::{
+            hydrate, hydrate_test_guard, CustomAgentDef, CustomAgentSpec, CustomDistributionKind,
+            NpxSpec,
+        };
+        let def = |id: &str, cmd: &str| CustomAgentDef {
+            registry_id: id.to_string(),
+            name: id.to_string(),
+            description: String::new(),
+            version: String::new(),
+            distribution_kind: CustomDistributionKind::Npx,
+            spec: CustomAgentSpec {
+                npx: Some(NpxSpec {
+                    package: format!("{id}@1.0.0"),
+                    cmd: Some(cmd.to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            icon_url: None,
+            skills_shared_store: false,
+            skills_dir: None,
+            source: Default::default(),
+            version_probe: None,
+            supports_mcp: true,
+        };
+        let _guard = hydrate_test_guard();
+        let errors = hydrate(&[
+            def("my-copilot", "copilot"),
+            def("my-zcode", "zcode-acp-server"),
+            def("other", "other-cli"),
+        ]);
+        assert!(errors.is_empty(), "{errors:?}");
+        for (id, resumes) in [("my-copilot", true), ("my-zcode", false), ("other", false)] {
+            let agent = AgentType::custom(id).unwrap();
+            assert_eq!(agent_resumes_after_background_work(agent), resumes, "{id}");
+        }
+        hydrate(&[]);
     }
 
     #[tokio::test]
@@ -991,8 +1064,10 @@ mod tests {
             last: Some(TurnEndProbe {
                 blocker: None,
                 activity: (None, None, None),
+                events: 0,
                 last_background_reply: background.map(|(at, text)| (at, text.to_string())),
                 last_turn: turn.map(|(at, text)| (at, text.map(str::to_string))),
+                waits_on_limit: false,
                 running: Vec::new(),
             }),
         }

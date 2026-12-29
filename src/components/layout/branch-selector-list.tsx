@@ -35,6 +35,10 @@ import { useZoomLevel } from "@/hooks/use-appearance"
 import { isImeCompositionKey } from "@/lib/ime-composition"
 import { cn } from "@/lib/utils"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import {
+  PHONE_SHEET_ROW,
+  PhoneSheetSearch,
+} from "@/components/shared/phone-sheet"
 import { branchRowPaddingLeft } from "@/components/layout/branch-tree-collapsible"
 import {
   branchLeafActions,
@@ -71,6 +75,19 @@ interface BranchSelectorListProps {
     fullName: string,
     isRemote: boolean
   ) => void
+  /**
+   * In a tall `PhoneSheet`: the list fills it, in rows to tap, and a branch's
+   * actions are the sheet's second level (`BranchLeafActions`), which this
+   * asks for — there is no room beside the list for the bubble.
+   */
+  onOpenLeaf?: (leaf: BranchLeafTarget) => void
+}
+
+/** A branch, and what can be done with it. */
+export interface BranchLeafTarget {
+  fullName: string
+  isRemote: boolean
+  actions: BranchLeafAction[]
 }
 
 // Coarse per-row estimate — only seeds the scroll window's height on the first
@@ -163,11 +180,8 @@ const BUBBLE_GROUP_STARTS: ReadonlySet<BranchLeafAction> = new Set([
   "deleteWorktree",
 ])
 
-interface ActionBubble {
+interface ActionBubble extends BranchLeafTarget {
   leafKey: string
-  fullName: string
-  isRemote: boolean
-  actions: BranchLeafAction[]
   /** Nav-cursor index of the owner leaf, so hovering the bubble re-highlights it. */
   ownerNavIndex: number
   /** Top offset (px) of the bubble relative to the list root (clamped to fit). */
@@ -208,6 +222,125 @@ function branchToken(index: number): string {
   return `${BRANCH_TOKEN_MARK}${index}${BRANCH_TOKEN_MARK}`
 }
 
+/** What a branch's actions are called, `branch` being the checked-out one. */
+function useLeafActionLabels(branch: string | null) {
+  const t = useTranslations("Folder.branchDropdown")
+  // Merge / rebase labels name two branches. Each name truncates on its own
+  // (literal words never shrink), so a long source branch can't push the verb
+  // and the target branch out of view; the full text stays in the tooltip.
+  const leafActionLabelParts = useCallback(
+    (
+      action: BranchLeafAction,
+      fullName: string
+    ): Array<{ text: string; isBranch: boolean }> | null => {
+      const names = [fullName, branch ?? "-"]
+      switch (action) {
+        case "merge":
+          return splitBranchLabel(
+            t("mergeBranchIntoCurrent", {
+              branchName: branchToken(0),
+              currentBranch: branchToken(1),
+            }),
+            names
+          )
+        case "rebase":
+          return splitBranchLabel(
+            t("rebaseCurrentToBranch", {
+              currentBranch: branchToken(1),
+              branchName: branchToken(0),
+            }),
+            names
+          )
+        default:
+          return null
+      }
+    },
+    [t, branch]
+  )
+
+  const leafActionLabel = useCallback(
+    (action: BranchLeafAction, fullName: string): string => {
+      switch (action) {
+        case "switch":
+          return t("switchToBranch")
+        case "merge":
+          return t("mergeBranchIntoCurrent", {
+            branchName: fullName,
+            currentBranch: branch ?? "-",
+          })
+        case "rebase":
+          return t("rebaseCurrentToBranch", {
+            currentBranch: branch ?? "-",
+            branchName: fullName,
+          })
+        // Same wording as the top-of-list operation — this just scopes it to
+        // the branch under the cursor instead of the checked-out one.
+        case "pull":
+          return t("pullCode")
+        // NOT `pushCode` ("Push…"): that ellipsis belongs to the top-of-list
+        // entry, which pushes whatever is checked out. This one names its target
+        // by the row it hangs off.
+        case "push":
+          return t("pushBranch")
+        case "delete":
+        case "deleteRemote":
+          return t("deleteBranch")
+        case "deleteWorktree":
+          return t("deleteWorktree")
+        case "deleteWorktreeAndBranch":
+          return t("deleteWorktreeAndBranch")
+      }
+    },
+    [t, branch]
+  )
+
+  return { leafActionLabel, leafActionLabelParts }
+}
+
+/**
+ * A branch's actions as rows of a phone's sheet, whose second level they are.
+ * Merge and rebase name both branches in full, on as many lines as it takes:
+ * there is no tooltip to read a cut one in.
+ */
+export function BranchLeafActions({
+  leaf,
+  branch,
+  loading,
+  onSelect,
+}: {
+  leaf: BranchLeafTarget
+  branch: string | null
+  /** A git task is running: none can be started. */
+  loading: boolean
+  onSelect: (action: BranchLeafAction) => void
+}) {
+  const { leafActionLabel } = useLeafActionLabels(branch)
+  return leaf.actions.map((action, index) => {
+    const ActionIcon = ACTION_ICONS[action]
+    return (
+      <Fragment key={action}>
+        {index > 0 && BUBBLE_GROUP_STARTS.has(action) ? (
+          <div aria-hidden className="mx-3 my-1 h-px bg-border" />
+        ) : null}
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => onSelect(action)}
+          className={cn(
+            PHONE_SHEET_ROW,
+            DESTRUCTIVE_ACTIONS.has(action) && "text-destructive"
+          )}
+        >
+          <ActionIcon aria-hidden className="size-4 shrink-0 opacity-70" />
+          <span className="min-w-0 flex-1 wrap-anywhere">
+            {leafActionLabel(action, leaf.fullName)}
+          </span>
+        </button>
+      </Fragment>
+    )
+  })
+}
+
 // Searchable + virtualized branch panel: operations and the local/remote branch
 // tree in ONE flat list (modeled on `ModelOptionList` — a plain search box
 // driving a virtua `Virtualizer` scrolled by an OverlayScrollbars `ScrollArea`,
@@ -230,7 +363,10 @@ export function BranchSelectorList({
   loading,
   onRunOperation,
   onLeafAction,
+  onOpenLeaf,
 }: BranchSelectorListProps) {
+  const sheet = onOpenLeaf !== undefined
+  const { leafActionLabel, leafActionLabelParts } = useLeafActionLabels(branch)
   const ime = useImeGuard()
   const t = useTranslations("Folder.branchDropdown")
   // What a rem is worth right now: AppearanceProvider writes `16 * zoom / 100`
@@ -445,75 +581,6 @@ export function BranchSelectorList({
     [navigableCount, navigableRowIndices]
   )
 
-  // Merge / rebase labels name two branches. Each name truncates on its own
-  // (literal words never shrink), so a long source branch can't push the verb
-  // and the target branch out of view; the full text stays in the tooltip.
-  const leafActionLabelParts = useCallback(
-    (
-      action: BranchLeafAction,
-      fullName: string
-    ): Array<{ text: string; isBranch: boolean }> | null => {
-      const names = [fullName, branch ?? "-"]
-      switch (action) {
-        case "merge":
-          return splitBranchLabel(
-            t("mergeBranchIntoCurrent", {
-              branchName: branchToken(0),
-              currentBranch: branchToken(1),
-            }),
-            names
-          )
-        case "rebase":
-          return splitBranchLabel(
-            t("rebaseCurrentToBranch", {
-              currentBranch: branchToken(1),
-              branchName: branchToken(0),
-            }),
-            names
-          )
-        default:
-          return null
-      }
-    },
-    [t, branch]
-  )
-
-  const leafActionLabel = useCallback(
-    (action: BranchLeafAction, fullName: string): string => {
-      switch (action) {
-        case "switch":
-          return t("switchToBranch")
-        case "merge":
-          return t("mergeBranchIntoCurrent", {
-            branchName: fullName,
-            currentBranch: branch ?? "-",
-          })
-        case "rebase":
-          return t("rebaseCurrentToBranch", {
-            currentBranch: branch ?? "-",
-            branchName: fullName,
-          })
-        // Same wording as the top-of-list operation — this just scopes it to
-        // the branch under the cursor instead of the checked-out one.
-        case "pull":
-          return t("pullCode")
-        // NOT `pushCode` ("Push…"): that ellipsis belongs to the top-of-list
-        // entry, which pushes whatever is checked out. This one names its target
-        // by the row it hangs off.
-        case "push":
-          return t("pushBranch")
-        case "delete":
-        case "deleteRemote":
-          return t("deleteBranch")
-        case "deleteWorktree":
-          return t("deleteWorktree")
-        case "deleteWorktreeAndBranch":
-          return t("deleteWorktreeAndBranch")
-      }
-    },
-    [t, branch]
-  )
-
   // Open (or toggle) the action bubble anchored to a leaf row element. The top
   // is clamped so the whole bubble stays inside the list root — a leaf near the
   // bottom would otherwise push its last actions past the edge and clip them.
@@ -522,6 +589,14 @@ export function BranchSelectorList({
     el: HTMLElement | null,
     navIndex: number
   ) {
+    const actions = branchLeafActions({
+      ...row,
+      isMainWorktree: !row.isRemote && row.fullName === mainWorktreeBranch,
+    })
+    if (onOpenLeaf) {
+      onOpenLeaf({ fullName: row.fullName, isRemote: row.isRemote, actions })
+      return
+    }
     if (bubble?.leafKey === row.key) {
       setBubble(null)
       return
@@ -530,10 +605,6 @@ export function BranchSelectorList({
     if (!el || !root) return
     const rowRect = el.getBoundingClientRect()
     const rootRect = root.getBoundingClientRect()
-    const actions = branchLeafActions({
-      ...row,
-      isMainWorktree: !row.isRemote && row.fullName === mainWorktreeBranch,
-    })
     const separatorCount = actions.filter(
       (action, index) => index > 0 && BUBBLE_GROUP_STARTS.has(action)
     ).length
@@ -693,7 +764,10 @@ export function BranchSelectorList({
         <div
           key={row.key}
           role="presentation"
-          className="py-1.5 pr-3 text-sm text-muted-foreground/70"
+          className={cn(
+            "pr-3 text-sm text-muted-foreground/70",
+            sheet ? "py-3" : "py-1.5"
+          )}
           style={{ paddingLeft: branchRowPaddingLeft("dropdown", 1) }}
         >
           {t(EMPTY_LABEL_KEYS[row.scope])}
@@ -703,10 +777,13 @@ export function BranchSelectorList({
 
     const navIndex = navigableIndexByRow.get(flatIndex) ?? 0
     const active = navIndex === activeIndexClamped
-    const rowClass = cn(
-      "flex w-full select-none items-center gap-2 rounded-md py-1.5 pr-2 text-left text-sm outline-none transition-colors",
-      active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
-    )
+    // No cursor to show on a phone, where a row is only ever tapped.
+    const rowClass = sheet
+      ? cn(PHONE_SHEET_ROW, "select-none")
+      : cn(
+          "flex w-full select-none items-center gap-2 rounded-md py-1.5 pr-2 text-left text-sm outline-none transition-colors",
+          active ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
+        )
 
     if (row.kind === "operation") {
       const Icon = OP_ICONS[row.opId] ?? GitBranch
@@ -795,7 +872,12 @@ export function BranchSelectorList({
         style={{ paddingLeft: branchRowPaddingLeft("dropdown", row.depth) }}
       >
         <LeafIcon className="size-3.5 shrink-0 opacity-70" />
-        <span className="min-w-0 flex-1 truncate">{row.label}</span>
+        {/* In full on a phone, which has no tooltip for a cut one. */}
+        <span
+          className={cn("min-w-0 flex-1", sheet ? "wrap-anywhere" : "truncate")}
+        >
+          {row.label}
+        </span>
         {row.isCurrent ? (
           <span className="shrink-0 pl-2 text-xs text-muted-foreground">
             {t("current")}
@@ -807,43 +889,61 @@ export function BranchSelectorList({
     )
   }
 
+  const searchBox = {
+    ref: inputRef,
+    type: "text",
+    value: query,
+    autoFocus: !sheet,
+    spellCheck: false,
+    autoComplete: "off",
+    role: "combobox",
+    "aria-expanded": true,
+    "aria-controls": listId,
+    "aria-activedescendant":
+      navigableCount > 0 ? optionId(activeIndexClamped) : undefined,
+    "aria-label": t("searchAriaLabel"),
+    placeholder: t("searchPlaceholder"),
+    onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+      setQuery(event.target.value)
+      setActiveIndex(0)
+      closeBubble()
+    },
+    ...ime.props,
+    onKeyDown: handleKeyDown,
+  }
+
   return (
-    <div ref={rootRef} className="relative flex min-h-0 min-w-0 flex-col">
+    <div
+      ref={rootRef}
+      className={cn(
+        "relative flex min-h-0 min-w-0 flex-col",
+        sheet && "flex-1"
+      )}
+    >
       {/* Inner shell clips content to the popover rounding; the action bubble is
           a sibling of it so it can overflow past the popover's right edge (the
           PopoverContent is overflow-visible). */}
-      <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[inherit]">
+      <div
+        className={cn(
+          "flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[inherit]",
+          sheet && "flex-1"
+        )}
+      >
         {/* pl-4 (16px) + size-3.5 icon + gap-2 puts the icon and input text at
             the same x as the rows below (listbox p-1 + 0.75rem row padding).
             `shrink-0`: when the popover is capped to the room it has, the rows
             below give way — the search box never does. */}
-        <div className="flex shrink-0 items-center gap-2 border-b py-2 pl-4 pr-2.5">
-          <Search className="size-3.5 shrink-0 text-muted-foreground" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            autoFocus
-            spellCheck={false}
-            autoComplete="off"
-            role="combobox"
-            aria-expanded
-            aria-controls={listId}
-            aria-activedescendant={
-              navigableCount > 0 ? optionId(activeIndexClamped) : undefined
-            }
-            aria-label={t("searchAriaLabel")}
-            placeholder={t("searchPlaceholder")}
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setActiveIndex(0)
-              closeBubble()
-            }}
-            {...ime.props}
-            onKeyDown={handleKeyDown}
-            className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-          />
-        </div>
+        {sheet ? (
+          <PhoneSheetSearch {...searchBox} />
+        ) : (
+          <div className="flex shrink-0 items-center gap-2 border-b py-2 pl-4 pr-2.5">
+            <Search className="size-3.5 shrink-0 text-muted-foreground" />
+            <input
+              {...searchBox}
+              className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            />
+          </div>
+        )}
 
         {showSpinner ? (
           <div className="flex items-center justify-center py-8">
@@ -859,7 +959,10 @@ export function BranchSelectorList({
           // wanted height when the popover is capped to the available room, and
           // the ScrollArea takes the shrunken height through `flex-1` rather than
           // a percentage (`h-full` would resolve against the unshrunken value).
-          <div className="flex min-h-0 flex-col" style={{ height: listHeight }}>
+          <div
+            className={cn("flex min-h-0 flex-col", sheet && "flex-1")}
+            style={sheet ? undefined : { height: listHeight }}
+          >
             <ScrollArea
               onViewportRef={handleViewportRef}
               className="min-h-0 flex-1"
@@ -869,7 +972,7 @@ export function BranchSelectorList({
                 role="listbox"
                 id={listId}
                 aria-label={t("branchListLabel")}
-                className="p-1"
+                className={sheet ? "px-1.5 pb-1.5" : "p-1"}
               >
                 {viewportEl ? (
                   <Virtualizer
@@ -892,6 +995,7 @@ export function BranchSelectorList({
       {bubble ? (
         <div
           role="menu"
+          data-decor-part="menu"
           aria-label={bubble.fullName}
           // Hovering the bubble points the single highlight back at its owner
           // leaf, so the source branch re-lights while you're over its actions.
@@ -922,6 +1026,8 @@ export function BranchSelectorList({
                 <button
                   type="button"
                   role="menuitem"
+                  data-decor-part="menuItem"
+                  data-active={bubbleActive}
                   disabled={loading}
                   onMouseMove={() => setBubbleActiveIndex(index)}
                   onClick={() => selectBubbleAction(index)}

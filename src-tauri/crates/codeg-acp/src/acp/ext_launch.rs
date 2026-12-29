@@ -849,12 +849,11 @@ pub(crate) fn commit_fork_with(
     }
 }
 
-/// Seam, the `Fork` arm of the connection loop: the MCP servers the fork's
-/// `session/fork` and its follow-up `session/resume` carry — the
+/// Seam, the `Fork` arm of the connection loop: the MCP servers the
+/// `session/resume` after a fork carries — the
 /// connection's own (the user's and codeg-mcp) with the extension entries
 /// the fork's `session.open.before` gives it in place of the connection's
-/// (each extension can only enable, disable or parameterize its own). Each
-/// adapter keeps the request it puts servers on (`fork.rs`).
+/// (each extension can only enable, disable or parameterize its own).
 ///
 /// Borrowed unchanged while no bridge is installed, when the fork's hook did
 /// not run, and when `takes_wire_mcp` (asked last, and only then) says the
@@ -1491,9 +1490,8 @@ mod tests {
     fn ext_launch_mcp_merged_only_inside_the_wire_gates() {
         // The handshake calls `merge_mcp_servers` only inside `offer_mcp`
         // (not one-shot, `supports_mcp`) and `agent_delivers_wire_mcp` (not
-        // Pi, Cline): the same gates codeg-mcp's injection passes.
+        // Cline): the same gates codeg-mcp's injection passes.
         use crate::acp::connection::{agent_delivers_wire_mcp, agent_takes_codeg_mcp};
-        assert!(!agent_delivers_wire_mcp(AgentType::Pi));
         assert!(!agent_delivers_wire_mcp(AgentType::Cline));
         assert!(!agent_takes_codeg_mcp(AgentType::OpenClaw));
         assert!(agent_takes_codeg_mcp(AgentType::ClaudeCode));

@@ -1,8 +1,21 @@
 "use client"
 
-import { useCallback, useRef, useState } from "react"
-import type { PromptDraft, PromptHandle } from "@/lib/types"
+import { useCallback, useLayoutEffect, useRef } from "react"
+import { fitToAgent, useSkillsToFit } from "@/lib/prompt-agent"
+import type { AgentType, PromptDraft, PromptHandle } from "@/lib/types"
 import { randomUUID } from "@/lib/utils"
+import type { PromptOwner, SentBefore } from "@/lib/waiting-prompts"
+import { useConversationSourceStore } from "@/stores/conversation-source-store"
+import {
+  moveWaitingPrompts,
+  removeUnsentPrompt,
+  selectQueued,
+  selectUnsent,
+  setEditedPrompt,
+  setQueuedPrompts,
+  useUnsentPromptsStore,
+  writtenNow,
+} from "@/stores/unsent-prompts-store"
 
 export interface QueuedMessage {
   id: string
@@ -17,6 +30,9 @@ export interface QueuedMessage {
    * "deliberately none" are different intents.
    */
   modeId: string | null
+  /** The agent it was written for: its mode, and how it calls a skill, are that
+   *  one's. Absent where nobody could say yet. */
+  agent?: AgentType
   /**
    * Resolve the mode when this message actually SENDS, ignoring `modeId`.
    *
@@ -34,6 +50,12 @@ export interface QueuedMessage {
    * the hooks do not run on it twice. Absent on every other row.
    */
   promptHandle?: PromptHandle
+  /** On its way into the running turn, which hasn't answered yet: should the
+   *  page go now, nobody knows whether it arrived. */
+  steering?: boolean
+  /** It went to the backend before and came back. It goes under the same id
+   *  again: the first one may still be on its way there. */
+  sent?: SentBefore
 }
 
 /** Options for a queued row. */
@@ -41,13 +63,30 @@ export interface QueueItemOptions {
   adoptSendTimeMode?: boolean
   /** See {@link QueuedMessage.promptHandle}. */
   promptHandle?: PromptHandle | null
+  /** See {@link QueuedMessage.sent}. */
+  sent?: SentBefore
 }
 
-/** `item` without its held prompt: an edit makes it new content. */
-function withoutPromptHandle(item: QueuedMessage): QueuedMessage {
-  if (item.promptHandle === undefined) return item
-  const next = { ...item }
+/** Whether nobody knows if a message took the conversation to another agent
+ *  (`ConversationSource.unsettled`): a card of its own asks the user. */
+export function isUnsettled(owner: PromptOwner | null): boolean {
+  if (typeof owner !== "number") return false
+  const { sources } = useConversationSourceStore.getState()
+  return Boolean(sources[owner]?.unsettled)
+}
+
+/** `item` holding `draft` instead. That is new content, written for the agent
+ *  of now: a held prompt was the old one's, and so is the way into the running
+ *  turn. */
+function withDraft(
+  owner: PromptOwner,
+  item: QueuedMessage,
+  draft: PromptDraft
+): QueuedMessage {
+  const next = { ...fitToAgent(owner, item), draft }
   delete next.promptHandle
+  delete next.steering
+  delete next.sent
   return next
 }
 
@@ -60,22 +99,31 @@ export interface UseMessageQueueReturn {
   ) => void
   /**
    * Put a draft back at the FRONT of the queue. Used when an auto-flushed item
-   * was dequeued, sent, and bounced (TurnBusyError): it must return to the head
-   * so it retries before items that were already behind it (FIFO preserved).
-   * A bounced held prompt comes back with its handle.
+   * was dequeued, sent, and bounced (TurnBusyError), or found its connection
+   * gone: it must return to the head so it retries before items that were
+   * already behind it (FIFO preserved). A bounced held prompt comes back with
+   * its handle.
    */
   requeueFront: (
     draft: PromptDraft,
     modeId: string | null,
-    opts?: { promptHandle?: PromptHandle | null }
+    opts?: Omit<QueueItemOptions, "adoptSendTimeMode">
   ) => void
+  /** Takes the head out to be sent, as it goes to the agent the next message
+   *  goes to. `undefined`: none, or none that may go out now. */
   dequeue: () => QueuedMessage | undefined
-  remove: (id: string) => void
+  /** Take a row out: dropped, or the running turn took `sentDraft`. Then only
+   *  while the row still holds that: a row edited meanwhile keeps the edit. */
+  remove: (id: string, sentDraft?: PromptDraft) => void
+  /** See {@link QueuedMessage.steering}. */
+  setSteering: (id: string, steering: boolean) => void
   reorder: (items: QueuedMessage[]) => void
   /** Prioritize a still-queued item using its latest draft and mode. */
   moveToFront: (id: string) => void
   /** Save an edit of a row. An edit drops the row's held prompt: what the
-   *  user changed is sent, and admitted, afresh. */
+   *  user changed is sent, and admitted, afresh. A row that went out while its
+   *  edit waited for a dictated text comes back with the edit: the correction
+   *  is not lost with it. */
   updateItem: (id: string, draft: PromptDraft) => void
   /** Turn a still-queued row into a held prompt (a queued steer the backend
    *  admitted and rerouted): it shows `draft`, the display copy, and sends
@@ -89,11 +137,11 @@ export interface UseMessageQueueReturn {
     sentDraft: PromptDraft
   ) => void
   /**
-   * The queue length, read SYNCHRONOUSLY from the authoritative ref — it
-   * reflects the same-tick result of an enqueue/requeue/dequeue, before React
-   * commits the next render. Callers gating on "is the queue non-empty right
-   * now" — the direct-send routing — must use this rather than `queue.length`
-   * (which lags a render).
+   * The queue length, read SYNCHRONOUSLY from the store — it reflects the
+   * same-tick result of an enqueue/requeue/dequeue, before React commits the
+   * next render. Callers gating on "is the queue non-empty right now" — the
+   * direct-send routing — must use this rather than `queue.length` (which lags
+   * a render).
    */
   getQueueLength: () => number
   editingItemId: string | null
@@ -101,76 +149,117 @@ export interface UseMessageQueueReturn {
   cancelEditing: () => void
 }
 
-export function useMessageQueue(): UseMessageQueueReturn {
-  const [queue, setQueue] = useState<QueuedMessage[]>([])
-  const [editingItemId, setEditingItemId] = useState<string | null>(null)
-  // Authoritative copy of the queue, updated SYNCHRONOUSLY by every mutation
-  // (before the React state commit). Reads that must observe the same-tick
-  // result of a mutation — the direct-send queue routing — go through this
-  // ref / `getQueueLength`, NOT the `queue` state (which lags until React
-  // commits) and NOT a passive-effect-synced mirror (which lags a full
-  // render). Without this, a bounce that re-queues a draft leaves a window
-  // where a caller still sees an empty queue.
-  const queueRef = useRef<QueuedMessage[]>(queue)
+/**
+ * The messages queued for `owner`: its conversation, or its draft tab until
+ * there is one. They live outside the view (`unsent-prompts-store`, which also
+ * stores them), so a view that is mounted anew — its tab moved to another
+ * tile — still has them.
+ */
+export function useMessageQueue(owner: PromptOwner): UseMessageQueueReturn {
+  const queue = useUnsentPromptsStore((s) => selectQueued(s, owner))
+  const editingItemId = useUnsentPromptsStore(
+    (s) => s.editing[owner]?.id ?? null
+  )
+  useSkillsToFit(owner, queue)
+  // The callbacks are held on to across a send, during which a draft becomes
+  // a conversation: they go by the owner of now.
+  const ownerRef = useRef(owner)
+  useLayoutEffect(() => {
+    const before = ownerRef.current
+    ownerRef.current = owner
+    if (typeof before === "string" && typeof owner === "number") {
+      moveWaitingPrompts(before, owner)
+    }
+  }, [owner])
 
-  // Update the authoritative ref first, then schedule the render. A plain value
-  // (not a functional updater) is correct because `queueRef.current` is always
-  // the latest committed value.
+  // The queue as it is NOW, unlike `queue`, which lags until React renders.
+  // Whatever must observe the same-tick result of a mutation — the direct-send
+  // queue routing — goes through this. Without it, a bounce that re-queues a
+  // draft leaves a window where a caller still sees an empty queue.
+  const current = useCallback(
+    () => selectQueued(useUnsentPromptsStore.getState(), ownerRef.current),
+    []
+  )
   const commit = useCallback((next: QueuedMessage[]) => {
-    queueRef.current = next
-    setQueue(next)
+    setQueuedPrompts(ownerRef.current, next)
   }, [])
 
   const enqueue = useCallback(
     (draft: PromptDraft, modeId: string | null, opts?: QueueItemOptions) => {
-      commit([
-        ...queueRef.current,
-        {
-          id: randomUUID(),
-          draft,
-          modeId,
-          ...(opts?.adoptSendTimeMode ? { adoptSendTimeMode: true } : {}),
-          ...(opts?.promptHandle ? { promptHandle: opts.promptHandle } : {}),
-        },
-      ])
+      const item: QueuedMessage = {
+        id: randomUUID(),
+        draft,
+        modeId,
+        ...(opts?.adoptSendTimeMode ? { adoptSendTimeMode: true } : {}),
+        ...(opts?.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+        ...(opts?.sent ? { sent: opts.sent } : {}),
+      }
+      commit([...current(), writtenNow(ownerRef.current, item)])
     },
-    [commit]
+    [commit, current]
   )
 
   const requeueFront = useCallback(
     (
       draft: PromptDraft,
       modeId: string | null,
-      opts?: { promptHandle?: PromptHandle | null }
+      opts?: Omit<QueueItemOptions, "adoptSendTimeMode">
     ) => {
-      commit([
-        {
-          id: randomUUID(),
-          draft,
-          modeId,
-          ...(opts?.promptHandle ? { promptHandle: opts.promptHandle } : {}),
-        },
-        ...queueRef.current,
-      ])
+      const item: QueuedMessage = {
+        id: randomUUID(),
+        draft,
+        modeId,
+        ...(opts?.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+        ...(opts?.sent ? { sent: opts.sent } : {}),
+      }
+      commit([writtenNow(ownerRef.current, item), ...current()])
     },
-    [commit]
+    [commit, current]
   )
 
   const dequeue = useCallback((): QueuedMessage | undefined => {
-    const current = queueRef.current
-    if (current.length === 0) return undefined
-    commit(current.slice(1))
-    return current[0]
-  }, [commit])
+    const [head, ...rest] = current()
+    // On its way into the running turn: sent now, it would arrive twice.
+    if (!head || head.steering) return undefined
+    // The user has to say first whether the message before it arrived.
+    if (isUnsettled(ownerRef.current)) return undefined
+    // From here on its sender keeps it (`trackPromptSend`).
+    commit(rest)
+    return fitToAgent(ownerRef.current, head)
+  }, [commit, current])
 
   const remove = useCallback(
-    (id: string) => {
-      if (editingItemId === id) {
-        setEditingItemId(null)
-      }
-      commit(queueRef.current.filter((item) => item.id !== id))
+    (id: string, sentDraft?: PromptDraft) => {
+      const owner = ownerRef.current
+      const live = current()
+      // Its tab closed while it was on its way: it waits there by now.
+      const unsent = selectUnsent(useUnsentPromptsStore.getState(), owner)
+      const holds =
+        live.find((item) => item.id === id)?.draft ??
+        unsent.find((prompt) => prompt.opId === id)?.draft
+      if (sentDraft && holds && holds !== sentDraft) return
+      if (editingItemId === id) setEditedPrompt(owner, null)
+      commit(live.filter((item) => item.id !== id))
+      removeUnsentPrompt(owner, id)
     },
-    [commit, editingItemId]
+    [commit, current, editingItemId]
+  )
+
+  const setSteering = useCallback(
+    (id: string, steering: boolean) => {
+      const live = current()
+      if (!live.some((item) => item.id === id)) return
+      commit(
+        live.map((item) => {
+          if (item.id !== id) return item
+          const next = { ...item }
+          if (steering) next.steering = true
+          else delete next.steering
+          return next
+        })
+      )
+    },
+    [commit, current]
   )
 
   const reorder = useCallback(
@@ -183,9 +272,9 @@ export function useMessageQueue(): UseMessageQueueReturn {
       // length mismatch, unknown id, or repeated id (e.g. `[A, A]` would
       // otherwise drop `B` and duplicate `A`); commit the current item objects
       // in the requested order so a concurrent `updateItem` isn't clobbered.
-      const current = queueRef.current
-      if (items.length !== current.length) return
-      const byId = new Map(current.map((item) => [item.id, item]))
+      const live = current()
+      if (items.length !== live.length) return
+      const byId = new Map(live.map((item) => [item.id, item]))
       const seen = new Set<string>()
       const next: QueuedMessage[] = []
       for (const item of items) {
@@ -196,19 +285,23 @@ export function useMessageQueue(): UseMessageQueueReturn {
       }
       commit(next)
     },
-    [commit]
+    [commit, current]
   )
 
   const updateItem = useCallback(
     (id: string, draft: PromptDraft) => {
+      const live = current()
+      const edited = useUnsentPromptsStore.getState().editing[ownerRef.current]
+      const gone = !live.some((item) => item.id === id)
+      const rows = gone && edited?.id === id ? [...live, edited] : live
       commit(
-        queueRef.current.map((item) =>
-          item.id === id ? withoutPromptHandle({ ...item, draft }) : item
+        rows.map((item) =>
+          item.id === id ? withDraft(ownerRef.current, item, draft) : item
         )
       )
-      setEditingItemId(null)
+      setEditedPrompt(ownerRef.current, null)
     },
-    [commit]
+    [commit, current]
   )
 
   const holdItem = useCallback(
@@ -218,36 +311,40 @@ export function useMessageQueue(): UseMessageQueueReturn {
       promptHandle: PromptHandle,
       sentDraft: PromptDraft
     ) => {
-      const current = queueRef.current
-      const target = current.find((item) => item.id === id)
+      const live = current()
+      const target = live.find((item) => item.id === id)
       if (!target || target.draft !== sentDraft) return
       commit(
-        current.map((item) =>
+        live.map((item) =>
           item.id === id ? { ...item, draft, promptHandle } : item
         )
       )
     },
-    [commit]
+    [commit, current]
   )
 
   const moveToFront = useCallback(
     (id: string) => {
-      const current = queueRef.current
-      const index = current.findIndex((item) => item.id === id)
+      const live = current()
+      const index = live.findIndex((item) => item.id === id)
       if (index <= 0) return
-      commit([current[index], ...current.filter((item) => item.id !== id)])
+      commit([live[index], ...live.filter((item) => item.id !== id)])
     },
-    [commit]
+    [commit, current]
   )
 
-  const getQueueLength = useCallback(() => queueRef.current.length, [])
+  const getQueueLength = useCallback(() => current().length, [current])
 
-  const startEditing = useCallback((id: string) => {
-    setEditingItemId(id)
-  }, [])
+  const startEditing = useCallback(
+    (id: string) => {
+      const item = current().find((queued) => queued.id === id)
+      setEditedPrompt(ownerRef.current, item ?? null)
+    },
+    [current]
+  )
 
   const cancelEditing = useCallback(() => {
-    setEditingItemId(null)
+    setEditedPrompt(ownerRef.current, null)
   }, [])
 
   return {
@@ -256,6 +353,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
     requeueFront,
     dequeue,
     remove,
+    setSteering,
     reorder,
     moveToFront,
     updateItem,

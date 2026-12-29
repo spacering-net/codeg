@@ -7,6 +7,10 @@ use crate::models::system::{GitHubAccount, GitHubAccountsSettings};
 
 const GITHUB_ACCOUNTS_KEY: &str = "github_accounts";
 
+/// Git runs the helper script itself.
+#[cfg(unix)]
+const HELPER_MODE: u32 = 0o755;
+
 /// Wrap a value as a POSIX-sh single-quoted literal so it survives shell
 /// evaluation regardless of which characters it contains. Internal `'`
 /// is closed, escaped, and reopened (`'\''`). Used both inside the
@@ -85,9 +89,7 @@ exec {binary} --credential-helper --data-dir {data_dir} < /dev/stdin
             binary = sh_single_quote(&binary_str),
             data_dir = sh_single_quote(&data_dir_str),
         );
-        std::fs::write(&script_path, content)?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))?;
+        place_helper(&script_path, &content)?;
         Ok(script_path)
     }
 
@@ -102,9 +104,51 @@ if not "%~1"=="get" exit /b 0
             binary = bat_double_quote(&binary_str),
             data_dir = bat_double_quote(&data_dir_str),
         );
-        std::fs::write(&script_path, content)?;
+        place_helper(&script_path, &content)?;
         Ok(script_path)
     }
+}
+
+/// Have the helper at `path` say `content`. Every terminal and agent's git
+/// runs this one file, and it is asked for at each launch: one that is right
+/// is left alone, and another takes its place in one step, so that no git
+/// ever starts half a script.
+fn place_helper(path: &Path, content: &str) -> std::io::Result<()> {
+    if is_in_place(path, content) {
+        return Ok(());
+    }
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let part = PathBuf::from(part);
+    let placed = write_executable(&part, content)
+        .and_then(|()| codeg_extension::atomic::rename(&part, path));
+    if placed.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    placed
+}
+
+fn is_in_place(path: &Path, content: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let runs = std::fs::metadata(path)
+            .is_ok_and(|meta| meta.permissions().mode() & HELPER_MODE == HELPER_MODE);
+        if !runs {
+            return false;
+        }
+    }
+    std::fs::read(path).is_ok_and(|there| there == content.as_bytes())
+}
+
+fn write_executable(path: &Path, content: &str) -> std::io::Result<()> {
+    std::fs::write(path, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(HELPER_MODE))?;
+    }
+    Ok(())
 }
 
 /// Run the credential helper mode (called from main when `--credential-helper` is detected).
@@ -813,6 +857,49 @@ mod tests {
     }
 
     #[test]
+    fn the_helper_is_replaced_whole_and_only_when_it_differs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = std::path::Path::new("/opt/first/codeg-server");
+        let second = std::path::Path::new("/opt/second/codeg-server");
+        let script = create_credential_helper_script(dir.path(), first).expect("first");
+        let written = std::fs::metadata(&script).unwrap().modified().unwrap();
+        // One git has open goes on being the script it started.
+        #[cfg(unix)]
+        let mut running = std::fs::File::open(&script).unwrap();
+
+        create_credential_helper_script(dir.path(), first).expect("the same");
+        let kept = std::fs::metadata(&script).unwrap().modified().unwrap();
+        assert_eq!(kept, written, "one that is right is not written again");
+
+        create_credential_helper_script(dir.path(), second).expect("another");
+        let content = std::fs::read_to_string(&script).unwrap();
+        assert!(content.contains("second") && !content.contains("first"));
+        #[cfg(unix)]
+        {
+            use std::io::Read;
+            let mut started = String::new();
+            running.read_to_string(&mut started).unwrap();
+            assert!(started.contains("first") && !started.contains("second"));
+        }
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, 1, "nothing else is left there");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_does_not_run_is_written_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = std::path::Path::new("/opt/codeg/codeg-server");
+        let script = create_credential_helper_script(dir.path(), binary).expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        create_credential_helper_script(dir.path(), binary).expect("again");
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, HELPER_MODE);
+    }
+
+    #[test]
     fn test_sh_single_quote_basic() {
         assert_eq!(sh_single_quote("plain"), "'plain'");
         assert_eq!(sh_single_quote("with space"), "'with space'");
@@ -838,14 +925,6 @@ mod tests {
         assert_eq!(sh_single_quote("trailing'"), "'trailing'\\'''");
     }
 
-    // `std::env::set_current_dir` and `std::env::set_var` are both
-    // process-global; parallel tests that either mutate or read them must
-    // serialize via this mutex to avoid flakes (e.g. `current_dir()` /
-    // `var()` returning whatever the racing test happened to set).
-    // `lock().unwrap_or_else(PoisonError::into_inner)` keeps a panic in
-    // one test from poisoning every later case.
-    static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn test_absolutize_already_absolute() {
         let abs = std::env::current_dir().expect("cwd");
@@ -854,7 +933,6 @@ mod tests {
 
     #[test]
     fn test_absolutize_relative_joins_cwd() {
-        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cwd = std::env::current_dir().expect("cwd");
         let rel = std::path::PathBuf::from("relative/path");
         assert_eq!(absolutize(&rel), cwd.join("relative/path"));
@@ -867,14 +945,19 @@ mod tests {
         // a script that git couldn't find when invoked from the user's
         // repo working dir. The script must always reference an absolute
         // path so it resolves identically regardless of git's CWD.
-        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let unique = format!("codeg-rel-test-{}", uuid::Uuid::new_v4());
         let tmp_root = std::env::temp_dir().join(&unique);
         std::fs::create_dir_all(&tmp_root).expect("create tmp root");
-        let prev_cwd = std::env::current_dir().expect("cwd");
-        std::env::set_current_dir(&tmp_root).expect("chdir");
 
-        let rel = std::path::PathBuf::from("data");
+        // Relative to the directory the tests run in: changing that one would
+        // change it for every test running beside this one, and a shell they
+        // start in a directory since removed complains on its stderr.
+        let cwd = std::env::current_dir().expect("cwd");
+        let up: std::path::PathBuf = cwd.ancestors().skip(1).map(|_| "..").collect();
+        let rel = up
+            .join(tmp_root.strip_prefix("/").expect("absolute temp dir"))
+            .join("data");
+        assert!(rel.is_relative());
         std::fs::create_dir_all(&rel).expect("create rel dir");
         let binary = std::path::PathBuf::from("./codeg-server");
 
@@ -892,7 +975,7 @@ mod tests {
         // in the script must start with `/` so git resolves it the same
         // regardless of which repo it's invoked from.
         assert!(
-            !content.contains("'data'"),
+            !content.contains("'../"),
             "relative data-dir leaked into script:\n{content}"
         );
         assert!(
@@ -910,7 +993,6 @@ mod tests {
             "binary is not embedded as an absolute path:\n{content}"
         );
 
-        std::env::set_current_dir(&prev_cwd).expect("restore cwd");
         let _ = std::fs::remove_dir_all(&tmp_root);
     }
 
@@ -984,8 +1066,6 @@ mod tests {
     #[cfg(all(unix, not(feature = "tauri-runtime")))]
     #[test]
     fn test_credential_helper_e2e_server_mode() {
-        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
         let data_dir =
             std::env::temp_dir().join(format!("codeg-helper-e2e-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&data_dir).expect("create data dir");
@@ -997,11 +1077,11 @@ mod tests {
         // Override CODEG_DATA_DIR for the duration of this test — server-mode
         // `keyring_store` resolves `tokens.json` from this var.
         //
-        // Through `temp_env`, NOT a bare `set_var` + manual restore. `STATE_LOCK`
-        // is private to this module, so it serializes this test against its two
-        // neighbours here and against nothing else; `forge::auth`'s
+        // Through `temp_env`, NOT a bare `set_var` + manual restore under a lock
+        // of this module's own: `forge::auth`'s
         // `resolution_prefers_pinned_id_then_default_and_redacts_debug` guards the
-        // same variable with `temp_env::async_with_vars` and never learns of it.
+        // same variable with `temp_env::async_with_vars` and would never learn of
+        // such a lock.
         // `keyring_store::tokens_file_path` re-reads the variable on every call
         // and caches nothing, so with two locks that don't know about each other,
         // one test's `set_token` writes under this data dir while the other's
@@ -1009,9 +1089,6 @@ mod tests {
         // …` on whichever side loses. Both `temp_env` entry points take the one
         // `SERIAL_TEST` mutex, so routing through it is what actually makes the
         // two mutually exclusive.
-        //
-        // Order is always STATE_LOCK then SERIAL_TEST: nothing holding
-        // SERIAL_TEST can reach STATE_LOCK, so the pair can't invert.
         temp_env::with_vars([("CODEG_DATA_DIR", Some(&data_dir))], || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()

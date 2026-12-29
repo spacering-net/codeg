@@ -60,8 +60,8 @@ importers:
         specifier: ^1.2.2
         version: 1.2.3(@types/react@19.2.13)(react@19.2.4)
       '@streamdown/cjk':
-        specifier: ^1.0.5
-        version: 1.0.5(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.2)(react@19.2.4)(unified@11.0.5)
+        specifier: ^1.0.7
+        version: 1.0.7(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.2)(react@19.2.4)(unified@11.0.5)
       '@streamdown/math':
         specifier: ^1.0.4
         version: 1.0.4(react@19.2.4)
@@ -173,6 +173,9 @@ importers:
       next-themes:
         specifier: ^0.4.6
         version: 0.4.6(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+      opencc-js:
+        specifier: 1.4.2
+        version: 1.4.2
       overlayscrollbars:
         specifier: ^2.15.1
         version: 2.15.1(patch_hash=d31b0912d157c6838f7cea20573a5917730580b13fceaa2c7c53b4856f605328)
@@ -2434,8 +2437,8 @@ packages:
   '@standard-schema/utils@0.3.0':
     resolution: {integrity: sha512-e7Mew686owMaPJVNNLs55PUvgz371nKgwsc4vxE49zsODpJEnxgxRo2y/OKrqueavXgZNMDVj3DdHFlaSAeU8g==}
 
-  '@streamdown/cjk@1.0.5':
-    resolution: {integrity: sha512-ScrHOYy0uO3ry34mRsW6sfBOJz0j8evoj72c0W2rscFiALEJQMXwyKYMeajkk1fUl7oemVGNThf3nrSL8OFBSg==}
+  '@streamdown/cjk@1.0.7':
+    resolution: {integrity: sha512-nw9kWYxbhoFGxscFpVmKQPXg52m7XPcenVDDEwZrdhBM+paNhhJpxfb0Ntns+vX+zkweClqF6aPRlwKQjDPuZw==}
     peerDependencies:
       react: ^18.0.0 || ^19.0.0
 
@@ -5705,6 +5708,9 @@ packages:
   open@11.0.4:
     resolution: {integrity: sha512-++Zlftm0kVLPmzC06t6epuWmcRMDbI4z5P3NNX979WA/k23+NtSOynEGzsVfZwguKw2mi5umVgnBlJQMwRz4Pg==}
     engines: {node: '>=20'}
+
+  opencc-js@1.4.2:
+    resolution: {integrity: sha512-EdcspgdROiCCZDM+jZR6Pa670xW+EW2QhctPBQ8gRjg6lrx4IHEl+2s+kt5izk/TkxVRgdWuFgaGkaEdIUfdaw==}
 
   opentype.js@0.8.0:
     resolution: {integrity: sha512-FQHR4oGP+a0m/f6yHoRpBOIbn/5ZWxKd4D/djHVJu8+KpBTYrJda0b7mLcgDEMWXE9xBCJm+qb0yv6FcvPjukg==}
@@ -9011,7 +9017,7 @@ snapshots:
 
   '@standard-schema/utils@0.3.0': {}
 
-  '@streamdown/cjk@1.0.5(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.2)(react@19.2.4)(unified@11.0.5)':
+  '@streamdown/cjk@1.0.7(@types/mdast@4.0.4)(micromark-util-types@2.0.3)(micromark@4.0.2)(react@19.2.4)(unified@11.0.5)':
     dependencies:
       mdast-util-gfm-autolink-literal: 2.1.2
       react: 19.2.4
@@ -12854,6 +12860,8 @@ snapshots:
       is-inside-container: 1.0.0
       powershell-utils: 0.2.1
       wsl-utils: 1.0.1
+
+  opencc-js@1.4.2: {}
 
   opentype.js@0.8.0:
     dependencies:

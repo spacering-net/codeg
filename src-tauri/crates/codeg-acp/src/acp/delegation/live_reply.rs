@@ -20,6 +20,7 @@
 use async_trait::async_trait;
 use std::sync::Arc;
 
+use crate::acp::connection::hosted;
 use crate::acp::delegation::types::{BlockedOn, DelegationProgress};
 use crate::acp::manager::ConnectionManager;
 
@@ -52,6 +53,12 @@ pub trait ChildLiveReplyLookup: Send + Sync {
     /// just ended (see [`crate::acp::SessionState::delegation_progress`]).
     /// Defaulted to `None` like [`Self::blocked_on`].
     async fn progress(&self, _child_connection_id: &str) -> Option<DelegationProgress> {
+        None
+    }
+
+    /// What still runs behind the child's last turn, by name. `None` while a
+    /// turn runs (or the child is gone). Defaulted like [`Self::blocked_on`].
+    async fn behind_the_turn(&self, _child_connection_id: &str) -> Option<Vec<String>> {
         None
     }
 }
@@ -99,6 +106,18 @@ impl ChildLiveReplyLookup for ConnectionManagerLiveReplyLookup {
         let guard = state.read().await;
         guard.delegation_progress()
     }
+
+    async fn behind_the_turn(&self, child_connection_id: &str) -> Option<Vec<String>> {
+        let state = self.manager.get_state(child_connection_id).await?;
+        let works = {
+            let guard = state.read().await;
+            hosted::turn_in_flight(&guard) || guard.agent_initiated_turn
+        };
+        if works {
+            return None;
+        }
+        Some(self.manager.turn_end_probe(child_connection_id).await?.running)
+    }
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -118,6 +137,7 @@ pub mod mock {
         pub reply: Option<String>,
         blocked: Mutex<Option<BlockedOn>>,
         progress: Mutex<Option<DelegationProgress>>,
+        behind_the_turn: Mutex<Option<Vec<String>>>,
     }
 
     impl MockChildLiveReplyLookup {
@@ -126,6 +146,7 @@ pub mod mock {
                 reply,
                 blocked: Mutex::new(None),
                 progress: Mutex::new(None),
+                behind_the_turn: Mutex::new(None),
             }
         }
 
@@ -138,6 +159,13 @@ pub mod mock {
         pub fn set_progress(&self, progress: Option<DelegationProgress>) {
             *self.progress.lock().unwrap() = progress;
         }
+
+        /// Set what still runs behind every child's last turn from now on, or
+        /// that a turn runs.
+        pub fn set_behind_the_turn(&self, names: Option<&[&str]>) {
+            *self.behind_the_turn.lock().unwrap() =
+                names.map(|names| names.iter().map(|name| name.to_string()).collect());
+        }
     }
 
     #[async_trait]
@@ -147,11 +175,17 @@ pub mod mock {
         }
 
         async fn blocked_on(&self, _child_connection_id: &str) -> Option<BlockedOn> {
+            // Others get their turn, as they may while a child's state is read.
+            tokio::task::yield_now().await;
             self.blocked.lock().unwrap().clone()
         }
 
         async fn progress(&self, _child_connection_id: &str) -> Option<DelegationProgress> {
             self.progress.lock().unwrap().clone()
+        }
+
+        async fn behind_the_turn(&self, _child_connection_id: &str) -> Option<Vec<String>> {
+            self.behind_the_turn.lock().unwrap().clone()
         }
     }
 }

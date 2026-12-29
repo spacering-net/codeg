@@ -1,0 +1,410 @@
+{
+ "session_v2": [
+  {
+   "id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "parent_id": null,
+   "fork_session_id": null,
+   "fork_boundary": null,
+   "directory": "/NDLIVE/ws/interrupted-stream",
+   "title": "one",
+   "version": "2.6.7",
+   "agent": null,
+   "model": null,
+   "time_created": 1798433104987,
+   "time_updated": 1798433115044
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_2baf764c8001c3ECV3rp3Nl5Ju",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "user",
+   "seq": 4,
+   "time_created": 1798433105406,
+   "time_updated": 1798433105407,
+   "data": {
+    "time": {
+     "created": 1798433105406
+    },
+    "text": "SAY one"
+   }
+  },
+  {
+   "id": "msg_2baf7660b001Gt8r2JipYk7kQE",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "assistant",
+   "seq": 7,
+   "time_created": 1798433105421,
+   "time_updated": 1798433105477,
+   "data": {
+    "time": {
+     "created": 1798433105421,
+     "firstToken": 1798433105464,
+     "streamed": 1798433105467,
+     "completed": 1798433105476
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_2"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf76648001CgP7s4Wkyjz8Xd",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "idle",
+   "seq": 13,
+   "time_created": 1798433105480,
+   "time_updated": 1798433105480,
+   "data": {
+    "time": {
+     "created": 1798433105480
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf7664b001FXkMeGbT9HH4O8",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "user",
+   "seq": 16,
+   "time_created": 1798433105488,
+   "time_updated": 1798433105488,
+   "data": {
+    "time": {
+     "created": 1798433105488
+    },
+    "text": "SLOW 60"
+   }
+  },
+  {
+   "id": "msg_2baf766520019tHm6l5HWUO0NW",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "assistant",
+   "seq": 17,
+   "time_created": 1798433105491,
+   "time_updated": 1798433113017,
+   "data": {
+    "time": {
+     "created": 1798433105491,
+     "firstToken": 1798433105504,
+     "completed": 1798433113016
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655"
+    },
+    "finish": "error",
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   }
+  },
+  {
+   "id": "msg_2baf782c2001w5SF5pRCV5POi4",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "user",
+   "seq": 23,
+   "time_created": 1798433113022,
+   "time_updated": 1798433113022,
+   "data": {
+    "time": {
+     "created": 1798433113022
+    },
+    "text": "SAY two"
+   }
+  },
+  {
+   "id": "msg_2baf783c2001TQbDtFnl6Ipig5",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "assistant",
+   "seq": 24,
+   "time_created": 1798433113028,
+   "time_updated": 1798433113076,
+   "data": {
+    "time": {
+     "created": 1798433113028,
+     "firstToken": 1798433113055,
+     "streamed": 1798433113057,
+     "completed": 1798433113075
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_4"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf783f6001gALSLPIz4CNqvE",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "idle",
+   "seq": 30,
+   "time_created": 1798433113078,
+   "time_updated": 1798433113079,
+   "data": {
+    "time": {
+     "created": 1798433113078
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf783f90017B7cTITOjf50e8",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "user",
+   "seq": 33,
+   "time_created": 1798433113086,
+   "time_updated": 1798433113086,
+   "data": {
+    "time": {
+     "created": 1798433113086
+    },
+    "text": "RUN sleep 30; echo z"
+   }
+  },
+  {
+   "id": "msg_2baf78400001YxhlE2Q0s789j9",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "assistant",
+   "seq": 34,
+   "time_created": 1798433113089,
+   "time_updated": 1798433114985,
+   "data": {
+    "time": {
+     "created": 1798433113089,
+     "firstToken": 1798433113100,
+     "streamed": 1798433113102,
+     "completed": 1798433114985
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655"
+    },
+    "finish": "error",
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   }
+  },
+  {
+   "id": "msg_2baf78a7f001dQKufHMDsXWudP",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "user",
+   "seq": 44,
+   "time_created": 1798433114990,
+   "time_updated": 1798433114990,
+   "data": {
+    "time": {
+     "created": 1798433114990
+    },
+    "text": "SAY three"
+   }
+  },
+  {
+   "id": "msg_2baf78b7b00166vuewO3XyTFkQ",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "assistant",
+   "seq": 45,
+   "time_created": 1798433115005,
+   "time_updated": 1798433115044,
+   "data": {
+    "time": {
+     "created": 1798433115005,
+     "firstToken": 1798433115031,
+     "streamed": 1798433115033,
+     "completed": 1798433115044
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_6"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf78ba7001mPSjpf1FLkUpWK",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "type": "idle",
+   "seq": 51,
+   "time_created": 1798433115047,
+   "time_updated": 1798433115048,
+   "data": {
+    "time": {
+     "created": 1798433115047
+    },
+    "outcome": "succeeded"
+   }
+  }
+ ],
+ "session_part": [
+  {
+   "message_id": "msg_2baf7660b001Gt8r2JipYk7kQE",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798433105465,
+   "time_updated": 1798433105466,
+   "data": {
+    "type": "text",
+    "text": "one",
+    "native": {
+     "itemId": "item_2"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf766520019tHm6l5HWUO0NW",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798433105505,
+   "time_updated": 1798433105505,
+   "data": {
+    "type": "text",
+    "text": ""
+   }
+  },
+  {
+   "message_id": "msg_2baf783c2001TQbDtFnl6Ipig5",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798433113055,
+   "time_updated": 1798433113056,
+   "data": {
+    "type": "text",
+    "text": "two",
+    "native": {
+     "itemId": "item_4"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf78400001YxhlE2Q0s789j9",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_5",
+   "time_created": 1798433113100,
+   "time_updated": 1798433114984,
+   "data": {
+    "type": "tool",
+    "id": "call_5",
+    "name": "shell",
+    "executed": false,
+    "native": {
+     "itemId": "fc_5"
+    },
+    "state": {
+     "status": "error",
+     "input": {
+      "command": "sleep 30; echo z",
+      "description": "e2e"
+     },
+     "error": {
+      "type": "aborted",
+      "message": "Tool execution interrupted: shell"
+     }
+    },
+    "time": {
+     "created": 1798433113100,
+     "ran": 1798433113101,
+     "completed": 1798433114984
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf78b7b00166vuewO3XyTFkQ",
+   "session_id": "ses_d45089bc9ffe5PyeRF0iR567Mf",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798433115032,
+   "time_updated": 1798433115032,
+   "data": {
+    "type": "text",
+    "text": "three",
+    "native": {
+     "itemId": "item_6"
+    }
+   }
+  }
+ ]
+}

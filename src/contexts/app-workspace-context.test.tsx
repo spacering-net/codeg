@@ -461,10 +461,75 @@ describe("AppWorkspaceProvider folder://changed sync", () => {
     expect(h.listAllFolders).toHaveBeenCalledTimes(2)
   })
 
+  it("asks for the folders again until the first load is in", async () => {
+    vi.useFakeTimers()
+    try {
+      h.listAllFolders
+        .mockRejectedValueOnce(new Error("lost"))
+        .mockRejectedValueOnce(new Error("lost"))
+      await mountProvider()
+      expect(h.listAllFolders).toHaveBeenCalledTimes(1)
+      const later = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms)
+        })
+      await later(1_000)
+      expect(h.listAllFolders).toHaveBeenCalledTimes(2)
+      expect(useAppWorkspaceStore.getState().foldersHydrated).toBe(false)
+      await later(2_000)
+      expect(h.listAllFolders).toHaveBeenCalledTimes(3)
+      expect(useAppWorkspaceStore.getState().foldersHydrated).toBe(true)
+      await later(120_000)
+      expect(h.listAllFolders).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("disposes the folder subscription + reconnect handler on unmount", async () => {
     const { unmount } = await mountProvider()
     unmount()
     expect(h.folderDisposeSpy).toHaveBeenCalledTimes(1)
     expect(h.folderReconnectUnsubSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("places a chat folder upsert only in allFolders ahead of its conversation upsert", async () => {
+    await mountProvider()
+    emitFolder({
+      kind: "upsert",
+      folder: makeFolder({
+        id: 55,
+        kind: "chat",
+        path: "/data/chat-sessions/2026-12-25/abc",
+      }),
+    })
+    emit({
+      kind: "upsert",
+      summary: makeSummary({ id: 901, folder_id: 55, kind: "chat" }),
+    })
+
+    expect(screen.getByTestId("folder-ids")).toHaveTextContent("")
+    expect(screen.getByTestId("all-folder-ids")).toHaveTextContent("55")
+    expect(screen.getByTestId("ids")).toHaveTextContent("901")
+    expect(useAppWorkspaceStore.getState().getFolder(55)?.path).toBe(
+      "/data/chat-sessions/2026-12-25/abc"
+    )
+  })
+
+  it("preserves an already-polled branch and stays idempotent on repeat folder upserts with null git_branch", async () => {
+    await mountProvider()
+    useAppWorkspaceStore.getState().setBranch(12, "main")
+    emitFolder({
+      kind: "upsert",
+      folder: makeFolder({ id: 12, git_branch: null }),
+    })
+    emitFolder({
+      kind: "upsert",
+      folder: makeFolder({ id: 12, git_branch: null }),
+    })
+
+    expect(screen.getByTestId("folder-ids").textContent).toBe("12")
+    expect(screen.getByTestId("all-folder-ids").textContent).toBe("12")
+    expect(useAppWorkspaceStore.getState().getBranch(12)).toBe("main")
   })
 })

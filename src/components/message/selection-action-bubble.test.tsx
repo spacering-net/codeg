@@ -22,6 +22,7 @@ vi.mock("sonner", () => ({
 
 import { SelectionActionBubble } from "./selection-action-bubble"
 import enMessages from "@/i18n/messages/en.json"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 // The container's box. jsdom does no layout, so every rect the component reads
 // is stubbed: the container via Element.prototype, the selection via the fake
@@ -117,12 +118,19 @@ function selectionChanged() {
 function firePointer(
   type: "pointerdown" | "pointerup" | "pointercancel",
   target: Element,
-  init: MouseEventInit = {}
+  init: MouseEventInit & { pointerType?: string } = {}
 ) {
+  const { pointerType, ...rest } = init
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    ...rest,
+  })
+  if (pointerType) {
+    Object.defineProperty(event, "pointerType", { value: pointerType })
+  }
   act(() => {
-    target.dispatchEvent(
-      new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
-    )
+    target.dispatchEvent(event)
   })
 }
 
@@ -282,7 +290,9 @@ describe("SelectionActionBubble", () => {
         "hello"
       )
       selectionChanged()
-      const initialTop = screen.getByRole("toolbar").style.top
+      const toolbar = screen.getByRole("toolbar")
+      expect(decorPartOf(toolbar, "menu")).toBe(toolbar)
+      const initialTop = toolbar.style.top
       rerender(<Harness isVisible={false} />)
       readRect.mockClear()
       readRect.mockReturnValue({ ...SELECTION_RECT, top: 240, bottom: 260 })
@@ -862,6 +872,107 @@ describe("SelectionActionBubble", () => {
       vi.useRealTimers()
     }
     expect(screen.getByRole("toolbar")).toBeTruthy()
+  })
+})
+
+describe("a selection made by finger", () => {
+  const touch = { pointerType: "touch" }
+
+  /** What a long press on a word comes to: the press, then the selection. */
+  function selectByFinger(para: Element, text = "hello") {
+    firePointer("pointerdown", para, touch)
+    mockSelection(para, text)
+    selectionChanged()
+  }
+
+  it("gets a bar at the foot of the messages, without Copy", () => {
+    render(<Harness onQuote={vi.fn()} onAsk={vi.fn()} />)
+    selectByFinger(screen.getByTestId("para"))
+    const bar = screen.getByRole("toolbar")
+    // Nowhere near the selection, where the system's own bubble is.
+    expect(bar.style.left).toBe("")
+    expect(bar.style.top).toBe("")
+    expect(bar.style.transform).toBe("")
+    expect(bar.className).toContain("bottom-4")
+    expect(screen.queryByRole("button", { name: "Copy Text" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Quote" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Ask" })).toBeTruthy()
+  })
+
+  it("keeps the bar while a finger scrolls, and drops it with the selection", () => {
+    render(<Harness onQuote={vi.fn()} />)
+    const para = screen.getByTestId("para")
+    selectByFinger(para)
+    const bar = screen.getByRole("toolbar")
+    firePointer("pointerdown", para, touch)
+    expect(screen.getByRole("toolbar")).toBe(bar)
+    // Out of the message area it is still what the bar is about.
+    mockSelection(para, "hello", {
+      ...SELECTION_RECT,
+      top: 0,
+      bottom: 20,
+      y: 0,
+    } as DOMRect)
+    selectionChanged()
+    expect(screen.getByRole("toolbar")).toBe(bar)
+    mockSelection(null, "")
+    selectionChanged()
+    expect(screen.queryByRole("toolbar")).toBeNull()
+  })
+
+  it("quotes what is selected by the time the bar is pressed", () => {
+    const onQuote = vi.fn()
+    render(<Harness onQuote={onQuote} />)
+    const para = screen.getByTestId("para")
+    selectByFinger(para)
+    // A handle dragged further: no press reaches the page.
+    mockSelection(para, "hello world")
+    selectionChanged()
+    const quote = screen.getByRole("button", { name: "Quote" })
+    firePointer("pointerdown", quote, touch)
+    mockSelection(null, "")
+    selectionChanged()
+    act(() => {
+      fireEvent.click(quote)
+    })
+    expect(onQuote).toHaveBeenCalledWith("hello world")
+    expect(screen.queryByRole("toolbar")).toBeNull()
+  })
+
+  it("opens the question where the bar was", () => {
+    render(<Harness onAsk={vi.fn()} />)
+    selectByFinger(screen.getByTestId("para"))
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Ask" }))
+    })
+    const dialog = screen.getByRole("dialog")
+    expect(dialog.className).toContain("bottom-4")
+    expect(dialog.style.top).toBe("")
+  })
+
+  it("shows nothing where Copy is all there is", () => {
+    render(<Harness />)
+    selectByFinger(screen.getByTestId("para"))
+    expect(screen.queryByRole("toolbar")).toBeNull()
+  })
+
+  it("is back at the selection for the mouse", () => {
+    render(<Harness onQuote={vi.fn()} />)
+    const para = screen.getByTestId("para")
+    selectByFinger(para)
+    firePointer("pointerdown", para, { pointerType: "mouse" })
+    expect(screen.queryByRole("toolbar")).toBeNull()
+    vi.useFakeTimers()
+    try {
+      firePointer("pointerup", para, { pointerType: "mouse" })
+      act(() => {
+        vi.runAllTimers()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(screen.getByRole("toolbar").style.top).toBe("92px")
+    expect(screen.getByRole("button", { name: "Copy Text" })).toBeTruthy()
   })
 })
 

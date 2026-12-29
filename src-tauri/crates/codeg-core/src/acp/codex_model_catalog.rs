@@ -31,8 +31,8 @@ use serde_json::{Map, Value};
 
 
 /// Official codex catalog snapshot compiled into the binary. Generated from the
-/// `codex debug models --bundled` of the codex that `codex-acp` drives (shape
-/// `{"models":[ ModelInfo, ... ]}`). This is only the **offline fallback**; the
+/// `codex debug models --bundled` of the codex version codeg is tested with
+/// (shape `{"models":[ ModelInfo, ... ]}`). This is only the **offline fallback**; the
 /// live catalog is fetched at runtime by [`crate::acp::codex_catalog_source`].
 const BUNDLED_SNAPSHOT: &str = include_str!("../../../../resources/codex/bundled-catalog.json");
 
@@ -200,8 +200,11 @@ fn enum_spec_for(key: &str) -> Option<EnumSpec> {
 /// (kept in [`enum_spec_for`]: 0.170 to 0.176 still refuse one). Its new
 /// nested keys are in [`model_messages_override_is_safe`].
 ///
-/// 0.178.0 (codex-acp 2.16.1) and 0.179.0 (codex-acp 2.17.0) ship the same
-/// bundled catalog, so the snapshot is unchanged. Not re-probed.
+/// 0.178.0 (codex-acp 2.16.1), 0.179.0 (codex-acp 2.17.0) and 0.180.0
+/// (codex-acp 2.18.0) ship the same bundled catalog, so the snapshot is
+/// unchanged. Not re-probed: 0.180.0 adds no top-level `ModelInfo` field, only
+/// nested ones no bundled model sets (`model_messages.persistent_cost_budget`,
+/// two in `ModelTokenBudgetConfig`), which pass through.
 const BOOL_FIELDS: &[&str] = &[
     "use_responses_lite",
     "supported_in_api",

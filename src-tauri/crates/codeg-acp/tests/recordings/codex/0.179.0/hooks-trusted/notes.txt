@@ -1,0 +1,8 @@
+probe thread hooks: [('/<session-flags>/config.toml:session_start:0:0', 'untrusted'), ('/<session-flags>/config.toml:user_prompt_submit:0:0', 'untrusted')]
+trusted thread hooks: [('/<session-flags>/config.toml:session_start:0:0', 'trusted'), ('/<session-flags>/config.toml:user_prompt_submit:0:0', 'trusted')]
+turn completed hook methods: ['hook/completed', 'hook/started']
+marker: session-start
+user-prompt-submit
+
+config.toml mentions hooks: False
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-36-03-01a29863-2164-7a01-bf52-157751fd87df.jsonl']

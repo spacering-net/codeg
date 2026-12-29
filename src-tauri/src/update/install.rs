@@ -1,6 +1,7 @@
 //! Download → verify → extract → atomic swap of the server bundle
-//! (`codeg-server` + `codeg-mcp` + `web/`, and `codeg-computer-helper` and
-//! `codeg-cli` where the release ships them).
+//! (`codeg-server` + `codeg-mcp` + `web/`, and `codeg-computer-helper`,
+//! `codeg-cli` and the speech engine, `codeg-speech/`, where the release
+//! ships them).
 //!
 //! The running worker performs the swap, keeping a `.bak` of each artifact,
 //! then exits so the supervisor (or a re-exec) brings up the new version.
@@ -91,6 +92,14 @@ fn cli_bin_filename() -> &'static str {
     }
 }
 
+fn speech_bin_filename() -> &'static str {
+    if cfg!(windows) {
+        "codeg-speech.exe"
+    } else {
+        "codeg-speech"
+    }
+}
+
 struct Targets {
     server_bin: PathBuf,
     mcp_bin: PathBuf,
@@ -103,6 +112,10 @@ struct Targets {
     /// `codeg-cli` stays the server's version.
     cli_bin: PathBuf,
     web_dir: PathBuf,
+    /// Voice input's speech engine, a directory of its own beside the server
+    /// (the program and the libraries it loads from there): swapped whole
+    /// when the new bundle has one.
+    speech_dir: PathBuf,
 }
 
 fn resolve_targets() -> Result<Targets, AppCommandError> {
@@ -114,6 +127,7 @@ fn resolve_targets() -> Result<Targets, AppCommandError> {
     let mcp_bin = bindir.join(mcp_bin_filename());
     let helper_bin = bindir.join(crate::computer::local::helper_file_name());
     let cli_bin = bindir.join(cli_bin_filename());
+    let speech_dir = bindir.join(SPEECH_DIR);
 
     // Resolve the `web/` *update target* deterministically — this is distinct
     // from "where to serve static files from right now". When CODEG_STATIC_DIR
@@ -141,7 +155,36 @@ fn resolve_targets() -> Result<Targets, AppCommandError> {
         helper_bin,
         cli_bin,
         web_dir,
+        speech_dir,
     })
+}
+
+/// The speech engine's directory, beside the server and in the archive.
+const SPEECH_DIR: &str = "codeg-speech";
+
+/// Where this server's speech engine belongs.
+pub(super) fn speech_dir() -> Result<PathBuf, AppCommandError> {
+    Ok(resolve_targets()?.speech_dir)
+}
+
+pub(super) fn has_speech_engine(dir: &Path) -> bool {
+    std::fs::metadata(dir.join(speech_bin_filename()))
+        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+/// The engine unpacked at `new_src` put in place at `target`, the previous
+/// one kept as its `.bak`.
+pub(super) fn replace_speech_dir(target: &Path, new_src: &Path) -> Result<(), AppCommandError> {
+    // The archive carries the program executable; without the bit the server
+    // takes the engine for not installed, so it is not left to that alone.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let program = new_src.join(speech_bin_filename());
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755))
+            .map_err(AppCommandError::io)?;
+    }
+    replace_dir(target, new_src)
 }
 
 /// Whether the update may put the bundle's `codeg-cli` at `target`: when
@@ -155,7 +198,7 @@ fn cli_is_ours_to_replace(target: &Path) -> bool {
 
 // ─── staged-upgrade marker ────────────────────────────────────────────────
 //
-// A completed swap drops this marker next to the server binary. It does two
+// A completed swap drops this marker next to the server binary. It does three
 // jobs:
 //   1. Tells the supervisor that the *next* worker launch is the trial of a
 //      newly-swapped version (so it is put on probation and auto-rolled-back
@@ -164,8 +207,10 @@ fn cli_is_ours_to_replace(target: &Path) -> bool {
 //   2. Makes a second `perform_update` refuse before the first has been
 //      applied by a restart; re-swapping would overwrite the `.bak` with the
 //      already-new files and destroy rollback to the original version.
+//   3. Names the copy of the database this very upgrade made before it changed
+//      the database, on its second line: what a failed trial puts back.
 
-fn upgrade_marker_path() -> Option<PathBuf> {
+pub(crate) fn upgrade_marker_path() -> Option<PathBuf> {
     crate::update::runtime::self_exe()
         .parent()
         .map(|d| d.join(".codeg-upgrade-staged"))
@@ -182,22 +227,26 @@ pub fn upgrade_staged() -> bool {
 /// swap is not safely committed, so the caller must undo the swap rather than
 /// report success.
 fn mark_upgrade_staged() -> Result<(), AppCommandError> {
-    use std::io::Write;
-    let p = upgrade_marker_path()
+    let marker = upgrade_marker_path()
         .ok_or_else(|| AppCommandError::io_error("Cannot resolve upgrade marker path"))?;
+    write_upgrade_marker(&marker, "staged\n").map_err(AppCommandError::io)
+}
+
+fn write_upgrade_marker(p: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
     // Write to a temp file, fsync it, then atomically rename it into place.
     // A failed/partial write must never leave the *real* marker visible — a
     // stray marker would refuse every future update as "already staged" until
     // a restart consumed it.
-    let mut tmp = p.clone().into_os_string();
+    let mut tmp = p.to_path_buf().into_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_file(&tmp);
     let write = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(b"staged\n")?;
+        f.write_all(content.as_bytes())?;
         f.sync_all()?;
-        std::fs::rename(&tmp, &p)?;
+        std::fs::rename(&tmp, p)?;
         // fsync the directory so the marker's rename survives power loss — the
         // marker is what makes a return of success mean "durably staged".
         if let Some(parent) = p.parent() {
@@ -205,11 +254,38 @@ fn mark_upgrade_staged() -> Result<(), AppCommandError> {
         }
         Ok(())
     })();
-    if let Err(e) = write {
+    if write.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(AppCommandError::io(e));
     }
-    Ok(())
+    write
+}
+
+/// The upgrade on trial, if this is one, copied the database to `copy` and is
+/// about to change it. A copy that another program on the same data directory
+/// made, or an earlier upgrade, is never noted, and so never put back. If it
+/// can't be noted, the upgrade must fail before it changes anything.
+pub fn note_database_copy(copy: &Path) -> std::io::Result<()> {
+    match upgrade_marker_path() {
+        Some(marker) => note_copy_in(&marker, copy),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn note_copy_in(marker: &Path, copy: &Path) -> std::io::Result<()> {
+    if !marker.exists() {
+        return Ok(());
+    }
+    write_upgrade_marker(marker, &format!("staged\n{}\n", copy.display()))
+}
+
+/// What [`note_database_copy`] noted for the upgrade that is on trial.
+pub fn noted_database_copy() -> Option<PathBuf> {
+    copy_noted_in(&upgrade_marker_path()?)
+}
+
+pub(crate) fn copy_noted_in(marker: &Path) -> Option<PathBuf> {
+    let marker = std::fs::read_to_string(marker).ok()?;
+    marker.lines().nth(1).map(PathBuf::from)
 }
 
 /// Consume the staged-upgrade marker, returning whether it was present.
@@ -359,38 +435,20 @@ pub async fn perform_update(
         ));
     }
 
-    let ext = archive_ext();
-    let archive_url = format!("{}/{}{}", version::RELEASE_DOWNLOAD_BASE, asset, ext);
-    let sig_url = format!("{archive_url}.sig");
-
-    // 1. Download archive (with progress) and its detached signature.
-    let archive = download_to_vec(&archive_url, on_progress).await?;
-    let sig_b64 = download_text(&sig_url).await?;
-
-    // 2. Verify before touching anything executable.
-    on_progress(UpdatePhase::Verifying, 0, None);
-    verify::verify_release_signature(&archive, &sig_b64, &manifest.version).map_err(|e| {
-        AppCommandError::new(
-            crate::app_error::AppErrorCode::TaskExecutionFailed,
-            "Update signature verification failed",
-        )
-        .with_detail(e)
-    })?;
-
-    // 3. Extract into a scratch dir on the data volume.
-    on_progress(UpdatePhase::Extracting, 0, None);
-    let staging = data_dir.join(format!(".codeg-update-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(AppCommandError::io)?;
-    let _cleanup = ScopedDir(staging.clone());
-
-    extract_archive(&archive, &staging, ext)?;
-    let bundle_root = find_bundle_root(&staging, asset)?;
+    let (bundle_root, _cleanup) = fetch_bundle(
+        version::RELEASE_DOWNLOAD_BASE,
+        asset,
+        &manifest.version,
+        &data_dir.join(format!(".codeg-update-{}", std::process::id())),
+        on_progress,
+    )
+    .await?;
     let new_server = bundle_root.join(server_bin_filename());
     let new_mcp = bundle_root.join(mcp_bin_filename());
     let new_helper = bundle_root.join(crate::computer::local::helper_file_name());
     let new_cli = bundle_root.join(cli_bin_filename());
     let new_web = bundle_root.join("web");
+    let new_speech = bundle_root.join(SPEECH_DIR);
     // Require the full bundle before touching any live file. A signed but
     // mis-packaged release that dropped, say, `web/` must not be allowed to
     // install a half-new mixture (new server, stale frontend).
@@ -401,10 +459,10 @@ pub async fn perform_update(
         ));
     }
 
-    // 4. Swap, web → mcp → helper → cli → server (server last: it is the one
-    //    the restart relaunches). Roll back already-swapped artifacts on any
-    //    failure. The helper and the CLI only where the bundle has them: older
-    //    releases did not ship them.
+    // Swap, web → speech → mcp → helper → cli → server (server last: it is
+    // the one the restart relaunches). Roll back already-swapped artifacts on
+    // any failure. The speech engine, the helper and the CLI only where the
+    // bundle has them: older releases did not ship them.
     on_progress(UpdatePhase::Swapping, 0, None);
     swap_bundle(
         &targets,
@@ -414,6 +472,7 @@ pub async fn perform_update(
             helper: &new_helper,
             cli: &new_cli,
             web: &new_web,
+            speech: &new_speech,
         },
     )?;
 
@@ -439,6 +498,44 @@ pub async fn perform_update(
     Ok(InstallOutcome {
         version: new_version,
     })
+}
+
+/// The platform bundle of `version` at `base`, downloaded, its signature
+/// checked for that very version, and unpacked into `staging`. Returns the
+/// directory its files are in; `staging` goes when the guard is dropped.
+pub(super) async fn fetch_bundle(
+    base: &str,
+    asset: &str,
+    version: &str,
+    staging: &Path,
+    on_progress: &ProgressFn<'_>,
+) -> Result<(PathBuf, ScopedDir), AppCommandError> {
+    let ext = archive_ext();
+    let archive_url = format!("{base}/{asset}{ext}");
+    let sig_url = format!("{archive_url}.sig");
+
+    // 1. Download archive (with progress) and its detached signature.
+    let archive = download_to_vec(&archive_url, on_progress).await?;
+    let sig_b64 = download_text(&sig_url).await?;
+
+    // 2. Verify before touching anything executable.
+    on_progress(UpdatePhase::Verifying, 0, None);
+    verify::verify_release_signature(&archive, &sig_b64, version).map_err(|e| {
+        AppCommandError::new(
+            crate::app_error::AppErrorCode::TaskExecutionFailed,
+            "Update signature verification failed",
+        )
+        .with_detail(e)
+    })?;
+
+    // 3. Extract into a scratch dir on the data volume.
+    on_progress(UpdatePhase::Extracting, 0, None);
+    let _ = std::fs::remove_dir_all(staging);
+    std::fs::create_dir_all(staging).map_err(AppCommandError::io)?;
+    let cleanup = ScopedDir(staging.to_path_buf());
+
+    extract_archive(&archive, staging, ext)?;
+    Ok((find_bundle_root(staging, asset)?, cleanup))
 }
 
 /// Restore the previous bundle from the `.bak` artifacts kept by
@@ -491,6 +588,7 @@ fn rollback_targets(
             .map_err(|e| unwritable_target_error(absent.parent().unwrap_or(&absent), &e))?
     };
     let web_backed_up = has_bak(&targets.web_dir)?;
+    let speech_backed_up = has_bak(&targets.speech_dir)?;
     // What an interrupted swap left, which settling it below writes to.
     let mut swap_left = false;
     for left in [
@@ -504,7 +602,13 @@ fn rollback_targets(
             .try_exists()
             .map_err(|e| unwritable_target_error(left.parent().unwrap_or(&left), &e))?;
     }
-    if server_backed_up || mcp_backed_up || helper_backed_up || cli_backed_up || swap_left {
+    if server_backed_up
+        || mcp_backed_up
+        || helper_backed_up
+        || cli_backed_up
+        || speech_backed_up
+        || swap_left
+    {
         refuses_writes(targets.server_bin.parent())?;
     }
     if web_backed_up {
@@ -931,10 +1035,10 @@ fn replace_dir(target: &Path, new_src: &Path) -> Result<(), AppCommandError> {
             // cross-filesystem layout): fall back to backup-then-rename. The
             // missing-`web/` window reopens, but it is recoverable — re-running
             // the update restores the directory.
-            match std::fs::rename(target, &bak) {
+            match move_dir(target, &bak) {
                 Ok(()) => {
                     if let Err(e) = std::fs::rename(&staged, target) {
-                        let _ = std::fs::rename(&bak, target);
+                        let _ = move_dir(&bak, target);
                         return Err(AppCommandError::io(e));
                     }
                 }
@@ -956,6 +1060,41 @@ fn replace_dir(target: &Path, new_src: &Path) -> Result<(), AppCommandError> {
     // absent with the rename only in the page cache.
     let _ = sync_dir(parent);
     Ok(())
+}
+
+/// A directory renamed to a name nothing has. Windows refuses that while a
+/// program runs from it — the speech engine, right after a recording — but
+/// lets the program's files be renamed, so there they move one by one.
+fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(not(unix))]
+    {
+        std::fs::rename(from, to).or_else(|_| move_entries(from, to))
+    }
+    #[cfg(unix)]
+    std::fs::rename(from, to)
+}
+
+/// [`move_dir`], entry by entry. One that fails puts the moved ones back.
+#[cfg(any(test, not(unix)))]
+fn move_entries(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    let mut moved = Vec::new();
+    let done = (|| {
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let dest = to.join(entry.file_name());
+            std::fs::rename(entry.path(), &dest)?;
+            moved.push((entry.path(), dest));
+        }
+        std::fs::remove_dir(from)
+    })();
+    if done.is_err() {
+        for (was, is) in moved {
+            let _ = std::fs::rename(is, was);
+        }
+        let _ = std::fs::remove_dir(to);
+    }
+    done
 }
 
 /// Atomically swap two existing paths (here, the live `web/` and its staged
@@ -1161,6 +1300,7 @@ fn remove_live_file(target: &Path) -> Result<(), AppCommandError> {
 }
 
 /// The files Windows moved aside while they ran (see [`rename_replacing`]),
+/// and the directories a rollback did (see [`restore_dir_from_bak`]),
 /// removed where nothing runs them any more. Best effort: one still running
 /// stays for the next time.
 fn discard_aside_files(targets: &Targets) {
@@ -1171,6 +1311,8 @@ fn discard_aside_files(targets: &Targets) {
             &targets.mcp_bin,
             &targets.helper_bin,
             &targets.cli_bin,
+            &targets.web_dir,
+            &targets.speech_dir,
         ]
         .iter()
         .filter_map(|p| p.file_name()?.to_str().map(str::to_owned))
@@ -1184,8 +1326,17 @@ fn discard_aside_files(targets: &Targets) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if is_aside_of(name, &names) && entry.file_type().is_ok_and(|t| t.is_file()) {
-                let _ = std::fs::remove_file(entry.path());
+            if !is_aside_of(name, &names) {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(t) if t.is_file() => {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+                Ok(t) if t.is_dir() => {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+                _ => {}
             }
         }
     }
@@ -1200,11 +1351,13 @@ struct Bundle<'a> {
     helper: &'a Path,
     cli: &'a Path,
     web: &'a Path,
+    speech: &'a Path,
 }
 
-/// Swap the bundle in — web → mcp → helper → cli → server, the server last
-/// (it is the one the restart relaunches) — undoing what was swapped on any
-/// failure. The helper and the CLI only where the bundle has them.
+/// Swap the bundle in — web → speech → mcp → helper → cli → server, the
+/// server last (it is the one the restart relaunches) — undoing what was
+/// swapped on any failure. The speech engine, the helper and the CLI only
+/// where the bundle has them.
 ///
 /// The server's rename is the commit point, for the rollback records too:
 /// the server's `.bak` and the CLI's (its `.bak`, or `.absent` for a CLI the
@@ -1243,25 +1396,43 @@ fn swap_bundle(targets: &Targets, new: &Bundle) -> Result<(), AppCommandError> {
             let _ = sync_dir(dir);
         }
     };
+    let swap_speech = has_speech_engine(new.speech);
+    let had_speech = targets.speech_dir.exists();
+    let undo_dirs = || {
+        if swap_speech {
+            if had_speech {
+                let _ = restore_dir_from_bak(&targets.speech_dir);
+            } else {
+                let _ = std::fs::remove_dir_all(&targets.speech_dir);
+            }
+        }
+        let _ = restore_dir_from_bak(&targets.web_dir);
+    };
     let undo_before_cli = || {
         let _ = restore_from_bak(&targets.helper_bin);
         let _ = restore_from_bak(&targets.mcp_bin);
-        let _ = restore_dir_from_bak(&targets.web_dir);
+        undo_dirs();
     };
 
     if new.web.is_dir() {
         replace_dir(&targets.web_dir, new.web)?;
     }
+    if swap_speech {
+        if let Err(e) = replace_speech_dir(&targets.speech_dir, new.speech) {
+            let _ = restore_dir_from_bak(&targets.web_dir);
+            return Err(e);
+        }
+    }
     if new.mcp.exists() {
         if let Err(e) = replace_file(&targets.mcp_bin, new.mcp) {
-            let _ = restore_dir_from_bak(&targets.web_dir);
+            undo_dirs();
             return Err(e);
         }
     }
     if new.helper.is_file() {
         if let Err(e) = replace_file(&targets.helper_bin, new.helper) {
             let _ = restore_from_bak(&targets.mcp_bin);
-            let _ = restore_dir_from_bak(&targets.web_dir);
+            undo_dirs();
             return Err(e);
         }
     }
@@ -1715,6 +1886,7 @@ fn restore_backups(targets: &Targets) -> Result<bool, AppCommandError> {
         bak_path(cli),
         absent_path(cli),
         bak_path(&targets.web_dir),
+        bak_path(&targets.speech_dir),
     ];
     let any = backups
         .iter()
@@ -1729,6 +1901,10 @@ fn restore_backups(targets: &Targets) -> Result<bool, AppCommandError> {
     restored |= restore_from_bak(&targets.helper_bin)?;
     restored |= restore_cli_from_bak(cli)?;
     restored |= restore_dir_from_bak(&targets.web_dir)?;
+    // Last: a server without its engine still serves everything else. One the
+    // update added has no backup and stays, unused by a release without voice
+    // input.
+    restored |= restore_dir_from_bak(&targets.speech_dir)?;
     retire_rollback_record(targets);
     Ok(restored)
 }
@@ -1847,8 +2023,17 @@ fn restore_dir_from_bak(target: &Path) -> Result<bool, AppCommandError> {
     if !bak.exists() {
         return Ok(false);
     }
+    // Out of the way by name first where a program may run from it, which
+    // could not be deleted, and would be left half deleted.
+    #[cfg(not(unix))]
+    if target.exists() {
+        let aside = aside_path(target);
+        move_dir(target, &aside).map_err(AppCommandError::io)?;
+        let _ = std::fs::remove_dir_all(aside);
+    }
+    #[cfg(unix)]
     let _ = std::fs::remove_dir_all(target);
-    std::fs::rename(&bak, target).map_err(AppCommandError::io)?;
+    move_dir(&bak, target).map_err(AppCommandError::io)?;
     Ok(true)
 }
 
@@ -1884,7 +2069,7 @@ fn extract_err(what: &str, e: impl std::fmt::Display) -> AppCommandError {
 
 /// Removes a directory tree on drop — keeps the data volume clean even when
 /// the swap errors out midway.
-struct ScopedDir(PathBuf);
+pub(super) struct ScopedDir(PathBuf);
 impl Drop for ScopedDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -2004,6 +2189,7 @@ mod tests {
             helper_bin: dir.join("codeg-computer-helper.exe"),
             cli_bin: dir.join("codeg-cli.exe"),
             web_dir: dir.join("web"),
+            speech_dir: dir.join("codeg-speech"),
         }
     }
 
@@ -2239,8 +2425,8 @@ mod tests {
                 "{kind:?}"
             );
             assert_eq!(
-                err.i18n_params,
-                Some(BTreeMap::from([(
+                err.i18n_params.as_deref(),
+                Some(&BTreeMap::from([(
                     "path".to_string(),
                     "/usr/local/bin".to_string()
                 )])),
@@ -2264,8 +2450,8 @@ mod tests {
             Some("SystemSettings.updateErrors.targetWriteFailed")
         );
         assert_eq!(
-            err.i18n_params,
-            Some(BTreeMap::from([
+            err.i18n_params.as_deref(),
+            Some(&BTreeMap::from([
                 ("path".to_string(), "/usr/local/bin".to_string()),
                 ("reason".to_string(), os_err.to_string()),
             ]))
@@ -2294,6 +2480,7 @@ mod tests {
             helper_bin: bindir.join("codeg-computer-helper"),
             cli_bin: bindir.join("codeg-cli"),
             web_dir,
+            speech_dir: bindir.join("codeg-speech"),
         }
     }
 
@@ -2479,12 +2666,131 @@ mod tests {
                 helper: &helper,
                 cli: &cli,
                 web: &web,
+                speech: &bundle.join("codeg-speech"),
             },
         )
     }
 
     fn read(path: &Path) -> Vec<u8> {
         std::fs::read(path).unwrap()
+    }
+
+    /// An engine directory of one release: the program and a library named
+    /// after it.
+    fn write_engine(dir: &Path, release: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(speech_bin_filename()), release).unwrap();
+        std::fs::write(dir.join(format!("lib{release}.so")), release).unwrap();
+    }
+
+    fn engine(dir: &Path) -> Vec<u8> {
+        read(&dir.join(speech_bin_filename()))
+    }
+
+    /// The speech engine is swapped whole — a library only the old release
+    /// had is gone, since the engine loads what it finds — and goes back
+    /// with a rollback.
+    #[test]
+    fn the_speech_engine_is_swapped_whole_and_rolled_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (targets, bundle) = second_update(dir.path());
+        write_engine(&targets.speech_dir, "B");
+        write_engine(&bundle.join("codeg-speech"), "C");
+        swap(&targets, &bundle).unwrap();
+        assert_eq!(engine(&targets.speech_dir), b"C");
+        assert!(!targets.speech_dir.join("libB.so").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let program = targets.speech_dir.join(speech_bin_filename());
+            let mode = std::fs::metadata(program).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
+
+        rollback_targets(&targets, |_| Ok(())).unwrap();
+        assert_eq!(engine(&targets.speech_dir), b"B");
+        assert!(targets.speech_dir.join("libB.so").exists());
+        assert!(!targets.speech_dir.join("libC.so").exists());
+    }
+
+    /// A failed update leaves the engine as it was: the previous one back, or
+    /// none where there was none.
+    #[test]
+    fn a_failed_update_puts_the_speech_engine_back() {
+        for had_engine in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (targets, bundle) = second_update(dir.path());
+            if had_engine {
+                write_engine(&targets.speech_dir, "B");
+            }
+            write_engine(&bundle.join("codeg-speech"), "C");
+            std::fs::remove_file(bundle.join("codeg-server")).unwrap();
+            assert!(swap(&targets, &bundle).is_err());
+            if had_engine {
+                assert_eq!(engine(&targets.speech_dir), b"B");
+            } else {
+                assert!(!targets.speech_dir.exists());
+            }
+        }
+    }
+
+    /// A release without the engine, or with an empty one, leaves the one in
+    /// place alone.
+    #[test]
+    fn a_bundle_without_the_speech_engine_changes_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let (targets, bundle) = second_update(dir.path());
+        write_engine(&targets.speech_dir, "B");
+        write_engine(&bundle.join("codeg-speech"), "");
+        swap(&targets, &bundle).unwrap();
+        assert_eq!(engine(&targets.speech_dir), b"B");
+        assert!(!bak_path(&targets.speech_dir).exists());
+    }
+
+    #[test]
+    fn a_directory_moved_entry_by_entry_arrives_whole_or_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        write_engine(&from, "B");
+        move_entries(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert_eq!(engine(&to), b"B");
+
+        // Somewhere it cannot go: it is still where it was.
+        write_engine(&from, "C");
+        assert!(move_entries(&from, &to).is_err());
+        assert_eq!(engine(&from), b"C");
+        assert_eq!(engine(&to), b"B");
+    }
+
+    /// Windows renames no directory a program runs from: an engine still
+    /// there right after a recording stops neither the update nor the
+    /// rollback, and what it ran from goes once it has ended.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_speech_engine_is_replaced_and_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let targets = targets_in(dir.path());
+        let program = targets.speech_dir.join(speech_bin_filename());
+        std::fs::create_dir_all(&targets.speech_dir).unwrap();
+        let running = running_copy(&program);
+        let new = dir.path().join("new");
+        write_engine(&new, "C");
+
+        let replaced = replace_speech_dir(&targets.speech_dir, &new);
+        let after = engine(&targets.speech_dir);
+        end_and_discard(running, &targets);
+        replaced.unwrap();
+        assert_eq!(after, b"C");
+
+        std::fs::remove_dir_all(&targets.speech_dir).unwrap();
+        std::fs::create_dir_all(&targets.speech_dir).unwrap();
+        let running = running_copy(&program);
+        let restored = restore_dir_from_bak(&targets.speech_dir);
+        end_and_discard(running, &targets);
+        assert!(restored.unwrap());
+        assert!(!bak_path(&targets.speech_dir).exists());
+        assert!(!targets.speech_dir.join("libC.so").exists());
     }
 
     /// The CLI's records change release with the server's backup: after a
@@ -3109,15 +3415,16 @@ mod tests {
     }
 
     /// macOS holds what a person grants the server — Full Disk Access and the
-    /// other privacy permissions — to the designated requirement of the
-    /// executable at the path it was granted to, and an update puts another
-    /// build at that path. Ad-hoc signed, the requirement is the build's own
-    /// cdhash, so every update took the grant back (#1035). The release signs
-    /// the server's macOS executables with its Developer ID under fixed
-    /// identifiers — before they are archived, as the update installs the
-    /// archive — and leaves the computer-use helper out: one carrying a Team
-    /// ID without codeg's designated requirement compiled in refuses to
-    /// start, and the server build pins none.
+    /// other privacy permissions — and its computer-use helper to the
+    /// designated requirement of the executable at the path it was granted
+    /// to, and an update puts another build at that path. Ad-hoc signed, the
+    /// requirement is the build's own cdhash, so every update took the grant
+    /// back (#1035, #1590). The release signs the server's macOS executables
+    /// with its Developer ID under fixed identifiers — before they are
+    /// archived, as the update installs the archive. The server and the
+    /// helper check each other's signature, so what each is signed as is
+    /// compiled into the other: a helper carrying a Team ID without it
+    /// refuses to start.
     #[test]
     fn the_release_signs_the_macos_server_with_its_developer_id_before_archiving_it() {
         fn run_of(step: &serde_yaml::Value) -> &str {
@@ -3158,11 +3465,26 @@ mod tests {
             .trim_end_matches("; do")
             .split_whitespace()
             .collect();
-        assert_eq!(signed, ["codeg-server", "codeg-mcp", "codeg-cli"]);
-        assert!(
-            !script.contains("codeg-computer-helper"),
-            "the helper refuses to start with a Team ID and no peer requirement"
-        );
+        let helper = crate::computer::local::SERVER_HELPER_SIGNING_ID;
+        assert_eq!(signed, ["codeg-server", "codeg-mcp", "codeg-cli", helper]);
+
+        let pin = steps
+            .iter()
+            .position(|step| run_of(step).contains("CODEG_COMPUTER_PEER_REQUIREMENT="))
+            .expect("build-server pins no requirement for the helper to check");
+        for pinned in [
+            "CODEG_COMPUTER_PEER_REQUIREMENT=identifier \\\"codeg-server\\\" and ".to_string(),
+            format!("CODEG_COMPUTER_HELPER_REQUIREMENT=identifier \\\"{helper}\\\" and "),
+            "CODEG_COMPUTER_TEAM_ID=${APPLE_TEAM_ID}".to_string(),
+        ] {
+            assert!(run_of(&steps[pin]).contains(&pinned), "not set: {pinned}");
+        }
+        assert_eq!(steps[pin]["if"], steps[sign]["if"]);
+        let build = steps
+            .iter()
+            .position(|step| run_of(step).contains("cargo build"))
+            .expect("build-server builds nothing");
+        assert!(pin < build, "the requirements are set after the build");
 
         let archive = steps
             .iter()
@@ -3172,5 +3494,10 @@ mod tests {
             sign < archive,
             "the executables are signed after they went into the archive"
         );
+        // The speech engine too, which is archived from where it is signed.
+        let engine = "artifacts/codeg-speech/codeg-speech";
+        assert!(script.contains(&format!("speech=\"{engine}\"")), "{script}");
+        assert!(script.contains("--sign \"$APPLE_SIGNING_IDENTITY\" \"$speech\""));
+        assert!(run_of(&steps[archive]).contains("cp -r artifacts/codeg-speech "));
     }
 }

@@ -61,11 +61,11 @@ pub struct TreeNode {
 /// Windows refuses a password edit's value to other processes — so this is
 /// the second line, not the first: a node whose role names a password
 /// control, or whose label says it is one, or whose value is nothing but
-/// bullets, keeps its role and label and loses its value. The driver's tree
-/// does not carry macOS subroles, so a secure field is recognised here by its
-/// words; recognising it by subrole needs the driver to report one.
-pub fn redact_secrets(tree: &str) -> Redacted {
-    redact_tree(tree, Dialect::current())
+/// bullets, keeps its role and label and loses its value. So does the node of
+/// every element in `told`: those the driver's own facts call secret, which
+/// the tree itself does not say (a macOS subrole).
+pub fn redact_secrets(tree: &str, told: &BTreeSet<u32>) -> Redacted {
+    redact_tree(tree, Dialect::current(), told)
 }
 
 /// The roles of an application's menu bars in the macOS tree — its menus
@@ -142,9 +142,12 @@ pub fn without_app_menus(
 pub enum Dialect {
     /// `- [3] AXTextField "Title" = "value" (description) [attrs]`
     Mac,
-    /// `- [3] Edit "Name" [value="…" id=… actions=[…]]`, and `- Text "Name" = "…"`
+    /// `- [3] Edit "Name" (description) [value="…" id=… password actions=[…]]`,
+    /// and `- Text "Name" = "…" (description) [id=… enabled=false]`
     Windows,
-    /// `- [3] password text "name" value="…" [actions=[…]]`, and `- label = "name"`
+    /// `- [3] password text "name" (description "…") value="…" checked=true
+    /// [id=… actions=[…]]`, and `- label = "name" value="…"`; the row of
+    /// something that can only be pointed at ends in ` @(x,y) WxH`
     Linux,
 }
 
@@ -161,23 +164,41 @@ impl Dialect {
     /// every macOS node and on the other platforms' plain nodes; in
     /// `[value="…"` (Windows) or ` value="…"` (Linux) on their addressable
     /// ones. Only this platform's: another's marker in a title is just text.
+    /// On Linux ` = ` leads to a plain node's name, and stands for its value
+    /// only where the node has no other marker: the first here that a node has
+    /// is the one.
     fn value_markers(self) -> &'static [&'static str] {
         match self {
             Dialect::Mac => &[" = \""],
             Dialect::Windows => &[" = \"", " [value=\""],
-            Dialect::Linux => &[" = \"", " value=\""],
+            Dialect::Linux => &[" value=\"", " = \""],
         }
     }
 
     /// What can only follow the quote that closes a value in this platform's
-    /// tree — a description or an attribute block (macOS), the next attribute
-    /// in the block the value sits in (Windows), the attribute block (Linux) —
-    /// besides the end of the node.
+    /// tree — a description or an attribute block (macOS, and a plain node on
+    /// Windows), the next attribute in the block the value sits in (Windows),
+    /// a state, the attribute block or a point (Linux) — besides the end of
+    /// the node.
     fn after_value(self) -> &'static [&'static str] {
         match self {
             Dialect::Mac => &["\" (", "\" ["],
-            Dialect::Windows => &["\" id=", "\" help=", "\" actions=", "\"]"],
-            Dialect::Linux => &["\" [actions="],
+            Dialect::Windows => &[
+                "\" (",
+                "\" [",
+                "\" id=",
+                "\" help=",
+                "\" placeholder=",
+                "\" enabled=",
+                "\" selected=",
+                "\" password]",
+                "\" password actions=",
+                "\" password custom_actions=",
+                "\" actions=",
+                "\" custom_actions=",
+                "\"]",
+            ],
+            Dialect::Linux => &["\" checked=", "\" expanded=", "\" [", "\" @("],
         }
     }
 
@@ -242,7 +263,7 @@ impl Dialect {
                     .position(|b| !b.is_ascii_alphabetic())
                     .unwrap_or(rest.len());
                 (UIA_CONTROL_TYPES.contains(&&rest[..end])
-                    && follows(&rest[end..], &[" \"", " = \"", " ["]))
+                    && follows(&rest[end..], &[" \"", " = \"", " (", " ["]))
                     .then(|| &rest[..end])
             }
             Dialect::Linux => {
@@ -274,7 +295,8 @@ const UIA_CONTROL_TYPES: &[&str] = &[
     "TreeItem", "Unknown", "Window",
 ];
 
-pub fn redact_tree(tree: &str, dialect: Dialect) -> Redacted {
+/// [`redact_secrets`], for `dialect`'s tree.
+pub fn redact_tree(tree: &str, dialect: Dialect, told: &BTreeSet<u32>) -> Redacted {
     let mut out = Redacted {
         tree: String::with_capacity(tree.len()),
         nodes: Vec::new(),
@@ -282,23 +304,28 @@ pub fn redact_tree(tree: &str, dialect: Dialect) -> Redacted {
     let mut node = String::new();
     for line in tree.split_inclusive('\n') {
         if !node.is_empty() && dialect.starts_node(line) {
-            push_node(&mut out, &node, dialect);
+            push_node(&mut out, &node, dialect, told);
             node.clear();
         }
         node.push_str(line);
     }
-    push_node(&mut out, &node, dialect);
+    push_node(&mut out, &node, dialect, told);
     out
 }
 
-fn push_node(out: &mut Redacted, node: &str, dialect: Dialect) {
+fn push_node(out: &mut Redacted, node: &str, dialect: Dialect, told: &BTreeSet<u32>) {
     let offset = u32::try_from(out.tree.len()).unwrap_or(u32::MAX);
-    let (text, secret) = redact_node(node, dialect);
     let first_line = node.split_inclusive('\n').next().unwrap_or("");
+    let head = dialect.head(first_line);
+    let told = head
+        .as_ref()
+        .and_then(|head| head.index)
+        .is_some_and(|index| told.contains(&index));
+    let (text, secret) = redact_node(node, dialect, told);
     if let Some(NodeHead {
         index: Some(index),
         role,
-    }) = dialect.head(first_line)
+    }) = head
     {
         out.nodes.push(TreeNode {
             index,
@@ -310,15 +337,18 @@ fn push_node(out: &mut Redacted, node: &str, dialect: Dialect) {
     out.tree.push_str(&text);
 }
 
-/// One node, redacted if it is a secret, and whether it is.
-fn redact_node(node: &str, dialect: Dialect) -> (String, bool) {
+/// One node, redacted if it is a secret — as it says, or as the driver told
+/// (`told`) — and whether it is.
+fn redact_node(node: &str, dialect: Dialect, told: bool) -> (String, bool) {
     // The earliest marker: what is kept of a redacted node ends there, so it
-    // can never hold any of the value.
-    let marker = dialect
-        .value_markers()
-        .iter()
-        .filter_map(|m| node.find(m).map(|i| (i, *m)))
-        .min_by_key(|(i, _)| *i);
+    // can never hold any of the value. A plain Linux node's name comes after
+    // ` = ` and names it: there the value is what ` value=` starts.
+    let found = |m: &'static str| node.find(m).map(|i| (i, m));
+    let mut markers = dialect.value_markers().iter().copied().filter_map(found);
+    let marker = match dialect {
+        Dialect::Linux => markers.next(),
+        _ => markers.min_by_key(|(i, _)| *i),
+    };
     // Judged on what names the node — its role and title before the value,
     // its description and attributes after it — never on the value itself: a
     // document that mentions a password is not a password field, and a
@@ -337,7 +367,7 @@ fn redact_node(node: &str, dialect: Dialect) -> (String, bool) {
         None => (node.to_string(), None),
     };
     let masked = value.is_some_and(is_masked);
-    let secret = names_a_secret(&label) || masked;
+    let secret = told || names_a_secret(&label) || masked;
     let Some((start, _)) = marker.filter(|_| secret) else {
         return (node.to_string(), secret);
     };
@@ -396,7 +426,7 @@ mod tests {
     use super::*;
 
     fn redacted(tree: &str, dialect: Dialect) -> String {
-        redact_tree(tree, dialect).tree
+        redact_tree(tree, dialect, &BTreeSet::new()).tree
     }
 
     /// A secret's value goes; its role and label, and every other line, stay.
@@ -556,6 +586,42 @@ mod tests {
         assert!(!out.contains("s3cr3t") && !out.contains("more"), "{out}");
     }
 
+    /// The rows of the pinned driver: a state, a placeholder or a description
+    /// after a value is read as what names the field, not as its value; a
+    /// Windows row may start with a description, and a plain Linux row may
+    /// carry a name and a value both.
+    #[test]
+    fn what_stands_around_a_value_names_the_field() {
+        let windows = "- [0] Window \"Sign in\"\n  - [1] Edit (Account) [value=\"hunter2\" id=pw enabled=false password actions=[set_value]]\n  - [2] Edit \"Code\" [value=\"4711\" placeholder=\"Your password\" actions=[set_value]]\n  - Text \"Reset\" = \"since 10:15\" (Password age) [id=age enabled=false]\n  - [3] Edit \"Notes\" [value=\"the password is in the vault\" id=n enabled=false selected=false actions=[set_value]]\n";
+        let out = redacted(windows, Dialect::Windows);
+        for leaked in ["hunter2", "4711", "10:15"] {
+            assert!(!out.contains(leaked), "{leaked}: {out}");
+        }
+        assert!(out.contains("  - [1] Edit (Account) = \"[redacted]\"\n"), "{out}");
+        assert!(out.contains("value=\"the password is in the vault\" id=n"), "{out}");
+
+        let linux = "- [0] frame \"Login\" [actions=[]]\n  - label = \"Password\" value=\"hunter2\"\n  - [1] text \"Note\" (description \"Kept\") value=\"my password is here\" expanded=false [enabled=false actions=[activate]]\n  - label = \"Forgot your password?\" @(60,35) 100x30\n  - [2] text \"PIN code\" value=\"4711\" checked=mixed [id=pin actions=[activate]]\n";
+        let out = redacted(linux, Dialect::Linux);
+        assert!(!out.contains("hunter2") && !out.contains("4711"), "{out}");
+        assert!(out.contains("  - label = \"Password\" = \"[redacted]\"\n"), "{out}");
+        assert!(out.contains("value=\"my password is here\" expanded=false"), "{out}");
+        assert!(out.contains("label = \"Forgot your password?\" @(60,35)"), "{out}");
+    }
+
+    /// An element the driver's facts call secret loses its value where
+    /// nothing in its row says it is one, and is a secret element.
+    #[test]
+    fn an_element_told_to_be_secret_is_redacted() {
+        let tree = "- [0] AXWindow \"Sign in\"\n  - [1] AXTextField \"Kennung\" = \"hunter2\nmore\" [id=k]\n  - [2] AXTextField \"User\" = \"me\"\n";
+        let out = redact_tree(tree, Dialect::Mac, &BTreeSet::from([1]));
+        assert_eq!(
+            out.tree,
+            "- [0] AXWindow \"Sign in\"\n  - [1] AXTextField \"Kennung\" = \"[redacted]\"\n  - [2] AXTextField \"User\" = \"me\"\n"
+        );
+        let secret: Vec<bool> = out.nodes.iter().map(|n| n.secret).collect();
+        assert_eq!(secret, vec![false, true, false]);
+    }
+
     /// What starts a node, per platform.
     #[test]
     fn node_lines_are_told_from_continuations() {
@@ -572,6 +638,7 @@ mod tests {
         assert!(!Dialect::Windows.starts_node("- Editor notes\n"));
         assert!(!Dialect::Windows.starts_node("  - Button two\n"));
         assert!(Dialect::Windows.starts_node("  - [5] Button [actions=[invoke]]\n"));
+        assert!(Dialect::Windows.starts_node("  - [6] Edit (Account) [value=\"x\"]\n"));
         assert!(!Dialect::Mac.starts_node("- AXE is great\n"));
         assert!(Dialect::Linux.starts_node("  - [3] push button \"a\" [actions=[click]]\n"));
         assert!(Dialect::Linux.starts_node("  - label = \"Name\"\n"));
@@ -586,7 +653,7 @@ mod tests {
     #[test]
     fn actionable_elements_are_named_with_their_place_and_secrecy() {
         let tree = "- [0] AXWindow \"Sign in\"\n  - AXStaticText = \"Welcome\"\n  - [1] AXTextField \"Email\" = \"me@example.com\"\n  - [2] AXTextField \"Password\" = \"hunter2\nsecond line\" [actions=[confirm]]\n  - [3] AXTextField = \"••••••\"\n  - [4] AXTextField \"PIN code\"\n  - [5] AXButton \"Sign in\"\n";
-        let out = redact_tree(tree, Dialect::Mac);
+        let out = redact_tree(tree, Dialect::Mac, &BTreeSet::new());
         let nodes: Vec<(u32, &str, bool)> = out
             .nodes
             .iter()

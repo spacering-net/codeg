@@ -9,7 +9,7 @@
 //! owned window is a fallback that the host does not hold the webview of, and
 //! `platform` answers the same calls by saying so.
 
-use tauri::webview::PageLoadEvent;
+use tauri::webview::{PageLoadEvent, PermissionResponse};
 #[cfg(not(target_os = "linux"))]
 use tauri::webview::DownloadEvent;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -228,7 +228,10 @@ fn build(
             let app = app.clone();
             let tab_id = tab_id.to_string();
             move |_window, title| hooks::title_changed(&app, &tab_id, title)
-        });
+        })
+        // Set so that macOS asks about the site instead of granting camera and
+        // microphone to any page: see `surface_child::configure_child`.
+        .on_permission_request(|_, _| PermissionResponse::Default);
     #[cfg(not(target_os = "linux"))]
     let builder = builder.on_download({
             let app = app.clone();

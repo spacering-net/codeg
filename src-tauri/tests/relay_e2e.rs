@@ -194,8 +194,8 @@ struct RealProbe;
 
 #[async_trait]
 impl OwnRelayProbe for RealProbe {
-    async fn probe(&self, origin: &str, key: &str) -> Result<(), OwnRelayProblem> {
-        probe_own_relay(origin, key).await.map(|_| ())
+    async fn probe(&self, origin: &str, key: &str, use_proxy: bool) -> Result<(), OwnRelayProblem> {
+        probe_own_relay(origin, key, use_proxy).await.map(|_| ())
     }
 }
 
@@ -2330,7 +2330,7 @@ impl SpaceRingAccount {
         // The nodes here are relays on loopback.
         let source = Arc::new(
             SrnTokenSource::with_account(self.space_ring.clone(), identity, name, may_register)
-                .with_relay_suffix("127.0.0.1"),
+                .with_loopback_relays(),
         );
         *current = Some(source.clone());
         source

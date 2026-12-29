@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useSyncExternalStore } from "react"
 import type { ComponentProps } from "react"
-import { cjk } from "@streamdown/cjk"
+import { createCjkPlugin } from "@streamdown/cjk"
 import type { Streamdown } from "streamdown"
 import { hasInlineDollarMathCandidate } from "./inline-dollar-math"
 
@@ -286,6 +286,10 @@ export function detectHeavyPlugins(text: string): HeavyPluginNeeds {
     mermaid: /(?:```|~~~)[^\S\r\n]*mermaid\b/i.test(text),
   }
 }
+
+// Its strikethrough parser is separate from GFM's, so a single `~` has to be
+// turned off here as well as in `markdownGfm` (lib/markdown-gfm).
+const cjk = createCjkPlugin({ singleTilde: false })
 
 const CJK_ONLY: PluginConfig = { cjk }
 

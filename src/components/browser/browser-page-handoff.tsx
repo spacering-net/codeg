@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useTabStore } from "@/contexts/tab-context"
 import type { BrowserWorkspaceTab } from "@/contexts/workspace-context"
+import { toErrorMessage } from "@/lib/app-error"
 import {
   browserPageCapture,
   browserPageConsole,
@@ -141,7 +142,7 @@ export function BrowserSendToChatControl({
 
   const failed = useCallback(
     (error: unknown) => {
-      toast.error(t("failed"), { description: String(error) })
+      toast.error(t("failed"), { description: toErrorMessage(error) })
     },
     [t]
   )

@@ -179,6 +179,12 @@ function buttonVariant(variant: ShadcnProps<"Button">["variant"]) {
       : "default"
 }
 
+/** A card's button, as wide as its words and never wider than what holds
+ *  it: a label too long for the card (a phone's, often) wraps in it rather
+ *  than run past its edge. */
+export const CARD_BUTTON =
+  "h-auto min-h-9 max-w-full py-1 text-start whitespace-normal wrap-anywhere"
+
 // =============================================================================
 // Layout
 // =============================================================================
@@ -393,7 +399,9 @@ function Popover({ props }: BaseComponentProps<ShadcnProps<"Popover">>) {
   return (
     <UiPopover>
       <PopoverTrigger asChild>
-        <UiButton variant="outline">{props.trigger}</UiButton>
+        <UiButton variant="outline" className={CARD_BUTTON}>
+          {props.trigger}
+        </UiButton>
       </PopoverTrigger>
       <PopoverContent className="w-64">
         <p className="text-sm">{props.content}</p>
@@ -705,6 +713,7 @@ function Button({ props, emit }: BaseComponentProps<ShadcnProps<"Button">>) {
   return (
     <UiButton
       variant={buttonVariant(props.variant)}
+      className={CARD_BUTTON}
       disabled={props.disabled ?? false}
       onClick={() => emit("press")}
     >
@@ -726,7 +735,9 @@ function DropdownMenu({
   return (
     <UiDropdownMenu>
       <DropdownMenuTrigger asChild>
-        <UiButton variant="outline">{props.label}</UiButton>
+        <UiButton variant="outline" className={CARD_BUTTON}>
+          {props.label}
+        </UiButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent>
         {items.map((item) => (

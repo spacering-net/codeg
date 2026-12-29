@@ -50,6 +50,7 @@ import { toast } from "sonner"
 
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { SessionLinkOpenerContext } from "@/components/ai-elements/session-link-opener"
+import { ConversationStopCard } from "@/components/chat/stop-card"
 import { LiveTranscriptView } from "@/components/message/live-transcript-view"
 import { FileReferenceMenuContext } from "@/components/message/file-reference-actions"
 import { SessionViewerHost } from "@/components/message/session-viewer-host"
@@ -733,6 +734,17 @@ export function PersonalAgentPage() {
               botId={agent.id}
               name={agentName}
             />
+            {/* What a stopped reply waits for, and the ways to go on. */}
+            {segment?.conversation_id != null && agentType && !readOnly ? (
+              <div className="mx-auto w-full chat-content-w shrink-0 px-4 empty:hidden">
+                <ConversationStopCard
+                  key={segment.conversation_id}
+                  conversationId={segment.conversation_id}
+                  agentType={agentType}
+                  folderId={agent.folder_id}
+                />
+              </div>
+            ) : null}
             <PersonalAgentComposer
               // Each assistant's own box: what is being written, sent or
               // uploaded for one never lands in another's.

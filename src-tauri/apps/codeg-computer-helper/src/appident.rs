@@ -329,6 +329,96 @@ pub fn identify(pid: u32) -> Option<AppIdentity> {
     identify_executable(&executable_path(pid)?)
 }
 
+/// Whether the application `pid` runs is built on Electron, as the driver
+/// tells it: the framework is in the bundle of the executable the kernel has
+/// or of the one the process was started as, or in an installed application
+/// of its name. `None` when either executable cannot be told.
+#[cfg(target_os = "macos")]
+pub fn runs_electron(pid: u32) -> Option<bool> {
+    let executable = executable_path(pid)?;
+    let started_as = started_as(pid)?;
+    let mut folders: Vec<String> = [
+        "/Applications",
+        "/Applications/Utilities",
+        "/System/Applications",
+    ]
+    .map(String::from)
+    .to_vec();
+    if let Ok(home) = std::env::var("HOME") {
+        folders.push(format!("{home}/Applications"));
+    }
+    Some(is_electron(&executable, &folders) || is_electron(&started_as, &folders))
+}
+
+#[cfg(target_os = "macos")]
+fn is_electron(executable: &str, folders: &[String]) -> bool {
+    use std::path::Path;
+
+    let carries = |contents: &Path| {
+        contents
+            .join("Frameworks/Electron Framework.framework")
+            .exists()
+    };
+    let path = Path::new(executable);
+    if path.parent().and_then(Path::parent).is_some_and(carries) {
+        return true;
+    }
+    let mut names: Vec<String> = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .into_iter()
+        .collect();
+    if let Some(own) = executable_bundle(executable) {
+        // Its own names, and those of the application it is inside.
+        for bundle in [own, outermost_app_bundle(own)] {
+            if carries(&Path::new(bundle).join("Contents")) {
+                return true;
+            }
+            names.push(file_name(bundle));
+            names.extend(bundle_info(bundle).unwrap_or_default().names);
+        }
+    }
+    folders.iter().any(|folder| {
+        names
+            .iter()
+            .any(|name| carries(&Path::new(folder).join(format!("{name}.app/Contents"))))
+    })
+}
+
+/// The path `pid` was started as: its first argument.
+#[cfg(target_os = "macos")]
+fn started_as(pid: u32) -> Option<String> {
+    let pid = libc::c_int::try_from(pid).ok().filter(|p| *p > 0)?;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut read = |out: *mut libc::c_void, size: &mut libc::size_t| {
+        // SAFETY: a MIB of the length passed; `out` is null (the size is
+        // asked for) or has `size` writable bytes.
+        let failed =
+            unsafe { libc::sysctl(mib.as_mut_ptr(), 3, out, size, std::ptr::null_mut(), 0) };
+        (failed == 0).then_some(())
+    };
+    let mut size = 0;
+    read(std::ptr::null_mut(), &mut size)?;
+    let mut buf = vec![0u8; size];
+    read(buf.as_mut_ptr().cast(), &mut size)?;
+    buf.truncate(size);
+    first_argument(&buf)
+}
+
+/// The first argument in what `KERN_PROCARGS2` gives: how many there are, the
+/// executable's path, zeros, then the arguments, each ended by a zero.
+#[cfg(target_os = "macos")]
+fn first_argument(buf: &[u8]) -> Option<String> {
+    let (count, rest) = buf.split_first_chunk::<4>()?;
+    if i32::from_ne_bytes(*count) < 1 {
+        return None;
+    }
+    let rest = &rest[rest.iter().position(|b| *b == 0)?..];
+    let rest = &rest[rest.iter().position(|b| *b != 0)?..];
+    let end = rest.iter().position(|b| *b == 0)?;
+    String::from_utf8(rest[..end].to_vec()).ok()
+}
+
 /// Windows: an application, as the process running it shows.
 #[cfg(windows)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -957,6 +1047,58 @@ mod tests {
             plist_names: names.iter().map(|n| n.to_string()).collect(),
             nested,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn electron_is_told_by_its_framework() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let bundle = |path: &str, electron: bool| {
+            let frameworks = dir.path().join(path).join("Contents/Frameworks");
+            let inside = if electron {
+                "Electron Framework.framework"
+            } else {
+                "Other.framework"
+            };
+            std::fs::create_dir_all(frameworks.join(inside)).unwrap();
+        };
+        bundle("Apps/Chat.app", true);
+        bundle("Apps/Plain.app", false);
+        bundle("Else/Chat.app", false);
+        let is = |path: &str| is_electron(&format!("{root}/{path}"), &[format!("{root}/Apps")]);
+        assert!(is("Apps/Chat.app/Contents/MacOS/Main"));
+        // A helper inside it, and one that only shares its name.
+        assert!(is(
+            "Apps/Chat.app/Contents/Frameworks/Chat Helper.app/Contents/MacOS/Chat Helper"
+        ));
+        assert!(is("Else/Chat.app/Contents/MacOS/Main"));
+        assert!(is("bin/Chat"));
+        assert!(!is("Apps/Plain.app/Contents/MacOS/Plain"));
+        assert!(!is("bin/other"));
+        // A helper application by a name of its own, inside another.
+        assert!(is(
+            "Else/Host.app/Contents/Helpers/Chat.app/Contents/MacOS/x"
+        ));
+        assert!(!is(
+            "Else/Host.app/Contents/Helpers/Plain.app/Contents/MacOS/x"
+        ));
+    }
+
+    /// The first argument stands after the executable's path and its padding.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_first_argument_follows_the_executable() {
+        let raw = |count: i32, rest: &[u8]| [&count.to_ne_bytes()[..], rest].concat();
+        assert_eq!(
+            first_argument(&raw(2, b"/a/real\0\0\0/b/link\0--x\0K=V\0")).as_deref(),
+            Some("/b/link")
+        );
+        assert_eq!(first_argument(&raw(0, b"/a/real\0\0K=V\0")), None);
+        assert_eq!(first_argument(&raw(1, b"/a/real")), None);
+        assert_eq!(first_argument(b"\0"), None);
+        // This process, asked of the kernel.
+        assert_eq!(started_as(std::process::id()), std::env::args().next());
     }
 
     /// Named as the Finder names it: by the file name where the application

@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { SrnAsset } from "@/lib/harness/types"
+import { revokePetSpriteObjectUrl } from "@/lib/pet/sprite-url"
 
 import { __resetSrnAvatarCacheForTests, useSrnAvatar } from "./use-srn-avatar"
 
@@ -101,6 +102,38 @@ describe("SRN avatar cache", () => {
       expect(next.result.current).toBe(`blob:${btoa(current)}`)
     )
     expect(fetch.mock.calls).toEqual([[old], [current]])
+  })
+
+  it("asks again for a picture that failed, and only that, on a new attempt", async () => {
+    const path = "/api/avatars/again.png"
+    const fetch = vi
+      .fn<(path: string) => Promise<SrnAsset>>()
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockResolvedValue(picture(path))
+    const view = renderHook(
+      ({ attempt }) => useSrnAvatar(path, fetch, attempt),
+      { initialProps: { attempt: 1 } }
+    )
+    await act(async () => {})
+    view.rerender({ attempt: 1 })
+    await act(async () => {})
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    view.rerender({ attempt: 2 })
+    await act(async () => {})
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(view.result.current).toBeNull()
+
+    view.rerender({ attempt: 3 })
+    await waitFor(() => expect(view.result.current).toBe(`blob:${btoa(path)}`))
+    expect(fetch).toHaveBeenCalledTimes(3)
+
+    vi.mocked(revokePetSpriteObjectUrl).mockClear()
+    view.rerender({ attempt: 4 })
+    await act(async () => {})
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(revokePetSpriteObjectUrl).not.toHaveBeenCalled()
   })
 
   it("retries a failed fetch and keeps other consumers on the shared retry", async () => {

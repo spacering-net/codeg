@@ -38,6 +38,7 @@ import {
   browserStop,
 } from "@/lib/browser/browser-api"
 import {
+  toErrorMessage,
   toLocalizedErrorMessage,
   type AppErrorTranslator,
 } from "@/lib/app-error"
@@ -272,7 +273,7 @@ export function BrowserToolbar({
       // exactly as it was in either case.
       () => clearBrowserAgentActivity(tab.id, asOf),
       (error: unknown) => {
-        toast.error(t("invalidUrl"), { description: String(error) })
+        toast.error(t("invalidUrl"), { description: toErrorMessage(error) })
       }
     )
   }

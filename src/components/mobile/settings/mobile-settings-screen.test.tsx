@@ -232,6 +232,7 @@ describe("MobileSettingsScreen", () => {
       NAV.version_control,
       NAV.browser,
       NAV.computer_use,
+      NAV.voice,
     ])
     expect(groupRows(M.system)).toEqual([
       NAV.remote_access,
@@ -299,7 +300,8 @@ describe("MobileSettingsScreen", () => {
   it("lets go of its menus and dialogs while it is hidden", () => {
     h.hidden = true
     renderMe()
-    expect(screen.queryByTestId("account")).toBeNull()
+    // The account's card stays, so that it is there at once when back.
+    expect(screen.getByTestId("account")).toBeTruthy()
     expect(screen.queryByTestId("mcp")).toBeNull()
     expect(screen.queryByTestId("commands")).toBeNull()
     expect(h.setFolderDialogOpen).toHaveBeenCalledWith(false)

@@ -20,6 +20,7 @@ vi.mock("@/lib/remote-access/api", () => relayApi)
 
 vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn(async () => () => {}),
+  onTransportReconnect: () => null,
 }))
 
 const instance = vi.hoisted(() => ({

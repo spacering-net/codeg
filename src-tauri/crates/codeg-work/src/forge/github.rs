@@ -1,5 +1,5 @@
 //! GitHub REST reads for the workbench. Four hard-won rules are load-bearing
-//! here (see `.docs/architecture/2026-08-17-Orca-GitHub-GitLab集成分析.md`):
+//! here:
 //!
 //! 1. The list comes from `/search/issues`, NOT `/repos/{o}/{r}/issues`. This
 //!    is what github.com's own issue list is backed by, and the reason is

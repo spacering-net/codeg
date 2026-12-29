@@ -19,7 +19,11 @@ function renderStats(ui: ReactNode, modelLabel?: ModelLabelResolver) {
   const tree = (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <MessageScrollProvider
-        value={{ scrollToIndex: vi.fn(), revealFromAbove: vi.fn() }}
+        value={{
+          scrollToIndex: vi.fn(),
+          alignRow: () => true,
+          revealFromAbove: vi.fn(),
+        }}
       >
         {ui}
       </MessageScrollProvider>
@@ -71,7 +75,11 @@ describe("TurnStats jump-to-previous-user scrolling", () => {
     const stats = (
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <MessageScrollProvider
-          value={{ scrollToIndex, revealFromAbove: vi.fn() }}
+          value={{
+            scrollToIndex,
+            alignRow: () => true,
+            revealFromAbove: vi.fn(),
+          }}
         >
           <TurnStats
             copyText="hello"

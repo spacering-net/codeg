@@ -91,10 +91,16 @@ export const CONNECTION_NOT_FOUND_CODE = "connection_not_found"
  * The message fallback mirrors the variant's `#[error("connection not found:
  * {0}")]` text: a synchronous Tauri command rejection flattens to a bare
  * message string and does not expose the error `code` (the same reason
- * `connect()` matches on the literal "is not installed").
+ * `connect()` matches on the literal "is not installed"). The other text is
+ * `AcpError::ProcessExited`'s: the connection is still listed, its agent has
+ * ended.
  */
 export function isConnectionGoneError(error: unknown): boolean {
   const appError = extractAppCommandError(error)
   if (appError?.code === CONNECTION_NOT_FOUND_CODE) return true
-  return toErrorMessage(error).toLowerCase().includes("connection not found")
+  const message = toErrorMessage(error).toLowerCase()
+  return (
+    message.includes("connection not found") ||
+    message.includes("agent process exited unexpectedly")
+  )
 }

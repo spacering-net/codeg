@@ -40,6 +40,7 @@ function relay(overrides: Partial<RelayStatus> = {}): RelayStatus {
     srn: { signedIn: true, needsScope: false, displayName: "me" },
     links: [srnLink({ enabled: false, state: "off" })],
     maxOwnRelays: 5,
+    useProxy: true,
     clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,

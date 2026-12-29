@@ -91,6 +91,9 @@ groups![
     group_01, group_02, group_03, group_04, group_05, group_06, group_07, group_08, group_09,
     group_10, group_11, group_12, group_13, group_14, group_15, group_16, group_17, group_18,
     group_19, group_20, group_21, group_22, group_23, group_24, extensions, relay, direct,
+    sources, agent_readiness, agent_auth, agent_trust, conversation_source, conversation_stop,
+    onboarding, transcript, history_transcript, conversation_search,
+    voice,
 ];
 
 /// `crate::commands::browser`
@@ -152,8 +155,6 @@ mod group_02 {
         crate::commands::conversations::scan_importable_sessions,
         crate::commands::conversations::import_selected_sessions,
         crate::commands::conversations::get_folder_conversation,
-        crate::commands::conversations::get_folder_conversation_turns,
-        crate::commands::conversations::get_folder_conversation_outline,
         crate::commands::conversations::list_folders,
         crate::commands::conversations::get_stats,
         crate::commands::conversations::get_sidebar_data,
@@ -294,6 +295,7 @@ mod group_06 {
         crate::commands::folders::update_folder_color,
         crate::commands::folders::update_folder_alias,
         crate::commands::folders::update_folder_default_agent,
+        crate::commands::folders::folder_set_source_limits,
         crate::commands::folders::add_folder_to_history,
         crate::commands::folders::remove_folder_from_history,
         crate::commands::folders::create_folder_directory,
@@ -439,6 +441,7 @@ mod group_10 {
         crate::commands::windows::open_push_window,
         crate::commands::windows::open_project_boot_window,
         crate::commands::windows::open_import_sessions_window,
+        crate::commands::windows::open_welcome_window,
         crate::commands::windows::open_local_workspace,
         crate::commands::windows::open_pet_window,
         crate::commands::windows::close_pet_window,
@@ -512,7 +515,7 @@ mod group_11 {
 /// `crate::commands::app_update`, `crate::commands::project_boot`,
 /// `crate::commands::system_settings`, `crate::commands::logging`, `crate::commands::delegation`,
 /// `crate::commands::mcp_service`, `crate::commands::feedback`, `crate::commands::question`,
-/// `crate::commands::session_info`
+/// `crate::commands::session_info`, `crate::commands::after_restart`
 mod group_12 {
     command_group! {
         crate::commands::app_update::app_update_state,
@@ -556,6 +559,8 @@ mod group_12 {
         crate::commands::question::set_question_settings,
         crate::commands::session_info::get_session_info_settings,
         crate::commands::session_info::set_session_info_settings,
+        crate::commands::after_restart::get_continue_after_restart,
+        crate::commands::after_restart::set_continue_after_restart,
     }
 }
 
@@ -637,7 +642,6 @@ mod group_14 {
         crate::commands::acp::acp_list_agents,
         crate::commands::acp::acp_get_agent_status,
         crate::commands::acp::acp_env_diagnostics,
-        crate::commands::acp::acp_clear_binary_cache,
         crate::commands::acp::acp_download_agent_binary,
         crate::commands::acp::acp_update_system_agent,
         crate::commands::acp::acp_install_uv_tool,
@@ -651,7 +655,6 @@ mod group_15 {
     command_group! {
         crate::commands::acp::acp_prepare_npx_agent,
         crate::commands::acp::acp_uninstall_agent,
-        crate::commands::acp::acp_update_agent_preferences,
         crate::commands::acp::acp_update_agent_env,
         crate::commands::acp::acp_update_agent_config,
         crate::commands::acp::acp_update_hermes_config,
@@ -660,18 +663,11 @@ mod group_15 {
         crate::commands::acp::acp_update_pi_config,
         crate::commands::acp::acp_load_pi_config,
         crate::commands::acp::acp_list_pi_model_capabilities,
-        crate::commands::acp::acp_validate_pi_command,
         crate::commands::acp::acp_antigravity_login_start,
         crate::commands::acp::acp_antigravity_login_finish,
         crate::commands::acp::acp_antigravity_login_cancel,
         crate::commands::acp::acp_antigravity_sign_out,
-        crate::commands::acp::acp_pi_project_trust_state,
-        crate::commands::acp::acp_pi_set_project_trust,
-        crate::commands::acp::acp_pi_acknowledge_project_trust,
-        crate::commands::acp::acp_pi_list_trust_entries,
         crate::commands::acp::acp_cursor_trust_workspace,
-        crate::commands::acp::acp_install_pi_binary,
-        crate::commands::acp::acp_uninstall_pi_binary,
         crate::commands::acp::acp_open_hermes_setup_terminal,
         crate::commands::acp::acp_reveal_hermes_home,
         crate::commands::acp::acp_reorder_agents,
@@ -680,8 +676,7 @@ mod group_15 {
         crate::commands::acp::codex_bundled_catalog,
         crate::commands::acp::opencode_add_plugin,
         crate::commands::acp::opencode_remove_plugin,
-        crate::commands::acp::codex_request_device_code,
-        crate::commands::acp::codex_poll_device_code,
+        crate::commands::acp::acp_prompts_sent,
     }
 }
 
@@ -1011,6 +1006,9 @@ mod group_23 {
         crate::commands::model_provider::create_model_provider,
         crate::commands::model_provider::update_model_provider,
         crate::commands::model_provider::delete_model_provider,
+        crate::commands::model_provider::model_provider_delete_impact,
+        crate::commands::model_provider::model_provider_reveal_key,
+        crate::commands::model_provider::model_provider_test,
         crate::commands::model_provider::list_provider_models,
     }
 }
@@ -1090,6 +1088,7 @@ mod relay {
         crate::commands::relay::relay_measure_srn_regions,
         crate::commands::relay::relay_get_srn_account_auto_approve,
         crate::commands::relay::relay_set_srn_account_auto_approve,
+        crate::commands::relay::relay_set_use_proxy,
         crate::commands::relay::relay_add_own,
         crate::commands::relay::relay_update_own,
         crate::commands::relay::relay_remove_own,
@@ -1115,6 +1114,156 @@ mod direct {
         crate::commands::direct_devices::direct_devices_pairing_cancel,
         crate::commands::direct_devices::direct_devices_list_approvals,
         crate::commands::direct_devices::direct_devices_decide_approval,
+    }
+}
+
+/// `crate::commands::sources`
+mod sources {
+    command_group! {
+        crate::commands::sources::sources_list,
+        crate::commands::sources::source_preview,
+        crate::commands::sources::source_get_env,
+        crate::commands::sources::source_built_in_providers,
+        crate::commands::sources::source_add_found,
+        crate::commands::sources::source_add_login,
+        crate::commands::sources::source_add_finish,
+        crate::commands::sources::source_add_cancel,
+        crate::commands::sources::source_add_key,
+        crate::commands::sources::source_add_provider,
+        crate::commands::sources::source_add_built_in,
+        crate::commands::sources::source_save_as_provider,
+        crate::commands::sources::source_use_in_terminal,
+        crate::commands::sources::source_update,
+        crate::commands::sources::sources_reorder,
+        crate::commands::sources::source_policy_set,
+        crate::commands::sources::source_repair_sharing,
+        crate::commands::sources::source_remove_impact,
+        crate::commands::sources::source_remove,
+        crate::commands::sources::source_upgrade_notes,
+        crate::commands::sources::source_upgrade_note_seen,
+    }
+}
+
+/// `crate::commands::agent_readiness` (task B7)
+mod agent_readiness {
+    command_group! {
+        crate::commands::agent_readiness::agent_readiness_list,
+        crate::commands::agent_readiness::agent_readiness_refresh,
+        crate::commands::agent_readiness::agent_readiness_apply_fix,
+        crate::commands::agent_readiness::agent_readiness_upgrade,
+        crate::commands::agent_readiness::agent_readiness_cancel_install,
+        crate::commands::agent_readiness::agent_readiness_install_plan,
+        crate::commands::agent_readiness::agent_readiness_diagnostics,
+        crate::commands::agent_readiness::agent_readiness_choose_binary,
+        crate::commands::agent_readiness::agent_readiness_run_update,
+    }
+}
+
+/// `crate::commands::agent_auth` (task B8)
+mod agent_auth {
+    command_group! {
+        crate::commands::agent_auth::agent_auth_start,
+        crate::commands::agent_auth::agent_auth_submit_code,
+        crate::commands::agent_auth::agent_auth_cancel,
+        crate::commands::agent_auth::agent_auth_sign_out,
+        crate::commands::agent_auth::agent_auth_flow,
+    }
+}
+
+/// `crate::commands::agent_trust` (task B9b)
+mod agent_trust {
+    command_group! {
+        crate::commands::agent_trust::agent_trust_list,
+        crate::commands::agent_trust::agent_trust_revoke,
+    }
+}
+
+/// `crate::commands::conversation_source`
+mod conversation_source {
+    command_group! {
+        crate::commands::conversation_source::conversation_source_get,
+        crate::commands::conversation_source::source_switch_options,
+        crate::commands::conversation_source::source_switch,
+        crate::commands::conversation_source::conversation_set_stays,
+        crate::commands::conversation_source::agent_switch_options,
+        crate::commands::conversation_source::agent_switch_settle,
+    }
+}
+
+/// `crate::commands::conversation_stop`
+mod conversation_stop {
+    command_group! {
+        crate::commands::conversation_stop::conversation_stop_get,
+        crate::commands::conversation_stop::conversation_stops_list,
+        crate::commands::conversation_stop::source_stop_answer,
+    }
+}
+
+/// `crate::commands::conversation_search`
+mod conversation_search {
+    command_group! {
+        crate::commands::conversation_search::conversation_search,
+        crate::commands::conversation_search::conversation_search_locate,
+        crate::commands::conversation_search::conversation_search_status,
+        crate::commands::conversation_search::conversation_search_set_enabled,
+        crate::commands::conversation_search::conversation_find,
+    }
+}
+
+/// `crate::commands::history_transcript` (task A24)
+mod history_transcript {
+    command_group! {
+        crate::commands::history_transcript::conversation_history_transcript,
+        crate::commands::history_transcript::conversation_history_transcript_page,
+        crate::commands::history_transcript::conversation_history_transcript_outline,
+        crate::commands::history_transcript::conversation_history_session_transcript,
+        crate::commands::history_transcript::conversation_reply_stats,
+        crate::commands::history_transcript::conversation_history_transcript_items,
+        crate::commands::history_transcript::conversation_history_session_transcript_items,
+    }
+}
+
+/// `crate::commands::onboarding` (task B13)
+mod onboarding {
+    command_group! {
+        crate::commands::onboarding::onboarding_state,
+        crate::commands::onboarding::onboarding_set_step,
+        crate::commands::onboarding::onboarding_finish,
+        crate::commands::onboarding::onboarding_should_offer_guide,
+        crate::commands::onboarding::onboarding_upgraded_agents,
+    }
+}
+
+/// `crate::commands::transcript` (task A2p2)
+mod transcript {
+    command_group! {
+        crate::commands::transcript::conversation_transcript_snapshot,
+        crate::commands::transcript::conversation_transcript_page,
+        crate::commands::transcript::conversation_transcript_outline,
+        crate::commands::transcript::conversation_transcript_items,
+        crate::commands::transcript::conversation_request_respond,
+    }
+}
+
+/// `crate::commands::voice`, `crate::commands::voice_mic`, voice input
+mod voice {
+    command_group! {
+        crate::commands::voice::voice_get_status,
+        crate::commands::voice::voice_get_settings,
+        crate::commands::voice::voice_set_settings,
+        crate::commands::voice::voice_model_download,
+        crate::commands::voice::voice_model_cancel,
+        crate::commands::voice::voice_model_delete,
+        crate::commands::voice::voice_prepare,
+        crate::commands::voice::voice_cloud_test,
+        crate::commands::voice::voice_start,
+        crate::commands::voice::voice_append,
+        crate::commands::voice::voice_finish,
+        crate::commands::voice::voice_polish_prepare,
+        crate::commands::voice::voice_polish,
+        crate::commands::voice::voice_cancel,
+        crate::commands::voice_mic::voice_mic_permission,
+        crate::commands::voice_mic::voice_open_mic_settings,
     }
 }
 

@@ -20,6 +20,7 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { isDirectPointer } from "@/lib/direct-pointer"
 import { cn, copyTextToClipboard } from "@/lib/utils"
 
 /** Vertical gap between the selection box and the bubble. */
@@ -94,6 +95,12 @@ type SelectionState =
       below: boolean
       /** The selection lies in one message that can be checked (10.3). */
       checkable: boolean
+      /**
+       * Selected by finger or pen: the system has a bubble of its own at the
+       * selection then, so ours stays at the foot of the message area, and `x`,
+       * `y` and `below` say nothing.
+       */
+      docked: boolean
     }
 
 const NO_SELECTION: SelectionState = { kind: "none" }
@@ -107,7 +114,8 @@ function sameState(a: SelectionState, b: SelectionState): boolean {
     a.x === b.x &&
     a.y === b.y &&
     a.below === b.below &&
-    a.checkable === b.checkable
+    a.checkable === b.checkable &&
+    a.docked === b.docked
   )
 }
 
@@ -185,6 +193,10 @@ function AskComposerSlot({
  * and drops the selection; copy confirms with a toast, since the toolbar it
  * would otherwise confirm on is gone by then.
  *
+ * It floats at a selection made with the mouse. One made by finger or pen has
+ * the system's own bubble there, with Copy in it: the two would cover each
+ * other, so ours is a bar at the foot of the message area, without Copy.
+ *
  * Rendered IN-TREE (not portalled to `body`) on purpose. Inactive conversation
  * tabs stay mounted and are hidden with `visibility: hidden`, which is
  * inherited — an in-tree overlay disappears with its tab for free, while a
@@ -218,6 +230,9 @@ export function SelectionActionBubble({
   // A pointer is down somewhere: the user is (probably) dragging out a
   // selection, so hold the bubble back until they let go.
   const draggingRef = useRef(false)
+  // The last press outside the bubble was a finger's or a pen's, so what gets
+  // selected now has the system's bubble beside it (`docked`).
+  const touchRef = useRef(false)
   // A press has landed on the bubble and its `click` hasn't been dispatched yet.
   // On touch there is no `mousedown` to preventDefault, so the tap CLEARS the
   // selection — and tearing the bubble down on that `selectionchange` would
@@ -257,6 +272,10 @@ export function SelectionActionBubble({
     checkFromRef.current =
       from && from === to && container.contains(from) ? from : null
     const checkable = checkFromRef.current !== null
+    if (touchRef.current) {
+      const at = { x: 0, y: 0, below: false }
+      return { kind: "visible", text, ...at, checkable, docked: true }
+    }
 
     const rect = range.getBoundingClientRect()
     const box = container.getBoundingClientRect()
@@ -300,7 +319,7 @@ export function SelectionActionBubble({
     const y = Math.round(
       below ? Math.min(rect.bottom - box.top + GAP, floor) : top - GAP
     )
-    return { kind: "visible", text, x, y, below, checkable }
+    return { kind: "visible", text, x, y, below, checkable, docked: false }
   }, [containerRef])
 
   useEffect(() => {
@@ -343,10 +362,17 @@ export function SelectionActionBubble({
         return
       }
       pressedInsideRef.current = false
-      draggingRef.current = true
       // A press anywhere else in the page is the dismissal gesture for the ask
       // composer too — it abandons the question, same as pressing Escape.
       closeAsk()
+      touchRef.current = isDirectPointer(event.pointerType)
+      if (touchRef.current) {
+        // A finger that goes down scrolls as often as not, and the selection
+        // outlives that: the bar stays as long as there is one.
+        apply(measure())
+        return
+      }
+      draggingRef.current = true
       apply(NO_SELECTION)
     }
     const handlePointerUp = (event: PointerEvent) => {
@@ -626,26 +652,49 @@ export function SelectionActionBubble({
   }, [apply, asking, measure])
 
   if (state.kind !== "visible") return null
+  const { docked } = state
+  const checkOffered = Boolean(onCheck) && state.checkable
+  // With Copy left to the system there may be nothing to offer.
+  if (
+    docked &&
+    !asking &&
+    !onQuote &&
+    !onSaveAsNote &&
+    !renderAskComposer &&
+    !checkOffered
+  ) {
+    return null
+  }
+  // A finger needs more to aim at.
+  const buttonSize = docked ? "sm" : "xs"
 
   return (
     <div
       ref={bubbleRef}
+      data-decor-part="menu"
       role={asking ? "dialog" : "toolbar"}
       aria-label={asking ? t("selectionAsk") : t("selectionActions")}
       className={cn(
         "absolute z-30 border border-border bg-popover shadow-md",
+        docked &&
+          "inset-x-0 bottom-4 mx-auto mb-[var(--connection-notice-room,0px)] w-fit max-w-[calc(100%-1rem)]",
         asking
           ? // Capped against the container (the bubble's containing block) so
             // a narrow tiled column shrinks the composer instead of the
             // panel's overflow-hidden shearing it off; the button row is left
             // to size itself, where a cap would squeeze labels.
             "max-w-[calc(100%-1rem)] rounded-2xl p-1.5"
-          : "flex items-center gap-0.5 rounded-4xl p-0.5 select-none"
+          : "flex items-center gap-0.5 rounded-4xl p-0.5 select-none",
+        docked && !asking && "[scrollbar-width:none] overflow-x-auto"
       )}
       style={{
-        left: state.x,
-        top: state.y,
-        transform: `translate(-50%, ${state.below ? "0" : "-100%"})`,
+        ...(docked
+          ? null
+          : {
+              left: state.x,
+              top: state.y,
+              transform: `translate(-50%, ${state.below ? "0" : "-100%"})`,
+            }),
         width: asking ? `${ASK_WIDTH_REM}rem` : undefined,
       }}
       // Keep the selection (and the page's focus) intact while a button is
@@ -686,21 +735,23 @@ export function SelectionActionBubble({
         />
       ) : (
         <>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={handleCopy}
-            aria-label={t("selectionCopy")}
-          >
-            <CopyIcon />
-            {t("selectionCopy")}
-          </Button>
-          {onQuote && (
+          {!docked && (
             <Button
               type="button"
               variant="ghost"
               size="xs"
+              onClick={handleCopy}
+              aria-label={t("selectionCopy")}
+            >
+              <CopyIcon />
+              {t("selectionCopy")}
+            </Button>
+          )}
+          {onQuote && (
+            <Button
+              type="button"
+              variant="ghost"
+              size={buttonSize}
               onClick={handleQuote}
               aria-label={t("selectionQuote")}
             >
@@ -712,7 +763,7 @@ export function SelectionActionBubble({
             <Button
               type="button"
               variant="ghost"
-              size="xs"
+              size={buttonSize}
               onClick={handleSaveAsNote}
               aria-label={t("selectionSaveAsNote")}
             >
@@ -724,7 +775,7 @@ export function SelectionActionBubble({
             <Button
               type="button"
               variant="ghost"
-              size="xs"
+              size={buttonSize}
               onClick={handleAskOpen}
               aria-label={t("selectionAsk")}
             >
@@ -732,11 +783,11 @@ export function SelectionActionBubble({
               {t("selectionAsk")}
             </Button>
           )}
-          {onCheck && state.checkable && (
+          {checkOffered && (
             <Button
               type="button"
               variant="ghost"
-              size="xs"
+              size={buttonSize}
               onClick={handleCheck}
               aria-label={tCheck("selection")}
               data-check-selection

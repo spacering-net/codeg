@@ -24,6 +24,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
+use codeg_acp::sources::picker::{PickFor, PickRequest};
+use codeg_acp::sources::start::{self, Start};
+use codeg_acp::sources::stops;
+use codeg_protocol::agent::{AgentInstanceId, Picked, ResolvedLaunch};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch, Mutex, Notify, RwLock};
 
@@ -39,10 +44,14 @@ use crate::acp::types::{
 };
 use crate::acp::{InternalEventBus, SessionState};
 use crate::db::entities::conversation::{self, ConversationStatus};
-use crate::db::service::{assistant_service, conversation_service, folder_service};
+use crate::db::service::conversation_stop_service::{self, StopState};
+use crate::db::service::{
+    assistant_service, conversation_service, conversation_source_service, folder_service,
+};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::models::assistant::AssistantInfo;
+use crate::models::AgentPick;
 use crate::web::event_bridge::EventEmitter;
 
 use super::events;
@@ -76,10 +85,12 @@ const MAX_EVENTS_PER_RUN: usize = 10_000;
 /// Longest a poll waits for something new.
 const MAX_POLL_WAIT: Duration = Duration::from_secs(25);
 
-
 /// How long the launch waits for the agent's initial selectors before it
 /// checks explicit selections against them.
 const SELECTORS_WAIT: Duration = Duration::from_secs(30);
+/// How often a launch that waits for a connection looks at the clock (a
+/// computer that slept goes on when it is time) and for a stop.
+const CONNECTION_LOOK: Duration = Duration::from_secs(2);
 /// How long one explicit selection may wait for the agent's answer.
 const SETTER_WAIT: Duration = Duration::from_secs(15);
 /// How long the run waits, after its result is fixed, for the lifecycle worker
@@ -118,18 +129,19 @@ pub trait SessionOpener: Send + Sync {
 /// ([`ManagerLauncher`]); tests stand in a scripted connection.
 #[async_trait::async_trait]
 pub trait AgentLauncher: Send + Sync {
-    /// The agent's launch environment. Fails when the agent is disabled or
-    /// not installed — never installs it.
-    async fn environment(&self, agent: AgentType) -> Result<BTreeMap<String, String>, CliError>;
+    /// The source a run starts on.
+    async fn source(&self, request: PickRequest<'_>) -> Result<Start, CliError>;
 
-    /// The run's root connection, marked with `seed` from the moment it
-    /// exists.
-    #[allow(clippy::too_many_arguments)]
+    /// How the agent runs on `instance`. Fails when the agent or that source is
+    /// turned off, or the agent is not installed — never installs it.
+    async fn environment(&self, instance: &AgentInstanceId) -> Result<ResolvedLaunch, CliError>;
+
+    /// The run's root connection, on `seed.instance` and marked with `seed`
+    /// from the moment it exists.
     async fn spawn(
         &self,
-        agent: AgentType,
+        launch: ResolvedLaunch,
         working_dir: String,
-        env: BTreeMap<String, String>,
         emitter: EventEmitter,
         mode: Option<String>,
         config: BTreeMap<String, String>,
@@ -146,30 +158,28 @@ pub struct ManagerLauncher {
 
 #[async_trait::async_trait]
 impl AgentLauncher for ManagerLauncher {
-    async fn environment(&self, agent: AgentType) -> Result<BTreeMap<String, String>, CliError> {
-        let env =
-            crate::commands::acp::build_session_runtime_env(&self.db, agent, None, &self.data_dir)
+    async fn source(&self, request: PickRequest<'_>) -> Result<Start, CliError> {
+        let start = start::start(&self.db, &self.data_dir, request).await;
+        if matches!(start, Start::Not { .. }) {
+            // One that isn't installed has none either: say that.
+            installed(request.kind).await?;
+        }
+        Ok(start)
+    }
+
+    async fn environment(&self, instance: &AgentInstanceId) -> Result<ResolvedLaunch, CliError> {
+        let launch =
+            crate::commands::acp::resolve_for_spawn(&self.db, instance, None, &self.data_dir)
                 .await
                 .map_err(|e| CliError::execution("agent_unavailable", e.to_string()))?;
-        // The same check, and the same "no install" rule, as a UI connect.
-        crate::commands::acp::verify_agent_installed(agent)
-            .await
-            .map_err(|e| {
-                CliError::execution("agent_not_installed", e.to_string()).with_next_steps([
-                    format!(
-                        "codeg-cli agents   (shows how to install {})",
-                        agent.as_wire()
-                    ),
-                ])
-            })?;
-        Ok(env)
+        installed(instance.kind()).await?;
+        Ok(launch)
     }
 
     async fn spawn(
         &self,
-        agent: AgentType,
+        launch: ResolvedLaunch,
         working_dir: String,
-        env: BTreeMap<String, String>,
         emitter: EventEmitter,
         mode: Option<String>,
         config: BTreeMap<String, String>,
@@ -178,9 +188,9 @@ impl AgentLauncher for ManagerLauncher {
         self.manager
             .spawn_cli_root(
                 crate::acp::ext_launch::LaunchPurpose::Session,
-                agent,
+                seed.instance.clone(),
                 Some(working_dir),
-                env,
+                launch,
                 CLI_OWNER_LABEL.to_string(),
                 emitter,
                 mode,
@@ -190,6 +200,19 @@ impl AgentLauncher for ManagerLauncher {
             .await
             .map_err(|e| CliError::execution("agent_spawn_failed", e.to_string()))
     }
+}
+
+/// The same check, and the same "no install" rule, as a UI connect.
+async fn installed(agent: AgentType) -> Result<(), CliError> {
+    crate::commands::acp::verify_agent_installed(agent)
+        .await
+        .map_err(|e| {
+            CliError::execution("agent_not_installed", e.to_string()).with_next_steps([format!(
+                "codeg-cli agents   (shows how to install {})",
+                agent.as_wire()
+            )])
+        })?;
+    Ok(())
 }
 
 /// The waits of a run. Fixed in production; shortened by tests.
@@ -348,16 +371,6 @@ struct RunInner {
     /// resolution says which answer took effect — and since when it waits.
     failing: Option<(String, Instant)>,
     last_error: Option<String>,
-    /// The account of the run's turn FAILING that codeg took out of its reply
-    /// (`SessionFailureRecord::echoed_in_reply` — Antigravity tells a dead
-    /// executor as reply text): such a turn still ends `end_turn`, and is no
-    /// success with an empty result. Other terminal records stay as they
-    /// were: an AIR adapter can publish a session-scoped error after a reply
-    /// that did succeed.
-    turn_failure: Option<String>,
-    /// The root connection's `event_seq` when the prompt went out: only a
-    /// record after it is about the run's turn.
-    prompt_seq: Option<u64>,
     /// Events, oldest first; `seq` runs from 1.
     log: VecDeque<RunEvent>,
     next_seq: u64,
@@ -380,6 +393,8 @@ struct Run {
     changed: Notify,
     /// The launch's outcome, for a repeated `start` of the same run.
     started: watch::Sender<Option<Result<StartResponse, CliError>>>,
+    /// Why the launch waits for a connection, while it does.
+    waits: watch::Sender<Option<String>>,
 }
 
 impl Run {
@@ -637,6 +652,7 @@ impl CliRunService {
                         )),
                         changed: Notify::new(),
                         started: watch::channel(None).0,
+                        waits: watch::channel(None).0,
                     });
                     // Taken here, in the same critical section that turns the
                     // reservation into the run, so a cancel can never get the
@@ -708,18 +724,65 @@ impl CliRunService {
     }
 
     /// A repeated `start` (its first answer was lost): the first launch's
-    /// outcome, once it has one.
+    /// outcome, once it has one. A launch that waits for a connection is told
+    /// at once: that can take hours.
     async fn await_start(run: &Arc<Run>) -> Result<StartResponse, CliError> {
         let mut rx = run.started.subscribe();
+        let mut waits = run.waits.subscribe();
         loop {
             if let Some(outcome) = rx.borrow().clone() {
                 return outcome;
             }
-            if rx.changed().await.is_err() {
+            if let Some(why) = waits.borrow().clone() {
+                return Err(CliError::execution(wire::WAITING_FOR_CONNECTION, why));
+            }
+            let launched = tokio::select! {
+                launched = rx.changed() => launched,
+                _ = waits.changed() => Ok(()),
+            };
+            if launched.is_err() {
                 return Err(CliError::execution(
                     "run_lost",
                     "the run's launch went away",
                 ));
+            }
+        }
+    }
+
+    /// The source the run starts on. While every one it may use is used up it
+    /// waits, when its caller `waits` too; a stop ends that.
+    async fn source_for(
+        &self,
+        run: &Run,
+        pick: &AgentPick,
+        folder_id: i32,
+        waits: bool,
+    ) -> Result<Picked, CliError> {
+        let request = PickRequest {
+            kind: pick.agent,
+            folder_id: Some(folder_id),
+            for_whom: PickFor::Background,
+            fixed: pick.fixed.as_ref(),
+        };
+        loop {
+            let (at, why) = match self.launcher.source(request).await? {
+                Start::On(picked) => {
+                    run.waits.send_replace(None);
+                    return Ok(picked);
+                }
+                Start::Later { at, why } if waits => (at, why),
+                Start::Later { why, .. } | Start::Not { why } => {
+                    return Err(CliError::execution("no_connection", why))
+                }
+            };
+            run.waits.send_replace(Some(why));
+            loop {
+                self.check_stopped(run).await?;
+                let left = (at - Utc::now()).to_std().unwrap_or_default();
+                tokio::time::sleep(left.min(CONNECTION_LOOK)).await;
+                if left.is_zero() {
+                    break;
+                }
             }
         }
     }
@@ -778,11 +841,12 @@ impl CliRunService {
             Some(key) => Some(self.resolve_assistant(key).await?),
             None => None,
         };
-        let agent_type = match (&assistant, req.agent.as_deref()) {
-            (Some(a), _) => a.agent_type,
-            (None, Some(slug)) => self.resolve_agent_slug(slug).await?,
-            (None, None) => self.folder_default_agent(folder.id).await?,
+        let pick = match (&assistant, req.agent.as_deref()) {
+            (Some(a), _) => AgentPick::new(a.agent_type, a.agent_instance.clone()),
+            (None, Some(named)) => self.resolve_agent(named).await?,
+            (None, None) => AgentPick::by_rules(self.folder_default_agent(folder.id).await?),
         };
+        let agent_type = pick.agent;
         let assistant_ref = assistant.as_ref().map(|a| AssistantRef {
             id: a.id,
             name: a.name.clone(),
@@ -828,7 +892,9 @@ impl CliRunService {
         }
         let assistant_selects = !config_prefs.is_empty() || mode_pref.is_some();
 
-        let runtime_env = self.launcher.environment(agent_type).await?;
+        let picked = self.source_for(run, &pick, folder.id, req.waits).await?;
+        let instance = picked.instance;
+        let launch = self.launcher.environment(&instance).await?;
         self.check_stopped(run).await?;
 
         // `--worktree`: made once the agent is known to be there to work in
@@ -861,13 +927,13 @@ impl CliRunService {
                 depth,
             },
             output_schema: output_schema.clone(),
+            instance: instance.clone(),
         };
         let connection_id = self
             .launcher
             .spawn(
-                agent_type,
+                launch,
                 working_dir.clone(),
-                runtime_env,
                 self.emitter.clone(),
                 mode_pref,
                 config_prefs,
@@ -882,7 +948,7 @@ impl CliRunService {
         };
 
         // Subscribe and register before anything is sent.
-        let rx = state.read().await.event_stream().subscribe();
+        let rx = state.read().await.in_process_stream().subscribe();
         {
             let mut inner = run.inner.lock().await;
             inner.connection_id = Some(connection_id.clone());
@@ -924,11 +990,13 @@ impl CliRunService {
             None => folder.id,
         };
         // Created by `codeg-cli`: said with the extensions' `conversation.created`
-        // (the `source` written below may come after the event is read).
-        let conversation_id = crate::commands::conversations::create_conversation_core_from(
+        // (the `source` written below may come after the event is read). On
+        // the source the run's agent runs on: its prompt goes out there.
+        let conversation_id = crate::commands::conversations::create_conversation_core_on(
             &self.db.conn,
             folder_id,
             agent_type,
+            Some(&instance),
             title,
             Some(codeg_extension::hooks::Origin::Cli),
         )
@@ -938,6 +1006,18 @@ impl CliRunService {
             if let Err(e) = conversation_service::lock_title(&self.db.conn, conversation_id).await {
                 tracing::warn!("[cli] run {}: could not lock the title: {e}", run.id);
             }
+        }
+        if let Err(e) = conversation_source_service::set_reason(
+            &self.db.conn,
+            conversation_id,
+            Some(&picked.reason),
+        )
+        .await
+        {
+            tracing::warn!(
+                "[cli] run {}: could not keep why it is on its connection: {e}",
+                run.id
+            );
         }
         // Marked as the command line's, for the sidebar.
         if let Err(e) = conversation_service::set_source(
@@ -992,11 +1072,7 @@ impl CliRunService {
             }
             inner.phase = Phase::Running;
             inner.reporting = true;
-            {
-                let root = state.read().await;
-                inner.turns_before_prompt = Some(root.turns_completed);
-                inner.prompt_seq = Some(root.event_seq);
-            }
+            inner.turns_before_prompt = Some(state.read().await.turns_completed);
             run.push(
                 &mut inner,
                 EventBody::Init {
@@ -1137,26 +1213,29 @@ impl CliRunService {
         }
     }
 
-    /// The launch failed: let the connection go, converge the conversation
-    /// row, and settle the run with the launch's error (unless a stop already
+    /// The launch failed: converge the conversation row, let the connection
+    /// go, and settle the run with the launch's error (unless a stop already
     /// settled it).
     async fn fail_launch(&self, run: &Arc<Run>, err: &CliError) {
-        let (conn, conversation_id, worktree, worktree_folders) = {
+        let (conn, conversation_id, stopped, worktree, worktree_folders) = {
             let inner = run.inner.lock().await;
             (
                 inner.connection_id.clone(),
                 inner.conversation_id,
+                inner.stop.is_some(),
                 // Kept, as once a conversation exists (see `keeps_worktree`).
                 inner.worktree.clone().filter(|_| !inner.keeps_worktree),
                 inner.worktree_folders,
             )
         };
+        // Before the connection goes: a closed one reads as a stop.
+        if let Some(cid) = conversation_id {
+            self.converge(cid, !stopped).await;
+        }
         if let Some(conn) = conn {
             let _ = self.manager.disconnect(&conn).await;
         }
-        if let Some(cid) = conversation_id {
-            self.converge_cancelled(cid).await;
-        } else if let Some(worktree) = worktree {
+        if let (None, Some(worktree)) = (conversation_id, worktree) {
             // Nothing ran in it, and no conversation points at it.
             if super::worktree::remove(&worktree).await {
                 super::worktree::emit_archived(&worktree, worktree_folders);
@@ -1195,6 +1274,7 @@ impl CliRunService {
             .unwrap_or(false);
         if root_open {
             let detail = crate::commands::folders::open_worktree_folder_core(
+                &self.emitter,
                 &self.db,
                 worktree.workspace.clone(),
                 source_folder_id,
@@ -1202,7 +1282,6 @@ impl CliRunService {
             .await
             .map_err(|e| unavailable(e.to_string()))?;
             let id = detail.id;
-            crate::commands::folders::emit_folder_upsert(&self.emitter, detail);
             emit_worktree_created(worktree, id, root_id);
             return Ok((id, root_id));
         }
@@ -1245,15 +1324,18 @@ impl CliRunService {
         }
     }
 
-    async fn resolve_agent_slug(&self, slug: &str) -> Result<AgentType, CliError> {
-        if let Some(agent) = AgentType::from_wire(slug) {
+    /// What `--agent` names: an agent (`codex`), or one of its connections
+    /// (`codex@work`, `codex@own` for its own settings).
+    async fn resolve_agent(&self, slug: &str) -> Result<AgentPick, CliError> {
+        if let Ok(pick) = slug.parse::<AgentPick>() {
             // A custom agent's slug is well formed whether or not it is
             // registered; one that is not would only fail at spawn.
-            if agent
+            if pick
+                .agent
                 .custom_id()
                 .is_none_or(crate::acp::custom_registry::is_registered)
             {
-                return Ok(agent);
+                return Ok(pick);
             }
         }
         // `--agent code-reviewer` in the issue's own example: a role, which
@@ -1643,14 +1725,23 @@ impl CliRunService {
         mut rx: broadcast::Receiver<Arc<EventEnvelope>>,
     ) {
         let mut last_seq = 0u64;
+        let mut stopped = stops::changes();
+        let mut told = None;
         loop {
-            let (envelopes, lost) = match rx.recv().await {
+            let heard = tokio::select! {
+                heard = rx.recv() => heard,
+                Ok(conversation_id) = stopped.recv() => {
+                    self.on_stop_changed(&run, conversation_id, &mut told).await;
+                    continue;
+                }
+            };
+            let (envelopes, lost) = match heard {
                 Ok(env) => (vec![env], false),
                 // Fell behind: what was skipped is still in the connection's
-                // ring buffer (`recent_events_after`), so a TurnComplete is
+                // ring buffer (`in_process_events_after`), so a TurnComplete is
                 // never lost to lag.
                 Err(RecvError::Lagged(_)) => {
-                    let replay = state.read().await.recent_events_after(last_seq);
+                    let replay = state.read().await.in_process_events_after(last_seq);
                     match replay {
                         Some(events) => (events, false),
                         None => {
@@ -1664,7 +1755,7 @@ impl CliRunService {
                             // the turn's end, if lost too, is read off the
                             // state once these are handled.
                             let retained =
-                                state.read().await.recent_events_retained_after(last_seq);
+                                state.read().await.in_process_events_retained_after(last_seq);
                             (retained, true)
                         }
                     }
@@ -1686,12 +1777,46 @@ impl CliRunService {
             }
             if lost {
                 if let Some(turn) = self.turn_ended_unseen(&run, &state).await {
-                    self.settle_turn(&run, &turn.stop_reason).await;
+                    self.settle_turn(&run, &turn).await;
                     self.finish(&run, &conn, &state, &mut rx, turn).await;
                     return;
                 }
             }
         }
+    }
+
+    /// The stop of a conversation began, changed or is over: a run whose
+    /// conversation waits says so, and until when. `told`: the attempt that
+    /// stopped, and the time, it said that of last.
+    async fn on_stop_changed(
+        &self,
+        run: &Run,
+        conversation_id: i32,
+        told: &mut Option<(String, DateTime<Utc>)>,
+    ) {
+        if run.inner.lock().await.conversation_id != Some(conversation_id) {
+            return;
+        }
+        let stop = conversation_stop_service::get(&self.db.conn, conversation_id).await;
+        let waits = stop.ok().flatten().filter(|stop| stop.state == StopState::Waiting);
+        let Some((stop, until)) = waits.and_then(|stop| stop.until.map(|until| (stop, until)))
+        else {
+            return;
+        };
+        let now = Some((stop.attempt_id.clone(), until));
+        if *told == now {
+            return;
+        }
+        *told = now;
+        let why = conversation_stop_service::failure_of(&stop).map(|failure| failure.message);
+        let at = start::clock(until, Utc::now());
+        let waiting = EventBody::Notice {
+            severity: wire::WAITING_SEVERITY.into(),
+            title: why.unwrap_or_else(|| "usage limit reached".into()),
+            message: Some(format!("the run goes on at {at}")),
+        };
+        let mut inner = run.inner.lock().await;
+        run.push(&mut inner, waiting);
     }
 
     /// Handle one root-connection event. `Some` when the turn is over.
@@ -1705,13 +1830,20 @@ impl CliRunService {
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::Prompt,
                 stop_reason,
+                failure,
                 ..
             } => {
-                self.settle_turn(run, stop_reason).await;
-                return Some(TurnEnd {
+                // It gave way to a message of the user's: that turn is the run's.
+                if failure.is_some() && self.goes_on_after(run, conn, env.seq).await {
+                    return None;
+                }
+                let turn = TurnEnd {
                     seq: env.seq,
                     stop_reason: stop_reason.clone(),
-                });
+                    failure: failure.clone(),
+                };
+                self.settle_turn(run, &turn).await;
+                return Some(turn);
             }
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
@@ -1724,6 +1856,7 @@ impl CliRunService {
                 return Some(TurnEnd {
                     seq: env.seq,
                     stop_reason: "disconnected".into(),
+                    failure: None,
                 });
             }
             AcpEvent::SessionStarted { session_id } => {
@@ -1732,17 +1865,7 @@ impl CliRunService {
             _ => {}
         }
         if let Some(text) = events::error_text(&env.payload) {
-            let mut inner = run.inner.lock().await;
-            // Only once the prompt is out: `session/load` replays a resumed
-            // conversation's still-active records of earlier turns.
-            if matches!(
-                &env.payload,
-                AcpEvent::SessionFailure { record } if record.echoed_in_reply
-            ) && inner.prompt_seq.is_some_and(|seq| env.seq > seq)
-            {
-                inner.turn_failure = Some(text.clone());
-            }
-            inner.last_error = Some(text);
+            run.inner.lock().await.last_error = Some(text);
         }
         if !self.on_ask_event(run, conn, &env.payload).await {
             if let Some(body) = events::translate(&env.payload) {
@@ -1751,6 +1874,11 @@ impl CliRunService {
             }
         }
         None
+    }
+
+    async fn goes_on_after(&self, run: &Run, conn: &str, seq: u64) -> bool {
+        let id = run.inner.lock().await.conversation_id;
+        stops::goes_on_after(&self.manager, &self.db.conn, id, conn, seq).await
     }
 
     /// The connection ended before its turn did.
@@ -1787,7 +1915,7 @@ impl CliRunService {
 
     /// After events were lost: the run's turn, when the root connection's
     /// state shows it ended. Its stop reason is gone with its envelope; the
-    /// state keeps whether it ended normally.
+    /// state keeps whether it ended normally, and what it failed on.
     async fn turn_ended_unseen(
         &self,
         run: &Run,
@@ -1802,6 +1930,7 @@ impl CliRunService {
             } else {
                 "end_turn".into()
             },
+            failure: s.last_turn_error.clone(),
         })
     }
 
@@ -1818,8 +1947,7 @@ impl CliRunService {
         turn: TurnEnd,
     ) {
         let conversation_id = run.inner.lock().await.conversation_id;
-        let writes_status =
-            crate::acp::lifecycle::turn_complete_status(&turn.stop_reason).is_some();
+        let writes_status = turn.leaves().is_some();
         if let (Some(cid), true) = (conversation_id, writes_status) {
             // Two rounds. In each, the worker's write shows up as its event, or
             // the fallback writes the row itself: for a turn the worker never
@@ -1852,17 +1980,21 @@ impl CliRunService {
         conversation_id: i32,
         turn: &TurnEnd,
     ) -> bool {
-        let Some(status) = crate::acp::lifecycle::turn_complete_status(&turn.stop_reason) else {
+        let Some(status) = turn.leaves() else {
             return true;
         };
-        match conversation_service::update_status_if(
-            &self.db.conn,
-            conversation_id,
-            ConversationStatus::InProgress,
-            status.clone(),
-        )
-        .await
-        {
+        let written = if status == ConversationStatus::Cancelled {
+            conversation_service::fail_running_turn(&self.db.conn, conversation_id).await
+        } else {
+            conversation_service::update_status_if(
+                &self.db.conn,
+                conversation_id,
+                ConversationStatus::InProgress,
+                status.clone(),
+            )
+            .await
+        };
+        match written {
             Ok(moved) => {
                 if moved {
                     if turn.seq != LOST_TURN_SEQ {
@@ -1872,13 +2004,12 @@ impl CliRunService {
                             .claim_turn_status(turn.seq, TurnStatusWriter::CliFallback);
                     }
                     // The connection was spawned with this emitter.
-                    crate::acp::emit::emit_with_state(
+                    crate::acp::lifecycle::tell_turn_status(
+                        &self.db.conn,
                         state,
                         &self.emitter,
-                        AcpEvent::ConversationStatusChanged {
-                            conversation_id,
-                            status,
-                        },
+                        conversation_id,
+                        status,
                     )
                     .await;
                 }
@@ -2289,7 +2420,7 @@ impl CliRunService {
             for (conn, state) in self.manager.connections_of_cli_run(&run.id).await {
                 live.insert(conn.clone());
                 let after = seen.get(&conn).copied().unwrap_or(0);
-                let replay = state.read().await.recent_events_retained_after(after);
+                let replay = state.read().await.in_process_events_retained_after(after);
                 for env in replay {
                     // The root connection's are its pump's; skipped inside.
                     self.on_child_envelope(&env, seen).await;
@@ -2363,7 +2494,8 @@ impl CliRunService {
     // ── settling and stopping ────────────────────────────────────────────────
 
     /// The root connection's turn ended.
-    async fn settle_turn(&self, run: &Arc<Run>, stop_reason: &str) {
+    async fn settle_turn(&self, run: &Arc<Run>, turn: &TurnEnd) {
+        let stop_reason = turn.stop_reason.as_str();
         let mut inner = run.inner.lock().await;
         if inner.phase == Phase::Settled {
             return;
@@ -2391,7 +2523,8 @@ impl CliRunService {
         let (subtype, error) = if let Some(tool) = failure {
             stop_outcome(&StopCause::PermissionRequired { tool })
         } else if stop_reason == "end_turn" {
-            match inner.turn_failure.clone() {
+            // A turn may fail and end `end_turn` all the same.
+            match turn.failure.clone() {
                 Some(message) => (
                     Subtype::ErrorDuringExecution,
                     Some(ErrorInfo {
@@ -2573,7 +2706,7 @@ impl CliRunService {
             let _ = self.manager.cancel(&self.db.conn, conn).await;
         }
         if let Some(cid) = conversation_id {
-            self.converge_cancelled(cid).await;
+            self.converge(cid, false).await;
         }
         if let Some(conn) = &conn {
             let _ = self.manager.disconnect(conn).await;
@@ -2616,21 +2749,21 @@ impl CliRunService {
         cards
     }
 
-    /// Leave a conversation row the run created in a final state.
-    async fn converge_cancelled(&self, conversation_id: i32) {
-        use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
-        let Ok(Some(row)) = conversation::Entity::find_by_id(conversation_id)
-            .one(&self.db.conn)
+    /// Leave a conversation row the run created in a final state: failed, or
+    /// cancelled when the run was stopped.
+    async fn converge(&self, conversation_id: i32, failed: bool) {
+        let written = if failed {
+            conversation_service::fail_running_turn(&self.db.conn, conversation_id).await
+        } else {
+            conversation_service::update_status_if(
+                &self.db.conn,
+                conversation_id,
+                ConversationStatus::InProgress,
+                ConversationStatus::Cancelled,
+            )
             .await
-        else {
-            return;
         };
-        if row.status != ConversationStatus::InProgress {
-            return;
-        }
-        let mut active = row.into_active_model();
-        active.status = Set(ConversationStatus::Cancelled);
-        if active.update(&self.db.conn).await.is_ok() {
+        if matches!(written, Ok(true)) {
             crate::commands::conversations::emit_conversation_upsert(
                 &self.emitter,
                 &self.db.conn,
@@ -2892,8 +3025,6 @@ impl RunInner {
             permission_failure: None,
             failing: None,
             last_error: None,
-            turn_failure: None,
-            prompt_seq: None,
             log: VecDeque::new(),
             next_seq: 0,
             reporting: false,
@@ -2907,6 +3038,15 @@ impl RunInner {
 struct TurnEnd {
     seq: u64,
     stop_reason: String,
+    /// What it failed on (`TurnComplete::failure`).
+    failure: Option<String>,
+}
+
+impl TurnEnd {
+    /// The status it leaves its conversation in; `Cancelled` is a failed turn.
+    fn leaves(&self) -> Option<ConversationStatus> {
+        crate::acp::lifecycle::turn_end_status(&self.stop_reason, self.failure.as_deref())
+    }
 }
 
 /// `worktree.created` (plan §6.4, §7.6) for a run's worktree, once it is
@@ -3215,7 +3355,8 @@ async fn assistant_selection(
 }
 
 /// How to install an agent that is not: for an npm package, the command
-/// itself (`package` is the registry's pinned spec, version included).
+/// itself (`package` is the registry's pinned spec, version included); for a
+/// native CLI, the command that installs Codeg's copy.
 fn install_hint(agent: AgentType, available: bool, install_url: Option<&str>) -> String {
     if !available {
         return "not available for this platform".to_string();
@@ -3223,6 +3364,9 @@ fn install_hint(agent: AgentType, available: bool, install_url: Option<&str>) ->
     match crate::acp::registry::get_agent_meta(agent).distribution {
         crate::acp::registry::AgentDistribution::Npx { package, .. } => {
             format!("npm install -g {package}")
+        }
+        crate::acp::registry::AgentDistribution::Native { .. } => {
+            format!("codeg-cli agents install {}", agent.as_wire())
         }
         _ => match install_url {
             Some(url) => format!("see {url}, or install it in Codeg → Settings → Agents"),
@@ -3250,6 +3394,7 @@ mod tests {
     use crate::acp::connection::ConnectionCommand;
     use crate::acp::types::{SessionConfigSelectInfo, SessionConfigSelectOptionInfo};
     use crate::acp::EventBusMetrics;
+    use codeg_protocol::agent::PickReason;
     use crate::db::test_helpers;
     use crate::acp::emit::emit_with_state;
     use crate::web::event_bridge::WebEventBroadcaster;
@@ -3274,6 +3419,10 @@ mod tests {
         /// Whether the agent "was given" `submit_result` when its run has an
         /// `--output-schema` — as codeg-mcp's injection decides.
         result_tool: bool,
+        /// The instance each spawn ran on, in order.
+        instances: StdMutex<Vec<String>>,
+        /// Until when every connection is used up.
+        used_up: StdMutex<Option<chrono::DateTime<Utc>>>,
     }
 
     fn describe(cmd: &ConnectionCommand) -> String {
@@ -3313,18 +3462,43 @@ mod tests {
 
     #[async_trait::async_trait]
     impl AgentLauncher for ScriptedLauncher {
+        async fn source(&self, request: PickRequest<'_>) -> Result<Start, CliError> {
+            if let Some(at) = self.used_up.lock().unwrap().filter(|at| *at > Utc::now()) {
+                return Ok(Start::Later {
+                    at,
+                    why: "used up".into(),
+                });
+            }
+            Ok(Start::On(Picked {
+                instance: request
+                    .fixed
+                    .cloned()
+                    .unwrap_or_else(|| AgentInstanceId::default_for(request.kind)),
+                model: None,
+                reason: PickReason::Only,
+            }))
+        }
+
         async fn environment(
             &self,
-            _agent: AgentType,
-        ) -> Result<BTreeMap<String, String>, CliError> {
-            Ok(BTreeMap::new())
+            instance: &AgentInstanceId,
+        ) -> Result<ResolvedLaunch, CliError> {
+            Ok(ResolvedLaunch {
+                instance: instance.clone(),
+                program: PathBuf::from("scripted-agent"),
+                args: Vec::new(),
+                env_set: BTreeMap::new(),
+                env_remove: Vec::new(),
+                home: BTreeMap::new(),
+                credential_binding: codeg_protocol::agent::CredentialBinding::new("scripted"),
+                provider_binding: None,
+            })
         }
 
         async fn spawn(
             &self,
-            agent: AgentType,
+            launch: ResolvedLaunch,
             working_dir: String,
-            _env: BTreeMap<String, String>,
             emitter: EventEmitter,
             _mode: Option<String>,
             _config: BTreeMap<String, String>,
@@ -3333,10 +3507,17 @@ mod tests {
             if let Some(gate) = &self.gate {
                 let _ = gate.acquire().await.expect("gate").forget();
             }
+            assert_eq!(launch.instance, seed.instance, "launched on the run's instance");
+            self.instances.lock().unwrap().push(seed.instance.to_string());
             let id = format!("conn-{}", self.spawned.lock().unwrap().len() + 1);
             let mut rx = self
                 .manager
-                .insert_test_connection_live(&id, agent, Some(PathBuf::from(working_dir)), emitter)
+                .insert_test_connection_on(
+                    &id,
+                    seed.instance.clone(),
+                    Some(PathBuf::from(working_dir)),
+                    emitter,
+                )
                 .await;
             {
                 // An agent whose session came up and published its selectors,
@@ -3429,6 +3610,8 @@ mod tests {
                 gate: script.gate,
                 dead_on_arrival: script.dead_on_arrival,
                 result_tool: script.result_tool,
+                instances: StdMutex::new(Vec::new()),
+                used_up: StdMutex::new(None),
             });
             let svc = CliRunService::with_launcher(
                 &db,
@@ -3475,6 +3658,7 @@ mod tests {
                 open: false,
                 worktree: None,
                 output_schema: None,
+                waits: false,
             }
         }
 
@@ -3555,14 +3739,17 @@ mod tests {
             }
         }
 
-        async fn row_status(&self, conversation_id: i32) -> ConversationStatus {
+        async fn row(&self, conversation_id: i32) -> conversation::Model {
             use sea_orm::EntityTrait;
             conversation::Entity::find_by_id(conversation_id)
                 .one(&self.db.conn)
                 .await
                 .unwrap()
                 .expect("row")
-                .status
+        }
+
+        async fn row_status(&self, conversation_id: i32) -> ConversationStatus {
+            self.row(conversation_id).await.status
         }
     }
 
@@ -3589,6 +3776,8 @@ mod tests {
     fn turn_complete(stop_reason: &str) -> AcpEvent {
         AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
+            failure: None,
             session_id: "s1".into(),
             stop_reason: stop_reason.into(),
             agent_type: "claude_code".into(),
@@ -3599,6 +3788,7 @@ mod tests {
         AcpEvent::ContentDelta {
             text: text.into(),
             parent_tool_use_id: None,
+            message_id: None,
         }
     }
 
@@ -3677,6 +3867,80 @@ mod tests {
             h.row_status(started.conversation_id).await,
             ConversationStatus::PendingReview
         );
+    }
+
+    /// The run's turn waits for its limit: that is said once, with the time. A
+    /// message of the user's in its conversation is its next turn, and the reply
+    /// to it the run's.
+    #[tokio::test]
+    async fn a_run_that_waits_says_so_and_goes_on_with_the_users_message() {
+        let h = Harness::new().await;
+        let started = h.start(PermissionPolicy::Deny).await;
+        let (conn, id) = (&started.connection_id, started.conversation_id);
+        h.until_command(conn, "prompt:review it").await;
+
+        let until = Utc::now() + chrono::Duration::hours(2);
+        let stop = conversation_stop_service::NewStop {
+            conversation_id: id,
+            attempt_id: "turn/1".into(),
+            instance: AgentInstanceId::default_for(AgentType::ClaudeCode),
+            reason: codeg_protocol::agent::OutReason::UsageLimit,
+            until: Some(until),
+            state: StopState::Waiting,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: None,
+            unattended: true,
+        };
+        conversation_stop_service::put(&h.db.conn, stop)
+            .await
+            .expect("stop");
+        let run = h.svc.run(&started.run_id).expect("the run");
+        let mut told = None;
+        for of in [id, id, id + 1] {
+            h.svc.on_stop_changed(&run, of, &mut told).await;
+        }
+
+        // The turn gives way: it ends with its failure.
+        let failed = AcpEvent::SessionFailure {
+            record: crate::acp::types::SessionFailureRecord {
+                id: "turn:1".into(),
+                revision: 1,
+                category: "limit".into(),
+                severity: "error".into(),
+                title: "You've hit your limit".into(),
+                details: None,
+                actions: Vec::new(),
+                resolved: false,
+                echoed_in_reply: false,
+                echoed_text: None,
+            },
+        };
+        h.emit(conn, failed).await;
+        h.emit(conn, turn_complete("end_turn")).await;
+        h.state(conn).await.write().await.turn_in_flight = true;
+        conversation_stop_service::clear(&h.db.conn, id, None)
+            .await
+            .expect("cleared");
+        h.emit(conn, reply("done")).await;
+        h.emit(conn, turn_complete("end_turn")).await;
+
+        let events = h.drain(&started.run_id).await;
+        let waits: Vec<_> = events
+            .iter()
+            .filter_map(|event| match &event.body {
+                EventBody::Notice {
+                    severity, message, ..
+                } if severity == wire::WAITING_SEVERITY => message.clone(),
+                _ => None,
+            })
+            .collect();
+        let at = start::clock(until, Utc::now());
+        assert_eq!(waits, [format!("the run goes on at {at}")]);
+        let result = result_of(&events);
+        assert_eq!(result.subtype, Subtype::Success);
+        assert_eq!(result.result.as_deref(), Some("done"));
     }
 
     fn review_schema() -> serde_json::Value {
@@ -4129,6 +4393,7 @@ mod tests {
         let turn = TurnEnd {
             seq: 41,
             stop_reason: "end_turn".into(),
+            failure: None,
         };
         assert!(state
             .write()
@@ -4219,6 +4484,7 @@ mod tests {
             },
             agent_config: AssistantAgentConfig {
                 agent_type,
+                agent_instance: None,
                 agent_options: Default::default(),
                 label_snapshot: AssistantLabelSnapshot {
                     agent: "agent".into(),
@@ -4285,6 +4551,15 @@ mod tests {
         state.write().await.last_turn_ended_abnormally = true;
         let turn = h.svc.turn_ended_unseen(&run, &state).await.expect("ended");
         assert_eq!(turn.stop_reason, "unknown");
+        assert_eq!(turn.failure, None);
+
+        {
+            let mut s = state.write().await;
+            s.last_turn_ended_abnormally = false;
+            s.last_turn_error = Some("overloaded".into());
+        }
+        let turn = h.svc.turn_ended_unseen(&run, &state).await.expect("ended");
+        assert_eq!(turn.failure.as_deref(), Some("overloaded"));
     }
 
     /// Under `fail` a card a person answered before the policy's refusal
@@ -4368,6 +4643,7 @@ mod tests {
             let turn = TurnEnd {
                 seq,
                 stop_reason: "end_turn".into(),
+                failure: None,
             };
             assert!(
                 h.svc
@@ -4378,6 +4654,52 @@ mod tests {
                 h.row_status(started.conversation_id).await,
                 ConversationStatus::Completed
             );
+        }
+    }
+
+    /// A turn that failed leaves a failed conversation, whatever its stop
+    /// reason; one that ended well does not.
+    #[tokio::test]
+    async fn the_fallback_records_a_failed_turn_as_failed() {
+        let h = Harness::new().await;
+        let started = h.start(PermissionPolicy::Deny).await;
+        let state = h.state(&started.connection_id).await;
+        let run = h.svc.run(&started.run_id).expect("the run");
+        let cid = started.conversation_id;
+        for (seq, stop_reason, failure, failed) in [
+            (41, "end_turn", Some("overloaded"), true),
+            (42, "max_tokens", None, true),
+            (43, "end_turn", None, false),
+        ] {
+            conversation_service::update_status(&h.db.conn, cid, ConversationStatus::InProgress)
+                .await
+                .unwrap();
+            let turn = TurnEnd {
+                seq,
+                stop_reason: stop_reason.into(),
+                failure: failure.map(str::to_owned),
+            };
+            assert!(h.svc.fallback_status_write(&run, &state, cid, &turn).await);
+            let row = h.row(cid).await;
+            assert_eq!(row.turn_failed, failed, "{stop_reason}");
+            assert_eq!(row.status == ConversationStatus::Cancelled, failed);
+        }
+    }
+
+    /// A launch that failed leaves a failed conversation, a run somebody
+    /// stopped a cancelled one.
+    #[tokio::test]
+    async fn a_failed_launch_and_a_stopped_run_leave_different_rows() {
+        let h = Harness::new().await;
+        let cid = h.start(PermissionPolicy::Deny).await.conversation_id;
+        for failed in [true, false] {
+            conversation_service::update_status(&h.db.conn, cid, ConversationStatus::InProgress)
+                .await
+                .unwrap();
+            h.svc.converge(cid, failed).await;
+            let row = h.row(cid).await;
+            assert_eq!(row.status, ConversationStatus::Cancelled);
+            assert_eq!(row.turn_failed, failed);
         }
     }
 
@@ -4621,6 +4943,117 @@ mod tests {
         assert!(h.launcher.spawned.lock().unwrap().is_empty());
     }
 
+    /// While every connection is used up the run waits, and says until when to
+    /// a caller that asks again; one that doesn't gets the failure.
+    #[tokio::test]
+    async fn a_run_waits_for_a_connection_to_be_back() {
+        let h = Harness::new().await;
+        let used_up = |until| *h.launcher.used_up.lock().unwrap() = until;
+        used_up(Some(Utc::now() + chrono::Duration::seconds(1)));
+
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let err = h
+            .svc
+            .start(h.request(&run_id, PermissionPolicy::Deny))
+            .await
+            .expect_err("nobody asks again");
+        assert_eq!(err.body.error.code, "no_connection");
+
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let mut req = h.request(&run_id, PermissionPolicy::Deny);
+        req.waits = true;
+        let err = h.svc.start(req.clone()).await.expect_err("it waits");
+        assert_eq!(err.body.error.code, wire::WAITING_FOR_CONNECTION);
+        assert_eq!(err.body.error.message, "used up");
+        assert!(h.launcher.spawned.lock().unwrap().is_empty());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let started = loop {
+            match h.svc.start(req.clone()).await {
+                Ok(started) => break started,
+                Err(err) => assert_eq!(err.body.error.code, wire::WAITING_FOR_CONNECTION),
+            }
+            assert!(Instant::now() < deadline, "the run never started");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let source = conversation_source_service::get(&h.db.conn, started.conversation_id)
+            .await
+            .unwrap()
+            .expect("why it is on its connection is kept");
+        assert_eq!(
+            conversation_source_service::reason_of(&source),
+            Some(PickReason::Only)
+        );
+
+        used_up(Some(Utc::now() + chrono::Duration::hours(3)));
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let mut req = h.request(&run_id, PermissionPolicy::Deny);
+        req.waits = true;
+        h.svc.start(req).await.expect_err("it waits");
+        h.svc
+            .cancel(&run_id, CancelReason::Interrupt)
+            .await
+            .unwrap();
+        let result = result_of(&h.drain(&run_id).await);
+        assert_eq!(result.subtype, Subtype::ErrorInterrupted);
+        assert_eq!(h.launcher.spawned.lock().unwrap().len(), 1);
+    }
+
+    /// `--agent` can name one of an agent's connections: the run is launched on
+    /// it, and its conversation written on it.
+    #[tokio::test]
+    async fn a_run_launches_on_the_connection_named() {
+        use sea_orm::EntityTrait;
+        let h = Harness::new().await;
+        for (named, launched, stored) in [
+            ("claude_code", "claude_code", None),
+            ("claude_code@own", "claude_code", None),
+            ("claude_code@work", "claude_code@work", Some("claude_code@work")),
+        ] {
+            let run_id = h.svc.reserve().unwrap().run_id;
+            let mut req = h.request(&run_id, PermissionPolicy::Deny);
+            req.agent = Some(named.into());
+            let started = h.svc.start(req).await.expect("the run starts");
+            assert_eq!(started.agent, "claude_code", "{named}");
+            assert_eq!(
+                h.launcher.instances.lock().unwrap().last().map(String::as_str),
+                Some(launched),
+                "{named}"
+            );
+            let row = conversation::Entity::find_by_id(started.conversation_id)
+                .one(&h.db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.agent_instance.as_deref(), stored, "{named}");
+        }
+    }
+
+    /// A run with no `--agent` runs the workspace's default agent.
+    #[tokio::test]
+    async fn a_run_launches_the_workspace_default_agent() {
+        let h = Harness::new().await;
+        let workspace =
+            validate_workspace(&h.workspace.path().to_string_lossy()).expect("a workspace");
+        let folder = folder_service::ensure_folder_for_path(&h.db.conn, &workspace)
+            .await
+            .unwrap();
+        folder_service::update_folder_default_agent(
+            &h.db.conn,
+            folder.id,
+            Some(AgentType::ClaudeCode),
+        )
+        .await
+        .unwrap();
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let mut req = h.request(&run_id, PermissionPolicy::Deny);
+        req.agent = None;
+        h.svc.start(req).await.expect("the run starts");
+        assert_eq!(
+            *h.launcher.instances.lock().unwrap(),
+            vec!["claude_code".to_owned()]
+        );
+    }
+
     #[tokio::test]
     async fn a_repeated_start_returns_the_same_run() {
         let h = Harness::new().await;
@@ -4826,6 +5259,7 @@ mod tests {
                 },
                 agent_config: AssistantAgentConfig {
                     agent_type: AgentType::Codex,
+                    agent_instance: None,
                     agent_options: Default::default(),
                     label_snapshot: AssistantLabelSnapshot {
                         agent: "Codex CLI".into(),
@@ -4899,69 +5333,45 @@ mod tests {
         assert_eq!(result.error.unwrap().message, "agent crashed");
     }
 
-    /// A turn Antigravity told failed as reply text (the record codeg reads
-    /// off its trajectory, `echoed_in_reply`) still ends `end_turn`; the run
-    /// reports the failure, not a success with no result. An AIR adapter's own
-    /// terminal record leaves a reply that ended well a success.
+    /// A turn may fail and end `end_turn` all the same: the run reports the
+    /// failure, with the reply it got that far, not a success.
     #[tokio::test]
-    async fn a_turn_antigravity_told_failed_fails_the_run() {
-        let h = Harness::new().await;
-        let started = h.start(PermissionPolicy::Deny).await;
-        h.until_command(&started.connection_id, "prompt:review it")
-            .await;
-        h.emit(
-            &started.connection_id,
-            AcpEvent::SessionFailure {
-                record: crate::acp::types::SessionFailureRecord {
-                    id: "antigravity:s1:1".into(),
-                    revision: 1,
-                    category: "access".into(),
-                    severity: "error".into(),
-                    title: "Not eligible in your location.".into(),
-                    details: None,
-                    actions: Vec::new(),
-                    resolved: false,
-                    echoed_in_reply: true,
-                    echoed_text: None,
+    async fn a_turn_told_failed_fails_the_run() {
+        for replied in [false, true] {
+            let h = Harness::new().await;
+            let started = h.start(PermissionPolicy::Deny).await;
+            h.until_command(&started.connection_id, "prompt:review it")
+                .await;
+            if replied {
+                h.emit(&started.connection_id, reply("half of it")).await;
+            }
+            h.emit(
+                &started.connection_id,
+                AcpEvent::SessionFailure {
+                    record: crate::acp::types::SessionFailureRecord {
+                        id: "turn:1".into(),
+                        revision: 1,
+                        category: "access".into(),
+                        severity: "error".into(),
+                        title: "Not eligible in your location.".into(),
+                        details: None,
+                        actions: Vec::new(),
+                        resolved: false,
+                        echoed_in_reply: false,
+                        echoed_text: None,
+                    },
                 },
-            },
-        )
-        .await;
-        h.emit(&started.connection_id, turn_complete("end_turn"))
+            )
             .await;
-        let result = result_of(&h.drain(&started.run_id).await);
-        assert_eq!(result.subtype, Subtype::ErrorDuringExecution);
-        let error = result.error.unwrap();
-        assert_eq!(error.code, "turn_failed");
-        assert_eq!(error.message, "Not eligible in your location.");
-
-        let h = Harness::new().await;
-        let started = h.start(PermissionPolicy::Deny).await;
-        h.until_command(&started.connection_id, "prompt:review it")
-            .await;
-        h.emit(&started.connection_id, reply("done")).await;
-        h.emit(
-            &started.connection_id,
-            AcpEvent::SessionFailure {
-                record: crate::acp::types::SessionFailureRecord {
-                    id: "worker:error".into(),
-                    revision: 1,
-                    category: "connection".into(),
-                    severity: "error".into(),
-                    title: "The background worker stopped.".into(),
-                    details: None,
-                    actions: Vec::new(),
-                    resolved: false,
-                    echoed_in_reply: false,
-                    echoed_text: None,
-                },
-            },
-        )
-        .await;
-        h.emit(&started.connection_id, turn_complete("end_turn"))
-            .await;
-        let result = result_of(&h.drain(&started.run_id).await);
-        assert_eq!(result.subtype, Subtype::Success);
+            h.emit(&started.connection_id, turn_complete("end_turn"))
+                .await;
+            let result = result_of(&h.drain(&started.run_id).await);
+            assert_eq!(result.subtype, Subtype::ErrorDuringExecution);
+            assert_eq!(result.result.as_deref(), replied.then_some("half of it"));
+            let error = result.error.unwrap();
+            assert_eq!(error.code, "turn_failed");
+            assert_eq!(error.message, "Not eligible in your location.");
+        }
     }
 
     #[tokio::test]
@@ -4973,6 +5383,7 @@ mod tests {
             inner: Mutex::new(RunInner::new(PermissionPolicy::Deny, false)),
             changed: Notify::new(),
             started: watch::channel(None).0,
+            waits: watch::channel(None).0,
         };
         let mut inner = RunInner::new(PermissionPolicy::Deny, false);
         inner.reporting = true;
@@ -5016,13 +5427,17 @@ mod tests {
     /// registry's spec carries its version, so the command names it once.
     #[test]
     fn an_npm_hint_names_the_pinned_version_once() {
-        let hint = install_hint(AgentType::ClaudeCode, true, None);
+        let hint = install_hint(AgentType::Gemini, true, None);
         assert!(
-            hint.starts_with("npm install -g @agentclientprotocol/claude-agent-acp@"),
+            hint.starts_with("npm install -g @google/gemini-cli@"),
             "{hint}"
         );
         assert_eq!(hint.matches('@').count(), 2, "scope and version: {hint}");
         assert!(!hint.ends_with('@'), "{hint}");
+        assert_eq!(
+            install_hint(AgentType::ClaudeCode, true, None),
+            "codeg-cli agents install claude_code"
+        );
         assert_eq!(
             install_hint(AgentType::ClaudeCode, false, None),
             "not available for this platform"

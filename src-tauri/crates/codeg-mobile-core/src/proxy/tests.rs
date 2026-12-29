@@ -29,6 +29,8 @@ const ALL_FEATURES: &[&str] = &[
     "theme",
     "insets",
     "push",
+    "microphone",
+    "keep-awake",
 ];
 
 /// A file the app was handed, as it was when the app got it.
@@ -52,6 +54,7 @@ struct Hooks {
     handed: Mutex<Vec<Handed>>,
     haptics: Mutex<Vec<Haptic>>,
     themes: Mutex<Vec<bool>>,
+    awake: Mutex<Vec<bool>>,
     /// The push switch of `HOST_ID`.
     push: Mutex<bool>,
     /// Closes the sheet for a file named `held.txt`, which stays open until.
@@ -71,6 +74,7 @@ impl Hooks {
             handed: Mutex::default(),
             haptics: Mutex::default(),
             themes: Mutex::default(),
+            awake: Mutex::default(),
             push: Mutex::default(),
             release: Arc::default(),
         }
@@ -133,6 +137,11 @@ impl NativeHooks for Hooks {
         lock(&self.themes).push(dark);
     }
 
+    fn keep_awake(&self, on: bool) -> HookFuture<()> {
+        lock(&self.awake).push(on);
+        Box::pin(async {})
+    }
+
     fn insets(&self) -> HookFuture<Option<Insets>> {
         Box::pin(async {
             Some(Insets {
@@ -190,6 +199,13 @@ async fn echo(headers: AxumHeaders, body: axum::body::Bytes) -> impl IntoRespons
     }))
 }
 
+/// Sends a call's audio and its arguments back as they came.
+async fn audio(headers: AxumHeaders, body: axum::body::Bytes) -> impl IntoResponse {
+    let args = headers.get("x-codeg-args").cloned().unwrap();
+    let kind = headers.get("content-type").cloned().unwrap();
+    ([("x-codeg-args", args), ("content-type", kind)], body)
+}
+
 async fn set_cookie() -> impl IntoResponse {
     (
         [("set-cookie", "sid=abc; Path=/; Secure; SameSite=None")],
@@ -242,6 +258,7 @@ async fn computer() -> Computer {
     };
     let router = Router::new()
         .route("/api/echo", any(echo))
+        .route("/api/voice_append", post(audio))
         .route("/set", get(set_cookie))
         .route("/stream", get(stream))
         .route("/ws", get(ws))
@@ -558,6 +575,27 @@ async fn streams_uploads() {
 }
 
 #[tokio::test]
+async fn a_calls_audio_and_its_arguments_arrive_as_sent() {
+    let s = setup().await;
+    let session = s.enter().await;
+    // Every byte value, across several reads.
+    let audio: Vec<u8> = (0..=255u8).cycle().take(192_000).collect();
+    let args = "%7B%22sessionId%22%3A%22%E8%AF%AD%22%7D";
+    let res = s
+        .same_origin(s.client.post(s.url("/api/voice_append")), &session)
+        .header("content-type", "application/octet-stream")
+        .header("x-codeg-args", args)
+        .body(audio.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["x-codeg-args"], args);
+    assert_eq!(res.headers()["content-type"], "application/octet-stream");
+    assert_eq!(res.bytes().await.unwrap(), audio);
+}
+
+#[tokio::test]
 async fn bridges_websockets() {
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as WsMessage};
     let s = setup().await;
@@ -682,6 +720,7 @@ async fn a_capability_not_offered_is_not_there() {
         ("/__codeg_native/v1/open-external", serde_json::json!({ "url": "https://a.b/" })),
         ("/__codeg_native/v1/haptic", serde_json::json!({ "kind": "light" })),
         ("/__codeg_native/v1/theme", serde_json::json!({ "dark": true })),
+        ("/__codeg_native/v1/keep-awake", serde_json::json!({ "on": true })),
         ("/__codeg_native/v1/share?name=a.txt", serde_json::json!({})),
         ("/__codeg_native/v1/save?name=a.txt", serde_json::json!({})),
         ("/__codeg_native/v1/push", serde_json::json!({ "enabled": true })),
@@ -698,6 +737,7 @@ async fn a_capability_not_offered_is_not_there() {
     assert_eq!(res.status(), 404);
     assert!(lock(&s.hooks.opened).is_empty());
     assert!(lock(&s.hooks.haptics).is_empty());
+    assert!(lock(&s.hooks.awake).is_empty());
 }
 
 #[tokio::test]
@@ -920,6 +960,22 @@ async fn refuses_a_file_larger_than_the_app_takes() {
     stream.read_exact(&mut head).await.unwrap();
     assert_eq!(&head, b"HTTP/1.1 413");
     assert!(lock(&s.hooks.handed).is_empty());
+}
+
+#[tokio::test]
+async fn keeps_the_screen_on_while_the_page_asks() {
+    let s = setup().await;
+    let session = s.enter().await;
+    let keep_awake = "/__codeg_native/v1/keep-awake";
+    for on in [true, false] {
+        let res = s
+            .native_post(&session, keep_awake, serde_json::json!({ "on": on }))
+            .await;
+        assert_eq!(res.status(), 204);
+    }
+    let res = s.native_post(&session, keep_awake, serde_json::json!({ "on": "yes" })).await;
+    assert_eq!(res.status(), 400);
+    assert_eq!(*lock(&s.hooks.awake), [true, false]);
 }
 
 #[tokio::test]

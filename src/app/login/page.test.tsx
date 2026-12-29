@@ -101,6 +101,42 @@ describe("login page", () => {
   })
 })
 
+describe("login page with a token already stored", () => {
+  const show = () =>
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <LoginPage />
+      </NextIntlClientProvider>
+    )
+
+  it("goes straight to the workspace while the server takes it", async () => {
+    localStorage.setItem("codeg_token", "cdt_mine")
+    fetchMock.mockResolvedValue(reply(200))
+    show()
+    await vi.waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith("/workspace")
+    )
+    // Asked once, with the token; no device registered.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe("/api/health")
+    expect(init.headers).toMatchObject({ Authorization: "Bearer cdt_mine" })
+    expect(localStorage.getItem("codeg_token")).toBe("cdt_mine")
+    expect(localStorage.getItem("codeg_proxy_auth")).toBeNull()
+  })
+
+  it("asks for a token when the server no longer takes it", async () => {
+    localStorage.setItem("codeg_token", "cdt_removed")
+    fetchMock.mockResolvedValue(reply(401, 'Bearer realm="codeg"'))
+    show()
+    // The token, then whether a proxy admits the browser without one.
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(router.replace).not.toHaveBeenCalled()
+    expect(screen.getByPlaceholderText("Access Token")).toBeInTheDocument()
+  })
+})
+
 describe("login page behind a proxy", () => {
   it("goes straight to the workspace when the proxy already admits the browser", async () => {
     fetchMock.mockResolvedValue(reply(200))

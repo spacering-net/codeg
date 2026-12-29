@@ -25,6 +25,20 @@ export type SessionSettingTarget =
   | { type: "config"; configId: string }
   | { type: "mode" }
 
+/** Why a setting can't be changed now: only between turns, its list still
+ *  loading, a sign-in away, tied to a session's start, or the agent's own. */
+export type OptionLock =
+  | "after_turn"
+  | "models_loading"
+  | "sign_in"
+  | "session_start"
+  | "other"
+
+/** A config option with what the session's state says of it. */
+export interface ComposerConfigOption extends SessionConfigOptionInfo {
+  lock?: OptionLock
+}
+
 interface SessionSettingBase {
   /** Stable React key, unique across the list. */
   key: string
@@ -45,6 +59,8 @@ interface SessionSettingBase {
    * in display order. Absent: last.
    */
   fitPriority?: number
+  /** Shown, but not changeable now. */
+  lock?: OptionLock
 }
 
 /** A select, rendered as a list (`list`) or a segmented control. */
@@ -148,17 +164,18 @@ function rankOf(
  *  model (rank 0), mode (2), effort (1), the rest (3), the switches (4). */
 const FIT_PRIORITY: Record<number, number> = { 0: 0, 2: 1, 1: 2, 3: 3, 4: 4 }
 
-/** Whether a setting is the model or the effort: the two values a brief
+/** Whether a setting is the model, the effort or the mode: the values a brief
  *  chip shows (a box folded to one line, `SessionSettingsPicker`'s `brief`). */
 export function isBriefSetting(setting: SessionSetting): boolean {
   return (
     setting.fitPriority === FIT_PRIORITY[0] ||
-    setting.fitPriority === FIT_PRIORITY[1]
+    setting.fitPriority === FIT_PRIORITY[1] ||
+    setting.fitPriority === FIT_PRIORITY[2]
   )
 }
 
 function configOptionSetting(
-  option: SessionConfigOptionInfo,
+  option: ComposerConfigOption,
   effortOption: SessionConfigOptionInfo | null
 ): SessionSetting | null {
   const base = {
@@ -166,6 +183,7 @@ function configOptionSetting(
     target: { type: "config", configId: option.id } as const,
     title: option.name,
     description: option.description ?? null,
+    ...(option.lock ? { lock: option.lock } : {}),
   }
   if (option.kind.type === "boolean") {
     const checked = option.kind.current_value
@@ -253,9 +271,10 @@ function legacyModeSetting(
 }
 
 export interface BuildSessionSettingsInput {
-  configOptions: SessionConfigOptionInfo[]
+  configOptions: ComposerConfigOption[]
   /** The legacy mode list — pass it only when it is the agent's selector
-   *  (no config options), with the mode it is on. */
+   *  (no config options), with the mode it is on: empty when nobody has named
+   *  one, which leaves it blank. */
   modes: SessionModeInfo[]
   currentModeId: string | null
   /** Localized title for the legacy mode setting. */
@@ -276,7 +295,7 @@ export function buildSessionSettings({
     const setting = configOptionSetting(option, effortOption)
     if (setting) ranked.push({ setting, rank: rankOf(setting, option), index })
   })
-  if (modes.length > 0 && currentModeId) {
+  if (modes.length > 0 && currentModeId !== null) {
     const setting = legacyModeSetting(modes, currentModeId, modeTitle)
     ranked.push({ setting, rank: rankOf(setting, null), index: ranked.length })
   }

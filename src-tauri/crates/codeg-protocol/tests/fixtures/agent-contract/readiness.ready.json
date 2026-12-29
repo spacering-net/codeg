@@ -1,0 +1,15 @@
+{
+  "instance": "claude_code",
+  "launch": { "type": "ready" },
+  "auth": "signed_in",
+  "install": { "type": "idle" },
+  "advisories": [
+    { "type": "update_available", "version": "2.1.353" },
+    { "type": "credential_expiring", "at": "2026-12-28T00:00:00Z" }
+  ],
+  "source": { "origin": "mine", "path": "/usr/local/bin/claude" },
+  "version": "2.1.352",
+  "min_version": "2.1.280",
+  "tested_version": "2.1.352",
+  "update_command": "claude update"
+}

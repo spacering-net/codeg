@@ -96,6 +96,8 @@ pub struct AppState {
     /// The upgrade UI subscribes to it and re-syncs from a snapshot on mount,
     /// so download progress survives settings-page navigation and reloads.
     pub update_state: crate::update::AppUpdateStateHandle,
+    /// Voice input: recordings, models and settings.
+    pub voice: Arc<crate::voice::VoiceService>,
     /// Headless `codeg-cli` runs. Built in both runtimes at startup; its
     /// routes are served under `/api` and on the loopback listener.
     pub cli_runs: Arc<crate::cli_run::service::CliRunService>,
@@ -117,6 +119,18 @@ pub struct AppState {
     /// The relay runtime these routes use, when it is not the process's
     /// (`relay::runtime()`): tests run one of their own. Unset in the app.
     pub relay_runtime: std::sync::OnceLock<std::sync::Weak<crate::relay::runtime::RelayRuntime>>,
+    /// Agent sign-in flows (`agent_auth`, task B8). On the desktop the same
+    /// service is also `manage`d as `Arc<SignInService>`, so the webview and
+    /// the web service drive the same flows.
+    pub sign_in: Arc<crate::agent_auth::SignInService>,
+    /// Agent readiness (`crate::readiness`): one snapshot per instance,
+    /// started at startup in both runtimes. On the desktop the same service
+    /// is also `manage`d as `Arc<ReadinessService>`.
+    pub readiness: Arc<crate::readiness::ReadinessService>,
+    /// The signed compatibility manifest in force, loaded once at startup
+    /// from `<data dir>/agent-compat-manifest.json` (else the bundled one)
+    /// and refreshed in the background.
+    pub compat_manifest: Arc<crate::agents::manifest::ManifestStore>,
 }
 
 impl AppState {
@@ -192,6 +206,7 @@ pub fn build_delegation_stack(
         conn: db_conn.clone(),
     });
     let assistants_dir = data_dir.clone();
+    let children_dir = data_dir.clone();
     let spawner = Arc::new(ConnectionManagerSpawner {
         manager: cm_arc.clone(),
         db: db_arc.clone(),
@@ -207,7 +222,10 @@ pub fn build_delegation_stack(
         db: db_arc.clone(),
         data_dir: assistants_dir,
     }) as Arc<dyn crate::acp::delegation::assistants::AssistantLookup>;
-    let status_lookup = Arc::new(DbChildStatusLookup { db: db_arc }) as Arc<dyn ChildStatusLookup>;
+    let status_lookup = Arc::new(DbChildStatusLookup {
+        db: db_arc,
+        data_dir: children_dir,
+    }) as Arc<dyn ChildStatusLookup>;
     let meta_writer = Arc::new(ConnectionManagerMetaWriter {
         manager: cm_arc.clone(),
     }) as Arc<dyn DelegationMetaWriter>;
@@ -316,8 +334,21 @@ impl AppState {
             browser_tools_config,
             computer_tools_config,
         ) = build_delegation_stack(&connection_manager, db.conn.clone(), data_dir.clone());
+        let sign_in = Arc::new(crate::agent_auth::SignInService::new(
+            AppDatabase {
+                conn: db.conn.clone(),
+            },
+            data_dir.clone(),
+            terminal_manager.clone_ref(),
+            emitter.clone(),
+        ));
+        // Readiness that finds, installs and spawns nothing: tests that need
+        // it build their own service on fakes.
+        let compat_manifest = crate::readiness::load_compat_manifest(&data_dir);
+        let readiness = crate::readiness::ReadinessService::inert(&db, &data_dir, &compat_manifest);
 
         Self {
+            voice: crate::voice::VoiceService::new(db.conn.clone(), emitter.clone()),
             db,
             connection_manager,
             terminal_manager,
@@ -351,6 +382,9 @@ impl AppState {
             extensions,
             direct_pairing: crate::web::direct_pairing::DirectPairing::new(),
             relay_runtime: std::sync::OnceLock::new(),
+            sign_in,
+            readiness,
+            compat_manifest,
         }
     }
 }

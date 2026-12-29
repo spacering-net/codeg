@@ -15,9 +15,10 @@
 //   account would not be this computer's.
 //
 // The account is read when the card mounts, again on `srn://account-changed`
-// (desktop windows and web clients alike) and whenever the window comes back
-// into focus. Everything the account has to say sits in the card's own lines;
-// a command that fails says why in a toast, so the card keeps one shape.
+// (desktop windows and web clients alike), once a lost connection is back, and
+// whenever the window comes back into focus or, kept hidden on the phone, into
+// view. Everything the account has to say sits in the card's own lines; a
+// command that fails says why in a toast, so the card keeps one shape.
 //
 // Whatever changes the account — signing in, ending a sign-in under way,
 // signing out — is confirmed with the access token in a browser signed in as
@@ -66,13 +67,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import {
   cancelSrnInstanceSignIn,
   checkSrnInstanceOnline,
   getSrnInstanceAccount,
   signOutSrnInstance,
 } from "@/lib/api"
-import { subscribe } from "@/lib/platform"
+import { onTransportReconnect, subscribe } from "@/lib/platform"
 import {
   instanceSignInWay,
   reopenInstanceSignIn,
@@ -117,9 +119,49 @@ function pagesOf(way: Way): Pick<SrnAccountSource, "avatar" | "openConsole"> {
   return way === "desktop" ? desktopSrnAccount : webSrnAccount
 }
 
-/** The account, read now and again whenever it may have changed. */
-function useInstanceAccount() {
-  const [state, setState] = useState<SrnAccountState | null>(null)
+/** Calls `refresh` now and again whenever the account may have changed. */
+export function useAccountReads(refresh: () => void) {
+  useEffect(() => {
+    let disposed = false
+    let unsubscribe: (() => void) | undefined
+    subscribe(SRN_ACCOUNT_CHANGED_EVENT, () => refresh())
+      .then((off) => {
+        if (disposed) off()
+        else unsubscribe = off
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!disposed) refresh()
+      })
+    // A sign-in finished in another tab or the system browser: the event
+    // says so, and coming back to this window reads it too.
+    const onFocus = () => refresh()
+    window.addEventListener("focus", onFocus)
+    // While the connection was down a read may have failed, and a change
+    // gone unheard.
+    const offReconnect = onTransportReconnect(() => refresh())
+    return () => {
+      disposed = true
+      unsubscribe?.()
+      offReconnect?.()
+      window.removeEventListener("focus", onFocus)
+    }
+  }, [refresh])
+
+  // Kept, hidden, behind another of the phone's tabs: read again when it is
+  // back, over what it still shows.
+  const hidden = useOverlayHostHidden()
+  const wasHidden = useRef(hidden)
+  useEffect(() => {
+    if (wasHidden.current && !hidden) refresh()
+    wasHidden.current = hidden
+  }, [hidden, refresh])
+}
+
+/** The account, read now and again whenever it may have changed; until the
+ *  first answer, `initial`. */
+function useInstanceAccount(initial: SrnAccountState | null) {
+  const [state, setState] = useState<SrnAccountState | null>(initial)
   const [readFailure, setReadFailure] = useState<SrnProblem | null>(null)
   // Only the latest read, or the latest action's answer, is applied.
   const seqRef = useRef(0)
@@ -143,28 +185,7 @@ function useInstanceAccount() {
       })
   }, [])
 
-  useEffect(() => {
-    let disposed = false
-    let unsubscribe: (() => void) | undefined
-    subscribe(SRN_ACCOUNT_CHANGED_EVENT, () => refresh())
-      .then((off) => {
-        if (disposed) off()
-        else unsubscribe = off
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!disposed) refresh()
-      })
-    // A sign-in finished in another tab or the system browser: the event
-    // says so, and coming back to this window reads it too.
-    const onFocus = () => refresh()
-    window.addEventListener("focus", onFocus)
-    return () => {
-      disposed = true
-      unsubscribe?.()
-      window.removeEventListener("focus", onFocus)
-    }
-  }, [refresh])
+  useAccountReads(refresh)
 
   return { state, readFailure, refresh, apply }
 }
@@ -194,7 +215,9 @@ export function Avatar({
   account: SrnIdentity
   fetch: SrnAccountSource["avatar"]
 }) {
-  const src = useSrnAvatar(account.avatarPath, fetch)
+  // Each read of the account is a new object: one that failed to load its
+  // picture tries again with the next.
+  const src = useSrnAvatar(account.avatarPath, fetch, account)
   // Bytes that are an image type but not a decodable image: the initial.
   const [broken, setBroken] = useState<string | null>(null)
   const shown = src && src !== broken ? src : null
@@ -325,18 +348,25 @@ function Features() {
 export function InstanceAccountCard({
   way,
   variant = "settings",
+  initial = null,
 }: {
   way: Way
   variant?: InstanceAccountVariant
+  /** What is known of the account already, shown until it has been read. */
+  initial?: SrnAccountState | null
 }) {
   const t = useTranslations("SrnInstanceAccount")
   const phone = variant === "phone"
   /** A phone's controls are a finger's size. */
   const touch = phone ? "h-11" : undefined
   const say = useSrnProblemText()
-  const { state, readFailure, refresh, apply } = useInstanceAccount()
+  const { state, readFailure, refresh, apply } = useInstanceAccount(initial)
   const [busy, setBusy] = useState<Action | null>(null)
   const pages = pagesOf(way)
+  // The menu and the dialogs portal to the page's body, where hiding the
+  // card does not reach: not drawn while it is hidden. A question asked in a
+  // dialog waits there for the card to be back.
+  const hidden = useOverlayHostHidden()
 
   /** One action at a time; its failure is said in a toast. Called straight
    *  from the click: signing in on the web opens its tab first. */
@@ -567,42 +597,44 @@ export function InstanceAccountCard({
           </>
         }
         controls={
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                className={phone ? "size-11" : "size-7"}
-                aria-label={t("actions.more")}
-                aria-busy={menuBusy || undefined}
-                disabled={working}
-              >
-                {menuBusy ? (
-                  <Loader2 className="animate-spin" />
-                ) : (
-                  <MoreHorizontal />
-                )}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-44">
-              <DropdownMenuItem onSelect={openConsole}>
-                <ArrowUpRight className="rtl:-scale-x-100" />
-                {t("actions.console")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={checkAgain}>
-                <RotateCw />
-                {t("actions.checkAgain")}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={() => signOut(account.srn)}
-              >
-                <LogOut className="rtl:-scale-x-100" />
-                {t("actions.signOut")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          hidden ? null : (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  className={phone ? "size-11" : "size-7"}
+                  aria-label={t("actions.more")}
+                  aria-busy={menuBusy || undefined}
+                  disabled={working}
+                >
+                  {menuBusy ? (
+                    <Loader2 className="animate-spin" />
+                  ) : (
+                    <MoreHorizontal />
+                  )}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-44">
+                <DropdownMenuItem onSelect={openConsole}>
+                  <ArrowUpRight className="rtl:-scale-x-100" />
+                  {t("actions.console")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={checkAgain}>
+                  <RotateCw />
+                  {t("actions.checkAgain")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  variant="destructive"
+                  onSelect={() => signOut(account.srn)}
+                >
+                  <LogOut className="rtl:-scale-x-100" />
+                  {t("actions.signOut")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )
         }
       />
     )
@@ -660,8 +692,8 @@ export function InstanceAccountCard({
     >
       {body}
       {features ? <Features /> : null}
-      {signOutConfirm.dialog}
-      {tokenConfirm.dialog}
+      {hidden ? null : signOutConfirm.dialog}
+      {hidden ? null : tokenConfirm.dialog}
     </section>
   )
 }

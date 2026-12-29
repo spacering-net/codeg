@@ -429,6 +429,30 @@ describe("SystemNetworkSettings — update source outage", () => {
     expect(screen.queryByText(/Load failed/)).not.toBeInTheDocument()
   })
 
+  it("says why instead of offering a rollback the database rules out", async () => {
+    mockGetProxy.mockResolvedValue({ enabled: false, proxy_url: null })
+    const reply = liveServerCalls({ seq: 0, status: "idle" })
+    call.mockImplementation(async (endpoint: string) => {
+      const answer = await reply(endpoint)
+      return endpoint === "check_app_update" || endpoint === "app_update_status"
+        ? {
+            ...(answer as object),
+            rollbackAvailable: false,
+            rollbackBlocked: endpoint === "app_update_status",
+          }
+        : answer
+    })
+
+    renderWithIntl()
+
+    expect(
+      await screen.findByText(enMessages.SystemSettings.rollbackDatabaseChanged)
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Roll back" })
+    ).not.toBeInTheDocument()
+  })
+
   it("loads proxy settings even when the status route is also unavailable (older server)", async () => {
     // Newer desktop, older remote server: both the update check and the new
     // /app_update_status route fail; the version still resolves via /health and

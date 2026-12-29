@@ -105,6 +105,13 @@ export const PHONE_SECTION_RENDERERS = {
       }))
     ),
   },
+  voice: {
+    component: lazy(() =>
+      import("@/components/settings/voice/voice-settings").then((m) => ({
+        default: () => <m.VoiceSettingsPage />,
+      }))
+    ),
+  },
   "remote-access": {
     component: lazy(() =>
       import("@/components/settings/remote-access/remote-access-settings").then(

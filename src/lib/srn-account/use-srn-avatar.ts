@@ -61,13 +61,24 @@ function load(
  * it loads, when there is none, and when it fails (the caller shows the
  * name's initial for all three). Never loaded from SpaceRing by the page:
  * `fetch` is the account source's, which asks the backend.
+ *
+ * `attempt`: a picture that failed to load is asked for again when this
+ * changes. One that loaded, or still may, is left alone.
  */
 export function useSrnAvatar(
   path: string | null | undefined,
-  fetch: ((path: string) => Promise<SrnAsset>) | null
+  fetch: ((path: string) => Promise<SrnAsset>) | null,
+  attempt?: unknown
 ): string | null {
   const [shown, setShown] = useState<{ path: string; src: string }>()
   const usable = fetch && isSrnAvatarPath(path) ? path : null
+  const [failed, setFailed] = useState(false)
+  /** The attempt the picture was last asked for with. */
+  const [asked, setAsked] = useState(attempt)
+  if (failed && asked !== attempt) {
+    setFailed(false)
+    setAsked(attempt)
+  }
 
   useEffect(() => {
     if (!usable || !fetch) return
@@ -78,15 +89,17 @@ export function useSrnAvatar(
         if (cancelled) return
         objectUrl = createPetSpriteObjectUrl(asset)
         setShown({ path: usable, src: objectUrl })
+        setFailed(false)
       })
       .catch(() => {
         // The initial stands in; nothing to report.
+        if (!cancelled) setFailed(true)
       })
     return () => {
       cancelled = true
       if (objectUrl) revokePetSpriteObjectUrl(objectUrl)
     }
-  }, [usable, fetch])
+  }, [usable, fetch, asked])
 
   // Keyed by path: a new picture shows the initial until it arrives, not
   // the old one.

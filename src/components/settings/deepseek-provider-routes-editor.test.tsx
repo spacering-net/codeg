@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { discardTexts } from "@/components/settings/agents/page/text-drafts"
 import {
   DEEPSEEK_PROVIDER_APIS,
   DeepSeekProviderRoutesEditor,
@@ -56,7 +57,7 @@ function routes(
 
 async function renderEditor(next: DeepSeekProviderRoutes) {
   vi.mocked(loadDeepSeekProviderRoutes).mockResolvedValue(next)
-  render(
+  const view = render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <DeepSeekProviderRoutesEditor />
     </NextIntlClientProvider>
@@ -64,9 +65,11 @@ async function renderEditor(next: DeepSeekProviderRoutes) {
   await waitForElementToBeRemoved(() =>
     screen.queryByText(/Reading the provider settings document/i)
   )
+  return view
 }
 
 beforeEach(() => {
+  discardTexts()
   vi.mocked(loadDeepSeekProviderRoutes).mockReset()
   vi.mocked(updateDeepSeekProviderRoutes).mockReset()
 })
@@ -178,6 +181,19 @@ describe("DeepSeekProviderRoutesEditor", () => {
         { id: "opencode-go", apiKeyEnv: "OPENCODE_API_KEY" },
       ])
     )
+  })
+
+  it("keeps unsaved routes when it closes, until they are discarded", async () => {
+    const user = userEvent.setup()
+    const first = await renderEditor(routes())
+    await user.type(screen.getByLabelText("API key reference"), "_2")
+    first.unmount()
+
+    await renderEditor(routes())
+    const field = screen.getByLabelText("API key reference")
+    expect(field).toHaveValue("OPENCODE_GO_API_KEY_2")
+    await user.click(screen.getByRole("button", { name: "Discard changes" }))
+    expect(field).toHaveValue("OPENCODE_GO_API_KEY")
   })
 
   it("adds a provider the document does not have yet", async () => {

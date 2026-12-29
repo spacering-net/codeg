@@ -52,6 +52,7 @@ import {
   IgnoredFold,
   useCardIgnored,
 } from "./ignored-actions"
+import { useMatterError } from "./matter-text"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import { MutedNote, MuteKindButton } from "./mute-kind"
@@ -144,6 +145,7 @@ function shortSha(sha: string): string {
 export function ForgeCard({ item }: { item: NoticeItem }) {
   const t = useTranslations("PersonalAgent.forge")
   const tn = useTranslations("PersonalAgent.notice")
+  const errorText = useMatterError()
   const botId = useBotId()
   const { readOnly } = usePageScope()
   const row = item.row
@@ -191,7 +193,7 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
     try {
       await personalAgentNoticeAct(noticeId, a, botId)
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      setFailed(errorText(e))
     } finally {
       setBusy(null)
     }

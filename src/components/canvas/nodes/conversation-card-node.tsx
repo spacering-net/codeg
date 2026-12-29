@@ -6,6 +6,7 @@ import { Bot, Folder, GitBranch, Trash2, Unlink } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { AgentIcon } from "@/components/agent-icon"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
+import { conversationOutcome } from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import type { ConversationStatus } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -124,6 +125,7 @@ export const ConversationCardNode = memo(function ConversationCardNode({
           />
           <ConversationStatusDot
             status={status}
+            stopped={conversationOutcome(conversation) === "stopped"}
             size="sm"
             className={cn(running && "motion-safe:animate-pulse")}
           />

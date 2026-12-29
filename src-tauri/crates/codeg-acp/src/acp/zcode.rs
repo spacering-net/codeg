@@ -1,4 +1,8 @@
-//! Resolve the official ZCode runtime separately from the npm ACP bridge.
+//! Where ZCode's own program is, and a Node that runs it.
+//!
+//! ZCode is a desktop app. Its program is a script inside the app, which Codeg
+//! runs with a Node of the user's: neither is Codeg's to install. The agent's own
+//! environment can name both, `ZCODE_BIN` and `ZCODE_NODE`.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,48 +15,18 @@ pub struct ZCodeRuntime {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
-    #[error("Official ZCode CLI could not be found. Install ZCode and sign in, or set ZCODE_BIN to its zcode.cjs entry in Agent Settings.")]
+    #[error("The ZCode app could not be found. Install it from https://zcode.z.ai, or set ZCODE_BIN to its zcode.cjs in Agent Settings.")]
     CliMissing,
     #[error("ZCODE_BIN does not resolve to a supported ZCode entry: {0}. Use zcode.cjs, zcode.mjs, or a native executable.")]
     CliInvalid(String),
-    #[error("Node.js could not be found. Install Node.js 22.16 or newer, or set ZCODE_NODE in Agent Settings.")]
+    #[error("ZCode runs with Node.js, which could not be found. Install Node.js 22.16 or newer, or set ZCODE_NODE in Agent Settings.")]
     NodeMissing,
     #[error("ZCODE_NODE does not resolve to a Node executable: {0}")]
     NodeInvalid(String),
-    #[error("The ZCode Node runtime must be Node.js 22.16 or newer (Bun is not supported). Check ZCODE_NODE in Agent Settings.")]
+    #[error("ZCode needs Node.js 22.16 or newer (Bun does not work). Install it, or set ZCODE_NODE in Agent Settings.")]
     NodeUnsupported,
     #[error("{0} must be an absolute path or a command name on PATH: {1}")]
     RelativeOverride(&'static str, String),
-}
-
-fn same_env_key(name: &str, key: &str) -> bool {
-    if cfg!(windows) {
-        name.eq_ignore_ascii_case(key)
-    } else {
-        name == key
-    }
-}
-
-impl ZCodeRuntime {
-    pub fn apply(&self, env: &mut Vec<(String, String)>) {
-        for (key, value) in [
-            ("ZCODE_BIN", self.cli.to_string_lossy().into_owned()),
-            ("ZCODE_NODE", self.node.to_string_lossy().into_owned()),
-            ("ZCODE_ACP_REMOTE", "0".to_string()),
-        ] {
-            env.retain(|(name, _)| !same_env_key(name, key));
-            env.push((key.to_string(), value));
-        }
-        // The bridge re-executes itself under Bun >= 1.4 when it finds one.
-        // Keep it on the Node validated above unless the agent's own
-        // environment chose a runtime.
-        if !env
-            .iter()
-            .any(|(name, _)| same_env_key(name, "ZCODE_ACP_RUNTIME"))
-        {
-            env.push(("ZCODE_ACP_RUNTIME".to_string(), "node".to_string()));
-        }
-    }
 }
 
 /// A blank explicit value removes inheritance and opts back into discovery.
@@ -126,7 +100,7 @@ fn extension_of(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-fn is_js(path: &Path) -> bool {
+pub fn is_js(path: &Path) -> bool {
     matches!(extension_of(path).as_str(), "cjs" | "mjs" | "js")
 }
 
@@ -171,22 +145,9 @@ fn js_entry(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The bridge's JavaScript entry. Codeg runs it with the validated Node, so a
-/// launcher that names no entry (a native shim) cannot be used.
-pub fn bridge_entry(command: &Path) -> Option<PathBuf> {
-    js_entry(command)
-}
-
-pub fn bridge_entry_missing_message(command: &str) -> String {
-    format!(
-        "The ZCode ACP bridge found at {command} does not lead to its JavaScript entry, which Codeg runs with the validated Node. Remove that installation from PATH or reinstall the bridge with npm."
-    )
-}
-
-/// The official CLI as ZCODE_BIN. The bridge runs a JavaScript entry with
-/// ZCODE_NODE and anything else directly, through its own shebang on
-/// whichever `node` comes first in PATH, so prefer the entry behind a
-/// launcher or link and fall back to a native executable.
+/// The program `path` leads to. A script is run with the Node found for it; a
+/// launcher or a link would run it on whichever `node` comes first in PATH, so
+/// the script behind one is preferred. Anything else is run as it is.
 pub fn cli_entry(path: &Path) -> Option<PathBuf> {
     js_entry(path).or_else(|| {
         (matches!(extension_of(path).as_str(), "" | "exe") && path.is_file())
@@ -199,11 +160,10 @@ fn windows_bundle_entry(install_dir: &Path) -> PathBuf {
     install_dir.join("resources/glm/zcode.cjs")
 }
 
-/// Where the desktop app keeps `zcode.cjs`, in the bridge's own order
-/// (`bundledZcodeCandidates`). On Windows that is the per-user install, then
-/// the per-machine one under `%ProgramFiles%`; the installer's recorded
-/// location ([`windows_registry_install_locations`]) is asked only when both
-/// miss, by [`resolve_cli`].
+/// Where the desktop app keeps `zcode.cjs`. On Windows that is the per-user
+/// install, then the per-machine one under `%ProgramFiles%`; the installer's
+/// recorded location ([`windows_registry_install_locations`]) is asked only when
+/// both miss, by [`resolve_cli`].
 fn bundled_candidates(
     platform: &str,
     home: Option<&Path>,
@@ -233,13 +193,12 @@ fn bundled_candidates(
             }
             paths
         }
-        // Linux, in the bridge's own order (`bundledZcodeCandidates`, and the
-        // version gates' `desktopBundleEntryPaths` since 0.96.1): the official
-        // deb/pacman/rpm packages, then Arch's `zcode-bin`, which moves the same
-        // tree to /usr/lib without the `resources/` level. On Linux the `zcode`
-        // on PATH is the desktop launcher (a link to the Electron binary, or
-        // zcode-bin's shell wrapper around it), which `app-server --stdio`
-        // would only open the app with, so a bundle must be found here.
+        // Linux: the official deb/pacman/rpm packages, then Arch's `zcode-bin`,
+        // which moves the same tree to /usr/lib without the `resources/` level.
+        // The `zcode` on PATH is the desktop launcher there (a link to the
+        // Electron binary, or zcode-bin's shell wrapper around it), which
+        // `app-server --stdio` would only open the app with, so a bundle must
+        // be found here.
         _ => vec![
             PathBuf::from("/opt/ZCode/resources/glm/zcode.cjs"),
             PathBuf::from("/usr/share/zcode/resources/glm/zcode.cjs"),
@@ -302,7 +261,7 @@ pub fn resolve_cli_path(
     )
 }
 
-/// The uninstall roots the bridge's `windowsRegistryZcodeLocations` reads.
+/// Where Windows keeps what was installed, for the user and for everybody.
 const WINDOWS_UNINSTALL_ROOTS: [&str; 3] = [
     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall",
     r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall",
@@ -313,9 +272,9 @@ const WINDOWS_UNINSTALL_ROOTS: [&str; 3] = [
 const REG_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The `InstallLocation`s Windows recorded for ZCode, for an installation in
-/// a directory of the user's choosing. Like the bridge, each uninstall root is
-/// asked through `reg query`, and a root that is missing, fails or times out
-/// is skipped. Empty everywhere but Windows.
+/// a directory of the user's choosing. Each uninstall root is asked through
+/// `reg query`, and a root that is missing, fails or times out is skipped. Empty
+/// everywhere but Windows.
 fn windows_registry_install_locations() -> Vec<PathBuf> {
     if !cfg!(windows) {
         return Vec::new();
@@ -368,8 +327,7 @@ fn reg_query(args: &[&str]) -> Option<String> {
 }
 
 /// The `InstallLocation` of each key in `reg query` output whose
-/// `DisplayName` names ZCode, as the bridge's `parseRegUninstallLocations`
-/// reads them.
+/// `DisplayName` names ZCode.
 fn parse_reg_uninstall_locations(output: &str) -> Vec<PathBuf> {
     let display_name = regex::Regex::new(r"(?im)^[ \t]*DisplayName[ \t]+REG_SZ[ \t]+.*ZCode")
         .expect("valid DisplayName pattern");
@@ -467,10 +425,9 @@ fn resolve_paths(
     Ok(ZCodeRuntime { cli, node })
 }
 
-/// A Node that can run the ZCode CLI, asked as the bridge asks it since
-/// 0.113.1: CLI 0.18.4 reads `DatabaseSync#isTransaction` (Node 22.16+), and
-/// the 4.0 CLI imports `node:sea`, which Bun lacks. Each step sits in a try
-/// with an explicit exit: Bun exits 0 from a failing top-level `require`.
+/// Whether `node` can run ZCode, which reads `DatabaseSync#isTransaction` (Node
+/// 22.16+) and imports `node:sea`, which Bun lacks. Each step sits in a try with
+/// an explicit exit: Bun exits 0 from a failing top-level `require`.
 async fn node_supports_zcode(node: &Path, path: Option<&String>) -> bool {
     let mut command = crate::process::tokio_command(node);
     command.args(["-e", "let ok=false;try{ok=typeof new (require('node:sqlite').DatabaseSync)(':memory:').isTransaction==='boolean';require('node:sea')}catch{ok=false}process.exit(ok?0:2)"]);
@@ -482,8 +439,8 @@ async fn node_supports_zcode(node: &Path, path: Option<&String>) -> bool {
     matches!(output, Ok(Ok(ref output)) if output.status.success())
 }
 
-/// The first candidate that can run ZCode. Like the bridge's own discovery,
-/// an old Node first on PATH must not hide a newer one from a version manager.
+/// The first candidate that can run ZCode: an old Node first on PATH must not
+/// hide a newer one from a version manager.
 async fn first_supported_node(candidates: Vec<PathBuf>, path: Option<&String>) -> Option<PathBuf> {
     for node in candidates {
         if node_supports_zcode(&node, path).await {
@@ -512,21 +469,6 @@ pub async fn resolve_runtime(
         .await
         .ok_or(RuntimeError::NodeUnsupported)?;
     Ok(ZCodeRuntime { cli, node })
-}
-
-pub fn initial_mode(
-    preferred_mode: Option<&str>,
-    preferred_config: &BTreeMap<String, String>,
-    available: &[String],
-) -> String {
-    preferred_config
-        .get("mode")
-        .map(String::as_str)
-        .into_iter()
-        .chain(preferred_mode)
-        .find(|mode| !mode.is_empty() && available.iter().any(|id| id == mode))
-        .unwrap_or("build")
-        .to_string()
 }
 
 #[cfg(test)]
@@ -600,8 +542,8 @@ mod tests {
         assert_eq!(runtime.cli, cli);
     }
 
-    /// A per-machine install under `%ProgramFiles%` is found like the bridge
-    /// finds it, and the per-user install still wins when both exist.
+    /// A per-machine install under `%ProgramFiles%` is found, and the per-user
+    /// install still wins when both exist.
     #[test]
     fn windows_finds_a_per_machine_install_under_program_files() {
         let local = tempfile::tempdir().unwrap();
@@ -702,34 +644,6 @@ End of search: 6 match(es) found.\r\n";
         assert_eq!(cli_entry(&shim), None);
     }
 
-    #[test]
-    fn runtime_injection_replaces_keys_without_enabling_remote_hub() {
-        let runtime = ZCodeRuntime {
-            cli: "cli.cjs".into(),
-            node: "node.exe".into(),
-        };
-        let mut env = vec![
-            ("ZCODE_NODE".into(), "old".into()),
-            ("ZCODE_ACP_REMOTE".into(), "1".into()),
-        ];
-        runtime.apply(&mut env);
-        assert_eq!(env.iter().filter(|(key, _)| key == "ZCODE_NODE").count(), 1);
-        assert!(env.contains(&("ZCODE_ACP_REMOTE".into(), "0".into())));
-        // The bridge stays on the validated Node instead of re-executing
-        // itself under a Bun it finds, unless the agent env picked a runtime.
-        assert!(env.contains(&("ZCODE_ACP_RUNTIME".into(), "node".into())));
-        let mut chosen = vec![("ZCODE_ACP_RUNTIME".to_string(), "bun".to_string())];
-        runtime.apply(&mut chosen);
-        let runtimes: Vec<_> = chosen
-            .iter()
-            .filter(|(key, _)| key == "ZCODE_ACP_RUNTIME")
-            .collect();
-        assert_eq!(
-            runtimes,
-            vec![&("ZCODE_ACP_RUNTIME".to_string(), "bun".to_string())]
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_path_link_to_the_cli_resolves_to_its_js_entry() {
@@ -740,8 +654,8 @@ End of search: 6 match(es) found.\r\n";
         std::fs::create_dir_all(&bin).unwrap();
         let link = bin.join("zcode");
         std::os::unix::fs::symlink(&entry, &link).unwrap();
-        // The bridge runs only a JS entry with ZCODE_NODE; the link itself
-        // would run through its shebang on whichever node PATH offers.
+        // The link itself would run through its shebang, on whichever node PATH
+        // offers.
         assert_eq!(
             cli_entry(&link),
             Some(std::fs::canonicalize(&entry).unwrap())
@@ -752,40 +666,36 @@ End of search: 6 match(es) found.\r\n";
     }
 
     #[test]
-    fn bridge_launchers_lead_to_the_js_entry_node_runs() {
+    fn launchers_lead_to_the_script_node_runs() {
         let dir = tempfile::tempdir().unwrap();
-        let entry = dir
-            .path()
-            .join("global/5/node_modules/zcode-acp-server/dist/cli.js");
+        let entry = dir.path().join("global/5/node_modules/zcode/dist/cli.js");
         file(&entry);
         // pnpm's Unix launcher: running it under Node would be a syntax error.
-        let sh = dir.path().join("zcode-acp-server");
+        let sh = dir.path().join("zcode");
         std::fs::write(
             &sh,
             "#!/bin/sh\nbasedir=$(dirname \"$(echo \"$0\" | sed -e 's,\\\\,/,g')\")\n\
              if [ -x \"$basedir/node\" ]; then\n  exec \"$basedir/node\"  \
-             \"$basedir/global/5/node_modules/zcode-acp-server/dist/cli.js\" \"$@\"\n\
-             else\n  exec node  \"$basedir/global/5/node_modules/zcode-acp-server/dist/cli.js\" \"$@\"\nfi\n",
+             \"$basedir/global/5/node_modules/zcode/dist/cli.js\" \"$@\"\n\
+             else\n  exec node  \"$basedir/global/5/node_modules/zcode/dist/cli.js\" \"$@\"\nfi\n",
         )
         .unwrap();
-        assert_eq!(bridge_entry(&sh), Some(entry.clone()));
+        assert_eq!(cli_entry(&sh), Some(entry.clone()));
         // pnpm's Windows launcher spells the directory `%~dp0`, npm's `%dp0%`.
-        let cmd = dir.path().join("zcode-acp-server.cmd");
+        let cmd = dir.path().join("zcode.cmd");
         std::fs::write(
             &cmd,
             "@IF EXIST \"%~dp0\\node.exe\" (\r\n  \"%~dp0\\node.exe\"  \
-             \"%~dp0\\global\\5\\node_modules\\zcode-acp-server\\dist\\cli.js\" %*\r\n)\r\n",
+             \"%~dp0\\global\\5\\node_modules\\zcode\\dist\\cli.js\" %*\r\n)\r\n",
         )
         .unwrap();
-        assert_eq!(bridge_entry(&cmd), Some(entry.clone()));
-        assert_eq!(bridge_entry(&entry), Some(entry.clone()));
-        // A native shim names no entry; Node cannot run it as the bridge.
-        let native = dir.path().join("zcode-acp-native");
+        assert_eq!(cli_entry(&cmd), Some(entry.clone()));
+        assert_eq!(cli_entry(&entry), Some(entry.clone()));
+        // A native executable names no script: it is run itself.
+        let native = dir.path().join("zcode-native");
         std::fs::write(&native, [0x7f, b'E', b'L', b'F', 0xff, 0xfe]).unwrap();
-        assert_eq!(bridge_entry(&native), None);
-        assert_eq!(bridge_entry(&dir.path().join("missing")), None);
-        // The official CLI may still be a native executable the bridge runs.
         assert_eq!(cli_entry(&native), Some(native.clone()));
+        assert_eq!(cli_entry(&dir.path().join("missing")), None);
     }
 
     #[test]
@@ -847,22 +757,6 @@ End of search: 6 match(es) found.\r\n";
             first_supported_node(vec![path_bin.join("node")], env.get("PATH")).await,
             None
         );
-    }
-
-    #[test]
-    fn initial_mode_preserves_explicit_choices_and_replaces_stale_preferences() {
-        let available = vec!["build".into(), "plan".into(), "yolo".into()];
-        assert_eq!(initial_mode(None, &BTreeMap::new(), &available), "build");
-        assert_eq!(
-            initial_mode(Some("yolo"), &BTreeMap::new(), &available),
-            "yolo"
-        );
-        assert_eq!(
-            initial_mode(Some("retired"), &BTreeMap::new(), &available),
-            "build"
-        );
-        let preferred = BTreeMap::from([("mode".into(), "plan".into())]);
-        assert_eq!(initial_mode(Some("yolo"), &preferred, &available), "plan");
     }
 
     #[test]
@@ -938,7 +832,7 @@ End of search: 6 match(es) found.\r\n";
     }
 
     #[test]
-    fn missing_official_runtime_is_distinct_from_missing_bridge() {
+    fn an_app_that_is_not_there_is_told_as_missing() {
         let dir = tempfile::tempdir().unwrap();
         let env = BTreeMap::from([
             ("LOCALAPPDATA".into(), dir.path().display().to_string()),

@@ -55,29 +55,36 @@ export const COMPOSER_HOVER_PILL =
  * the part's own margin rather than a column gap: a part with nothing in it
  * — no extension buttons — then takes no room at all). So on one line the
  * text starts 0.5rem past the "+", as the "+" stands 0.5rem in from the
- * border; open, the text keeps as far off the round corner over it as the
- * "+" keeps off the one under it (`COMPOSER_TEXT_OPEN`). The "+" is a circle
- * concentric with its corner (the corner's 1.5rem radius, inside the border,
- * is the "+"'s 1rem one and the 0.5rem round it), so it clears the curve by
- * 0.5rem all along; the text's first letter is a corner of its own, which
- * clears the curve by the same 0.5rem standing as far in from the top as
- * from the side: 1.5 − 1/√2 ≈ 0.79rem (the curve's centre is 1.5rem in each
- * way, and the letter's corner (1.5 − 0.5)rem from it along the diagonal).
- * So the text keeps 0.25rem of its own at the sides over the frame's 0.5rem
- * (its letters start right at the edge of their line), and none at the top,
- * where its 1.375rem line already keeps about that much over its letters. An open shape names only the rows it has (`composerOpenShape`):
- * an empty row would still take its 0.5rem. On one line the 1.375rem line
- * (`codeg-composer-pill`, globals.css) sits in 0.625rem of padding — a touch
- * more under it than over, where the letters' descenders hang — to stand the
- * buttons' 2rem (`COMPOSER_TEXT_LINE`). The box's ends are half the one
- * line's height: round (`COMPOSER_PILL_ROUND`).
+ * border; open, the text starts where the "+" under it is drawn, not where
+ * the button round it does — at rest only the glyph shows
+ * (`COMPOSER_TEXT_OPEN`). The glyph's stroke starts 9.5px into its button in
+ * the conversation's box (20px glyph) and 10.7px in the assistant's (16px),
+ * and a letter about a pixel into its own line, so 0.5625rem over the
+ * frame's 0.5rem lines both up to within a pixel. What the voice bar says
+ * there starts at the same place (`COMPOSER_TEXT_INSET`). The text keeps
+ * 0.25rem at its other side, and none at the top, where its 1.375rem line
+ * already keeps about that much over its letters. An open shape names only
+ * the rows it has (`composerOpenShape`): an empty row would still take its
+ * 0.5rem. On one line the 1.375rem line (`codeg-composer-pill`, globals.css)
+ * sits in 0.625rem of padding — a touch more under it than over, where the
+ * letters' descenders hang — to stand the buttons' 2rem
+ * (`COMPOSER_TEXT_LINE`). The box's ends are half the one line's height:
+ * round (`COMPOSER_PILL_ROUND`).
  */
 export const COMPOSER_FRAME_PAD = "gap-y-2 p-2"
 export const COMPOSER_CELL_GAP = "ms-2"
 export const COMPOSER_TEXT_LINE =
   "[&_.codeg-composer-scroll]:px-0 [&_.codeg-composer-scroll]:pt-[0.28125rem] [&_.codeg-composer-scroll]:pb-[0.34375rem]"
+/** How far in from the frame's padding the open box's text starts: under it,
+ *  the "+" glyph's own edge. `COMPOSER_TEXT_OPEN` has the same. */
+export const COMPOSER_TEXT_INSET = "ps-2.25"
+/** A block over the text — the pictures, a quote — starts at the same place,
+ *  its edge drawn right at its side; and 0.25rem down, as far as the text's
+ *  letters stand under the top of their line, so there is as much over the
+ *  block as between it and the letters under it. */
+export const COMPOSER_BLOCK_INSET = "ps-2.25 pt-1"
 export const COMPOSER_TEXT_OPEN =
-  "[&_.codeg-composer-scroll]:px-1 [&_.codeg-composer-scroll]:py-0"
+  "[&_.codeg-composer-scroll]:ps-2.25 [&_.codeg-composer-scroll]:pe-1 [&_.codeg-composer-scroll]:py-0"
 /** 2rem buttons, 0.5rem of padding and a 1px border: half of one line. */
 export const COMPOSER_PILL_ROUND = "rounded-[calc(var(--radius)*2.5)]"
 
@@ -239,11 +246,17 @@ interface WrapEditor {
  * `ready`: the editor has mounted (it does after the first render); not
  * ready, the box is never open for its text. `openAnyway`: the box is open
  * for something else (a picture, a quote), so it is not on its one line.
+ * `blank`: for a box whose one line has less room while it holds nothing (the
+ * settings' values beside it) — whether it is drawn that way (`drawn`), and
+ * whether it holds nothing now (`now`). What lands in it at once (a paste, a
+ * whole phrase from the input method) is then measured on the line it gets,
+ * not on the narrower one it landed on.
  */
 export function useTextWrapped(
   editorRef: RefObject<{ getEditor(): WrapEditor | null } | null>,
   ready: boolean,
-  openAnyway: boolean
+  openAnyway: boolean,
+  blank?: { drawn: boolean; now: () => boolean }
 ): boolean {
   const [wrapped, setWrapped] = useState(false)
   const line = !(ready && wrapped) && !openAnyway
@@ -251,21 +264,29 @@ export function useTextWrapped(
   // line ("+", the settings, send, the padding) — so the one line's room is
   // known while the box is open, and follows the frame's width (a phone
   // turned sideways).
-  const state = useRef({ wrapped, line, overhead: null as number | null })
+  const state = useRef({
+    wrapped,
+    line,
+    blank,
+    overhead: null as number | null,
+  })
   // Before the size observer hears of the new shape: it must read the room
   // off the one line, never off the open box's.
   useLayoutEffect(() => {
     state.current.wrapped = wrapped
     state.current.line = line
+    state.current.blank = blank
   })
   // Back on its one line from something else that held it open (a picture
   // removed, a suggestion taken): measured now, before it is painted, so a
   // text too long for the line opens it again in the same frame rather than
-  // showing on the one line for a frame first.
+  // showing on the one line for a frame first. The same once the line is drawn
+  // for the text it now holds (`blank`).
+  const drawnBlank = blank?.drawn ?? false
   const remeasure = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     if (line) remeasure.current?.()
-  }, [line])
+  }, [line, drawnBlank])
   useEffect(() => {
     if (!ready) return
     const editor = editorRef.current?.getEditor()
@@ -274,13 +295,17 @@ export function useTextWrapped(
     const frame = dom.closest<HTMLElement>("[data-composer-shape]")
     const check = () => {
       const now = state.current
-      if (editor.isEmpty) {
+      // `isEmpty` is true of blank paragraphs too, however many: only a single
+      // one is a box holding nothing, the rest are lines to open for.
+      if (editor.isEmpty && dom.childElementCount <= 1) {
         if (now.wrapped) setWrapped(false)
         return
       }
       if (!now.wrapped) {
         // Only on the one line: open for something else, its line is not
-        // the one the text has to fit on.
+        // the one the text has to fit on. Nor is one still drawn blank: it is
+        // measured again as soon as it is drawn for the text.
+        if (now.blank?.drawn && !now.blank.now()) return
         if (now.line && textWraps(dom)) setWrapped(true)
         return
       }

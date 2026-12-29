@@ -35,22 +35,31 @@ pub use codeg_protocol::acp::session_info::*;
 pub struct SessionMessageItem {
     /// `"user"` | `"assistant"` | `"system"`.
     pub role: String,
-    /// Concatenated text/thinking content of the turn, truncated to a per-turn
-    /// character budget.
+    /// The agent whose turn it is, in a session that has had several; never on
+    /// a user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Concatenated text of the turn, without its reasoning, truncated to a
+    /// per-turn character budget.
     pub text: String,
     /// Tool names invoked in this turn (deduped, first-seen order); empty when
     /// the turn ran no tools.
     pub tools: Vec<String>,
 }
 
-/// The recent-messages slice of a [`SessionInfo`], present only when the caller
-/// asked for messages (`max_messages > 0`) and the transcript parsed.
+/// The slice of a [`SessionInfo`]'s messages the caller asked for: the most
+/// recent, or those before a turn. Present only with `max_messages > 0` and
+/// when the transcript parsed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMessages {
     /// Total number of turns in the session.
     pub total: u32,
-    /// How many turns are included in `items` (the most recent ones).
+    /// How many turns are included in `items`.
     pub included: u32,
+    /// The number of the first of `items` among all turns, counted from 1;
+    /// asked for as `before`, the turns that precede them follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<u32>,
     /// True when older turns were dropped to fit `included` / the char budget.
     pub truncated: bool,
     pub items: Vec<SessionMessageItem>,
@@ -129,9 +138,10 @@ impl SessionInfo {
 pub trait SessionInfoAccess: Send + Sync {
     /// Resolve `session_id` (codeg's internal conversation PK) into a
     /// [`SessionInfo`]. When `max_messages > 0`, include up to that many of the
-    /// most recent compacted turns (capped at [`MAX_SESSION_MESSAGES`]). A
-    /// missing / deleted id yields [`SessionInfo::not_found`].
-    async fn resolve(&self, session_id: i32, max_messages: u32) -> SessionInfo;
+    /// most recent compacted turns (capped at [`MAX_SESSION_MESSAGES`]), or of
+    /// those before turn `before`. A missing / deleted id yields
+    /// [`SessionInfo::not_found`].
+    async fn resolve(&self, session_id: i32, max_messages: u32, before: Option<u32>) -> SessionInfo;
 }
 
 /// The hot-swappable feature config read at MCP injection time. Kept tiny and

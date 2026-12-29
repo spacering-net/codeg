@@ -93,6 +93,12 @@ pub(crate) fn is_launcher(url: &url::Url) -> bool {
     )
 }
 
+// Voice input: wry lets a page have the microphone without asking a second
+// time (the system asks once), which is right here and needs no permission
+// handler. The page is always the launcher or one of the listeners'
+// (`stays_in_app`), and a frame of another or an opaque origin in it (an
+// HTML preview, an extension's page) gets it only from an `allow` attribute,
+// which none has.
 fn create_main_window(app: &tauri::AppHandle, state: MobileState) -> tauri::Result<()> {
     let opener = app.clone();
     // Without a port of the app's own, the pages ask it on their computer's.
@@ -207,6 +213,11 @@ pub fn run() {
                 event: tauri::WindowEvent::Suspended,
                 ..
             } => state.suspend(),
+            #[cfg(target_os = "ios")]
+            RunEvent::WindowEvent {
+                event: tauri::WindowEvent::Focused(true),
+                ..
+            } => state.in_front(),
             // A Universal Link the app was opened with (a running app's
             // scene, or the app's delegate); one opening a scene that is
             // starting comes through the app's plugin (`app_link::listen`).

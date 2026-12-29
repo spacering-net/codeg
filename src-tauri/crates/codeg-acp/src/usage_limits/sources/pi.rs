@@ -1,10 +1,7 @@
 //! Pi's subscription logins: the `anthropic` and `openai-codex` entries of its
-//! `auth.json` with `type: "oauth"` (paseo `claude-usage-source/server/
-//! stores.ts` `readHarness`, `codex-usage-source/server/stores.ts`
-//! `readHarness`), read with the same queries as Claude Code's and Codex's
-//! own logins: Claude's OAuth usage endpoint and the ChatGPT backend's
-//! `wham/usage` (paseo `claude-usage-source/server/usage.ts` `fetchUsage`,
-//! `codex-usage-source/server/usage.ts` `fetchUsage`).
+//! `auth.json` with `type: "oauth"`, read with the same queries as Claude
+//! Code's and Codex's own logins: Claude's OAuth usage endpoint and the
+//! ChatGPT backend's `wham/usage`.
 //!
 //! One `auth.json` is one report (plan §5.2: never merged with Claude Code's
 //! or Codex's cards). It may hold both logins; then both are read and their
@@ -59,8 +56,8 @@ impl PiLocation {
 
 /// Whether a Pi launched with `env` cannot be measured. Pi takes a login in
 /// `auth.json` over any provider key in the env (`AuthStorage.getApiKey`:
-/// runtime override, then `auth.json`, then env), and no peer has an env rule
-/// for it. A bound codeg model provider is decided before this.
+/// runtime override, then `auth.json`, then env), so no variable rules one
+/// out. A bound codeg model provider is decided before this.
 pub fn not_subscription(_env: &EffectiveEnv) -> Option<NotApplicable> {
     None
 }

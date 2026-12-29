@@ -76,6 +76,7 @@ impl codeg_lib::acp::session_info::SessionInfoAccess for NoSessionInfo {
         &self,
         session_id: i32,
         _max_messages: u32,
+        _before: Option<u32>,
     ) -> codeg_lib::acp::session_info::SessionInfo {
         codeg_lib::acp::session_info::SessionInfo::not_found(session_id)
     }

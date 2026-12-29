@@ -38,6 +38,7 @@
   "pair.body": "电脑上会用这个名字显示这台设备，之后可以随时在电脑上移除。",
   "pair.deviceName": "设备名称",
   "pair.submit": "连接",
+  "pair.openInApp": "在 Codeg App 中打开",
   "connecting.title": "正在连接",
   "opening.title": "正在打开 Codeg",
   "opening.loaded": "已从电脑加载 {size}",

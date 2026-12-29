@@ -44,6 +44,11 @@
 # (and may use `codeg-base`) and reaches no other codeg crate, no web
 # server, no database and no tauri.
 #
+# The speech engine (`apps/codeg-speech`) is a process of its own so that its
+# C++ library is never part of codeg: it reaches `codeg-protocol` and no other
+# codeg crate, with its engine feature on as releases build it, and neither
+# the desktop nor the server build contains `transcribe-cpp`.
+#
 # Checks the normal and build dependencies (not dev-dependencies, but for who
 # may use the gateway) of every target platform, so a macOS- or Windows-only edge is caught on Linux too.
 # Only resolves the graph: nothing is compiled.
@@ -59,7 +64,7 @@ mid='codeg(-core|-acp|-work|-harness|-personal-agent)? v'
 forbidden="^($mid|tauri|wry v|axum|sea-orm)"
 forbidden_with_sea_orm="^($mid|tauri|wry v|axum)"
 # Every codeg crate other than the relay's own two.
-other_codeg='codeg(-(base|protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|push))? v'
+other_codeg='codeg(-(base|protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|speech|push))? v'
 
 status=0
 
@@ -85,10 +90,25 @@ for pkg in codeg-db-schema codeg-history; do
   check "$pkg" "$forbidden_with_sea_orm"
 done
 
+# The speech engine, with its engine: `codeg-protocol` alone of codeg's.
+speech_tree="$(cargo tree --locked -p codeg-speech --features engine -e normal,build --target all --prefix none)"
+speech_hits="$(grep -E '^(codeg|tauri|wry v|axum|sea-orm)' <<<"$speech_tree" | grep -Ev '^codeg-(speech|protocol) v' | sort -u || true)"
+if [ -n "$speech_hits" ]; then
+  echo "::error::codeg-speech depends on crates it must not reach (see the workspace section of CLAUDE.md):"
+  echo "$speech_hits"
+  status=1
+elif ! grep -q '^transcribe-cpp v' <<<"$speech_tree"; then
+  # Then the checks below that nothing else contains it prove nothing.
+  echo "::error::codeg-speech no longer builds on transcribe-cpp; update this script"
+  status=1
+else
+  echo "codeg-speech: ok"
+fi
+
 # The relay and its protocol crate.
 check codeg-relay-proto "^($other_codeg|tauri|wry v|axum|sea-orm|tokio)"
 check codeg-relay "^($other_codeg|tauri|wry v|sea-orm)"
-check codeg-relay-client "^(codeg(-(protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|relay|push))? v|tauri|wry v|axum|sea-orm)"
+check codeg-relay-client "^(codeg(-(protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|speech|relay|push))? v|tauri|wry v|axum|sea-orm)"
 
 # The push gateway: no codeg package but itself (its own line starts the
 # tree), no tauri, no database.
@@ -118,11 +138,11 @@ else
 fi
 
 # The desktop build (default features) contains neither the gateway nor the
-# phone's core; the server build is checked with its tauri check below.
+# phone's core, nor the speech engine; the server build is checked with its tauri check below.
 desktop_tree="$(cargo tree --locked -p codeg -e normal,build --target all --prefix none)"
-desktop_hits="$(grep -E '^codeg-(push|mobile-core) v' <<<"$desktop_tree" | sort -u || true)"
+desktop_hits="$(grep -E '^(codeg-(push|mobile-core|speech) v|transcribe-cpp)' <<<"$desktop_tree" | sort -u || true)"
 if [ -n "$desktop_hits" ]; then
-  echo "::error::the desktop build (codeg) contains test-only packages:"
+  echo "::error::the desktop build (codeg) contains test-only packages or the speech engine:"
   echo "$desktop_hits"
   status=1
 else
@@ -134,7 +154,7 @@ fi
 # crates cell tests it) reach no codeg crate but the relay's device side
 # (`codeg-relay-client`, `codeg-relay-proto`): the app shows each computer's
 # own page and never links the computer's code (nor the relay server's).
-mobile_other_codeg='codeg(-(base|protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|relay|push))? v'
+mobile_other_codeg='codeg(-(base|protocol|db-schema|history|macros|extension|core|acp|work|harness|personal-agent|mcp|cli|computer-helper|speech|relay|push))? v'
 check codeg-mobile-core "^($mobile_other_codeg|tauri|wry v|axum|sea-orm)"
 check codeg-mobile "^($mobile_other_codeg|axum|sea-orm)"
 
@@ -148,11 +168,11 @@ check codeg-harness '^codeg(-work|-personal-agent)? v'
 check codeg-personal-agent '^codeg(-harness)? v'
 
 # The server build: no tauri anywhere in it, nor the test-only push gateway
-# and phone core.
+# and phone core, nor the speech engine.
 server_tree="$(cargo tree --locked -p codeg --no-default-features --features server-bin -e normal,build --target all --prefix none)"
-tauri_hits="$(grep -E '^(tauri|wry v|codeg-push v|codeg-mobile-core v)' <<<"$server_tree" | sort -u || true)"
+tauri_hits="$(grep -E '^(tauri|wry v|codeg-(push|mobile-core|speech) v|transcribe-cpp)' <<<"$server_tree" | sort -u || true)"
 if [ -n "$tauri_hits" ]; then
-  echo "::error::the server build (codeg --no-default-features --features server-bin) contains the desktop runtime or test-only packages:"
+  echo "::error::the server build (codeg --no-default-features --features server-bin) contains the desktop runtime, test-only packages or the speech engine:"
   echo "$tauri_hits"
   status=1
 else

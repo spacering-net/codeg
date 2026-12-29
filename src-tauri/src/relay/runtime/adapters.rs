@@ -123,8 +123,8 @@ pub struct RelayProbe;
 
 #[async_trait]
 impl OwnRelayProbe for RelayProbe {
-    async fn probe(&self, origin: &str, key: &str) -> Result<(), OwnRelayProblem> {
-        probe_own_relay(origin, key).await.map(|_| ())
+    async fn probe(&self, origin: &str, key: &str, use_proxy: bool) -> Result<(), OwnRelayProblem> {
+        probe_own_relay(origin, key, use_proxy).await.map(|_| ())
     }
 }
 
@@ -292,8 +292,13 @@ impl RegionsPort for SrnRegions {
         SrnRegions::refresh(self, trigger, selected).await
     }
 
-    async fn measure_latency(&self, reuse_within: Duration, on_each: &(dyn Fn() + Send + Sync)) {
-        SrnRegions::measure_latency(self, reuse_within, on_each).await
+    async fn measure_latency(
+        &self,
+        reuse_within: Duration,
+        use_proxy: bool,
+        on_each: &(dyn Fn() + Send + Sync),
+    ) {
+        SrnRegions::measure_latency(self, reuse_within, use_proxy, on_each).await
     }
 }
 

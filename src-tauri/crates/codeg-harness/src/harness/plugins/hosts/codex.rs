@@ -15,15 +15,12 @@
 //! copy of its own, `$CODEX_HOME/plugins/cache/codeg-harness/<name>/<version>/`
 //! (`<version>` from the manifest; `local` without one).
 //!
-//! **Which Codex.** Codeg's sessions run the codex-acp wrapper, which runs
-//! the `@openai/codex` it bundles (P3 step 0), so the commands go through it
-//! — `codex-acp cli plugin …`, the wrapper resolved the way a session's
-//! launch resolves it — and its version is that codex package's, read from
-//! disk (`codex-acp cli --version` prints the wrapper's own). When the
-//! agent's `CODEX_PATH` names another codex for the wrapper to run, or the
-//! package cannot be found, the version is asked: `codex-acp cli -V`.
-//! Without the wrapper, the user's own `codex` (`--version`). A plugin
-//! installed by either loads in the other's sessions.
+//! **Which Codex.** The `codex` a session of the agent's default account
+//! runs (the user's copy or Codeg's own, as its settings pick), so the
+//! version judged here is the one that loads the plugin. It is the one
+//! detection read from it, else it is asked with `--version`. The accounts
+//! that share the default account's home (Codex shadow homes link its
+//! `config.toml` and `plugins`) have the plugin too.
 //!
 //! **Commands and files** (P3 step 5, measured with codex 0.166.0 and
 //! 0.149.1; every one safe to repeat):
@@ -70,7 +67,6 @@ use serde_json::{json, Value};
 use toml_edit::{Document, Item, TableLike};
 
 use crate::acp::codex_catalog_commit::{self, LockedHome};
-use crate::acp::codex_runtime;
 use crate::commands::mcp_engine::fsio;
 use crate::harness::mcp::model::Reason;
 use crate::harness::skills::package::safe_path;
@@ -81,13 +77,13 @@ use super::super::switches::AdapterSwitches;
 pub use super::shared::MARKETPLACE;
 use super::shared::{
     cli_of, command_cwd, env_dir, files_error, manifest_name, plugin_key, read_manifest,
-    relative_source, remove_path, revision_dir, root_arg, same_dir, source_text, system_programs,
-    Layout, Marketplace, MANIFEST_BYTES,
+    relative_source, remove_path, revision_dir, root_arg, same_dir, source_text, Layout, Locate,
+    Marketplace, MANIFEST_BYTES,
 };
 use super::{
-    codes, failure, printed_version, trimmed, Answered, CliVia, Detect, Exchange, HookStatus,
+    codes, failure, os_args, printed_version, trimmed, Answered, Detect, Exchange, HookStatus,
     HookTrust, HookTrustState, HostAdapter, HostCli, HostCx, HostEnv, HostId, HostPlugin,
-    HostRunner, HostVerify, ProcessRunner, RunError, COMMAND_TIMEOUT,
+    HostRunner, HostVerify, ProcessRunner, RunError, COMMAND_TIMEOUT, VERSION_TIMEOUT,
 };
 
 const LAYOUT: Layout = Layout::Codex;
@@ -105,25 +101,11 @@ const OFF_DIR: &str = ".codex-off";
 /// The cache folder of a plugin whose manifest has no version.
 const UNVERSIONED: &str = "local";
 const HOME_VAR: &str = "CODEX_HOME";
-/// Set, it names the codex the wrapper runs instead of its bundled one.
-const PATH_VAR: &str = "CODEX_PATH";
 const CONFIG_FILE: &str = "config.toml";
 /// How long the app-server may take to say what it trusts.
 pub const TRUST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The `hooks/list` request's id.
 const HOOKS_LIST_ID: u64 = 2;
-
-/// Where the wrapper and the native CLI are found.
-#[derive(Debug, Clone)]
-enum Locate {
-    /// As a session's launch finds them.
-    System,
-    #[cfg(all(test, unix))]
-    Fixed {
-        wrapper: Option<PathBuf>,
-        native: Option<PathBuf>,
-    },
-}
 
 pub struct CodexAdapter {
     runner: Arc<dyn HostRunner>,
@@ -142,25 +124,30 @@ impl CodexAdapter {
     pub fn new() -> Self {
         Self {
             runner: Arc::new(ProcessRunner),
-            locate: Locate::System,
+            locate: Locate::Session(AgentType::Codex),
             timeout: COMMAND_TIMEOUT,
             trust_timeout: TRUST_TIMEOUT,
         }
     }
 
-    /// With `runner` and these programs: for tests.
+    /// With `runner` and this `codex`: for tests.
     #[cfg(all(test, unix))]
-    pub fn sandboxed(
-        runner: Arc<dyn HostRunner>,
-        wrapper: Option<PathBuf>,
-        native: Option<PathBuf>,
-    ) -> Self {
+    pub fn sandboxed(runner: Arc<dyn HostRunner>, program: Option<PathBuf>) -> Self {
         Self {
             runner,
-            locate: Locate::Fixed { wrapper, native },
+            locate: Locate::Fixed(program, None),
             timeout: Duration::from_secs(20),
             trust_timeout: Duration::from_secs(20),
         }
+    }
+
+    /// As if detection had read `version` from the program.
+    #[cfg(all(test, unix))]
+    pub fn knowing(mut self, version: &str) -> Self {
+        if let Locate::Fixed(_, known) = &mut self.locate {
+            *known = Version::parse(version).ok();
+        }
+        self
     }
 
     #[cfg(all(test, unix))]
@@ -170,52 +157,33 @@ impl CodexAdapter {
         self
     }
 
-    /// The wrapper Codeg's sessions run, and the user's own `codex`.
-    async fn programs(&self) -> (Option<PathBuf>, Option<PathBuf>) {
-        match &self.locate {
-            Locate::System => system_programs(AgentType::Codex).await,
-            #[cfg(all(test, unix))]
-            Locate::Fixed { wrapper, native } => (wrapper.clone(), native.clone()),
-        }
-    }
-
-    /// The version of the codex `cli` runs.
+    /// The version `cli` prints.
     async fn version_of(&self, cli: &HostCli, env: &HostEnv) -> Result<Version, String> {
-        if cli.via == CliVia::Wrapper && env.var(PATH_VAR).is_none() {
-            let wrapper = cli.program.clone();
-            if let Ok(Some(version)) = tokio::task::spawn_blocking(move || {
-                codex_runtime::bundled_codex_version(&wrapper)
-                    .and_then(|version| Version::parse(version.trim()).ok())
-            })
-            .await
-            {
-                return Ok(version);
-            }
-        }
-        // `--version` anywhere makes the wrapper print its own version; `-V`
-        // goes through to the codex it runs.
-        let flag = match cli.via {
-            CliVia::Wrapper => "-V",
-            CliVia::Native => "--version",
-        };
         // Any folder that is there: nothing is resolved against it.
         let cwd = if env.home.is_dir() {
             env.home.clone()
         } else {
             std::env::temp_dir()
         };
+        let timeout = self.timeout.min(VERSION_TIMEOUT);
         let outcome = self
             .runner
-            .run(&cli.program, &cli.args(&[flag]), env, &cwd, self.timeout)
+            .run(
+                &cli.program,
+                &os_args(&["--version"]),
+                env,
+                &cwd,
+                timeout,
+            )
             .await;
-        if let Some(reason) = failure(flag, self.timeout, &outcome) {
+        if let Some(reason) = failure("--version", timeout, &outcome) {
             return Err(reason.detail.unwrap_or(reason.code));
         }
         outcome
             .ok()
             .as_ref()
             .and_then(printed_version)
-            .ok_or_else(|| format!("{flag} printed no version"))
+            .ok_or_else(|| "--version printed no version".to_string())
     }
 
     /// One command, its failure as a reason. Run from the store's folder.
@@ -229,7 +197,7 @@ impl CodexAdapter {
         let cwd = command_cwd(cx)?;
         let outcome = self
             .runner
-            .run(&cli.program, &cli.args(args), cx.env, &cwd, self.timeout)
+            .run(&cli.program, &os_args(args), cx.env, &cwd, self.timeout)
             .await;
         match failure(command, self.timeout, &outcome) {
             Some(reason) => Err(reason),
@@ -272,23 +240,13 @@ impl HostAdapter for CodexAdapter {
     }
 
     async fn detect(&self, env: &HostEnv, switches: &AdapterSwitches) -> Detect {
-        let (wrapper, native) = self.programs().await;
-        let cli = match (wrapper, native) {
-            (Some(program), _) => Some(HostCli {
-                program,
-                prefix: vec!["cli".to_string()],
-                via: CliVia::Wrapper,
-            }),
-            (None, Some(program)) => Some(HostCli {
-                program,
-                prefix: Vec::new(),
-                via: CliVia::Native,
-            }),
-            (None, None) => None,
-        };
-        let version = match &cli {
-            Some(cli) => self.version_of(cli, env).await,
-            None => Err("not installed".to_string()),
+        let (cli, version) = match self.locate.find().await {
+            Some((cli, Some(version))) => (Some(cli), Ok(version)),
+            Some((cli, None)) => {
+                let version = self.version_of(&cli, env).await;
+                (Some(cli), version)
+            }
+            None => (None, Err("not installed".to_string())),
         };
         let mut detect = Detect::judge(HostId::Codex, cli, version, switches);
         if let (true, Err(reason)) = (detect.supported, codex_home_of(env)) {
@@ -633,7 +591,7 @@ impl CodexAdapter {
             .runner
             .converse(
                 &cli.program,
-                &cli.args(&["app-server"]),
+                &os_args(&["app-server"]),
                 cx.env,
                 &cwd,
                 self.trust_timeout,

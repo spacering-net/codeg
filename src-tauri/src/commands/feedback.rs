@@ -150,25 +150,21 @@ pub async fn set_feedback_settings(
 /// prompt), `denied` when an extension refused it. Rejections the frontend
 /// recognizes: `FeedbackDisabled` (this session has no feedback tool),
 /// `InvalidFeedback` (empty/oversized).
+///
+/// `request_id` (optional) is the caller's own for this note: submitted again
+/// under it, the answer is what became of the first one.
 #[cfg(feature = "tauri-runtime")]
 #[tauri::command]
 pub async fn submit_session_feedback(
     connection_id: String,
     text: String,
     blocks: Option<Vec<crate::acp::types::PromptInputBlock>>,
+    request_id: Option<String>,
     manager: tauri::State<'_, crate::acp::manager::ConnectionManager>,
 ) -> Result<crate::acp::feedback::FeedbackSubmitOutcome, crate::acp::error::AcpError> {
-    let outcome = manager
-        .submit_feedback(&connection_id, text, blocks)
-        .await?;
-    if matches!(
-        outcome,
-        crate::acp::feedback::FeedbackSubmitOutcome::Submitted { .. }
-    ) {
-        // A person steering a dispatched conversation has taken it over.
-        crate::personal_agent::note_owner_prompt(&connection_id, None);
-    }
-    Ok(outcome)
+    manager
+        .submit_feedback_for_client(&connection_id, text, blocks, request_id)
+        .await
 }
 
 /// Exchange an unread feedback note for a one-shot prompt handle, to resend

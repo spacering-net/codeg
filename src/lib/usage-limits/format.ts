@@ -33,8 +33,8 @@ export function maxUsed(report: UsageReport): number {
 
 /**
  * Cards in reading order: reports with current figures first, the most
- * strained window first; then the ones not read yet; failures last (paseo,
- * prototype ⑤).
+ * strained window first; then the ones not read yet; failures last
+ * (prototype ⑤).
  */
 export function sortReports(reports: readonly UsageReport[]): UsageReport[] {
   const rank = (report: UsageReport) =>
@@ -105,7 +105,7 @@ export function headlineWindows(
 export type UsageTone = "ok" | "warn" | "danger"
 
 /** Coloured by what is used, whichever way it is read: ≥70% amber, ≥90%
- *  red (paseo's thresholds). */
+ *  red. */
 export function usageTone(usedPercent: number): UsageTone {
   if (usedPercent >= 90) return "danger"
   if (usedPercent >= 70) return "warn"

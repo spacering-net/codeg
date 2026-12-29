@@ -43,6 +43,7 @@ import type {
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
+import { useMatterError } from "./matter-text"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import { CardActions } from "./ignored-actions"
@@ -318,6 +319,7 @@ function FeedbackList({ items }: { items: PrFeedbackShown[] }) {
 
 export function PrCard({ item }: { item: NoticeItem }) {
   const t = useTranslations("PersonalAgent.pr")
+  const errorText = useMatterError()
   const botId = useBotId()
   const { readOnly } = usePageScope()
   const row = item.row
@@ -362,7 +364,7 @@ export function PrCard({ item }: { item: NoticeItem }) {
     try {
       await personalAgentNoticeAct(noticeId, a, botId)
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      setFailed(errorText(e))
     } finally {
       setBusy(null)
     }

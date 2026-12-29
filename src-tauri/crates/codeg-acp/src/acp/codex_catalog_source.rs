@@ -2,12 +2,9 @@
 //!
 //! Because `model_catalog_json` is a whole-table replace, codeg must reproduce
 //! codex's own catalog inside the generated file — so it has to match the codex
-//! codeg **actually launches**. That codex is the one **nested** under the
-//! codex-acp a launch runs (`.../codex-acp/node_modules/@openai/codex`), NOT
-//! the `codex` on PATH (often an unrelated standalone install of a different
-//! version, and the version that gets hoisted to the top-level `node_modules`).
-//! [`crate::acp::codex_runtime`] resolves it from the launch's own codex-acp
-//! command.
+//! codeg **actually launches**, which [`crate::acp::codex_runtime`] resolves
+//! (the user's copy or Codeg's own, whichever the settings pick), not just any
+//! `codex` on PATH.
 //!
 //! We run `codex debug models --bundled` and cache the JSON on disk with a
 //! live → cache → bundled-snapshot fallback chain, mirroring
@@ -89,12 +86,11 @@ fn write_cache(models: &[Value], version: &str) {
     }
 }
 
-/// Run the launch's nested codex `debug models --bundled` and return its
-/// `models`.
+/// Run the launch's codex `debug models --bundled` and return its `models`.
 async fn fetch_live() -> Option<(Vec<Value>, String)> {
     let runtime = crate::acp::codex_runtime::current().await;
-    let codex_js = runtime.codex_js.as_deref()?;
-    let output = crate::acp::codex_runtime::bundled_catalog_output(codex_js).await?;
+    let program = runtime.program.as_deref()?;
+    let output = crate::acp::codex_runtime::bundled_catalog_output(program).await?;
     let models = parse_models(&output)?;
     (!models.is_empty()).then_some((models, runtime.version))
 }
@@ -121,7 +117,7 @@ pub async fn runtime_catalog(force_refresh: bool) -> Vec<Value> {
 /// `None` when no live catalog could be produced — unlike [`runtime_catalog`]
 /// this never falls back, so a caller about to rewrite files from the result
 /// can tell a real refresh from a stale cache or the compiled-in snapshot.
-pub async fn refresh_live_catalog() -> Option<Vec<Value>> {
+async fn refresh_live_catalog() -> Option<Vec<Value>> {
     let (models, version) = fetch_live().await?;
     write_cache(&models, &version);
     Some(models)
@@ -139,8 +135,8 @@ pub async fn catalog_for_runtime(
             return Some(models);
         }
     }
-    let codex_js = runtime.codex_js.as_deref()?;
-    let output = crate::acp::codex_runtime::bundled_catalog_output(codex_js).await?;
+    let program = runtime.program.as_deref()?;
+    let output = crate::acp::codex_runtime::bundled_catalog_output(program).await?;
     let models = parse_models(&output).filter(|m| !m.is_empty())?;
     if runtime.confirmed {
         write_cache(&models, &runtime.version);

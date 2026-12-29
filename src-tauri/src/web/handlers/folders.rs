@@ -46,15 +46,14 @@ pub struct AddFolderParams {
     pub path: String,
 }
 
-/// Add the folder to the workspace (upsert + set is_open=true) and return its full detail.
-/// Previously this spawned a new window; the new single-window workspace model
-/// simply returns the folder info so the client can update its local state.
+/// Add the folder to the workspace (upsert + set is_open=true), broadcast
+/// `folder://changed` so peer clients converge, and return its full detail.
 pub async fn open_folder(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AddFolderParams>,
 ) -> Result<Json<FolderDetail>, AppCommandError> {
     Ok(Json(
-        folder_commands::open_folder_core(&state.db, params.path).await?,
+        folder_commands::open_folder_core(&state.emitter, &state.db, params.path).await?,
     ))
 }
 
@@ -81,6 +80,7 @@ pub async fn open_worktree_folder(
 ) -> Result<Json<FolderDetail>, AppCommandError> {
     Ok(Json(
         folder_commands::open_worktree_folder_core(
+            &state.emitter,
             &state.db,
             params.path,
             params.source_folder_id,
@@ -144,7 +144,8 @@ pub async fn open_folder_by_id(
     Json(params): Json<FolderIdParams>,
 ) -> Result<Json<FolderDetail>, AppCommandError> {
     Ok(Json(
-        folder_commands::open_folder_by_id_core(&state.db, params.folder_id).await?,
+        folder_commands::open_folder_by_id_core(&state.emitter, &state.db, params.folder_id)
+            .await?,
     ))
 }
 
@@ -326,6 +327,31 @@ pub async fn update_folder_default_agent(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FolderSetSourceLimitsParams {
+    pub folder_id: i32,
+    pub kind: AgentType,
+    /// Empty = no limit.
+    pub ids: Vec<codeg_protocol::agent::AgentInstanceId>,
+}
+
+pub async fn folder_set_source_limits(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<FolderSetSourceLimitsParams>,
+) -> Result<Json<FolderDetail>, AppCommandError> {
+    Ok(Json(
+        folder_commands::folder_set_source_limits_core(
+            &state.emitter,
+            &state.db,
+            params.folder_id,
+            params.kind,
+            params.ids,
+        )
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PathParams {
     pub path: String,
 }
@@ -463,6 +489,7 @@ pub async fn prepare_workspace_file_search(
 pub struct OpenSettingsWindowParams {
     pub section: Option<String>,
     pub agent_type: Option<String>,
+    pub source: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -488,11 +515,30 @@ fn resolve_web_settings_route(section: Option<&str>) -> &'static str {
         Some("collaboration") => "settings/collaboration",
         Some("browser") => "settings/browser",
         Some("computer-use") => "settings/computer-use",
+        Some("voice") => "settings/voice",
         Some("version-control") => "settings/version-control",
         Some("shortcuts") => "settings/shortcuts",
         Some("system") => "settings/system",
         Some("remote-access") => "settings/remote-access",
         _ => "settings/appearance",
+    }
+}
+
+/// Where Settings opens on the agents page, in a window and in a browser: the
+/// agent, and one of its connections. Without an agent there is no connection
+/// to open.
+pub(crate) fn agents_settings_path(
+    route: &str,
+    agent_type: Option<&str>,
+    source: Option<&str>,
+) -> String {
+    let Some(agent) = agent_type.map(str::trim).filter(|agent| !agent.is_empty()) else {
+        return route.to_string();
+    };
+    let path = format!("{route}?agent={}", urlencoding::encode(agent));
+    match source.map(str::trim).filter(|source| !source.is_empty()) {
+        Some(source) => format!("{path}&source={}", urlencoding::encode(source)),
+        None => path,
     }
 }
 
@@ -503,26 +549,19 @@ pub async fn open_settings_window(
 ) -> Result<Json<SettingsNavigationResult>, AppCommandError> {
     let route = resolve_web_settings_route(params.section.as_deref());
 
-    let path = if route == "settings/agents" {
-        if let Some(ref agent) = params.agent_type {
-            let trimmed = agent.trim();
-            if !trimmed.is_empty()
-                && trimmed
-                    .chars()
-                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
-            {
-                format!("/{route}?agent={trimmed}")
-            } else {
-                format!("/{route}")
-            }
-        } else {
-            format!("/{route}")
-        }
+    let target = if route == "settings/agents" {
+        agents_settings_path(
+            route,
+            params.agent_type.as_deref(),
+            params.source.as_deref(),
+        )
     } else {
-        format!("/{route}")
+        route.to_string()
     };
 
-    Ok(Json(SettingsNavigationResult { path }))
+    Ok(Json(SettingsNavigationResult {
+        path: format!("/{target}"),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -622,7 +661,8 @@ pub async fn add_folder_to_history(
     Json(params): Json<AddFolderParams>,
 ) -> Result<Json<FolderHistoryEntry>, AppCommandError> {
     Ok(Json(
-        folder_commands::add_folder_to_history_core(&state.db, params.path).await?,
+        folder_commands::add_folder_to_history_core(&state.emitter, &state.db, params.path)
+            .await?,
     ))
 }
 
@@ -643,7 +683,7 @@ pub async fn create_folder_directory(
 
 #[cfg(test)]
 mod settings_route_web_tests {
-    use super::resolve_web_settings_route;
+    use super::{agents_settings_path, resolve_web_settings_route};
 
     /// Every section the frontend's `SettingsSection` can send from a browser
     /// session reaches its own page.
@@ -656,6 +696,7 @@ mod settings_route_web_tests {
             "collaboration",
             "browser",
             "computer-use",
+            "voice",
             "version-control",
             "shortcuts",
             "system",
@@ -691,5 +732,30 @@ mod settings_route_web_tests {
                 "section {section} must land where an unknown section does"
             );
         }
+    }
+
+    #[test]
+    fn the_agents_page_opens_on_an_agent_and_one_of_its_connections() {
+        let path = |agent, source| agents_settings_path("settings/agents", agent, source);
+        assert_eq!(path(None, None), "settings/agents");
+        assert_eq!(path(Some("codex"), None), "settings/agents?agent=codex");
+        assert_eq!(
+            path(Some("codex"), Some("codex@work-2")),
+            "settings/agents?agent=codex&source=codex%40work-2"
+        );
+        assert_eq!(
+            path(Some("custom:goose"), None),
+            "settings/agents?agent=custom%3Agoose"
+        );
+        // Neither goes into the address as it is written.
+        assert_eq!(
+            path(Some("co dex&x=1"), None),
+            "settings/agents?agent=co%20dex%26x%3D1"
+        );
+        assert_eq!(
+            path(Some("codex"), Some("codex@a&x=1")),
+            "settings/agents?agent=codex&source=codex%40a%26x%3D1"
+        );
+        assert_eq!(path(None, Some("codex@work")), "settings/agents");
     }
 }

@@ -64,7 +64,7 @@ import { FailureNote } from "@/components/harness/skills/skill-bits"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
 import { toErrorMessage } from "@/lib/app-error"
 import { getOpenUrlOrigins, setOpenUrlOrigin } from "@/lib/extensions/api"
-import { themeContributionTokens } from "@/lib/extensions/declarative-contributions"
+import { themeContributionStyles } from "@/lib/extensions/declarative-contributions"
 import { extensionIdOf } from "@/lib/extensions/ids"
 import { useExtensionText } from "@/lib/extensions/text"
 import type {
@@ -224,10 +224,8 @@ function ContributionList({ contributes }: { contributes: Contributes }) {
   }
   for (const theme of contributes.themes ?? []) {
     // A theme may style one mode only; the other keeps Codeg's own colors.
-    // Counted as the appearance settings count it: the tokens Codeg applies.
-    const tokens = themeContributionTokens(theme)
-    const light = Object.keys(tokens.light).length > 0
-    const dark = Object.keys(tokens.dark).length > 0
+    // Counted as the appearance settings count it.
+    const { light, dark } = themeContributionStyles(theme)
     const only =
       dark && !light ? "darkOnly" : light && !dark ? "lightOnly" : null
     lines.push({

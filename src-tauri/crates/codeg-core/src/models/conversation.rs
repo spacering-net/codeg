@@ -1,6 +1,7 @@
 pub use codeg_history::models::conversation::*;
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::BackgroundTaskKind;
 use serde::{Deserialize, Serialize};
 
 use super::agent::AgentType;
@@ -17,6 +18,15 @@ use crate::db::entities::conversation::ConversationKind;
 /// apart so an engine rerun never runs a tab's unsent intent as the applied
 /// mode. `config_values` round-trips what the preference replay consumes
 /// (a select's value id; `"true"`/`"false"` for a boolean).
+///
+/// `picked_mode` is the mode the user last picked in Codeg, whatever the session
+/// went to since: while it is in that mode, that is the user's own word, and not
+/// what the agent's settings come to. `None`: nobody knows of a pick.
+///
+/// `unchosen` is what the agent's own settings came to where nobody chose: by
+/// option id, the mode under [`Self::MODE`]. It is there to show and to go by
+/// ([`Self::in_force`]) and is never replayed, so the settings decide again
+/// each time the conversation is opened.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSelection {
@@ -24,11 +34,32 @@ pub struct ConversationSelection {
     pub mode_id: Option<String>,
     #[serde(default)]
     pub composer_mode_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked_mode: Option<String>,
     #[serde(default)]
     pub config_values: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unchosen: std::collections::BTreeMap<String, String>,
 }
 
 impl ConversationSelection {
+    /// The mode's id in `unchosen`.
+    pub const MODE: &'static str = "mode";
+
+    /// All that the session ran with, whoever decided it: to show or to go by,
+    /// not to replay.
+    pub fn in_force(mut self) -> Self {
+        let chose_mode = self.mode_id.is_some() || self.config_values.contains_key(Self::MODE);
+        for (id, value) in std::mem::take(&mut self.unchosen) {
+            if id != Self::MODE {
+                self.config_values.entry(id).or_insert(value);
+            } else if !chose_mode {
+                self.mode_id = Some(value);
+            }
+        }
+        self
+    }
+
     /// Parse the stored column. Malformed JSON is treated as absent (logged):
     /// the conversation then takes the legacy one-time fallback instead of
     /// failing to connect.
@@ -46,6 +77,68 @@ impl ConversationSelection {
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
     }
+}
+
+/// One thing that runs behind a conversation once its turn has ended, stored
+/// in a JSON list on `conversation.background_work`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundWork {
+    pub kind: BackgroundTaskKind,
+    /// What it was asked to do or runs, on one line.
+    pub name: String,
+}
+
+impl BackgroundWork {
+    /// How much of it a conversation names.
+    const MAX: usize = 10;
+    const MAX_NAME_CHARS: usize = 160;
+
+    pub fn new(kind: BackgroundTaskKind, name: &str) -> Self {
+        let line = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        Self {
+            kind,
+            name: line.chars().take(Self::MAX_NAME_CHARS).collect(),
+        }
+    }
+
+    /// Whether the conversation isn't done before this ends: the agent goes on
+    /// with a sub-agent's or a workflow's result. A command or a monitor may
+    /// run for good (a dev server), so nothing waits for one.
+    pub fn is_awaited(&self) -> bool {
+        matches!(
+            self.kind,
+            BackgroundTaskKind::Agent | BackgroundTaskKind::Workflow
+        )
+    }
+
+    /// What a conversation keeps of `all`: what is awaited first.
+    pub fn listed(mut all: Vec<Self>) -> Vec<Self> {
+        all.sort_by_key(|work| !work.is_awaited());
+        all.truncate(Self::MAX);
+        all
+    }
+
+    /// Read the stored column. What can't be read is as good as nothing.
+    pub fn parse(raw: Option<&str>) -> Vec<Self> {
+        raw.and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// The column for `list`; `None` when nothing runs.
+    pub fn to_json(list: &[Self]) -> Option<String> {
+        if list.is_empty() {
+            return None;
+        }
+        serde_json::to_string(list).ok()
+    }
+}
+
+/// A conversation a quit or a crash cut off: `conversation.cut_off_at`, with
+/// what ran behind it and is lost.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CutOff {
+    pub at: DateTime<Utc>,
+    pub lost: Vec<BackgroundWork>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,6 +182,17 @@ pub struct DbConversationSummary {
     /// Mirror of `conversation.read_through_at`: the read watermark. Always
     /// serialized.
     pub read_through_at: Option<i64>,
+    /// Mirror of `conversation.cut_off_at`: codeg went away in the middle of
+    /// the latest turn, so the conversation offers to continue. Always
+    /// serialized.
+    pub cut_off_at: Option<DateTime<Utc>>,
+    /// Mirror of `conversation.turn_failed`: a `cancelled` row's turn failed;
+    /// the user didn't stop it. Always serialized.
+    pub turn_failed: bool,
+    /// Mirror of `conversation.background_work`: what still runs behind the
+    /// conversation, or what was lost if `cut_off_at` is set.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub background_work: Vec<BackgroundWork>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,6 +222,11 @@ pub struct DbConversationSummary {
     /// `codeg-cli` run started. Absent on every other row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Mirror of `conversation.agent_instance`: the account the conversation
+    /// runs on. Absent on a row that names none of `agent_type`'s, which runs
+    /// on that agent's default account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
     /// Ids of the tags on this conversation, ascending. Not stored on the row —
     /// backfilled from `conversation_tag_link` by one query over the returned
     /// set (`fill_summary_extras`), the same way `child_count` is. Omitted from
@@ -144,6 +253,15 @@ impl DbConversationSummary {
     pub fn unread(&self) -> bool {
         is_unread(self.turn_ended_at, self.read_through_at)
     }
+
+    /// Whether its last turn ended with a sub-agent or a workflow still running
+    /// behind it: not finished yet. The frontend's `waitsForBackgroundWork`
+    /// (`src/lib/background-work.ts`) is the same rule.
+    pub fn waits_for_background_work(&self) -> bool {
+        self.status == "pending_review"
+            && self.cut_off_at.is_none()
+            && self.background_work.iter().any(BackgroundWork::is_awaited)
+    }
 }
 
 /// A conversation tag as the UI sees it. `folder_id` is the scope: `None` for
@@ -167,12 +285,29 @@ pub struct ConversationBranchTag {
     pub color: String,
 }
 
+/// What one of the agents of a conversation used in it.
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentSessionStats {
+    pub agent_type: AgentType,
+    /// `None`: its sessions don't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<SessionStats>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DbConversationDetail {
     pub summary: DbConversationSummary,
     pub turns: Vec<MessageTurn>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_stats: Option<SessionStats>,
+    /// `session_stats` by agent, in the order they came in; empty while there
+    /// has been only one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agent_stats: Vec<AgentSessionStats>,
+    /// The agent of each of `turns`; empty when they are all the
+    /// conversation's own (`summary.agent_type`) and no other used anything.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub turn_agents: Vec<AgentType>,
     /// See [`ConversationDetail::transcript_watermark`] — threaded through from
     /// the parser detail on the DB-backed fetch path.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -199,11 +334,8 @@ pub struct DbConversationDetail {
     /// its send-time history baseline between global and window coordinates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assistant_turns_before_offset: Option<usize>,
-    /// User turns in `full[0..turns_offset)`. The message navigator counts
-    /// and numbers every message of the conversation, including the ones
-    /// above the loaded window; this is what it adds to the window's own.
-    /// Absent from servers that predate it (and from legacy full responses),
-    /// which also tells the client the outline endpoint isn't there.
+    /// User turns in `full[0..turns_offset)`: the messages above the window.
+    /// Absent from legacy full responses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_turns_before_offset: Option<usize>,
     /// Structural fingerprint of `full[0..turns_offset)` (see
@@ -217,46 +349,11 @@ pub struct DbConversationDetail {
     /// bound (i.e. its persisted twin is provably inside the window).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uncovered_prefix_max_ts: Option<DateTime<Utc>>,
-}
-
-/// One page of older history for the reverse-infinite-scroll path:
-/// `full[turns_offset .. turns_offset + turns.len())`, ending just before the
-/// `beforeIndex` the client asked for. Light-path response — no summary, no
-/// stats, no live correlation.
-#[derive(Debug, Clone, Serialize)]
-pub struct ConversationTurnsPage {
-    pub turns: Vec<MessageTurn>,
-    pub turns_offset: usize,
-    pub turns_total: usize,
-    pub assistant_turns_before_offset: usize,
-    /// User turns in `full[0..turns_offset)` — the window's new
-    /// `user_turns_before_offset` after a successful prepend.
-    pub user_turns_before_offset: usize,
-    /// Fingerprint of `full[0..turns_offset)` — adopted by the client as its
-    /// new window fingerprint after a successful prepend.
-    pub prefix_hash: String,
-    /// Fingerprint of `full[0..min(beforeIndex, total))` — the seam proof:
-    /// must equal the client's current window fingerprint or the page cannot
-    /// legally join the already-loaded window (the prefix was rewritten
-    /// between requests).
-    pub prefix_hash_before_index: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uncovered_prefix_max_ts: Option<DateTime<Utc>>,
-}
-
-/// The message navigator's view of the history ABOVE the loaded window:
-/// `full[0..min(beforeIndex, total))`, one entry per turn (so `turns[i]` is
-/// global turn `i`), each reduced to what the navigator reads — see
-/// `commands::turn_window::nav_outline_turns` for exactly what survives.
-/// Every turn keeps its id, role and timestamp, so the client can fingerprint
-/// any prefix of it and check it against its window before using it.
-#[derive(Debug, Clone, Serialize)]
-pub struct ConversationOutline {
-    pub turns: Vec<MessageTurn>,
-    pub turns_total: usize,
-    /// Fingerprint of `full[0..turns.len())` — equal to the client's window
-    /// fingerprint when the outline was cut at the window start.
-    pub prefix_hash: String,
+    /// Part of the history could not be read (a session's file is gone, its
+    /// account's folder can't be found): `turns` and `session_stats` are what
+    /// could. A caller that stores what it reads keeps what it had.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -410,6 +507,70 @@ pub struct ImportSelectedResult {
     pub folders: Vec<ImportFolderOutcome>,
     /// Human-readable per-folder failure messages, capped by the command.
     pub errors: Vec<String>,
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::ConversationSelection;
+
+    fn selection(stored: &str) -> ConversationSelection {
+        ConversationSelection::parse(Some(stored)).expect("a selection")
+    }
+
+    #[test]
+    fn what_nobody_chose_counts_where_nothing_was_chosen() {
+        let stored = concat!(
+            r#"{"modeId":null,"composerModeId":null,"configValues":{"model":"a"},"#,
+            r#""unchosen":{"effort":"low","mode":"auto","model":"b"}}"#
+        );
+        let left = selection(stored);
+        assert_eq!(left.to_json(), stored);
+        assert_eq!(left.mode_id, None);
+        let ran = left.in_force();
+        assert_eq!(ran.mode_id.as_deref(), Some("auto"));
+        assert_eq!(ran.config_values["effort"], "low");
+        assert_eq!(ran.config_values["model"], "a");
+        assert!(ran.unchosen.is_empty());
+
+        // A mode chosen since, however it is kept.
+        for chosen in [r#""modeId":"plan""#, r#""configValues":{"mode":"plan"}"#] {
+            let stored = format!(r#"{{{chosen},"unchosen":{{"mode":"auto"}}}}"#);
+            let ran = selection(&stored).in_force();
+            let mode = ran.mode_id.as_ref().or(ran.config_values.get("mode"));
+            assert_eq!(mode.map(String::as_str), Some("plan"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod background_work_tests {
+    use super::*;
+
+    #[test]
+    fn a_list_reads_back_and_names_fit_a_line() {
+        let work = BackgroundWork::new(BackgroundTaskKind::Shell, " pnpm\n   dev ");
+        assert_eq!(work.name, "pnpm dev");
+        let long = BackgroundWork::new(BackgroundTaskKind::Agent, &"é".repeat(500));
+        assert_eq!(long.name.chars().count(), BackgroundWork::MAX_NAME_CHARS);
+
+        let json = BackgroundWork::to_json(std::slice::from_ref(&work)).expect("a list");
+        assert_eq!(json, r#"[{"kind":"shell","name":"pnpm dev"}]"#);
+        assert_eq!(BackgroundWork::parse(Some(&json)), [work]);
+        assert_eq!(BackgroundWork::to_json(&[]), None);
+        assert!(BackgroundWork::parse(None).is_empty());
+        assert!(BackgroundWork::parse(Some("{")).is_empty());
+    }
+
+    #[test]
+    fn what_is_awaited_is_kept_first() {
+        let shell = BackgroundWork::new(BackgroundTaskKind::Shell, "pnpm dev");
+        let agent = BackgroundWork::new(BackgroundTaskKind::Agent, "Review");
+        let mut all = vec![shell; BackgroundWork::MAX];
+        all.push(agent.clone());
+        let listed = BackgroundWork::listed(all);
+        assert_eq!(listed.len(), BackgroundWork::MAX);
+        assert_eq!(listed[0], agent);
+    }
 }
 
 #[cfg(test)]

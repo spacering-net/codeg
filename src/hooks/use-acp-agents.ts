@@ -6,7 +6,7 @@ import { acpListAgents } from "@/lib/api"
 import { setCustomAgentDisplay } from "@/lib/custom-agents"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import type { UnsubscribeFn } from "@/lib/transport/types"
-import type { AcpAgentInfo } from "@/lib/types"
+import type { AcpAgentInfo, AgentType } from "@/lib/types"
 
 const ACP_AGENTS_UPDATED_EVENT = "app://acp-agents-updated"
 
@@ -203,6 +203,18 @@ export function useAcpAgents(): UseAcpAgentsResult {
   const fresh = useAcpAgentsStore((s) => s.fresh)
   const refresh = useAcpAgentsStore((s) => s.reload)
   return { agents, fresh, refresh }
+}
+
+/** Takes what is known of an agent without reading the registry again. */
+export function updateAcpAgent(
+  agentType: AgentType,
+  known: Partial<AcpAgentInfo>
+): void {
+  useAcpAgentsStore.setState(({ agents }) => ({
+    agents: agents.map((agent) =>
+      agent.agent_type === agentType ? { ...agent, ...known } : agent
+    ),
+  }))
 }
 
 /** Test-only: reset the shared store + module race/refcount state to a clean

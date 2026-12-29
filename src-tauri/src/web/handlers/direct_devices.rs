@@ -490,6 +490,7 @@ mod tests {
             "relay_set_srn_enabled",
             "relay_set_srn_region",
             "relay_set_srn_account_auto_approve",
+            "relay_set_use_proxy",
             "relay_add_own",
             "relay_update_own",
             "relay_start_pairing",

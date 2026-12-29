@@ -1,0 +1,957 @@
+{
+  "ThemeDecor": {
+    "type": "object",
+    "properties": {
+      "art": {
+        "type": "object",
+        "propertyNames": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "additionalProperties": {
+          "type": "string",
+          "pattern": "\\.json$",
+          "description": "A path in the package, like drawings/snow.json."
+        },
+        "maxProperties": 128,
+        "description": "Drawings by name: the package file each is in (theme-drawing.schema.json). For the paint, the particles, the cap and the new conversation page."
+      },
+      "light": {
+        "$ref": "#/$defs/ThemeDecorMode",
+        "description": "In light mode."
+      },
+      "dark": {
+        "$ref": "#/$defs/ThemeDecorMode",
+        "description": "In dark mode."
+      }
+    },
+    "description": "What a theme adds to its colors: drawings, a scene behind the workspace and a look for each kind of component. Codeg makes the CSS from it, so it holds only numbers, color literals and path data. At most 384 KiB with its drawings. A field or a part this Codeg does not know is left out, with a warning; anything it knows has to be right, or the decor is refused."
+  },
+  "ThemeDecorArt": {
+    "type": "object",
+    "properties": {
+      "box": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "description": "Width and height of the drawing's own coordinates."
+      },
+      "shapes": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorShape"
+        },
+        "description": "Drawn in order. 1 to 48."
+      }
+    },
+    "required": ["box", "shapes"],
+    "description": "A drawing."
+  },
+  "ThemeDecorCap": {
+    "type": "object",
+    "properties": {
+      "art": {
+        "type": "string",
+        "description": "A drawing of `art`."
+      },
+      "color": {
+        "$ref": "#/$defs/ThemeDecorColor",
+        "description": "The ink of the shapes that name no color."
+      },
+      "size": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": 8,
+          "maximum": 1280
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "description": "Width and height of one repetition, in pixels at 100% zoom."
+      },
+      "overlap": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 12,
+        "description": "How far it reaches down over the border, in pixels."
+      },
+      "behind": {
+        "type": "object",
+        "properties": {
+          "art": {
+            "type": "string",
+            "description": "A drawing of `art`."
+          },
+          "width": {
+            "type": "number",
+            "minimum": 8,
+            "maximum": 1280,
+            "description": "Of one repetition, in pixels at 100% zoom; it is as high as a tile."
+          }
+        },
+        "required": ["art", "width"],
+        "description": "A second row behind the first, so the two together don't look repeated."
+      },
+      "end": {
+        "type": "object",
+        "properties": {
+          "art": {
+            "type": "string",
+            "description": "A drawing of `art`, for the left end."
+          },
+          "width": {
+            "type": "number",
+            "minimum": 4,
+            "maximum": 160,
+            "description": "In pixels at 100% zoom; it is as high as a tile."
+          }
+        },
+        "required": ["art", "width"],
+        "description": "Both ends of the border: the drawing, and mirrored at the right."
+      }
+    },
+    "required": ["art", "size"],
+    "description": "A drawing repeated along the top border, over it: a whole number of times, stretched to fit."
+  },
+  "ThemeDecorColor": {
+    "type": "string",
+    "maxLength": 64,
+    "pattern": "^(?:#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})|(?:rgb[(] *(?:(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)(?: +(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)){2}|(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%(?: +(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%){2})|hsl[(] *(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)(?:deg)?(?: +(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%){2}|oklch[(] *(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%? +(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%? +(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)(?:deg)?)(?: */ *(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%?)? *[)])$",
+    "description": "A color: #rgb, #rrggbb, #rrggbbaa, or a complete rgb(), hsl() or oklch() of numbers, like rgb(20 40 80 / 50%), hsl(210 40% 50%), oklch(0.6 0.1 240 / 0.5)."
+  },
+  "ThemeDecorEdge": {
+    "type": "object",
+    "properties": {
+      "color": {
+        "$ref": "#/$defs/ThemeDecorColor",
+        "description": "The plain outline; a selected tab joins its island with it."
+      },
+      "gradient": {
+        "$ref": "#/$defs/ThemeDecorLinear",
+        "description": "Drawn in place of `color` where there is room for it."
+      },
+      "width": {
+        "type": "number",
+        "minimum": 0.5,
+        "maximum": 3,
+        "description": "Of the gradient outline, in pixels."
+      }
+    },
+    "required": ["color"],
+    "description": "An outline."
+  },
+  "ThemeDecorLinear": {
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "enum": ["linear"]
+      },
+      "angle": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 360,
+        "description": "Degrees; 0 points up, 90 to the right."
+      },
+      "stops": {
+        "$ref": "#/$defs/ThemeDecorStops"
+      }
+    },
+    "required": ["type", "angle", "stops"],
+    "description": "A linear gradient."
+  },
+  "ThemeDecorLook": {
+    "type": "object",
+    "properties": {
+      "paint": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorPaint"
+        },
+        "description": "Backgrounds over the part's own color and under its content; the first is on top. At most 8."
+      },
+      "shadow": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorShadow"
+        },
+        "description": "Shadows and glows. The focus ring stays on top of them. At most 5."
+      }
+    },
+    "description": "The look of a part in one state."
+  },
+  "ThemeDecorMode": {
+    "type": "object",
+    "properties": {
+      "scene": {
+        "$ref": "#/$defs/ThemeDecorScene",
+        "description": "Behind the desktop workspace's islands and the settings. A background image of the user's own takes its place."
+      },
+      "welcome": {
+        "$ref": "#/$defs/ThemeDecorWelcome",
+        "description": "Experimental: its fields may change in any release. The page of a new conversation; shown where the scene is."
+      },
+      "parts": {
+        "type": "object",
+        "properties": {
+          "island": {
+            "type": "object",
+            "properties": {
+              "paint": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ThemeDecorPaint"
+                },
+                "description": "Backgrounds over the part's own color and under its content; the first is on top. At most 8."
+              },
+              "shadow": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ThemeDecorShadow"
+                },
+                "description": "Shadows and glows. The focus ring stays on top of them. At most 5."
+              },
+              "hover": {
+                "$ref": "#/$defs/ThemeDecorLook",
+                "description": "While the pointer is over it."
+              },
+              "active": {
+                "$ref": "#/$defs/ThemeDecorLook",
+                "description": "In the state the part names; the last word over `hover`."
+              },
+              "edge": {
+                "$ref": "#/$defs/ThemeDecorEdge",
+                "description": "The outline."
+              },
+              "cap": {
+                "$ref": "#/$defs/ThemeDecorCap",
+                "description": "Something lying on the top border, beside the selected tab and on top of it."
+              }
+            },
+            "description": "The desktop workspace's islands."
+          },
+          "tab": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "The selected conversation or file tab."
+          },
+          "composer": {
+            "type": "object",
+            "properties": {
+              "paint": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ThemeDecorPaint"
+                },
+                "description": "Backgrounds over the part's own color and under its content; the first is on top. At most 8."
+              },
+              "shadow": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ThemeDecorShadow"
+                },
+                "description": "Shadows and glows. The focus ring stays on top of them. At most 5."
+              },
+              "hover": {
+                "$ref": "#/$defs/ThemeDecorLook",
+                "description": "While the pointer is over it."
+              },
+              "active": {
+                "$ref": "#/$defs/ThemeDecorLook",
+                "description": "In the state the part names; the last word over `hover`."
+              },
+              "edge": {
+                "$ref": "#/$defs/ThemeDecorEdge",
+                "description": "The outline."
+              },
+              "cap": {
+                "$ref": "#/$defs/ThemeDecorCap",
+                "description": "Something lying on the top border."
+              }
+            },
+            "description": "The message input. `active`: focused."
+          },
+          "notice": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "What is said or asked right above the message input."
+          },
+          "message": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "The user's own messages."
+          },
+          "buttonPrimary": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "The main button. `active`: pressed."
+          },
+          "button": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "The outlined and secondary buttons. `active`: pressed."
+          },
+          "field": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "Text fields and select triggers. `active`: focused."
+          },
+          "menu": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "Drop-downs, context menus, popovers and hover cards."
+          },
+          "menuItem": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "A row of a menu. `active`: the highlighted one."
+          },
+          "dialog": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "Dialogs, and drawers on a phone."
+          },
+          "toggle": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "Switches, checkboxes and radio buttons. `active`: on."
+          },
+          "tabs": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "Segmented tabs. The part is the track; `active`: the selected tab."
+          },
+          "row": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "The selected row of the sidebar."
+          },
+          "card": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "Cards, and the sections of the settings."
+          },
+          "toast": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "The notifications in the corner of the window."
+          },
+          "tooltip": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "Tooltips."
+          },
+          "scrollbar": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "Scrollbar thumbs."
+          },
+          "progress": {
+            "$ref": "#/$defs/ThemeDecorPartStyle",
+            "description": "The filled part of progress bars and sliders."
+          }
+        },
+        "description": "Looks by part of the interface."
+      }
+    },
+    "description": "The decor of light or of dark mode."
+  },
+  "ThemeDecorPaint": {
+    "oneOf": [
+      {
+        "$ref": "#/$defs/ThemeDecorLinear"
+      },
+      {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["radial"]
+          },
+          "at": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -50,
+              "maximum": 150
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "The center, in percent of the box."
+          },
+          "size": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "The radii, in percent of the box."
+          },
+          "stops": {
+            "$ref": "#/$defs/ThemeDecorStops"
+          }
+        },
+        "required": ["type", "at", "size", "stops"],
+        "description": "A radial gradient."
+      },
+      {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["art"]
+          },
+          "art": {
+            "type": "string",
+            "description": "A drawing of `art`."
+          },
+          "at": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Where it sits, in percent: [100, 0] is the top right corner."
+          },
+          "size": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 3200
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Width and height in pixels at 100% zoom; at most 320 outside a scene."
+          },
+          "color": {
+            "$ref": "#/$defs/ThemeDecorColor",
+            "description": "The ink of the shapes that name no color."
+          },
+          "repeat": {
+            "type": "string",
+            "enum": ["x", "y", "both"],
+            "description": "Repeated in this direction."
+          },
+          "flip": {
+            "type": "string",
+            "enum": ["x", "y", "both"],
+            "description": "Mirrored: `x` swaps left and right."
+          }
+        },
+        "required": ["type", "art", "at", "size"],
+        "description": "A drawing."
+      }
+    ],
+    "description": "One background."
+  },
+  "ThemeDecorParticles": {
+    "type": "object",
+    "properties": {
+      "art": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "description": "A drawing of `art`."
+        },
+        "description": "Drawings to pick from. 1 to 8."
+      },
+      "color": {
+        "$ref": "#/$defs/ThemeDecorColor",
+        "description": "The ink of the shapes that name no color."
+      },
+      "count": {
+        "type": "number",
+        "minimum": 1,
+        "maximum": 160,
+        "description": "In a window of 1600 × 1000 pixels; scaled with its area. At most 160 in all groups together."
+      },
+      "size": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 48
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "description": "Smallest and largest, in pixels."
+      },
+      "speed": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": 2,
+          "maximum": 160
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "description": "Slowest and fastest, in pixels a second; the larger fall faster."
+      },
+      "sway": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 80,
+        "description": "How far they swing to each side, in pixels."
+      },
+      "spin": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 120,
+        "description": "Fastest turn, in degrees a second."
+      },
+      "opacity": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "description": "Faintest and strongest."
+      }
+    },
+    "required": ["art", "count", "size", "speed", "opacity"],
+    "description": "Falling particles. They stand still where less motion is asked for, and stop while the window is hidden."
+  },
+  "ThemeDecorPartStyle": {
+    "type": "object",
+    "properties": {
+      "paint": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorPaint"
+        },
+        "description": "Backgrounds over the part's own color and under its content; the first is on top. At most 8."
+      },
+      "shadow": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorShadow"
+        },
+        "description": "Shadows and glows. The focus ring stays on top of them. At most 5."
+      },
+      "hover": {
+        "$ref": "#/$defs/ThemeDecorLook",
+        "description": "While the pointer is over it."
+      },
+      "active": {
+        "$ref": "#/$defs/ThemeDecorLook",
+        "description": "In the state the part names; the last word over `hover`."
+      }
+    },
+    "description": "The look of a part and of its states."
+  },
+  "ThemeDecorScene": {
+    "type": "object",
+    "properties": {
+      "layers": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorSceneLayer"
+        },
+        "description": "Bottom to top, on the canvas color. At most 10."
+      },
+      "particles": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorParticles"
+        },
+        "description": "Over the layers. At most 4."
+      },
+      "islandOpacity": {
+        "type": "number",
+        "minimum": 0.6,
+        "maximum": 1,
+        "description": "How much of the island color covers the scene. Default 0.8."
+      }
+    },
+    "required": ["layers"],
+    "description": "What lies behind the islands."
+  },
+  "ThemeDecorSceneLayer": {
+    "type": "object",
+    "properties": {
+      "paint": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorPaint"
+        },
+        "description": "The first is on top. 1 to 8."
+      },
+      "opacity": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "motion": {
+        "type": "string",
+        "enum": ["sway", "glow"],
+        "description": "`sway` drifts sideways, `glow` brightens and dims. None where less motion is asked for."
+      },
+      "period": {
+        "type": "number",
+        "minimum": 4,
+        "maximum": 120,
+        "description": "Seconds for one way of the motion. Default 24."
+      }
+    },
+    "required": ["paint"],
+    "description": "One layer of a scene."
+  },
+  "ThemeDecorShadow": {
+    "type": "object",
+    "properties": {
+      "color": {
+        "$ref": "#/$defs/ThemeDecorColor"
+      },
+      "x": {
+        "type": "number",
+        "minimum": -24,
+        "maximum": 24
+      },
+      "y": {
+        "type": "number",
+        "minimum": -24,
+        "maximum": 24
+      },
+      "blur": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 64
+      },
+      "spread": {
+        "type": "number",
+        "minimum": -24,
+        "maximum": 12
+      },
+      "inset": {
+        "type": "boolean",
+        "description": "Inside the part."
+      }
+    },
+    "required": ["color"],
+    "description": "A shadow, in pixels at 100% zoom."
+  },
+  "ThemeDecorShape": {
+    "type": "object",
+    "properties": {
+      "d": {
+        "type": "string",
+        "maxLength": 8192,
+        "pattern": "^[Mm][MmLlHhVvCcSsQqTtAaZz0-9., +-]*$",
+        "description": "SVG path data."
+      },
+      "fill": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ThemeDecorColor"
+          },
+          {
+            "$ref": "#/$defs/ThemeDecorInk"
+          }
+        ],
+        "description": "A color or a gradient. Default: the ink it is used with."
+      },
+      "stroke": {
+        "$ref": "#/$defs/ThemeDecorColor",
+        "description": "Default: the ink. A stroked shape is filled only when `fill` is given."
+      },
+      "strokeWidth": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 64
+      },
+      "opacity": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      }
+    },
+    "required": ["d"],
+    "description": "One shape of a drawing."
+  },
+  "ThemeDecorStops": {
+    "type": "array",
+    "items": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/ThemeDecorColor"
+        },
+        "at": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Its place, in percent."
+        }
+      },
+      "required": ["color", "at"],
+      "description": "A color stop."
+    },
+    "description": "2 to 8."
+  },
+  "ThemeDecorInk": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["linear"]
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -4096,
+              "maximum": 8192
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Where the first stop is."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -4096,
+              "maximum": 8192
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Where the last stop is."
+          },
+          "stops": {
+            "$ref": "#/$defs/ThemeDecorStops"
+          }
+        },
+        "required": ["type", "from", "to", "stops"],
+        "description": "Along a line."
+      },
+      {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["radial"]
+          },
+          "at": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": -4096,
+              "maximum": 8192
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "The center."
+          },
+          "radius": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 8192
+          },
+          "stops": {
+            "$ref": "#/$defs/ThemeDecorStops"
+          }
+        },
+        "required": ["type", "at", "radius", "stops"],
+        "description": "Around a point."
+      }
+    ],
+    "description": "A fill that changes over the shape, in the units of the drawing's box."
+  },
+  "ThemeDecorBackdrop": {
+    "type": "object",
+    "properties": {
+      "art": {
+        "type": "string",
+        "description": "A drawing of `art`."
+      },
+      "color": {
+        "$ref": "#/$defs/ThemeDecorColor",
+        "description": "The ink of the shapes that name no color."
+      },
+      "height": {
+        "type": "number",
+        "minimum": 8,
+        "maximum": 800,
+        "description": "In pixels, on a page of 1160 × 800; scaled with the page."
+      },
+      "bottom": {
+        "type": "number",
+        "minimum": -200,
+        "maximum": 400,
+        "description": "How far above the page's lower edge it stands."
+      },
+      "opacity": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      }
+    },
+    "required": ["art", "height"],
+    "description": "A drawing along the bottom of the new conversation page: at least as wide as the page, its middle in the middle."
+  },
+  "ThemeDecorPile": {
+    "type": "object",
+    "properties": {
+      "color": {
+        "$ref": "#/$defs/ThemeDecorColor"
+      },
+      "shade": {
+        "$ref": "#/$defs/ThemeDecorColor",
+        "description": "Its deep and turned away side."
+      },
+      "light": {
+        "$ref": "#/$defs/ThemeDecorColor",
+        "description": "Along its surface."
+      },
+      "ground": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 160
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "description": "How high the ground lies at first and in the end, in pixels."
+      },
+      "ledge": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 24,
+        "description": "The most on the edge of something, in pixels."
+      },
+      "text": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 12,
+        "description": "The most on the letters of the title, in pixels."
+      },
+      "seconds": {
+        "type": "number",
+        "minimum": 5,
+        "maximum": 180,
+        "description": "How long until nothing more stays."
+      }
+    },
+    "required": ["color", "shade", "ground", "ledge", "text", "seconds"],
+    "description": "What falls stays where it lands, up to these heights."
+  },
+  "ThemeDecorFigurePart": {
+    "type": "object",
+    "properties": {
+      "art": {
+        "type": "string",
+        "description": "A drawing of `art`."
+      },
+      "box": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": -480,
+          "maximum": 480
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "description": "Left, top, width and height in the figure's own pixels."
+      },
+      "after": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 120,
+        "description": "When it comes, in seconds on the page. Default 0."
+      },
+      "enter": {
+        "type": "string",
+        "enum": ["roll", "drop", "grow", "fade"],
+        "description": "`roll` comes along the ground from the side, growing, and hops into place; `drop` falls into place; `grow` grows where it is. Default `fade`."
+      },
+      "seconds": {
+        "type": "number",
+        "minimum": 0.1,
+        "maximum": 20,
+        "description": "How long that takes. Default 0.6."
+      },
+      "marks": {
+        "type": "string",
+        "description": "With `roll`: a drawing on top that turns with it and then fades."
+      },
+      "idle": {
+        "type": "string",
+        "enum": ["blink", "puff", "hop", "swing"],
+        "description": "What it does now and then once it is there."
+      },
+      "follow": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 12,
+        "description": "How far it moves towards the pointer, in the figure's pixels."
+      }
+    },
+    "required": ["art", "box"],
+    "description": "One part of the figure."
+  },
+  "ThemeDecorFigure": {
+    "type": "object",
+    "properties": {
+      "size": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": 16,
+          "maximum": 480
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "description": "Width and height, in pixels."
+      },
+      "at": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 100,
+        "description": "Where it would like to stand, in percent of the page's width. It makes way for what is on the page, and stays away where there is no room."
+      },
+      "parts": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorFigurePart"
+        },
+        "description": "Drawn in order. 1 to 32."
+      }
+    },
+    "required": ["size", "at", "parts"],
+    "description": "Something put together part by part, standing on the ground."
+  },
+  "ThemeDecorWelcome": {
+    "type": "object",
+    "properties": {
+      "sky": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorPaint"
+        },
+        "description": "Over the whole page; the first is on top. At most 8."
+      },
+      "backdrop": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorBackdrop"
+        },
+        "description": "Farthest first. At most 10."
+      },
+      "pile": {
+        "$ref": "#/$defs/ThemeDecorPile"
+      },
+      "particles": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ThemeDecorParticles"
+        },
+        "description": "What falls on the page. At most 4."
+      },
+      "figure": {
+        "$ref": "#/$defs/ThemeDecorFigure"
+      }
+    },
+    "description": "Experimental: its fields may change in any release. The page of a new conversation, behind its title and message input. Less motion asked for: a still picture of the end."
+  }
+}

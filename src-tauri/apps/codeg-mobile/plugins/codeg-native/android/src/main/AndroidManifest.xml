@@ -4,6 +4,14 @@
     <!-- Reaching the computers on the phone's own network (Android 17+,
          asked for before the first one is contacted). -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- Voice input: a computer's page records with `getUserMedia`, for which
+         wry's `RustWebChromeClient` asks the person (it needs both). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- The permission alone would keep the app from devices without one. -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
 
     <application>
         <!-- The computers' pushes (Firebase Cloud Messaging, data only). -->

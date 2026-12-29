@@ -40,16 +40,19 @@ vi.mock("./subagent-session-dialog", () => ({
   SubagentSessionDialog: ({
     open,
     sessionId,
+    instance,
     live,
   }: {
     open: boolean
     sessionId: string
+    instance?: string
     live: boolean
   }) =>
     open ? (
       <div
         data-testid="agent-session-viewer"
         data-session-id={sessionId}
+        data-instance={instance}
         data-live={String(live)}
       />
     ) : null,
@@ -194,6 +197,7 @@ describe("SessionViewerHost", () => {
               kind: "agentSession",
               sessionId: "sess-7",
               agentType: "grok",
+              instance: "grok@work",
               live: true,
             })
           }
@@ -217,6 +221,7 @@ describe("SessionViewerHost", () => {
 
     const viewer = screen.getByTestId("agent-session-viewer")
     expect(viewer).toHaveAttribute("data-session-id", "sess-7")
+    expect(viewer).toHaveAttribute("data-instance", "grok@work")
     expect(viewer).toHaveAttribute("data-live", "true")
   })
 

@@ -136,7 +136,18 @@ COPY src-tauri/ ./
 RUN cargo build --release --no-default-features --features server-bin --bin codeg-server \
  && cargo build --release -p codeg-mcp -p codeg-cli
 
-# Stage 3: Runtime
+# Stage 3: voice input's speech engine (C++, so cmake and a C++ compiler; the
+# script is node). For the CPU only: without the GPU backend it needs no
+# Vulkan SDK here. It comes with a library for each generation of processors
+# and picks one when it starts, so the image runs on any machine, whatever
+# built it.
+FROM rust:slim-bookworm AS speech
+RUN apt-get update && apt-get install -y --no-install-recommends cmake make g++ nodejs && rm -rf /var/lib/apt/lists/*
+WORKDIR /app/src-tauri
+COPY src-tauri/ ./
+RUN node scripts/build-speech.mjs --no-vulkan --out /out/codeg-speech
+
+# Stage 4: Runtime
 FROM node:24-bookworm-slim
 RUN apt-get update && apt-get install -y \
     libsqlite3-0 \
@@ -161,7 +172,20 @@ COPY --from=backend /app/src-tauri/target/release/codeg-mcp /usr/local/bin/codeg
 # codeg-cli: `docker exec <container> codeg-cli run …` finds this server through
 # its discovery file under CODEG_DATA_DIR (/data/cli).
 COPY --from=backend /app/src-tauri/target/release/codeg-cli /usr/local/bin/codeg-cli
+# The server looks for the speech engine in `codeg-speech/` beside itself.
+COPY --from=speech /out/codeg-speech /usr/local/bin/codeg-speech
 COPY --from=frontend /app/out /app/web
+
+# What npm installs globally goes into the data volume, so the agents installed
+# with it are still there in the next container. npm creates the folder itself,
+# as the user the server runs as. The prefix is set in npm's global config, not
+# as NPM_CONFIG_PREFIX: nvm refuses to run with that in the environment. A login
+# shell (a terminal in Codeg) starts from Debian's own PATH, hence the profile
+# script.
+RUN mkdir -p /usr/local/etc \
+    && echo 'prefix=/data/npm-global' > /usr/local/etc/npmrc \
+    && echo 'PATH="/data/npm-global/bin:$PATH"' > /etc/profile.d/npm-global.sh
+ENV PATH=/data/npm-global/bin:$PATH
 
 ENV CODEG_STATIC_DIR=/app/web
 ENV CODEG_DATA_DIR=/data
@@ -179,7 +203,10 @@ EXPOSE 3080
 # Not needed when CODEG_BRIDGE_HOST_PATTERN names the dev servers by hostname
 # instead: those answer on 3080, and no range has to be guessed in advance.
 EXPOSE 3081-3090
-VOLUME /data
+# /data is Codeg's own, with the agents installed through npm. The agents keep
+# their sign-ins, settings and sessions in the home directory (`~/.claude`,
+# `~/.codex`, `~/.pi` …), which has to outlive the container as well.
+VOLUME ["/data", "/root"]
 
 # Run under the built-in supervisor (PID 1) so an in-place upgrade can swap
 # the binary and have the worker relaunched without stopping the container.

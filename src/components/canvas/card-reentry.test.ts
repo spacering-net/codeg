@@ -13,9 +13,7 @@ import { describe, expect, it } from "vitest"
  * conversation keeps working, and both halves of coming back have to be handled
  * explicitly — what the store is left holding, and what the connection is.
  *
- * The store half is covered behaviourally in
- * `stores/runtime-canvas-reentry.test.ts`; these are the wiring assertions for
- * the callers, read from source because neither `CanvasView` nor the surface
+ * These are the wiring assertions for the callers, read from source because neither `CanvasView` nor the surface
  * mounts without a ReactFlow store, the canvas provider and the whole chat
  * stack — the same reason `draft-card-handover.test.ts` is written this way.
  */
@@ -31,7 +29,7 @@ const SURFACE = "src/components/canvas/canvas-conversation-surface.tsx"
 function repairEffect(surface: string): string {
   const start = surface.indexOf("const repairedRef")
   expect(start).toBeGreaterThan(-1)
-  const end = surface.indexOf("registerLiveMessageSink", start)
+  const end = surface.indexOf("bindTranscriptView", start)
   expect(end).toBeGreaterThan(start)
   return surface.slice(start, end)
 }
@@ -60,26 +58,23 @@ describe("a card returning to a session it left behind", () => {
   })
 
   it("unpins awaiting_persist only when its own connection isn't prompting", () => {
-    // Pinned, the refetch preserves exactly the buffers that went stale: the
-    // optimistic user turn duplicating its persisted copy, under the fragment
-    // of a reply that stopped streaming when the sink unregistered. Unpinned
-    // while this card's own send is genuinely still in flight, the same refetch
-    // would erase a message the transcript hasn't caught up with yet.
+    // Pinned, the optimistic user turn a send left would stand on: a duplicate
+    // of the message the transcript already holds. Unpinned while this card's
+    // own send is genuinely still in flight, the same repair would erase a
+    // message the transcript hasn't caught up with yet.
     const body = repairEffect(read(SURFACE))
     expect(body).toContain('session?.syncState === "awaiting_persist"')
     expect(body).toContain('connStatus !== "prompting"')
     expect(body).toContain('setSyncState(effectiveConversationId, "idle")')
   })
 
-  it("runs before the sink that replays the connection's last message", () => {
-    // `registerLiveMessageSink` pushes the connection's retained live message
-    // on every registration. SET_LIVE_MESSAGE's guard rejects such a settled
-    // replay over an existing transcript — but not while `awaiting_persist` is
-    // pinned, so the unpin has to have happened first or the stale fragment is
-    // written straight back in.
+  it("runs before the card binds the connection's transcript", () => {
+    // Binding loads the connection's snapshot into this session; the repair
+    // settles what the session was left holding first, so the snapshot lands
+    // on a session that no longer waits on a send that is long gone.
     const surface = read(SURFACE)
     expect(surface.indexOf("const repairedRef")).toBeLessThan(
-      surface.indexOf("acpActions.registerLiveMessageSink")
+      surface.indexOf("acpActions.bindTranscriptView")
     )
   })
 })

@@ -389,6 +389,7 @@ pub struct ModelsRequest {
     protocol: ModelsProtocol,
     base: Url,
     key_header: KeyHeader,
+    /// Empty: none is sent.
     api_key: String,
 }
 
@@ -409,13 +410,7 @@ impl ModelsRequest {
         api_key: &str,
         key_header: Option<KeyHeader>,
     ) -> Result<Self, EndpointError> {
-        if base_url.trim().is_empty() {
-            return Err(EndpointError::new(
-                "missing_base_url",
-                "the provider has no base URL",
-            ));
-        }
-        let base = parse_http_url(base_url)?;
+        let mut request = Self::without_key(protocol, base_url)?;
         let key = api_key.trim();
         if key.is_empty() {
             return Err(EndpointError::new(
@@ -423,11 +418,26 @@ impl ModelsRequest {
                 "an API key is required to list the models",
             ));
         }
+        request.api_key = key.to_string();
+        if let Some(header) = key_header {
+            request.key_header = header;
+        }
+        Ok(request)
+    }
+
+    /// For an endpoint that takes no key.
+    pub fn without_key(protocol: ModelsProtocol, base_url: &str) -> Result<Self, EndpointError> {
+        if base_url.trim().is_empty() {
+            return Err(EndpointError::new(
+                "missing_base_url",
+                "the provider has no base URL",
+            ));
+        }
         Ok(Self {
             protocol,
-            base,
-            key_header: key_header.unwrap_or(protocol.default_key_header()),
-            api_key: key.to_string(),
+            base: parse_http_url(base_url)?,
+            key_header: protocol.default_key_header(),
+            api_key: String::new(),
         })
     }
 
@@ -478,14 +488,17 @@ impl ModelsRequest {
     }
 
     fn headers(&self) -> Vec<(String, String)> {
-        let mut headers = vec![match self.key_header {
-            KeyHeader::Bearer => (
-                "Authorization".to_string(),
-                format!("Bearer {}", self.api_key),
-            ),
-            KeyHeader::XApiKey => ("x-api-key".to_string(), self.api_key.clone()),
-            KeyHeader::XGoogApiKey => ("x-goog-api-key".to_string(), self.api_key.clone()),
-        }];
+        let mut headers = Vec::new();
+        if !self.api_key.is_empty() {
+            headers.push(match self.key_header {
+                KeyHeader::Bearer => (
+                    "Authorization".to_string(),
+                    format!("Bearer {}", self.api_key),
+                ),
+                KeyHeader::XApiKey => ("x-api-key".to_string(), self.api_key.clone()),
+                KeyHeader::XGoogApiKey => ("x-goog-api-key".to_string(), self.api_key.clone()),
+            });
+        }
         if self.protocol == ModelsProtocol::Anthropic {
             headers.push((
                 "anthropic-version".to_string(),
@@ -914,6 +927,29 @@ mod tests {
         let raw = &seen.await.unwrap()[0];
         assert_eq!(header(raw, "authorization"), Some("Bearer tok"));
         assert_eq!(header(raw, "x-api-key"), None);
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_that_takes_no_key_is_sent_none() {
+        for protocol in [
+            ModelsProtocol::Openai,
+            ModelsProtocol::Anthropic,
+            ModelsProtocol::Gemini,
+        ] {
+            let (base, seen) = serve(vec![http("200 OK", r#"{"data":[{"id":"qwen3"}]}"#)]).await;
+            let request = ModelsRequest::without_key(protocol, &base).unwrap();
+            assert_eq!(list_models(&request).await.unwrap().models[0].id, "qwen3");
+            let raw = &seen.await.unwrap()[0];
+            for name in ["authorization", "x-api-key", "x-goog-api-key"] {
+                assert_eq!(header(raw, name), None, "{protocol:?}");
+            }
+        }
+        assert_eq!(
+            ModelsRequest::without_key(ModelsProtocol::Openai, " ")
+                .unwrap_err()
+                .code,
+            "missing_base_url"
+        );
     }
 
     #[tokio::test]

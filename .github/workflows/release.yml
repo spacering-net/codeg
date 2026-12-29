@@ -197,8 +197,18 @@ jobs:
             core.setOutput("release_url", release.html_url);
             core.setOutput("release_body", releaseBody);
 
+  # The speech recognition program, with its C++ engine: built and tested by
+  # speech.yml, or taken from its cache when nothing in it changed. Comes back
+  # as the artifacts `codeg-speech-<target>`.
+  speech:
+    uses: ./.github/workflows/speech.yml
+    permissions:
+      contents: read
+
   build-tauri:
-    needs: create-draft-release
+    needs:
+      - create-draft-release
+      - speech
     name: Build ${{ matrix.name }}
     permissions:
       contents: write
@@ -280,6 +290,7 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
+            libvulkan1 \
             patchelf
 
       - name: Install Linux arm64 cross dependencies
@@ -394,9 +405,21 @@ jobs:
       # permissions to the app bundle it sits in — a helper in Contents/MacOS
       # would hold codeg's. The Linux arm64 cross env vars set above also
       # apply to this cargo invocation.
+      #
+      # The speech engine comes from the `speech` job. macOS and Windows on
+      # ARM: one more sidecar file, `binaries/codeg-speech-<triple>{.exe}`.
+      # Linux and Windows x64: the program with its libraries, in
+      # `binaries/codeg-speech/`, bundled as a resource directory
+      # (`tauri.linux.conf.json`, `tauri.windows.conf.json`).
+      - name: Download the speech engine
+        uses: actions/download-artifact@v4
+        with:
+          name: codeg-speech-${{ matrix.target }}
+          path: artifacts/codeg-speech
+
       - name: Stage sidecars for Tauri bundle
         shell: bash
-        run: pnpm tauri:prepare-sidecars --target ${{ matrix.target }}
+        run: pnpm tauri:prepare-sidecars --target ${{ matrix.target }} --speech-from artifacts/codeg-speech
 
       - name: Verify sidecars landed
         shell: bash
@@ -413,6 +436,27 @@ jobs:
             fi
             ls -la "$file"
           done
+          # Every place `build.rs` keeps an empty stand-in for must hold the
+          # real engine by now.
+          case "${{ matrix.target }}" in
+            *apple-darwin* | aarch64-pc-windows-msvc)
+              speech="src-tauri/binaries/codeg-speech-${{ matrix.target }}${ext}"
+              ;;
+            *)
+              speech="src-tauri/binaries/codeg-speech/codeg-speech${ext}"
+              ls -la src-tauri/binaries/codeg-speech
+              for library in transcribe ggml ggml-base ggml-cpu ggml-vulkan; do
+                if ! ls src-tauri/binaries/codeg-speech | grep -qE "^(lib)?${library}[^/]*\.(so|dll)"; then
+                  echo "FATAL: the speech engine's ${library} library is missing"
+                  exit 1
+                fi
+              done
+              ;;
+          esac
+          if [ ! -s "$speech" ] || [ ! -x "$speech" ]; then
+            echo "FATAL: speech engine $speech missing, empty or not executable after prepare-sidecars"
+            exit 1
+          fi
           case "${{ matrix.target }}" in
             *apple-darwin*)
               helper="src-tauri/binaries/codeg-computer-helper.app/Contents/MacOS/codeg-computer-helper"
@@ -597,7 +641,9 @@ jobs:
           # Skip MSI bundling on Windows: tauri-apps/tauri#14681 — light.exe
           # fails when externalBin is configured. NSIS installer + updater
           # artifacts cover the same distribution channel.
-          args: --target ${{ matrix.target }} --bundles nsis,updater
+          # On ARM the speech engine is a sidecar, on x64 a resource
+          # directory; one tauri.windows.conf.json cannot say both.
+          args: --target ${{ matrix.target }} --bundles nsis,updater${{ matrix.target == 'aarch64-pc-windows-msvc' && ' --config src-tauri/tauri.windows-arm64.conf.json' || '' }}
           includeUpdaterJson: true
           retryAttempts: 2
 
@@ -613,6 +659,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # linuxdeploy copies what the speech engine links into the AppImage.
+          # libvulkan must stay the system's: it is the one that knows the
+          # machine's graphics drivers, and a copy of the build machine's
+          # fails to load newer ones. The engine's own libraries are already
+          # beside it.
+          LINUXDEPLOY_EXCLUDED_LIBRARIES: "libvulkan.so*;libtranscribe.so*;libggml*.so*"
         with:
           # Both empty for a rehearsal: build only, nothing is uploaded.
           releaseId: ${{ needs.create-draft-release.outputs.release_id }}
@@ -661,12 +713,53 @@ jobs:
           includeUpdaterJson: true
           retryAttempts: 2
 
-      # A rehearsal uploads nothing to a release, so the bundles tauri-action
-      # built (its `artifactPaths`: exactly what it would have uploaded, plus
-      # the macOS `.app`) come back as a workflow artifact instead.
-      - id: rehearsal_bundles
-        name: Collect desktop bundles (rehearsal)
-        if: github.event_name == 'workflow_dispatch'
+      # The speech engine as the Linux packages carry it: the program still
+      # executable, its libraries beside it and found there, and in the
+      # AppImage no libvulkan (see LINUXDEPLOY_EXCLUDED_LIBRARIES above).
+      # publish-release waits for this job, so a failure keeps the draft from
+      # going out.
+      - name: Verify the speech engine in the Linux packages
+        if: contains(matrix.target, 'linux')
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundles="$PWD/src-tauri/target/${{ matrix.target }}/release/bundle"
+          work="$(mktemp -d)"
+          check() {
+            local dir="$1/usr/lib/codeg/codeg-speech"
+            ls -la "$dir"
+            if [ ! -s "$dir/codeg-speech" ] || [ ! -x "$dir/codeg-speech" ]; then
+              echo "FATAL: no executable speech engine in $dir"
+              exit 1
+            fi
+            # An arm64 program does not load on this x64 machine.
+            if [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ]; then
+              if ldd "$dir/codeg-speech" | grep 'not found'; then
+                echo "FATAL: the speech engine does not find its libraries in $dir"
+                exit 1
+              fi
+              ldd "$dir/codeg-speech" | grep -E 'libtranscribe\.so.* => .*/codeg-speech/'
+            fi
+          }
+          dpkg-deb -x "$(ls "$bundles"/deb/*.deb)" "$work/deb"
+          check "$work/deb"
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ]; then
+            cp "$(ls "$bundles"/appimage/*.AppImage)" "$work/codeg.AppImage"
+            chmod +x "$work/codeg.AppImage"
+            (cd "$work" && ./codeg.AppImage --appimage-extract > /dev/null)
+            check "$work/squashfs-root"
+            if find "$work/squashfs-root" -name 'libvulkan.so*' | grep .; then
+              echo "FATAL: the AppImage carries libvulkan"
+              exit 1
+            fi
+          fi
+
+      # The bundles tauri-action built (its `artifactPaths`: exactly what it
+      # uploads to a release, plus the macOS `.app`) as a workflow artifact:
+      # `check-desktop` starts them, and a rehearsal, which uploads nothing to
+      # a release, hands them out this way.
+      - id: bundles
+        name: Collect desktop bundles
         shell: bash
         env:
           ARTIFACT_PATHS: ${{ steps.tauri_linux_arm64.outputs.artifactPaths || steps.tauri_windows.outputs.artifactPaths || steps.tauri_linux_x64.outputs.artifactPaths || steps.tauri_macos.outputs.artifactPaths }}
@@ -685,14 +778,15 @@ jobs:
             )
           '
 
-      - name: Upload desktop bundles (rehearsal)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Upload desktop bundles
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}
-          path: ${{ steps.rehearsal_bundles.outputs.paths }}
+          path: ${{ steps.bundles.outputs.paths }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
+          # The job run again puts its new bundles in the place of the old.
+          overwrite: true
 
       # The release gate for computer use on macOS. Notarization and a
       # `runtime` flag prove neither of the things that matter here, so each is
@@ -701,16 +795,25 @@ jobs:
       #     codeg-computer-helper.app`, and no bare copy of it is in
       #     `Contents/MacOS/`: macOS charges an executable's permissions to the
       #     app bundle it sits in, so a helper there would hold codeg's;
-      #   * codeg, codeg-mcp, codeg-cli and codeg-computer-helper carry NO
-      #     entitlements —
-      #     in particular none that let another process load code into them
-      #     (library-validation / dyld / get-task-allow exemptions), and codeg
-      #     never Apple Events: every agent's shell runs as codeg for TCC.
+      #   * codeg carries one entitlement, the microphone
+      #     (`com.apple.security.device.audio-input`), and nothing else: in
+      #     particular none that let another process load code into it
+      #     (library-validation / dyld / get-task-allow exemptions), and never
+      #     Apple Events: every agent's shell runs as codeg for TCC. Without
+      #     the one it has, the hardened runtime denies voice input the
+      #     microphone and no prompt ever appears. codeg-mcp, codeg-cli and
+      #     codeg-speech may carry the same one and no other: Tauri signs all
+      #     of `bundle.externalBin` with the app's entitlements, and
+      #     notarizes in the same step, so there is no moment to sign them
+      #     again without it. They never open a microphone, and as codeg's
+      #     children are charged to codeg for it either way. The helper is an
+      #     app of its own, signed above, and carries none;
       #   * each has the hardened runtime;
       #   * codeg satisfies the requirement compiled into the helper, and the
       #     helper the one compiled into codeg — otherwise the two refuse each
       #     other and computer use cannot start;
-      #   * codeg, codeg-mcp and codeg-cli reference no Accessibility /
+      #   * codeg, codeg-mcp, codeg-cli and codeg-speech reference no
+      #     Accessibility /
       #     event-posting /
       #     screen-capture API: holding or using those is the helper's job
       #     alone. `AXIsProcessTrusted` is the one allowed read-only query.
@@ -722,7 +825,10 @@ jobs:
       #   * the bundle carries no `codeg-server` (its binary target needs
       #     `server-bin`, which `tauri build` leaves off), and its `codeg-mcp`
       #     and `codeg-cli` are the sidecars prepare-sidecars built from their
-      #     own packages (`apps/`), which link no WebKit.
+      #     own packages (`apps/`), which link no WebKit;
+      #   * its `codeg-speech` is the engine speech.yml tested, not the empty
+      #     file a build without it leaves, and it says in every language why
+      #     it asks for the microphone.
       - name: Verify computer-use signing and symbols (macOS)
         if: contains(matrix.target, 'apple-darwin')
         shell: bash
@@ -747,28 +853,54 @@ jobs:
             echo "FATAL: codeg-server is in the desktop bundle; its binary target must need server-bin"
             exit 1
           fi
-          for sidecar in codeg-mcp codeg-cli; do
+          for sidecar in codeg-mcp codeg-cli codeg-speech; do
             if otool -L "$app/Contents/MacOS/$sidecar" | grep -q 'WebKit'; then
               echo "FATAL: $sidecar links WebKit: tauri build's own copy replaced the sidecar"
               exit 1
             fi
           done
-          for path in "$app/Contents/MacOS/codeg" "$app/Contents/MacOS/codeg-mcp" "$app/Contents/MacOS/codeg-cli" "$helper_app"; do
+          if [ ! -s "$app/Contents/MacOS/codeg-speech" ]; then
+            echo "FATAL: the bundle has no speech engine"
+            exit 1
+          fi
+          # `--self-test` with nothing to test: the engine explains its usage
+          # and exits 1, a stand-in without an engine exits 2.
+          code=0
+          "$app/Contents/MacOS/codeg-speech" --self-test || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "FATAL: codeg-speech is not the engine, or does not start (exit $code)"
+            exit 1
+          fi
+          plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist"
+          for strings in src-tauri/macos/lproj/*.lproj; do
+            plutil -extract NSMicrophoneUsageDescription raw \
+              "$app/Contents/Resources/$(basename "$strings")/InfoPlist.strings"
+          done
+          microphone="com.apple.security.device.audio-input"
+          for path in "$app/Contents/MacOS/codeg" "$app/Contents/MacOS/codeg-mcp" "$app/Contents/MacOS/codeg-cli" "$app/Contents/MacOS/codeg-speech" "$helper_app"; do
             name="$(basename "$path")"
             if ! codesign -dv "$path" 2>&1 | grep -q 'flags=0x[0-9a-f]*(runtime)'; then
               echo "FATAL: $name is not signed with the hardened runtime"
               exit 1
             fi
-            if codesign -d --entitlements - --xml "$path" 2>/dev/null | grep -q '<key>'; then
-              echo "FATAL: $name carries entitlements; codeg's executables must carry none"
-              codesign -d --entitlements - "$path" || true
-              exit 1
-            fi
+            entitlements="$(codesign -d --entitlements - --xml "$path" 2>/dev/null \
+              | grep -oE '<key>[^<]*</key>' | sed -E 's|</?key>||g' || true)"
+            case "$name:$entitlements" in
+              "codeg:$microphone") ;;
+              "codeg-mcp:" | "codeg-cli:" | "codeg-speech:") ;;
+              "codeg-mcp:$microphone" | "codeg-cli:$microphone" | "codeg-speech:$microphone") ;;
+              "codeg-computer-helper.app:") ;;
+              *)
+                echo "FATAL: $name carries the entitlements [$entitlements], not the ones it must (see above)"
+                codesign -d --entitlements - "$path" || true
+                exit 1
+                ;;
+            esac
           done
           codesign --verify --strict -R="${CODEG_COMPUTER_PEER_REQUIREMENT}" "$app/Contents/MacOS/codeg"
           codesign --verify --strict -R="${CODEG_COMPUTER_HELPER_REQUIREMENT}" "$helper_app"
           deny='^_(CGEventPost|CGEventPostToPid|CGEventPostToPSN|CGEventTapCreate|CGEventTapCreateForPid|CGEventTapCreateForPSN|CGWindowListCreateImage|CGWindowListCreateImageFromArray|CGDisplayCreateImage|CGDisplayCreateImageForRect|CGDisplayStreamCreate|CGDisplayStreamCreateWithDispatchQueue|CGRequestScreenCaptureAccess|CGRequestPostEventAccess|AXIsProcessTrustedWithOptions|AXUIElement[A-Za-z]*|AXObserver[A-Za-z]*)$|^_OBJC_CLASS_\$_SC(ShareableContent|Stream|ScreenshotManager|ContentFilter|ContentSharingPicker)$'
-          for bin in codeg codeg-mcp codeg-cli; do
+          for bin in codeg codeg-mcp codeg-cli codeg-speech; do
             hits="$(nm -u "$app/Contents/MacOS/$bin" | grep -E "$deny" || true)"
             if [ "$bin" = codeg ]; then
               hits="$(printf '%s\n' "$hits" | grep -vx '_CGEventTapCreate' || true)"
@@ -815,8 +947,129 @@ jobs:
             fi
           done
 
+  # Every desktop package is installed on a clean machine and has to start
+  # (scripts/check-desktop-package.sh). A job of its own rather than steps of
+  # build-tauri: it has no secrets and may write nothing, arm64 packages are
+  # cross-built and start only on arm64, and it can be run again without
+  # another build. publish-release waits for it, so a package that doesn't
+  # start keeps the draft from going out.
+  check-desktop:
+    needs:
+      - create-draft-release
+      - build-tauri
+    name: Start on ${{ matrix.name }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # On Apple silicon, under Rosetta.
+          - name: "macOS x64"
+            runner: "macos-latest"
+            target: "x86_64-apple-darwin"
+          - name: "macOS arm64"
+            runner: "macos-latest"
+            target: "aarch64-apple-darwin"
+          - name: "Linux x64"
+            runner: "ubuntu-22.04"
+            target: "x86_64-unknown-linux-gnu"
+          - name: "Linux arm64"
+            runner: "ubuntu-22.04-arm"
+            target: "aarch64-unknown-linux-gnu"
+          - name: "Windows x64"
+            runner: "windows-2022"
+            target: "x86_64-pc-windows-msvc"
+          - name: "Windows arm64"
+            runner: "windows-11-arm"
+            target: "aarch64-pc-windows-msvc"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download desktop bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}
+          path: desktop
+
+      # Each of the packages is tried, whatever became of the one before.
+      # The AppImage goes first: with the libraries the .deb brings already
+      # there, nobody would notice what the AppImage lacks.
+      - name: Start the AppImage
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find desktop -name '*.AppImage')"
+          scripts/check-desktop-package.sh "$package" "$RUNNER_TEMP/check/appimage"
+
+      - name: Install and start the .deb on Ubuntu 22.04
+        if: ${{ !cancelled() && contains(matrix.target, 'linux') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find desktop -name '*.deb')"
+          scripts/check-desktop-package.sh "$package" "$RUNNER_TEMP/check/deb"
+
+      # A newer Ubuntu and Fedora, where the libraries the packages ask for
+      # may be gone or have other names. The .rpm is left out for a release
+      # candidate, which has none.
+      - name: Install and start the .deb on Ubuntu 26.04
+        if: ${{ !cancelled() && contains(matrix.target, 'linux') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find desktop -name '*.deb')"
+          mkdir -p "$RUNNER_TEMP/check"
+          docker run --rm --init --shm-size 1g -e CI=true \
+            -v "$PWD:/codeg:ro" -v "$RUNNER_TEMP/check:/check" ubuntu:26.04 \
+            bash /codeg/scripts/check-desktop-package.sh "/codeg/$package" /check/deb-newer
+
+      - name: Install and start the .rpm on Fedora 45
+        if: ${{ !cancelled() && contains(matrix.target, 'linux') && !contains(needs.create-draft-release.outputs.tag, '-') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find desktop -name '*.rpm')"
+          mkdir -p "$RUNNER_TEMP/check"
+          docker run --rm --init --shm-size 1g -e CI=true \
+            -v "$PWD:/codeg:ro" -v "$RUNNER_TEMP/check:/check" fedora:45 \
+            bash /codeg/scripts/check-desktop-package.sh "/codeg/$package" /check/rpm
+
+      - name: Install and start the app from the .dmg
+        if: contains(matrix.target, 'apple-darwin')
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$(find desktop -name '*.dmg')"
+          scripts/check-desktop-package.sh "$package" "$RUNNER_TEMP/check/dmg"
+
+      - name: Install and start with the Windows installer
+        if: contains(matrix.target, 'windows')
+        shell: pwsh
+        run: |
+          $package = (Get-ChildItem desktop -Recurse -Filter '*-setup.exe').FullName
+          ./scripts/check-desktop-package.ps1 -Package $package -Out "$env:RUNNER_TEMP/check/nsis"
+
+      # A picture of the screen, Codeg's logs, the processes.
+      - name: Upload what the failed check saw
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-desktop-${{ matrix.target }}
+          path: ${{ runner.temp }}/check
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
   build-server:
-    needs: create-draft-release
+    needs:
+      - create-draft-release
+      - speech
     name: Server ${{ matrix.name }}
     permissions:
       contents: write
@@ -933,6 +1186,27 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
+      # Computer use on macOS, as in build-tauri: codeg-server and its
+      # codeg-computer-helper each check the other's code signature against a
+      # requirement compiled in, so both are pinned before anything is built.
+      # The helper is a bare executable here, signed under its file name, not
+      # the desktop helper app's identifier (SERVER_HELPER_SIGNING_ID in
+      # crates/codeg-acp/src/computer/local.rs).
+      - name: Pin computer-use trust anchors (macOS)
+        if: contains(matrix.target, 'apple-darwin')
+        shell: bash
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "${APPLE_TEAM_ID}" ]; then
+            echo "FATAL: APPLE_TEAM_ID is required to pin the computer-use trust anchors"
+            exit 1
+          fi
+          anchor="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"${APPLE_TEAM_ID}\""
+          echo "CODEG_COMPUTER_PEER_REQUIREMENT=identifier \"codeg-server\" and ${anchor}" >> "$GITHUB_ENV"
+          echo "CODEG_COMPUTER_HELPER_REQUIREMENT=identifier \"codeg-computer-helper\" and ${anchor}" >> "$GITHUB_ENV"
+          echo "CODEG_COMPUTER_TEAM_ID=${APPLE_TEAM_ID}" >> "$GITHUB_ENV"
+
       - name: Build server + codeg-mcp companion + computer-use helper + codeg-cli
         working-directory: src-tauri
         # `codeg-mcp` is the stdio MCP companion the runtime injects per
@@ -949,11 +1223,18 @@ jobs:
           cargo build --release --target ${{ matrix.target }} --no-default-features --features server-bin --bin codeg-server
           cargo build --release --target ${{ matrix.target }} -p codeg-mcp -p codeg-cli -p codeg-computer-helper
 
+      - name: Download the speech engine
+        uses: actions/download-artifact@v4
+        with:
+          name: codeg-speech-${{ matrix.target }}
+          path: artifacts/codeg-speech
+
       # macOS holds what a person grants the server — Full Disk Access and the
-      # other privacy permissions — to its designated requirement. Rust leaves
+      # other privacy permissions — and its computer-use helper — Accessibility
+      # and Screen Recording — to the designated requirement of each. Rust leaves
       # the arm64 binary linker-signed (ad-hoc), which makes that requirement
       # the one build's cdhash: every update, which puts another build at the
-      # same path, took the grant back (#1035). The x86_64 binary is not
+      # same path, took the grant back (#1035, #1590). The x86_64 binary is not
       # signed at all. Signed with the release's Developer ID under a fixed
       # identifier, both carry a requirement naming the identifier and the
       # Team ID, which every release keeps, as the desktop's executables do.
@@ -1061,12 +1342,13 @@ jobs:
       # the server — DYLD_* variables, a library it did not ship — and a
       # signature without a secure timestamp stops validating once the
       # certificate expires. Then each is checked against the requirement
-      # macOS records for it. codeg-computer-helper stays ad-hoc: a helper
-      # carrying a Team ID refuses to start unless codeg's designated
-      # requirement was compiled into it (apps/codeg-computer-helper/src/
-      # helper/mod.rs), and this
-      # build pins none. Last, the signed server is run once (`--version`) to
-      # show it still launches under the hardened runtime.
+      # macOS records for it, and codeg-server and codeg-computer-helper
+      # against the ones pinned into each other, without which computer use
+      # cannot start. Last, two are run to show they still launch under the
+      # hardened runtime: the server (`--version`), and the helper with no
+      # codeg to serve, which must refuse its caller (exit 2). A helper with
+      # a Team ID and no requirement compiled in exits 3 instead (apps/
+      # codeg-computer-helper/src/helper/mod.rs).
       - name: Sign the server's executables with the Developer ID (macOS)
         if: contains(matrix.target, 'apple-darwin')
         shell: bash
@@ -1076,7 +1358,7 @@ jobs:
           set -euo pipefail
           dir="src-tauri/target/${{ matrix.target }}/release"
           anchor="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"${APPLE_TEAM_ID}\""
-          for bin in codeg-server codeg-mcp codeg-cli; do
+          for bin in codeg-server codeg-mcp codeg-cli codeg-computer-helper; do
             codesign --force --options runtime --timestamp \
               --identifier "$bin" \
               --sign "$APPLE_SIGNING_IDENTITY" "$dir/$bin"
@@ -1097,7 +1379,27 @@ jobs:
             fi
             grep -E '^(Identifier|TeamIdentifier|Timestamp)=' <<< "$info"
           done
+          codesign --verify --strict -R="${CODEG_COMPUTER_PEER_REQUIREMENT}" "$dir/codeg-server"
+          codesign --verify --strict -R="${CODEG_COMPUTER_HELPER_REQUIREMENT}" "$dir/codeg-computer-helper"
+          # The speech engine, the same way. It opens no microphone (codeg
+          # hands it the audio), so it needs no entitlement either.
+          speech="artifacts/codeg-speech/codeg-speech"
+          chmod +x "$speech"
+          codesign --force --options runtime --timestamp \
+            --identifier codeg-speech \
+            --sign "$APPLE_SIGNING_IDENTITY" "$speech"
+          codesign --verify --strict -R="identifier \"codeg-speech\" and ${anchor}" "$speech"
+          if codesign -d --entitlements - --xml "$speech" 2>/dev/null | grep -q '<key>'; then
+            echo "FATAL: codeg-speech carries entitlements; the server's executables must carry none"
+            exit 1
+          fi
           "$dir/codeg-server" --version
+          code=0
+          "$dir/codeg-computer-helper" < /dev/null || code=$?
+          if [ "$code" -ne 2 ]; then
+            echo "FATAL: codeg-computer-helper does not start, or does not check its caller (exit $code)"
+            exit 1
+          fi
 
       - name: Delete Apple signing keychain (macOS)
         if: always() && contains(matrix.target, 'apple-darwin')
@@ -1142,6 +1444,11 @@ jobs:
           cp src-tauri/target/${{ matrix.target }}/release/codeg-computer-helper dist/${{ matrix.artifact }}/
           cp src-tauri/target/${{ matrix.target }}/release/codeg-cli dist/${{ matrix.artifact }}/
           chmod +x dist/${{ matrix.artifact }}/codeg-server dist/${{ matrix.artifact }}/codeg-mcp dist/${{ matrix.artifact }}/codeg-computer-helper dist/${{ matrix.artifact }}/codeg-cli
+          # The speech engine, in a directory of its own on every platform:
+          # the program and, on Linux, the libraries it loads from there. The
+          # artifact it came in dropped its executable bit.
+          cp -r artifacts/codeg-speech dist/${{ matrix.artifact }}/codeg-speech
+          chmod +x dist/${{ matrix.artifact }}/codeg-speech/codeg-speech
           cp -r out dist/${{ matrix.artifact }}/web
           cd dist && tar czf ${{ matrix.artifact }}.tar.gz ${{ matrix.artifact }}
 
@@ -1154,6 +1461,8 @@ jobs:
           Copy-Item src-tauri/target/${{ matrix.target }}/release/codeg-mcp.exe dist/${{ matrix.artifact }}/
           Copy-Item src-tauri/target/${{ matrix.target }}/release/codeg-computer-helper.exe dist/${{ matrix.artifact }}/
           Copy-Item src-tauri/target/${{ matrix.target }}/release/codeg-cli.exe dist/${{ matrix.artifact }}/
+          # The speech engine: the program and the libraries beside it.
+          Copy-Item -Recurse artifacts/codeg-speech dist/${{ matrix.artifact }}/codeg-speech
           Copy-Item -Recurse out dist/${{ matrix.artifact }}/web
           Compress-Archive -Path dist/${{ matrix.artifact }} -DestinationPath dist/${{ matrix.artifact }}.zip
 
@@ -1165,6 +1474,16 @@ jobs:
           test -x "dist/${{ matrix.artifact }}/codeg-mcp"
           test -x "dist/${{ matrix.artifact }}/codeg-computer-helper"
           test -x "dist/${{ matrix.artifact }}/codeg-cli"
+          test -s "dist/${{ matrix.artifact }}/codeg-speech/codeg-speech"
+          # Read back from the archive itself, which is what an update
+          # unpacks: the bit must be set there, and the updater takes no
+          # links.
+          listing="$(tar tvzf "dist/${{ matrix.artifact }}.tar.gz")"
+          grep -E '^-rwx.* ${{ matrix.artifact }}/codeg-speech/codeg-speech$' <<< "$listing"
+          if grep -E '^[lh].*codeg-speech' <<< "$listing"; then
+            echo "FATAL: the archive carries the speech engine's libraries as links"
+            exit 1
+          fi
           # `codeg-mcp --help` exits 0 without flags and prints the usage
           # line. Only run it for native targets; cross-compiled arm64
           # binaries on x64 runners can't execute.
@@ -1174,8 +1493,13 @@ jobs:
             "dist/${{ matrix.artifact }}/codeg-mcp" --help | grep -F 'codeg-mcp --parent-connection-id'
             "dist/${{ matrix.artifact }}/codeg-cli" --version | grep -F 'codeg-cli '
             "dist/${{ matrix.artifact }}/codeg-cli" --help | grep -F 'Usage: codeg-cli'
+            # Its libraries load and it has an engine: with nothing to test
+            # it exits 1, a stand-in without an engine 2.
+            code=0
+            "dist/${{ matrix.artifact }}/codeg-speech/codeg-speech" --self-test || code=$?
+            test "$code" -eq 1
           else
-            echo "skipping codeg-mcp --help and codeg-cli --version on cross-target ${{ matrix.target }}"
+            echo "skipping codeg-mcp --help, codeg-cli --version and codeg-speech on cross-target ${{ matrix.target }}"
           fi
 
       - name: Smoke test packaged artifact (Windows)
@@ -1193,6 +1517,13 @@ jobs:
           }
           if (-not (Test-Path "dist/${{ matrix.artifact }}/codeg-cli.exe")) {
             throw "codeg-cli.exe missing from packaged artifact"
+          }
+          # Its libraries load and it has an engine: with nothing to test it
+          # exits 1, a stand-in without an engine 2.
+          $PSNativeCommandUseErrorActionPreference = $false
+          & "dist/${{ matrix.artifact }}/codeg-speech/codeg-speech.exe" --self-test
+          if ($LASTEXITCODE -ne 1) {
+            throw "codeg-speech.exe is not the engine, or does not start (exit $LASTEXITCODE)"
           }
           $help = & "dist/${{ matrix.artifact }}/codeg-mcp.exe" --help
           if ($help -notlike "*codeg-mcp --parent-connection-id*") {
@@ -1288,6 +1619,8 @@ jobs:
       - build-server
     name: Build Docker image
     runs-on: ubuntu-22.04
+    # The arm64 image is built under QEMU.
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
@@ -1316,13 +1649,17 @@ jobs:
           cp artifacts/linux-arm64/codeg-server dist/arm64/codeg-server
           cp artifacts/linux-arm64/codeg-mcp dist/arm64/codeg-mcp
           cp artifacts/linux-arm64/codeg-cli dist/arm64/codeg-cli
+          cp -r artifacts/linux-x64/codeg-speech dist/amd64/codeg-speech
+          cp -r artifacts/linux-arm64/codeg-speech dist/arm64/codeg-speech
           cp -r artifacts/linux-x64/web dist/web
           chmod +x dist/amd64/codeg-server dist/amd64/codeg-mcp dist/amd64/codeg-cli \
-                   dist/arm64/codeg-server dist/arm64/codeg-mcp dist/arm64/codeg-cli
+                   dist/arm64/codeg-server dist/arm64/codeg-mcp dist/arm64/codeg-cli \
+                   dist/amd64/codeg-speech/codeg-speech dist/arm64/codeg-speech/codeg-speech
           # Fail fast if any companion went missing — Docker would otherwise
           # produce an image where delegation silently degrades, or without
           # the codeg-cli its docs promise.
-          for f in dist/amd64/codeg-mcp dist/arm64/codeg-mcp dist/amd64/codeg-cli dist/arm64/codeg-cli; do
+          for f in dist/amd64/codeg-mcp dist/arm64/codeg-mcp dist/amd64/codeg-cli dist/arm64/codeg-cli \
+                   dist/amd64/codeg-speech/codeg-speech dist/arm64/codeg-speech/codeg-speech; do
             test -x "$f" || { echo "FATAL: $f missing or non-exec"; exit 1; }
           done
 
@@ -1348,13 +1685,74 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # The image runs its codeg-cli before it is pushed: an amd64 build loaded
-      # into the runner's daemon, `codeg-cli --version` inside it.
-      - name: Smoke test the image's codeg-cli (amd64)
+      # into the runner's daemon, `codeg-cli --version` inside it. Its speech
+      # engine starts too: built on another distribution, it must find every
+      # library it links in this one (with nothing to test it exits 1).
+      - name: Smoke test the image's codeg-cli and speech engine (amd64)
         run: |
           set -euo pipefail
           docker buildx build --platform linux/amd64 --load -t codeg-smoke:local -f Dockerfile.ci .
           docker run --rm codeg-smoke:local codeg-cli --version | grep -F 'codeg-cli '
           docker run --rm codeg-smoke:local codeg-cli --help | grep -F 'Usage: codeg-cli'
+          docker run --rm codeg-smoke:local sh -c \
+            '/usr/local/bin/codeg-speech/codeg-speech --self-test; test "$?" -eq 1'
+
+      # A newer image comes in a new container, and only the volumes go along.
+      # With the repository's docker-compose.yml and the image just built, one
+      # container is given a setting, a file of an agent's and a package from
+      # npm, as the agents installed with it are; another made in its place
+      # has to have them all.
+      - name: Make the container anew and find everything again (amd64)
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export CODEG_TOKEN=recreate
+          printf 'services:\n  codeg:\n    image: codeg-smoke:local\n' > "$RUNNER_TEMP/image.yml"
+          compose() {
+            docker compose -p codeg-recreate -f docker-compose.yml -f "$RUNNER_TEMP/image.yml" "$@"
+          }
+          finish() {
+            code=$?
+            if [ "$code" -ne 0 ]; then compose logs || true; fi
+            compose down -v || true
+            exit "$code"
+          }
+          trap finish EXIT
+          fatal() {
+            echo "FATAL: $1"
+            exit 1
+          }
+          api() {
+            curl -fsS -H "Authorization: Bearer $CODEG_TOKEN" -H 'Content-Type: application/json' \
+              -d "$2" "http://127.0.0.1:3080/api/$1"
+          }
+          start() {
+            # A volume without a name isn't there for a user's next container.
+            compose up -d --no-build --force-recreate --renew-anon-volumes
+            for _ in $(seq 1 60); do
+              if api health '{}'; then return; fi
+              sleep 2
+            done
+            fatal "the server did not answer /api/health"
+          }
+          inside() {
+            compose exec -T codeg "$@"
+          }
+
+          start
+          first="$(compose ps -q codeg)"
+          api set_delegation_settings '{"settings":{"enabled":true,"depth_limit":2}}'
+          inside sh -c 'mkdir -p ~/.claude && echo kept > ~/.claude/marker'
+          inside npm install -g --no-audit --no-fund semver@7.7.3
+
+          start
+          [ "$(compose ps -q codeg)" != "$first" ] || fatal "it is still the same container"
+          settings="$(api get_delegation_settings '{}')"
+          grep -F '"depth_limit":2' <<< "$settings" || fatal "Codeg's settings are gone: $settings"
+          inside grep -Fx kept /root/.claude/marker || fatal "the agents' files are gone"
+          # As the server starts it, and as a login shell does.
+          inside semver 1.2.3 | grep -Fx 1.2.3 || fatal "what npm installed is gone"
+          inside bash -lc 'semver 1.2.3' | grep -Fx 1.2.3 || fatal "a login shell doesn't find what npm installed"
 
       - name: Extract version from tag
         id: version
@@ -1378,6 +1776,8 @@ jobs:
             docker run --rm --platform "linux/${arch}" "$image" codeg-server --version | grep -Fx "$VERSION"
             docker run --rm --platform "linux/${arch}" "$image" codeg-cli --version | grep -F "codeg-cli ${VERSION}"
             docker run --rm --platform "linux/${arch}" "$image" codeg-mcp --help | grep -F 'codeg-mcp --parent-connection-id'
+            docker run --rm --platform "linux/${arch}" "$image" sh -c \
+              '/usr/local/bin/codeg-speech/codeg-speech --self-test; test "$?" -eq 1'
 
             name="codeg-rehearsal-${arch}"
             docker run -d --name "$name" --platform "linux/${arch}" \
@@ -1428,10 +1828,11 @@ jobs:
     needs:
       - create-draft-release
       - build-tauri
+      - check-desktop
       - build-server
       - build-docker
     # Never for a rehearsal, which has no draft release to publish.
-    if: ${{ github.event_name != 'workflow_dispatch' && needs.build-tauri.result == 'success' && needs.build-server.result == 'success' && needs.build-docker.result == 'success' }}
+    if: ${{ github.event_name != 'workflow_dispatch' && needs.build-tauri.result == 'success' && needs.check-desktop.result == 'success' && needs.build-server.result == 'success' && needs.build-docker.result == 'success' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write

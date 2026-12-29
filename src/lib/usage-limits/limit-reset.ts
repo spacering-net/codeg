@@ -20,16 +20,16 @@ export interface LimitReset {
   window?: "session" | "weekly"
 }
 
-// Claude Code's own limit line (orca `claude-limit-line.ts`): older builds'
-// "Claude AI usage limit reached|<epoch s>", and "You've hit your session
-// limit · resets 3pm (America/New_York)", whose reset is "3pm" or "3:30pm"
-// within a day, else "Nov 20, 3pm" (a year when not this one).
+// Claude Code's own limit line: older builds' "Claude AI usage limit
+// reached|<epoch s>", and "You've hit your session limit · resets 3pm
+// (America/New_York)", whose reset is "3pm" or "3:30pm" within a day, else
+// "Nov 20, 3pm" (a year when not this one).
 const CLAUDE_LEGACY = /^Claude AI usage limit reached\|(\d{9,11})\s*$/i
 const CLAUDE_HIT = /^You(?:'|’)ve hit your (?:[\w-]+ )*limit\b/i
 const CLAUDE_RESET =
   /\bresets (?:([A-Z][a-z]{2}) (\d{1,2}), (?:(\d{4}), )?)?(\d{1,2})(?::(\d{2}))? ?(am|pm)\b(?: \(([^)]+)\))?/i
-// Codex (t3code `codexUsageLimits.ts`): "Try again at 3:37 PM." for today,
-// else "try again at Nov 11th, 2026 3:37 PM.", in Codex's local time.
+// Codex: "Try again at 3:37 PM." for today, else "try again at Nov 11th, 2026
+// 3:37 PM.", in Codex's local time.
 const CODEX_RESET =
   /[Tt]ry again at (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([AP]M)\./
 const MONTHS = [

@@ -100,7 +100,11 @@ fn uv_archive_url() -> Option<String> {
 /// Download + cache the `uv` toolchain (`uv` + `uvx`) into codeg's cache when no
 /// system `uv` is available, so Python ACP agents work with zero prerequisites.
 /// Idempotent: returns the cached `uvx` path immediately if already present.
+/// One at a time: they share a temporary folder, and the next one finds it
+/// cached.
 pub async fn ensure_uv_tool(on_progress: impl Fn(&str)) -> Result<PathBuf, AcpError> {
+    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _running = RUNNING.lock().await;
     if let Some(uvx) = find_cached_uv_tool("uvx") {
         on_progress("uv already cached, skipping download");
         return Ok(uvx);
@@ -489,14 +493,42 @@ pub fn clear_agent_cache(agent_type: AgentType) -> Result<(), AcpError> {
     legacy.and(current)
 }
 
+/// Remove the versions of an agent that `keep`, just put in place, takes over
+/// from.
+pub fn clear_other_versions(agent_type: AgentType, keep: &str) -> Result<(), AcpError> {
+    let agent_id = agent_cache_key(agent_type);
+    let roots = [Some(cache_dir()?), legacy_cache_dir()];
+    roots
+        .into_iter()
+        .flatten()
+        .try_for_each(|root| clear_other_versions_in(&root, &agent_id, keep))
+}
+
+fn clear_other_versions_in(root: &Path, agent_id: &str, keep: &str) -> Result<(), AcpError> {
+    let Ok(entries) = std::fs::read_dir(root.join(agent_id)) else {
+        return Ok(());
+    };
+    let keep = normalize_version_label(keep);
+    for entry in entries.flatten() {
+        if normalize_version_label(&entry.file_name().to_string_lossy()) != keep {
+            clear_dir_in(root, &entry.path(), agent_id)?;
+        }
+    }
+    Ok(())
+}
+
 /// Remove one agent's directory from ONE cache root.
 fn clear_agent_dir_in(root: &Path, agent_id: &str) -> Result<(), AcpError> {
-    let dir = root.join(agent_id);
+    clear_dir_in(root, &root.join(agent_id), agent_id)
+}
+
+/// Remove `dir`, which belongs to `agent_id`, from the cache root it is in.
+fn clear_dir_in(root: &Path, dir: &Path, agent_id: &str) -> Result<(), AcpError> {
     if !dir.exists() {
         return Ok(());
     }
 
-    if std::fs::remove_dir_all(&dir).is_ok() {
+    if std::fs::remove_dir_all(dir).is_ok() {
         return Ok(());
     }
 
@@ -516,7 +548,7 @@ fn clear_agent_dir_in(root: &Path, agent_id: &str) -> Result<(), AcpError> {
         .unwrap_or(0);
     let counter = TRASH_COUNTER.fetch_add(1, Ordering::Relaxed);
     let aside = trash_root.join(format!("{agent_id}-{stamp}-{counter}"));
-    std::fs::rename(&dir, &aside)
+    std::fs::rename(dir, &aside)
         .map_err(|e| AcpError::DownloadFailed(format!("failed to clear cache: {e}")))?;
 
     let _ = std::fs::remove_dir_all(&aside);
@@ -1189,7 +1221,9 @@ async fn download_file_with_progress(
 ) -> Result<(), AcpError> {
     use futures_util::StreamExt;
 
-    let response = reqwest::Client::new()
+    // A client that gives up on a server which stops sending.
+    let response = crate::runtime_store::download_client()
+        .map_err(|e| AcpError::DownloadFailed(format!("HTTP request failed: {e}")))?
         .get(url)
         .send()
         .await
@@ -1515,6 +1549,25 @@ mod tests {
         }
         assert!(!crate::models::agent::is_valid_custom_agent_id("@cua-driver"));
         assert!(clear_tool_cache("cua-driver").is_err());
+    }
+
+    #[test]
+    fn clear_other_versions_leaves_the_new_one() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let agent = tmp.path().join("opencode");
+        for version in ["1.0.0", "1.1.0", "2.0.0"] {
+            std::fs::create_dir_all(agent.join(version)).expect("mkdir");
+            std::fs::write(agent.join(version).join("bin"), b"x").expect("write");
+        }
+
+        clear_other_versions_in(tmp.path(), "opencode", "v2.0.0").expect("clear");
+
+        let left: Vec<_> = std::fs::read_dir(&agent)
+            .expect("read")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(left, ["2.0.0"]);
+        clear_other_versions_in(tmp.path(), "not-there", "1.0.0").expect("nothing to clear");
     }
 
     #[test]

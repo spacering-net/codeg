@@ -1,3 +1,4 @@
+use codeg_protocol::agent::{AgentInstanceId, Billing};
 use serde::{Deserialize, Serialize};
 
 /// The wire format a model provider's endpoint speaks. A provider holds one
@@ -76,43 +77,54 @@ pub struct ProviderModelEntry {
     pub context_window: Option<u64>,
 }
 
-/// An agent bound to a provider, for the list page's "used by".
+/// A source that runs on a provider, for the list page's "used by".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderBoundAgent {
-    pub agent_type: crate::models::agent::AgentType,
+pub struct ProviderSource {
+    pub instance: AgentInstanceId,
+    /// The name the user gave it; empty = none.
+    pub name: String,
     pub protocol: Option<ProviderProtocol>,
 }
 
+/// A provider as the interface gets to see it: whether it has a key and what
+/// the key ends in, never the key.
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelProviderInfo {
     pub id: i32,
+    /// The id it is known by on every computer.
+    pub uid: String,
     pub name: String,
-    pub api_key: String,
-    pub api_key_masked: String,
+    pub has_key: bool,
+    /// The last characters of the key; `None` without one, or for a short one.
+    pub key_hint: Option<String>,
+    /// The endpoint takes no key.
+    pub no_key: bool,
+    /// How it is paid for; `None` = as its preset says.
+    pub billing: Option<Billing>,
     pub endpoints: Vec<ProviderEndpoint>,
     pub models: Vec<ProviderModelEntry>,
     pub preset_id: Option<String>,
-    pub bound_agents: Vec<ProviderBoundAgent>,
+    pub sources: Vec<ProviderSource>,
     pub created_at: String,
     pub updated_at: String,
 }
 
-fn mask_api_key(key: &str) -> String {
-    // Operate on Unicode scalar values, not bytes: an API key may contain a
-    // multibyte character (e.g. a full-width char typed with a CJK IME), and
-    // byte-slicing `&key[..4]` would panic on a non-char-boundary. Such a panic
-    // in `From` propagates out of every `list_model_providers` call once the
-    // row is persisted, permanently breaking the provider list.
-    let chars: Vec<char> = key.chars().collect();
-    let len = chars.len();
-    if len <= 8 {
-        "\u{2022}".repeat(len)
-    } else {
-        let prefix: String = chars[..4].iter().collect();
-        let suffix: String = chars[len - 4..].iter().collect();
-        format!("{}{}{}", prefix, "\u{2022}".repeat(len.min(20) - 8), suffix)
-    }
+/// The last characters of a key, to tell one from another by; `None` for one
+/// too short to show any of.
+pub fn key_hint(key: &str) -> Option<String> {
+    let chars: Vec<char> = key.trim().chars().collect();
+    (chars.len() >= 8).then(|| chars[chars.len() - 4..].iter().collect())
+}
+
+/// The host of an endpoint as lists show it, its port with it when it names
+/// one; `None` for a URL without a host.
+pub fn host_of(base_url: &str) -> Option<String> {
+    let url = url::Url::parse(base_url.trim()).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
 }
 
 /// The endpoints stored on a row. A value that does not parse reads as none,
@@ -140,17 +152,20 @@ pub fn endpoint_url(
 impl ModelProviderInfo {
     pub fn from_row(
         m: crate::db::entities::model_provider::Model,
-        bound_agents: Vec<ProviderBoundAgent>,
+        sources: Vec<ProviderSource>,
     ) -> Self {
         Self {
             id: m.id,
+            has_key: !m.api_key.trim().is_empty(),
+            key_hint: key_hint(&m.api_key),
+            no_key: m.no_key,
+            billing: m.billing.as_deref().and_then(Billing::parse),
+            uid: m.uid,
             name: m.name,
-            api_key_masked: mask_api_key(&m.api_key),
-            api_key: m.api_key,
             endpoints: parse_endpoints(&m.endpoints_json),
             models: parse_models(m.models_json.as_deref()),
             preset_id: m.preset_id,
-            bound_agents,
+            sources,
             created_at: m.created_at.to_rfc3339(),
             updated_at: m.updated_at.to_rfc3339(),
         }
@@ -258,26 +273,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn masks_short_ascii_key() {
-        assert_eq!(mask_api_key("abc123"), "\u{2022}".repeat(6));
+    fn a_provider_as_shown_holds_no_key() {
+        let now = chrono::Utc::now();
+        let info = ModelProviderInfo::from_row(
+            crate::db::entities::model_provider::Model {
+                id: 3,
+                name: "GW".into(),
+                api_url: "https://gw/v1".into(),
+                api_key: "sk-test-0000a1b2".into(),
+                agent_types_json: "[]".into(),
+                agent_type: String::new(),
+                model: None,
+                endpoints_json: r#"[{"protocol":"openai_chat","baseUrl":"https://gw/v1"}]"#.into(),
+                models_json: None,
+                preset_id: None,
+                uid: "u3".into(),
+                billing: Some("plan".into()),
+                no_key: false,
+                created_at: now,
+                updated_at: now,
+            },
+            Vec::new(),
+        );
+        assert!(info.has_key);
+        assert_eq!(info.billing, Some(Billing::Plan));
+        let shown = serde_json::to_value(&info).unwrap();
+        assert_eq!(shown["key_hint"], "a1b2");
+        assert_eq!(shown["billing"], "plan");
+        assert!(!shown.to_string().contains("sk-test"), "{shown}");
     }
 
     #[test]
-    fn masks_long_ascii_key_keeping_edges() {
-        assert_eq!(mask_api_key("sk-test-1234567890"), "sk-t\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}7890");
+    fn a_hint_shows_the_end_of_a_long_enough_key() {
+        assert_eq!(key_hint(" sk-test-a1b2 ").as_deref(), Some("a1b2"));
+        assert_eq!(key_hint("sk-密钥一二三四").as_deref(), Some("一二三四"));
+        assert_eq!(key_hint("short"), None);
+        assert_eq!(key_hint(""), None);
     }
 
     #[test]
-    fn does_not_panic_on_multibyte_key() {
-        // Byte index 4 falls inside '密' (bytes 3..6); a byte slice would panic.
-        let masked = mask_api_key("sk-密钥abcd1234");
-        assert!(masked.starts_with("sk-密"));
-        assert!(masked.ends_with("1234"));
-    }
-
-    #[test]
-    fn masks_short_multibyte_key_without_panic() {
-        assert_eq!(mask_api_key("密钥abc"), "\u{2022}".repeat(5));
+    fn a_host_keeps_only_a_port_of_its_own() {
+        assert_eq!(
+            host_of("https://open.bigmodel.cn/api/anthropic").as_deref(),
+            Some("open.bigmodel.cn")
+        );
+        assert_eq!(host_of(" http://localhost:8080/v1").as_deref(), Some("localhost:8080"));
+        assert_eq!(host_of("not a url"), None);
+        assert_eq!(host_of(""), None);
     }
 
     #[test]

@@ -6,6 +6,7 @@ fn main() {
     #[cfg(feature = "tauri-runtime")]
     {
         ensure_sidecar_placeholder();
+        ensure_speech_placeholder();
         place_helper_for_development();
         tauri_build::build();
     }
@@ -58,26 +59,59 @@ fn ensure_sidecar_placeholder() {
         };
 
         if needs_placeholder {
-            if let Err(e) = fs::create_dir_all(&dir) {
-                panic!("failed to create {}: {e}", dir.display());
-            }
-            if let Err(e) = fs::write(&path, b"") {
-                panic!(
-                    "failed to write sidecar placeholder {}: {e}",
-                    path.display()
-                );
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o755));
-            }
+            write_placeholder(&path);
             println!(
                 "cargo:warning={name} sidecar missing at {}; wrote 0-byte placeholder. \
                  Run `pnpm tauri:prepare-sidecars` before `tauri build` to ship a working binary.",
                 path.display()
             );
         }
+    }
+}
+
+#[cfg(feature = "tauri-runtime")]
+fn write_placeholder(path: &std::path::Path) {
+    if let Some(dir) = path.parent() {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            panic!("failed to create {}: {e}", dir.display());
+        }
+    }
+    if let Err(e) = std::fs::write(path, b"") {
+        panic!(
+            "failed to write sidecar placeholder {}: {e}",
+            path.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// The same for the speech engine, which everyday builds go without: it takes
+/// a C++ toolchain, so only `pnpm tauri:prepare-sidecars --speech` and the
+/// release workflow stage it, and a codeg that finds none says so in its
+/// voice settings. Hence no warning. On macOS it is one more sidecar file; on
+/// Linux and Windows a directory of a program and its libraries
+/// (`bundle.resources` in `tauri.linux.conf.json`, `tauri.windows.conf.json`),
+/// which may be empty but must exist.
+#[cfg(feature = "tauri-runtime")]
+fn ensure_speech_placeholder() {
+    let triple = std::env::var("TARGET").unwrap_or_default();
+    let staged = if triple.contains("apple-darwin") {
+        std::path::PathBuf::from(format!("binaries/codeg-speech-{triple}"))
+    } else {
+        std::path::PathBuf::from("binaries/codeg-speech")
+    };
+    println!("cargo:rerun-if-changed={}", staged.display());
+    if staged.exists() {
+        return;
+    }
+    if triple.contains("apple-darwin") {
+        write_placeholder(&staged);
+    } else if let Err(e) = std::fs::create_dir_all(&staged) {
+        panic!("failed to create {}: {e}", staged.display());
     }
 }
 

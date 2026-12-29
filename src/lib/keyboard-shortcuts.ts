@@ -1,5 +1,6 @@
 export type ShortcutActionId =
   | "toggle_search"
+  | "find_in_conversation"
   | "toggle_sidebar"
   | "toggle_terminal"
   | "new_terminal_tab"
@@ -36,6 +37,7 @@ export type ShortcutActionId =
   | "cycle_assistant"
   | "send_message"
   | "newline_in_message"
+  | "voice_input"
   | "toggle_custom_style"
   | "zoom_in"
   | "zoom_out"
@@ -48,6 +50,9 @@ export interface ShortcutDefinition {
 export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   {
     id: "toggle_search",
+  },
+  {
+    id: "find_in_conversation",
   },
   {
     id: "toggle_sidebar",
@@ -114,6 +119,9 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   },
   {
     id: "newline_in_message",
+  },
+  {
+    id: "voice_input",
   },
   {
     id: "toggle_custom_style",
@@ -203,6 +211,7 @@ export type ShortcutSettings = Record<ShortcutActionId, string>
 
 export const DEFAULT_SHORTCUTS: ShortcutSettings = {
   toggle_search: "mod+k",
+  find_in_conversation: "mod+f",
   toggle_sidebar: "mod+b",
   toggle_terminal: "mod+j",
   new_terminal_tab: "mod+t",
@@ -243,6 +252,7 @@ export const DEFAULT_SHORTCUTS: ShortcutSettings = {
   cycle_assistant: "mod+tab",
   send_message: "enter",
   newline_in_message: "shift+enter",
+  voice_input: "mod+shift+d",
   // 自定义样式的逃生舱：用户把界面改到不可用时，这一路必须仍然按得动，所以选一个
   // 三修饰键组合（不会与任何常用操作撞车），并在捕获阶段监听。
   toggle_custom_style: "mod+alt+shift+s",

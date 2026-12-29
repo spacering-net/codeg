@@ -1,0 +1,27 @@
+{
+ "info": {
+  "id": "01a2bb02-dd8a-7711-bc62-dfed8a856819",
+  "cwd": "/NDLIVE/ws/interject-image"
+ },
+ "agent_id": "ag1.b5304d350dde49778417ba48e275f8ab",
+ "attempt_id": "at1.d0c7a66a2f7f44618bfbf3af15c260e6",
+ "session_summary": "RUN sleep 2 && echo one",
+ "created_at": "2026-12-28T04:57:36.925490Z",
+ "updated_at": "2026-12-28T04:57:39.752523Z",
+ "num_messages": 8,
+ "num_chat_messages": 8,
+ "current_model_id": "fake-1",
+ "next_trace_turn": 1,
+ "chat_format_version": 1,
+ "git_root_dir": "/NDLIVE/ws/interject-image/",
+ "head_commit": "39cee8e8af2650cfb9471a4149b3a1838c40f70e",
+ "head_branch": "master",
+ "request_id": "da78c9fc-d449-4948-8170-a70fe5cffac8",
+ "grok_home": "/NDLIVE/home-interject-image/grok",
+ "last_active_at": "2026-12-28T04:57:39.692501Z",
+ "generated_title": "RUN sleep 2 && echo one",
+ "agent_name": "grok-build-plan",
+ "sandbox_profile": "off",
+ "last_turn_summary": "a side question",
+ "last_turn_summary_prompt_id": "da78c9fc-d449-4948-8170-a70fe5cffac8"
+}

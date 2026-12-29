@@ -10,6 +10,7 @@ import {
   localizeConfigValueLabel,
   localizeModeLabel,
   localizePermissionOptions,
+  localizePermissionTitle,
   localizeSessionModes,
 } from "@/lib/agent-label-vocabulary"
 import type {
@@ -20,7 +21,7 @@ import type {
 } from "@/lib/types"
 
 /**
- * Render-time localisation of the vocabulary an agent advertises over ACP —
+ * Render-time localisation of the vocabulary an agent's session arrives with —
  * see `lib/agent-label-vocabulary` for why this exists and what it refuses to
  * touch.
  *
@@ -51,6 +52,8 @@ export function useAgentVocabulary(agentType: AgentType | null | undefined) {
       ) => localizeConfigValueLabel(agentType, configId, valueId, fallback, t),
       permissionOptions: (options: PermissionOptionInfo[]) =>
         localizePermissionOptions(agentType, options, t),
+      permissionTitle: (title: string) =>
+        localizePermissionTitle(agentType, title, t),
     }),
     [agentType, t]
   )

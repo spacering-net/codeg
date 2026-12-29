@@ -12,6 +12,27 @@ export const BOARD_COLUMN_IDS: BoardColumnId[] = [
   "done",
 ]
 
+/** The columns' names (`Tasks`), wherever they head something. */
+export const COLUMN_LABEL_KEYS = {
+  todo: "colTodo",
+  inProgress: "colInProgress",
+  attention: "colAttention",
+  done: "colDone",
+} as const satisfies Record<BoardColumnId, string>
+
+/**
+ * The columns one above the other, as sections (the side panel, a phone's
+ * list): what is waiting on you, what is running, what is queued, and what is
+ * finished. The board reads left to right in workflow order; sections read
+ * top-down, and the top is what gets seen.
+ */
+export const SECTION_COLUMN_IDS: readonly BoardColumnId[] = [
+  "attention",
+  "inProgress",
+  "todo",
+  "done",
+]
+
 /**
  * The exact statuses behind each column, written out as a table.
  * `columnForStatus` stays the single source of truth for the mapping; this is
@@ -72,6 +93,16 @@ export function columnForStatus(status: WorkTaskStatus): BoardColumnId {
  */
 export function columnForTask(task: WorkTask): BoardColumnId {
   return isDeferred(task) ? "done" : columnForStatus(task.status)
+}
+
+/** Whether the name of the task's column says all that its status does, so that
+ *  a row under that name needn't. */
+export function columnSaysStatus(task: WorkTask): boolean {
+  return (
+    task.status === "todo" ||
+    task.status === "running" ||
+    task.status === "done"
+  )
 }
 
 /**
@@ -140,4 +171,15 @@ export function filterTasksForList(
         (group == null || columnForTask(task) === group)
     )
     .sort(byFreshest)
+}
+
+/** A list's tasks by column, in the order sections read in, the empty ones
+ *  left out. Within one they keep the order they came in. */
+export function sectionTasks(
+  tasks: readonly WorkTask[]
+): { column: BoardColumnId; tasks: WorkTask[] }[] {
+  return SECTION_COLUMN_IDS.map((column) => ({
+    column,
+    tasks: tasks.filter((task) => columnForTask(task) === column),
+  })).filter((section) => section.tasks.length > 0)
 }

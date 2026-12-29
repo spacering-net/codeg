@@ -76,10 +76,10 @@ final class NotificationService: UNNotificationServiceExtension {
 }
 
 private func text(for payload: PushPayload) -> String {
-  let (key, agent) = payload.textKey
+  let (key, name) = payload.textKey
   let template = NSLocalizedString(key, comment: "")
-  guard let agent = agent else { return template }
-  return String(format: template, agent)
+  guard let name = name else { return template }
+  return String(format: template, name)
 }
 
 /// The computers' keys, if the app has written them and the phone has been

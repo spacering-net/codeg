@@ -1,11 +1,27 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "externalBin": ["binaries/codeg-mcp", "binaries/codeg-cli"],
+    "externalBin": [
+      "binaries/codeg-mcp",
+      "binaries/codeg-cli",
+      "binaries/codeg-speech"
+    ],
     "macOS": {
       "files": {
-        "Helpers/codeg-computer-helper.app": "binaries/codeg-computer-helper.app"
-      }
+        "Helpers/codeg-computer-helper.app": "binaries/codeg-computer-helper.app",
+        "Resources/codeg-speech-NOTICE.md": "apps/codeg-speech/NOTICE.md",
+        "Resources/en.lproj": "macos/lproj/en.lproj",
+        "Resources/zh-Hans.lproj": "macos/lproj/zh-Hans.lproj",
+        "Resources/zh-Hant.lproj": "macos/lproj/zh-Hant.lproj",
+        "Resources/ja.lproj": "macos/lproj/ja.lproj",
+        "Resources/ko.lproj": "macos/lproj/ko.lproj",
+        "Resources/es.lproj": "macos/lproj/es.lproj",
+        "Resources/de.lproj": "macos/lproj/de.lproj",
+        "Resources/fr.lproj": "macos/lproj/fr.lproj",
+        "Resources/pt.lproj": "macos/lproj/pt.lproj",
+        "Resources/ar.lproj": "macos/lproj/ar.lproj"
+      },
+      "entitlements": "macos/codeg.entitlements"
     }
   }
 }

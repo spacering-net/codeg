@@ -1,10 +1,13 @@
 "use client"
 
-import { useCallback, useSyncExternalStore } from "react"
+import { useCallback, useMemo, useSyncExternalStore } from "react"
 
 import { useOptionalConnectionStore } from "@/contexts/acp-connections-context"
-import type { BlockingPromptKind } from "@/lib/blocking-prompts"
-import type { AttentionIndex } from "@/lib/conversation-attention"
+import { withStops, type AttentionKind } from "@/lib/conversation-attention"
+import {
+  useStoppedConversations,
+  useStopPhase,
+} from "@/stores/conversation-stops-store"
 
 const NO_SUBSCRIPTION = () => () => {}
 
@@ -16,10 +19,13 @@ const NO_SUBSCRIPTION = () => () => {}
  * row would add a store subscription to every visible conversation, and one
  * prompt would then re-render the entire list.
  *
- * `null` outside `AcpConnectionsProvider` (the activity gallery, component
- * tests): nothing is known, so nothing is marked.
+ * `null` when nothing is known and nothing marked: outside
+ * `AcpConnectionsProvider` (the activity gallery, component tests).
  */
-export function useConversationAttentionIndex(): AttentionIndex | null {
+export function useConversationAttentionIndex(): ReadonlyMap<
+  number,
+  AttentionKind
+> | null {
   const store = useOptionalConnectionStore()
   const subscribe = useCallback(
     (onChange: () => void) =>
@@ -27,11 +33,13 @@ export function useConversationAttentionIndex(): AttentionIndex | null {
     [store]
   )
   const getSnapshot = useCallback(() => store?.getAttention() ?? null, [store])
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const requests = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const stops = useStoppedConversations()
+  return useMemo(() => withStops(requests, stops), [requests, stops])
 }
 
 /**
- * One conversation's blocking prompt, or `null` when it waits on nobody.
+ * What one conversation waits for the user with, or `null` when it doesn't.
  *
  * Reads the same index as the sidebar, keyed by the persisted conversation id,
  * so a tab and its sidebar row can never disagree — including when the prompt
@@ -42,7 +50,7 @@ export function useConversationAttentionIndex(): AttentionIndex | null {
  */
 export function useAwaitingAnswer(
   conversationId: number | null | undefined
-): BlockingPromptKind | null {
+): AttentionKind | null {
   const store = useOptionalConnectionStore()
   const subscribe = useCallback(
     (onChange: () => void) =>
@@ -58,5 +66,7 @@ export function useAwaitingAnswer(
         : null,
     [store, conversationId]
   )
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const request = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const stop = useStopPhase(conversationId ?? null)
+  return request ?? (stop === "asking" ? "source" : null)
 }

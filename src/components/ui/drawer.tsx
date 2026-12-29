@@ -428,6 +428,27 @@ function DrawerContent({
   // subtree reaches us — see `overlay-host-hidden.tsx`.
   const hostHidden = useOverlayHostHidden()
   const [popup, setPopup] = React.useState<HTMLDivElement | null>(null)
+  // The popup, kept past its ref's cleanup, and what had the focus as it came.
+  const opened = React.useRef<{
+    popup: HTMLElement
+    over: Element | null
+  } | null>(null)
+  // A phone's sheet gives the focus back to what had it, or to nothing. Left
+  // to itself, Base UI puts it on the first thing in there that takes it, or
+  // on what a drawer before this one was opened over: a tap on a button gives
+  // it no focus on iOS, so that was the composer, and the keyboard came up.
+  const giveBackFocus = React.useCallback(() => {
+    const over = opened.current?.over
+    const now = document.activeElement
+    const moved =
+      now !== null &&
+      now !== document.body &&
+      !opened.current?.popup.contains(now)
+    if (moved || !(over instanceof HTMLElement) || !over.isConnected) {
+      return false
+    }
+    return over.tabIndex >= 0 || over.isContentEditable ? over : false
+  }, [])
   // Own cleanup, not a bare `ref(node)` passthrough: React 19 runs a callback
   // ref's returned cleanup INSTEAD of re-invoking it with `null`, so handing the
   // caller's cleanup straight back would drop our own `setPopup(null)` and leave
@@ -435,6 +456,9 @@ function DrawerContent({
   const setPopupRef = React.useCallback(
     (node: HTMLDivElement | null) => {
       setPopup(node)
+      if (node && opened.current?.popup !== node) {
+        opened.current = { popup: node, over: document.activeElement }
+      }
       const detach = attachRef(ref, node)
       // The drawer's occlusion lease follows the popup's DOM.
       const detachLease = node ? attachPopup(nativeSurfaceHost) : undefined
@@ -482,6 +506,7 @@ function DrawerContent({
           data-swipe-axis={swipeAxis}
           data-snap-points={hasSnapPoints ? "" : undefined}
           ref={setPopupRef}
+          finalFocus={phoneSheet ? giveBackFocus : undefined}
           className={cn(
             // Base. Upstream draws its edge with `border-popover` (plus
             // `dark:border-border`), which is invisible in light mode — there
@@ -532,7 +557,11 @@ function DrawerContent({
             // the sheet comes down by its grabber.
             data-base-ui-swipe-ignore={tallSheet ? "" : undefined}
             className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-hidden overscroll-contain rounded-[inherit] transition-opacity duration-300 ease-[cubic-bezier(0.45,1.005,0,1.005)] select-text group-data-nested-drawer-open/drawer-popup:opacity-0 group-data-nested-drawer-swiping/drawer-popup:opacity-100 group-data-swiping/drawer-popup:select-none"
+              "flex min-h-0 flex-1 flex-col overflow-hidden overscroll-contain rounded-[inherit] transition-opacity duration-300 ease-[cubic-bezier(0.45,1.005,0,1.005)] select-text group-data-nested-drawer-open/drawer-popup:opacity-0 group-data-nested-drawer-swiping/drawer-popup:opacity-100 group-data-swiping/drawer-popup:select-none",
+              // What a drag scrolls is looked for from the HTML element
+              // touched. From inside an icon Base UI finds nothing, and a
+              // list dragged by one moved the sheet instead.
+              phoneSheet && !tallSheet && "[&_svg]:pointer-events-none"
             )}
           >
             {/* Nested layers portal into the popup rather than the body, so a

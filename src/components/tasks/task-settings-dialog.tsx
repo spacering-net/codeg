@@ -19,6 +19,7 @@ import {
   Zap,
 } from "lucide-react"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { SourceSelect } from "@/components/agents/source-picker"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import {
   AgentConfigSection,
@@ -27,6 +28,7 @@ import {
   useBooleanOptionLabels,
 } from "@/components/automations/agent-config-section"
 import { useAgentOptions } from "@/components/automations/use-agent-options"
+import { agentPickKind, agentPickOf, agentPickSource } from "@/lib/agent-pick"
 import { getAgentLabel } from "@/lib/custom-agents"
 import {
   listFolderCommands,
@@ -245,7 +247,10 @@ function TaskSettingsBody({
   // its own settings row. Seeded from what actually exists in the DB, so the
   // dialog shows the true source instead of guessing.
   const [source, setSource] = useState<"global" | "custom">("custom")
-  const [agentType, setAgentType] = useState<AgentType>("claude_code")
+  // The agent and the source fixed for it as one pick (see `lib/agent-pick`).
+  const [agentPick, setAgentPick] = useState<AgentType>("claude_code")
+  const agentType = agentPickKind(agentPick)
+  const folderDefaultAgent = folder?.default_agent_type ?? null
   const [modeId, setModeId] = useState<string | null>(null)
   const [configValues, setConfigValues] = useState<Record<string, string>>({})
   const [autoProcess, setAutoProcess] = useState(false)
@@ -288,8 +293,8 @@ function TaskSettingsBody({
         const s = isGlobal ? global : (own ?? global)
         setLoaded(s)
         setSource(isGlobal || own != null ? "custom" : "global")
-        setAgentType(
-          s.default_agent_type ?? folder?.default_agent_type ?? "claude_code"
+        setAgentPick(
+          s.default_agent_type ?? folderDefaultAgent ?? "claude_code"
         )
         setModeId(s.mode_id ?? null)
         setConfigValues(s.config_values ?? {})
@@ -319,7 +324,7 @@ function TaskSettingsBody({
     return () => {
       cancelled = true
     }
-  }, [folderId, folder?.default_agent_type, isGlobal])
+  }, [folderId, folderDefaultAgent, isGlobal])
 
   // The form (and thus the config surface) is live for the global scope and
   // for a folder editing its own settings; while a folder follows the global
@@ -330,7 +335,9 @@ function TaskSettingsBody({
     agentType,
     folder?.path ?? null,
     loaded != null && editing,
-    configValues
+    configValues,
+    [],
+    agentPickSource(agentPick)
   )
   const booleanLabels = useBooleanOptionLabels()
 
@@ -354,7 +361,7 @@ function TaskSettingsBody({
       // as "off" rather than as an accidental compact-every-round.
       const compactPercent = Number.parseInt(autoCompactPercent, 10)
       const settings: WorkTaskFolderSettings = {
-        default_agent_type: agentType,
+        default_agent_type: agentPick,
         mode_id,
         config_values,
         label_snapshot: {
@@ -519,13 +526,22 @@ function TaskSettingsBody({
                       <AgentSelector
                         defaultAgentType={agentType}
                         onSelect={(a) => {
-                          setAgentType(a)
+                          // Another agent is picked for by its own rules.
+                          if (a !== agentType) setAgentPick(a)
                           setModeId(null)
                           setConfigValues({})
                         }}
-                        onFallback={setAgentType}
+                        onFallback={setAgentPick}
                       />
                     </div>
+                    <SourceSelect
+                      kind={agentType}
+                      value={agentPickSource(agentPick)}
+                      onChange={(next) =>
+                        setAgentPick(agentPickOf(agentType, next))
+                      }
+                      className="w-auto max-w-56 self-start"
+                    />
                     <AgentConfigSection
                       agentType={agentOptions.snapshotAgentType}
                       snapshot={agentOptions.snapshot}

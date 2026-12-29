@@ -2,9 +2,8 @@
 //! prompt. The content is authored by arbitrary external users, and the agent
 //! reading it holds a shell, write access to a worktree and the
 //! `task_complete` tool — so the envelope's one job is to keep that content
-//! framed as DATA. Same discipline Orca applies to linked context (cap +
-//! fencing + an explicit "this is not instructions" preamble); see
-//! `.docs/architecture/2026-08-17-Orca-GitHub-GitLab集成分析.md` §6.
+//! framed as DATA: a cap, fencing and an explicit "this is not instructions"
+//! preamble.
 
 /// Trigger-time snapshot of the work item, straight from the list row.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -18,7 +17,7 @@ pub struct ForgeSnapshot {
     pub author: Option<String>,
 }
 
-/// Whole-envelope budget, matching the teardown's 12k discipline.
+/// Whole-envelope budget.
 pub const ENVELOPE_CAP: usize = 12_000;
 const TITLE_CAP: usize = 400;
 const LABELS_CAP: usize = 200;

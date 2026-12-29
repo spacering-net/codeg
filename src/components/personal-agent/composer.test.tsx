@@ -29,7 +29,15 @@ const link = vi.hoisted(() => ({ down: false }))
 vi.mock("@/hooks/use-web-link", () => ({ useWebLinkDown: () => link.down }))
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
+  usePersonalAgentSwitch: () => ({ switching: false, to: null }),
 }))
+// Voice input off: dictating to the box is in `composer-voice.test.tsx`.
+vi.mock("@/lib/voice/use-composer-voice", async () => {
+  const { fakeVoice } =
+    await import("@/components/chat/composer/voice/fake-voice")
+  const off = fakeVoice({ visible: false })
+  return { useComposerVoice: () => off }
+})
 
 // The editor and the attachment plumbing are the conversation box's own,
 // tested there: a plain text field stands in for the editor.
@@ -152,6 +160,7 @@ import {
   COMPOSER_TEXT_LINE,
 } from "@/components/chat/composer/composer-frame"
 import { PersonalAgentComposer } from "./composer"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const agent = { id: 7, workdir: "/tmp/pa" } as PersonalAgentInfo
 
@@ -365,7 +374,13 @@ describe("PersonalAgentComposer", () => {
   it("keeps the send button while the agent works, with nothing to stop there", () => {
     draw(RUNNING)
     expect(screen.queryByRole("button", { name: /stop/i })).toBeNull()
-    expect(screen.getByRole("button", { name: "Queue" })).toBeDisabled()
+    const send = screen.getByRole("button", { name: "Queue" })
+    expect(send).toBeDisabled()
+    // The box takes a theme's look as the conversation's does.
+    expect(decorPartOf(send, "composer")).not.toBeNull()
+    expect(
+      send.closest('[data-bottom-dock] > [data-decor-part="composer-box"]')
+    ).not.toBeNull()
   })
 
   it("writes but does not send while the link to the server is down", () => {

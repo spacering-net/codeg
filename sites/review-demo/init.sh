@@ -6,7 +6,7 @@
 # for ./reset.sh. Run on the node.
 set -eu
 cd "$(dirname "$0")"
-IMAGE=ghcr.io/spacering-net/codeg:0.59.0
+IMAGE=ghcr.io/spacering-net/codeg:0.60.0
 docker compose rm -sf codeg
 docker volume rm codeg-demo_data 2>/dev/null || true
 docker volume create codeg-demo_data >/dev/null

@@ -1,0 +1,11 @@
+{
+  "id": "seg0:todo",
+  "turn_id": "turn-1",
+  "status": "in_progress",
+  "type": "todo",
+  "entries": [
+    { "content": "Fix the loader", "status": "completed" },
+    { "content": "Re-run the suite", "status": "in_progress" },
+    { "content": "Update docs", "status": "pending" }
+  ]
+}

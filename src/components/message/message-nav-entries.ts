@@ -5,6 +5,7 @@ import {
   isDelegateToAgentToolName,
   parseDelegationMeta,
 } from "@/lib/delegation-card"
+import type { EarlierTurns } from "@/lib/adapters/timeline-turns"
 import { normalizeSlashPath } from "@/lib/file-path-display"
 import {
   extractSessionFilesGrouped,
@@ -28,12 +29,11 @@ export interface LoadedMessageSubAgents {
 
 export interface MessageNavEntriesInput {
   /**
-   * The history above the loaded window, `full[0..offset)` (the backend's
-   * outline, already checked against the window), or null when it isn't
-   * available: the window covers everything, the server predates the outline,
-   * or it is still loading or failed.
+   * The history above the loaded window (the backend's outline, already
+   * checked against the window), or null when it isn't available: the window
+   * covers everything, or it is still loading or failed.
    */
-  earlierTurns: readonly MessageTurn[] | null
+  earlier: EarlierTurns | null
   /** User messages above the loaded window, listed or not. */
   earlierUserCount: number
   /** The loaded timeline's turns, in order. */
@@ -122,8 +122,12 @@ function outlineTurnSubAgents(
   for (const block of turn.blocks) {
     if (block.type !== "tool_use" || !block.tool_use_id) continue
     // OpenCode 2.x code mode runs the delegation inside its `execute` tool,
-    // so the call is known by its input, not its name (as in the window).
-    const name = normalizeToolName(block.tool_name)
+    // so the call is known by its input, not its name (as in the window). The
+    // outline keeps the tools' native names; a script draws as `bash`.
+    const name =
+      block.tool_name.trim().toLowerCase() === "execute"
+        ? "bash"
+        : normalizeToolName(block.tool_name)
     if (
       !isDelegateToAgentToolName(name) &&
       !isCodeModeDelegationCall(name, block.input_preview)
@@ -148,8 +152,8 @@ function outlineTurnSubAgents(
 
 /** What `buildMessageNavEntries` reads off the outline, once per outline. */
 interface OutlineIndex {
-  /** Each user message's global turn index. */
-  turnIndexById: ReadonlyMap<string, number>
+  /** The user messages, by turn id. */
+  userTurnIds: ReadonlySet<string>
   /** The sub-agents of each user message, by its turn id. */
   subAgentsByUserTurnId: ReadonlyMap<string, readonly DelegationCardSource[]>
   /** The last user message: the round still open at the outline's end, which
@@ -167,13 +171,12 @@ const outlineIndexCache = new WeakMap<readonly MessageTurn[], OutlineIndex>()
 function indexOutline(turns: readonly MessageTurn[]): OutlineIndex {
   const cached = outlineIndexCache.get(turns)
   if (cached) return cached
-  const turnIndexById = new Map<string, number>()
+  const userTurnIds = new Set<string>()
   const subAgentsByUserTurnId = new Map<string, DelegationCardSource[]>()
   let current: string | null = null
-  for (let i = 0; i < turns.length; i++) {
-    const turn = turns[i]
+  for (const turn of turns) {
     if (turn.role === "user") {
-      turnIndexById.set(turn.id, i)
+      userTurnIds.add(turn.id)
       current = turn.id
       continue
     }
@@ -188,7 +191,7 @@ function indexOutline(turns: readonly MessageTurn[]): OutlineIndex {
     list.push(...sources)
   }
   const index: OutlineIndex = {
-    turnIndexById,
+    userTurnIds,
     subAgentsByUserTurnId,
     lastUserTurnId: current,
   }
@@ -197,7 +200,7 @@ function indexOutline(turns: readonly MessageTurn[]): OutlineIndex {
 }
 
 const EMPTY_OUTLINE_INDEX: OutlineIndex = {
-  turnIndexById: new Map(),
+  userTurnIds: new Set(),
   subAgentsByUserTurnId: new Map(),
   lastUserTurnId: null,
 }
@@ -305,7 +308,7 @@ function sentAtOf(timestamp: string | undefined): number | null {
 
 /**
  * One navigator entry per user message: every message of the conversation
- * when `earlierTurns` is given, otherwise the loaded ones, numbered on from
+ * when `earlier` is given, otherwise the loaded ones, numbered on from
  * the `earlierUserCount` messages above them so a message keeps its number
  * whether or not the history above it is listed yet.
  *
@@ -325,19 +328,19 @@ function sentAtOf(timestamp: string | undefined): number | null {
  * last time keeps its entry object (see `roundChangesCache`).
  */
 export function buildMessageNavEntries({
-  earlierTurns,
+  earlier,
   earlierUserCount,
   loadedTurns,
   threadIndexByTurnId,
   loadedSubAgents,
 }: MessageNavEntriesInput): MessageNavEntry[] {
-  const hasEarlier = earlierTurns != null && earlierTurns.length > 0
-  const turns = hasEarlier ? [...earlierTurns, ...loadedTurns] : loadedTurns
-  const outline = hasEarlier ? indexOutline(earlierTurns) : EMPTY_OUTLINE_INDEX
+  const hasEarlier = earlier != null && earlier.turns.length > 0
+  const turns = hasEarlier ? [...earlier.turns, ...loadedTurns] : loadedTurns
+  const outline = hasEarlier ? indexOutline(earlier.turns) : EMPTY_OUTLINE_INDEX
 
   const entries: MessageNavEntry[] = []
   const listed = new Set<string>()
-  let ordinal = earlierTurns ? 0 : earlierUserCount
+  let ordinal = earlier ? 0 : earlierUserCount
   // Replies ahead of the first message belong to none.
   let start = 0
   while (start < turns.length && turns[start].role !== "user") start++
@@ -350,14 +353,17 @@ export function buildMessageNavEntries({
     if (listed.has(turnId)) continue
     listed.add(turnId)
     const threadIndex = threadIndexByTurnId.get(turnId) ?? null
-    const outlineIndex = outline.turnIndexById.get(turnId)
-    const turnIndex = threadIndex == null ? (outlineIndex ?? null) : null
+    const outlined = outline.userTurnIds.has(turnId)
+    const turnIndex =
+      outlined && threadIndex == null
+        ? (earlier?.turnIndexById.get(turnId) ?? null)
+        : null
     if (threadIndex == null && turnIndex == null) continue
     // The sub-agents of the same copy of the round its files come from: the
     // history's when the outline lists the message — a rendered overlay twin
     // included, as for the files — and otherwise the loaded thread's.
     let subAgents: readonly DelegationCardSource[]
-    if (outlineIndex != null) {
+    if (outlined) {
       subAgents = outline.subAgentsByUserTurnId.get(turnId) ?? NO_SUB_AGENTS
       // The round the loaded window starts in the middle of: the rest of its
       // sub-agents are in the loaded replies ahead of the first loaded

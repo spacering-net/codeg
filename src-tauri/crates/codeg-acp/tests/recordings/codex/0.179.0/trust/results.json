@@ -1,0 +1,149 @@
+[
+ {
+  "scenario": "default (no sandbox/approval)",
+  "cwd": "/NDLIVE/home-trust/ws-default",
+  "result": "ok",
+  "approvalPolicy": "on-request",
+  "sandbox": {
+   "type": "readOnly",
+   "networkAccess": false
+  },
+  "config_toml_projects_added": {}
+ },
+ {
+  "scenario": "workspace-write",
+  "cwd": "/NDLIVE/home-trust/ws-write",
+  "result": "ok",
+  "approvalPolicy": "on-request",
+  "sandbox": {
+   "type": "workspaceWrite",
+   "writableRoots": [],
+   "networkAccess": false,
+   "excludeTmpdirEnvVar": false,
+   "excludeSlashTmp": false
+  },
+  "config_toml_projects_added": {
+   "/NDLIVE/home-trust/ws-write": {
+    "trust_level": "trusted"
+   }
+  }
+ },
+ {
+  "scenario": "workspace-write + per-thread untrusted",
+  "cwd": "/NDLIVE/home-trust/ws-untrusted",
+  "result": "ok",
+  "approvalPolicy": "untrusted",
+  "sandbox": {
+   "type": "workspaceWrite",
+   "writableRoots": [],
+   "networkAccess": false,
+   "excludeTmpdirEnvVar": false,
+   "excludeSlashTmp": false
+  },
+  "config_toml_projects_added": {}
+ },
+ {
+  "scenario": "workspace-write + per-thread trusted",
+  "cwd": "/NDLIVE/home-trust/ws-trusted",
+  "result": "ok",
+  "approvalPolicy": "on-request",
+  "sandbox": {
+   "type": "workspaceWrite",
+   "writableRoots": [],
+   "networkAccess": false,
+   "excludeTmpdirEnvVar": false,
+   "excludeSlashTmp": false
+  },
+  "config_toml_projects_added": {}
+ },
+ {
+  "scenario": "never + danger-full-access",
+  "cwd": "/NDLIVE/home-trust/ws-full",
+  "result": "ok",
+  "approvalPolicy": "never",
+  "sandbox": {
+   "type": "dangerFullAccess"
+  },
+  "config_toml_projects_added": {
+   "/NDLIVE/home-trust/ws-full": {
+    "trust_level": "trusted"
+   }
+  }
+ },
+ {
+  "scenario": "workspace-write, cwd in subdir of git repo",
+  "cwd": "/NDLIVE/home-trust/ws-subdir/pkg/inner",
+  "result": "ok",
+  "approvalPolicy": "on-request",
+  "sandbox": {
+   "type": "workspaceWrite",
+   "writableRoots": [],
+   "networkAccess": false,
+   "excludeTmpdirEnvVar": false,
+   "excludeSlashTmp": false
+  },
+  "config_toml_projects_added": {
+   "/NDLIVE/home-trust/ws-subdir": {
+    "trust_level": "trusted"
+   }
+  }
+ },
+ {
+  "scenario": "per-thread hooks",
+  "hooks_list_thread": [
+   "ok",
+   {
+    "data": [
+     {
+      "cwd": "/NDLIVE/home-trust/ws-hooks",
+      "hooks": [
+       {
+        "key": "/<session-flags>/config.toml:session_start:0:0",
+        "eventName": "sessionStart",
+        "handlerType": "command",
+        "command": "echo session-start >> /NDLIVE/home-trust/hook-marker.txt",
+        "async": false,
+        "matcher": null,
+        "timeoutSec": 600,
+        "statusMessage": null,
+        "additionalContextLimit": null,
+        "sourcePath": "/<session-flags>/config.toml",
+        "source": "sessionFlags",
+        "pluginId": null,
+        "environmentId": null,
+        "displayOrder": 0,
+        "enabled": true,
+        "isManaged": false,
+        "currentHash": "sha256:1bd5d2d86d4e641311a70ad8ebd2d49ca0cfc22fbbd6979814c74e394e6a2816",
+        "trustStatus": "untrusted"
+       },
+       {
+        "key": "/<session-flags>/config.toml:user_prompt_submit:0:0",
+        "eventName": "userPromptSubmit",
+        "handlerType": "command",
+        "command": "echo user-prompt-submit >> /NDLIVE/home-trust/hook-marker.txt",
+        "async": false,
+        "matcher": null,
+        "timeoutSec": 600,
+        "statusMessage": null,
+        "additionalContextLimit": null,
+        "sourcePath": "/<session-flags>/config.toml",
+        "source": "sessionFlags",
+        "pluginId": null,
+        "environmentId": null,
+        "displayOrder": 1,
+        "enabled": true,
+        "isManaged": false,
+        "currentHash": "sha256:77b46610990909d1a0599532a71635ece10da8fd5cb22807601f7d595fc10456",
+        "trustStatus": "untrusted"
+       }
+      ],
+      "warnings": [],
+      "errors": []
+     }
+    ]
+   }
+  ],
+  "marker": null
+ }
+]

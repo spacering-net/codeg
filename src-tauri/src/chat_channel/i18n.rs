@@ -1,3 +1,4 @@
+use codeg_protocol::agent::{NoSource, OutReason, PickOutcome};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,7 +127,20 @@ pub fn agent_error_title(lang: Lang) -> &'static str {
     }
 }
 
-pub fn agent_error_body(lang: Lang, agent_type: &str) -> String {
+/// What became of an agent, and what to do about it where the error's `code`
+/// says so; the rest is told in general.
+pub fn agent_error_body(lang: Lang, agent: &str, code: Option<&str>) -> String {
+    match code {
+        Some("process_exited") => agent_closed(lang, agent),
+        Some("agent_auth_required") => agent_signed_out(lang, agent),
+        Some("agent_runtime_outdated") => agent_outdated(lang, agent),
+        Some("source_not_in_effect") => agent_on_another_connection(lang, agent),
+        Some("workspace_trust_declined") => agent_in_an_untrusted_folder(lang, agent),
+        _ => agent_failed(lang, agent),
+    }
+}
+
+fn agent_failed(lang: Lang, agent_type: &str) -> String {
     match lang {
         Lang::ZhCn => format!("{agent_type} 发生错误"),
         Lang::ZhTw => format!("{agent_type} 發生錯誤"),
@@ -138,6 +152,218 @@ pub fn agent_error_body(lang: Lang, agent_type: &str) -> String {
         Lang::Pt => format!("{agent_type} encontrou um erro"),
         Lang::Ar => format!("حدث خطأ في {agent_type}"),
         Lang::En => format!("{agent_type} encountered an error"),
+    }
+}
+
+fn agent_closed(lang: Lang, agent: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!("{agent} 意外退出。在它的会话中再发一条消息即可继续。"),
+        Lang::ZhTw => format!("{agent} 意外結束。在它的對話中再傳送一則訊息即可繼續。"),
+        Lang::Ja => {
+            format!("{agent} が予期せず終了しました。その会話でメッセージを送ると続けられます。")
+        }
+        Lang::Ko => format!(
+            "{agent}이(가) 예기치 않게 종료되었습니다. 해당 대화에서 메시지를 보내면 이어집니다."
+        ),
+        Lang::Es => format!(
+            "{agent} se cerró de forma inesperada. Envía un mensaje en su conversación para \
+             continuar."
+        ),
+        Lang::De => format!(
+            "{agent} wurde unerwartet beendet. Sende eine Nachricht in der Unterhaltung, um \
+             fortzufahren."
+        ),
+        Lang::Fr => format!(
+            "{agent} s'est arrêté de manière inattendue. Envoyez un message dans sa conversation \
+             pour continuer."
+        ),
+        Lang::Pt => format!(
+            "{agent} encerrou inesperadamente. Envie uma mensagem na conversa para continuar."
+        ),
+        Lang::Ar => format!("توقف {agent} بشكل غير متوقع. أرسل رسالة في محادثته للمتابعة."),
+        Lang::En => {
+            format!("{agent} closed unexpectedly. Send a message in its conversation to go on.")
+        }
+    }
+}
+
+fn agent_signed_out(lang: Lang, agent: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!(
+            "{agent} 需要登录。请在 Codeg 的 设置 → 智能体 → {agent} 中登录，然后重新发送消息。"
+        ),
+        Lang::ZhTw => format!(
+            "{agent} 需要登入。請在 Codeg 的 設定 → 智能體 → {agent} 中登入，然後重新傳送訊息。"
+        ),
+        Lang::Ja => format!(
+            "{agent} にはサインインが必要です。\
+             Codeg の 設定 → エージェント → {agent} でサインインしてから、\
+             もう一度メッセージを送ってください。"
+        ),
+        Lang::Ko => format!(
+            "{agent}에 로그인해야 합니다. Codeg의 설정 → 에이전트 → {agent}에서 로그인한 뒤 \
+             메시지를 다시 보내 주세요."
+        ),
+        Lang::Es => format!(
+            "{agent} necesita que inicies sesión. Hazlo en Codeg, en Ajustes → Agentes → {agent}, \
+             y vuelve a enviar el mensaje."
+        ),
+        Lang::De => format!(
+            "{agent} braucht eine Anmeldung. Melde dich in Codeg unter Einstellungen → Agenten → \
+             {agent} an und sende die Nachricht erneut."
+        ),
+        Lang::Fr => format!(
+            "{agent} demande une connexion. Connectez-vous dans Codeg, sous Paramètres → Agents → \
+             {agent}, puis renvoyez le message."
+        ),
+        Lang::Pt => format!(
+            "{agent} precisa que você entre na conta. Entre no Codeg, em Definições → Agentes → \
+             {agent}, e envie a mensagem de novo."
+        ),
+        Lang::Ar => format!(
+            "يحتاج {agent} إلى تسجيل الدخول. سجّل الدخول في Codeg من الإعدادات ← الوكلاء ← \
+             {agent}، ثم أعد إرسال الرسالة."
+        ),
+        Lang::En => format!(
+            "{agent} needs you to sign in. Do that in Codeg under Settings → Agents → {agent}, \
+             then send the message again."
+        ),
+    }
+}
+
+fn agent_outdated(lang: Lang, agent: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!(
+            "{agent} 版本过旧，无法配合当前版本的 Codeg 使用。\
+             请在 Codeg 的 设置 → 智能体 → {agent} 中更新，然后重新发送消息。"
+        ),
+        Lang::ZhTw => format!(
+            "{agent} 版本過舊，無法搭配目前版本的 Codeg 使用。\
+             請在 Codeg 的 設定 → 智能體 → {agent} 中更新，然後重新傳送訊息。"
+        ),
+        Lang::Ja => format!(
+            "{agent} はこのバージョンの Codeg には古すぎます。\
+             Codeg の 設定 → エージェント → {agent} で更新してから、\
+             もう一度メッセージを送ってください。"
+        ),
+        Lang::Ko => format!(
+            "{agent}이(가) 이 Codeg 버전에 비해 너무 오래되었습니다. Codeg의 설정 → 에이전트 → \
+             {agent}에서 업데이트한 뒤 메시지를 다시 보내 주세요."
+        ),
+        Lang::Es => format!(
+            "{agent} es demasiado antiguo para esta versión de Codeg. Actualízalo en Codeg, en \
+             Ajustes → Agentes → {agent}, y vuelve a enviar el mensaje."
+        ),
+        Lang::De => format!(
+            "{agent} ist für diese Version von Codeg zu alt. Aktualisiere es in Codeg unter \
+             Einstellungen → Agenten → {agent} und sende die Nachricht erneut."
+        ),
+        Lang::Fr => format!(
+            "{agent} est trop ancien pour cette version de Codeg. Mettez-le à jour dans Codeg, \
+             sous Paramètres → Agents → {agent}, puis renvoyez le message."
+        ),
+        Lang::Pt => format!(
+            "{agent} é antigo demais para esta versão do Codeg. Atualize-o no Codeg, em \
+             Definições → Agentes → {agent}, e envie a mensagem de novo."
+        ),
+        Lang::Ar => format!(
+            "{agent} قديم جدًا بالنسبة إلى هذا الإصدار من Codeg. حدّثه في Codeg من الإعدادات ← \
+             الوكلاء ← {agent}، ثم أعد إرسال الرسالة."
+        ),
+        Lang::En => format!(
+            "{agent} is too old for this version of Codeg. Update it in Codeg under Settings → \
+             Agents → {agent}, then send the message again."
+        ),
+    }
+}
+
+fn agent_on_another_connection(lang: Lang, agent: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!(
+            "{agent} 实际使用的不是它的会话的接入方式，因此没有发送任何消息。\
+             请在 Codeg 中打开该会话，换一个接入方式。"
+        ),
+        Lang::ZhTw => format!(
+            "{agent} 實際使用的不是它的對話的接入方式，因此沒有傳送任何訊息。\
+             請在 Codeg 中開啟該對話，換一個接入方式。"
+        ),
+        Lang::Ja => format!(
+            "{agent} が会話の接続とは別の接続で動いているため、何も送信していません。\
+             Codeg でその会話を開き、別の接続を選んでください。"
+        ),
+        Lang::Ko => format!(
+            "{agent}이(가) 대화의 연결이 아닌 다른 연결로 실행되고 있어 아무것도 보내지 \
+             않았습니다. Codeg에서 해당 대화를 열고 다른 연결을 선택해 주세요."
+        ),
+        Lang::Es => format!(
+            "{agent} no está usando la conexión de su conversación, así que no se ha enviado \
+             nada. Abre la conversación en Codeg y elige otra conexión."
+        ),
+        Lang::De => format!(
+            "{agent} läuft nicht über die Verbindung seiner Unterhaltung, daher wurde nichts \
+             gesendet. Öffne die Unterhaltung in Codeg und wähle eine andere Verbindung."
+        ),
+        Lang::Fr => format!(
+            "{agent} n'utilise pas la connexion de sa conversation, rien n'a donc été envoyé. \
+             Ouvrez la conversation dans Codeg et choisissez une autre connexion."
+        ),
+        Lang::Pt => format!(
+            "{agent} não está usando a conexão da conversa, então nada foi enviado. Abra a \
+             conversa no Codeg e escolha outra conexão."
+        ),
+        Lang::Ar => format!(
+            "لا يعمل {agent} على الاتصال الذي تستخدمه محادثته، لذلك لم يُرسَل أي شيء. افتح \
+             المحادثة في Codeg واختر اتصالًا آخر."
+        ),
+        Lang::En => format!(
+            "{agent} isn't running on the connection its conversation uses, so nothing was sent. \
+             Open the conversation in Codeg and choose another connection."
+        ),
+    }
+}
+
+fn agent_in_an_untrusted_folder(lang: Lang, agent: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!(
+            "{agent} 未启动：你选择了不信任此文件夹。如需继续，请重新发送消息，\
+             并在 Codeg 询问时选择信任。"
+        ),
+        Lang::ZhTw => format!(
+            "{agent} 未啟動：你選擇了不信任此資料夾。如需繼續，請重新傳送訊息，\
+             並在 Codeg 詢問時選擇信任。"
+        ),
+        Lang::Ja => format!(
+            "{agent} は起動しませんでした。このフォルダーを信頼しないことを選んだためです。\
+             続けるには、もう一度メッセージを送り、Codeg に聞かれたら信頼を選んでください。"
+        ),
+        Lang::Ko => format!(
+            "{agent}이(가) 시작되지 않았습니다. 이 폴더를 신뢰하지 않기로 선택했습니다. \
+             계속하려면 메시지를 다시 보내고 Codeg가 물으면 신뢰를 선택해 주세요."
+        ),
+        Lang::Es => format!(
+            "{agent} no se inició: elegiste no confiar en la carpeta. Para continuar, vuelve a \
+             enviar el mensaje y confía en ella cuando Codeg lo pregunte."
+        ),
+        Lang::De => format!(
+            "{agent} wurde nicht gestartet: Du hast dem Ordner nicht vertraut. Um fortzufahren, \
+             sende die Nachricht erneut und vertraue ihm, wenn Codeg fragt."
+        ),
+        Lang::Fr => format!(
+            "{agent} n'a pas démarré : vous avez choisi de ne pas faire confiance au dossier. \
+             Pour continuer, renvoyez le message et faites-lui confiance quand Codeg le demande."
+        ),
+        Lang::Pt => format!(
+            "{agent} não foi iniciado: você escolheu não confiar na pasta. Para continuar, envie \
+             a mensagem de novo e confie nela quando o Codeg perguntar."
+        ),
+        Lang::Ar => format!(
+            "لم يبدأ {agent}: اخترتَ عدم الوثوق بالمجلد. للمتابعة، أعد إرسال الرسالة وثِق به عندما \
+             يسألك Codeg."
+        ),
+        Lang::En => format!(
+            "{agent} didn't start: you chose not to trust the folder. To go on, send the message \
+             again and trust the folder when Codeg asks."
+        ),
     }
 }
 
@@ -1171,6 +1397,51 @@ pub fn conversation_not_found(lang: Lang) -> &'static str {
     }
 }
 
+/// Shown when a message goes to a conversation another chat drives now: the
+/// answer would reach that one. `/resume` brings it back here.
+pub fn conversation_in_another_chat(lang: Lang, prefix: &str, id: i32) -> String {
+    match lang {
+        Lang::ZhCn => format!(
+            "消息未发送：会话 #{id} 正在另一个聊天中使用。回复 {prefix}resume {id} 可在这里继续。"
+        ),
+        Lang::ZhTw => format!(
+            "訊息未發送：對話 #{id} 正在另一個聊天中使用。回覆 {prefix}resume {id} 可在這裡繼續。"
+        ),
+        Lang::Ja => format!(
+            "メッセージは送信されませんでした。会話 #{id} は別のチャットで使用中です。\
+             ここで続けるには {prefix}resume {id} と返信してください。"
+        ),
+        Lang::Ko => format!(
+            "메시지를 보내지 않았습니다. 대화 #{id}은(는) 다른 채팅에서 사용 중입니다. \
+             여기서 계속하려면 {prefix}resume {id}로 답하세요."
+        ),
+        Lang::Es => format!(
+            "Mensaje no enviado: la conversación #{id} está en uso en otro chat. \
+             Responde {prefix}resume {id} para continuarla aquí."
+        ),
+        Lang::De => format!(
+            "Nachricht nicht gesendet: Die Konversation #{id} wird gerade in einem anderen Chat \
+             verwendet. Antworte {prefix}resume {id}, um sie hier fortzusetzen."
+        ),
+        Lang::Fr => format!(
+            "Message non envoyé : la conversation #{id} est utilisée dans un autre chat. \
+             Répondez {prefix}resume {id} pour la continuer ici."
+        ),
+        Lang::Pt => format!(
+            "Mensagem não enviada: a conversa #{id} está em uso em outro chat. \
+             Responda {prefix}resume {id} para continuá-la aqui."
+        ),
+        Lang::Ar => format!(
+            "لم تُرسل الرسالة: المحادثة #{id} قيد الاستخدام في دردشة أخرى. \
+             أجب بـ {prefix}resume {id} للمتابعة هنا."
+        ),
+        Lang::En => format!(
+            "Message not sent: conversation #{id} is in use in another chat. \
+             Reply {prefix}resume {id} to continue it here."
+        ),
+    }
+}
+
 pub fn session_resumed_title(lang: Lang) -> &'static str {
     match lang {
         Lang::ZhCn => "会话已恢复",
@@ -1446,27 +1717,6 @@ pub fn no_active_session_use_task(lang: Lang, prefix: &str) -> String {
     }
 }
 
-pub fn session_connection_lost(lang: Lang, prefix: &str) -> String {
-    match lang {
-        Lang::ZhCn => format!("会话连接已断开，请使用 {prefix}task 开始新任务。"),
-        Lang::ZhTw => format!("對話連線已斷開，請使用 {prefix}task 開始新任務。"),
-        Lang::Ja => {
-            format!("セッション接続が切断されました。{prefix}task で新しく開始してください。")
-        }
-        Lang::Ko => format!("세션 연결이 끊어졌습니다. {prefix}task로 새로 시작하세요."),
-        Lang::Es => format!("Conexión de sesión perdida. Usa {prefix}task para iniciar una nueva."),
-        Lang::De => {
-            format!("Sitzungsverbindung verloren. {prefix}task für neue Sitzung verwenden.")
-        }
-        Lang::Fr => format!(
-            "Connexion de session perdue. Utilisez {prefix}task pour en démarrer une nouvelle."
-        ),
-        Lang::Pt => format!("Conexão da sessão perdida. Use {prefix}task para iniciar uma nova."),
-        Lang::Ar => format!("انقطع اتصال الجلسة. استخدم {prefix}task لبدء جلسة جديدة."),
-        Lang::En => format!("Session connection lost. Use {prefix}task to start a new one."),
-    }
-}
-
 pub fn failed_to_send_message_label(lang: Lang) -> &'static str {
     match lang {
         Lang::ZhCn => "发送消息失败: ",
@@ -1653,5 +1903,289 @@ pub fn agent_responding(lang: Lang, agent_label: &str) -> String {
         // bidi reordering stays predictable across Telegram/Lark/WeiXin clients.
         Lang::Ar => format!("\u{2068}{agent_label}\u{2069} يستجيب..."),
         Lang::En => format!("{agent_label} is responding..."),
+    }
+}
+
+// ── A conversation that waits ──
+
+pub fn agent_paused_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "已暂停",
+        Lang::ZhTw => "已暫停",
+        Lang::Ja => "一時停止中",
+        Lang::Ko => "일시 중지됨",
+        Lang::Es => "En pausa",
+        Lang::De => "Pausiert",
+        Lang::Fr => "En pause",
+        Lang::Pt => "Em pausa",
+        Lang::Ar => "متوقف مؤقتًا",
+        Lang::En => "Paused",
+    }
+}
+
+/// A conversation that stopped at its limit goes on by itself at `time`.
+pub fn waits_for_the_limit(lang: Lang, time: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!("等待额度，{time} 继续。发一条消息可以现在就继续。"),
+        Lang::ZhTw => format!("等待額度，{time} 繼續。傳一則訊息可以現在就繼續。"),
+        Lang::Ja => format!(
+            "使用量の上限のリセット待ちです。{time} に続行します。\
+             メッセージを送ると、今すぐ続けます。"
+        ),
+        Lang::Ko => format!(
+            "사용 한도 초기화 대기 중이며 {time}에 계속합니다. \
+             메시지를 보내면 바로 계속합니다."
+        ),
+        Lang::Es => format!(
+            "Esperando el límite de uso, continúa: {time}. \
+             Envía un mensaje para continuar ahora."
+        ),
+        Lang::De => format!(
+            "Wartet auf das Nutzungslimit, weiter: {time}. \
+             Mit einer Nachricht geht es sofort weiter."
+        ),
+        Lang::Fr => format!(
+            "En attente de la limite d’utilisation, reprise : {time}. \
+             Envoyez un message pour continuer maintenant."
+        ),
+        Lang::Pt => format!(
+            "Aguardando o limite de uso, continua: {time}. \
+             Envie uma mensagem para continuar agora."
+        ),
+        Lang::Ar => format!(
+            "في انتظار حد الاستخدام، المتابعة {time}. \
+             أرسل رسالة للمتابعة الآن."
+        ),
+        Lang::En => format!(
+            "Waiting for the usage limit, continues {time}. \
+             Send a message to continue now."
+        ),
+    }
+}
+
+/// A conversation that stopped asks on its card in the app.
+pub fn asks_how_to_go_on(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "请在 Codeg 里选择怎么继续，或者发一条消息现在就继续。",
+        Lang::ZhTw => "請在 Codeg 裡選擇怎麼繼續，或者傳一則訊息現在就繼續。",
+        Lang::Ja => "Codeg で続け方を選んでください。メッセージを送ると、今すぐ続けます。",
+        Lang::Ko => "Codeg에서 계속할 방법을 선택하거나, 메시지를 보내 바로 계속하세요.",
+        Lang::Es => "Elige en Codeg cómo continuar, o envía un mensaje para continuar ahora.",
+        Lang::De => {
+            "Wähle in Codeg, wie es weitergeht. Mit einer Nachricht geht es sofort weiter."
+        }
+        Lang::Fr => {
+            "Choisissez dans Codeg comment continuer, ou envoyez un message pour continuer \
+             maintenant."
+        }
+        Lang::Pt => "Escolha no Codeg como continuar, ou envie uma mensagem para continuar agora.",
+        Lang::Ar => "اختر في Codeg كيفية المتابعة، أو أرسل رسالة للمتابعة الآن.",
+        Lang::En => "Choose in Codeg how to continue, or send a message to continue now.",
+    }
+}
+
+// ── No connection to start on ──
+
+/// The interface's words for a session that finds no connection
+/// (`SourceNeeded` in `src/i18n/messages`).
+struct NoSourceWords {
+    none: &'static str,
+    all_off: &'static str,
+    not_in_folder: &'static str,
+    signed_out: &'static str,
+    all_out: &'static str,
+    back_at: &'static str,
+    unusable: &'static str,
+    ask: &'static str,
+    removed: &'static str,
+    turned_off: &'static str,
+    not_here: &'static str,
+    gone: &'static str,
+}
+
+fn no_source_words(lang: Lang) -> NoSourceWords {
+    match lang {
+        Lang::ZhCn => NoSourceWords {
+            none: "{agent} 还没有接入方式",
+            all_off: "{agent} 的接入方式都已关闭",
+            not_in_folder: "此文件夹没有可用的 {agent} 接入方式",
+            signed_out: "{agent} 需要重新登录",
+            all_out: "{agent} 的接入方式额度都用完了",
+            back_at: "{name} 最早恢复：{time}",
+            unusable: "{agent} 现在没有可用的接入方式",
+            ask: "{name} 没有开自动使用",
+            removed: "「{name}」已移除",
+            turned_off: "「{name}」已关闭",
+            not_here: "此文件夹不使用「{name}」",
+            gone: "「{name}」现在用不了",
+        },
+        Lang::ZhTw => NoSourceWords {
+            none: "{agent} 還沒有接入方式",
+            all_off: "{agent} 的接入方式都已關閉",
+            not_in_folder: "此資料夾沒有可用的 {agent} 接入方式",
+            signed_out: "{agent} 需要重新登入",
+            all_out: "{agent} 的接入方式額度都用完了",
+            back_at: "{name} 最早恢復：{time}",
+            unusable: "{agent} 現在沒有可用的接入方式",
+            ask: "{name} 沒有開啟自動使用",
+            removed: "「{name}」已移除",
+            turned_off: "「{name}」已關閉",
+            not_here: "此資料夾不使用「{name}」",
+            gone: "「{name}」現在無法使用",
+        },
+        Lang::Ja => NoSourceWords {
+            none: "{agent} にはまだ接続がありません",
+            all_off: "{agent} の接続はすべてオフです",
+            not_in_folder: "このフォルダーで使える {agent} の接続がありません",
+            signed_out: "{agent} に再度サインインが必要です",
+            all_out: "{agent} の接続はすべて使い切っています",
+            back_at: "最初に戻るのは {name}：{time}",
+            unusable: "{agent} に今使える接続がありません",
+            ask: "{name} は自動では使われません",
+            removed: "「{name}」は削除されました",
+            turned_off: "「{name}」はオフです",
+            not_here: "このフォルダーでは「{name}」を使いません",
+            gone: "「{name}」は今使えません",
+        },
+        Lang::Ko => NoSourceWords {
+            none: "{agent}에 아직 연결이 없습니다",
+            all_off: "{agent}의 연결이 모두 꺼져 있습니다",
+            not_in_folder: "이 폴더에서 사용할 수 있는 {agent} 연결이 없습니다",
+            signed_out: "{agent}에 다시 로그인해야 합니다",
+            all_out: "{agent}의 연결을 모두 사용했습니다",
+            back_at: "{name}이(가) 가장 먼저 돌아옵니다: {time}",
+            unusable: "지금 사용할 수 있는 {agent} 연결이 없습니다",
+            ask: "{name}은(는) 자동으로 사용되지 않습니다",
+            removed: "“{name}”이(가) 제거되었습니다",
+            turned_off: "“{name}”이(가) 꺼져 있습니다",
+            not_here: "이 폴더에서는 “{name}”을(를) 사용하지 않습니다",
+            gone: "지금은 “{name}”을(를) 사용할 수 없습니다",
+        },
+        Lang::Es => NoSourceWords {
+            none: "{agent} aún no tiene ninguna conexión",
+            all_off: "Todas las conexiones de {agent} están desactivadas",
+            not_in_folder: "Esta carpeta no tiene ninguna conexión de {agent} que se pueda usar",
+            signed_out: "{agent} necesita que vuelvas a iniciar sesión",
+            all_out: "Se ha agotado todo lo que podía usar {agent}",
+            back_at: "{name} vuelve antes: a las {time}",
+            unusable: "Ahora no se puede usar ninguna conexión de {agent}",
+            ask: "{name} no se usa automáticamente",
+            removed: "Se quitó «{name}»",
+            turned_off: "«{name}» está desactivada",
+            not_here: "Esta carpeta no usa «{name}»",
+            gone: "Ahora no se puede usar «{name}»",
+        },
+        Lang::De => NoSourceWords {
+            none: "{agent} hat noch keine Verbindung",
+            all_off: "Alle Verbindungen von {agent} sind ausgeschaltet",
+            not_in_folder: "Dieser Ordner hat keine nutzbare Verbindung für {agent}",
+            signed_out: "Bei {agent} musst du dich neu anmelden",
+            all_out: "Alle Verbindungen von {agent} sind aufgebraucht",
+            back_at: "{name} ist zuerst wieder da: um {time}",
+            unusable: "Gerade ist keine Verbindung von {agent} nutzbar",
+            ask: "{name} wird nicht automatisch verwendet",
+            removed: "„{name}“ wurde entfernt",
+            turned_off: "„{name}“ ist ausgeschaltet",
+            not_here: "Dieser Ordner verwendet „{name}“ nicht",
+            gone: "„{name}“ ist gerade nicht nutzbar",
+        },
+        Lang::Fr => NoSourceWords {
+            none: "{agent} n’a pas encore de connexion",
+            all_off: "Toutes les connexions de {agent} sont désactivées",
+            not_in_folder: "Ce dossier n’a aucune connexion {agent} utilisable",
+            signed_out: "{agent} demande une nouvelle connexion au compte",
+            all_out: "Toutes les connexions de {agent} sont épuisées",
+            back_at: "{name} revient en premier, à {time}",
+            unusable: "Aucune connexion de {agent} n’est utilisable pour le moment",
+            ask: "{name} n’est pas utilisée automatiquement",
+            removed: "« {name} » a été retirée",
+            turned_off: "« {name} » est désactivée",
+            not_here: "Ce dossier n’utilise pas « {name} »",
+            gone: "« {name} » est inutilisable pour le moment",
+        },
+        Lang::Pt => NoSourceWords {
+            none: "{agent} ainda não tem conexão",
+            all_off: "Todas as conexões do {agent} estão desativadas",
+            not_in_folder: "Esta pasta não tem conexão do {agent} que possa ser usada",
+            signed_out: "{agent} precisa que você entre novamente",
+            all_out: "Todas as conexões do {agent} estão esgotadas",
+            back_at: "{name} volta primeiro, às {time}",
+            unusable: "Nenhuma conexão do {agent} pode ser usada agora",
+            ask: "{name} não é usada automaticamente",
+            removed: "“{name}” foi removida",
+            turned_off: "“{name}” está desativada",
+            not_here: "Esta pasta não usa “{name}”",
+            gone: "Não dá para usar “{name}” agora",
+        },
+        Lang::Ar => NoSourceWords {
+            none: "لا يوجد اتصال لـ {agent} بعد",
+            all_off: "كل اتصالات {agent} متوقفة",
+            not_in_folder: "لا يوجد في هذا المجلد اتصال {agent} صالح للاستخدام",
+            signed_out: "يحتاج {agent} إلى تسجيل الدخول من جديد",
+            all_out: "نفدت كل اتصالات {agent}",
+            back_at: "يعود {name} أولًا، في {time}",
+            unusable: "لا يوجد اتصال {agent} صالح للاستخدام الآن",
+            ask: "لا يُستخدم {name} تلقائيًا",
+            removed: "أُزيل «{name}»",
+            turned_off: "«{name}» متوقف",
+            not_here: "لا يستخدم هذا المجلد «{name}»",
+            gone: "يتعذّر استخدام «{name}» الآن",
+        },
+        Lang::En => NoSourceWords {
+            none: "{agent} has no connection yet",
+            all_off: "All connections of {agent} are turned off",
+            not_in_folder: "This folder has no {agent} connection that can be used",
+            signed_out: "{agent} needs you to sign in again",
+            all_out: "Everything {agent} could run on is used up",
+            back_at: "{name} is back first, at {time}",
+            unusable: "No connection of {agent} can be used right now",
+            ask: "{name} isn’t used automatically",
+            removed: "“{name}” was removed",
+            turned_off: "“{name}” is turned off",
+            not_here: "This folder doesn’t use “{name}”",
+            gone: "“{name}” can’t be used right now",
+        },
+    }
+}
+
+/// Why no session of `agent` starts. `name` is the connection `outcome` is
+/// about, and `at` when that one is back.
+pub fn no_source(
+    lang: Lang,
+    outcome: &PickOutcome,
+    agent: &str,
+    name: &str,
+    at: Option<&str>,
+) -> String {
+    let words = no_source_words(lang);
+    let say = |template: &str| {
+        template
+            .replace("{agent}", agent)
+            .replace("{name}", name)
+            .replace("{time}", at.unwrap_or_default())
+    };
+    let why = match outcome {
+        PickOutcome::NoSource { why } => why,
+        PickOutcome::AskUser { .. } => return say(words.ask),
+        _ => return say(words.unusable),
+    };
+    match why {
+        NoSource::NotSetUp => say(words.none),
+        NoSource::AllOff => say(words.all_off),
+        NoSource::NotInThisFolder => say(words.not_in_folder),
+        NoSource::SignInNeeded => say(words.signed_out),
+        NoSource::AllOut {
+            instance: Some(_), ..
+        } if at.is_some() => {
+            format!("{} · {}", say(words.all_out), say(words.back_at))
+        }
+        NoSource::AllOut { .. } => say(words.all_out),
+        NoSource::Fixed { because, .. } => say(match because {
+            OutReason::Removed => words.removed,
+            OutReason::TurnedOff => words.turned_off,
+            OutReason::NotInThisFolder => words.not_here,
+            _ => words.gone,
+        }),
+        _ => say(words.unusable),
     }
 }

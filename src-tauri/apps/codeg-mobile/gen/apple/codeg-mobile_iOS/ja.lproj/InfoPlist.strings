@@ -1,4 +1,5 @@
 /* Permission prompts; the English text is also in Info.ios.plist. */
 "NSCameraUsageDescription" = "コンピューターに表示されたペアリングコードをスキャンして追加するために、Codeg はカメラを使います。";
 "NSLocalNetworkUsageDescription" = "Codeg はローカルネットワーク経由でコンピューターの Codeg に接続します。";
+"NSMicrophoneUsageDescription" = "音声入力のために、Codeg はあなたの話す声を録音し、接続先の Codeg コンピューターに送信します。";
 "NSPhotoLibraryAddUsageDescription" = "Codeg は、保存を選んだ画像を写真ライブラリに保存します。";

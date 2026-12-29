@@ -1,6 +1,21 @@
+import { act, renderHook } from "@testing-library/react"
+import { Editor } from "@tiptap/core"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { composerOpenShape, textWraps } from "./composer-frame"
+import {
+  COMPOSER_TEXT_INSET,
+  COMPOSER_TEXT_OPEN,
+  composerOpenShape,
+  textWraps,
+  useTextWrapped,
+} from "./composer-frame"
+import { buildComposerExtensions } from "./editor-config"
+
+it("starts the open text where the voice bar's words start", () => {
+  expect(COMPOSER_TEXT_OPEN.split(" ")).toContain(
+    `[&_.codeg-composer-scroll]:${COMPOSER_TEXT_INSET}`
+  )
+})
 
 describe("composerOpenShape", () => {
   it("names only the rows given, each across every column, the buttons last", () => {
@@ -54,5 +69,110 @@ describe("textWraps", () => {
     const dom = editorWith(22, 22)
     dom.appendChild(document.createElement("p"))
     expect(textWraps(dom)).toBe(true)
+  })
+})
+
+describe("useTextWrapped, a line with less room while blank", () => {
+  afterEach(() => {
+    document.body.innerHTML = ""
+  })
+
+  /** An editor on a line drawn blank, whose text will take `height` px on it
+   *  and once the line is drawn for the text. */
+  function renderBlank(height: { blank: number; text: number }) {
+    let drawn = true
+    const dom = document.createElement("div")
+    dom.style.lineHeight = "22px"
+    const p = document.createElement("p")
+    Object.defineProperty(p, "offsetHeight", {
+      get: () => (drawn ? height.blank : height.text),
+    })
+    dom.appendChild(p)
+    document.body.appendChild(dom)
+    const listeners = new Set<() => void>()
+    const editor = {
+      view: { dom },
+      isEmpty: true,
+      on: (_: "update", fn: () => void) => listeners.add(fn),
+      off: (_: "update", fn: () => void) => listeners.delete(fn),
+    }
+    const ref = { current: { getEditor: () => editor } }
+    const now = () => editor.isEmpty
+    const view = renderHook(
+      (props: { drawn: boolean }) =>
+        useTextWrapped(ref, true, false, { drawn: props.drawn, now }),
+      { initialProps: { drawn: true } }
+    )
+    return {
+      wrapped: () => view.result.current,
+      type: () =>
+        act(() => {
+          editor.isEmpty = false
+          listeners.forEach((fn) => fn())
+        }),
+      // The host draws the line for the text: the chip down to its icon.
+      redraw: () => {
+        drawn = false
+        view.rerender({ drawn: false })
+      },
+    }
+  }
+
+  it("stays one line for a phrase that fits once the line is drawn for it", () => {
+    const box = renderBlank({ blank: 44, text: 22 })
+    box.type()
+    expect(box.wrapped()).toBe(false)
+    box.redraw()
+    expect(box.wrapped()).toBe(false)
+  })
+
+  it("opens for one that wraps there too, in the render that draws it", () => {
+    const box = renderBlank({ blank: 44, text: 44 })
+    box.type()
+    box.redraw()
+    expect(box.wrapped()).toBe(true)
+  })
+})
+
+describe("useTextWrapped, blank paragraphs only", () => {
+  let editor: Editor | null = null
+  afterEach(() => {
+    editor?.destroy()
+    editor = null
+    document.body.innerHTML = ""
+  })
+
+  /** The composer's own editor, blank: Tiptap calls it empty however many
+   *  blank paragraphs it holds (Enter on an Android keyboard makes them). */
+  function renderEditor(blank?: { drawn: boolean; now: () => boolean }) {
+    const element = document.createElement("div")
+    document.body.appendChild(element)
+    const ed = new Editor({ element, extensions: buildComposerExtensions() })
+    editor = ed
+    const ref = { current: { getEditor: () => ed } }
+    const view = renderHook(() => useTextWrapped(ref, true, false, blank))
+    return { ed, wrapped: () => view.result.current }
+  }
+
+  it.each([
+    ["a line of one width", undefined],
+    ["a line drawn blank", { drawn: true, now: () => true }],
+  ])("opens for them and folds once they are gone, on %s", (_, blank) => {
+    const { ed, wrapped } = renderEditor(blank)
+    expect(wrapped()).toBe(false)
+
+    act(() => void ed.chain().splitBlock().splitBlock().run())
+    expect(ed.state.doc.childCount).toBe(3)
+    expect(ed.isEmpty).toBe(true)
+    expect(wrapped()).toBe(true)
+
+    // Down to two: still more than one line.
+    act(() => void ed.commands.joinBackward())
+    expect(ed.state.doc.childCount).toBe(2)
+    expect(wrapped()).toBe(true)
+
+    act(() => void ed.commands.joinBackward())
+    expect(ed.state.doc.childCount).toBe(1)
+    expect(wrapped()).toBe(false)
   })
 })

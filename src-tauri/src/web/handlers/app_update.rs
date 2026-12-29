@@ -235,6 +235,16 @@ fn restart_impl(state: Arc<AppState>) -> Result<UpdateActionResult, AppCommandEr
 
 #[cfg(not(feature = "tauri-runtime"))]
 async fn rollback_impl(state: Arc<AppState>) -> Result<UpdateActionResult, AppCommandError> {
+    // The previous version would not start on the database as it is now.
+    if crate::update::database::changed_by_this_version(&state.db.conn).await? {
+        return Err(AppCommandError::invalid_input(
+            "This version changed the database, and the previous one cannot open it",
+        )
+        .with_i18n(
+            "SystemSettings.rollbackDatabaseChanged",
+            std::collections::BTreeMap::new(),
+        ));
+    }
     // Atomically claim the rollback (flips to `Restarting`) only from a settled
     // state — rejects a stale rollback during a staged/in-flight upgrade, and
     // serializes against a racing `perform` in the single `update_state`
@@ -346,6 +356,28 @@ mod tests {
         let err = restart_impl(state.clone()).unwrap_err();
         assert!(err.message.contains("No staged update"));
         // State untouched and the lock is free for a later legitimate op.
+        assert_eq!(
+            update_state::snapshot(&state.update_state).status,
+            update_state::AppUpdateLifecycle::Idle
+        );
+        assert!(state.system_op_lock.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn rollback_rejected_once_this_version_changed_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        // Every migration ran under this version.
+        let db = crate::db::init_database_with(dir.path(), env!("CARGO_PKG_VERSION"), |_| Ok(()))
+            .await
+            .unwrap();
+        let state = Arc::new(AppState::new_for_test(db, dir.path().to_path_buf()));
+
+        let err = rollback_impl(state.clone()).await.unwrap_err();
+        assert_eq!(
+            err.i18n_key.as_deref(),
+            Some("SystemSettings.rollbackDatabaseChanged")
+        );
+        // Refused before anything was claimed.
         assert_eq!(
             update_state::snapshot(&state.update_state).status,
             update_state::AppUpdateLifecycle::Idle

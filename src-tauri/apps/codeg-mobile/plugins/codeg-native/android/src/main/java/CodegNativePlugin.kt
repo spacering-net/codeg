@@ -1,10 +1,10 @@
 // The Codeg mobile app's own native pieces on Android (see `src/lib.rs`):
 // the share sheet, the save dialog, the system bars' style and insets, the
-// back key, signing in to SpaceRing in a Custom Tab, the links that open
-// the app, and push notifications (the permission, Firebase's installation
-// ID, the notifications tapped; `CodegMessagingService` shows them), and the
-// local network permission. Called from the app's Rust only, but for the
-// launcher's `back` listener.
+// screen kept on while a page records, the back key, signing in to SpaceRing
+// in a Custom Tab, the links that open the app, and push notifications (the
+// permission, Firebase's installation ID, the notifications tapped;
+// `CodegMessagingService` shows them), and the local network permission.
+// Called from the app's Rust only, but for the launcher's `back` listener.
 
 package app.codeg.nativeshell
 
@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResult
@@ -59,6 +60,11 @@ class FileArgs {
 @InvokeArg
 class ThemeArgs {
   var dark: Boolean = false
+}
+
+@InvokeArg
+class KeepAwakeArgs {
+  var on: Boolean = false
 }
 
 @InvokeArg
@@ -468,6 +474,15 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   /**
+   * Out of sight: a page left behind may never say that it is done with the
+   * screen. Not `onPause`: the system's question about the microphone pauses
+   * the activity, with the page about to record.
+   */
+  override fun onStop(activity: AppCompatActivity) {
+    keepAwake(false)
+  }
+
+  /**
    * Back in the app. With the answer, `onNewIntent` came first; without
    * it the person closed the tab (or switched back): the sign-in ends as
    * cancelled. An activity recreated meanwhile gets the answer as its
@@ -603,6 +618,21 @@ class CodegNativePlugin(private val activity: Activity) : Plugin(activity) {
       val controller = WindowCompat.getInsetsController(window, window.decorView)
       controller.isAppearanceLightStatusBars = !args.dark
       controller.isAppearanceLightNavigationBars = !args.dark
+      invoke.resolve()
+    }
+  }
+
+  private fun keepAwake(on: Boolean) {
+    val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+    if (on) activity.window.addFlags(flag) else activity.window.clearFlags(flag)
+  }
+
+  /** Keeps the screen on, or lets it go off by itself again. */
+  @Command
+  fun setKeepAwake(invoke: Invoke) {
+    val args = invoke.parseArgs(KeepAwakeArgs::class.java)
+    activity.runOnUiThread {
+      keepAwake(args.on)
       invoke.resolve()
     }
   }

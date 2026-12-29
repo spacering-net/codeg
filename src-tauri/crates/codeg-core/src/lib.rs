@@ -7,6 +7,7 @@
 //! the crates below are completed by re-exports.
 
 pub mod acp;
+pub mod agents;
 pub mod app_error;
 pub mod chat_channel;
 pub mod commands;
@@ -24,6 +25,7 @@ pub mod parsers;
 pub mod personal_agent;
 pub mod process_tree;
 pub mod runtime_lock;
+pub mod voice;
 pub mod web;
 pub mod workspace_transfer;
 

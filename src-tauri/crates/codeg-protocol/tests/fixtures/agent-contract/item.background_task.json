@@ -1,0 +1,16 @@
+{
+  "id": "seg0:task:bash_1",
+  "status": "in_progress",
+  "type": "background_task",
+  "task_id": "bash_1",
+  "kind": "shell",
+  "name": "npm test -- --watch",
+  "description": "Test watcher",
+  "can_stop": true,
+  "summary": "12 passed",
+  "output_path": "/tmp/claude/tasks/bash_1.out",
+  "tool_call": "seg0:tool:toolu_02",
+  "phase": "verify",
+  "current_agent": "reviewer",
+  "last_tool": "Bash"
+}

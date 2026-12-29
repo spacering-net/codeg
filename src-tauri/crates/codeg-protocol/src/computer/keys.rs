@@ -362,7 +362,7 @@ fn desktop_chord(chord: &Chord, platform: Platform) -> bool {
             (cmd && key == Key::Tab)
                 || (key == Key::Space && (cmd || ctrl))
                 // Screenshots: ⇧⌘3 to ⇧⌘6, with ⌃ to the clipboard.
-                || (cmd && shift && matches!(key, Key::Char('3' | '4' | '5' | '6')))
+                || (cmd && shift && matches!(key, Key::Char('3'..='6')))
                 // Lock the screen (⌃⌘Q), log out (⇧⌘Q), Force Quit (⌥⌘Esc).
                 || (cmd && ctrl && key == Key::Char('q'))
                 || (cmd && shift && key == Key::Char('q'))
@@ -556,14 +556,6 @@ pub fn pointer_modifiers_allowed(modifiers: Modifiers, platform: Platform) -> bo
         Platform::Mac => !modifiers.alt,
         Platform::Windows | Platform::Linux => !modifiers.meta,
     }
-}
-
-/// Whether `platform`'s driver holds `modifiers` down over a drag. macOS's
-/// does. Windows' and Linux's drag without them and answer that they
-/// dragged — a move where a copy was meant — so there a drag with keys held
-/// is not sent at all.
-pub fn drag_carries_modifiers(modifiers: Modifiers, platform: Platform) -> bool {
-    modifiers.is_empty() || platform == Platform::Mac
 }
 
 /// The chords a window grant allows, in words, for a refusal to quote.
@@ -808,18 +800,6 @@ mod tests {
         for title in ["Copy", "Cut", "Close", "Select All", "复制", "Kopieren"] {
             assert!(!names_paste(title), "{title}");
         }
-    }
-
-    /// Keys are held over a drag only where the driver holds them.
-    #[test]
-    fn drags_hold_keys_only_on_a_mac() {
-        let shift = Modifiers::parse(&["shift"]).unwrap();
-        assert!(drag_carries_modifiers(shift, Platform::Mac));
-        for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
-            assert!(drag_carries_modifiers(Modifiers::default(), platform));
-        }
-        assert!(!drag_carries_modifiers(shift, Platform::Windows));
-        assert!(!drag_carries_modifiers(shift, Platform::Linux));
     }
 
     fn chord(key: &str, modifiers: &[&str]) -> Chord {

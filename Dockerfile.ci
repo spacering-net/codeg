@@ -30,7 +30,21 @@ COPY dist/${TARGETARCH}/codeg-mcp /usr/local/bin/codeg-mcp
 # codeg-cli: `docker exec <container> codeg-cli run …` finds this server through
 # its discovery file under CODEG_DATA_DIR (/data/cli).
 COPY dist/${TARGETARCH}/codeg-cli /usr/local/bin/codeg-cli
+# Voice input's speech engine: the program and the libraries it loads from
+# its own directory. The server looks for `codeg-speech/` beside itself.
+COPY dist/${TARGETARCH}/codeg-speech /usr/local/bin/codeg-speech
 COPY dist/web /app/web
+
+# What npm installs globally goes into the data volume, so the agents installed
+# with it are still there in the next container. npm creates the folder itself,
+# as the user the server runs as. The prefix is set in npm's global config, not
+# as NPM_CONFIG_PREFIX: nvm refuses to run with that in the environment. A login
+# shell (a terminal in Codeg) starts from Debian's own PATH, hence the profile
+# script.
+RUN mkdir -p /usr/local/etc \
+    && echo 'prefix=/data/npm-global' > /usr/local/etc/npmrc \
+    && echo 'PATH="/data/npm-global/bin:$PATH"' > /etc/profile.d/npm-global.sh
+ENV PATH=/data/npm-global/bin:$PATH
 
 ENV CODEG_STATIC_DIR=/app/web
 ENV CODEG_DATA_DIR=/data
@@ -44,7 +58,10 @@ ENV CODEG_RUNTIME=docker
 ENV CODEG_RESTART_DELAY_MS=2000
 
 EXPOSE 3080
-VOLUME /data
+# /data is Codeg's own, with the agents installed through npm. The agents keep
+# their sign-ins, settings and sessions in the home directory (`~/.claude`,
+# `~/.codex`, `~/.pi` …), which has to outlive the container as well.
+VOLUME ["/data", "/root"]
 
 # Run under the built-in supervisor (PID 1) so an in-place upgrade can swap
 # the binary and have the worker relaunched without stopping the container.

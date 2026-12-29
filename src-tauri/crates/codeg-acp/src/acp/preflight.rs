@@ -1,8 +1,10 @@
 use serde::Serialize;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::acp::binary_cache;
-use crate::acp::registry::{self, AcpAdapterRelation, AcpAgentMeta, AgentDistribution};
+use crate::acp::registry::{self, AgentDistribution};
+use crate::acp::zcode::{self, RuntimeError};
 use crate::models::agent::AgentType;
 
 /// Cache for npm environment check results.
@@ -43,48 +45,39 @@ pub struct CheckItem {
     pub fixes: Vec<FixAction>,
 }
 
-/// Everything the UI needs to explain that codeg's entry for this agent is an
-/// ACP *adapter*, not the vendor CLI the user already has — see
-/// [`registry::acp_adapter_relation`]. Deliberately STRUCTURED (no prose): the
-/// frontend owns the wording so it is localized, the same way
-/// `buildVersionCheck` already builds the version card.
-///
-/// `None` on [`PreflightResult`] for every non-adapter agent.
-#[derive(Debug, Clone, Serialize)]
-pub struct AdapterInfo {
-    /// npm spec codeg installs, e.g. "@agentclientprotocol/claude-agent-acp@0.81.1".
-    pub adapter_package: String,
-    /// Command the launch gate resolves, e.g. "claude-agent-acp".
-    pub adapter_cmd: String,
-    /// Whether that command currently resolves.
-    pub adapter_installed: bool,
-    /// The vendor CLI, e.g. "claude".
-    pub native_cmd: String,
-    /// Display name for the vendor CLI, e.g. "Claude Code CLI".
-    pub native_label: String,
-    /// Where the user's own vendor CLI was found, if at all. Required runtimes
-    /// such as ZCode use this installation; other adapters ship their runtime.
-    pub native_path: Option<String>,
-    /// This adapter needs the separately installed official runtime.
-    pub native_required: bool,
-    /// Config dir both read, so no second login is needed.
-    pub shared_config_dir: String,
-    pub docs_url: String,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct PreflightResult {
     pub agent_type: AgentType,
     pub agent_name: String,
     pub passed: bool,
     pub checks: Vec<CheckItem>,
-    /// Adapter-vs-vendor-CLI explainer data; `None` unless this agent is an
-    /// ACP adapter. Never affects `passed` — it explains, it does not gate.
-    pub adapter: Option<AdapterInfo>,
 }
 
-pub fn clear_npm_env_cache() {
+/// Have the next check look for the prerequisites (Node.js, npm, uv) anew: the
+/// user may have installed or updated them since the last one.
+pub fn look_again() {
+    #[cfg(windows)]
+    crate::cli_run::command_tool::take_new_path_folders();
     *NPM_ENV_CACHE.lock().unwrap() = None;
+}
+
+/// A check found `version` of Node.js.
+#[cfg(test)]
+pub(crate) fn remember_node(version: &str) {
+    *NPM_ENV_CACHE.lock().unwrap() = Some(vec![CheckItem {
+        check_id: "node_available".into(),
+        label: "Node.js".into(),
+        status: CheckStatus::Pass,
+        message: format!("Node.js {version} available"),
+        fixes: vec![],
+    }]);
+}
+
+/// The Node.js version the next check answers with, without asking.
+#[cfg(test)]
+pub(crate) fn remembered_node() -> Option<String> {
+    let cached = NPM_ENV_CACHE.lock().unwrap();
+    extract_node_version_from_message(&cached.as_ref()?.first()?.message)
 }
 
 pub async fn run_preflight_with_env(
@@ -106,6 +99,9 @@ pub async fn run_preflight_with_env(
             system_cmd,
             ..
         } => check_uv_environment(*uv_required, *system_cmd).await,
+        AgentDistribution::System { install_url, .. } if agent_type == AgentType::ZCode => {
+            check_zcode_environment(install_url, runtime_env).await
+        }
         AgentDistribution::System {
             cmd, install_url, ..
         } => vec![build_system_cli_check(
@@ -113,44 +109,21 @@ pub async fn run_preflight_with_env(
             install_url,
             crate::commands::acp::resolve_system_agent_binary_for(agent_type, cmd).as_deref(),
         )],
+        AgentDistribution::Native { cmd } => vec![build_native_cli_check(
+            cmd,
+            crate::commands::acp::located_native(agent_type)
+                .await
+                .as_ref(),
+        )],
     };
 
-    let mut adapter = probe_adapter(&meta).await;
-    if agent_type == AgentType::ZCode {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let runtime = crate::acp::zcode::resolve_runtime(runtime_env, &cwd).await;
-        // ZCODE_NODE controls both processes. A different Node on the host
-        // PATH must not contradict this shared runtime check.
-        checks
-            .retain(|check| !matches!(check.check_id.as_str(), "node_available" | "node_version"));
-        let installed = adapter.as_ref().is_some_and(|info| info.adapter_installed);
-        if installed {
-            for check in checks
-                .iter_mut()
-                .filter(|check| check.check_id == "npm_available")
-            {
-                if matches!(check.status, CheckStatus::Fail) {
-                    check.status = CheckStatus::Warn;
-                    check.message =
-                        "npm is unavailable; it is needed to install or upgrade the bridge".into();
-                }
-            }
-        }
-        // Launch runs the bridge's JavaScript entry with the validated Node,
-        // so an installed launcher that leads to none still cannot start.
-        let bridge = match &meta.distribution {
-            AgentDistribution::Npx { cmd, .. } => {
-                crate::commands::acp::resolve_npx_command(cmd).await
-            }
-            _ => None,
-        };
-        let entry = bridge.as_deref().and_then(crate::acp::zcode::bridge_entry);
-        checks.extend(zcode_checks(bridge.as_deref(), entry.as_deref(), runtime));
-        if let Some(info) = adapter.as_mut() {
-            info.native_path = crate::acp::zcode::resolve_cli_path(runtime_env, &cwd)
-                .ok()
-                .map(|path| path.display().to_string());
-        }
+    // OpenCode plugins: what its global config declares. OpenCode 2 installs
+    // package plugins itself when a session starts, so there is nothing for
+    // codeg to install or find in a cache — only declarations that cannot work.
+    if agent_type == AgentType::OpenCode {
+        checks.extend(opencode_plugin_checks(
+            crate::acp::opencode_plugins::list_plugins(),
+        ));
     }
 
     let passed = checks
@@ -162,119 +135,65 @@ pub async fn run_preflight_with_env(
         agent_name: meta.name.to_string(),
         passed,
         checks,
-        adapter,
     }
 }
 
-/// ZCode's own rows: the bridge Codeg launches and the official runtime it
-/// drives. Sign-in cannot be checked offline, so it is noted on the runtime
-/// row rather than raised as a warning that a working setup could never clear.
-fn zcode_checks(
-    bridge: Option<&std::path::Path>,
-    bridge_entry: Option<&std::path::Path>,
-    runtime: Result<crate::acp::zcode::ZCodeRuntime, crate::acp::zcode::RuntimeError>,
+/// ZCode's rows, by the search its launch makes with `env`: the program in the
+/// app, and the Node that runs it.
+async fn check_zcode_environment(
+    install_url: &str,
+    env: &std::collections::BTreeMap<String, String>,
 ) -> Vec<CheckItem> {
-    let bridge_check = CheckItem {
-        check_id: "zcode_bridge".into(),
-        label: "ZCode ACP bridge".into(),
-        status: if bridge_entry.is_some() {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Fail
-        },
-        message: match (bridge, bridge_entry) {
-            (_, Some(_)) => "ACP bridge is installed".into(),
-            (Some(command), None) => {
-                crate::acp::zcode::bridge_entry_missing_message(&command.to_string_lossy())
-            }
-            (None, None) => "Install the ZCode ACP bridge in Agent Settings".into(),
-        },
-        fixes: vec![],
+    let home = dirs::home_dir().unwrap_or_default();
+    let program = zcode::resolve_cli_path(env, &home);
+    let node = match &program {
+        Ok(program) if zcode::is_js(program) => {
+            let runtime = zcode::resolve_runtime(env, &home).await;
+            Some(runtime.map(|runtime| runtime.node))
+        }
+        _ => None,
     };
-    let runtime_check = CheckItem {
-        check_id: "zcode_runtime".into(),
-        label: "Official ZCode runtime".into(),
-        status: if runtime.is_ok() {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Fail
-        },
-        message: match runtime {
-            Ok(runtime) => format!(
-                "ZCode CLI: {}; Node: {}. Sign in through official ZCode; credentials are checked when a session starts.",
-                runtime.cli.display(),
-                runtime.node.display()
-            ),
-            Err(error) => error.to_string(),
-        },
-        fixes: vec![FixAction {
-            label: "ZCode installation guide".into(),
+    zcode_checks(install_url, program, node)
+}
+
+/// [`check_zcode_environment`], with what was found; `node` is `None` for a program
+/// that needs none.
+fn zcode_checks(
+    install_url: &str,
+    program: Result<PathBuf, RuntimeError>,
+    node: Option<Result<PathBuf, RuntimeError>>,
+) -> Vec<CheckItem> {
+    let open = |label: &str, url: &str| {
+        vec![FixAction {
+            label: label.into(),
             kind: FixActionKind::OpenUrl,
-            payload: "https://github.com/zai-org/ZCode".into(),
-        }],
+            payload: url.into(),
+        }]
     };
-    vec![bridge_check, runtime_check]
-}
-
-/// Probe the adapter/vendor-CLI split for an adapter agent (`None` otherwise).
-///
-/// Path resolution ONLY — no `--version` spawns. The Settings page runs a full
-/// preflight for every agent each time it opens, so this stays off the process
-/// spawner in the common case; the heavier version probe lives in the on-demand
-/// diagnostics report, which bounds every command with `DIAG_PROBE_TIMEOUT`.
-///
-/// The two lookups run concurrently because either can fall through to
-/// `resolve_npx_command`'s `npm prefix -g` probe (only when `which` and
-/// `~/.local/bin` both miss), and a FAILED prefix resolution is never cached —
-/// `cached_npm_global_prefix_with` short-circuits on `None` before it reaches
-/// `OnceCell::set`. On a machine where that probe stalls, running these in
-/// sequence would pay `NPM_PREFIX_TIMEOUT` twice per adapter agent; overlapping
-/// them costs the same two spawns but bounds the added Settings latency to one
-/// timeout.
-async fn probe_adapter(meta: &AcpAgentMeta) -> Option<AdapterInfo> {
-    let relation = registry::acp_adapter_relation(meta.agent_type)?;
-    let adapter_cmd = match &meta.distribution {
-        AgentDistribution::Npx { cmd, .. } => *cmd,
-        // Both adapters are npx-distributed; a future non-npx one would need a
-        // launchability probe of its own rather than a silently wrong answer.
-        _ => return None,
+    let row = |check_id: &str, label: &str, found: Result<PathBuf, RuntimeError>, fixes| {
+        let (status, message, fixes) = match found {
+            Ok(path) => (CheckStatus::Pass, format!("Using {}", path.display()), vec![]),
+            Err(error) => (CheckStatus::Fail, error.to_string(), fixes),
+        };
+        CheckItem {
+            check_id: check_id.into(),
+            label: label.into(),
+            status,
+            message,
+            fixes,
+        }
     };
-    let (adapter_installed, native_path) = tokio::join!(
-        crate::commands::acp::is_cmd_available(meta.agent_type, adapter_cmd),
-        crate::commands::acp::resolve_vendor_cli(relation.native_cmd, relation.extra_dirs),
-    );
-
-    Some(build_adapter_info(
-        meta,
-        &relation,
-        adapter_installed,
-        native_path.map(|p| p.to_string_lossy().to_string()),
-    ))
-}
-
-/// Pure assembly half of [`probe_adapter`], split out so the mapping is
-/// unit-testable without touching PATH or the filesystem.
-fn build_adapter_info(
-    meta: &AcpAgentMeta,
-    relation: &AcpAdapterRelation,
-    adapter_installed: bool,
-    native_path: Option<String>,
-) -> AdapterInfo {
-    let (adapter_package, adapter_cmd) = match &meta.distribution {
-        AgentDistribution::Npx { package, cmd, .. } => (package.to_string(), cmd.to_string()),
-        _ => (String::new(), String::new()),
-    };
-    AdapterInfo {
-        adapter_package,
-        adapter_cmd,
-        adapter_installed,
-        native_required: meta.agent_type == AgentType::ZCode,
-        native_cmd: relation.native_cmd.to_string(),
-        native_label: relation.native_label.to_string(),
-        native_path,
-        shared_config_dir: relation.shared_config_dir.to_string(),
-        docs_url: relation.docs_url.to_string(),
-    }
+    let mut checks = vec![row(
+        "system_cli",
+        "Official ZCode runtime",
+        program,
+        open("Get ZCode", install_url),
+    )];
+    checks.extend(node.map(|node| {
+        let fixes = open("Install Node.js", "https://nodejs.org/");
+        row("node_version", "Node.js", node, fixes)
+    }));
+    checks
 }
 
 async fn check_npm_environment(node_required: Option<&str>) -> Vec<CheckItem> {
@@ -585,6 +504,38 @@ fn build_system_cli_check(
     }
 }
 
+/// Preflight for a [`AgentDistribution::Native`] agent: the copy of its CLI a
+/// launch runs, the user's own or Codeg's. Pure over the detection's answer.
+fn build_native_cli_check(
+    cmd: &str,
+    used: Option<&crate::readiness::UsedCopy>,
+) -> CheckItem {
+    let (status, message) = match used {
+        Some(used) => (
+            CheckStatus::Pass,
+            format!(
+                "Using {cmd}{} at {}",
+                used.version
+                    .as_deref()
+                    .map(|version| format!(" {version}"))
+                    .unwrap_or_default(),
+                used.program.display()
+            ),
+        ),
+        None => (
+            CheckStatus::Fail,
+            format!("No usable {cmd} was found. Install it from Agent Settings before connecting."),
+        ),
+    };
+    CheckItem {
+        check_id: "native_cli".into(),
+        label: cmd.to_string(),
+        status,
+        message,
+        fixes: vec![],
+    }
+}
+
 /// Run `<uvx> --version` and extract the version token (output looks like
 /// "uvx 0.8.10 (hash date)").
 async fn run_uv_version(uvx_path: &std::path::Path) -> Option<String> {
@@ -737,15 +688,6 @@ async fn check_binary_environment(
             },
         };
         checks.push(cache_check);
-    }
-
-    // OpenCode plugins: what its global config declares. OpenCode 2 installs
-    // package plugins itself when a session starts, so there is nothing for
-    // codeg to install or find in a cache — only declarations that cannot work.
-    if agent_type == AgentType::OpenCode {
-        checks.extend(opencode_plugin_checks(
-            crate::acp::opencode_plugins::list_plugins(),
-        ));
     }
 
     checks
@@ -953,119 +895,6 @@ mod opencode_plugin_check_tests {
 }
 
 #[cfg(test)]
-mod adapter_tests {
-    use super::*;
-
-    fn info_for(agent_type: AgentType, native_path: Option<&str>, installed: bool) -> AdapterInfo {
-        let meta = registry::get_agent_meta(agent_type);
-        let relation = registry::acp_adapter_relation(agent_type)
-            .expect("agent under test must be an adapter agent");
-        build_adapter_info(
-            &meta,
-            &relation,
-            installed,
-            native_path.map(str::to_string),
-        )
-    }
-
-    // The card's whole argument rests on these four fields being concrete: the
-    // package we install, the command we look for, the vendor CLI we did NOT
-    // find under that name, and the config dir both share.
-    #[test]
-    fn claude_adapter_info_names_package_command_and_shared_config() {
-        let info = info_for(
-            AgentType::ClaudeCode,
-            Some("/opt/homebrew/bin/claude"),
-            false,
-        );
-        assert_eq!(
-            info.adapter_package,
-            "@agentclientprotocol/claude-agent-acp@0.119.2"
-        );
-        assert_eq!(info.adapter_cmd, "claude-agent-acp");
-        assert!(!info.adapter_installed);
-        assert_eq!(info.native_cmd, "claude");
-        assert_eq!(info.native_label, "Claude Code CLI");
-        assert_eq!(info.native_path.as_deref(), Some("/opt/homebrew/bin/claude"));
-        assert_eq!(info.shared_config_dir, "~/.claude");
-        assert!(info.docs_url.ends_with("#acp-adapters"));
-    }
-
-    #[test]
-    fn codex_adapter_info_uses_codex_home() {
-        let info = info_for(AgentType::Codex, None, true);
-        assert_eq!(
-            info.adapter_package,
-            "@agentclientprotocol/codex-acp@2.17.0"
-        );
-        assert_eq!(info.adapter_cmd, "codex-acp");
-        assert!(info.adapter_installed);
-        assert_eq!(info.native_cmd, "codex");
-        assert!(info.native_path.is_none());
-        assert_eq!(info.shared_config_dir, "~/.codex");
-    }
-
-    // Non-adapter agents must produce nothing: `probe_adapter` short-circuits
-    // on the registry relation, so an agent whose `cmd` IS the vendor CLI never
-    // gets an explainer claiming otherwise.
-    #[tokio::test]
-    async fn non_adapter_agents_have_no_adapter_info() {
-        for agent_type in [
-            AgentType::Gemini,
-            AgentType::Cline,
-            AgentType::OpenCode,
-            AgentType::Hermes,
-        ] {
-            let meta = registry::get_agent_meta(agent_type);
-            assert!(
-                probe_adapter(&meta).await.is_none(),
-                "unexpected adapter info for {agent_type:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn zcode_checks_pass_a_working_setup_and_name_what_blocks_launch() {
-        use crate::acp::zcode::{RuntimeError, ZCodeRuntime};
-        use std::path::Path;
-
-        let runtime = || {
-            Ok(ZCodeRuntime {
-                cli: "/opt/ZCode/resources/glm/zcode.cjs".into(),
-                node: "/usr/local/bin/node".into(),
-            })
-        };
-        let launcher = Path::new("/home/u/.local/share/pnpm/zcode-acp-server");
-        let entry = Path::new(
-            "/home/u/.local/share/pnpm/global/5/node_modules/zcode-acp-server/dist/cli.js",
-        );
-        // Nothing a working setup can't clear: the summary badge stays green.
-        let ready = zcode_checks(Some(launcher), Some(entry), runtime());
-        assert!(ready
-            .iter()
-            .all(|check| matches!(check.status, CheckStatus::Pass)));
-        assert!(ready[1]
-            .message
-            .contains("credentials are checked when a session starts"));
-        // Installed, but a launcher Codeg cannot run with the validated Node.
-        let unreadable = zcode_checks(Some(launcher), None, runtime());
-        assert!(matches!(unreadable[0].status, CheckStatus::Fail));
-        assert!(unreadable[0]
-            .message
-            .contains("/home/u/.local/share/pnpm/zcode-acp-server"));
-        let missing = zcode_checks(None, None, Err(RuntimeError::CliMissing));
-        assert!(missing
-            .iter()
-            .all(|check| matches!(check.status, CheckStatus::Fail)));
-        assert_eq!(
-            missing[0].message,
-            "Install the ZCode ACP bridge in Agent Settings"
-        );
-        assert_eq!(missing[1].message, RuntimeError::CliMissing.to_string());
-    }
-}
-
-#[cfg(test)]
 mod system_cli_tests {
     use super::*;
 
@@ -1086,6 +915,30 @@ mod system_cli_tests {
     // (a warn would let the user connect into a spawn error) and hand over the
     // vendor's own install page as the one fix.
     #[test]
+    fn a_native_cli_check_names_the_copy_a_launch_runs() {
+        let used = crate::readiness::UsedCopy {
+            program: std::path::PathBuf::from("/opt/homebrew/bin/codex"),
+            version: Some("0.160.1".to_string()),
+            source: codeg_protocol::agent::BinarySource {
+                origin: codeg_protocol::agent::BinaryOrigin::Mine,
+                path: None,
+            },
+            extra_env: Vec::new(),
+        };
+        let check = build_native_cli_check("codex", Some(&used));
+        assert_eq!(check.check_id, "native_cli");
+        assert!(matches!(check.status, CheckStatus::Pass));
+        assert_eq!(
+            check.message,
+            "Using codex 0.160.1 at /opt/homebrew/bin/codex"
+        );
+
+        let check = build_native_cli_check("codex", None);
+        assert!(matches!(check.status, CheckStatus::Fail));
+        assert!(check.message.contains("codex"));
+    }
+
+    #[test]
     fn a_missing_system_cli_fails_with_the_install_guide() {
         let url = "https://kiro.dev/docs/getting-started/installation/";
         let check = build_system_cli_check("kiro-cli", url, None);
@@ -1104,6 +957,32 @@ mod system_cli_tests {
             run_preflight_with_env(AgentType::Kiro, &std::collections::BTreeMap::new()).await;
         assert_eq!(result.checks.len(), 1);
         assert_eq!(result.checks[0].check_id, "system_cli");
-        assert!(result.adapter.is_none());
+    }
+
+    #[test]
+    fn zcode_s_checks_name_what_blocks_a_launch() {
+        let app = || Ok(PathBuf::from("/opt/ZCode/resources/glm/zcode.cjs"));
+        let ids = |checks: &[CheckItem]| -> Vec<String> {
+            checks.iter().map(|check| check.check_id.clone()).collect()
+        };
+        let url = "https://zcode.z.ai";
+
+        let ready = zcode_checks(url, app(), Some(Ok("/usr/local/bin/node".into())));
+        assert_eq!(ids(&ready), ["system_cli", "node_version"]);
+        assert!(ready.iter().all(|check| matches!(check.status, CheckStatus::Pass)));
+        assert!(ready[0].message.contains("/opt/ZCode/resources/glm/zcode.cjs"));
+        assert!(ready[1].message.contains("/usr/local/bin/node"));
+
+        // The app is there: what is missing is the Node, and nothing else.
+        let old_node = zcode_checks(url, app(), Some(Err(RuntimeError::NodeUnsupported)));
+        assert!(matches!(old_node[0].status, CheckStatus::Pass));
+        assert!(matches!(old_node[1].status, CheckStatus::Fail));
+        assert!(old_node[1].message.contains("22.16"));
+        assert_eq!(old_node[1].fixes[0].payload, "https://nodejs.org/");
+
+        let missing = zcode_checks(url, Err(RuntimeError::CliMissing), None);
+        assert_eq!(ids(&missing), ["system_cli"]);
+        assert!(matches!(missing[0].status, CheckStatus::Fail));
+        assert_eq!(missing[0].fixes[0].payload, url);
     }
 }

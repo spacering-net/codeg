@@ -45,10 +45,12 @@
 //! | MCP env names are valid; `${setting:<key>}` names a declared setting; an agent list is not empty | `invalidMcpServer` |
 //! | agent id charset and `ext~<ext_id>~<agent_id>` ≤ 64; npx and uvx pin an exact version; binary has a sha256, URL and cmd; bundled has one entry | `invalidAgent` |
 //! | a theme sets at least one value | `emptyTheme` |
+//! | a theme's decor holds only fields and parts this Codeg knows, its values are colors (warnings) | `themeValueIgnored` |
 //! | a scheduled automation template has a valid cron | `invalidCron` |
 //! | a recommendation is `<publisher>/<name>` | `invalidRecommendation` |
 //! | text locales are Codeg's languages (warning) | `unknownLocale` |
 //! | referenced files exist and are files | `fileMissing`, `notAFile` |
+//! | the file of a theme's drawing holds a drawing ([`load_package`] and [`load_linked_folder`] only) | `malformed` |
 //! | the runtime has a binary for this platform | `unsupportedPlatform` |
 //! | an agent can run on this platform (warning) | `invalidAgent` (`unavailableOnPlatform`) |
 //! | the tree is a valid package (portable names, links inside, …) | `invalidTree` |
@@ -74,11 +76,12 @@ use crate::tree_hash::{
     TreeHashError,
 };
 
+use super::theme::is_paintable_color;
 use super::{
     AgentContribution, AgentDistribution, AutomationTrigger, ContributionKind, HookOnError,
     Manifest, McpAgents, PanelContribution, PanelPlacement, PanelUi, RuntimeSpec, SettingField,
-    SettingType, CONTRIBUTION_KEYS, HOST_API_MAJOR, MANIFEST_FILE_NAME, MANIFEST_FORMAT,
-    MAX_HOOK_TIMEOUT_MS, MAX_PANEL_ACTIONS, MAX_STATUS_BAR_ITEMS,
+    SettingType, ThemeDecor, CONTRIBUTION_KEYS, HOST_API_MAJOR, MANIFEST_FILE_NAME,
+    MANIFEST_FORMAT, MAX_HOOK_TIMEOUT_MS, MAX_PANEL_ACTIONS, MAX_STATUS_BAR_ITEMS,
 };
 
 /// Longest `ext~<ext_id>~<agent_id>`, the custom agent id rule of
@@ -562,6 +565,13 @@ pub enum ManifestProblem {
     EmptyTheme {
         /// The theme's id.
         id: String,
+    },
+    /// Something of a theme is left out: Codeg does not know it, or it is a
+    /// color nobody can paint (a warning).
+    #[error("{message}")]
+    ThemeValueIgnored {
+        /// What, and why.
+        message: String,
     },
     /// A scheduled automation template without a valid cron expression.
     #[error("automation template {id:?} needs a valid five-field cron expression")]
@@ -2273,11 +2283,31 @@ fn check_agents(manifest: &Manifest, report: &mut ValidationReport) {
 
 fn check_themes(manifest: &Manifest, report: &mut ValidationReport) {
     for (index, theme) in manifest.contributes.themes.iter().enumerate() {
-        if theme.light.is_empty() && theme.dark.is_empty() {
+        if theme.light.is_empty() && theme.dark.is_empty() && theme.decor.is_none() {
             report.error(
                 format!("/contributes/themes/{index}"),
                 ManifestProblem::EmptyTheme {
                     id: theme.id.as_str().to_owned(),
+                },
+            );
+        }
+        for (mode, tokens) in [("light", &theme.light), ("dark", &theme.dark)] {
+            for (token, value) in tokens.iter() {
+                if token != "radius" && !is_paintable_color(value) {
+                    report.warning(
+                        format!("/contributes/themes/{index}/{mode}/{token}"),
+                        ManifestProblem::ThemeValueIgnored {
+                            message: format!("{value:?} is not a color; it will be missing"),
+                        },
+                    );
+                }
+            }
+        }
+        for place in theme.decor.iter().flat_map(ThemeDecor::ignored) {
+            report.warning(
+                format!("/contributes/themes/{index}/decor{place}"),
+                ManifestProblem::ThemeValueIgnored {
+                    message: "this Codeg does not know it and leaves it out".to_owned(),
                 },
             );
         }
@@ -3135,6 +3165,16 @@ fn check_named_files(
             );
         }
     }
+    for (position, theme) in manifest.contributes.themes.iter().enumerate() {
+        for (name, path) in theme.decor.iter().flat_map(ThemeDecor::art) {
+            require_file(
+                index,
+                &mut report,
+                &format!("/contributes/themes/{position}/decor/art/{name}"),
+                path.as_str(),
+            );
+        }
+    }
     // Phase two: timeline item specs and mount point icons.
     let c = &manifest.contributes;
     for (position, item) in c.timeline_items.iter().enumerate() {
@@ -3193,6 +3233,41 @@ fn check_named_files(
         }
     }
     report
+}
+
+/// The drawings of the themes in the package at `root`, once their files are
+/// there ([`check_named_files`]).
+fn check_drawings(manifest: &Manifest, root: &Path, report: &mut ValidationReport) {
+    for (position, theme) in manifest.contributes.themes.iter().enumerate() {
+        let Some(decor) = &theme.decor else {
+            continue;
+        };
+        let base = format!("/contributes/themes/{position}/decor");
+        let art = format!("{base}/art/");
+        if report.errors().any(|issue| issue.path.starts_with(&art)) {
+            continue;
+        }
+        match decor.read_drawings(root) {
+            Ok(read) => {
+                for (pointer, place) in read.ignored {
+                    report.warning(
+                        format!("{base}{pointer}"),
+                        ManifestProblem::ThemeValueIgnored {
+                            message: format!(
+                                "{place}: this Codeg does not know it and leaves it out"
+                            ),
+                        },
+                    );
+                }
+            }
+            Err(error) => report.error(
+                format!("{base}{}", error.pointer),
+                ManifestProblem::Malformed {
+                    message: error.reason,
+                },
+            ),
+        }
+    }
 }
 
 /// The official channel's size limits, from the tree's totals.
@@ -3294,6 +3369,7 @@ pub fn load_package(
         }
     };
     report.extend(validate_package(&manifest, &digest, rules));
+    check_drawings(&manifest, root, &mut report);
     let warnings = report.into_result()?;
     Ok(LoadedPackage {
         manifest,
@@ -3339,6 +3415,7 @@ pub fn load_linked_folder(
     let manifest = read_package_manifest(root)?;
     let mut report = validate_manifest(&manifest, host);
     report.extend(check_named_files(&manifest, &Files::Disk(root), rules));
+    check_drawings(&manifest, root, &mut report);
     let warnings = report.into_result()?;
     Ok(LoadedFolder { manifest, warnings })
 }
@@ -4376,6 +4453,38 @@ mod tests {
     }
 
     #[test]
+    fn validate_tells_what_of_a_theme_is_left_out() {
+        let theme = |decor: Value| {
+            with(
+                base(),
+                "contributes",
+                json!({ "themes": [{
+                    "id": "night",
+                    "title": { "en": "Night" },
+                    "dark": { "primary": "rgb(0)", "card": "#123", "radius": "10px" },
+                    "decor": decor
+                }] }),
+            )
+        };
+        let newer = theme(json!({ "sound": 1, "dark": { "parts": { "body": {} } } }));
+        let report = validate_manifest(&parse_manifest_value(&newer).expect("parse"), &host());
+        assert!(!report.has_errors());
+        let places: Vec<&str> = report.warnings().map(|issue| issue.path.as_str()).collect();
+        assert_eq!(
+            places,
+            [
+                "/contributes/themes/0/dark/primary",
+                "/contributes/themes/0/decor/sound",
+                "/contributes/themes/0/decor/dark/parts/body",
+            ]
+        );
+
+        // A value that is known and wrong is an error still.
+        let wrong = theme(json!({ "dark": { "parts": { "menu": { "shadow": 1 } } } }));
+        assert!(parse_manifest_value(&wrong).is_err());
+    }
+
+    #[test]
     fn validate_report_summary_and_result() {
         let mut report = ValidationReport::default();
         assert_eq!(report.summary(), "no errors");
@@ -4400,5 +4509,92 @@ mod tests {
         assert_eq!(wire["problem"]["kind"], json!("codegVersionMismatch"));
         assert_eq!(wire["severity"], json!("error"));
         assert!(report.into_result().is_err());
+    }
+
+    fn theme_pack(drawing: Option<&str>) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let decor = json!({
+            "art": { "snow": "art/snow.json" },
+            "dark": { "parts": { "menu": { "paint": [
+                { "type": "art", "art": "snow", "at": [0, 0], "size": [8, 8] }
+            ] } } }
+        });
+        let manifest = with(
+            base(),
+            "contributes",
+            json!({ "themes": [{ "id": "dusk", "title": { "en": "Dusk" }, "decor": decor }] }),
+        );
+        fs::write(dir.path().join(MANIFEST_FILE_NAME), manifest.to_string()).expect("manifest");
+        fs::create_dir(dir.path().join("art")).expect("mkdir");
+        if let Some(drawing) = drawing {
+            fs::write(dir.path().join("art/snow.json"), drawing).expect("drawing");
+        }
+        dir
+    }
+
+    /// Installed or linked, a package is checked with the drawings in the
+    /// files its themes name.
+    #[test]
+    fn load_checks_the_drawings_of_a_theme() {
+        let load = |drawing: Option<&str>| {
+            let dir = theme_pack(drawing);
+            let rules = PackageRules::self_installed();
+            let package = load_package(dir.path(), ExecutableBits::FromDisk, &host(), &rules)
+                .map(|package| package.warnings);
+            let folder =
+                load_linked_folder(dir.path(), &host(), &rules).map(|folder| folder.warnings);
+            [package, folder].map(|loaded| match loaded {
+                Ok(warnings) => warnings,
+                Err(ManifestError::Invalid(report)) => report.issues,
+                Err(other) => panic!("unexpected error {other}"),
+            })
+        };
+        let at = "/contributes/themes/0/decor/art/snow";
+        for issues in load(Some(
+            r#"{ "box": [8, 8], "shapes": [{ "d": "M0 0L8 8" }] }"#,
+        )) {
+            assert!(issues.is_empty(), "{issues:?}");
+        }
+        for issues in load(None) {
+            assert_eq!(issues.len(), 1, "{issues:?}");
+            assert_eq!(issues[0].path, at);
+            assert!(matches!(
+                issues[0].problem,
+                ManifestProblem::FileMissing { .. }
+            ));
+        }
+        for issues in load(Some(r#"{ "box": [8, 8], "shapes": [{ "d": "<svg>" }] }"#)) {
+            assert_eq!(issues.len(), 1, "{issues:?}");
+            assert_eq!(issues[0].path, at);
+            assert!(issues[0].is_error());
+            assert!(
+                issues[0].message.contains("art/snow.json/shapes/0/d"),
+                "{issues:?}"
+            );
+        }
+        for issues in load(Some(
+            r#"{ "box": [8, 8], "shapes": [{ "d": "M0 0", "glow": 1 }] }"#,
+        )) {
+            assert_eq!(issues.len(), 1, "{issues:?}");
+            assert!(!issues[0].is_error());
+            assert!(
+                issues[0].message.contains("art/snow.json/shapes/0/glow"),
+                "{issues:?}"
+            );
+        }
+    }
+
+    /// The themes in this repository, with nothing to warn about.
+    #[test]
+    fn load_the_themes_of_this_repository() {
+        let host = HostCompat::new(semver::Version::new(0, 60, 0));
+        for name in ["theme-winter", "theme-sample"] {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../extensions")
+                .join(name);
+            let folder =
+                load_linked_folder(&root, &host, &PackageRules::self_installed()).expect(name);
+            assert!(folder.warnings.is_empty(), "{:?}", folder.warnings);
+        }
     }
 }

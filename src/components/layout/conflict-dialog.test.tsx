@@ -1,6 +1,9 @@
-import { act, cleanup, render } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { gitAbortOperation } from "@/lib/api"
 import type { GitConflictInfo } from "@/lib/types"
 
 /** Each subscription, held until the test lets it in. */
@@ -32,6 +35,8 @@ vi.mock("@/lib/api", () => ({
   gitContinueOperation: vi.fn(),
   openMergeWindow: vi.fn(),
 }))
+
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -94,5 +99,20 @@ describe("ConflictDialog's merge events", () => {
     act(() => completed?.handler({ folder_id: 7 }))
     expect(onResolved).toHaveBeenCalledTimes(1)
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("says why a merge could not be stopped", async () => {
+    vi.mocked(gitAbortOperation).mockRejectedValue({
+      code: "external_command_failed",
+      message: "git merge --abort failed",
+      detail: "there is no merge to abort",
+    })
+    render(dialog(info))
+    await userEvent.click(screen.getByRole("button", { name: "abort" }))
+    await waitFor(() =>
+      expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
+        "there is no merge to abort"
+      )
+    )
   })
 })

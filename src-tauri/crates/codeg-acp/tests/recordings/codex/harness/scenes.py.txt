@@ -1,0 +1,58 @@
+import sys; sys.path.insert(0, "/NDLIVE/tools")
+from acp import *
+V = os.environ.get("CODEX_TEST_VERSION", "0.180.0")
+ARGV = [f"{LIVE}/codex/bin/{V}/package/vendor/aarch64-apple-darwin/bin/codex", "app-server", "-c", 'cli_auth_credentials_store="file"']
+ALL = {}
+def scene(f): ALL[f.__name__.replace("_", "-")] = f; return f
+
+
+class App:
+    def __init__(self, c, wire="wire.ndjson"):
+        h = c.home + "/codex-home"; os.makedirs(h, exist_ok=True); self.c = c
+        open(h + "/config.toml", "w").write('model_provider = "fake"\n[model_providers.fake]\nname = "fake"\nbase_url = "%s/v1"\nwire_api = "responses"\nenv_key = "CODEG_FAKE_KEY"\n' % c.model.url)
+        self.p = Child(c.rec, wire, ARGV, base_env(c.home, {"CODEX_HOME": h, "CODEG_FAKE_KEY": "sk-fake-codex"}), c.ws, lambda m, q: ("error", -32601, "no"), version=None)
+        self.p.call("initialize", {"clientInfo": {"name": "codeg", "title": "Codeg", "version": "0"}, "capabilities": {"experimentalApi": True}}); self.p.send({"method": "initialized"})
+
+    def thread(self, model="fake-1"):
+        r = self.p.call("thread/start", {"cwd": self.c.ws, "model": model, "approvalPolicy": "never", "sandbox": "danger-full-access", "config": {"projects": {self.c.ws: {"trust_level": "trusted"}}}}); self.tid = r["result"]["thread"]["id"]; return self.tid
+
+    def turn(self, text, t=30):
+        n = self.p.mark(); r = self.p.call("turn/start", {"threadId": self.tid, "input": [{"type": "text", "text": text, "text_elements": []}]}); i = self.p.until(lambda m: m.get("method") == "turn/completed", t, n); print("turn", short((i[1]["params"]["turn"]) if i else r, 200)); return n
+
+    def show(self, n):
+        for ms, m in self.p.frames[n:]:
+            p = m.get("params") or {}; it = p.get("item") or {}
+            if (m.get("method") or "").startswith("item/"): print(f"  {ms}", m["method"], short({k: v for k, v in (it or p).items() if k in ("type", "id", "itemId", "processId", "command", "status", "aggregatedOutput", "stdin", "delta", "text", "exitCode", "source", "commandActions")}, 460))
+            elif m.get("method") in ("turn/completed", "warning", "error"): print(f"  {ms}", m["method"], short(p, 160))
+
+
+ASK = "python3 -c 'n=input(\"name? \"); print(\"hello \"+n); m=input(\"more? \"); print(\"bye \"+m)'"
+STEPS = [["exec_command", {"cmd": ASK, "tty": True, "yield_time_ms": 800}], ["write_stdin", {"session_id": "$SID", "chars": "Ada\n", "yield_time_ms": 600}], ["write_stdin", {"session_id": "$SID", "chars": "", "yield_time_ms": 5000}], ["write_stdin", {"session_id": "$SID", "chars": "Bo\n", "yield_time_ms": 1500}]]
+
+
+def steps(l): return "STEPS " + json.dumps(l).replace('"$SID"', "$SID")
+
+
+def outputs(c): return [str(m.get("output"))[-260:] for m in c.model.bodies()[-1]["body"]["input"] if m.get("type", "").endswith("_output")]
+
+
+@scene
+def terminal():
+    c = Case("codex", "terminal"); a = App(c); a.thread(); n = a.turn(steps(STEPS)); a.show(n); print("tools", [t.get("name") or t.get("type") for t in c.model.bodies()[0]["body"].get("tools", [])]); print("outputs", *outputs(c), sep="\n   "); r = a.p.call("thread/read", {"threadId": a.tid, "includeTurns": True}); print("read", short([[(i["type"], {k: v for k, v in i.items() if k in ("command", "processId", "aggregatedOutput", "status")}) for i in t["items"]] for t in r.get("result", {}).get("thread", {}).get("turns", [])], 1500)); a.p.close(); c.done()
+
+
+@scene
+def terminal_turns():
+    """the command outlives its turn; written to in the next one, then once more after its end"""
+    c = Case("codex", "terminal-turns"); a = App(c); a.thread(); n = a.turn(steps(STEPS[:1])); a.show(n); n = a.turn(steps(STEPS[1:2] + STEPS[3:] + [["write_stdin", {"session_id": "$SID", "chars": "late\n", "yield_time_ms": 500}]])); a.show(n); print("outputs", *outputs(c), sep="\n   "); a.p.close(); c.done()
+
+
+@scene
+def terminal_code_mode():
+    """the same from a script of the model's (code mode)"""
+    js = "const r = await tools.exec_command(%s)\\n;const s = await tools.write_stdin({session_id: r.session_id, chars: 'Ada\\n', yield_time_ms: 600})\\n;const e = await tools.write_stdin({session_id: r.session_id, chars: 'Bo\\n', yield_time_ms: 1500})\\n;text(JSON.stringify([r, s, e]))" % json.dumps(STEPS[0][1])
+    c = Case("codex", "terminal-code-mode"); a = App(c); a.thread(os.environ.get("CODEX_TEST_MODEL", "gpt-6.2-sol")); n = a.turn("JS " + js); a.show(n); b = c.model.bodies(); print("tools", [t.get("name") or t.get("type") for t in b[0]["body"].get("tools", [])] if b else None, [m.get("type") for m in (b[0]["body"]["input"] if b else [])]); print("outputs", *(outputs(c) if b else []), sep="\n   "); a.p.close(); c.done()
+
+
+if __name__ == "__main__":
+    for n in sys.argv[1:] or ALL: print("=====", n, flush=True); ALL[n]()

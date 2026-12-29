@@ -1,0 +1,5 @@
+B0 {"marketplaces": [{"name": "openai-bundled", "path": "/NDLIVE/home-x10/codex-home/.tmp/bundled-marketplaces/openai-bundled/.agents/plugins/marketplace.json", "plugins": ["codeg-probe"]}], "errors": null, "keys": ["featuredPluginIds", "marketplaceLoadErrors", "marketplaces"]}
+S, no override {"marketplaces": [], "errors": null, "keys": ["featuredPluginIds", "marketplaceLoadErrors", "marketplaces"]}
+S, P4 override -> private S/.tmp (empty) {"marketplaces": [], "errors": null, "keys": ["featuredPluginIds", "marketplaceLoadErrors", "marketplaces"]}
+S, P4 override + S/.tmp/bundled-marketplaces -> base {"marketplaces": [{"name": "openai-bundled", "path": "/NDLIVE/home-x10/shadow-S/.tmp/bundled-marketplaces/openai-bundled/.agents/plugins/marketplace.json", "plugins": ["codeg-probe"]}], "errors": null, "keys": ["featuredPluginIds", "marketplaceLoadErrors", "marketplaces"]}
+transcript files: []

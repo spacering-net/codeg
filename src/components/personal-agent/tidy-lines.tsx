@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils"
 
 import { BotAvatar } from "./bot-avatar"
 import { LIST_ROW, ROW_ACTIONS, ROW_BODY, ROW_MAIN, RowLines } from "./list-row"
+import { useMatterError } from "./matter-text"
 import { memoryFilesOf, useMemorySummary } from "./memory-card"
 import { useMessageCorners } from "./message-corners"
 import { CARD_TITLE_BAND, str, useBotName, usePageScope } from "./shared"
@@ -107,6 +108,7 @@ function TidyLine({ row }: { row: TodayRow }) {
   const t = useTranslations("PersonalAgent.tidy")
   const tm = useTranslations("PersonalAgent.memory")
   const tn = useTranslations("PersonalAgent.notice")
+  const errorText = useMatterError()
   const summarize = useMemorySummary()
   const { readOnly } = usePageScope()
   const entries = useRoster()
@@ -143,7 +145,7 @@ function TidyLine({ row }: { row: TodayRow }) {
     try {
       setCard(await personalAgentNoticeAct(row.notice_id, action, row.bot_id))
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      setFailed(errorText(e))
     } finally {
       setBusy(false)
     }

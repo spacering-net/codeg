@@ -1,8 +1,5 @@
 //! Kimi Code's coding-plan limits: `GET {deployment}/coding/v1/usages` with
-//! the OAuth token Kimi Code stored under `<KIMI_CODE_HOME>/credentials/`
-//! (paseo `kimi-usage-source/server/usage.ts`; orca
-//! `rate-limits/providers/kimi/kimi-fetcher.ts`, `kimi-usage-mapping.ts` and
-//! `kimi/kimi-code-runtime-auth.ts`).
+//! the OAuth token Kimi Code stored under `<KIMI_CODE_HOME>/credentials/`.
 //!
 //! The token is never refreshed here: Kimi Code rotates its refresh token, so a
 //! refresh by anyone but the CLI would sign it out. An expired token is
@@ -28,7 +25,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_OAUTH_HOST: &str = "https://auth.kimi.com";
 const DEFAULT_BASE_URL: &str = "https://api.kimi.com/coding/v1";
 /// The provider Kimi Code's own sign-in feeds (`[providers."managed:kimi-code"]`).
-const MANAGED_PROVIDER: &str = "managed:kimi-code";
+pub(crate) const MANAGED_PROVIDER: &str = "managed:kimi-code";
 /// The gate token codeg seeds for an API-key setup (`commands::acp`,
 /// `seed_kimi_synthetic_credential_at`). It is never a login and never sent.
 const SYNTHETIC_ACCESS_TOKEN: &str = "codeg-local-gate";
@@ -36,7 +33,7 @@ const SYNTHETIC_ACCESS_TOKEN: &str = "codeg-local-gate";
 /// One official Kimi Code deployment and the credential slot a login to it
 /// writes. The CLI names the slot `kimi-code` for the default deployment and
 /// `kimi-code-env-{sha256(JSON.stringify({oauthHost, baseUrl}))[..16]}` for
-/// any other (paseo `credentialSlot`, orca `resolveKimiCodeRuntimeAuth`).
+/// any other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Deployment {
     pub oauth_host: &'static str,
@@ -44,8 +41,6 @@ pub struct Deployment {
     pub slot: &'static str,
 }
 
-/// paseo `KIMI_CODE_DEPLOYMENTS`; the global slot is paseo's `GLOBAL_SLOT`
-/// test vector.
 pub const DEPLOYMENTS: [Deployment; 2] = [
     Deployment {
         oauth_host: DEFAULT_OAUTH_HOST,
@@ -120,10 +115,10 @@ fn api_key(var: &str) -> NotApplicable {
 ///   by `KIMI_MODEL_API_KEY` (Kimi Code 2.9.0 `applyEnvModelConfig`; codeg's
 ///   own config writer clears these for the same reason).
 /// - `KIMI_CODE_BASE_URL` / `KIMI_CODE_OAUTH_HOST` / `KIMI_OAUTH_HOST` naming
-///   anything but an official deployment (orca `resolveKimiCodeRuntimeAuth`):
-///   the sign-in belongs to another service, and its token goes to no host
-///   outside `HOSTS`. Whether an official base and an official host make an
-///   official *pair* needs `config.toml` ([`not_subscription_by_config`]).
+///   anything but an official deployment: the sign-in belongs to another
+///   service, and its token goes to no host outside `HOSTS`. Whether an
+///   official base and an official host make an official *pair* needs
+///   `config.toml` ([`not_subscription_by_config`]).
 pub fn not_subscription(env: &EffectiveEnv) -> Option<NotApplicable> {
     if env.non_blank("KIMI_MODEL_NAME") {
         return Some(api_key("KIMI_MODEL_NAME"));
@@ -163,11 +158,11 @@ pub fn not_subscription_by_config(
 /// `config.toml`) that sends the traffic elsewhere.
 ///
 /// With no deployment named anywhere both official slots are candidates and
-/// the latest expiry wins (paseo `discoverFromEnv`). A deployment named by
-/// env or by `[providers."managed:kimi-code"]` is resolved the way the CLI
-/// resolves it (orca `resolveKimiCodeRuntimeAuth`, after Kimi Code's
-/// `resolveKimiCodeRuntimeAuth`): an env override takes both values from env,
-/// else both come from the config; only an official pair is read.
+/// the latest expiry wins. A deployment named by env or by
+/// `[providers."managed:kimi-code"]` is resolved the way the CLI resolves it
+/// (Kimi Code's `resolveKimiCodeRuntimeAuth`): an env override takes both
+/// values from env, else both come from the config; only an official pair is
+/// read.
 pub fn resolve_deployments(
     location: &KimiLocation,
     config_toml: Option<&str>,
@@ -275,7 +270,7 @@ pub fn parse_credentials(raw: &str) -> Option<KimiCredentials> {
 
 /// The login the CLI still refreshes: a login to another deployment leaves the
 /// old slot behind with a dead token, so the latest expiry wins, no expiry
-/// counting as the latest and the first slot winning a tie (paseo).
+/// counting as the latest and the first slot winning a tie.
 pub fn pick_login(
     found: Vec<(Deployment, KimiCredentials)>,
 ) -> Option<(Deployment, KimiCredentials)> {
@@ -340,6 +335,19 @@ async fn current_login(
         }
     }
     Ok(pick_login(found))
+}
+
+/// Whether a sign-in the CLI would use is stored at `location`; the variable
+/// (or `config.toml`) that sends its traffic elsewhere as the error.
+pub(crate) fn has_login(
+    location: &KimiLocation,
+    config_toml: Option<&str>,
+) -> Result<bool, String> {
+    let deployments = resolve_deployments(location, config_toml)?;
+    Ok(deployments.iter().any(|deployment| {
+        std::fs::read_to_string(location.slot_path(deployment))
+            .is_ok_and(|raw| parse_credentials(&raw).is_some())
+    }))
 }
 
 /// The fingerprint of the login at `location` now.
@@ -411,7 +419,7 @@ async fn read(
         }));
     }
     let token = credentials.access_token.as_str();
-    // The CLI's own `fetchManagedUsage` headers; no custom User-Agent (orca).
+    // The CLI's own `fetchManagedUsage` headers; no custom User-Agent.
     let headers = [
         ("Authorization", format!("Bearer {token}")),
         ("Accept", "application/json".to_string()),
@@ -446,8 +454,7 @@ async fn read(
 }
 
 /// `{limit, used, remaining}` as a percentage: `used`, else `limit −
-/// remaining`, over a positive `limit` (paseo `usedPctFromFields`, orca
-/// `mapWindow`).
+/// remaining`, over a positive `limit`.
 fn used_percent(fields: &Value) -> Option<f64> {
     let limit = number(fields.get("limit")).filter(|limit| *limit > 0.0)?;
     let used = number(fields.get("used"))
@@ -479,7 +486,7 @@ fn text_of(value: Option<&Value>, key: &str) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
-/// A name the vendor gave the limit (paseo `explicitUsageLabel`).
+/// A name the vendor gave the limit.
 fn explicit_label(parts: &[Option<&Value>]) -> Option<String> {
     parts.iter().find_map(|part| {
         ["name", "title", "scope"]
@@ -489,7 +496,7 @@ fn explicit_label(parts: &[Option<&Value>]) -> Option<String> {
 }
 
 /// A window length: `duration` in a `TIME_UNIT_*` the vendor names exactly
-/// (paseo `durationLabel`; an unfamiliar unit gives none, not a guess).
+/// (an unfamiliar unit gives none, not a guess).
 fn duration(parts: &[Option<&Value>]) -> Option<(f64, String, f64)> {
     let count = parts
         .iter()
@@ -528,7 +535,7 @@ fn id_part(text: &str) -> String {
     out
 }
 
-/// paseo `durationLabel`: "5-hour limit", "2-day limit".
+/// "5-hour limit", "2-day limit".
 fn duration_label(count: f64, unit: &str) -> String {
     if unit == "minute" && count % 60.0 == 0.0 {
         return format!("{}-hour limit", count / 60.0);
@@ -552,8 +559,8 @@ impl Taken {
 }
 
 /// One limit as a window. A five-hour limit is the session window and a
-/// one-week limit the weekly one (orca); anything else keeps the vendor's
-/// length and name (paseo).
+/// one-week limit the weekly one; anything else keeps the vendor's length and
+/// name.
 fn limit_window(
     fields: &Value,
     meta: &[Option<&Value>],
@@ -608,16 +615,14 @@ fn limit_window(
 
 /// The figures in one answer of `/usages`:
 ///
-/// - `usage` — the weekly allowance (orca `mapKimiUsageResponse`: "Top-level
-///   usage is weekly"), unless it names a length of its own;
+/// - `usage` — the weekly allowance, unless it names a length of its own;
 /// - `limits[]` — `{window: {duration, timeUnit}, detail: {limit, used |
-///   remaining, resetTime}}`, or the same fields on the entry itself (paseo);
-///   a malformed entry is skipped;
-/// - `usages.limit_month_total.used_ratio` — the monthly pool, 0–1 (orca
-///   `mapRatioWindow`).
+///   remaining, resetTime}}`, or the same fields on the entry itself; a
+///   malformed entry is skipped;
+/// - `usages.limit_month_total.used_ratio` — the monthly pool, 0–1.
 ///
 /// Kimi Code 2.9.0's own `/usage` also reads `usages.limit_5h` / `limit_7d`
-/// and the `boosterWallet` balance; no peer parses those, so they are left out.
+/// and the `boosterWallet` balance; those are left out.
 pub fn parse_usages(body: &Value) -> UsageFigures {
     let mut windows = Vec::new();
     let mut taken = Taken(Vec::new());
@@ -641,8 +646,7 @@ pub fn parse_usages(body: &Value) -> UsageFigures {
         if !limit.is_object() {
             continue;
         }
-        // `detail` when it carries figures, else the entry itself (paseo
-        // `limitFields`).
+        // `detail` when it carries figures, else the entry itself.
         let fields = limit
             .get("detail")
             .filter(|detail| has_usage_data(detail))
@@ -726,13 +730,12 @@ mod tests {
 
     #[test]
     fn credentials_parse_and_the_synthetic_gate_is_no_login() {
-        // paseo `writeKimiCredentials`.
         let raw = r#"{"access_token":"kimi_cli_token","refresh_token":"rt_kimi","expires_at":1798812800,"expires_in":900,"scope":"kimi-code","token_type":"Bearer"}"#;
         let credentials = parse_credentials(raw).unwrap();
         assert_eq!(credentials.access_token, "kimi_cli_token");
         assert_eq!(credentials.expires_at.unwrap().timestamp(), 1_798_812_800);
         assert!(!format!("{credentials:?}").contains("kimi_cli_token"));
-        // Optional fields may be null (paseo).
+        // Optional fields may be null.
         assert!(parse_credentials(
             r#"{"access_token":"t","expires_at":null,"expires_in":null,"scope":null}"#
         )
@@ -751,7 +754,7 @@ mod tests {
             refresh_token: None,
             expires_at: expires.and_then(|s| DateTime::from_timestamp(s, 0)),
         };
-        // paseo "prefers the login the CLI still refreshes over a stale slot".
+        // The login the CLI still refreshes wins over a stale slot.
         let (deployment, picked) = pick_login(vec![
             (DEPLOYMENTS[0], creds("stale", Some(1_791_426_752))),
             (DEPLOYMENTS[1], creds("live", Some(1_793_292_337))),
@@ -791,8 +794,8 @@ oauth = { oauth_host = "https://auth.kimi.ai" }
             resolve_deployments(&location(None, None), Some(global)).unwrap(),
             vec![DEPLOYMENTS[1]]
         );
-        // An env override takes both values from env (orca): base alone keeps
-        // the default host, a pair the CLI would hash into another slot.
+        // An env override takes both values from env: base alone keeps the
+        // default host, a pair the CLI would hash into another slot.
         assert_eq!(
             resolve_deployments(
                 &location(Some("https://api.kimi.ai/coding/v1"), None),
@@ -890,8 +893,7 @@ provider = "managed:kimi-code"
 
     #[test]
     fn usages_map_weekly_session_and_monthly() {
-        // paseo `usage.test.ts` "normalizes weekly and enforced rolling usage
-        // windows", plus the monthly ratio orca maps.
+        // Weekly and rolling windows, plus the monthly ratio.
         let body: Value = serde_json::from_str(include_str!("fixtures/kimi_usages.json")).unwrap();
         let figures = parse_usages(&body);
         let ids: Vec<&str> = figures.windows.iter().map(|w| w.id.as_str()).collect();
@@ -916,9 +918,9 @@ provider = "managed:kimi-code"
 
     #[test]
     fn malformed_unnamed_and_duplicate_limits() {
-        // paseo: a malformed entry is skipped, direct fields and `reset_at`
-        // are read, a label names the window, duplicates stay apart, and an
-        // unfamiliar unit gives no length.
+        // A malformed entry is skipped, direct fields and `reset_at` are read,
+        // a label names the window, duplicates stay apart, and an unfamiliar
+        // unit gives no length.
         let body = json!({
             "usage": null,
             "limits": [

@@ -89,6 +89,7 @@ function relay(
     srn: { signedIn: true, needsScope: false, displayName: "xggz" },
     links: [srnLink(link)],
     maxOwnRelays: 5,
+    useProxy: true,
     clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,

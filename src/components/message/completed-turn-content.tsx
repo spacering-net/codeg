@@ -193,8 +193,8 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
 
   // Streamdown's incomplete-markdown repair (remend) may only run on text that
   // is still being written. On settled text it appends a closer after spans
-  // that are ALREADY complete — a glob inside code, an identifier like `_meta`
-  // — leaving a stray `*` / `_`; landing after a final code fence, that closer
+  // that are ALREADY complete — a glob inside code, an identifier like
+  // `__init__` — leaving a stray `*` / `_`; landing after a final code fence, that closer
   // reopens the block (#555). Every branch below renders some slice of this one
   // turn, so they all get the same answer.
   const isStreaming = !completed

@@ -18,7 +18,9 @@ use std::time::Duration;
 use sea_orm::DatabaseConnection;
 use tokio::sync::{broadcast, mpsc};
 
+use crate::acp::current_connection::Standing;
 use crate::acp::delegation::broker::{DelegationBroker, DelegationMatchKey};
+use crate::acp::delegation::held;
 use crate::acp::delegation_shape::{
     code_mode_call_site, find_delegation_args, is_js_word_at, matching_close, skip_js_string,
     skip_js_template, skip_js_ws_and_comments,
@@ -30,15 +32,22 @@ use crate::acp::delegation::types::{DelegationError, DelegationOutcome, Delegati
 use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::{SessionState, TurnStatusWriter};
+use crate::acp::turn_end_hold::HoldTiming;
 use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope};
 use crate::db::entities::conversation::ConversationStatus;
 use crate::db::error::DbError;
 use crate::db::service::{conversation_service, tool_approval_service};
 use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
+use crate::sources::stops;
 use crate::acp::emit::emit_with_state;
 use crate::web::event_bridge::EventEmitter;
 use tokio::sync::RwLock;
+
+mod background_work;
+#[cfg(test)]
+mod left_connection_tests;
+use background_work::BehindTheTurn;
 
 /// Per-connection worker queue depth. Sized for the **filtered** event set
 /// only (see `is_lifecycle_relevant`) — high-frequency events (ContentDelta,
@@ -51,7 +60,8 @@ use tokio::sync::RwLock;
 /// events the conversation's stored selection follows — SessionModes,
 /// ModeChanged, SessionConfigOptions, SelectorsReady, ComposerModeChanged —
 /// which arrive per establishment or per pick.) `ToolApproval` is one per
-/// answered permission card, so it is paced by a person.
+/// answered permission card, so it is paced by a person. Background work
+/// (AsyncTask, BackgroundActivity) says when it starts, ends and reports.
 const WORKER_QUEUE_CAPACITY: usize = 64;
 
 /// Whether an event needs to reach the per-connection worker. Mirrors the
@@ -87,11 +97,12 @@ fn is_lifecycle_relevant(event: &AcpEvent) -> bool {
             | AcpEvent::NativeSessionTitle { .. }
             | AcpEvent::TranscriptRolledOver { .. }
             | AcpEvent::ToolApproval { .. }
+            | AcpEvent::ConnectionReplaced { .. }
             | AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected
             }
             | AcpEvent::Error { .. }
-    )
+    ) || background_work::changes_it(event)
 }
 
 /// Whether this event starts or ends a prompt that BLOCKS the agent until a
@@ -113,7 +124,7 @@ fn is_blocking_prompt_event(event: &AcpEvent) -> bool {
 }
 
 /// Whether the dispatcher should tear down (drop the sender for) the per-
-/// connection worker after forwarding this event. Two cases:
+/// connection worker after forwarding this event. Three cases:
 ///
 ///   - `Disconnected` — the normal teardown signal, always emitted by
 ///     `connection.rs` after `run_connection` returns.
@@ -123,6 +134,8 @@ fn is_blocking_prompt_event(event: &AcpEvent) -> bool {
 ///     dispatches terminal work on whichever lands first (P1); without
 ///     also dropping the sender here, a missed `Disconnected` would leak
 ///     the worker task + its `CachedConn` for the lifetime of the process.
+///   - `ConnectionReplaced` — the last thing a connection says whose
+///     conversation goes on at another one; no `Disconnected` follows.
 ///
 /// Non-terminal `Error` is NOT terminal at the dispatcher level — it also
 /// fires mid-turn from `turn_failure_error_event` while the child connection
@@ -134,6 +147,7 @@ fn is_dispatcher_terminal(event: &AcpEvent) -> bool {
         AcpEvent::StatusChanged {
             status: ConnectionStatus::Disconnected
         } | AcpEvent::Error { terminal: true, .. }
+            | AcpEvent::ConnectionReplaced { .. }
     )
 }
 
@@ -256,23 +270,61 @@ pub fn turn_complete_status(stop_reason: &str) -> Option<ConversationStatus> {
     }
 }
 
+/// [`turn_complete_status`] with `TurnComplete::failure`: a turn may fail and
+/// end `end_turn` all the same. `Cancelled` is what a failed one leaves, the
+/// row's `turn_failed` with it (`conversation_service::fail_turn`).
+pub fn turn_end_status(stop_reason: &str, failure: Option<&str>) -> Option<ConversationStatus> {
+    let status = turn_complete_status(stop_reason)?;
+    Some(match failure {
+        Some(_) => ConversationStatus::Cancelled,
+        None => status,
+    })
+}
+
 /// The conversation-status write a `TurnComplete` makes: the row first, then
 /// `ConversationStatusChanged`, so any subscriber that observes the event can
-/// assume the row is already at the target status. Shared by the lifecycle
-/// worker and a CLI run's fallback for a turn the worker never got; whichever
-/// claimed the turn (`SessionState::claim_turn_status`) is the one that calls
-/// it.
+/// assume the row is already at the target status. Made by whoever claimed the
+/// turn (`SessionState::claim_turn_status`), `SessionState::row_status_write`
+/// held.
 pub async fn write_turn_status(
     db_conn: &DatabaseConnection,
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,
     conversation_id: i32,
     stop_reason: &str,
+    failure: Option<&str>,
 ) -> Result<(), DbError> {
-    let Some(status) = turn_complete_status(stop_reason) else {
+    let Some(status) = turn_end_status(stop_reason, failure) else {
         return Ok(());
     };
-    conversation_service::update_status(db_conn, conversation_id, status.clone()).await?;
+    if status == ConversationStatus::Cancelled {
+        conversation_service::fail_turn(db_conn, conversation_id).await?;
+    } else {
+        conversation_service::update_status(db_conn, conversation_id, status.clone()).await?;
+    }
+    tell_turn_status(db_conn, state, emitter, conversation_id, status).await;
+    Ok(())
+}
+
+/// Tell the status just written at a turn's end. The event has no word for a
+/// turn that failed, so the row goes ahead of it: a client knows which
+/// `cancelled` it is when it reads it.
+#[codeg_macros::boxed_async]
+pub async fn tell_turn_status(
+    db_conn: &DatabaseConnection,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    conversation_id: i32,
+    status: ConversationStatus,
+) {
+    if status == ConversationStatus::Cancelled {
+        crate::commands::conversation_ops::emit_conversation_upsert(
+            emitter,
+            db_conn,
+            conversation_id,
+        )
+        .await;
+    }
     emit_with_state(
         state,
         emitter,
@@ -282,12 +334,8 @@ pub async fn write_turn_status(
         },
     )
     .await;
-    Ok(())
 }
 
-/// `known` is the connection's handle kept by its worker. Only a
-/// `TurnComplete` falls back to it, once the manager has already let the
-/// connection go — see that arm.
 /// [`write_turn_status`] for a turn whose connection was already dropped when
 /// its `TurnComplete` got here: written only over a row still `InProgress`.
 ///
@@ -301,11 +349,12 @@ async fn write_dropped_turn_status(
     emitter: &EventEmitter,
     conversation_id: i32,
     stop_reason: &str,
+    failure: Option<&str>,
 ) -> Result<(), DbError> {
     use crate::db::entities::conversation;
     use sea_orm::EntityTrait;
 
-    let Some(status) = turn_complete_status(stop_reason) else {
+    let Some(status) = turn_end_status(stop_reason, failure) else {
         return Ok(());
     };
     let row = conversation::Entity::find_by_id(conversation_id)
@@ -316,27 +365,26 @@ async fn write_dropped_turn_status(
     if row.is_none_or(|row| row.kind == conversation::ConversationKind::Delegate) {
         return Ok(());
     }
-    let changed = conversation_service::update_status_if(
-        db_conn,
-        conversation_id,
-        ConversationStatus::InProgress,
-        status.clone(),
-    )
-    .await?;
-    if changed {
-        emit_with_state(
-            state,
-            emitter,
-            AcpEvent::ConversationStatusChanged {
-                conversation_id,
-                status,
-            },
+    let changed = if status == ConversationStatus::Cancelled {
+        conversation_service::fail_running_turn(db_conn, conversation_id).await?
+    } else {
+        conversation_service::update_status_if(
+            db_conn,
+            conversation_id,
+            ConversationStatus::InProgress,
+            status.clone(),
         )
-        .await;
+        .await?
+    };
+    if changed {
+        tell_turn_status(db_conn, state, emitter, conversation_id, status).await;
     }
     Ok(())
 }
 
+/// `known` is the connection's handle kept by its worker. Only a
+/// `TurnComplete` falls back to it, once the manager has already let the
+/// connection go — see that arm.
 pub async fn handle_event(
     db_conn: &DatabaseConnection,
     manager: &ConnectionManager,
@@ -357,7 +405,7 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
-            let (conversation_id, agent_type) = {
+            let (conversation_id, kind) = {
                 let snap = state_arc.read().await;
                 (snap.conversation_id, snap.agent_type)
             };
@@ -365,15 +413,18 @@ pub async fn handle_event(
                 // Guarded bind: the row may already be bound to a DIFFERENT
                 // session. That is legitimate for a fork (which has already
                 // inserted the sibling holding the outgoing id, so this is a
-                // plain re-point) and for a custom agent continuing its
+                // plain re-point), for a rewind that put a new session in the
+                // place of the old one, and for a custom agent continuing its
                 // conversation under a new session (`continues`), and
                 // destructive otherwise — a session re-minted under a live
                 // binding would otherwise overwrite the id the row's whole
                 // history hangs off. See codeg#500.
-                let continues = crate::acp::continued_session_ids(agent_type, session_id);
-                let preserved =
-                    conversation_service::bind_external_id(db_conn, cid, session_id, &continues)
-                        .await?;
+                let (bound, preserved) = manager
+                    .bind_session(db_conn, cid, &envelope.connection_id, kind, session_id)
+                    .await?;
+                if !bound {
+                    return Ok(());
+                }
                 // The external_id just landed on the row. The create-time
                 // sidebar upsert carried `external_id: null` (no session yet),
                 // so re-broadcast the full summary on `conversation://changed`
@@ -388,7 +439,12 @@ pub async fn handle_event(
             }
             Ok(())
         }
-        AcpEvent::TurnComplete { origin, stop_reason, .. } => {
+        AcpEvent::TurnComplete {
+            origin,
+            stop_reason,
+            failure,
+            ..
+        } => {
             // Centralized status transition: when the agent reports the turn
             // is done, flip the conversation row and re-broadcast the change
             // as `ConversationStatusChanged`. This lives in the lifecycle
@@ -411,11 +467,17 @@ pub async fn handle_event(
             // it wants the user to sign in, with anything else when it simply
             // would not run this one), but their turn is just as dead as the
             // others — leaving those rows out of this arm would strand them at
-            // InProgress for good.
+            // InProgress for good. So does an `end_turn` with a `failure`, and
+            // the row tells all of these from a turn the user stopped
+            // (`turn_failed`).
             // `cancelled` is already written by `manager.cancel()` (eager
-            // CAS InProgress → Cancelled at the user-cancel entry point), so
-            // we leave it alone here. `completed` transitions remain
-            // frontend-driven.
+            // CAS InProgress → Cancelled at the user-cancel entry point, a
+            // turn of the agent's own too), so we leave it alone here.
+            // `completed` transitions remain frontend-driven.
+            //
+            // The row may be the next prompt's by now: this write is slow, or
+            // tried again. Then the turn's status is history, and only the
+            // rest of this arm is done (`SessionState::take_row_status`).
             //
             // Whoever ends a turn may drop the connection the moment it sees
             // this event — the to-do task engine disconnects at once — and get
@@ -432,11 +494,14 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
+            let row = Arc::clone(&state_arc.read().await.row_status_write);
+            let writing = row.lock().await;
             let (conversation_id, last_text, turn_error, claimed) = {
                 let mut snap = state_arc.write().await;
                 // Re-entrant for this worker: a retry of this same envelope
-                // claims again and goes on. Only a CLI run's fallback that
-                // already wrote this turn's status makes it skip.
+                // claims again and goes on. A CLI run's fallback that already
+                // wrote this turn's status makes it skip, and so does a later
+                // prompt.
                 let claimed = snap.claim_turn_status(envelope.seq, TurnStatusWriter::Lifecycle);
                 (
                     snap.conversation_id,
@@ -451,30 +516,82 @@ pub async fn handle_event(
             let Some(cid) = conversation_id else {
                 return Ok(());
             };
+            // Nor when the conversation goes on at another connection: the turn
+            // the row tells of is that one's. Asked again with every try.
+            let kind = state_arc.read().await.agent_type;
+            let (speaks, held) = manager
+                .hold_say(db_conn, cid, &envelope.connection_id, kind)
+                .await?;
+            if !speaks {
+                return Ok(());
+            }
             if !live {
                 if claimed {
-                    write_dropped_turn_status(db_conn, &state_arc, &emitter, cid, stop_reason)
-                        .await?;
+                    write_dropped_turn_status(
+                        db_conn,
+                        &state_arc,
+                        &emitter,
+                        cid,
+                        stop_reason,
+                        failure.as_deref(),
+                    )
+                    .await?;
                 }
                 return Ok(());
             }
             if claimed {
-                write_turn_status(db_conn, &state_arc, &emitter, cid, stop_reason).await?;
+                write_turn_status(
+                    db_conn,
+                    &state_arc,
+                    &emitter,
+                    cid,
+                    stop_reason,
+                    failure.as_deref(),
+                )
+                .await?;
+            }
+            drop(held);
+            drop(writing);
+            if *origin == TurnCompletionOrigin::Prompt {
+                manager.put_back_refused_cut_off(&envelope.connection_id).await;
             }
 
             // If this conversation was spawned by a delegation, resolve the
             // pending broker call. The broker maps the outcome onto the
-            // parent's `tool_use_id` via the registered `call_id`.
-            if let Some(b) = broker.filter(|_| *origin == TurnCompletionOrigin::Prompt) {
-                forward_turn_complete_to_broker(
-                    db_conn,
-                    b.as_ref(),
-                    cid,
-                    stop_reason.as_str(),
-                    last_text,
-                    turn_error,
-                )
-                .await;
+            // parent's `tool_use_id` via the registered `call_id`. A turn the
+            // agent began by itself counts for a call that waits for it.
+            if let Some(b) = broker {
+                let prompted = *origin == TurnCompletionOrigin::Prompt;
+                let waited_for = *origin == TurnCompletionOrigin::AgentInitiated
+                    && b.is_held(&envelope.connection_id).await;
+                // One that stopped on the child's limit and gave way to a
+                // message of the user's doesn't end the call: the turn that
+                // message begins does.
+                let failed = turn_end_status(stop_reason, failure.as_deref())
+                    == Some(ConversationStatus::Cancelled);
+                let goes_on = failed
+                    && stops::goes_on_after(
+                        manager,
+                        db_conn,
+                        Some(cid),
+                        &envelope.connection_id,
+                        envelope.seq,
+                    )
+                    .await;
+                if (prompted || waited_for) && !goes_on {
+                    forward_turn_complete_to_broker(
+                        db_conn,
+                        manager,
+                        b.as_ref(),
+                        &envelope.connection_id,
+                        cid,
+                        prompted,
+                        stop_reason.as_str(),
+                        last_text,
+                        turn_error,
+                    )
+                    .await;
+                }
             }
             Ok(())
         }
@@ -489,13 +606,16 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
-            let conversation_id = { state_arc.read().await.conversation_id };
             // Title published before the first prompt binds the row: drop it.
             // `emit_conversation_update` never caches an unbound title, so a
             // later resend is still accepted. Failing that, the next detail
             // load recovers it only where the agent's own transcript carries
-            // the name — see the note at that emit site.
-            let Some(cid) = conversation_id else {
+            // the name — see the note at that emit site. The conversation may
+            // also be another connection's by now, and its title with it.
+            let Some((cid, _held)) = manager
+                .speaks_for(db_conn, &envelope.connection_id, &state_arc)
+                .await
+            else {
                 return Ok(());
             };
             // Unlocked on purpose: a later ACP title or a session-file parse
@@ -522,8 +642,18 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
-            let conversation_id = { state_arc.read().await.conversation_id };
+            let (conversation_id, kind) = {
+                let snap = state_arc.read().await;
+                (snap.conversation_id, snap.agent_type)
+            };
             if let Some(cid) = conversation_id {
+                // The row holds the session of the agent it names.
+                let (standing, held) = manager
+                    .hold_standing(db_conn, cid, &envelope.connection_id, kind)
+                    .await?;
+                if standing != Standing::Current {
+                    return Ok(());
+                }
                 // Continues is the row's current pointer (the file we are
                 // leaving), not SessionState.external_id — after the first
                 // `/clear` those diverge, and using the ACP id would split
@@ -539,6 +669,7 @@ pub async fn handle_event(
                     &continues,
                 )
                 .await?;
+                drop(held);
                 crate::commands::conversation_ops::emit_conversation_upsert(&emitter, db_conn, cid)
                     .await;
                 crate::commands::conversation_ops::emit_preserved_conversation(
@@ -569,7 +700,8 @@ pub async fn handle_event(
     }
 }
 
-/// On TurnComplete for a delegation child, resolve the pending broker call
+/// On TurnComplete for a delegation child, resolve the pending broker call —
+/// now, or once what the turn left running is through ([`held::turn_ended`]) —
 /// and let the broker drive the rest of the lifecycle (meta write, the
 /// `AcpEvent::DelegationCompleted` emit against the parent stream, child
 /// disconnect, tx.send). Keeping the emit responsibility inside
@@ -577,10 +709,14 @@ pub async fn handle_event(
 /// paths (`timeout` / `cancel_by_child_connection` / `cancel_by_parent`)
 /// also surface the event — see
 /// `.docs/issues/2026-05-24-delegation-termination-cascade.md`.
+#[allow(clippy::too_many_arguments)]
 async fn forward_turn_complete_to_broker(
     db_conn: &DatabaseConnection,
+    manager: &ConnectionManager,
     broker: &DelegationBroker,
+    connection_id: &str,
     conversation_id: i32,
+    prompted: bool,
     stop_reason: &str,
     last_text: Option<String>,
     turn_error: Option<String>,
@@ -613,7 +749,13 @@ async fn forward_turn_complete_to_broker(
         conversation_id,
         row.agent_type,
     );
-    broker.complete_call(&call_id, outcome).await;
+    let child = held::Child {
+        connection_id: connection_id.to_string(),
+        conversation_id,
+        call_id,
+    };
+    let timing = HoldTiming::from_env();
+    held::turn_ended(db_conn, manager, broker, child, prompted, outcome, timing).await;
 }
 
 /// What a delegation child's finished turn tells its parent, from the turn's
@@ -627,8 +769,9 @@ fn child_turn_outcome(
 ) -> DelegationOutcome {
     // A turn that failed but ended `end_turn` anyway, its failure told as a
     // terminal AIR `sessionFailure` (`SessionState::last_turn_error`): the
-    // parent hears the agent's words, not an empty success.
-    if let ("end_turn", Some(error)) = (stop_reason, turn_error) {
+    // parent hears the agent's words, not an empty success. So it does when
+    // the agent went in the middle of the turn, having said why.
+    if let ("end_turn" | "rejected", Some(error)) = (stop_reason, turn_error) {
         return DelegationOutcome::from_err(
             DelegationError::SubagentRuntimeError(error),
             Some(conversation_id),
@@ -712,7 +855,9 @@ async fn try_cache_link(
 /// Handle `StatusChanged{Disconnected}` / `Error` for a cached connection:
 /// CAS the row from `InProgress` → `Cancelled` (preserves any prior
 /// `PendingReview` from `TurnComplete` and any user-driven `Completed`),
-/// re-emit `ConversationStatusChanged` if the write took effect.
+/// re-emit `ConversationStatusChanged` if the write took effect. `failed`: the
+/// connection ended on an `Error`, and its turn failed with it. A bare
+/// `Disconnected` is somebody closing it.
 ///
 /// Removing the cache entry on first terminal event handles the
 /// `Error` → `Disconnected` sequence that `connection.rs` emits on the error
@@ -722,31 +867,49 @@ async fn handle_terminal_event(
     db_conn: &DatabaseConnection,
     cache: &mut HashMap<String, CachedConn>,
     connection_id: &str,
+    failed: bool,
 ) -> Result<(), DbError> {
     let Some(entry) = cache.remove(connection_id) else {
         return Ok(());
     };
     let cid = entry.conversation_id;
-    let changed = conversation_service::update_status_if(
-        db_conn,
-        cid,
-        ConversationStatus::InProgress,
-        ConversationStatus::Cancelled,
-    )
-    .await?;
-    if !changed {
-        return Ok(());
+    let status = ConversationStatus::Cancelled;
+    let changed = if failed {
+        conversation_service::fail_running_turn(db_conn, cid).await?
+    } else {
+        let running = ConversationStatus::InProgress;
+        conversation_service::update_status_if(db_conn, cid, running, status.clone()).await?
+    };
+    if changed {
+        tell_turn_status(db_conn, &entry.state, &entry.emitter, cid, status).await;
     }
-    emit_with_state(
-        &entry.state,
-        &entry.emitter,
-        AcpEvent::ConversationStatusChanged {
-            conversation_id: cid,
-            status: ConversationStatus::Cancelled,
-        },
-    )
-    .await;
     Ok(())
+}
+
+/// [`handle_terminal_event`], unless the conversation goes on at another
+/// connection: the turn its row tells of is that one's.
+async fn settle_ended_turn(
+    db: &DatabaseConnection,
+    manager: &ConnectionManager,
+    cache: &mut HashMap<String, CachedConn>,
+    connection_id: &str,
+    failed: bool,
+) {
+    let Some(entry) = cache.get(connection_id) else {
+        return;
+    };
+    let kind = entry.state.read().await.agent_type;
+    let held = manager
+        .hold_say(db, entry.conversation_id, connection_id, kind)
+        .await;
+    if held.as_ref().is_ok_and(|(speaks, _)| !speaks) {
+        return;
+    }
+    if let Err(e) = handle_terminal_event(db, cache, connection_id, failed).await {
+        tracing::error!(target: "codeg_lib::acp::lifecycle",
+            "[lifecycle][ERROR] terminal event for {connection_id}: {e}"
+        );
+    }
 }
 
 /// On a non-TurnComplete terminal event (Disconnected / Error) for a
@@ -1489,7 +1652,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(raw)).expect("key parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "smoke test");
         assert_eq!(key.working_dir.as_deref(), Some("/tmp"));
@@ -1548,7 +1713,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(nested)).expect("nested key parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "t");
         assert_eq!(key.working_dir.as_deref(), Some("/w"));
@@ -1576,7 +1743,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(&double)).expect("double-encoded parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "double");
     }
@@ -1613,7 +1782,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(&raw)).expect("code-mode key parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "帮我 review\n第二行");
         assert_eq!(key.working_dir.as_deref(), Some("/tmp/w"));
@@ -1992,7 +2163,9 @@ mod delegation_title_tests {
         assert_eq!(key.task, "t");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
     }
 
@@ -2036,7 +2209,9 @@ mod delegation_title_tests {
         assert_eq!(key.task, "plain");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
 
         // A same-named key nested in a sub-object is invisible to the MCP
@@ -2052,7 +2227,9 @@ mod delegation_title_tests {
         assert_eq!(key.task, "real");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         let nested_rev = r#"tools["codeg-mcp"].delegate_to_agent({ agent_type: "codex", task: `real`, meta: { task: `decoy`, agent_type: "zzz" } })"#;
         let raw = serde_json::json!({ "code": nested_rev }).to_string();
@@ -2169,7 +2346,9 @@ mod delegation_registration_tests {
 
     fn codex_key(task: &str) -> DelegationMatchKey {
         DelegationMatchKey {
-            target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex),
+            target: crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            ),
             task: task.to_string(),
             working_dir: None,
         }
@@ -2671,7 +2850,7 @@ mod delegation_registration_tests {
 /// receiver from DB-write latency — a slow SQLite write on connection A no
 /// longer blocks events for connection B from being drained off the
 /// broadcast buffer (the prior failure mode that pushed `lagged_count`).
-async fn connection_worker_loop(
+pub(crate) async fn connection_worker_loop(
     connection_id: String,
     db: DatabaseConnection,
     manager: ConnectionManager,
@@ -2698,7 +2877,31 @@ async fn connection_worker_loop(
     // find nothing. The driver's own final flush covers a connection removed
     // before this worker saw any event.
     let mut selection_handle: Option<(Arc<RwLock<SessionState>>, EventEmitter)> = None;
-    while let Some(envelope_arc) = rx.recv().await {
+    let mut behind = BehindTheTurn::default();
+    loop {
+        let received = tokio::select! {
+            biased;
+            received = rx.recv() => received,
+            () = behind.finished() => {
+                if let Some(handle) = selection_handle.as_ref() {
+                    let state = &handle.0;
+                    let bound = state.read().await.conversation_id.is_some();
+                    let speaks = manager
+                        .speaks_for(&db, &connection_id, state)
+                        .await
+                        .is_some();
+                    if bound && !speaks {
+                        behind.drop_end();
+                    } else {
+                        behind.tell(&db, &manager, handle).await;
+                    }
+                }
+                continue;
+            }
+        };
+        let Some(envelope_arc) = received else {
+            break;
+        };
         let envelope: &EventEnvelope = envelope_arc.as_ref();
         if selection_handle.is_none() {
             selection_handle = manager.get_state_and_emitter(&connection_id).await;
@@ -2728,6 +2931,11 @@ async fn connection_worker_loop(
                     .await;
             }
         }
+        // Before the turn's status, so the row never reads as finished in
+        // between.
+        if let Some(handle) = selection_handle.as_ref() {
+            behind.note(&envelope.payload, &db, &manager, handle).await;
+        }
         match &envelope.payload {
             AcpEvent::ConversationLinked {
                 conversation_id, ..
@@ -2738,16 +2946,20 @@ async fn connection_worker_loop(
             | AcpEvent::ModeChanged { .. }
             | AcpEvent::SessionConfigOptions { .. }
             | AcpEvent::SelectorsReady
-            | AcpEvent::ComposerModeChanged { .. } => {}
+            | AcpEvent::ComposerModeChanged { .. }
+            | AcpEvent::AsyncTask { .. }
+            | AcpEvent::BackgroundActivity { .. }
+            | AcpEvent::DelegationStarted { .. }
+            | AcpEvent::DelegationChildRunning { .. } => {}
+            // Its last turn was over before: the row is the other's to write.
+            AcpEvent::ConnectionReplaced { .. } => terminal_dispatched = true,
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
             } => {
                 if terminal_dispatched {
                     continue;
                 }
-                if let Err(e) = handle_terminal_event(&db, &mut cache, &connection_id).await {
-                    tracing::error!(target: "codeg_lib::acp::lifecycle", "[lifecycle][ERROR] terminal event for {connection_id}: {e}");
-                }
+                settle_ended_turn(&db, &manager, &mut cache, &connection_id, false).await;
                 if let Some(b) = broker.as_ref() {
                     forward_disconnect_to_broker(b.as_ref(), &connection_id, None).await;
                 }
@@ -2787,9 +2999,7 @@ async fn connection_worker_loop(
                 // (`cancel_by_child_connection` no-ops on empty pending),
                 // so the subsequent Disconnected will short-circuit on
                 // `terminal_dispatched`.
-                if let Err(e) = handle_terminal_event(&db, &mut cache, &connection_id).await {
-                    tracing::error!(target: "codeg_lib::acp::lifecycle", "[lifecycle][ERROR] terminal event for {connection_id}: {e}");
-                }
+                settle_ended_turn(&db, &manager, &mut cache, &connection_id, true).await;
                 if let Some(b) = broker.as_ref() {
                     let detail = format_terminal_error(message, code.as_deref());
                     forward_disconnect_to_broker(b.as_ref(), &connection_id, Some(&detail)).await;
@@ -2996,6 +3206,7 @@ mod tests {
         crate::acp::connection::AgentConnection {
             id: id.to_string(),
             agent_type: AgentType::ClaudeCode,
+            instance: codeg_protocol::agent::AgentInstanceId::default_for(AgentType::ClaudeCode),
             owner_window_label: "test-window".to_string(),
             cmd_tx: tx,
             handshake: tokio_util::sync::CancellationToken::new(),
@@ -3398,13 +3609,10 @@ mod tests {
         );
     }
 
-    /// Helper: read the raw `status` column off the conversation entity
-    /// (the `conversation_service::get_by_id` summary type stringifies status,
-    /// which loses round-trip parity with the `ConversationStatus` enum).
-    async fn read_row_status(
+    async fn read_row(
         db: &crate::db::AppDatabase,
         conversation_id: i32,
-    ) -> ConversationStatus {
+    ) -> crate::db::entities::conversation::Model {
         use crate::db::entities::conversation;
         use sea_orm::EntityTrait;
         conversation::Entity::find_by_id(conversation_id)
@@ -3412,7 +3620,50 @@ mod tests {
             .await
             .unwrap()
             .expect("conversation row exists")
-            .status
+    }
+
+    /// Helper: read the raw `status` column off the conversation entity
+    /// (the `conversation_service::get_by_id` summary type stringifies status,
+    /// which loses round-trip parity with the `ConversationStatus` enum).
+    async fn read_row_status(
+        db: &crate::db::AppDatabase,
+        conversation_id: i32,
+    ) -> ConversationStatus {
+        read_row(db, conversation_id).await.status
+    }
+
+    /// `c1` ends a turn.
+    fn turn_end(
+        seq: u64,
+        origin: TurnCompletionOrigin,
+        stop_reason: &str,
+        failure: Option<&str>,
+    ) -> EventEnvelope {
+        EventEnvelope {
+            seq,
+            connection_id: "c1".to_string(),
+            payload: AcpEvent::TurnComplete {
+                origin,
+                agents_at_work: false,
+                failure: failure.map(str::to_owned),
+                session_id: "ext-1".into(),
+                stop_reason: stop_reason.into(),
+                agent_type: "claude_code".into(),
+            },
+        }
+    }
+
+    /// A running conversation on the registered connection `c1`.
+    async fn running_on_c1(db: &crate::db::AppDatabase) -> (ConnectionManager, i32) {
+        let folder_id = test_helpers::seed_folder(db, "/tmp/turn-ends").await;
+        let conv =
+            conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+                .await
+                .unwrap();
+        let mgr = ConnectionManager::new();
+        let conn = fake_connection_with_state("c1", Some(conv.id));
+        mgr.connections.lock().await.insert("c1".to_string(), conn);
+        (mgr, conv.id)
     }
 
     #[tokio::test]
@@ -3443,6 +3694,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3478,6 +3731,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3543,6 +3798,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3585,21 +3842,24 @@ mod tests {
         // `auth_required` is synthesized by `run_conversation_loop` when the
         // agent rejects the prompt with ACP's -32000: the CONNECTION survives
         // that one, but the turn did not, so the row must still leave
-        // InProgress — nothing else would ever move it.
+        // InProgress — nothing else would ever move it. An `end_turn` may
+        // have failed too, and says so in `failure`.
         let cases = [
-            "refusal",
-            "max_tokens",
-            "max_turn_requests",
-            "unknown",
-            "empty",
-            "auth_required",
+            ("refusal", None),
+            ("max_tokens", None),
+            ("max_turn_requests", None),
+            ("unknown", None),
+            ("empty", None),
+            ("auth_required", None),
+            ("rejected", None),
+            ("end_turn", Some("You've hit your usage limit.")),
         ];
-        for stop_reason in cases {
+        for (stop_reason, failure) in cases {
             let db = test_helpers::fresh_in_memory_db().await;
             let folder_id =
                 test_helpers::seed_folder(&db, &format!("/tmp/turn-fail-{stop_reason}")).await;
             let conv =
-                conversation_service::create(&db.conn, folder_id, AgentType::OpenCode, None, None)
+                conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
                     .await
                     .unwrap();
 
@@ -3611,25 +3871,309 @@ mod tests {
                     fake_connection_with_state("c1", Some(conv.id)),
                 );
             }
-            let env = EventEnvelope {
-                seq: 1,
-                connection_id: "c1".to_string(),
-                payload: AcpEvent::TurnComplete {
-                    origin: Default::default(),
-                    session_id: "ext-1".into(),
-                    stop_reason: stop_reason.into(),
-                    agent_type: "open_code".into(),
-                },
-            };
+            let env = turn_end(1, Default::default(), stop_reason, failure);
             handle_event(&db.conn, &mgr, &env, None, None)
                 .await
                 .unwrap();
+            let row = read_row(&db, conv.id).await;
             assert_eq!(
-                read_row_status(&db, conv.id).await,
+                row.status,
                 ConversationStatus::Cancelled,
                 "stop_reason={stop_reason} must flip the row to Cancelled"
             );
+            assert!(row.turn_failed, "{stop_reason} is no stop of the user's");
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_is_told_apart_until_the_next_one() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (mgr, id) = running_on_c1(&db).await;
+        let failed = turn_end(1, Default::default(), "end_turn", Some("overloaded"));
+        // Twice, as a retry of the worker's does.
+        for _ in 0..2 {
+            handle_event(&db.conn, &mgr, &failed, None, None)
+                .await
+                .unwrap();
+            let row = read_row(&db, id).await;
+            assert_eq!(row.status, ConversationStatus::Cancelled);
+            assert!(row.turn_failed);
+        }
+
+        conversation_service::update_status(&db.conn, id, ConversationStatus::InProgress)
+            .await
+            .unwrap();
+        assert!(!read_row(&db, id).await.turn_failed, "a new turn");
+        let ended = turn_end(3, Default::default(), "end_turn", None);
+        handle_event(&db.conn, &mgr, &ended, None, None)
+            .await
+            .unwrap();
+        let row = read_row(&db, id).await;
+        assert_eq!(row.status, ConversationStatus::PendingReview);
+        assert!(!row.turn_failed);
+    }
+
+    /// The stop writes `Cancelled` with the click. What the agent then says of
+    /// the turn it was interrupted in doesn't make that a failure.
+    #[tokio::test]
+    async fn a_turn_the_user_stopped_does_not_read_as_failed() {
+        for (stop_reason, failure) in [
+            ("cancelled", None),
+            ("unknown", None),
+            ("end_turn", Some("request aborted")),
+        ] {
+            let db = test_helpers::fresh_in_memory_db().await;
+            let (mgr, id) = running_on_c1(&db).await;
+            let (from, to) = (ConversationStatus::InProgress, ConversationStatus::Cancelled);
+            assert!(conversation_service::update_status_if(&db.conn, id, from, to)
+                .await
+                .unwrap());
+            let env = turn_end(1, Default::default(), stop_reason, failure);
+            handle_event(&db.conn, &mgr, &env, None, None)
+                .await
+                .unwrap();
+            let row = read_row(&db, id).await;
+            assert_eq!(row.status, ConversationStatus::Cancelled);
+            assert!(!row.turn_failed, "{stop_reason}");
+        }
+    }
+
+    /// The agent goes on by itself behind a turn that ended well: no prompt
+    /// set the row running, and no turn's end is stamped for it. The clients
+    /// still hear that it failed.
+    #[tokio::test]
+    async fn a_turn_of_the_agents_own_that_fails_is_told_with_its_row() {
+        use crate::web::event_bridge::WebEventBroadcaster;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (mgr, id) = running_on_c1(&db).await;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut told = broadcaster.subscribe();
+        mgr.connections
+            .lock()
+            .await
+            .get_mut("c1")
+            .expect("registered")
+            .emitter = EventEmitter::test_web_only(broadcaster.clone());
+        conversation_service::update_status(&db.conn, id, ConversationStatus::PendingReview)
+            .await
+            .unwrap();
+
+        let origin = TurnCompletionOrigin::AgentInitiated;
+        let env = turn_end(1, origin, "end_turn", Some("overloaded"));
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
+        assert!(read_row(&db, id).await.turn_failed);
+        let row = told.try_recv().expect("the row");
+        assert_eq!(row.payload["kind"], "upsert");
+        assert_eq!(row.payload["summary"]["status"], "cancelled");
+        assert_eq!(row.payload["summary"]["turn_failed"], true);
+    }
+
+    /// The user's stop of a turn the agent went on with by itself, behind one
+    /// that ended well or failed, is written with the click: nobody has to hear
+    /// that turn end. Not without such a turn, nor over what a quit cut off.
+    #[tokio::test]
+    async fn the_stop_of_a_turn_of_the_agents_own_is_kept() {
+        for failed in [false, true] {
+            let db = test_helpers::fresh_in_memory_db().await;
+            let folder_id = test_helpers::seed_folder(&db, "/tmp/own-turn-stopped").await;
+            let agent = AgentType::Grok;
+            let id = test_helpers::seed_conversation(&db, folder_id, agent).await;
+            let mgr = ConnectionManager::new();
+            let _commands = mgr
+                .insert_test_connection_live("c1", agent, None, EventEmitter::Noop)
+                .await;
+            let state = mgr.get_state("c1").await.expect("registered");
+            state.write().await.conversation_id = Some(id);
+            let review = ConversationStatus::PendingReview;
+            conversation_service::update_status(&db.conn, id, review.clone())
+                .await
+                .unwrap();
+            if failed {
+                conversation_service::fail_turn(&db.conn, id).await.unwrap();
+            }
+            let before = read_row_status(&db, id).await;
+
+            mgr.cancel(&db.conn, "c1").await.expect("asked");
+            let row = read_row(&db, id).await;
+            assert_eq!((row.status, row.turn_failed), (before, failed));
+
+            assert!(state.write().await.begin_agent_initiated_turn());
+            mgr.cancel(&db.conn, "c1").await.expect("stopped");
+            let row = read_row(&db, id).await;
+            assert_eq!(row.status, ConversationStatus::Cancelled);
+            assert!(!row.turn_failed);
+
+            conversation_service::update_status(&db.conn, id, review.clone())
+                .await
+                .unwrap();
+            let quit = chrono::Utc::now();
+            assert!(conversation_service::mark_cut_off(&db.conn, id, quit)
+                .await
+                .unwrap());
+            mgr.cancel(&db.conn, "c1").await.expect("stopped");
+            assert_eq!(read_row_status(&db, id).await, review);
+        }
+    }
+
+    /// The end of a turn is written late, or once more after a failed try,
+    /// when the next prompt already went out: the row is that prompt's.
+    #[tokio::test]
+    async fn a_late_turn_end_leaves_the_row_to_the_next_prompt() {
+        for (stop_reason, failure) in [
+            ("unknown", None),
+            ("end_turn", Some("overloaded")),
+            ("end_turn", None),
+        ] {
+            let db = test_helpers::fresh_in_memory_db().await;
+            let folder_id = test_helpers::seed_folder(&db, "/tmp/late-turn-end").await;
+            let agent = AgentType::ClaudeCode;
+            let id = test_helpers::seed_conversation(&db, folder_id, agent).await;
+            let mgr = ConnectionManager::new();
+            let conn_id = "conn-late-turn-end";
+            let _commands = mgr
+                .insert_test_connection_live(conn_id, agent, None, EventEmitter::Noop)
+                .await;
+            let state = mgr.get_state(conn_id).await.expect("registered");
+            let send = || {
+                let blocks = vec![crate::acp::types::PromptInputBlock::Text {
+                    text: "go on".into(),
+                }];
+                mgr.send_prompt_linked(&db, conn_id, blocks, Some(folder_id), Some(id), None)
+            };
+            // Ends the turn that runs; what the worker gets of it.
+            let end = || async {
+                let payload = turn_end(0, Default::default(), stop_reason, failure).payload;
+                emit_with_state(&state, &EventEmitter::Noop, payload).await;
+                EventEnvelope {
+                    connection_id: conn_id.to_string(),
+                    ..turn_end(
+                        state.read().await.event_seq,
+                        Default::default(),
+                        stop_reason,
+                        failure,
+                    )
+                }
+            };
+
+            send().await.expect("the first prompt");
+            let late = end().await;
+            send().await.expect("the next prompt");
+            handle_event(&db.conn, &mgr, &late, None, None)
+                .await
+                .unwrap();
+            let row = read_row(&db, id).await;
+            assert_eq!(row.status, ConversationStatus::InProgress, "{stop_reason}");
+            assert!(!row.turn_failed);
+
+            // Its own end is written, tried again or not.
+            let own = end().await;
+            for _ in 0..2 {
+                handle_event(&db.conn, &mgr, &own, None, None)
+                    .await
+                    .unwrap();
+                let status = read_row_status(&db, id).await;
+                assert_eq!(Some(status), turn_end_status(stop_reason, failure));
+            }
+
+            // And a stop of the one after finds it running.
+            send().await.expect("the last prompt");
+            handle_event(&db.conn, &mgr, &own, None, None)
+                .await
+                .unwrap();
+            mgr.cancel(&db.conn, conn_id).await.expect("stopped");
+            let row = read_row(&db, id).await;
+            assert_eq!(
+                (row.status, row.turn_failed),
+                (ConversationStatus::Cancelled, false)
+            );
+        }
+    }
+
+    /// The end of a prompt's turn written only now, or once more, doesn't undo
+    /// the stop of what the agent went on with by itself. The next prompt's
+    /// end is written as ever.
+    #[tokio::test]
+    async fn a_late_end_leaves_the_stop_of_the_agents_own_turn() {
+        for written in [false, true] {
+            let db = test_helpers::fresh_in_memory_db().await;
+            let folder_id = test_helpers::seed_folder(&db, "/tmp/late-end-stop").await;
+            let agent = AgentType::ClaudeCode;
+            let id = test_helpers::seed_conversation(&db, folder_id, agent).await;
+            let mgr = ConnectionManager::new();
+            let _commands = mgr
+                .insert_test_connection_live("c1", agent, None, EventEmitter::Noop)
+                .await;
+            let state = mgr.get_state("c1").await.expect("registered");
+            let send = || {
+                let blocks = vec![crate::acp::types::PromptInputBlock::Text {
+                    text: "go on".into(),
+                }];
+                mgr.send_prompt_linked(&db, "c1", blocks, Some(folder_id), Some(id), None)
+            };
+            // Ends the turn that runs; what the worker gets of it.
+            let end = |origin, stop_reason: &'static str| {
+                let state = Arc::clone(&state);
+                async move {
+                    let mut told = turn_end(0, origin, stop_reason, None);
+                    emit_with_state(&state, &EventEmitter::Noop, told.payload.clone()).await;
+                    told.seq = state.read().await.event_seq;
+                    told
+                }
+            };
+
+            send().await.expect("the first prompt");
+            let late = end(TurnCompletionOrigin::Prompt, "end_turn").await;
+            if written {
+                handle_event(&db.conn, &mgr, &late, None, None)
+                    .await
+                    .unwrap();
+                let status = read_row_status(&db, id).await;
+                assert_eq!(status, ConversationStatus::PendingReview);
+            }
+            assert!(state.write().await.begin_agent_initiated_turn());
+            mgr.cancel(&db.conn, "c1").await.expect("stopped");
+            let own = end(TurnCompletionOrigin::AgentInitiated, "cancelled").await;
+            for told in [&late, &own] {
+                handle_event(&db.conn, &mgr, told, None, None)
+                    .await
+                    .unwrap();
+                let row = read_row(&db, id).await;
+                assert_eq!(row.status, ConversationStatus::Cancelled, "{written}");
+                assert!(!row.turn_failed);
+            }
+
+            send().await.expect("the next prompt");
+            let next = end(TurnCompletionOrigin::Prompt, "end_turn").await;
+            handle_event(&db.conn, &mgr, &next, None, None)
+                .await
+                .unwrap();
+            let status = read_row_status(&db, id).await;
+            assert_eq!(status, ConversationStatus::PendingReview);
+        }
+    }
+
+    /// The row is a prompt's from before its turn starts until that turn ends:
+    /// neither a turn the agent had begun by itself ends it, nor the turn
+    /// before, whose end a native connection may tell late.
+    #[test]
+    fn only_the_prompts_own_turn_ends_its_row() {
+        let mut s = SessionState::new("c".into(), AgentType::ClaudeCode, None, "w".into(), None);
+        let end = |s: &mut SessionState, origin| {
+            s.apply_event(&turn_end(0, origin, "end_turn", None).payload);
+            s.event_seq += 1;
+            s.claim_turn_status(s.event_seq, TurnStatusWriter::Lifecycle)
+        };
+        s.take_row_status(0);
+        assert!(!end(&mut s, TurnCompletionOrigin::AgentInitiated));
+        assert!(end(&mut s, TurnCompletionOrigin::Prompt));
+        assert!(end(&mut s, TurnCompletionOrigin::AgentInitiated));
+
+        // Four turns are over, and three told.
+        s.take_row_status(4);
+        assert!(!end(&mut s, TurnCompletionOrigin::Prompt));
+        assert!(end(&mut s, TurnCompletionOrigin::Prompt));
     }
 
     #[tokio::test]
@@ -3657,6 +4201,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "claude_code".into(),
@@ -3694,6 +4240,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -3750,7 +4298,7 @@ mod tests {
             "ConversationLinked should populate cache"
         );
 
-        handle_terminal_event(&db.conn, &mut cache, "c1")
+        handle_terminal_event(&db.conn, &mut cache, "c1", true)
             .await
             .unwrap();
         assert_eq!(
@@ -3762,6 +4310,37 @@ mod tests {
             !cache.contains_key("c1"),
             "cache entry must be drained after first terminal event"
         );
+    }
+
+    /// A connection that broke took its turn with it; one somebody closed did
+    /// not, and neither did a quit, which marks the turn before it closes
+    /// anything.
+    #[tokio::test]
+    async fn only_a_connection_that_broke_fails_its_turn() {
+        for (broke, quit, failed) in [
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+        ] {
+            let db = test_helpers::fresh_in_memory_db().await;
+            let (mgr, id) = running_on_c1(&db).await;
+            let mut cache: HashMap<String, CachedConn> = HashMap::new();
+            seed_cache(&mut cache, &mgr, "c1", id).await;
+            if quit {
+                assert!(
+                    conversation_service::mark_cut_off(&db.conn, id, chrono::Utc::now())
+                        .await
+                        .unwrap()
+                );
+            }
+            handle_terminal_event(&db.conn, &mut cache, "c1", broke)
+                .await
+                .unwrap();
+            let row = read_row(&db, id).await;
+            assert_eq!(row.status, ConversationStatus::Cancelled);
+            assert_eq!(row.turn_failed, failed, "broke: {broke}, quit: {quit}");
+            assert_eq!(row.cut_off_at.is_some(), quit);
+        }
     }
 
     #[tokio::test]
@@ -3788,7 +4367,7 @@ mod tests {
         let mut cache: HashMap<String, CachedConn> = HashMap::new();
         seed_cache(&mut cache, &mgr, "c1", conv.id).await;
 
-        handle_terminal_event(&db.conn, &mut cache, "c1")
+        handle_terminal_event(&db.conn, &mut cache, "c1", true)
             .await
             .unwrap();
         assert_eq!(
@@ -3824,7 +4403,7 @@ mod tests {
         let mut cache: HashMap<String, CachedConn> = HashMap::new();
         seed_cache(&mut cache, &mgr, "c1", conv.id).await;
 
-        handle_terminal_event(&db.conn, &mut cache, "c1")
+        handle_terminal_event(&db.conn, &mut cache, "c1", true)
             .await
             .unwrap();
         assert_eq!(
@@ -3886,12 +4465,12 @@ mod tests {
         seed_cache(&mut cache, &mgr, "c1", conv.id).await;
 
         // First terminal event: cancels, drains.
-        handle_terminal_event(&db.conn, &mut cache, "c1")
+        handle_terminal_event(&db.conn, &mut cache, "c1", true)
             .await
             .unwrap();
         assert!(!cache.contains_key("c1"));
         // Second terminal event: empty cache, returns Ok with no DB writes.
-        handle_terminal_event(&db.conn, &mut cache, "c1")
+        handle_terminal_event(&db.conn, &mut cache, "c1", true)
             .await
             .unwrap();
         assert_eq!(
@@ -3913,7 +4492,7 @@ mod tests {
         assert_eq!(sentinel.status, ConversationStatus::InProgress);
 
         let mut cache: HashMap<String, CachedConn> = HashMap::new();
-        handle_terminal_event(&db.conn, &mut cache, "ghost-connection")
+        handle_terminal_event(&db.conn, &mut cache, "ghost-connection", true)
             .await
             .unwrap();
         assert_eq!(
@@ -3944,7 +4523,11 @@ mod tests {
         let env = EventEnvelope {
             seq: 1,
             connection_id: "c1".to_string(),
-            payload: AcpEvent::ContentDelta { text: "hi".into(), parent_tool_use_id: None },
+            payload: AcpEvent::ContentDelta {
+                text: "hi".into(),
+                parent_tool_use_id: None,
+                message_id: None,
+            },
         };
         handle_event(&db.conn, &mgr, &env, None, None)
             .await
@@ -3979,6 +4562,8 @@ mod tests {
         }));
         assert!(is_lifecycle_relevant(&AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
+            failure: None,
             session_id: "s".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -4005,6 +4590,7 @@ mod tests {
             details: None,
             terminal: true,
         }));
+        assert!(is_lifecycle_relevant(&replaced()));
         // The conversation's stored selection follows these.
         assert!(is_lifecycle_relevant(&AcpEvent::ModeChanged {
             mode_id: "plan".into(),
@@ -4017,12 +4603,27 @@ mod tests {
             mode_id: None,
             explicit: false,
         }));
+        // What runs behind the conversation follows these.
+        let task = |delta: serde_json::Value| -> AcpEvent {
+            serde_json::from_value(serde_json::json!({ "type": "async_task", "delta": delta }))
+                .expect("a delta")
+        };
+        assert!(is_lifecycle_relevant(&task(
+            serde_json::json!({ "task_id": "t", "spawned": true })
+        )));
+        assert!(is_lifecycle_relevant(&task(
+            serde_json::json!({ "task_id": "t", "spawned": false, "state": "completed" })
+        )));
 
         // Rejected (worker no-ops on these — must not enter the queue):
         assert!(!is_lifecycle_relevant(&AcpEvent::ContentDelta {
             text: "x".into(),
             parent_tool_use_id: None,
+            message_id: None,
         }));
+        assert!(!is_lifecycle_relevant(&task(
+            serde_json::json!({ "task_id": "t", "spawned": false, "summary": "Reading" })
+        )));
         assert!(!is_lifecycle_relevant(&AcpEvent::StatusChanged {
             status: ConnectionStatus::Connected,
         }));
@@ -4060,8 +4661,16 @@ mod tests {
         }));
     }
 
+    fn replaced() -> AcpEvent {
+        AcpEvent::ConnectionReplaced {
+            by_connection_id: "c2".into(),
+            instance: codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+        }
+    }
+
     /// Dispatcher must drop the per-connection worker sender on either
-    /// `Disconnected` or a `terminal: true` Error. Non-terminal Errors and
+    /// `Disconnected` or a `terminal: true` Error, and on what a replaced
+    /// connection says last. Non-terminal Errors and
     /// other ConnectionStatus values must NOT trigger teardown — the
     /// worker is still expected to receive a trailing TurnComplete /
     /// Disconnected. (P2 regression in v0.14.3 post-mortem review:
@@ -4080,6 +4689,7 @@ mod tests {
             details: None,
             terminal: true,
         }));
+        assert!(is_dispatcher_terminal(&replaced()));
 
         // Non-terminal Error: worker must survive.
         assert!(!is_dispatcher_terminal(&AcpEvent::Error {
@@ -4104,6 +4714,8 @@ mod tests {
         // Other event arms must never trigger teardown.
         assert!(!is_dispatcher_terminal(&AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
+            failure: None,
             session_id: "s".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -4191,6 +4803,7 @@ mod tests {
                 payload: AcpEvent::ContentDelta {
                     text: format!("delta {i}"),
                     parent_tool_use_id: None,
+                    message_id: None,
                 },
             }));
         }
@@ -4257,6 +4870,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-final".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4344,6 +4959,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-dropped".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4389,7 +5006,7 @@ mod tests {
         let child = conversation_service::create_with_delegation(
             &db.conn,
             folder_id,
-            AgentType::Codex,
+            AgentType::ClaudeCode,
             None,
             None,
             Some(crate::acp::delegation::spawner::DelegationLink {
@@ -4397,6 +5014,7 @@ mod tests {
                 parent_tool_use_id: "toolu_1".into(),
                 delegation_call_id: "call-1".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -4411,6 +5029,8 @@ mod tests {
             connection_id: "gone-child".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "codex".into(),
@@ -4435,13 +5055,14 @@ mod tests {
         let folder_id = test_helpers::seed_folder(&db, "/tmp/dropped-cas").await;
         let mgr = ConnectionManager::new();
 
-        for (before, after) in [
-            (
-                ConversationStatus::InProgress,
-                ConversationStatus::PendingReview,
-            ),
-            (ConversationStatus::Completed, ConversationStatus::Completed),
-            (ConversationStatus::Cancelled, ConversationStatus::Cancelled),
+        use ConversationStatus::*;
+        for (before, failure, after) in [
+            (InProgress, None, (PendingReview, false)),
+            (InProgress, Some("overloaded"), (Cancelled, true)),
+            (Completed, None, (Completed, false)),
+            (Completed, Some("overloaded"), (Completed, false)),
+            (Cancelled, None, (Cancelled, false)),
+            (Cancelled, Some("overloaded"), (Cancelled, false)),
         ] {
             let conv = conversation_service::create(
                 &db.conn,
@@ -4460,23 +5081,15 @@ mod tests {
                 fake_connection_with_state("gone", Some(conv.id)).state,
                 EventEmitter::Noop,
             );
-            let env = EventEnvelope {
-                seq: 1,
-                connection_id: "gone".to_string(),
-                payload: AcpEvent::TurnComplete {
-                    origin: Default::default(),
-                    session_id: "s".into(),
-                    stop_reason: "end_turn".into(),
-                    agent_type: "claude_code".into(),
-                },
-            };
+            let env = turn_end(1, TurnCompletionOrigin::default(), "end_turn", failure);
             handle_event(&db.conn, &mgr, &env, None, Some(&known))
                 .await
                 .unwrap();
+            let row = read_row(&db, conv.id).await;
             assert_eq!(
-                read_row_status(&db, conv.id).await,
+                (row.status, row.turn_failed),
                 after,
-                "{before:?} before the dropped turn's end"
+                "{before:?} before the dropped turn's end, failure {failure:?}"
             );
         }
     }
@@ -4539,6 +5152,8 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "ext-200".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4619,6 +5234,7 @@ mod tests {
             parent_conversation_id: 1,
             parent_tool_use_id: format!("tu-{child_conn_id}"),
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             task: "do x".into(),
             working_dir: None,
             requested_working_dir: None,
@@ -4669,6 +5285,136 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         (broker, driver)
+    }
+
+    /// A call whose child is the running conversation on `c1`: its manager, its
+    /// broker, the child and the call's task.
+    async fn a_call_on_c1(
+        db: &crate::db::AppDatabase,
+    ) -> (ConnectionManager, Arc<DelegationBroker>, i32, String) {
+        use crate::acp::delegation::broker::DelegationConfig;
+        use crate::db::entities::conversation;
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let (mgr, child) = running_on_c1(db).await;
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("c1".to_string())).await;
+        mock.queue_send(Ok(child)).await;
+        let broker = Arc::new(DelegationBroker::new(
+            mock as Arc<dyn ConnectionSpawner>,
+            Arc::new(NoopDepthLookup) as Arc<dyn ConversationDepthLookup>,
+        ));
+        broker
+            .set_config(DelegationConfig {
+                enabled: true,
+                ..DelegationConfig::default()
+            })
+            .await;
+        let started = broker.start_delegation(delegation_request("c1")).await;
+        let task_id = started.task_id.expect("the task runs");
+        conversation::ActiveModel {
+            id: Set(child),
+            parent_tool_use_id: Set(Some("tu-c1".to_string())),
+            delegation_call_id: Set(Some(task_id.clone())),
+            ..Default::default()
+        }
+        .update(&db.conn)
+        .await
+        .unwrap();
+        (mgr, broker, child, task_id)
+    }
+
+    /// The user writes into a child that waits for its limit: the turn that
+    /// stopped gives way, and the call ends with the one the message begins.
+    #[tokio::test]
+    async fn the_users_message_is_the_next_turn_of_a_call_that_waits() {
+        use crate::acp::delegation::broker::StatusWait;
+        use crate::acp::delegation::types::TaskStatus;
+        use crate::db::service::conversation_stop_service::{self, NewStop, StopState};
+
+        for waits in [true, false] {
+            let db = test_helpers::fresh_in_memory_db().await;
+            let (mgr, broker, child, task_id) = a_call_on_c1(&db).await;
+            if waits {
+                let stop = NewStop {
+                    conversation_id: child,
+                    attempt_id: "turn/1".into(),
+                    instance: "claude_code@work".parse().unwrap(),
+                    reason: codeg_protocol::agent::OutReason::UsageLimit,
+                    until: None,
+                    state: StopState::Waiting,
+                    failure: None,
+                    input: None,
+                    evidence: None,
+                    owner: None,
+                    unattended: true,
+                };
+                conversation_stop_service::put(&db.conn, stop).await.unwrap();
+            }
+            let limit = Some("You've hit your limit");
+            for (seq, failure) in [(1, limit), (2, None)] {
+                let turn = turn_end(seq, TurnCompletionOrigin::Prompt, "end_turn", failure);
+                handle_event(&db.conn, &mgr, &turn, Some(&broker), None)
+                    .await
+                    .unwrap();
+                let open = usize::from(waits && seq == 1);
+                assert_eq!(broker.pending_count().await, open, "{waits} {seq}");
+                conversation_stop_service::clear(&db.conn, child, None)
+                    .await
+                    .unwrap();
+            }
+            if waits {
+                let report = broker
+                    .get_task_status("parent-of-c1", Some(1), &task_id, StatusWait::Immediate)
+                    .await;
+                assert_eq!(report.status, TaskStatus::Completed);
+            }
+        }
+    }
+
+    /// A delegated call whose turn left a command running waits for it. A turn
+    /// the agent begins by itself counts for such a call, and for no other.
+    #[tokio::test]
+    async fn the_agents_own_turn_counts_for_a_call_that_waits() {
+        use crate::acp::delegation::broker::StatusWait;
+        use crate::acp::delegation::types::TaskStatus;
+
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (mgr, broker, _child, task_id) = a_call_on_c1(&db).await;
+        let command = serde_json::from_value(serde_json::json!({
+            "task_id": "b1",
+            "spawned": true,
+            "name": "tests",
+            "task_type": "shell",
+            "description": "run the tests",
+            "state": "running",
+        }))
+        .unwrap();
+        let state = mgr.get_state("c1").await.unwrap();
+        state.write().await.apply_event(&AcpEvent::AsyncTask { delta: command });
+        let ends = |seq, origin, stop_reason: &'static str| {
+            let (db, mgr, broker) = (&db, &mgr, &broker);
+            async move {
+                let turn = turn_end(seq, origin, stop_reason, None);
+                handle_event(&db.conn, mgr, &turn, Some(broker), None)
+                    .await
+                    .unwrap();
+            }
+        };
+
+        ends(1, TurnCompletionOrigin::AgentInitiated, "max_tokens").await;
+        assert_eq!(broker.pending_count().await, 1, "it has not been answered yet");
+        assert!(!broker.is_held("c1").await);
+        ends(2, TurnCompletionOrigin::Prompt, "end_turn").await;
+        assert_eq!(broker.pending_count().await, 1);
+        assert!(broker.is_held("c1").await);
+        ends(3, TurnCompletionOrigin::AgentInitiated, "end_turn").await;
+        assert!(broker.is_held("c1").await, "the command still runs");
+        ends(4, TurnCompletionOrigin::AgentInitiated, "max_tokens").await;
+        let report = broker
+            .get_task_status("parent-of-c1", Some(1), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Failed);
     }
 
     /// `Error` alone must NOT drain the broker. The pending entry stays

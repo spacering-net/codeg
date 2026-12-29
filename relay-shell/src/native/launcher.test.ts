@@ -16,7 +16,7 @@ import type {
   SrnUser,
 } from "./ipc.ts"
 import { scanFailure } from "./ipc.ts"
-import { Launcher, errorCopy, looksLikeLink } from "./launcher.ts"
+import { Launcher, PRIVACY_URL, errorCopy, looksLikeLink } from "./launcher.ts"
 import {
   MIN_CHROMIUM,
   WEBVIEW_STORE_URL,
@@ -207,6 +207,17 @@ describe("launcher dictionaries", () => {
 describe("Launcher", () => {
   const names = (root: HTMLElement) =>
     [...root.querySelectorAll(".host-name")].map((n) => n.textContent)
+
+  it.each([
+    ["without computers", []],
+    ["with computers", [host("a"), host("b")]],
+  ])("links the privacy policy %s", async (_, hosts) => {
+    const { root, launcher } = setup(fakeNative(state(hosts)))
+    await launcher.start()
+    const about = root.querySelector(".about")!
+    expect(about.textContent).toBe("Codeg 2.0.0 · Privacy policy")
+    expect(about.querySelector("a")!.href).toBe(PRIVACY_URL)
+  })
 
   it("opens the computer used last on a cold start, without the list", async () => {
     const native = fakeNative(state([host("a"), host("b")], "b"))

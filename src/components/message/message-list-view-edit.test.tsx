@@ -1,6 +1,7 @@
 /**
  * Editing a message already sent and sending it again: held back while the
- * link to the server is down, like the composer.
+ * link to the server is down, and following the send / newline shortcuts, like
+ * the composer.
  *
  * Renders the real `MessageListView` against the runtime store, with the
  * virtual list replaced by a plain one.
@@ -12,12 +13,18 @@ import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
-import type { DbConversationDetail, MessageTurn } from "@/lib/types"
 import {
-  resetConversationRuntimeStore,
-  useConversationRuntimeStore,
-  type ConversationRuntimeSession,
-} from "@/stores/conversation-runtime-store"
+  DEFAULT_SHORTCUTS,
+  writeShortcutSettings,
+} from "@/lib/keyboard-shortcuts"
+import { resetConversationRuntimeStore } from "@/stores/conversation-runtime-store"
+import {
+  fixtureTranscript,
+  replyItem,
+  runtimeSession,
+  seedRuntimeSessions,
+  userItem,
+} from "./__fixtures__/runtime-session"
 import type { ThreadRenderItem } from "./message-list-view"
 
 const link = vi.hoisted(() => ({ down: false }))
@@ -33,8 +40,6 @@ vi.mock("@/stores/personal-agent-roster-store", async (importOriginal) => ({
 }))
 vi.mock("@/lib/api", () => ({
   getFolderConversation: vi.fn(() => new Promise(() => {})),
-  getFolderConversationTurns: vi.fn(),
-  getFolderConversationOutline: vi.fn(() => new Promise(() => {})),
   readFileBase64: vi.fn(),
   readWorkspaceFileBase64: vi.fn(),
 }))
@@ -97,86 +102,24 @@ vi.mock("@/lib/browser/use-page-handoff-name", () => ({
 import { MessageListView } from "./message-list-view"
 
 const CID = 43
-const at = (n: number) => new Date(1_700_000_000_000 + n * 1000).toISOString()
-
-const TURNS: MessageTurn[] = [
-  {
-    id: "u1",
-    role: "user",
-    blocks: [{ type: "text", text: "Hello" }],
-    timestamp: at(1),
-  },
-  {
-    id: "a1",
-    role: "assistant",
-    blocks: [{ type: "text", text: "Hi." }],
-    timestamp: at(2),
-  },
-  {
-    id: "u2",
-    role: "user",
-    blocks: [{ type: "text", text: "Run the tests" }],
-    timestamp: at(3),
-    agent_message_id: "agent-u2",
-  },
-]
-
-function detail(): DbConversationDetail {
-  return {
-    summary: {
-      id: CID,
-      folder_id: 1,
-      agent_type: "claude_code",
-      title: "t",
-      title_locked: false,
-      status: "in_progress",
-      kind: "regular",
-      model: null,
-      git_branch: null,
-      external_id: "ext-43",
-      message_count: TURNS.length,
-      child_count: 0,
-      created_at: at(0),
-      updated_at: at(1),
-      pinned_at: null,
-    },
-    turns: TURNS,
-    session_stats: null,
-  }
-}
 
 function seed(): void {
-  const session: ConversationRuntimeSession = {
-    conversationId: CID,
-    externalId: "ext-43",
-    dbConversationId: CID,
-    detail: detail(),
-    detailLoading: false,
-    detailError: null,
-    acpLoadError: null,
-    localTurns: [],
-    backgroundTurns: [],
-    pendingBackgroundSettlements: [],
-    pendingCancelledTurnReports: null,
-    optimisticTurns: [],
-    liveMessage: null,
-    syncState: "idle",
-    activeTurnToken: null,
-    lastTurnOwned: false,
-    liveOwnsActiveTurn: false,
-    delegationKickoffText: null,
-    sessionStats: null,
-    historyAssistantBaseline: null,
-    batchBoundaryIndex: null,
-    batchBoundaryPrefixHash: null,
-    loadingOlderTurns: false,
-    olderTurnsPrependEpoch: 0,
-    pendingOutOfTurnContent: false,
-    pendingCleanup: false,
-  }
-  useConversationRuntimeStore.setState({
-    byConversationId: new Map([[CID, session]]),
-  })
+  seedRuntimeSessions(
+    runtimeSession(CID, {
+      externalId: "ext-43",
+      transcript: fixtureTranscript(
+        [
+          { turn_id: "t1", attempt: 1, stop_reason: "end_turn" },
+          { turn_id: "t2", attempt: 1, stop_reason: "end_turn" },
+        ],
+        [
+          userItem("u1", "t1", "Hello"),
+          replyItem("a1", "t1", "Hi.", "completed"),
+          userItem("u2", "t2", "Run the tests"),
+        ]
+      ),
+    })
+  )
 }
 
 beforeEach(() => {
@@ -188,11 +131,11 @@ afterEach(cleanup)
 
 describe("MessageListView: editing a sent message", () => {
   const labels = enMessages.Folder.chat.messageList
-  const onEdit = vi.fn<(turnId: string, text: string) => Promise<boolean>>(
-    async () => true
-  )
+  const onEdit = vi.fn<
+    (turnId: string, text: string, restoreFiles: boolean) => Promise<boolean>
+  >(async () => true)
 
-  async function startEditing() {
+  async function openEditor(restoresFiles = false) {
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <MessageListView
@@ -202,6 +145,7 @@ describe("MessageListView: editing a sent message", () => {
           availableCommands={[]}
           connStatus="connected"
           onEditUserTurn={onEdit}
+          editRestoresFiles={restoresFiles}
         />
       </NextIntlClientProvider>
     )
@@ -209,15 +153,37 @@ describe("MessageListView: editing a sent message", () => {
     await user.click(screen.getByRole("button", { name: labels.editMessage }))
     const editor = screen.getByRole("textbox", { name: labels.editMessage })
     await user.type(editor, " again")
+    return { user, editor }
+  }
+
+  async function startEditing() {
+    const { user, editor } = await openEditor()
     await user.keyboard("{Enter}")
     return editor
   }
 
-  beforeEach(() => onEdit.mockClear())
+  beforeEach(() => {
+    onEdit.mockClear()
+    window.localStorage.clear()
+  })
 
   it("sends the edited text", async () => {
     await startEditing()
-    expect(onEdit).toHaveBeenCalledWith("u2", "Run the tests again")
+    expect(onEdit).toHaveBeenCalledWith("u2", "Run the tests again", false)
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
+  })
+
+  it("restores the files, too, only when asked to", async () => {
+    const { user } = await openEditor(true)
+    const files = screen.getByRole("checkbox", {
+      name: labels.editMessageRestoreFiles,
+    })
+    expect(files).not.toBeChecked()
+    await user.click(files)
+    await user.click(
+      screen.getByRole("button", { name: labels.editMessageSend })
+    )
+    expect(onEdit).toHaveBeenCalledWith("u2", "Run the tests again", true)
   })
 
   it("can be written but not sent while the link is down", async () => {
@@ -228,5 +194,26 @@ describe("MessageListView: editing a sent message", () => {
       screen.getByRole("button", { name: labels.editMessageSend })
     ).toBeDisabled()
     expect(onEdit).not.toHaveBeenCalled()
+  })
+
+  it("follows the send and newline shortcuts from settings", async () => {
+    writeShortcutSettings({
+      ...DEFAULT_SHORTCUTS,
+      send_message: "mod+enter",
+      newline_in_message: "enter",
+    })
+    const { user, editor } = await openEditor()
+    await user.keyboard("{Enter}please")
+    expect(editor).toHaveValue("Run the tests again\nplease")
+    await user.keyboard("{Alt>}{Enter}{/Alt}")
+    expect(onEdit).not.toHaveBeenCalled()
+
+    await user.keyboard("{Control>}{Enter}{/Control}")
+    expect(onEdit).toHaveBeenCalledTimes(1)
+    expect(onEdit).toHaveBeenCalledWith(
+      "u2",
+      "Run the tests again\nplease",
+      false
+    )
   })
 })

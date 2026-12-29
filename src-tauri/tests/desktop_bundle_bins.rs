@@ -12,7 +12,8 @@
 //! The sidecars (`codeg-mcp`, `codeg-computer-helper`, `codeg-cli`) are no
 //! targets of this package: each is the binary of a workspace package of its
 //! own under `apps/`, which `tauri build` never compiles, built by
-//! `scripts/prepare-sidecars.mjs` instead.
+//! `scripts/prepare-sidecars.mjs` instead. So is the speech engine
+//! (`codeg-speech`), which that script only stages when asked to.
 
 use std::path::Path;
 
@@ -125,7 +126,12 @@ fn every_sidecar_is_a_workspace_package_of_its_own() {
         .iter()
         .map(|b| b["name"].as_str().unwrap())
         .collect();
-    for sidecar in ["codeg-mcp", "codeg-computer-helper", "codeg-cli"] {
+    for sidecar in [
+        "codeg-mcp",
+        "codeg-computer-helper",
+        "codeg-cli",
+        "codeg-speech",
+    ] {
         assert!(
             !root_bins.contains(&sidecar),
             "`{sidecar}` is a binary target of codeg again: {root_bins:?}"
@@ -178,6 +184,85 @@ fn codeg_cli_is_a_sidecar_everywhere_the_desktop_build_looks() {
         build.contains("\"codeg-cli\""),
         "build.rs writes no codeg-cli placeholder"
     );
+}
+
+/// The speech engine is one file on macOS and Windows on ARM, a sidecar, and a
+/// directory with its libraries on Linux and Windows x64, a resource. Each
+/// configuration must ask for the kind its platform has, `build.rs` must keep
+/// an empty one of that kind for builds without the engine, and the release
+/// must give Windows on ARM its own configuration.
+#[test]
+fn the_speech_engine_is_bundled_the_way_each_platform_has_it() {
+    let read = |file: &str| std::fs::read_to_string(root().join(file)).unwrap();
+    let bundle = |file: &str| {
+        let json: serde_json::Value = serde_json::from_str(&read(file)).unwrap();
+        json["bundle"].clone()
+    };
+    let sidecars = |file: &str| -> Vec<String> {
+        bundle(file)["externalBin"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{file}: externalBin"))
+            .iter()
+            .map(|bin| bin.as_str().unwrap().to_string())
+            .collect()
+    };
+    let one_file = "binaries/codeg-speech".to_string();
+    let common = sidecars("tauri.conf.json");
+    assert!(!common.contains(&one_file), "a sidecar on every platform");
+    assert!(sidecars("tauri.macos.conf.json").contains(&one_file));
+    // A platform's list replaces the common one, so it must repeat it.
+    let mut windows_arm64 = common;
+    windows_arm64.push(one_file);
+    assert_eq!(sidecars("tauri.windows-arm64.conf.json"), windows_arm64);
+
+    for config in ["tauri.linux.conf.json", "tauri.windows.conf.json"] {
+        let resources = &bundle(config)["resources"];
+        assert_eq!(
+            resources["binaries/codeg-speech"].as_str(),
+            Some("codeg-speech/"),
+            "{config}: {resources}"
+        );
+    }
+
+    let build = read("build.rs");
+    assert!(build.contains(r#"format!("binaries/codeg-speech-{triple}")"#));
+    assert!(build.contains(r#"PathBuf::from("binaries/codeg-speech")"#));
+    assert!(
+        read("../.github/workflows/release.yml").contains(
+            "matrix.target == 'aarch64-pc-windows-msvc' && \
+             ' --config src-tauri/tauri.windows-arm64.conf.json'"
+        ),
+        "the release builds Windows on ARM without its configuration"
+    );
+}
+
+/// macOS asks for the microphone in the user's language, and lets codeg have
+/// it only with the entitlement. Both are files of `macos/` the bundle has to
+/// be told about, one by one.
+#[test]
+fn the_macos_bundle_can_ask_for_the_microphone() {
+    let json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root().join("tauri.macos.conf.json")).unwrap(),
+    )
+    .unwrap();
+    let macos = &json["bundle"]["macOS"];
+    let entitlements = macos["entitlements"].as_str().expect("entitlements");
+    assert!(std::fs::read_to_string(root().join(entitlements))
+        .unwrap()
+        .contains("com.apple.security.device.audio-input"));
+    let mut languages = 0;
+    for entry in std::fs::read_dir(root().join("macos/lproj")).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".lproj") {
+            continue;
+        }
+        languages += 1;
+        assert_eq!(
+            macos["files"][format!("Resources/{name}")].as_str(),
+            Some(format!("macos/lproj/{name}").as_str()),
+        );
+    }
+    assert_eq!(languages, 10);
 }
 
 /// The release workflow gives `tauri build` no features of its own: one named

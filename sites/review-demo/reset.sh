@@ -3,7 +3,7 @@
 # project, devices added with the token). Run on the node: ./reset.sh
 set -eu
 cd "$(dirname "$0")"
-IMAGE=ghcr.io/spacering-net/codeg:0.59.0
+IMAGE=ghcr.io/spacering-net/codeg:0.60.0
 # A broken archive must not cost the current state: check it before wiping.
 gzip -t snapshot/data.tgz
 tar -tzf snapshot/data.tgz >/dev/null

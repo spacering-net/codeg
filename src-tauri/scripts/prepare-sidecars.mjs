@@ -17,6 +17,15 @@
 //      `tauri.macos.conf.json`). macOS charges an executable's permissions to
 //      the app bundle it sits in: a helper beside codeg in `Contents/MacOS/`
 //      would hold codeg's — every agent's shell's — and none of its own.
+//   5. Only when asked, stages the speech engine: `--speech` builds it here
+//      (`build-speech.mjs`; needs cmake and a C++ compiler, on Linux and
+//      Windows x64 the Vulkan SDK too), `--speech-from <dir>` takes what
+//      `speech.yml` built. It goes to `binaries/codeg-speech-<triple>{.exe}`
+//      where it is one file (macOS, Windows on ARM), a sidecar like the
+//      others, and to the directory `binaries/codeg-speech/` where it comes
+//      with libraries (Linux, Windows x64), a bundle resource. Without either
+//      flag what is staged stays as it is, and a codeg without an engine says
+//      so; `build.rs` keeps the empty places Tauri insists on.
 //
 // `codeg-computer-helper` takes its trust anchors from the environment at
 // compile time (`CODEG_COMPUTER_PEER_REQUIREMENT`): the release workflow sets
@@ -45,6 +54,7 @@ import {
   mkdirSync,
   chmodSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
@@ -61,6 +71,7 @@ const BINARIES_DIR = join(SRC_TAURI, "binaries")
 const BIN_NAMES = ["codeg-mcp", "codeg-computer-helper", "codeg-cli"]
 const HELPER = "codeg-computer-helper"
 const HELPER_APP = join(BINARIES_DIR, `${HELPER}.app`)
+const SPEECH = "codeg-speech"
 
 function log(msg) {
   console.log(`[prepare-sidecars] ${msg}`)
@@ -72,13 +83,17 @@ function die(msg) {
 }
 
 function parseArgs(argv) {
-  const args = { target: null }
+  const args = { target: null, speech: false, speechFrom: null }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === "--target" && argv[i + 1]) {
       args.target = argv[++i]
     } else if (a.startsWith("--target=")) {
       args.target = a.slice("--target=".length)
+    } else if (a === "--speech") {
+      args.speech = true
+    } else if (a === "--speech-from" && argv[i + 1]) {
+      args.speechFrom = resolve(argv[++i])
     }
   }
   return args
@@ -155,7 +170,50 @@ function stageHelperApp(built) {
   log(`helper app staged at ${HELPER_APP}`)
 }
 
-function main() {
+// Said here because cargo buries it in a page of build-script output.
+function requireCmake() {
+  try {
+    execFileSync(process.env.CMAKE || "cmake", ["--version"], {
+      stdio: "ignore",
+    })
+  } catch {
+    const install =
+      {
+        darwin: "brew install cmake",
+        win32: "winget install Kitware.CMake",
+      }[process.platform] ?? "your package manager, e.g. apt install cmake"
+    die(
+      `the speech engine needs cmake, which was not found. Install: ${install}`
+    )
+  }
+}
+
+// Put a built engine where the bundle takes it from.
+function stageSpeech(from, target, ext) {
+  const program = `${SPEECH}${ext}`
+  if (!existsSync(join(from, program))) die(`no ${program} in ${from}`)
+  mkdirSync(BINARIES_DIR, { recursive: true })
+  let staged
+  if (target.includes("linux") || target === "x86_64-pc-windows-msvc") {
+    // Replaced whole: an older build's library left among these would be
+    // loaded with them.
+    const dir = join(BINARIES_DIR, SPEECH)
+    rmSync(dir, { recursive: true, force: true })
+    mkdirSync(dir)
+    for (const name of readdirSync(from)) {
+      copyFileSync(join(from, name), join(dir, name))
+    }
+    staged = join(dir, program)
+  } else {
+    staged = join(BINARIES_DIR, `${SPEECH}-${target}${ext}`)
+    copyFileSync(join(from, program), staged)
+  }
+  // A workflow artifact comes without its modes.
+  if (!ext) chmodSync(staged, 0o755)
+  log(`speech engine staged at ${staged}`)
+}
+
+async function main() {
   if (process.env.CODEG_SKIP_SIDECAR === "1") {
     log("CODEG_SKIP_SIDECAR=1 — skipping sidecar preparation")
     log(
@@ -166,7 +224,11 @@ function main() {
     return
   }
 
-  const { target: cliTarget } = parseArgs(process.argv.slice(2))
+  const {
+    target: cliTarget,
+    speech,
+    speechFrom,
+  } = parseArgs(process.argv.slice(2))
   const target =
     cliTarget || process.env.TAURI_TARGET_TRIPLE || resolveHostTriple()
   const isWindows = target.includes("windows")
@@ -215,6 +277,16 @@ function main() {
       stageHelperApp(built)
     }
   }
+
+  if (speechFrom) {
+    stageSpeech(speechFrom, target, ext)
+  } else if (speech) {
+    requireCmake()
+    const { buildSpeech } = await import("./build-speech.mjs")
+    const out = join(SRC_TAURI, "target", "speech", "dist")
+    buildSpeech({ target, out })
+    stageSpeech(out, target, ext)
+  }
 }
 
-main()
+await main()

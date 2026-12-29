@@ -1,0 +1,7 @@
+H2 resume by id only ok {"thread": {"id": "01a29868-e6ba-7cc2-95cc-fbf05faa6ab8", "environments": [{"environmentId": "local", "cwd": "/NDLIVE/home-shadow/ws", "runtimeWorkspaceRoots": ["/NDLIVE/home-shadow/ws"]}], "extra": null, "sessionId": "01a29868-e6ba-7cc2-95cc-fbf05faa6ab8", "forkedFromId": null, "attachedToThreadId": null, "parentThreadId": null, "preview": "Remember t
+H2 unsubscribe ('unsubscribed', {'method': 'thread/closed', 'params': {'threadId': '01a29868-e6ba-7cc2-95cc-fbf05faa6ab8'}, 'emittedAtMs': 1797853428405})
+H2 resume by path ok {"thread": {"id": "01a29868-e6ba-7cc2-95cc-fbf05faa6ab8", "environments": [{"environmentId": "local", "cwd": "/NDLIVE/home-shadow/ws", "runtimeWorkspaceRoots": ["/NDLIVE/home-shadow/ws"]}], "extra": null, "sessionId": "01a29868-e6ba-7cc2-95cc-fbf05faa6ab
+H2 turn completed 'FIG'
+H2 rollouts {'sessions/2026/12/21/rollout-2026-12-21T19-42-21-01a29868-e6ba-7cc2-95cc-fbf05faa6ab8.jsonl': 57534} base rollouts {'sessions/2026/12/21/rollout-2026-12-21T19-42-21-01a29868-e6ba-7cc2-95cc-fbf05faa6ab8.jsonl': 46482}
+base file unchanged True
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-42-21-01a29868-e6ba-7cc2-95cc-fbf05faa6ab8.jsonl']

@@ -1,0 +1,11 @@
+"""Read the Codex gateway base_url and OPENAI_API_KEY (never printed)."""
+import json, os, tomllib
+
+def gateway():
+    home = os.path.expanduser("~")
+    with open(os.path.join(home, ".codex", "config.toml"), "rb") as f:
+        cfg = tomllib.load(f)
+    base = cfg["model_providers"]["codeg"]["base_url"].rstrip("/")
+    with open(os.path.join(home, ".codex", "auth.json")) as f:
+        key = json.load(f)["OPENAI_API_KEY"]
+    return base, key

@@ -32,6 +32,9 @@
 //!   (`haptics`).
 //! - `POST …/v1/theme` `{"dark"}` (`theme`): the system's bars follow the
 //!   page's theme.
+//! - `POST …/v1/keep-awake` `{"on"}` (`keep-awake`): the screen stays on (while
+//!   the page records). Answered once it is so; the app lets the screen go by
+//!   itself when the page is left or the app goes to the background.
 //! - `GET …/v1/insets` (`insets`): what the system's bars cover, in CSS
 //!   pixels, where the WebView gives no `env(safe-area-inset-*)`.
 //! - `GET …/v1/push` (`push`): `{"permission": "granted" | "denied" |
@@ -41,6 +44,9 @@
 //!   `{"error": <code>}` (`permission_denied`, `unsupported`, `no_token`,
 //!   `unreachable`, …). Only the switch: the keys and the phone's push
 //!   address never reach the page.
+//!
+//! `microphone` in `features` has no path of its own: this build may use the
+//! phone's microphone, so the page's `getUserMedia` works.
 //!
 //! [`events`]: super::events
 
@@ -356,6 +362,11 @@ struct ThemeRequest {
 }
 
 #[derive(Deserialize)]
+struct KeepAwakeRequest {
+    on: bool,
+}
+
+#[derive(Deserialize)]
 struct PushRequest {
     enabled: bool,
 }
@@ -455,6 +466,15 @@ pub(super) async fn handle(
             match read_json::<ThemeRequest>(req).await {
                 Ok(body) => {
                     hooks.set_theme(body.dark);
+                    no_content()
+                }
+                Err(refusal) => refusal,
+            }
+        }
+        (&Method::POST, "/__codeg_native/v1/keep-awake") if offers("keep-awake") => {
+            match read_json::<KeepAwakeRequest>(req).await {
+                Ok(body) => {
+                    hooks.keep_awake(body.on).await;
                     no_content()
                 }
                 Err(refusal) => refusal,

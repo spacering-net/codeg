@@ -40,6 +40,8 @@ fn main() -> ExitCode {
     // lifecycle (PID 1 in Docker). It spawns `codeg-server` without this
     // flag and relaunches it after an in-place upgrade. Never returns.
     if args.iter().any(|a| a == "--supervise") {
+        // Where the worker's database is: a failed upgrade gives it back.
+        pin_data_dir();
         // This mode never reaches init_server(); install a stderr-only
         // subscriber so the supervisor's diagnostics still reach Docker logs.
         let _log_guard = codeg_lib::logging::init::init_stderr_only();
@@ -74,37 +76,7 @@ fn main() -> ExitCode {
     codeg_lib::process::ensure_node_in_path();
     codeg_lib::process::ensure_user_npm_prefix_in_path();
 
-    // Resolve and pin `CODEG_DATA_DIR` before any threads exist.
-    //
-    // Two things matter here, both single-shot:
-    //
-    // 1. Absolutize: child processes (notably the credential helper
-    //    subprocess invoked by git from inside the user's repo) inherit
-    //    the env var and use it via `keyring_store::tokens_file_path` to
-    //    find `tokens.json`. A relative `CODEG_DATA_DIR=data` would
-    //    otherwise resolve against git's CWD, not the server's startup
-    //    CWD, and the helper would silently miss the token file even
-    //    though we found the database.
-    //
-    // 2. Fill in the default if unset, so every downstream resolver —
-    //    `paths::codeg_uploads_root`, `paths::codeg_pets_root`,
-    //    the credential subprocess — converges on the same root the
-    //    server itself chose for the database. Without this, a default
-    //    deployment (env var unset) puts the DB under
-    //    `dirs::data_dir()/codeg` but uploads under `~/.codeg/uploads`,
-    //    splitting the persistent surface across two filesystem roots
-    //    and silently breaking single-volume backups, container mounts,
-    //    and any `file://` URI in session history that points at an
-    //    upload.
-    //
-    // `std::env::set_var` is not thread-safe (unsafe in Rust edition
-    // 2024); doing this before the tokio runtime is built guarantees we
-    // are still single-threaded.
-    let resolved_data_dir = std::env::var("CODEG_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| default_data_dir());
-    let resolved_data_dir = codeg_lib::git_credential::absolutize(&resolved_data_dir);
-    std::env::set_var("CODEG_DATA_DIR", &resolved_data_dir);
+    let resolved_data_dir = pin_data_dir();
     // This process's `codeg-cli` discovery file, for everything it starts: a
     // CLI run from one of its terminals or agents connects back to THIS
     // runtime, not to whichever else shares the data directory. Overrides a
@@ -130,6 +102,10 @@ fn main() -> ExitCode {
     // abort. Hold the guard for the whole process so buffered file lines flush
     // on a graceful exit.
     let _log_guard = codeg_lib::logging::init::init_server();
+
+    // What the agents' CLIs would read from the environment in a terminal of
+    // this user. PATH stays the one this process was given.
+    codeg_base::login_shell::init_keep_path(&codeg_acp::sources::own::shell_names());
 
     // `CODEG_HOME` overrides `CODEG_DATA_DIR` for uploads/pets inside
     // `paths::codeg_*_root` (legacy `~/.codeg/` layout). If both are set
@@ -176,8 +152,10 @@ fn main() -> ExitCode {
     // Before anything opens the database (see `runtime_lock`): every server
     // shares the data directory, and waits while a `codeg-cli --standalone`
     // server has it — which itself takes it alone, or leaves untouched.
+    // First, whether anyone is there at all (used once the database is open).
+    let alone_since = codeg_lib::runtime_lock::alone_since(&resolved_data_dir);
     let exclusive = std::env::var(codeg_lib::runtime_lock::EXCLUSIVE_ENV).is_ok_and(|v| v == "1");
-    let _runtime_lock = match codeg_lib::runtime_lock::hold_for_server(&resolved_data_dir) {
+    let runtime_lock = match codeg_lib::runtime_lock::hold_for_server(&resolved_data_dir) {
         Ok(Some(lock)) => Some(lock),
         Ok(None) => {
             tracing::error!(
@@ -247,18 +225,29 @@ fn main() -> ExitCode {
         });
     }
 
+    // From here on the database may change. A start that fails, a panic
+    // included, puts it back if this version is on trial. It has the lock,
+    // which is held until the process ends.
+    let trial = codeg_lib::update::database::Trial::new(&resolved_data_dir, runtime_lock);
     // `main` returns the worker's exit code so `_log_guard` drops here — after
     // the runtime finishes — flushing any buffered file logs on a clean exit.
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("Failed to build tokio runtime")
-        .block_on(async_main(proxy_auth_config, exit))
+        .expect("Failed to build tokio runtime");
+    let code = runtime.block_on(async_main(proxy_auth_config, exit, alone_since));
+    // Ends what still uses the database, before the trial does.
+    drop(runtime);
+    if code == ExitCode::SUCCESS {
+        trial.passed();
+    }
+    code
 }
 
 async fn async_main(
     proxy_auth_config: Option<codeg_lib::web::proxy_auth::ProxyAuthConfig>,
     exit: ExitTrigger,
+    alone_since: Option<chrono::DateTime<chrono::Utc>>,
 ) -> ExitCode {
     // The personal agent's hooks into the ACP layer and the board.
     // Process-wide and stateless until the agent's host is built, so first,
@@ -327,6 +316,12 @@ async fn async_main(
     let db = codeg_lib::db::init_database(&data_dir, app_version)
         .await
         .expect("Failed to initialize database");
+    codeg_lib::native_cutover::run(&db.conn).await;
+    codeg_lib::source_conversion::run(&db.conn, &data_dir).await;
+    // Where each account keeps its history (mirrors lib.rs setup).
+    codeg_lib::commands::conversations::install_history_source(Arc::new(
+        codeg_lib::commands::history_transcript::StoredSegments::new(data_dir.clone()),
+    ));
 
     // Logging phase 2: override the default level from the persisted
     // `logging.level` now that the DB is open. Phase 3 (wiring the emitter)
@@ -427,7 +422,44 @@ async fn async_main(
             data_dir.clone(),
         )
     };
+    // Agent sign-in flows (task B8).
+    let sign_in = Arc::new(codeg_lib::agent_auth::SignInService::new(
+        codeg_lib::db::AppDatabase {
+            conn: db.conn.clone(),
+        },
+        data_dir.clone(),
+        terminal_manager.clone_ref(),
+        emitter.clone(),
+    ));
+    // Agent readiness (mirrors lib.rs setup): the compatibility manifest is
+    // read from its cache once and fetched again in the background; the
+    // first readiness pass runs in the background too.
+    let compat_manifest = codeg_lib::readiness::load_compat_manifest(&data_dir);
+    let runtime_store = codeg_lib::drivers::runtime::open_store(&data_dir);
+    let readiness = codeg_lib::readiness::ReadinessService::production(
+        &db,
+        &data_dir,
+        emitter.clone(),
+        terminal_manager.clone_ref(),
+        &compat_manifest,
+        runtime_store.clone(),
+    );
+    // The agents with a native driver run on it (mirrors lib.rs).
+    codeg_lib::drivers::startup::install(codeg_lib::drivers::startup::Startup {
+        db: &db,
+        data_dir: data_dir.clone(),
+        emitter: emitter.clone(),
+        store: runtime_store,
+        manifest: &compat_manifest,
+        readiness: &readiness,
+        sign_in: &sign_in,
+        manager: connection_manager.clone_ref(),
+    });
+    codeg_lib::readiness::start(&readiness, &compat_manifest, || {
+        codeg_lib::update::version::manifest_client().unwrap_or_default()
+    });
     let state = Arc::new(AppState {
+        voice: codeg_lib::voice::VoiceService::new(db.conn.clone(), emitter.clone()),
         db,
         connection_manager,
         terminal_manager,
@@ -459,6 +491,9 @@ async fn async_main(
         extensions,
         direct_pairing: codeg_lib::web::direct_pairing::DirectPairing::global().clone(),
         relay_runtime: std::sync::OnceLock::new(),
+        sign_in,
+        readiness,
+        compat_manifest,
     });
 
     // Broadcast every turn's end, so each client sees the conversation turn
@@ -467,6 +502,23 @@ async fn async_main(
         state.emitter.clone(),
         state.db.conn.clone(),
     );
+    // A switch to another agent that a crash cut off, before the turns it cut
+    // off (mirrors lib.rs setup).
+    codeg_lib::moves::recover_agent_switches(&state.db.conn, alone_since).await;
+    // What a crash left running, isn't (mirrors lib.rs setup).
+    codeg_lib::commands::conversations::repair_left_running(
+        &state.emitter,
+        &state.db.conn,
+        alone_since,
+    )
+    .await;
+    // What the run before says of it is read next (mirrors lib.rs setup).
+    codeg_acp::sources::after_restart::begin(
+        &state.connection_manager,
+        &state.db.conn,
+        alone_since,
+    )
+    .await;
     state
         .connection_manager
         .install_chat_channel(state.chat_channel_manager.clone_ref());
@@ -474,6 +526,11 @@ async fn async_main(
     // Logging phase 3: wire the emitter so the Logs viewer's live tail
     // (`logs://appended`) reaches WS clients.
     codeg_lib::logging::attach_event_emitter(state.emitter.clone());
+    // An upgrade by a version older than voice input leaves its engine out.
+    codeg_lib::update::speech::restore_in_background(
+        state.data_dir.clone(),
+        state.system_op_lock.clone(),
+    );
 
     // Apply persisted delegation settings (depth, enabled) before
     // the listener starts accepting so even the first companion request
@@ -717,7 +774,7 @@ async fn async_main(
 
     // Automation engine (mirrors lib.rs setup): manual + scheduled fires,
     // event-bus completion, reconcile, boot recovery. One per process.
-    if let Some(engine) = codeg_lib::automation::build_engine(
+    let automations = codeg_lib::automation::build_engine(
         codeg_lib::db::AppDatabase {
             conn: state.db.conn.clone(),
         },
@@ -725,8 +782,10 @@ async fn async_main(
         state.emitter.clone(),
         state.acp_event_bus.clone(),
         state.data_dir.clone(),
-    ) {
-        tokio::spawn(codeg_lib::automation::run_automation_engine(engine));
+    );
+    if let Some(engine) = &automations {
+        codeg_acp::sources::stops::install_owners(engine.clone());
+        tokio::spawn(codeg_lib::automation::run_automation_engine(engine.clone()));
     }
 
     // Headless `codeg-cli` runs (mirrors lib.rs setup): the policy backstop
@@ -734,9 +793,22 @@ async fn async_main(
     // its own socket (below), so a server that fails to start publishes none.
     state.cli_runs.spawn_background();
 
+    // The search over conversations (mirrors lib.rs setup).
+    tokio::spawn(codeg_lib::conversation_search::run(
+        codeg_lib::conversation_search::Indexer {
+            db: codeg_lib::db::AppDatabase {
+                conn: state.db.conn.clone(),
+            },
+            manager: state.connection_manager.clone_ref(),
+            emitter: state.emitter.clone(),
+            bus: state.acp_event_bus.clone(),
+            data_dir: state.data_dir.clone(),
+        },
+    ));
+
     // Work-task engine (mirrors lib.rs setup): manual pipeline, event-bus
     // settlement, merging git-truth recovery. One per process.
-    if let Some(engine) = codeg_lib::work_task::build_task_engine(
+    let tasks = codeg_lib::work_task::build_task_engine(
         codeg_lib::db::AppDatabase {
             conn: state.db.conn.clone(),
         },
@@ -744,8 +816,11 @@ async fn async_main(
         state.emitter.clone(),
         state.acp_event_bus.clone(),
         state.data_dir.clone(),
-    ) {
-        tokio::spawn(codeg_lib::work_task::run_task_engine(engine));
+    );
+    let mut assistants = None;
+    if let Some(engine) = &tasks {
+        codeg_acp::sources::stops::install_owners(engine.clone());
+        tokio::spawn(codeg_lib::work_task::run_task_engine(engine.clone()));
         // The personal agent (mirrors lib.rs setup): next to the task engine
         // whose tasks it dispatches.
         if let Some(host) = codeg_lib::personal_agent::host::build(
@@ -757,6 +832,7 @@ async fn async_main(
             state.acp_event_bus.clone(),
             state.data_dir.clone(),
         ) {
+            assistants = Some(host.clone());
             tokio::spawn(codeg_lib::personal_agent::host::run(host));
         }
         // Repository-panel auto-processing (mirrors lib.rs setup): only where
@@ -770,6 +846,21 @@ async fn async_main(
             tokio::spawn(codeg_lib::forge::auto::run(processor));
         }
     }
+
+    // Conversations that wait for their connection go on (mirrors lib.rs
+    // setup), once the work a restart interrupted is settled; then those the
+    // restart cut off, if the user wants that.
+    let connections = state.connection_manager.clone_ref();
+    tokio::spawn(async move {
+        if let Some(engine) = automations {
+            engine.booted().await;
+        }
+        if let Some(host) = assistants {
+            host.booted().await;
+        }
+        codeg_acp::sources::stops::start().await;
+        codeg_acp::sources::after_restart::start(&connections).await;
+    });
 
     // Config-sync uploader (mirrors lib.rs setup): sleeps a minute, then
     // compares the configuration's hash every interval and uploads only when
@@ -788,7 +879,13 @@ async fn async_main(
     }
 
     // The Codex model list refresher (mirrors lib.rs setup).
-    if let Some(scheduler) = codeg_lib::acp::codex_catalog_refresh::build(state.emitter.clone()) {
+    if let Some(scheduler) = codeg_lib::acp::codex_catalog_refresh::build(
+        state.emitter.clone(),
+        codeg_lib::db::AppDatabase {
+            conn: state.db.conn.clone(),
+        },
+        state.data_dir.clone(),
+    ) {
         tokio::spawn(codeg_lib::acp::codex_catalog_refresh::run(scheduler));
     }
 
@@ -1040,6 +1137,7 @@ async fn finish_server(state: &Arc<AppState>) {
     // Release any live office watch preview servers (kill_on_drop is the
     // backstop, but this frees their ports promptly).
     codeg_lib::office_watch::stop_all_office_watches();
+    state.voice.shut_down();
 }
 
 /// Whether whoever runs this server lets it share the screen it runs on with
@@ -1074,6 +1172,27 @@ fn has_desktop_session() -> bool {
 fn beside_the_desktop_app(exe: &std::path::Path) -> bool {
     exe.parent()
         .is_some_and(|dir| dir.join("codeg.exe").is_file())
+}
+
+/// Resolve `CODEG_DATA_DIR` and pin it for this process and everything it
+/// starts. Before any thread exists: `std::env::set_var` is not thread-safe.
+///
+/// - Absolute: child processes (notably the credential helper git starts from
+///   inside the user's repo) find `tokens.json` through it, and a relative
+///   path would resolve against their own working directory.
+/// - The default filled in: every resolver downstream
+///   (`paths::codeg_uploads_root`, `paths::codeg_pets_root`, the credential
+///   helper) lands on the root the database is in. Unset, uploads would go to
+///   `~/.codeg/uploads` and the database to `dirs::data_dir()/codeg`, which
+///   splits single-volume backups, container mounts and `file://` addresses
+///   in old conversations.
+fn pin_data_dir() -> PathBuf {
+    let data_dir = std::env::var("CODEG_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| default_data_dir());
+    let data_dir = codeg_lib::git_credential::absolutize(&data_dir);
+    std::env::set_var("CODEG_DATA_DIR", &data_dir);
+    data_dir
 }
 
 fn default_data_dir() -> PathBuf {

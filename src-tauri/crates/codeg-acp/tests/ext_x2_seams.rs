@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use codeg_acp::acp::account_moves;
 use codeg_acp::acp::connection::{ConnectionCommand, SteerOutcome};
 use codeg_acp::acp::error::AcpError;
 use codeg_acp::acp::ext_bridge::{self, ExtensionBridge};
@@ -25,8 +26,12 @@ use codeg_acp::acp::prompt_receipt::{PromptReceipt, PromptReceiptSink, ReceiptVi
 use codeg_acp::acp::types::{
     AcpEvent, EventEnvelope, PromptHandle, PromptInputBlock, PromptSendOutcome, UserMessageBlock,
 };
+use codeg_acp::db::service::agent_setting_service;
+use codeg_acp::db::service::conversation_source_service::{self, NextSource};
 use codeg_acp::db::{test_helpers, AppDatabase};
 use codeg_acp::models::agent::AgentType;
+use codeg_acp::sources::testing as sources;
+use codeg_acp::web::event_bridge::EventEmitter;
 use codeg_extension::gate::{ExpectedActivation, RevocationGate};
 use codeg_extension::hooks::{
     ExtensionText, Origin, PromptBeforeInput, PromptHookResult, PromptKind,
@@ -230,7 +235,7 @@ impl Conn {
 
     async fn events(&self) -> broadcast::Receiver<Arc<EventEnvelope>> {
         let state = self.mgr.get_state(&self.id).await.expect("registered");
-        let stream = state.read().await.event_stream();
+        let stream = state.read().await.in_process_stream();
         stream.subscribe()
     }
 
@@ -443,8 +448,9 @@ async fn admission_runs_before_any_state_change() {
             None,
             Some("optimistic-edit".into()),
             codeg_acp::acp::rewind::RewindTarget {
-                agent_message_id: "u1".into(),
+                item_id: "u1".into(),
                 text: "original".into(),
+                restore_files: false,
             },
         )
         .await
@@ -744,6 +750,62 @@ async fn admission_denied_send_returns_denied_and_changes_nothing() {
     assert_eq!(conn.conversation_id().await, None);
     assert!(!conn.turn_in_flight().await);
     assert!(drain_events(&mut events).is_empty());
+    revoke(h, &guard);
+}
+
+/// The message that takes its conversation to another agent is asked about for
+/// that agent, while the one before still has the conversation.
+#[tokio::test]
+async fn admission_for_another_agent_comes_before_the_one_in_use_ends() {
+    let (_serial, h) = setup().await;
+    let guard = publish(h, "acme.guard", "g1");
+    let mut conn = connection("x2-another-agent", true).await;
+    conn.send(vec![text("fix the build")], PromptSource::user())
+        .await
+        .expect("sent");
+    assert_eq!(last_input(h).agent, "claude_code");
+    assert_eq!(conn.prompts().len(), 1);
+    conn.set_turn(false).await;
+    let id = conn.conversation_id().await.expect("its conversation");
+
+    let dir = tempfile::tempdir().expect("a folder");
+    let codex = sources::own(&conn.db, AgentType::Codex).await;
+    let home = serde_json::json!({ "CODEX_HOME": dir.path().join("codex") }).to_string();
+    let db = &conn.db.conn;
+    agent_setting_service::update_preferences(db, AgentType::Codex, true, Some(home))
+        .await
+        .expect("its settings");
+    account_moves::install(
+        conn.mgr.clone_ref(),
+        db,
+        dir.path().to_path_buf(),
+        EventEmitter::Noop,
+    );
+    let next = NextSource::new(codex, None);
+    conversation_source_service::set_next(db, id, Some(&next))
+        .await
+        .expect("picked");
+
+    h.hooks
+        .on_prompt(prompt_denied(&guard, "no tickets for Codex"));
+    let mut events = conn.events().await;
+    let sent = conn
+        .send(vec![text("PROJ-1 secret")], PromptSource::user())
+        .await
+        .expect("answered");
+    let PromptSendOutcome::Denied(denial) = sent else {
+        panic!("expected a denial, got {sent:?}");
+    };
+    assert_eq!(denial.reason, "no tickets for Codex");
+    let asked = last_input(h);
+    assert_eq!((asked.agent.as_str(), asked.text.as_str()), ("codex", "PROJ-1 secret"));
+    // Nothing happened to the one it is with, and the pick is still there.
+    assert!(conn.prompts().is_empty());
+    assert!(!conn.turn_in_flight().await);
+    assert!(drain_events(&mut events).is_empty());
+    let row = conversation_source_service::get(&conn.db.conn, id).await;
+    let row = row.expect("read").expect("its row");
+    assert_eq!(conversation_source_service::next_of(&row), Some(next));
     revoke(h, &guard);
 }
 
@@ -1219,6 +1281,41 @@ async fn admission_handle_send_readmits_the_original_after_a_revocation() {
     revoke(h, &second);
 }
 
+/// A message that waited to go to another agent, and stays with this one.
+#[tokio::test]
+async fn admission_handle_send_asks_again_for_another_agent() {
+    let (_serial, h) = setup().await;
+    let by = publish(h, "acme.board", "b1");
+    h.hooks
+        .on_prompt(prompt_replaced(&by, "fix it (for Codex)"));
+    let mut conn = connection("x2-handle-agent", true).await;
+    let agent = |agent: AgentType| {
+        let mgr = Arc::clone(&conn.mgr);
+        async move {
+            let state = mgr.get_state("x2-handle-agent").await.expect("registered");
+            state.write().await.agent_type = agent;
+        }
+    };
+    conn.set_turn(true).await;
+    agent(AgentType::Codex).await;
+    let handle = rerouted_handle(
+        conn.send(vec![text("fix it")], PromptSource::user())
+            .await
+            .expect("answered"),
+    );
+    agent(AgentType::ClaudeCode).await;
+    conn.set_turn(false).await;
+
+    h.hooks.on_prompt(PromptHookResult::default());
+    let before = calls(h);
+    conn.send_handle(handle).await.expect("sent");
+    assert_eq!(calls(h), before + 1, "the original was admitted again");
+    let asked = last_input(h);
+    assert_eq!((asked.agent.as_str(), asked.text.as_str()), ("claude_code", "fix it"));
+    assert_eq!(conn.prompts()[0].blocks, vec![text("fix it")]);
+    revoke(h, &by);
+}
+
 #[tokio::test]
 async fn admission_refused_handle_send_hands_back_the_original() {
     let (_serial, h) = setup().await;
@@ -1614,8 +1711,9 @@ async fn admission_edited_resend_is_admitted_before_the_rewind() {
                 None,
                 Some("optimistic-edit".into()),
                 codeg_acp::acp::rewind::RewindTarget {
-                    agent_message_id: "u1".into(),
+                    item_id: "u1".into(),
                     text: "original".into(),
+                    restore_files: false,
                 },
             )
             .await

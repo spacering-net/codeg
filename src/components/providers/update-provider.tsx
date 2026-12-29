@@ -127,6 +127,9 @@ export interface UpdateContextValue {
   liveProgress: boolean
   runtime: string | undefined
   rollbackAvailable: boolean
+  /** The previous version is still there, but can't be rolled back to: this
+   * one changed the database, and it couldn't open it. */
+  rollbackBlocked: boolean
   /** What keeps this server from updating in place although it supports
    * doing so — an install directory it can't write, found by the same
    * preflight the update runs first (a `permission_denied` one rules out a
@@ -217,6 +220,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   const [liveProgress, setLiveProgress] = useState(false)
   const [runtime, setRuntime] = useState<string | undefined>(undefined)
   const [rollbackAvailable, setRollbackAvailable] = useState(false)
+  const [rollbackBlocked, setRollbackBlocked] = useState(false)
   const [selfUpdateBlocker, setSelfUpdateBlocker] =
     useState<AppCommandError | null>(null)
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null)
@@ -595,6 +599,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
               setLiveProgress(status.liveProgress ?? false)
               setRuntime(status.runtime)
               setRollbackAvailable(status.rollbackAvailable)
+              setRollbackBlocked(status.rollbackBlocked ?? false)
               setSelfUpdateBlocker(
                 extractAppCommandError(status.selfUpdateBlocker)
               )
@@ -990,6 +995,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       liveProgress,
       runtime,
       rollbackAvailable,
+      rollbackBlocked,
       selfUpdateBlocker,
       canInstallInPlace,
       dismissedVersion,
@@ -1018,6 +1024,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       liveProgress,
       runtime,
       rollbackAvailable,
+      rollbackBlocked,
       selfUpdateBlocker,
       canInstallInPlace,
       dismissedVersion,

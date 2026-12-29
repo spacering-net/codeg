@@ -10,8 +10,7 @@
  *   not failed.
  * - A failure is "recovered" when a later step of the same kind on the same
  *   target succeeded: the same command line, the same file, the same MCP tool
- *   with the same arguments. t3code judges a run by its last attempt; this is
- *   that rule, narrowed to "the same thing was retried".
+ *   with the same arguments.
  */
 
 import { buildBackgroundTaskRows } from "@/lib/background-task"

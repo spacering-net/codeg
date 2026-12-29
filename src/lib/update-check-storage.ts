@@ -17,6 +17,9 @@ import type { AppUpdateInfo } from "@/lib/updater"
  *   * which version the user waved away — so the status-bar badge stops
  *     nagging for that release but comes back for the next one.
  *
+ * The versions agents can be upgraded to are remembered the same way: those the
+ * status bar has shown, and those the user put off.
+ *
  * Keys are scoped per backend: a remote-desktop window is the same browser
  * origin as the local app but reports a *different* server's version, so an
  * unscoped cache would show one backend's answer in the other's window.
@@ -28,6 +31,8 @@ import type { AppUpdateInfo } from "@/lib/updater"
 const LAST_CHECK_KEY = "codeg.updateCheck.last"
 const DISMISSED_VERSION_KEY = "codeg.updateCheck.dismissedVersion"
 const ANNOUNCED_VERSION_KEY = "codeg.updateCheck.announcedVersion"
+const PUT_OFF_AGENTS_KEY = "codeg.updateCheck.putOffAgents"
+const ANNOUNCED_AGENTS_KEY = "codeg.updateCheck.announcedAgents"
 
 export interface CachedUpdateCheck {
   /** Epoch ms when the check completed. */
@@ -157,4 +162,57 @@ export function writeAnnouncedVersion(version: string): void {
   } catch {
     /* ignore */
   }
+}
+
+/** A version of each agent, by the agent's type. */
+export type AgentVersions = Readonly<Partial<Record<string, string>>>
+
+function readAgentVersions(key: string): AgentVersions {
+  if (typeof window === "undefined") return {}
+  try {
+    const raw = localStorage.getItem(scoped(key))
+    const parsed: unknown = raw ? JSON.parse(raw) : null
+    if (!parsed || typeof parsed !== "object") return {}
+    return Object.fromEntries(
+      Object.entries(parsed).filter(
+        ([, version]) => typeof version === "string"
+      )
+    )
+  } catch {
+    return {}
+  }
+}
+
+function writeAgentVersions(key: string, versions: AgentVersions): void {
+  if (typeof window === "undefined") return
+  try {
+    localStorage.setItem(scoped(key), JSON.stringify(versions))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** The key `writePutOffAgentUpdates` writes to, for `storage`-event listeners.
+ * Scoped for the same reason as {@link dismissedVersionStorageKey}. */
+export function putOffAgentUpdatesStorageKey(): string {
+  return scoped(PUT_OFF_AGENTS_KEY)
+}
+
+/** The version of each agent the user doesn't want to be asked about now. */
+export function readPutOffAgentUpdates(): AgentVersions {
+  return readAgentVersions(PUT_OFF_AGENTS_KEY)
+}
+
+export function writePutOffAgentUpdates(versions: AgentVersions): void {
+  writeAgentVersions(PUT_OFF_AGENTS_KEY, versions)
+}
+
+/** The version of each agent the status bar has shown as an upgrade, so its
+ * popover opens by itself once for each. */
+export function readAnnouncedAgentUpdates(): AgentVersions {
+  return readAgentVersions(ANNOUNCED_AGENTS_KEY)
+}
+
+export function writeAnnouncedAgentUpdates(versions: AgentVersions): void {
+  writeAgentVersions(ANNOUNCED_AGENTS_KEY, versions)
 }

@@ -1,28 +1,32 @@
 "use client"
 
-import { useState, useEffect, useRef, useCallback, useMemo } from "react"
-import { formatDistanceToNow } from "date-fns"
-import { enUS, zhCN, zhTW } from "date-fns/locale"
+import {
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  useMemo,
+  type ReactNode,
+} from "react"
 import { File, Folder } from "lucide-react"
-import { useLocale, useTranslations } from "next-intl"
+import { useTranslations } from "next-intl"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { useTabActions } from "@/contexts/tab-context"
-import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useWorkspaceActions } from "@/contexts/workspace-context"
-import { listAllConversations } from "@/lib/api"
-import type {
-  AgentType,
-  ConversationStatus,
-  DbConversationSummary,
-} from "@/lib/types"
+import type { ConversationSearchHit } from "@/lib/api/conversation-search"
 import { useFileTree, type FlatFileEntry } from "@/hooks/use-file-tree"
 import { rankFileMatches } from "@/lib/file-search-match"
-import { compareAgentType } from "@/lib/types"
+import {
+  excludeChatFolders,
+  formatFolderLabelWithAlias,
+} from "@/lib/folder-display"
+import { compareAgentType, type AgentType } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { AgentIcon } from "@/components/agent-icon"
-import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
+import { SearchHitRow } from "@/components/conversations/search/search-hit-row"
+import { useConversationSearch } from "@/components/conversations/search/use-conversation-search"
+import { useOpenSearchHit } from "@/components/conversations/search/use-open-search-hit"
 import {
   CommandDialog,
   CommandInput,
@@ -32,13 +36,46 @@ import {
   CommandItem,
 } from "@/components/ui/command"
 import { cn } from "@/lib/utils"
-import { formatConversationTitle } from "@/lib/conversation-title"
 
 type SearchTab = "conversations" | "files"
+
+/** The folders whose conversations are searched. */
+type SearchScope = "all" | "folder"
 
 interface SearchCommandDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+}
+
+/** One of a row of filters. Leaves the cursor in the search box. */
+function FilterChip({
+  selected,
+  onSelect,
+  className,
+  children,
+}: {
+  selected: boolean
+  onSelect: () => void
+  className?: string
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onSelect}
+      className={cn(
+        "flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs transition-colors",
+        selected
+          ? "bg-secondary text-secondary-foreground"
+          : "text-muted-foreground hover:text-foreground",
+        className
+      )}
+    >
+      {children}
+    </button>
+  )
 }
 
 export function SearchCommandDialog({
@@ -46,21 +83,21 @@ export function SearchCommandDialog({
   onOpenChange,
 }: SearchCommandDialogProps) {
   const t = useTranslations("Folder.search")
-  const locale = useLocale()
-  const dateFnsLocale =
-    locale === "zh-CN" ? zhCN : locale === "zh-TW" ? zhTW : enUS
-  const { activeFolder: folder, activeFolderId } = useActiveFolder()
+  const tList = useTranslations("ConversationSearch.list")
+  const { activeFolder: folder } = useActiveFolder()
   const allConversations = useAppWorkspaceStore((s) => s.conversations)
-  const folderId = activeFolderId ?? 0
-  const conversations = useMemo(
+  const allFolders = useAppWorkspaceStore((s) => s.allFolders)
+  const folderNames = useMemo(
     () =>
-      activeFolderId == null
-        ? []
-        : allConversations.filter((c) => c.folder_id === activeFolderId),
-    [allConversations, activeFolderId]
+      new Map(
+        excludeChatFolders(allFolders).map((f) => [
+          f.id,
+          formatFolderLabelWithAlias(f),
+        ])
+      ),
+    [allFolders]
   )
-  const { openTab } = useTabActions()
-  const { openConversations } = useWorkbenchRoute()
+  const openHit = useOpenSearchHit()
   const { openFilePreview } = useWorkspaceActions()
   const { revealInFileTree } = useAuxPanelContext()
 
@@ -74,10 +111,42 @@ export function SearchCommandDialog({
     inputRef.current?.focus()
   }, [])
   const [query, setQuery] = useState("")
+  // The search box's text as an IME composition began, while one goes on: the
+  // letters typed on the way to a Chinese or Japanese word are not a query.
+  const [beforeComposing, setBeforeComposing] = useState<string | null>(null)
+  const words = beforeComposing ?? query
+  const [scope, setScope] = useState<SearchScope>("all")
   const [agentFilter, setAgentFilter] = useState<AgentType | null>(null)
-  const [results, setResults] = useState<DbConversationSummary[]>([])
-  const [searching, setSearching] = useState(false)
-  const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined)
+
+  // A conversation without a folder has a hidden one of its own, which is no
+  // place to search in.
+  const scopeFolder = folder?.kind === "regular" ? folder : null
+  const scopeFolderId =
+    scope === "folder" && scopeFolder ? scopeFolder.id : null
+
+  // The agents that have conversations in the scope.
+  const availableAgents = useMemo(() => {
+    const agents = new Set<AgentType>()
+    for (const c of allConversations) {
+      if (scopeFolderId === null || c.folder_id === scopeFolderId) {
+        agents.add(c.agent_type)
+      }
+    }
+    return Array.from(agents).sort(compareAgentType)
+  }, [allConversations, scopeFolderId])
+  const offersAgents = availableAgents.length > 1
+  // One that the scope no longer offers would filter without being seen.
+  const agentType =
+    offersAgents && agentFilter && availableAgents.includes(agentFilter)
+      ? agentFilter
+      : null
+
+  const { hits, more, status, searching, failed } = useConversationSearch({
+    query: words,
+    folderIds: scopeFolderId === null ? null : [scopeFolderId],
+    agentType,
+    enabled: open && activeTab === "conversations" && beforeComposing === null,
+  })
 
   const folderPath = folder?.path ?? ""
 
@@ -92,53 +161,12 @@ export function SearchCommandDialog({
     query,
   })
 
-  // Compute which agent types exist in current folder
-  const availableAgents = Array.from(
-    new Set(conversations.map((c) => c.agent_type))
-  ).sort(compareAgentType)
-
   // The backend ranks the whole workspace before capping the response, so a
   // deeply nested match remains reachable without retaining the full index.
   const filteredFiles = useMemo(
     () => rankFileMatches(query, allFiles, 100),
     [allFiles, query]
   )
-
-  const doSearch = useCallback(
-    async (q: string, agent: AgentType | null) => {
-      if (!q.trim() && !agent) {
-        setResults([])
-        setSearching(false)
-        return
-      }
-      setSearching(true)
-      try {
-        const data = await listAllConversations({
-          folder_ids: folderId > 0 ? [folderId] : null,
-          search: q.trim() || null,
-          agent_type: agent,
-        })
-        setResults(data)
-      } catch {
-        setResults([])
-      } finally {
-        setSearching(false)
-      }
-    },
-    [folderId]
-  )
-
-  // Debounced search on query change (conversations tab only)
-  useEffect(() => {
-    if (activeTab !== "conversations") return
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-    debounceRef.current = setTimeout(() => {
-      doSearch(query, agentFilter)
-    }, 300)
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current)
-    }
-  }, [query, agentFilter, doSearch, activeTab])
 
   // Reset state when dialog closes. Kept in an effect because it also resets
   // the shared file-tree hook (`resetFileTree`), which is not this component's
@@ -147,8 +175,9 @@ export function SearchCommandDialog({
     if (!open) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on close alongside the file-tree hook reset
       setQuery("")
+      setBeforeComposing(null)
+      setScope("all")
       setAgentFilter(null)
-      setResults([])
       setActiveTab("conversations")
       // Like the full re-list this replaced, each opening searches files as
       // they are now, not a native snapshot left over from before it opened.
@@ -156,16 +185,12 @@ export function SearchCommandDialog({
     }
   }, [open, resetFileTree])
 
-  const handleSelectConversation = useCallback(
-    (conv: DbConversationSummary) => {
-      // Leave any workbench route (e.g. Automations) so the picked conversation
-      // isn't stranded behind the route overlay — covers re-selecting the
-      // already-active tab, which doesn't change activeTabId.
-      openConversations()
-      openTab(conv.folder_id, conv.id, conv.agent_type, true)
+  const handleSelectHit = useCallback(
+    (hit: ConversationSearchHit) => {
+      openHit(hit)
       onOpenChange(false)
     },
-    [openTab, onOpenChange, openConversations]
+    [openHit, onOpenChange]
   )
 
   const handleSelectFile = useCallback(
@@ -187,17 +212,21 @@ export function SearchCommandDialog({
 
   const placeholder =
     activeTab === "conversations" ? t("placeholder") : t("filePlaceholder")
+  // Files are always the current folder's.
+  const inFolder = activeTab === "files" || scopeFolderId !== null
 
   return (
     <CommandDialog
       title={
-        folder
+        folder && inFolder
           ? t("dialogTitleWithFolder", { name: folder.name })
           : t("dialogTitle")
       }
       open={open}
       onOpenChange={onOpenChange}
-      shouldFilter={activeTab === "conversations"}
+      // What both tabs list was matched already, and a conversation that has
+      // the words in a message doesn't have them in its row's value.
+      shouldFilter={false}
       // Not `autoFocus`: an input focused while mounting takes focus before
       // the focus trap starts listening, so the trap never records it and has
       // nothing to pull focus back to when the chat composer behind the dialog
@@ -208,8 +237,35 @@ export function SearchCommandDialog({
         inputRef.current?.focus()
       }}
     >
+      {/* Which folders' conversations are searched. `pr-12` clears the close
+          button, which is on the right in either direction. */}
+      {activeTab === "conversations" && scopeFolder && (
+        <div
+          role="group"
+          aria-label={tList("scope")}
+          className="flex items-center gap-1 border-b py-2 pr-12 pl-3"
+        >
+          <FilterChip
+            selected={scopeFolderId === null}
+            onSelect={() => setScope("all")}
+          >
+            {tList("allFolders")}
+          </FilterChip>
+          <FilterChip
+            selected={scopeFolderId !== null}
+            onSelect={() => setScope("folder")}
+            className="min-w-0 shrink"
+          >
+            <Folder className="size-3.5 shrink-0" />
+            <span className="truncate" dir="auto">
+              {formatFolderLabelWithAlias(scopeFolder)}
+            </span>
+          </FilterChip>
+        </div>
+      )}
+
       {/* Folder context header */}
-      {folder && (
+      {activeTab === "files" && folder && (
         <div className="flex items-center gap-2 border-b px-4 py-2.5">
           <Folder className="w-4 h-4 shrink-0 text-muted-foreground" />
           <span className="text-sm font-medium truncate">
@@ -257,43 +313,47 @@ export function SearchCommandDialog({
         placeholder={placeholder}
         value={query}
         onValueChange={setQuery}
+        onKeyDown={(event) => {
+          // The rows are still those of the words before: Enter is not for
+          // them.
+          if (event.key === "Enter" && activeTab === "conversations") {
+            if (searching) event.preventDefault()
+          }
+        }}
+        onCompositionStart={(event) =>
+          setBeforeComposing(event.currentTarget.value)
+        }
+        onCompositionEnd={(event) => {
+          // The composed word is in the box now, whether or not this engine
+          // follows up with a change event of its own.
+          setQuery(event.currentTarget.value)
+          setBeforeComposing(null)
+        }}
       />
 
       {/* Agent filter (conversations tab only). Wraps: one chip per agent type
-          present in the folder, each carrying a full name, so a workspace with
+          present in the scope, each carrying a full name, so a workspace with
           a dozen enabled agents runs past the dialog — which is
           `overflow-hidden`, so the tail chips were clipped away and simply
           could not be clicked. Wrapping keeps every filter reachable and lets
           the block grow by a row instead of hiding options. */}
-      {activeTab === "conversations" && availableAgents.length > 1 && (
+      {activeTab === "conversations" && offersAgents && (
         <div className="flex flex-wrap items-center gap-1 px-3 py-2 border-b">
-          <button
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setAgentFilter(null)}
-            className={cn(
-              "h-6 shrink-0 text-xs px-2 rounded-md transition-colors",
-              agentFilter === null
-                ? "bg-secondary text-secondary-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            )}
+          <FilterChip
+            selected={agentType === null}
+            onSelect={() => setAgentFilter(null)}
           >
             {t("allAgents")}
-          </button>
+          </FilterChip>
           {availableAgents.map((at) => (
-            <button
+            <FilterChip
               key={at}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setAgentFilter(at)}
-              className={cn(
-                "flex shrink-0 items-center gap-1.5 h-6 text-xs px-2 rounded-md transition-colors",
-                agentFilter === at
-                  ? "bg-secondary text-secondary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
+              selected={agentType === at}
+              onSelect={() => setAgentFilter(at)}
             >
               <AgentIcon agentType={at} className="w-3.5 h-3.5" />
               {getAgentLabel(at)}
-            </button>
+            </FilterChip>
           ))}
         </div>
       )}
@@ -303,39 +363,40 @@ export function SearchCommandDialog({
         {activeTab === "conversations" && (
           <>
             <CommandEmpty>
-              {searching
-                ? t("searching")
-                : !query.trim() && !agentFilter
-                  ? t("typeToSearch")
-                  : t("noResults")}
+              {!words.trim() && !agentType
+                ? t("typeToSearch")
+                : searching
+                  ? t("searching")
+                  : failed
+                    ? tList("failed")
+                    : t("noResults")}
             </CommandEmpty>
-            {results.length > 0 && (
+            {hits.length > 0 && (
               <CommandGroup>
-                {results.map((conv) => (
+                {hits.map((hit, index) => (
                   <CommandItem
-                    key={conv.id}
-                    value={`${conv.id}-${formatConversationTitle(conv.title)}`}
-                    onSelect={() => handleSelectConversation(conv)}
+                    key={hit.conversation.id}
+                    // By its place: cmdk keeps the value it has selected, and
+                    // a new list is to start at its first row, which Enter
+                    // opens, wherever the conversation selected before went.
+                    value={`hit-${index}`}
+                    onSelect={() => handleSelectHit(hit)}
                   >
-                    <ConversationStatusDot
-                      status={conv.status as ConversationStatus}
+                    <SearchHitRow
+                      hit={hit}
+                      query={words}
+                      folderName={
+                        folderNames.get(hit.conversation.folder_id) ?? null
+                      }
                     />
-                    <span className="flex-1 truncate">
-                      {formatConversationTitle(conv.title) ||
-                        t("untitledConversation")}
-                    </span>
-                    <span className="text-xs text-muted-foreground shrink-0">
-                      {getAgentLabel(conv.agent_type)}
-                    </span>
-                    <span className="text-xs text-muted-foreground shrink-0">
-                      {formatDistanceToNow(new Date(conv.created_at), {
-                        addSuffix: true,
-                        locale: dateFnsLocale,
-                      })}
-                    </span>
                   </CommandItem>
                 ))}
               </CommandGroup>
+            )}
+            {more && (
+              <p className="px-4 pt-1 pb-3 text-center text-xs text-muted-foreground">
+                {tList("more")}
+              </p>
             )}
           </>
         )}
@@ -374,6 +435,17 @@ export function SearchCommandDialog({
           </>
         )}
       </CommandList>
+
+      {/* What the list may be missing. */}
+      {activeTab === "conversations" && status && !status.enabled ? (
+        <p className="border-t px-4 py-2 text-xs text-muted-foreground">
+          {tList("titlesOnly")}
+        </p>
+      ) : activeTab === "conversations" && status?.building ? (
+        <p className="border-t px-4 py-2 text-xs text-muted-foreground tabular-nums">
+          {tList("building", { done: status.done, total: status.total })}
+        </p>
+      ) : null}
     </CommandDialog>
   )
 }

@@ -4,19 +4,16 @@ import { useEffect, useState } from "react"
 import { ShieldAlert, Terminal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { acpRespondPermission } from "@/lib/api"
-import { parsePermissionToolCall } from "@/lib/permission-request"
+import { toolCallSummary } from "@/lib/permission-request"
 import type { PetPermissionSummary } from "@/lib/pet/types"
 import type { AgentType } from "@/lib/types"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
-import { cn } from "@/lib/utils"
 
 interface PanelPermissionCardProps {
   connectionId: string
   permission: PetPermissionSummary
-  /**
-   * Which agent asked — only used to localise option labels an agent hardcodes
-   * in one language. Optional so a caller without it keeps verbatim rendering.
-   */
+  /** Which agent asked, for saying its words in the user's language; without
+   *  it they are shown as they came. */
   agentType?: AgentType | null
 }
 
@@ -33,10 +30,9 @@ export function PanelPermissionCard({
   agentType,
 }: PanelPermissionCardProps) {
   const [busy, setBusy] = useState(false)
-  const parsed = parsePermissionToolCall(permission.toolCall)
-  const options = useAgentVocabulary(agentType).permissionOptions(
-    permission.options
-  )
+  const parsed = toolCallSummary(permission.toolCall)
+  const vocabulary = useAgentVocabulary(agentType)
+  const options = vocabulary.permissionOptions(permission.options)
 
   const respond = (optionId: string) => {
     if (busy) return
@@ -71,11 +67,9 @@ export function PanelPermissionCard({
     <div className="mt-1 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
       <div className="flex items-center gap-1.5 text-xs font-medium">
         <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-        {/* Same precedence as PermissionDialog: description (≥0.63 meta)
-            over the raw command title — the command row below shows it, and
-            `parsePermissionToolCall` keeps a description that merely repeats
-            the command from taking the heading. */}
-        <span className="truncate">{parsed.description ?? parsed.title}</span>
+        <span className="truncate">
+          {parsed.title && vocabulary.permissionTitle(parsed.title)}
+        </span>
       </div>
 
       {parsed.command ? (
@@ -86,10 +80,6 @@ export function PanelPermissionCard({
       ) : changeSummary ? (
         <div className="mt-1 font-mono text-2xs text-muted-foreground">
           {changeSummary}
-        </div>
-      ) : parsed.contentText ? (
-        <div className="mt-1 line-clamp-2 text-2xs text-muted-foreground">
-          {parsed.contentText}
         </div>
       ) : null}
 
@@ -102,7 +92,7 @@ export function PanelPermissionCard({
               size="sm"
               variant={isReject ? "outline" : "default"}
               disabled={busy}
-              className={cn("h-6 px-2 text-2xs")}
+              className="h-auto min-h-6 max-w-full px-2 py-1 text-start text-2xs wrap-anywhere whitespace-pre-wrap"
               onClick={() => respond(opt.option_id)}
             >
               {opt.name}

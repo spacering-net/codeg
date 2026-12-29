@@ -1,0 +1,123 @@
+"""OpenCode's own server: `opencode serve --stdio`, driven over HTTP and its event stream."""
+import base64, http.client, json, os, shutil, subprocess, sys, threading, time, urllib.parse
+sys.path.insert(0, "/NDLIVE/tools")
+from live import *
+
+ROOT = LIVE + "/opencode"
+VERSION = os.environ.get("OC_VERSION", "2.6.7")
+PW = "sk-fake-opencode-server"
+
+
+def provider(url, api="openai-compatible/responses", models=("fake-1",), key="sk-fake-oc-1", variants=True):
+    return {"name": "Fake", "package": "@opencode/ai/providers/" + api, "settings": {"baseURL": url + "/v1", "apiKey": key},
+            "models": {m: {"name": m, "limit": {"context": 200000, "output": 32000},
+                           **({"capabilities": {"reasoning": {"supported": True, "effort": ["low", "medium", "high"]}}} if variants else {})} for m in models}}
+
+
+def home_for(name, cfg):
+    h = f"{ROOT}/homes/{name}"; shutil.rmtree(h, ignore_errors=True)
+    for d in (".config/opencode", ".local/share", ".local/state", ".cache"): os.makedirs(f"{h}/{d}")
+    json.dump(cfg, open(h + "/.config/opencode/opencode.json", "w"), indent=1); return h
+
+
+def env_for(h, extra=None):
+    return {"HOME": h, "PATH": f"{TOOLS}/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": LIVE + "/tmp/", "LANG": "en_US.UTF-8", "TERM": "xterm-256color", "SHELL": "/bin/zsh",
+            "XDG_CONFIG_HOME": h + "/.config", "XDG_DATA_HOME": h + "/.local/share", "XDG_STATE_HOME": h + "/.local/state", "XDG_CACHE_HOME": h + "/.cache",
+            "NO_PROXY": "127.0.0.1,localhost", "HTTPS_PROXY": "https://gateway.invalid", "HTTP_PROXY": "https://gateway.invalid",
+            "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1", **(extra or {})}
+
+
+class Server:
+    """argv other than the default: the user's own managed service (`serve --service`)."""
+    def __init__(self, rec, wire, home, ws, extra=None, args=("serve", "--stdio", "--port", "0"), events=True, version=None):
+        self.rec, self.wire, self.ws, self.home = rec, wire, ws, home; self.ev, self.cv = [], threading.Condition(); self.t0 = time.time()
+        self.p = subprocess.Popen([f"{ROOT}/bin/{version or VERSION}/opencode", *args], env=env_for(home, {"OPENCODE_PASSWORD": PW, **(extra or {})}), cwd=ws, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        atexit.register(lambda: self.p.poll() is None and os.killpg(self.p.pid, signal.SIGKILL))
+        threading.Thread(target=self._err, daemon=True).start(); self.ready = threading.Event(); self.url = None
+        threading.Thread(target=self._out, daemon=True).start()
+        if not self.ready.wait(30): raise TimeoutError("no ready line")
+        self.up = time.time() - self.t0
+        if events: threading.Thread(target=self._events, daemon=True).start(); self.wait(lambda e: e["type"] == "server.connected", 10)
+
+    def _err(self):
+        for raw in self.p.stderr: self.rec.write(self.wire, "stderr", raw.decode("utf-8", "replace").rstrip("\n"))
+
+    def _out(self):
+        for raw in self.p.stdout:
+            t = raw.decode("utf-8", "replace").strip()
+            try: m = json.loads(t)
+            except ValueError: m = t
+            self.rec.write(self.wire, "a2c", {"stdout": m})
+            if isinstance(m, dict) and m.get("url"): self.url = m["url"]; self.ready.set()
+
+    def _conn(self, timeout=30):
+        u = urllib.parse.urlparse(self.url); return http.client.HTTPConnection(u.hostname, u.port, timeout=timeout)
+
+    head = {"Authorization": "Basic " + base64.b64encode(f"opencode:{PW}".encode()).decode()}
+
+    def _events(self):
+        c = self._conn(120); c.request("GET", "/api/event", headers=self.head); r = c.getresponse(); buf = []
+        try:
+            for raw in r:
+                l = raw.decode().rstrip("\n").rstrip("\r")
+                if l.startswith("data:"): buf.append(l[5:].strip())
+                elif not l and buf:
+                    e = json.loads("\n".join(buf)); buf = []
+                    if e.get("type") != "server.heartbeat": self.rec.write(self.wire, "a2c", {"event": e})
+                    with self.cv: self.ev.append(e); self.cv.notify_all()
+        except (OSError, http.client.HTTPException, ValueError): pass
+        with self.cv: self.ev.append({"type": "closed"}); self.cv.notify_all()
+
+    def http(self, method, path, body=None, timeout=40, quiet=False):
+        c = self._conn(timeout); h = dict(self.head)
+        if body is not None: h["Content-Type"] = "application/json"
+        if not quiet: self.rec.write(self.wire, "c2a", {"request": f"{method} {path}", **({"body": body} if body is not None else {})})
+        c.request(method, path, json.dumps(body) if body is not None else None, h); r = c.getresponse(); raw = r.read()
+        try: out = json.loads(raw) if raw else None
+        except ValueError: out = raw.decode("utf-8", "replace")[:400]
+        if not quiet: self.rec.write(self.wire, "a2c", {"response": f"{method} {path}", "status": r.status, **({"body": out} if out is not None else {})})
+        return r.status, out
+
+    def wait(self, test, timeout=30, since=0):
+        end, i = time.time() + timeout, since
+        with self.cv:
+            while True:
+                while i < len(self.ev):
+                    if test(self.ev[i]): return self.ev[i]
+                    i += 1
+                left = end - time.time()
+                if left <= 0: return None
+                self.cv.wait(left)
+
+    def loc(self): return "location%5Bdirectory%5D=" + urllib.parse.quote(self.ws, safe="")
+
+    def session(self, model=None, **k):
+        s, b = self.http("POST", "/api/session", {"location": {"directory": self.ws}, **({"model": model} if model else {}), **k}); assert s == 200, (s, b); return b["data"]["id"]
+
+    def prompt(self, sid, text, timeout=30, wait=True, **k):
+        n = len(self.ev); s, b = self.http("POST", f"/api/session/{sid}/prompt", {"text": text, **k})
+        if not wait or s != 200: return s, b
+        e = self.wait(lambda e: e["type"] in ("session.execution.succeeded", "session.execution.failed", "session.execution.interrupted") and e["data"].get("sessionID") == sid, timeout, n)
+        return e["type"].split(".")[-1] if e else "TIMEOUT"
+
+    def close(self, kill=False):
+        if kill: os.killpg(self.p.pid, signal.SIGKILL); self.p.wait(); return -9
+        t = time.time()
+        try: self.p.stdin.close()
+        except OSError: pass
+        try: self.p.wait(8)
+        except subprocess.TimeoutExpired: os.killpg(self.p.pid, signal.SIGTERM); self.p.wait(5)
+        return self.p.returncode, round(time.time() - t, 2)
+
+
+class Case:
+    def __init__(self, name, cfg=None, **k):
+        self.out = f"{ROOT}/runs/{name}"; shutil.rmtree(self.out, ignore_errors=True); os.makedirs(self.out)
+        self.model, self.rec, self.ws = Model(self.out), Rec(self.out), f"{ROOT}/ws/{name}"; shutil.rmtree(self.ws, ignore_errors=True); project(self.ws)
+        self.home = home_for(name, cfg(self.model.url) if cfg else {"model": "gw/fake-1", "share": "disabled", "update": "disable", "providers": {"gw": provider(self.model.url)}})
+
+    def server(self, wire="wire.ndjson", **k): return Server(self.rec, wire, self.home, k.pop("ws", self.ws), **k)
+
+
+short = lambda o, n=500: json.dumps(o, ensure_ascii=False)[:n]
+mem = lambda pid: [(d.split("/")[-1], r // 1024) for _, _, r, d in tree(pid)]

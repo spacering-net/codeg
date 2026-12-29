@@ -19,12 +19,21 @@ fragment starts with `pair=` open the app: visiting the relay's page in a browse
 keeps working. A new region needs this file served there and a release of the app
 that lists the region.
 
+## Other domains, and Android
+
+The system opens an app only for domains named in the app when it was built, so
+a scanned code of any other relay (self-hosted, or a SpaceRing region under
+another domain) opens the relay's page in the browser. On a phone that page has
+an "Open in the Codeg app" button: it hands the pairing link over through
+`https://codeg.app/add`, which the app claims on iOS and Android.
+
 ## No assetlinks.json
 
 Android's App Links cannot match the fragment (before Android 15), so claiming
 the relay's subdomains would take every visit of the relay's page away from the
 browser. On Android the app claims only `https://codeg.app/add` (direct-access
-invitations, `sites/codeg-app`); relay pairing codes are scanned in the app.
+invitations, and the pairing links the relay's page hands over,
+`sites/codeg-app`).
 
 ## The push gateway
 

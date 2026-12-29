@@ -1,0 +1,41 @@
+{
+  "kind": "zcode",
+  "protocol": "native_zcode",
+  "command": "zcode",
+  "install": [{ "type": "vendor", "url": "https://zcode.z.ai" }],
+  "floor_version": "0.18.4",
+  "floor_app_version": "4.2.1",
+  "tested_version": "0.18.4",
+  "account_modes": [],
+  "sign_in": ["terminal"],
+  "login": { "args": ["login"], "remote_args": ["--no-browser"] },
+  "static_caps": {
+    "fork": "checkpoint",
+    "rewind": "files",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": true, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": false,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": true,
+    "out_of_turn_activity": true
+  },
+  "settings_sections": [
+    "sources",
+    "defaults",
+    "instructions",
+    "mcp",
+    "advanced"
+  ],
+  "permission_modes": [
+    ["build", "ask"],
+    ["yolo", "full"]
+  ]
+}

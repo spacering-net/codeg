@@ -7,7 +7,8 @@
 //! 1. **Into the running turn** — the native `_session/steering` push, where
 //!    the agent proves it ([`ConnectionManager::submit_feedback`] on a session
 //!    whose `native_steering_available` is set). Nothing is interrupted, and
-//!    an image rides along.
+//!    an image rides along. Not into one that waits for its usage limit: it
+//!    would lie there until the reset.
 //! 2. **As a new turn** — anywhere else. A running turn is stopped
 //!    ([`ConnectionManager::interrupt_turn`]) and the guidance goes out as the
 //!    next prompt on the same session, in the same generation, the moment that
@@ -247,7 +248,9 @@ impl TaskEngine {
         // The steer carries the whole draft only when there is more than the
         // text; a text-only one stays the plain note it has always been.
         // Longer than a steer may carry: it goes as a new turn, whole.
-        let steerable = text.chars().count() <= MAX_FEEDBACK_CHARS;
+        // Nor does a turn that waits for its connection take one.
+        let steerable =
+            text.chars().count() <= MAX_FEEDBACK_CHARS && !self.stop_rests(Some(&task)).await;
         let wire = (!attachments.is_empty()).then(|| {
             std::iter::once(PromptInputBlock::Text { text: text.clone() })
                 .chain(attachments.iter().cloned())

@@ -1,0 +1,11 @@
+{
+  "id": "seg0:err:1",
+  "turn_id": "turn-3",
+  "status": "failed",
+  "type": "error",
+  "failure": {
+    "class": "policy",
+    "message": "Session budget reached",
+    "native_code": "five_hour_line_reached"
+  }
+}

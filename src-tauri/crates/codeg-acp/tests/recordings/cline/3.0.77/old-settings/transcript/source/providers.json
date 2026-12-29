@@ -1,0 +1,46 @@
+{
+ "version": 1,
+ "lastUsedProvider": "codeg-7",
+ "modes": {},
+ "providers": {
+  "codeg-7": {
+   "settings": {
+    "provider": "codeg-7",
+    "apiKey": "sk-fake-in-file",
+    "model": "fake-1",
+    "protocol": "openai-chat",
+    "client": "openai-compatible",
+    "baseUrl": "https://gateway.invalid/v1"
+   },
+   "updatedAt": "2026-12-28T00:00:00.000Z",
+   "tokenSource": "manual"
+  },
+  "anthropic": {
+   "settings": {
+    "provider": "anthropic",
+    "apiKey": "sk-fake-users-old-key",
+    "model": "claude-x"
+   },
+   "updatedAt": "2026-12-28T04:55:27.153Z",
+   "tokenSource": "migration"
+  },
+  "openai-compatible": {
+   "settings": {
+    "provider": "openai-compatible",
+    "apiKey": "sk-fake-users-old-openai",
+    "model": "gpt-4o"
+   },
+   "updatedAt": "2026-12-28T04:55:27.153Z",
+   "tokenSource": "migration"
+  },
+  "openrouter": {
+   "settings": {
+    "provider": "openrouter",
+    "apiKey": "sk-fake-users-old-router",
+    "model": "anthropic/claude-sonnet-5.5"
+   },
+   "updatedAt": "2026-12-28T04:55:27.153Z",
+   "tokenSource": "migration"
+  }
+ }
+}

@@ -3,18 +3,27 @@
 //! token-usage report share. Split out of `commands::conversations` (which
 //! re-exports all of it) for the crate layering.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
+
+use chrono::{DateTime, Utc};
+use codeg_history::segments::{opening_seq, segment_label, SegmentAt, SegmentReader, Stretch};
+use codeg_protocol::agent::AgentInstanceId;
 
 use crate::acp::types::ToolApprovalInfo;
 use crate::app_error::AppCommandError;
+use crate::commands::token_usage::facts_from_turns;
 use crate::db::entities::conversation;
 use crate::db::error::DbError;
+use crate::db::service::conversation_service::ReadFrom;
+use crate::db::service::token_usage_service::TimeSpan;
 use crate::db::service::{
     agent_setting_service, conversation_service, folder_service, tool_approval_service,
 };
 use crate::models::*;
-use crate::parsers::codex::CodexText;
-use crate::parsers::{path_eq_for_matching, ParseError};
+use crate::parsers::{
+    compute_session_stats, path_eq_for_matching, AgentEnv, AgentParser, ParseError,
+};
 use crate::web::event_bridge::{
     emit_event, ConversationChange, EventEmitter, CONVERSATION_CHANGED_EVENT,
 };
@@ -105,7 +114,7 @@ fn build_historical_delegation_meta(child: &DbConversationSummary) -> serde_json
 /// get_delegation_status …`); other hosts return `{"task_id":"<id>"}` — both
 /// are covered by reading `task_id` followed by `=` or `:`. Mirrors the
 /// frontend's `parseDelegateTaskId` (`lib/delegation-card.ts`).
-fn parse_delegate_task_id(output: &str) -> Option<String> {
+pub fn parse_delegate_task_id(output: &str) -> Option<String> {
     let at = output.find("task_id")? + "task_id".len();
     let rest = output[at..].trim_start();
     // Closing quote of a JSON key, then the separator, then the value's quote.
@@ -176,7 +185,7 @@ fn find_task_id_in_value(value: &serde_json::Value, depth: u8) -> Option<String>
 /// scan `parse_delegate_task_id` already uses on this file's sibling path. A
 /// scan that guesses wrong is harmless — the id simply matches no child in
 /// `by_task_id` and nothing is injected.
-fn parse_resume_task_id(input: &str) -> Option<String> {
+pub fn parse_resume_task_id(input: &str) -> Option<String> {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(input) {
         if let Some(id) = find_task_id_in_value(&value, 0) {
             return Some(id);
@@ -358,41 +367,32 @@ fn inject_tool_approvals(turns: &mut [MessageTurn], approvals: &[ToolApprovalInf
     }
 }
 
-/// Core logic for loading a folder conversation with full OpenClaw fallback.
-/// Shared by both the Tauri command and the web handler.
-///
-/// Returns the detail plus the title parsed from the session file this call
-/// just read (`None` when no file matched). The live wrapper uses that title to
-/// backfill the DB row's title when the user hasn't locked it — reusing this
-/// already-happening per-turn parse rather than reading the file again.
-#[codeg_macros::boxed_async]
-pub async fn get_folder_conversation_core(
-    conn: &sea_orm::DatabaseConnection,
-    conversation_id: i32,
-) -> Result<(DbConversationDetail, Option<String>), AppCommandError> {
-    get_folder_conversation_with_text(conn, conversation_id, CodexText::Display).await
+/// Where to look for a conversation's session when its `external_id` matches
+/// no session in its agent's store: e.g. an ACP session UUID (OpenClaw,
+/// Cline) or a stale id after a `session/new` fallback overwrote the original
+/// (Gemini CLI). Those three kinds fall back to the session that ran in the
+/// conversation's folder and started closest to the row's creation, within
+/// 300 seconds. In a segment a move opened it is the one started there within
+/// 300 seconds of the move: one from before is another's, and of two that
+/// started since none can be told to be it. Shared by the conversation detail
+/// and the history transcript (`codeg_acp::commands::history_transcript`).
+#[derive(Debug, Clone)]
+pub struct SessionFallback {
+    folder_path: Option<String>,
+    created_at: DateTime<Utc>,
 }
 
-pub async fn get_folder_conversation_with_text(
-    conn: &sea_orm::DatabaseConnection,
-    conversation_id: i32,
-    text: CodexText,
-) -> Result<(DbConversationDetail, Option<String>), AppCommandError> {
-    let summary = conversation_service::get_by_id(conn, conversation_id)
-        .await
-        .map_err(AppCommandError::from)?;
-
-    let (mut turns, session_stats, resolved_ext_id, parsed_title, parsed_model, transcript_watermark) =
-        if let Some(ref ext_id) = summary.external_id {
-        let at = summary.agent_type;
-        let eid = ext_id.clone();
-        let db_created_at = summary.created_at;
-        // Prefer the recorded origin cwd (set when a removed task worktree's
-        // conversations were re-parented, or the user moved the conversation to
-        // another project) over the current folder's path — the
-        // session file still carries the ORIGINAL cwd, so matching on the new
-        // parent folder would never find it.
-        let folder_path_for_fallback = match summary.origin_cwd.clone() {
+impl SessionFallback {
+    /// The fallback of `summary`'s row. Prefers the recorded origin cwd (set
+    /// when a removed task worktree's conversations were re-parented, or the
+    /// user moved the conversation to another project) over the current
+    /// folder's path — the session file still carries the ORIGINAL cwd, so
+    /// matching on the new parent folder would never find it.
+    pub async fn for_summary(
+        conn: &sea_orm::DatabaseConnection,
+        summary: &DbConversationSummary,
+    ) -> Self {
+        let folder_path = match summary.origin_cwd.clone() {
             Some(cwd) => Some(cwd),
             None => folder_service::get_folder_by_id(conn, summary.folder_id)
                 .await
@@ -400,139 +400,278 @@ pub async fn get_folder_conversation_with_text(
                 .flatten()
                 .map(|f| f.path),
         };
-        // The session file is wherever the agent's launch environment put it:
-        // a `CLAUDE_CONFIG_DIR`/`CODEX_HOME`/… in its settings moves it out of
-        // the default directory codeg's own environment names.
-        let agent_env = agent_setting_service::load_agent_env(conn, at).await;
-        tokio::task::spawn_blocking(move || -> Result<_, AppCommandError> {
-            let parser = crate::parsers::build_agent_parser_with_text(at, &agent_env, text);
-            match parser.get_conversation(&eid) {
-                Ok(d) => {
-                    // Claude `/clear` (and similar on-disk id changes) make
-                    // the parser resolve a different uuid than we asked for.
-                    // Persist that so reopen/reconnect follow the live file.
-                    let resolved = (d.summary.id != eid).then(|| d.summary.id.clone());
-                    Ok((
-                        d.turns,
-                        d.session_stats,
-                        resolved,
-                        d.summary.title,
-                        d.summary.model,
-                        d.transcript_watermark,
-                    ))
-                }
-                Err(crate::parsers::ParseError::ConversationNotFound(_)) => {
-                    // The external_id may no longer match any local file —
-                    // e.g. an ACP session UUID (OpenClaw, Cline) or a stale
-                    // ID after session/new fallback overwrote the original
-                    // (Gemini CLI).  Fall back to matching by folder_path
-                    // and started_at from the parsed conversation list.
-                    if matches!(
-                        at,
-                        AgentType::OpenClaw | AgentType::Cline | AgentType::Gemini
-                    ) {
-                        if let Ok(all) = parser.list_conversations() {
-                            // Filter by folder_path first, then find the closest
-                            // started_at match within 300 seconds of db_created_at.
-                            let matched = all
-                                .into_iter()
-                                .filter(|c| {
-                                    c.folder_path
-                                        .as_ref()
-                                        .zip(folder_path_for_fallback.as_ref())
-                                        .is_some_and(|(a, b)| path_eq_for_matching(a, b))
-                                })
-                                .min_by_key(|c| {
-                                    (c.started_at - db_created_at).num_seconds().unsigned_abs()
-                                })
-                                .filter(|c| {
-                                    let diff =
-                                        (c.started_at - db_created_at).num_seconds().unsigned_abs();
-                                    diff < 300
-                                });
-                            if let Some(conv) = matched {
-                                let new_ext_id = conv.id.clone();
-                                if let Ok(d) = parser.get_conversation(&new_ext_id) {
-                                    return Ok((
-                                        d.turns,
-                                        d.session_stats,
-                                        Some(new_ext_id),
-                                        d.summary.title,
-                                        d.summary.model,
-                                        d.transcript_watermark,
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    Ok((vec![], None, None, None, None, None))
-                }
-                Err(e) => Err(parse_error_to_app_error(e)),
-            }
+        Self {
+            folder_path,
+            created_at: summary.created_at,
+        }
+    }
+
+    /// The session `parser`, of the agent `kind`, keeps the conversation's
+    /// current segment under, for the kinds that fall back (see the type
+    /// docs); `None` for every other kind or when nothing matches. `opened_at`:
+    /// when a move opened the segment. Blocking: it lists the agent's store.
+    pub fn find(
+        &self,
+        parser: &dyn AgentParser,
+        kind: AgentType,
+        opened_at: Option<DateTime<Utc>>,
+    ) -> Option<String> {
+        if !matches!(
+            kind,
+            AgentType::OpenClaw | AgentType::Cline | AgentType::Gemini
+        ) {
+            return None;
+        }
+        let all = parser.list_conversations().ok()?;
+        let here = all.into_iter().filter(|c| {
+            c.folder_path
+                .as_ref()
+                .zip(self.folder_path.as_ref())
+                .is_some_and(|(a, b)| path_eq_for_matching(a, b))
+        });
+        let Some(opened_at) = opened_at else {
+            return here
+                .min_by_key(|c| (c.started_at - self.created_at).num_seconds().unsigned_abs())
+                .filter(|c| (c.started_at - self.created_at).num_seconds().unsigned_abs() < 300)
+                .map(|c| c.id);
+        };
+        let window = opened_at..opened_at + chrono::Duration::seconds(300);
+        let mut since = here.filter(|c| window.contains(&c.started_at));
+        let found = since.next()?;
+        since.next().is_none().then_some(found.id)
+    }
+}
+
+/// The parse found `summary`'s session, in the segment the move `segment`
+/// opened (0: the original one), under another id than the row's (e.g. ACP
+/// UUID → parser branch ID, or a Claude `/clear` transcript rollover): update
+/// the database so future lookups are direct, and patch `summary` so the caller
+/// reconnects with the id that actually has the turns.
+///
+/// The summary keeps the id its row holds when that wasn't changed: another
+/// row can hold the found one (the rollover's own file imported as its own
+/// conversation), or the conversation went on elsewhere while it was read.
+/// Handing the caller an id the row does not hold is what sends the next prompt
+/// into the HOLDER's transcript while every event names this row (see
+/// `conversation_service::bind_external_id`).
+pub async fn adopt_resolved_external_id(
+    conn: &sea_orm::DatabaseConnection,
+    summary: &mut DbConversationSummary,
+    segment: i32,
+    new_ext_id: String,
+) {
+    let Some(read) = ReadFrom::new(summary, segment) else {
+        return;
+    };
+    match conversation_service::follow_session_id(conn, &read, &new_ext_id).await {
+        Ok(true) => summary.external_id = Some(new_ext_id),
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!(
+                target: "codeg_lib::commands::conversations",
+                conversation_id = summary.id,
+                to_session = %new_ext_id,
+                error = %e,
+                "[conversations] could not follow the session to its new id; \
+                 keeping the id this row holds"
+            );
+        }
+    }
+}
+
+/// One stretch of a conversation in one native session: it has one per move
+/// that opened a segment, and one before them (`codeg_history::segments`).
+#[derive(Debug, Clone)]
+pub struct HistorySegment {
+    /// `codeg_history::segments::segment_label`.
+    pub label: String,
+    /// The agent whose session it is.
+    pub kind: AgentType,
+    /// `None`: no session was started in it.
+    pub external_id: Option<String>,
+    /// The environment its store is found with; `None` when its account's
+    /// folder can't be resolved.
+    pub env: Option<AgentEnv>,
+    /// What of the session is its.
+    pub stretch: Stretch,
+    /// When a move opened it; `None` for the original one.
+    pub opened_at: Option<DateTime<Utc>>,
+    /// The one the conversation is in now, always the last.
+    pub is_current: bool,
+}
+
+impl HistorySegment {
+    /// Where it is read; `None` when that can't be told.
+    fn at(&self) -> Option<SegmentAt<'_>> {
+        Some(SegmentAt {
+            label: &self.label,
+            kind: self.kind,
+            env: self.env.as_ref()?,
+            external_id: self.external_id.as_deref()?,
+            stretch: &self.stretch,
+            is_current: self.is_current,
         })
+    }
+}
+
+/// A conversation's row and the segments of its history.
+pub struct ConversationSegments {
+    pub summary: DbConversationSummary,
+    pub segments: Vec<HistorySegment>,
+}
+
+impl ConversationSegments {
+    /// Only what the agent's current session holds, for a caller that looks a
+    /// turn up in that session or measures its context.
+    pub fn current_only(mut self) -> Self {
+        self.segments.retain(|segment| segment.is_current);
+        self
+    }
+}
+
+/// Where the segments of a conversation are kept. Resolving an account's
+/// folder is the agent runtime's (`codeg_acp::commands::history_transcript`),
+/// installed at startup by the desktop app and the server.
+#[async_trait::async_trait]
+pub trait HistorySegments: Send + Sync {
+    /// The conversation's row and the moves its segments come from, read in
+    /// one transaction ([`conversation_service::get_with_moves`]).
+    async fn of(
+        &self,
+        conn: &sea_orm::DatabaseConnection,
+        conversation_id: i32,
+    ) -> Result<ConversationSegments, AppCommandError>;
+}
+
+static HISTORY_SOURCE: OnceLock<Arc<dyn HistorySegments>> = OnceLock::new();
+
+/// Install the [`HistorySegments`]. Only the first install takes.
+pub fn install_history_source(source: Arc<dyn HistorySegments>) {
+    let _ = HISTORY_SOURCE.set(source);
+}
+
+/// The segments of `conversation_id`. Without an installed source, its current
+/// session alone, in its agent's own folder.
+#[codeg_macros::boxed_async]
+pub async fn conversation_segments(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+) -> Result<ConversationSegments, AppCommandError> {
+    if let Some(source) = HISTORY_SOURCE.get() {
+        return source.of(conn, conversation_id).await;
+    }
+    let summary = conversation_service::get_by_id(conn, conversation_id)
+        .await
+        .map_err(AppCommandError::from)?;
+    // The session file is wherever the agent's launch environment put it:
+    // a `CLAUDE_CONFIG_DIR`/`CODEX_HOME`/… in its settings moves it out of
+    // the default directory codeg's own environment names.
+    let env = agent_setting_service::load_agent_env(conn, summary.agent_type).await;
+    let segments = vec![HistorySegment {
+        label: segment_label(None),
+        kind: summary.agent_type,
+        external_id: summary.external_id.clone(),
+        env: Some(env),
+        stretch: Stretch::default(),
+        opened_at: None,
+        is_current: true,
+    }];
+    Ok(ConversationSegments { summary, segments })
+}
+
+/// A conversation as it was read from its agents' sessions.
+pub struct ReadConversation {
+    pub detail: DbConversationDetail,
+    /// The title its session names itself by, as long as the conversation is in
+    /// the first one: a later one is named after what it was handed over. The
+    /// live wrapper uses it to backfill the DB row's title when the user hasn't
+    /// locked it, reusing this already-happening parse rather than reading the
+    /// file again.
+    pub title: Option<String>,
+    /// The agent of each of `detail.turns`.
+    pub agents: Vec<AgentType>,
+    /// What the current session was read from, for a write of what it told;
+    /// `None` when it couldn't be read.
+    pub current: Option<ReadFrom>,
+    /// When the conversation was in the segments that couldn't be read.
+    pub unread: Vec<TimeSpan>,
+}
+
+/// Core logic for loading a folder conversation with full OpenClaw fallback.
+/// Shared by both the Tauri command and the web handler.
+///
+/// The whole conversation, every segment in order; see [`conversation_detail`]
+/// for how they are joined.
+#[codeg_macros::boxed_async]
+pub async fn read_conversation(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+) -> Result<ReadConversation, AppCommandError> {
+    let read = conversation_segments(conn, conversation_id).await?;
+    conversation_detail(conn, read).await
+}
+
+/// [`read_conversation`]'s detail and title.
+#[codeg_macros::boxed_async]
+pub async fn get_folder_conversation_core(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+) -> Result<(DbConversationDetail, Option<String>), AppCommandError> {
+    let read = read_conversation(conn, conversation_id).await?;
+    Ok((read.detail, read.title))
+}
+
+/// [`get_folder_conversation_core`] over the agent's current session only.
+#[codeg_macros::boxed_async]
+pub async fn get_current_session_conversation_core(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+) -> Result<(DbConversationDetail, Option<String>), AppCommandError> {
+    let read = conversation_segments(conn, conversation_id).await?;
+    let read = conversation_detail(conn, read.current_only()).await?;
+    Ok((read.detail, read.title))
+}
+
+/// `read`'s segments as one conversation: their turns in order and their usage
+/// added up, each segment with its own part of its session and no more; the
+/// model, the context window and the watermark are the current one's. A segment
+/// whose session can't be read leaves the detail `incomplete`; a current
+/// session that is there and doesn't parse fails the load.
+#[codeg_macros::boxed_async]
+pub async fn conversation_detail(
+    conn: &sea_orm::DatabaseConnection,
+    read: ConversationSegments,
+) -> Result<ReadConversation, AppCommandError> {
+    let ConversationSegments {
+        mut summary,
+        segments,
+    } = read;
+    let conversation_id = summary.id;
+    let fallback = SessionFallback::for_summary(conn, &summary).await;
+    let SegmentsRead {
+        mut turns,
+        agents,
+        session_stats,
+        agent_stats,
+        current,
+        resolved_external_id,
+        title,
+        model: parsed_model,
+        transcript_watermark,
+        unread,
+    } = tokio::task::spawn_blocking(move || read_segments(segments, &fallback))
         .await
         .map_err(|e| {
             AppCommandError::task_execution_failed(
                 "Failed to read conversation turns from session file",
             )
             .with_detail(e.to_string())
-        })??
-    } else {
-        (vec![], None, None, None, None, None)
-    };
+        })??;
 
-    // If we resolved a different external_id (e.g. ACP UUID → parser branch ID,
-    // or a Claude `/clear` transcript rollover), update the database so future
-    // lookups are direct. Also patch the summary this call returns so the
-    // caller reconnects with the id that actually has the turns.
-    //
-    // Gemini/Cline is an ALIAS normalization — both ids denote the same
-    // session — so it uses the narrow CAS rather than `bind_external_id`,
-    // whose history-split would manufacture a phantom conversation for the
-    // old spelling. Claude `/clear` is a real new transcript file of the
-    // SAME conversation; passing the outgoing id as `continues` advances
-    // in place instead of splitting a sidebar clone.
-    let mut summary = summary;
-    if let Some(new_ext_id) = resolved_ext_id {
-        if matches!(summary.agent_type, AgentType::ClaudeCode) {
-            let continues: Vec<String> = summary.external_id.iter().cloned().collect();
-            // Refused when another row already holds the successor — the
-            // rollover's own file can have been imported as its own
-            // conversation. The summary must then keep the id this row
-            // actually owns: handing the caller an id it does not hold is
-            // what sends the next prompt into the HOLDER's transcript while
-            // every event names this row (see `bind_external_id`).
-            match conversation_service::bind_external_id(
-                conn,
-                conversation_id,
-                &new_ext_id,
-                &continues,
-            )
-            .await
-            {
-                Ok(_) => summary.external_id = Some(new_ext_id),
-                Err(e) => {
-                    tracing::warn!(
-                        target: "codeg_lib::commands::conversations",
-                        conversation_id,
-                        to_session = %new_ext_id,
-                        error = %e,
-                        "[conversations] could not follow the transcript rollover; \
-                         keeping the id this row holds"
-                    );
-                }
-            }
-        } else {
-            let _ = conversation_service::renormalize_external_id_alias(
-                conn,
-                conversation_id,
-                summary.external_id.as_deref(),
-                new_ext_id.clone(),
-            )
-            .await;
-            summary.external_id = Some(new_ext_id);
-        }
+    if let (Some(segment), Some(new_ext_id)) = (current, resolved_external_id) {
+        adopt_resolved_external_id(conn, &mut summary, segment, new_ext_id).await;
     }
+    let current = current.and_then(|segment| ReadFrom::new(&summary, segment));
     summary.message_count = crate::parsers::message_turn_count(&turns);
     // The transcript is the richer source for the session's model. Codex is
     // the concrete case: an ACP-driven row is created before any
@@ -567,11 +706,20 @@ pub async fn get_folder_conversation_with_text(
         .unwrap_or_default();
     inject_tool_approvals(&mut turns, &approvals);
 
-    Ok((
-        DbConversationDetail {
+    let its_own = agents.iter().all(|agent| *agent == summary.agent_type);
+    let turn_agents = if its_own && agent_stats.is_empty() {
+        Vec::new()
+    } else {
+        agents.clone()
+    };
+
+    Ok(ReadConversation {
+        detail: DbConversationDetail {
             summary,
             turns,
             session_stats,
+            agent_stats,
+            turn_agents,
             transcript_watermark,
             in_flight_user_turn_id: None,
             turns_offset: None,
@@ -580,9 +728,277 @@ pub async fn get_folder_conversation_with_text(
             user_turns_before_offset: None,
             prefix_hash: None,
             uncovered_prefix_max_ts: None,
+            incomplete: !unread.is_empty(),
         },
-        parsed_title,
-    ))
+        title,
+        agents,
+        current,
+        unread,
+    })
+}
+
+/// What the segments of a conversation gave, joined ([`conversation_detail`]).
+#[derive(Default)]
+struct SegmentsRead {
+    turns: Vec<MessageTurn>,
+    /// The agent of each of `turns`.
+    agents: Vec<AgentType>,
+    session_stats: Option<SessionStats>,
+    /// `session_stats` by agent, once there have been several.
+    agent_stats: Vec<AgentSessionStats>,
+    /// The move that opened the current segment (0: the original one), when its
+    /// session was read.
+    current: Option<i32>,
+    /// The id the current session was found under, when it isn't the row's.
+    resolved_external_id: Option<String>,
+    title: Option<String>,
+    model: Option<String>,
+    transcript_watermark: Option<u64>,
+    /// When the segments that couldn't be read were the current one.
+    unread: Vec<TimeSpan>,
+}
+
+/// Blocking: it parses every segment's session.
+fn read_segments(
+    segments: Vec<HistorySegment>,
+    fallback: &SessionFallback,
+) -> Result<SegmentsRead, AppCommandError> {
+    let mut out = SegmentsRead::default();
+    let mut reader = SegmentReader::default();
+    let joined = segments.len() > 1;
+    let mut used_turns: HashSet<String> = HashSet::new();
+    for (index, segment) in segments.iter().enumerate() {
+        if segment.external_id.is_none() {
+            continue;
+        }
+        // The segments on its session, itself among them.
+        let on_session: Vec<&Stretch> = segments
+            .iter()
+            .filter(|on| on.kind == segment.kind && on.external_id == segment.external_id)
+            .map(|on| &on.stretch)
+            .collect();
+        let read = read_segment(&mut reader, segment, &on_session, joined, fallback)?;
+        let Some((mut detail, resolved)) = read else {
+            out.unread.push(TimeSpan {
+                from: segment.opened_at,
+                until: segments.get(index + 1).and_then(|next| next.opened_at),
+            });
+            continue;
+        };
+        if joined {
+            // An agent that numbers its turns starts over in a new session.
+            for turn in &mut detail.turns {
+                if used_turns.contains(&turn.id) {
+                    turn.id = format!("{}:{}", segment.label, turn.id);
+                }
+            }
+            used_turns.extend(
+                detail
+                    .turns
+                    .iter()
+                    .map(|turn| turn.id.clone())
+                    .filter(|id| !id.is_empty()),
+            );
+        }
+        if segment.is_current {
+            let opened_by = opening_seq(&segment.label);
+            out.current = Some(opened_by);
+            out.resolved_external_id = resolved;
+            out.title = detail.summary.title.filter(|_| opened_by == 0);
+            out.model = detail.summary.model;
+            out.transcript_watermark = detail.transcript_watermark;
+        } else if let Some(stats) = &mut detail.session_stats {
+            // The context window is the current session's.
+            stats.context_window_used_tokens = None;
+            stats.context_window_max_tokens = None;
+            stats.context_window_usage_percent = None;
+        }
+        // One without a turn to show may have used something all the same.
+        if !detail.turns.is_empty() || detail.session_stats.as_ref().is_some_and(has_usage) {
+            let used = &mut stats_of(&mut out.agent_stats, segment.kind).stats;
+            *used = add_stats(used.take(), detail.session_stats.clone());
+        }
+        out.session_stats = add_stats(out.session_stats.take(), detail.session_stats);
+        out.agents.extend(detail.turns.iter().map(|_| segment.kind));
+        out.turns.extend(detail.turns);
+    }
+    if out.agent_stats.len() == 1 {
+        out.agent_stats.clear();
+    }
+    Ok(out)
+}
+
+/// Whether `stats` count anything, beside the size of a context window.
+fn has_usage(stats: &SessionStats) -> bool {
+    stats.total_usage.is_some() || stats.total_tokens.is_some() || stats.total_duration_ms > 0
+}
+
+/// `agent`'s entry among `stats`, made when it is the first of it.
+fn stats_of(stats: &mut Vec<AgentSessionStats>, agent: AgentType) -> &mut AgentSessionStats {
+    let at = stats.iter().position(|of| of.agent_type == agent);
+    let at = at.unwrap_or_else(|| {
+        stats.push(AgentSessionStats {
+            agent_type: agent,
+            stats: None,
+        });
+        stats.len() - 1
+    });
+    &mut stats[at]
+}
+
+/// `segment`'s part of its session, which the segments with the stretches
+/// `on_session` are on, and the id that was found under when it isn't the
+/// segment's; `None` when it can't be read.
+fn read_segment(
+    reader: &mut SegmentReader,
+    segment: &HistorySegment,
+    on_session: &[&Stretch],
+    joined: bool,
+    fallback: &SessionFallback,
+) -> Result<Option<(ConversationDetail, Option<String>)>, AppCommandError> {
+    let Some(at) = segment.at() else {
+        return Ok(None);
+    };
+    let error = match own_detail(reader, at, on_session, joined) {
+        Ok(detail) => {
+            // Claude `/clear` (and similar on-disk id changes) make the parser
+            // resolve a different uuid than we asked for. Persist that so
+            // reopen/reconnect follow the live file.
+            let found = &detail.summary.id;
+            let resolved = (found != at.external_id).then(|| found.clone());
+            return Ok(Some((detail, resolved)));
+        }
+        Err(error) => error,
+    };
+    if segment.is_current {
+        if !matches!(error, ParseError::ConversationNotFound(_)) {
+            return Err(parse_error_to_app_error(error));
+        }
+        if let Some(found) = fallback.find(&*at.parser(), segment.kind, segment.opened_at) {
+            let at = SegmentAt {
+                external_id: &found,
+                ..at
+            };
+            if let Ok(detail) = own_detail(reader, at, on_session, joined) {
+                return Ok(Some((detail, Some(found))));
+            }
+        }
+    } else {
+        tracing::warn!(
+            target: "codeg_lib::commands::conversations",
+            segment = %segment.label,
+            session = %at.external_id,
+            %error,
+            "an earlier session of the conversation can't be read; its history is incomplete"
+        );
+    }
+    Ok(None)
+}
+
+/// What the segment has of its session: its own turns, and what they used. What
+/// the session only knows as a whole is put on its turns first, when the
+/// segment has but a part of it, or is `joined` to others: the usage on the last
+/// turn that any of the segments `on_session` shows, so that it counts once.
+/// That is the session's own counter as it is now, as for an imported session:
+/// what a terminal used after the conversation left it is in there too.
+fn own_detail(
+    reader: &mut SegmentReader,
+    at: SegmentAt<'_>,
+    on_session: &[&Stretch],
+    joined: bool,
+) -> Result<ConversationDetail, ParseError> {
+    let mut detail = reader.session(at)?;
+    let whole = at.stretch.is_whole();
+    if joined || !whole {
+        if let Some(total) = total_only(&detail) {
+            let shown = reader.shown(at, on_session, &detail.turns)?;
+            if let Some(last) = detail.turns[..shown].last_mut() {
+                last.usage = Some(total);
+            }
+        }
+        name_model(&mut detail.turns, detail.summary.model.as_deref());
+    }
+    if !whole {
+        let all = detail.turns.len();
+        detail.turns = reader.cut(at, detail.turns)?;
+        if detail.turns.len() < all {
+            detail.session_stats = own_stats(&detail.turns, detail.session_stats);
+        }
+    }
+    Ok(detail)
+}
+
+/// The stats of `turns`, a part of a session with `session`'s: the context
+/// window is of the whole session all the same.
+fn own_stats(turns: &[MessageTurn], session: Option<SessionStats>) -> Option<SessionStats> {
+    let own = compute_session_stats(turns);
+    let Some(session) = session else {
+        return own;
+    };
+    Some(SessionStats {
+        total_usage: own.as_ref().and_then(|own| own.total_usage.clone()),
+        total_tokens: own.as_ref().and_then(|own| own.total_tokens),
+        total_duration_ms: own.map_or(0, |own| own.total_duration_ms),
+        ..session
+    })
+}
+
+/// The usage of a session that knows it only as a whole (Hermes, or one turn
+/// cut off before the reply). It has to be on a turn: joined, those of the
+/// others hide a total (`token_usage::facts_from_detail`).
+fn total_only(session: &ConversationDetail) -> Option<TurnUsage> {
+    let stats = session.session_stats.as_ref()?;
+    facts_from_turns(&session.turns, &[], None)
+        .is_empty()
+        .then(|| stats.total_usage.clone())
+        .flatten()
+}
+
+/// Give the counted turns that name no model their own session's: joined, the
+/// conversation's model is the last session's.
+fn name_model(turns: &mut [MessageTurn], model: Option<&str>) {
+    let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
+        return;
+    };
+    for turn in turns {
+        let named = turn.model.as_deref().is_some_and(|m| !m.trim().is_empty());
+        if turn.usage.is_some() && !named {
+            turn.model = Some(model.to_string());
+        }
+    }
+}
+
+/// The usage of two segments, the context window being the later one's.
+fn add_stats(earlier: Option<SessionStats>, later: Option<SessionStats>) -> Option<SessionStats> {
+    let (earlier, later) = match (earlier, later) {
+        (Some(earlier), Some(later)) => (earlier, later),
+        (one, other) => return one.or(other),
+    };
+    let total_usage = match (earlier.total_usage, later.total_usage) {
+        (Some(a), Some(b)) => Some(TurnUsage {
+            input_tokens: a.input_tokens.saturating_add(b.input_tokens),
+            output_tokens: a.output_tokens.saturating_add(b.output_tokens),
+            cache_creation_input_tokens: a
+                .cache_creation_input_tokens
+                .saturating_add(b.cache_creation_input_tokens),
+            cache_read_input_tokens: a
+                .cache_read_input_tokens
+                .saturating_add(b.cache_read_input_tokens),
+        }),
+        (a, b) => a.or(b),
+    };
+    let total_tokens = match (earlier.total_tokens, later.total_tokens) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (a, b) => a.or(b),
+    };
+    Some(SessionStats {
+        total_usage,
+        total_tokens,
+        total_duration_ms: earlier
+            .total_duration_ms
+            .saturating_add(later.total_duration_ms),
+        ..later
+    })
 }
 
 /// Emit a `conversation://changed` Upsert for `conversation_id` so every
@@ -654,6 +1070,39 @@ pub fn install_turn_end_broadcast(emitter: EventEmitter, conn: sea_orm::Database
             emit_conversation_upsert(&emitter, &conn, conversation_id).await;
         });
     }));
+}
+
+/// At startup: settle the conversations a runtime that is gone left running
+/// ([`conversation_service::cancel_left_running`]) and tell clients of each.
+/// `alone_since` is what `runtime_lock::alone_since` answered; `None`: another
+/// runtime may be running them, and nothing is touched.
+#[codeg_macros::boxed_async]
+pub async fn repair_left_running(
+    emitter: &EventEmitter,
+    conn: &sea_orm::DatabaseConnection,
+    alone_since: Option<chrono::DateTime<chrono::Utc>>,
+) {
+    let Some(started) = alone_since else {
+        return;
+    };
+    match conversation_service::cancel_left_running(conn, started).await {
+        Ok(ids) => {
+            if !ids.is_empty() {
+                tracing::info!(
+                    target: "codeg_lib::commands::conversations",
+                    "[conversations] settled {} left running by a runtime that is gone",
+                    ids.len()
+                );
+            }
+            for id in ids {
+                emit_conversation_upsert(emitter, conn, id).await;
+            }
+        }
+        Err(e) => tracing::warn!(
+            target: "codeg_lib::commands::conversations",
+            "[conversations] what an earlier runtime left running was not settled: {e}"
+        ),
+    }
 }
 
 /// Broadcast the row [`conversation_service::bind_external_id`] created to
@@ -763,6 +1212,24 @@ pub async fn create_conversation_core_from(
     title: Option<String>,
     origin: Option<codeg_extension::hooks::Origin>,
 ) -> Result<i32, AppCommandError> {
+    create_conversation_core_on(conn, folder_id, agent_type, None, title, origin).await
+}
+
+/// [`create_conversation_core_from`] for a conversation whose connection runs
+/// on a known account: `agent_instance` (one of `agent_type`'s; `None` is the
+/// default one) is written in the same insert as the row, before any client
+/// is told of it. A later connect or first prompt only checks it. An account
+/// of another agent is refused before anything is written.
+#[codeg_macros::boxed_async]
+pub async fn create_conversation_core_on(
+    conn: &sea_orm::DatabaseConnection,
+    folder_id: i32,
+    agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
+    title: Option<String>,
+    origin: Option<codeg_extension::hooks::Origin>,
+) -> Result<i32, AppCommandError> {
+    ensure_instance_of(agent_type, agent_instance)?;
     let git_branch = if let Some(folder) = folder_service::get_folder_by_id(conn, folder_id)
         .await
         .map_err(AppCommandError::from)?
@@ -783,9 +1250,17 @@ pub async fn create_conversation_core_from(
     )
     .await;
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
-    let model = conversation_service::create(conn, folder_id, agent_type, title, git_branch)
-        .await
-        .map_err(AppCommandError::from)?;
+    let model = conversation_service::create_on_instance(
+        conn,
+        folder_id,
+        agent_type,
+        agent_instance,
+        title,
+        git_branch,
+        None,
+    )
+    .await
+    .map_err(AppCommandError::from)?;
     drop(ext_title);
     emit_conversation_created(model.id, origin);
     Ok(model.id)
@@ -820,16 +1295,33 @@ pub fn emit_conversation_created(
     }
 }
 
+/// Refuse `agent_instance` when it is not an account of `agent_type`: what a
+/// creator checks before it makes anything (a row, a chat's hidden folder).
+pub fn ensure_instance_of(
+    agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
+) -> Result<(), AppCommandError> {
+    if let Some(instance) = agent_instance.filter(|instance| instance.kind() != agent_type) {
+        return Err(AppCommandError::invalid_input(format!(
+            "{instance} is not an instance of {agent_type}"
+        )));
+    }
+    Ok(())
+}
+
 /// The conversation an IM chat channel starts for a task sent from a chat
 /// (`/new` and the like): [`conversation_service::create`] with the folder's
 /// recorded branch, titled through extensions' `conversation.create.before`
 /// and announced to them as `conversation.created` from
 /// [`Origin::ChatChannel`](codeg_extension::hooks::Origin::ChatChannel).
+/// Written on the account `agent_instance` its session starts on
+/// ([`conversation_service::create_on_instance`]).
 #[codeg_macros::boxed_async]
 pub async fn create_chat_channel_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
@@ -841,8 +1333,16 @@ pub async fn create_chat_channel_conversation_core(
     )
     .await;
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
-    let model =
-        conversation_service::create(conn, folder_id, agent_type, title, git_branch).await?;
+    let model = conversation_service::create_on_instance(
+        conn,
+        folder_id,
+        agent_type,
+        agent_instance,
+        title,
+        git_branch,
+        None,
+    )
+    .await?;
     drop(ext_title);
     emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::ChatChannel));
     Ok(model)
@@ -853,11 +1353,13 @@ pub async fn create_chat_channel_conversation_core(
 /// `conversation.create.before` and announced to them as
 /// `conversation.created` from
 /// [`Origin::Assistant`](codeg_extension::hooks::Origin::Assistant): each
-/// segment is a conversation of its own.
+/// segment is a conversation of its own. Written on the account
+/// `agent_instance` the assistant runs on.
 pub async fn create_personal_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
 ) -> Result<conversation::Model, DbError> {
     let ext_title = super::ext_workspace::new_conversation_title(
@@ -868,7 +1370,9 @@ pub async fn create_personal_conversation_core(
     )
     .await;
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
-    let model = conversation_service::create_personal(conn, folder_id, agent_type, title).await?;
+    let model =
+        conversation_service::create_personal(conn, folder_id, agent_type, agent_instance, title)
+            .await?;
     drop(ext_title);
     emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::Assistant));
     Ok(model)
@@ -876,14 +1380,18 @@ pub async fn create_personal_conversation_core(
 
 /// [`create_conversation_core`] for the conversation a check of a message
 /// ("is this right?") runs in: the row is created nested under
-/// `checked_conversation_id` (see [`conversation_service::create_check`]).
+/// `checked_conversation_id` (see [`conversation_service::create_check`]),
+/// on the account `agent_instance` its connection runs on (`None`: the
+/// default one), written in the insert.
 pub async fn create_check_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     checked_conversation_id: i32,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
 ) -> Result<conversation::Model, AppCommandError> {
+    ensure_instance_of(agent_type, agent_instance)?;
     let git_branch = match folder_service::get_folder_by_id(conn, folder_id)
         .await
         .map_err(AppCommandError::from)?
@@ -908,6 +1416,7 @@ pub async fn create_check_conversation_core(
         checked_conversation_id,
         folder_id,
         agent_type,
+        agent_instance,
         title,
         git_branch,
     )
@@ -960,32 +1469,54 @@ pub fn create_chat_dir_core(data_dir: &std::path::Path) -> Result<String, AppCom
 /// minting a second one — keeping the connection's cwd put across the lazy
 /// create. `None` mints a fresh dir (the send-before-dir-ready fallback).
 /// `create_dir_all` is idempotent, so re-ensuring an existing dir is harmless.
+///
+/// `agent_instance`: the account the conversation's connection runs on
+/// (`None`: the default one), written in the insert.
+///
+/// Note: this broadcasts nothing to clients (callers such as personal agent
+/// dispatch stamp additional metadata before broadcasting). Client-facing
+/// callers must broadcast `emit_folder_upsert` before `emit_conversation_upsert`
+/// (or use `commands::conversations::create_chat_conversation_and_broadcast_core`)
+/// so peer clients have the hidden chat folder in `allFolders` before the
+/// conversation arrives.
 #[codeg_macros::boxed_async]
 pub async fn create_chat_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     data_dir: &std::path::Path,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     existing_dir: Option<&str>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
-    create_chat_conversation_inner(conn, data_dir, agent_type, title, existing_dir, None).await
+    create_chat_conversation_inner(
+        conn,
+        data_dir,
+        agent_type,
+        agent_instance,
+        title,
+        existing_dir,
+        None,
+    )
+    .await
 }
 
 /// [`create_chat_conversation_core`] for the conversation a check of a
 /// message ("is this right?") of a chat runs in: its own hidden chat folder,
 /// the row nested under `checked_conversation_id` (see
-/// [`conversation_service::create_check`]).
+/// [`conversation_service::create_check`]), on the account `agent_instance`.
 pub async fn create_chat_check_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     data_dir: &std::path::Path,
     checked_conversation_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
     create_chat_conversation_inner(
         conn,
         data_dir,
         agent_type,
+        agent_instance,
         title,
         None,
         Some(checked_conversation_id),
@@ -997,10 +1528,13 @@ async fn create_chat_conversation_inner(
     conn: &sea_orm::DatabaseConnection,
     data_dir: &std::path::Path,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     existing_dir: Option<&str>,
     check_of: Option<i32>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
+    // An account of another agent makes nothing, not even the hidden folder.
+    ensure_instance_of(agent_type, agent_instance)?;
     // Extensions' `conversation.create.before` (plan §7.6), before anything
     // is made: a caller that goes away while the hook runs (a web request
     // dropped) leaves no hidden folder behind. No folder to show yet: the
@@ -1031,10 +1565,28 @@ async fn create_chat_conversation_inner(
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let created = match check_of {
         Some(checked) => {
-            conversation_service::create_check(conn, checked, folder.id, agent_type, title, None)
-                .await
+            conversation_service::create_check(
+                conn,
+                checked,
+                folder.id,
+                agent_type,
+                agent_instance,
+                title,
+                None,
+            )
+            .await
         }
-        None => conversation_service::create_chat(conn, folder.id, agent_type, title, None).await,
+        None => {
+            conversation_service::create_chat(
+                conn,
+                folder.id,
+                agent_type,
+                agent_instance,
+                title,
+                None,
+            )
+            .await
+        }
     };
     let model =
         match created {
@@ -1101,6 +1653,7 @@ pub fn parse_error_to_app_error(error: ParseError) -> AppCommandError {
 mod tests {
     use super::*;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
+    use codeg_protocol::agent::{AgentEvent, ItemId};
 
     /// Save `env_json` for `agent_type` the way the settings page does.
     async fn save_agent_env_json(
@@ -1118,14 +1671,11 @@ mod tests {
         )
         .await
         .expect("seed agent setting");
-        agent_setting_service::update(
+        agent_setting_service::update_preferences(
             &db.conn,
             agent_type,
-            agent_setting_service::AgentSettingsUpdate {
-                enabled: true,
-                env_json: Some(env_json.to_string()),
-                binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
-            },
+            true,
+            Some(env_json.to_string()),
         )
         .await
         .expect("save env_json");
@@ -1167,6 +1717,9 @@ mod tests {
             pinned_at: None,
             turn_ended_at: None,
             read_through_at: None,
+            cut_off_at: None,
+            turn_failed: false,
+            background_work: Vec::new(),
             parent_id: Some(1),
             parent_tool_use_id: Some(parent_tool_use_id.into()),
             delegation_call_id: Some("call-1".into()),
@@ -1175,6 +1728,7 @@ mod tests {
             source: None,
             assistant_name: None,
             bot_uid: None,
+            agent_instance: None,
             tag_ids: Vec::new(),
         }
     }
@@ -1207,6 +1761,203 @@ mod tests {
             completed_at: None,
         agent_message_id: None,
         }
+    }
+
+    /// `prompts` answered prompts of the Hermes session "h", which cost 30
+    /// tokens out: Hermes says so only of a session as a whole.
+    fn write_hermes_session(home: &std::path::Path, prompts: usize) {
+        let mut sql = r#"
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, model TEXT,
+                model_config TEXT, parent_session_id TEXT, started_at REAL, ended_at REAL,
+                end_reason TEXT, cwd TEXT, title TEXT, archived INTEGER DEFAULT 0,
+                input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+                cache_write_tokens INTEGER);
+            CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT,
+                role TEXT, content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT,
+                reasoning TEXT, reasoning_content TEXT, timestamp REAL, finish_reason TEXT,
+                active INTEGER DEFAULT 1);
+            INSERT INTO sessions (id, model, started_at, input_tokens, output_tokens)
+                VALUES ('h', 'hermes-5', 1780980974.0, 7, 30);
+            "#
+        .to_owned();
+        for prompt in 1..=prompts {
+            for (role, at) in [("user", 0), ("assistant", 1)] {
+                sql.push_str(&format!(
+                    "INSERT INTO messages (session_id, role, content, timestamp) \
+                     VALUES ('h', '{role}', '{role} {prompt}', {}.0);",
+                    1_780_980_974 + prompt * 10 + at
+                ));
+            }
+        }
+        let url = format!("sqlite:{}?mode=rwc", home.join("state.db").display());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+            .block_on(async {
+                use sea_orm::ConnectionTrait;
+
+                let conn = sea_orm::Database::connect(url).await.expect("a store");
+                conn.execute_unprepared(&sql).await.expect("the session");
+                conn.close().await.expect("close the store");
+            });
+    }
+
+    /// Whatever became of the session since the conversation left it, and
+    /// however many of the conversation's segments are on it.
+    #[test]
+    fn a_session_that_only_has_a_total_counts_it_once_on_a_turn_that_is_shown() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        write_hermes_session(home.path(), 3);
+        let dir = home.path().to_str().expect("UTF-8");
+        let env = AgentEnv::with_overrides(&[("HERMES_HOME", dir)]);
+        let events = crate::parsers::build_agent_parser(AgentType::Hermes, &env)
+            .read_events("h", "s0")
+            .expect("the items");
+        let items: Vec<ItemId> = events
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(items.len(), 6, "three prompts and their answers");
+        let (second, third) = (Some(&items[3]), Some(&items[5]));
+
+        // The usage of each turn, of segments between two items of the session.
+        let read = |segments: &[(Option<&ItemId>, Option<&ItemId>)]| {
+            let last = segments.len() - 1;
+            let segments = segments.iter().enumerate();
+            let segments = segments.map(|(index, (after, until))| HistorySegment {
+                label: segment_label((index > 0).then_some(index as i32)),
+                kind: AgentType::Hermes,
+                external_id: Some("h".into()),
+                env: Some(env.clone()),
+                stretch: Stretch {
+                    first_label: (index > 0).then(|| "s0".to_owned()),
+                    after: after.cloned(),
+                    until: until.cloned(),
+                },
+                opened_at: None,
+                is_current: index == last,
+            });
+            let fallback = SessionFallback {
+                folder_path: None,
+                created_at: Utc::now(),
+            };
+            let read = read_segments(segments.collect(), &fallback).expect("the segments");
+            let whole = read.session_stats.and_then(|stats| stats.total_usage);
+            assert_eq!(whole.map(|usage| usage.output_tokens), Some(30));
+            let output = |turn: &MessageTurn| turn.usage.as_ref().map(|usage| usage.output_tokens);
+            read.turns.iter().map(output).collect::<Vec<_>>()
+        };
+        // One more turn in a terminal since it was left.
+        assert_eq!(read(&[(None, second)]), [None, None, None, Some(30)]);
+        // The conversation came back to it: before the first message there,
+        // and since.
+        let answered = [None, None, None, None, None, Some(30)];
+        assert_eq!(read(&[(None, third), (third, None)]), answered);
+        assert_eq!(read(&[(None, second), (second, None)]), answered);
+    }
+
+    /// Codex names the model per session, not per turn.
+    #[test]
+    fn turns_keep_the_model_of_the_session_they_were_in() {
+        let mut turns = vec![tool_use_turn(None, "read"); 3];
+        turns[0].usage = Some(TurnUsage::default());
+        turns[1].usage = Some(TurnUsage::default());
+        turns[1].model = Some("named".into());
+        name_model(&mut turns, Some("of-the-session"));
+        let models: Vec<Option<&str>> = turns.iter().map(|turn| turn.model.as_deref()).collect();
+        assert_eq!(models, [Some("of-the-session"), Some("named"), None]);
+    }
+
+    /// What a part of a session used is its own; the window is the session's.
+    #[test]
+    fn a_part_of_a_session_counts_what_its_turns_used() {
+        let usage = |output_tokens| TurnUsage {
+            output_tokens,
+            ..TurnUsage::default()
+        };
+        let session = SessionStats {
+            total_usage: Some(usage(30)),
+            total_tokens: Some(30),
+            total_duration_ms: 9_000,
+            context_window_used_tokens: Some(500),
+            context_window_max_tokens: Some(1_000),
+            context_window_usage_percent: Some(50.0),
+        };
+        let mut turns = vec![tool_use_turn(None, "a"), tool_use_turn(None, "b")];
+        turns[1].usage = Some(usage(4));
+        turns[1].duration_ms = Some(1_000);
+
+        let own = own_stats(&turns, Some(session.clone())).expect("stats");
+        assert_eq!(own.total_usage, Some(usage(4)));
+        assert_eq!((own.total_tokens, own.total_duration_ms), (Some(4), 1_000));
+        assert_eq!(own.context_window_used_tokens, Some(500));
+
+        let none = own_stats(&[], Some(session)).expect("the window is still known");
+        assert_eq!((none.total_usage, none.total_tokens), (None, None));
+        assert_eq!(none.total_duration_ms, 0);
+        assert_eq!(none.context_window_max_tokens, Some(1_000));
+    }
+
+    /// An agent's store, as far as looking for a session goes.
+    struct Listed(Vec<ConversationSummary>);
+
+    impl AgentParser for Listed {
+        fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError> {
+            Ok(self.0.clone())
+        }
+
+        fn get_conversation(&self, id: &str) -> Result<ConversationDetail, ParseError> {
+            Err(ParseError::ConversationNotFound(id.to_owned()))
+        }
+    }
+
+    #[test]
+    fn a_missing_session_is_looked_for_where_the_segment_begins() {
+        let created_at = Utc::now() - chrono::Duration::hours(5);
+        let opened_at = created_at + chrono::Duration::hours(2);
+        let session = |id: &str, folder: &str, started_at: DateTime<Utc>| ConversationSummary {
+            id: id.to_owned(),
+            agent_type: AgentType::Gemini,
+            folder_path: Some(folder.to_owned()),
+            folder_name: None,
+            title: None,
+            started_at,
+            ended_at: None,
+            message_count: 1,
+            model: None,
+            git_branch: None,
+            parent_id: None,
+            parent_tool_use_id: None,
+            delegation_call_id: None,
+        };
+        let secs = chrono::Duration::seconds;
+        let fallback = SessionFallback {
+            folder_path: Some("/work/app".to_owned()),
+            created_at,
+        };
+        let mut store = Listed(vec![
+            session("first", "/work/app", created_at - secs(4)),
+            session("before-the-move", "/work/app", opened_at - secs(30)),
+            session("just-before", "/work/app", opened_at - chrono::Duration::milliseconds(500)),
+            session("elsewhere", "/work/other", opened_at + secs(1)),
+            session("opened", "/work/app", opened_at + secs(20)),
+            session("much-later", "/work/app", opened_at + secs(900)),
+        ]);
+        let gemini = AgentType::Gemini;
+        let found = |store: &Listed, at| fallback.find(store, gemini, at);
+        assert_eq!(found(&store, None).as_deref(), Some("first"));
+        assert_eq!(found(&store, Some(opened_at)).as_deref(), Some("opened"));
+        // Another agent's sessions are found by their id or not at all.
+        assert_eq!(fallback.find(&store, AgentType::Codex, None), None);
+
+        // Of two it could be, neither is taken.
+        let other = session("beside", "/work/app", opened_at + secs(60));
+        store.0.push(other);
+        assert_eq!(found(&store, Some(opened_at)), None);
     }
 
     fn first_block_meta(turn: &MessageTurn) -> Option<&serde_json::Value> {
@@ -1742,6 +2493,7 @@ mod tests {
             parent_tool_use_id: "tu-historical".into(),
             delegation_call_id: "call-historical".into(),
             assistant: None,
+            agent_instance: None,
         };
         conversation_service::create_with_delegation(
             &db.conn,
@@ -1781,6 +2533,171 @@ mod tests {
             .expect("read back");
         assert_eq!(summary.folder_id, folder_id);
         assert_eq!(summary.agent_type, AgentType::ClaudeCode);
+    }
+
+    /// The account a new conversation's connection runs on is in the row
+    /// from its insert; one of another agent is refused and writes nothing.
+    #[tokio::test]
+    async fn create_conversation_core_on_writes_the_account_with_the_row() {
+        use sea_orm::EntityTrait;
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-conv-on-instance").await;
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        let column = |id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                conversation::Entity::find_by_id(id)
+                    .one(&conn)
+                    .await
+                    .expect("read")
+                    .expect("row")
+                    .agent_instance
+            }
+        };
+
+        let on_work = create_conversation_core_on(
+            &db.conn,
+            folder_id,
+            AgentType::Codex,
+            Some(&work),
+            None,
+            None,
+        )
+        .await
+        .expect("create on work");
+        assert_eq!(column(on_work).await.as_deref(), Some("codex@work"));
+        let on_default =
+            create_conversation_core_on(&db.conn, folder_id, AgentType::Codex, None, None, None)
+                .await
+                .expect("create on default");
+        assert_eq!(column(on_default).await, None);
+
+        let refused = create_conversation_core_on(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some(&work),
+            None,
+            None,
+        )
+        .await
+        .expect_err("an account of another agent");
+        assert!(matches!(
+            refused.code,
+            crate::app_error::AppErrorCode::InvalidInput
+        ));
+        assert_eq!(
+            conversation::Entity::find()
+                .all(&db.conn)
+                .await
+                .expect("list")
+                .len(),
+            2
+        );
+    }
+
+    /// The creators an assistant's dispatch uses besides the plain one — a
+    /// check, a chat, a chat's check — write its account in the insert too,
+    /// so an extension prompting the row the moment it hears of it finds the
+    /// account there. One of another agent makes nothing, not even a chat's
+    /// hidden folder.
+    #[tokio::test]
+    async fn check_and_chat_conversations_are_written_with_their_account() {
+        use crate::db::entities::folder;
+        use sea_orm::EntityTrait;
+        let db = fresh_in_memory_db().await;
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let folder_id = seed_folder(&db, "/tmp/codeg-conv-check-on-instance").await;
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        let column = |id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                conversation::Entity::find_by_id(id)
+                    .one(&conn)
+                    .await
+                    .expect("read")
+                    .expect("row")
+                    .agent_instance
+            }
+        };
+        let main = create_conversation_core(&db.conn, folder_id, AgentType::Codex, None)
+            .await
+            .expect("main");
+
+        let check = create_check_conversation_core(
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::Codex,
+            Some(&work),
+            None,
+        )
+        .await
+        .expect("check");
+        assert_eq!(check.agent_instance.as_deref(), Some("codex@work"));
+        let chat = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            Some(&work),
+            None,
+            None,
+        )
+        .await
+        .expect("chat");
+        assert_eq!(column(chat.conversation_id).await.as_deref(), Some("codex@work"));
+        let chat_check = create_chat_check_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            main,
+            AgentType::Codex,
+            Some(&work),
+            None,
+        )
+        .await
+        .expect("chat check");
+        assert_eq!(
+            column(chat_check.conversation_id).await.as_deref(),
+            Some("codex@work")
+        );
+        let plain = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("plain chat");
+        assert_eq!(column(plain.conversation_id).await, None);
+
+        let folders = || {
+            let conn = db.conn.clone();
+            async move { folder::Entity::find().all(&conn).await.expect("folders").len() }
+        };
+        let before = folders().await;
+        assert!(create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::ClaudeCode,
+            Some(&work),
+            None,
+            None,
+        )
+        .await
+        .is_err());
+        assert!(create_check_conversation_core(
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some(&work),
+            None,
+        )
+        .await
+        .is_err());
+        assert_eq!(folders().await, before);
     }
 
     #[tokio::test]
@@ -1855,6 +2772,7 @@ mod tests {
             &db.conn,
             data_dir.path(),
             AgentType::ClaudeCode,
+            None,
             None,
             Some(prepared.as_str()),
         )
@@ -2007,6 +2925,7 @@ mod tests {
                 parent_tool_use_id: "tu-1".into(),
                 delegation_call_id: "call-1".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -2028,6 +2947,67 @@ mod tests {
             p["summary"]["child_count"], 0,
             "leaf child carries child_count 0"
         );
+    }
+
+    /// A conversation a killed runtime left running an hour ago.
+    async fn left_running(db: &crate::db::AppDatabase) -> i32 {
+        use sea_orm::{ActiveModelTrait, Set};
+        let folder_id = seed_folder(db, "/tmp/codeg-boot-repair").await;
+        let id = create_conversation_core(&db.conn, folder_id, AgentType::Codex, None)
+            .await
+            .expect("create");
+        conversation::ActiveModel {
+            id: Set(id),
+            updated_at: Set(chrono::Utc::now() - chrono::Duration::hours(1)),
+            ..Default::default()
+        }
+        .update(&db.conn)
+        .await
+        .expect("an hour ago");
+        id
+    }
+
+    #[tokio::test]
+    async fn boot_repairs_rows_left_running() {
+        let db = fresh_in_memory_db().await;
+        let id = left_running(&db).await;
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let (broadcaster, emitter) = sync_test_emitter();
+        let mut rx = broadcaster.subscribe();
+
+        let alone = crate::runtime_lock::alone_since(data_dir.path());
+        repair_left_running(&emitter, &db.conn, alone).await;
+
+        let row = conversation_service::get_by_id(&db.conn, id)
+            .await
+            .expect("row");
+        assert_eq!(row.status, "cancelled");
+        let told = rx.try_recv().expect("clients are told");
+        assert_eq!(told.channel, CONVERSATION_CHANGED_EVENT);
+        assert_eq!(told.payload["summary"]["id"], id);
+        assert_eq!(told.payload["summary"]["status"], "cancelled");
+        assert!(told.payload["summary"]["cut_off_at"].is_string());
+    }
+
+    #[tokio::test]
+    async fn a_live_runtime_prevents_the_repair() {
+        let db = fresh_in_memory_db().await;
+        let id = left_running(&db).await;
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let _alive = crate::runtime_lock::try_shared(data_dir.path())
+            .expect("lock")
+            .expect("another runtime");
+        let (broadcaster, emitter) = sync_test_emitter();
+        let mut rx = broadcaster.subscribe();
+
+        let alone = crate::runtime_lock::alone_since(data_dir.path());
+        repair_left_running(&emitter, &db.conn, alone).await;
+
+        let row = conversation_service::get_by_id(&db.conn, id)
+            .await
+            .expect("row");
+        assert_eq!(row.status, "in_progress");
+        assert!(rx.try_recv().is_err(), "nothing to tell");
     }
 
     /// Every upsert also reports extensions' `conversation.changed` (stream
@@ -2075,10 +3055,16 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let data_dir = tempfile::tempdir().expect("tempdir");
-        let created =
-            create_chat_conversation_core(&db.conn, data_dir.path(), AgentType::Codex, None, None)
-                .await
-                .expect("create chat conversation");
+        let created = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("create chat conversation");
         let (broadcaster, emitter) = sync_test_emitter();
         let mut rx = broadcaster.subscribe();
         let (recorder, _guard) = capture::record();
@@ -2130,6 +3116,7 @@ mod tests {
             &db.conn,
             folder_id,
             AgentType::ClaudeCode,
+            None,
             Some("fix the build".into()),
             Some("main".into()),
         )
@@ -2141,6 +3128,7 @@ mod tests {
             &db.conn,
             folder_id,
             AgentType::Codex,
+            None,
             Some("Personal agent · 1".into()),
         )
         .await
@@ -2283,6 +3271,7 @@ mod tests {
             &db.conn,
             folder_id,
             AgentType::ClaudeCode,
+            None,
             Some("fix the build".into()),
             Some("main".into()),
         )
@@ -2314,6 +3303,7 @@ mod tests {
             &db.conn,
             folder_id,
             AgentType::Codex,
+            None,
             Some("Personal agent · 1".into()),
         )
         .await
@@ -2357,6 +3347,7 @@ mod tests {
             checked,
             folder_id,
             AgentType::Codex,
+            None,
             Some("check".into()),
         )
         .await
@@ -2383,6 +3374,7 @@ mod tests {
             &db.conn,
             data_dir.path(),
             AgentType::ClaudeCode,
+            None,
             Some("hello".into()),
             None,
         )
@@ -2408,6 +3400,7 @@ mod tests {
             &db.conn,
             data_dir.path(),
             AgentType::ClaudeCode,
+            None,
             Some("chat".into()),
             None,
         )
@@ -2420,6 +3413,7 @@ mod tests {
             data_dir.path(),
             chat.conversation_id,
             AgentType::Codex,
+            None,
             Some("check".into()),
         )
         .await
@@ -2468,6 +3462,7 @@ mod tests {
                 &db.conn,
                 folder_id,
                 AgentType::ClaudeCode,
+                None,
                 Some("channel".into()),
                 None,
             )
@@ -2478,6 +3473,7 @@ mod tests {
                 &db.conn,
                 folder_id,
                 AgentType::ClaudeCode,
+                None,
                 Some("segment".into()),
             )
             .await
@@ -2488,6 +3484,7 @@ mod tests {
                 button,
                 folder_id,
                 AgentType::ClaudeCode,
+                None,
                 Some("check".into()),
             )
             .await
@@ -2497,6 +3494,7 @@ mod tests {
                 &db.conn,
                 data_dir.path(),
                 AgentType::ClaudeCode,
+                None,
                 Some("chat".into()),
                 None,
             )
@@ -2511,6 +3509,7 @@ mod tests {
                 data_dir.path(),
                 chat.conversation_id,
                 AgentType::ClaudeCode,
+                None,
                 Some("chat check".into()),
             )
             .await

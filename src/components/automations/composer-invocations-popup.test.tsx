@@ -20,6 +20,7 @@ import {
   ComposerInvocationsPopup,
   type ComposerInvocations,
 } from "./composer-invocations"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 function invocations(
   overrides: Partial<ComposerInvocations> = {}
@@ -63,6 +64,9 @@ describe("ComposerInvocationsPopup", () => {
     // Rendering inside the chrome is what the clipping ancestor could cut off.
     expect(chrome.contains(row)).toBe(false)
     expect(document.body.contains(row)).toBe(true)
+    // It is a menu to a theme, its first row the one the arrow keys are on.
+    expect(decorPartOf(row, "menu")).not.toBeNull()
+    expect(decorPartOf(row, "menuItem", "active")).not.toBeNull()
   })
 
   it("positions against the viewport and keeps its own pointer events", () => {

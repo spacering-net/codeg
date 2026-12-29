@@ -157,6 +157,14 @@ describe("buildSessionSettings — order", () => {
     expect(mode.currentLabel).toBe("YOLO")
     expect(mode.summary).toBe("YOLO")
   })
+
+  it("offers the modes, and shows none, where nobody has named one", () => {
+    const [setting] = build([], [{ id: "yolo", name: "YOLO" }], "")
+    const mode = choice(setting)
+    expect(mode.target).toEqual({ type: "mode" })
+    expect(mode.currentLabel).toBe("")
+    expect(mode.summary).toBeFalsy()
+  })
 })
 
 describe("buildSessionSettings — summary", () => {
@@ -397,6 +405,22 @@ it("shows a filtered current model without offering it again", () => {
       group.options.map((option) => option.value)
     )
   ).toEqual(["relay/allowed"])
+})
+
+it("passes on why an option can't be changed now", () => {
+  const settings = buildSessionSettings({
+    configOptions: [
+      { ...select("model", "Model", "model", "a", ["a"]), lock: "after_turn" },
+      { ...boolean("fast", "Fast", true), lock: "other" },
+      select("effort", "Effort", "thought_level", "low", ["low"]),
+    ],
+    modes: [],
+    currentModeId: null,
+    modeTitle: "Mode",
+  })
+  expect(
+    Object.fromEntries(settings.map((setting) => [setting.title, setting.lock]))
+  ).toEqual({ Model: "after_turn", Fast: "other", Effort: undefined })
 })
 
 describe("buildSessionSettings — model effort ranges", () => {

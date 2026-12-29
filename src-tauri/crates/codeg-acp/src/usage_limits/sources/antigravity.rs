@@ -1,11 +1,9 @@
-//! Antigravity's Google quota from `agy usage --json` (1.5.22+; t3code
-//! `antigravityUsageLimits.ts`, paseo `antigravity-provider`, orca
-//! `antigravity-usage-command.ts`), run with the launch's own environment so
-//! it reads the sign-in `agy acp --login` stored (verified on 1.5.25: the same
-//! CLI tree, no copied token needed).
+//! Antigravity's Google quota from `agy usage --json` (1.5.22+), run with the
+//! launch's own environment so it reads the sign-in `agy acp --login` stored
+//! (verified on 1.5.25: the same CLI tree, no copied token needed).
 //!
 //! Manual only: every call refreshes the quota on Google's side, and Google's
-//! CLI maintainers ask callers to run it only when the user asks (paseo).
+//! CLI maintainers ask callers to run it only when the user asks.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -163,7 +161,7 @@ pub fn parse_output(stdout: &str) -> Result<UsageFigures, Failure> {
             .and_then(Value::as_str)
             .unwrap_or("agy usage did not succeed")
             .to_string();
-        // A key sign-in has no subscription quota (paseo).
+        // A key sign-in has no subscription quota.
         let lower = message.to_ascii_lowercase();
         if lower.contains("gemini_api_key")
             || lower.contains("api key")

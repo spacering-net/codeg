@@ -37,7 +37,17 @@ impl Hooks {
 fn features() -> Vec<&'static str> {
     let mut features = vec!["reconnect", "open-external"];
     if cfg!(mobile) {
-        features.extend(["share-file", "save-file", "haptics", "theme", "push"]);
+        features.extend([
+            "share-file",
+            "save-file",
+            "haptics",
+            "theme",
+            "push",
+            // Declared to the system by this build (`Info.ios.plist`, the
+            // plugin's `AndroidManifest.xml`).
+            "microphone",
+            "keep-awake",
+        ]);
     }
     // iOS gives the page `env(safe-area-inset-*)`; Android's WebView, under
     // edge-to-edge bars, not always.
@@ -118,6 +128,17 @@ impl NativeHooks for Hooks {
                 log::warn!("could not style the status bar: {err}");
             }
         });
+    }
+
+    #[cfg(mobile)]
+    fn keep_awake(&self, on: bool) -> HookFuture<()> {
+        use tauri_plugin_codeg_native::CodegNativeExt;
+        let app = self.app.clone();
+        Box::pin(async move {
+            if let Err(err) = app.codeg_native().set_keep_awake(on).await {
+                log::warn!("could not keep the screen on (or let it go): {err}");
+            }
+        })
     }
 
     fn push_state(&self, host_id: &str) -> HookFuture<Option<PushSwitch>> {
@@ -221,6 +242,8 @@ mod tests {
         assert!(offered.contains(&"open-external"));
         assert_eq!(offered.contains(&"share-file"), cfg!(mobile));
         assert_eq!(offered.contains(&"push"), cfg!(mobile));
+        assert_eq!(offered.contains(&"microphone"), cfg!(mobile));
+        assert_eq!(offered.contains(&"keep-awake"), cfg!(mobile));
         assert_eq!(offered.contains(&"insets"), cfg!(target_os = "android"));
         for feature in &offered {
             assert!(

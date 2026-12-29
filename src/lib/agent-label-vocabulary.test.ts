@@ -1,17 +1,33 @@
-import { createTranslator } from "next-intl"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
+
+import { createTranslator, type Locale } from "next-intl"
 import { describe, expect, it } from "vitest"
 
+import ar from "@/i18n/messages/ar.json"
+import de from "@/i18n/messages/de.json"
 import en from "@/i18n/messages/en.json"
+import es from "@/i18n/messages/es.json"
+import fr from "@/i18n/messages/fr.json"
+import ja from "@/i18n/messages/ja.json"
+import ko from "@/i18n/messages/ko.json"
+import pt from "@/i18n/messages/pt.json"
+import zhCN from "@/i18n/messages/zh-CN.json"
+import zhTW from "@/i18n/messages/zh-TW.json"
+import type { ApprovalOption } from "@/lib/agent-contract"
 import {
   localizeConfigOptionLabel,
   localizeConfigOptions,
   localizeConfigValueLabel,
   localizeModeLabel,
   localizePermissionOptions,
+  localizePermissionTitle,
   localizeSessionModes,
   type AgentVocabularyTranslator,
 } from "@/lib/agent-label-vocabulary"
+import { approvalView, vocabularyOptions } from "@/lib/permission-request"
 import type {
+  AgentType,
   PermissionOptionInfo,
   SessionConfigOptionInfo,
   SessionModeInfo,
@@ -263,8 +279,200 @@ describe("permission options", () => {
     expect(localizePermissionOptions("deepseek", swapped, t)).toBe(swapped)
   })
 
-  it("leaves other agents alone, by reference", () => {
-    const claude = options()
-    expect(localizePermissionOptions("claude_code", claude, t)).toBe(claude)
+  it("leaves an agent without a table alone, by reference", () => {
+    const own = options()
+    expect(localizePermissionOptions("gemini", own, t)).toBe(own)
+    expect(localizePermissionOptions(null, own, t)).toBe(own)
+  })
+
+  it("leaves an id its agent's table lacks alone, by reference", () => {
+    const own = options()
+    expect(localizePermissionOptions("claude_code", own, t)).toBe(own)
+    const odd: PermissionOptionInfo[] = [
+      { option_id: "toString", name: "Odd", kind: "allow_once" },
+      { option_id: "accept", name: "No intent", kind: "" },
+    ]
+    expect(localizePermissionOptions("codex", odd, t)).toBe(odd)
+  })
+})
+
+/**
+ * Every option and every fixed title the drivers can give an approval. The
+ * drivers' own tests hold what they send against the same file.
+ */
+const DRIVER_APPROVALS = Object.entries(
+  JSON.parse(
+    readFileSync(
+      resolve(
+        process.cwd(),
+        "src-tauri/crates/codeg-protocol/tests/fixtures/approval-options.json"
+      ),
+      "utf8"
+    )
+  )
+) as Array<[AgentType, { options: ApprovalOption[]; titles?: string[] }]>
+
+/** The label of one option, as a card shows it. */
+function optionLabel(
+  agentType: AgentType,
+  option: ApprovalOption,
+  translate: AgentVocabularyTranslator
+): string {
+  const view = approvalView({
+    request_id: "req-1",
+    response_route: "live",
+    type: "approval",
+    subject: "tool",
+    title: "",
+    options: [option],
+  })
+  const [localized] = localizePermissionOptions(
+    agentType,
+    vocabularyOptions(view.options),
+    translate
+  )
+  return localized.name
+}
+
+/** Each language, with how what allows and what rejects begin in it. */
+const LANGUAGES: Array<
+  [
+    locale: Locale,
+    messages: Pick<typeof en, "AgentVocabulary">,
+    allow: RegExp,
+    reject: RegExp,
+  ]
+> = [
+  ["en", en, /^Yes/, /^No/],
+  ["zh-CN", zhCN, /^(允许|是)/, /^(不|否)/],
+  ["zh-TW", zhTW, /^(允許|是)/, /^(不|否)/],
+  ["ja", ja, /^はい/, /^いいえ/],
+  ["ko", ko, /^예/, /^아니요/],
+  ["es", es, /^Sí/, /^No/],
+  ["de", de, /^Ja/, /^Nein/],
+  ["fr", fr, /^Oui/, /^Non/],
+  ["pt", pt, /^Sim/, /^Não/],
+  ["ar", ar, /^نعم/, /^لا/],
+]
+
+describe("the approvals Codeg's drivers word", () => {
+  it("knows every option and every fixed title", () => {
+    const key: AgentVocabularyTranslator = (name) => name
+    expect(DRIVER_APPROVALS.map(([agentType]) => agentType)).toEqual([
+      "codex",
+      "claude_code",
+      "pi",
+      "zcode",
+    ])
+    for (const [agentType, { options, titles = [] }] of DRIVER_APPROVALS) {
+      for (const option of options) {
+        const label = optionLabel(agentType, option, key)
+        expect(label, option.option_id).toMatch(/^approval[A-Z]/)
+      }
+      for (const title of titles) {
+        const said = localizePermissionTitle(agentType, title, key)
+        expect(said, title).toMatch(/^approvalTitle/)
+      }
+    }
+  })
+
+  it.each(LANGUAGES)(
+    "says in %s what each one does",
+    (locale, messages, allow, reject) => {
+      const translate = createTranslator({
+        locale,
+        messages,
+        namespace: "AgentVocabulary",
+      }) as AgentVocabularyTranslator
+      for (const [agentType, { options, titles = [] }] of DRIVER_APPROVALS) {
+        for (const option of options) {
+          const label = optionLabel(agentType, option, translate)
+          expect(label, option.option_id).toMatch(
+            option.intent?.action === "reject" ? reject : allow
+          )
+          if (option.subject) expect(label).toContain(option.subject)
+        }
+        for (const title of titles) {
+          const said = localizePermissionTitle(agentType, title, translate)
+          // A text that isn't there comes back as its own key.
+          expect(said).not.toContain("approvalTitle")
+        }
+      }
+    }
+  )
+
+  it("never says the opposite of what an option does", () => {
+    for (const [agentType, { options }] of DRIVER_APPROVALS) {
+      for (const option of options) {
+        if (!option.intent) throw new Error("unreachable")
+        const allows = option.intent.action !== "allow"
+        const label = optionLabel(
+          agentType,
+          {
+            ...option,
+            label: "own words",
+            intent: { ...option.intent, action: allows ? "allow" : "reject" },
+          },
+          t
+        )
+        expect(label, option.option_id).toMatch(
+          allows ? /^(own words$|Yes)/ : /^(own words$|No)/
+        )
+      }
+    }
+  })
+})
+
+describe("an option that names a value", () => {
+  const amendment = (subject?: string): ApprovalOption => ({
+    option_id: "acceptWithExecpolicyAmendment:0",
+    label: "Yes, and don't ask again for commands that start with `git`",
+    intent: { action: "allow", scope: "always" },
+    ...(subject === undefined ? {} : { subject }),
+  })
+
+  it.each([
+    ["a long one", `cargo ${"x".repeat(500)}`],
+    ["one written right to left", "echo مرحبا"],
+    ["one with line breaks", "python - <<EOF\nprint(1)\nEOF"],
+    ["one that looks like a message", "echo '{subject}' <b># {0}</b>"],
+  ])("shows %s as it came, apart from the words around it", (_name, value) => {
+    expect(optionLabel("codex", amendment(value), t)).toBe(
+      `Yes, and don't ask again for commands that start with “\u2066${value}\u2069”`
+    )
+  })
+
+  it("writes out what would turn its characters round or end its isolate", () => {
+    const value = "rm \u202etxt.exe\u202c \u2069\u200f"
+    expect(optionLabel("codex", amendment(value), t)).toBe(
+      "Yes, and don't ask again for commands that start with " +
+        "“\u2066rm \\u202etxt.exe\\u202c \\u2069\\u200f\u2069”"
+    )
+  })
+
+  it("keeps the agent's own words when the value isn't there", () => {
+    for (const option of [amendment(), amendment("  ")]) {
+      expect(optionLabel("codex", option, t)).toBe(option.label)
+    }
+  })
+})
+
+describe("permission titles", () => {
+  it("leaves one that names something, and another agent's, as they came", () => {
+    for (const title of [
+      "Allow network access to example.com?",
+      "Run command: ls",
+      "constructor",
+      "",
+    ]) {
+      expect(localizePermissionTitle("codex", title, t)).toBe(title)
+    }
+    const key: AgentVocabularyTranslator = (name) => name
+    expect(localizePermissionTitle("claude_code", "Run command", key)).toBe(
+      "Run command"
+    )
+    expect(localizePermissionTitle(null, "Run command", key)).toBe(
+      "Run command"
+    )
   })
 })

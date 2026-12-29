@@ -16,13 +16,13 @@ const mocks = vi.hoisted(() => ({
 
 // `cjk` is the only eagerly-imported plugin — keep it a plain stub.
 vi.mock("@streamdown/cjk", () => ({
-  cjk: {
+  createCjkPlugin: () => ({
     name: "cjk",
     type: "cjk",
     remarkPluginsBefore: [],
     remarkPluginsAfter: [],
     remarkPlugins: [],
-  },
+  }),
 }))
 // The three heavy engines are dynamically imported by `ensure()`; vitest mocks
 // intercept dynamic `import()` too, so these stand in for shiki/katex/mermaid.

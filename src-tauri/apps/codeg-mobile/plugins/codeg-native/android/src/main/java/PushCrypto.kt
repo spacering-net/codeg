@@ -28,7 +28,8 @@ data class PushKey(val name: String, val d: String, val p: String, val auth: Str
 
 /**
  * What a push says: `{v:1, hostId?, kind, conversationId?, title?, agent?,
- * at}`. `title` and `agent` are left out when the person hides the content.
+ * reason?, source?, at}`. `title`, `agent` and `source` are left out when the
+ * person hides the content.
  */
 data class PushPayload(
   val kind: String,
@@ -36,6 +37,11 @@ data class PushPayload(
   val conversationId: Long?,
   val title: String?,
   val agent: String?,
+  /** Set when the question is what a stopped conversation goes on with: why
+   *  what it ran on can't be used. */
+  val reason: String?,
+  /** The name of what it ran on. */
+  val source: String?,
 ) {
   /** Permission requests and questions wait for the person. */
   val urgent: Boolean
@@ -170,7 +176,10 @@ object PushCrypto {
         kind == "test" -> null
         else -> return null
       }
-      PushPayload(kind, conversationId, text(json, "title"), text(json, "agent"))
+      PushPayload(
+        kind, conversationId, text(json, "title"), text(json, "agent"), text(json, "reason"),
+        text(json, "source")
+      )
     } catch (ex: Exception) {
       null
     }

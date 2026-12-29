@@ -11,7 +11,7 @@ pub const REJECTIONS_KEPT: usize = 8;
 use super::model::{UsageFigures, UsageWindow};
 
 /// Two readings of one window from the two channels differ in precision; a
-/// different period is hours away (orca `claude-usage-window.ts`).
+/// different period is hours away.
 const SAME_PERIOD_TOLERANCE_SECS: i64 = 60;
 
 /// Which report a session's figures go to, and the login it started with.

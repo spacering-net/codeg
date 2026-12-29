@@ -24,6 +24,8 @@ export type NativeFeature =
   | "insets"
   | "push"
   | "reconnect"
+  | "microphone"
+  | "keep-awake"
 
 export interface NativeShellInfo {
   contract: number
@@ -85,6 +87,7 @@ export async function hasNativeFeature(
 export function resetNativeShellForTests(): void {
   infoRequest = null
   knownInfo = null
+  keepAwakeCalls = Promise.resolve()
   eventSource?.close()
   eventSource = null
   eventHandlers.clear()
@@ -316,6 +319,28 @@ export function installNativeDownloads(
     URL.createObjectURL = createObjectURL
     URL.revokeObjectURL = revokeObjectURL
   }
+}
+
+// ---- Voice input -----------------------------------------------------------
+
+let keepAwakeCalls: Promise<void> = Promise.resolve()
+
+/**
+ * Keeps the phone's screen on, when the app can (while recording). Calls take
+ * effect one after another, so the last one decides. The app lets the screen
+ * go by itself when this page is left or the app goes to the background.
+ * Never rejects.
+ */
+export function setKeepAwake(on: boolean): Promise<void> {
+  keepAwakeCalls = keepAwakeCalls.then(async () => {
+    if (!(await hasNativeFeature("keep-awake"))) return
+    try {
+      await post("keep-awake", { on })
+    } catch {
+      // The screen may go off: nothing to report.
+    }
+  })
+  return keepAwakeCalls
 }
 
 // ---- Haptics, theme, insets ------------------------------------------------

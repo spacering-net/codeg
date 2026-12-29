@@ -1,8 +1,16 @@
-import { render, screen } from "@testing-library/react"
+import { render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const mocks = vi.hoisted(() => ({ read: vi.fn(), readFile: vi.fn() }))
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  readWorkspaceFileBase64: mocks.read,
+  readFileBase64: mocks.readFile,
+}))
 
 import { GeneratedImagesBlock } from "./generated-images-block"
+import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import enMessages from "@/i18n/messages/en.json"
 import type { UserImageDisplay } from "@/lib/adapters/ai-elements-adapter"
 
@@ -83,5 +91,79 @@ describe("GeneratedImagesBlock text", () => {
     renderWith({ outputText: "const imgBanner = 1" })
     const box = screen.getByRole("img").closest(".group")
     expect(box?.className).not.toContain("max-w-1/2")
+  })
+})
+
+describe("GeneratedImagesBlock — a picture saved to a file", () => {
+  const LIST = enMessages.Folder.chat.messageList
+  const saved: UserImageDisplay = {
+    name: "shot.png",
+    data: "",
+    mime_type: "image/png",
+    uri: "file:///repo/out/shot.png",
+  }
+
+  beforeEach(() => {
+    mocks.read.mockReset().mockResolvedValue(null)
+    mocks.readFile.mockReset().mockResolvedValue("QUJD")
+  })
+
+  function renderSaved(
+    props: Partial<{ image: UserImageDisplay | null; status: "completed" }>
+  ) {
+    return render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MarkdownImageProvider rootPath="/repo">
+          <GeneratedImagesBlock revisedPrompt={null} image={saved} {...props} />
+        </MarkdownImageProvider>
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("reads the bytes from the file its uri names", async () => {
+    // Inside the transcript's folder: the workspace reader, by root and path.
+    mocks.read.mockResolvedValue("QUJD")
+    renderSaved({ status: "completed" })
+    await waitFor(() =>
+      expect(screen.getByAltText("shot.png")).toBeInTheDocument()
+    )
+    expect(mocks.read.mock.calls[0]?.slice(0, 2)).toEqual([
+      "/repo",
+      "out/shot.png",
+    ])
+    expect(mocks.readFile).not.toHaveBeenCalled()
+  })
+
+  it("reads a file outside the transcript's folder by its full path", async () => {
+    renderSaved({
+      image: { ...saved, uri: "file:///tmp/shots/shot.png" },
+      status: "completed",
+    })
+    await waitFor(() =>
+      expect(screen.getByAltText("shot.png")).toBeInTheDocument()
+    )
+    expect(mocks.readFile.mock.calls[0]?.[0]).toBe("/tmp/shots/shot.png")
+    expect(mocks.read).not.toHaveBeenCalled()
+  })
+
+  it("says the file can't be shown, not that the call failed", async () => {
+    mocks.readFile.mockResolvedValue(null)
+    renderSaved({ status: "completed" })
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "shot.png" })).toBeInTheDocument()
+    )
+    expect(
+      screen.queryByText(LIST.imageGenerationFailed)
+    ).not.toBeInTheDocument()
+  })
+
+  it("never reads a completed call without a picture as failed", () => {
+    renderSaved({ image: null, status: "completed" })
+    expect(
+      screen.queryByText(LIST.imageGenerationFailed)
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(LIST.imageGenerationPending)
+    ).not.toBeInTheDocument()
   })
 })

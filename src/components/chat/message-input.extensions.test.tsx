@@ -59,9 +59,20 @@ vi.mock("@/lib/transport", async () =>
 )
 vi.mock("@/hooks/use-shortcut-settings", () => ({
   useShortcutSettings: () => ({
-    shortcuts: { send_message: "enter", newline_in_message: "shift+enter" },
+    shortcuts: {
+      send_message: "enter",
+      newline_in_message: "shift+enter",
+      voice_input: "mod+shift+d",
+    },
   }),
 }))
+// Dictating itself is `message-input.voice.test.tsx`'s. Here voice input is
+// off.
+vi.mock("@/lib/voice/use-composer-voice", async () => {
+  const { fakeVoice } = await import("./composer/voice/fake-voice")
+  const off = fakeVoice({ visible: false })
+  return { useComposerVoice: () => off }
+})
 vi.mock("@/hooks/use-agent-skills", () => ({ useAgentSkills: () => [] }))
 vi.mock("@/hooks/use-built-in-experts", () => ({ useBuiltInExperts: () => [] }))
 vi.mock("@/hooks/use-built-in-science", () => ({ useBuiltInScience: () => [] }))
@@ -275,7 +286,8 @@ describe("MessageInput", () => {
   it("queues the handle and display copy of a rerouted prompt", async () => {
     // Admitted by an extension, then a turn got in first: the send is
     // rejected as busy, holding the prompt the backend keeps.
-    backend.answer("acp_prompt", { kind: "rerouted", handle: "ph-1", display })
+    const held = { kind: "rerouted", handle: "ph-1", display }
+    backend.answer("acp_send_prompt", held)
     const error = await acpPrompt(
       "c-1",
       [{ type: "text", text: "go left" }],
@@ -284,16 +296,16 @@ describe("MessageInput", () => {
       "optimistic-1"
     ).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(TurnBusyError)
-    const held = heldPromptOf(error)
-    expect(held).toEqual({ handle: "ph-1", display })
-    if (!held) return
+    const prompt = heldPromptOf(error)
+    expect(prompt).toEqual({ handle: "ph-1", display })
+    if (!prompt) return
 
     // The conversation view queues it (`onRerouted`): the row shows the
     // approved copy and carries the handle, not the draft.
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(12))
     act(() =>
-      result.current.enqueue(draftFromDisplayCopy(held.display), "code", {
-        promptHandle: held.handle,
+      result.current.enqueue(draftFromDisplayCopy(prompt.display), "code", {
+        promptHandle: prompt.handle,
       })
     )
     expect(result.current.queue).toHaveLength(1)
@@ -356,8 +368,12 @@ describe("MessageInput", () => {
     expect(result.current.queue[1]).not.toHaveProperty("promptHandle")
   })
 
-  it("sends a queued handle with promptHandle", async () => {
-    backend.answer("acp_prompt", { kind: "admitted", conversationId: 12 })
+  it.each([
+    ["a browser", "web", "acp_send_prompt"],
+    ["the desktop", "tauri", "acp_prompt"],
+  ] as const)("sends a queued handle from %s", async (_, mode, command) => {
+    backend = createMockTransport({ mode })
+    backend.answer(command, { kind: "admitted", conversationId: 12 })
     const queued = draftFromDisplayCopy(display)
 
     // What the flush hands the connection for a held row.
@@ -368,7 +384,7 @@ describe("MessageInput", () => {
       promptHandle: "ph-1",
     })
     await acpPromptOutcome("c-1", send.blocks, send.options)
-    expect(backend.lastCall("acp_prompt")?.args).toEqual({
+    expect(backend.lastCall(command)?.args).toEqual({
       connectionId: "c-1",
       // The backend sends what it holds: the display copy stays home.
       blocks: [],
@@ -385,13 +401,14 @@ describe("MessageInput", () => {
       clientMessageId: "optimistic-3",
     })
     await acpPromptOutcome("c-1", plain.blocks, plain.options)
-    expect(backend.lastCall("acp_prompt")?.args).toEqual({
+    expect(backend.lastCall(command)?.args).toEqual({
       connectionId: "c-1",
       blocks: [{ type: "text", text: "go left" }],
       folderId: 3,
       conversationId: 12,
       clientMessageId: "optimistic-3",
     })
+    expect(backend.commands()).toEqual([command, command])
   })
 
   it("keeps the draft and shows the reason of a denied prompt", async () => {
@@ -470,8 +487,8 @@ describe("MessageInput", () => {
     cleanup()
     composerHandle.current = null
 
-    // Without a handle (nothing admitted: the switch is off) the draft
-    // itself is queued, with the very call it always made.
+    // Without a handle (nothing admitted: the switch is off) the text was for
+    // the turn that is over: it stays where it is.
     backend.answerOnce("submit_session_feedback", {
       kind: "rerouted",
       handle: null,
@@ -484,11 +501,11 @@ describe("MessageInput", () => {
     const second = await mount(prompting({ onSteer, onEnqueue: plainEnqueue }))
     typeDraft(second.editor, "go right")
     await clickSteer()
-    await waitFor(() => expect(plainEnqueue).toHaveBeenCalledTimes(1))
-    const [plainDraft, plainMode, ...rest] = plainEnqueue.mock.calls[0]
-    expect(plainDraft.blocks).toEqual([{ type: "text", text: "go right" }])
-    expect(plainMode).toBeNull()
-    expect(rest).toEqual([])
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledWith(enMessages.LiveFeedback.turnEnded)
+    )
+    expect(plainEnqueue).not.toHaveBeenCalled()
+    expect(serializeDocToText(second.editor.state.doc)).toContain("go right")
   })
 
   it("fills the draft from requestComposerDraft without sending", async () => {

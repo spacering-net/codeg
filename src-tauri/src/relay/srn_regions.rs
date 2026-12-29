@@ -8,9 +8,9 @@
 //! `rev`, so a newer release's config replaces an older kept one.
 //!
 //! A fetched config is used only when it is valid as a whole
-//! (`codeg_relay_proto::validate_regions`: every node is under SpaceRing's
-//! domain, so relay tokens only ever go there) and its `rev` is not lower
-//! than the one in effect. Anything else keeps the config in effect.
+//! (`codeg_relay_proto::validate_regions`: every node is an HTTPS origin,
+//! under any domain) and its `rev` is not lower than the one in effect.
+//! Anything else keeps the config in effect.
 //!
 //! When it is fetched: the first time the SpaceRing link is ready in this
 //! process, when a relay token names a newer `regionsRev`, and when the
@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use codeg_relay_proto::{parse_regions, RegionRules, RegionsConfig};
@@ -29,7 +29,7 @@ use sea_orm::DatabaseConnection;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::srn::{relay_suffix_override, unix_now, BoxFuture};
+use super::srn::{loopback_relays_allowed, unix_now, BoxFuture};
 use crate::db::service::relay_service;
 use crate::harness::origin::{self, Origin};
 use crate::srn::client::{fetch_relay_regions, REGIONS_TIMEOUT};
@@ -103,9 +103,15 @@ pub trait RegionsBackend: Send + Sync + 'static {
     /// The config kept by the last adopting fetch, as JSON.
     fn load_cache(&self) -> BoxFuture<'_, Option<String>>;
     fn save_cache(&self, json: String) -> BoxFuture<'_, ()>;
-    /// One `GET url` with no credentials and no redirect followed: how long
-    /// until a 2xx answer, or `None` when none came within `timeout`.
-    fn ping(&self, url: String, timeout: Duration) -> BoxFuture<'_, Option<Duration>>;
+    /// One `GET url` with no credentials and no redirect followed, through
+    /// the person's proxy only when `use_proxy`: how long until a 2xx
+    /// answer, or `None` when none came within `timeout`.
+    fn ping(
+        &self,
+        url: String,
+        timeout: Duration,
+        use_proxy: bool,
+    ) -> BoxFuture<'_, Option<Duration>>;
 }
 
 /// The relay region config in effect, and its refreshes.
@@ -130,8 +136,9 @@ struct State {
     latency: HashMap<String, RegionLatency>,
     /// When the last manual refresh started.
     manual_at: Option<Instant>,
-    /// When the last latency measurement started.
-    measured_at: Option<Instant>,
+    /// When the last latency measurement started, and whether it went
+    /// through the person's proxy.
+    measured: Option<(Instant, bool)>,
 }
 
 impl SrnRegions {
@@ -332,10 +339,13 @@ impl SrnRegions {
     /// result until its new one is in. One measurement at a time: a call
     /// waits for the one running, then measures only when the last one
     /// started `reuse_within` ago or more, or left a region of the config
-    /// without a result (one the config gained since).
+    /// without a result (one the config gained since), or went the other
+    /// way than `use_proxy` says (through the person's proxy, as relays are
+    /// dialed, or directly).
     pub async fn measure_latency(
         &self,
         reuse_within: Duration,
+        use_proxy: bool,
         on_each: &(dyn Fn() + Send + Sync),
     ) {
         let _one = self.measuring.lock().await;
@@ -343,17 +353,16 @@ impl SrnRegions {
         {
             let mut state = lock(&self.state);
             let now = Instant::now();
-            let fresh = state
-                .measured_at
-                .is_some_and(|at| now.duration_since(at) < reuse_within)
-                && config
-                    .regions
-                    .iter()
-                    .all(|region| state.latency.contains_key(&region.id));
+            let fresh = state.measured.is_some_and(|(at, proxied)| {
+                now.duration_since(at) < reuse_within && proxied == use_proxy
+            }) && config
+                .regions
+                .iter()
+                .all(|region| state.latency.contains_key(&region.id));
             if fresh {
                 return;
             }
-            state.measured_at = Some(now);
+            state.measured = Some((now, use_proxy));
         }
         // Owned targets and backend handles: a closure over borrowed regions
         // makes this future not `Send` for every lifetime (async-trait).
@@ -374,7 +383,8 @@ impl SrnRegions {
                 async move {
                     let mut best: Option<Duration> = None;
                     for _ in 0..PING_TRIES {
-                        if let Some(rtt) = backend.ping(url.clone(), PING_TIMEOUT).await {
+                        if let Some(rtt) = backend.ping(url.clone(), PING_TIMEOUT, use_proxy).await
+                        {
                             best = Some(best.map_or(rtt, |best| best.min(rtt)));
                         }
                     }
@@ -394,19 +404,18 @@ impl SrnRegions {
 }
 
 /// The rules a config is checked against: SpaceRing's production rules, or
-/// — only in a debug build with `CODEG_SRN_RELAY_SUFFIX` set, as for the
-/// relay token's own rule — that suffix for the nodes and `shellDomain`
-/// (the regional APIs stay under SpaceRing's API domain), the build's
-/// SpaceRing origin as the main site, and plain HTTP to loopback allowed.
+/// — only in a debug build with `CODEG_SRN_RELAY_LOOPBACK` set, as for the
+/// relay token's own rule — the build's SpaceRing origin as the main site
+/// and plain HTTP to loopback allowed.
 pub fn configured_rules() -> RegionRules {
-    match relay_suffix_override() {
-        Some(relay_suffix) => RegionRules {
-            relay_suffix,
-            api_suffix: codeg_relay_proto::SRN_API_HOST_SUFFIX.to_string(),
+    if loopback_relays_allowed() {
+        RegionRules {
             main_api: origin::current().as_str().to_string(),
             allow_loopback_http: true,
-        },
-        None => RegionRules::production(),
+            ..RegionRules::production()
+        }
+    } else {
+        RegionRules::production()
     }
 }
 
@@ -482,11 +491,20 @@ impl RegionsBackend for LiveBackend {
         })
     }
 
-    fn ping(&self, url: String, timeout: Duration) -> BoxFuture<'_, Option<Duration>> {
+    fn ping(
+        &self,
+        url: String,
+        timeout: Duration,
+        use_proxy: bool,
+    ) -> BoxFuture<'_, Option<Duration>> {
         Box::pin(async move {
             // The SpaceRing API's client: the user's proxy, HTTPS only, no
             // redirect followed, no cookies, nothing sent twice.
-            let client = crate::harness::client::account_api_client(true).ok()?;
+            let client = if use_proxy {
+                crate::harness::client::account_api_client(true).ok()?
+            } else {
+                direct_client()?
+            };
             let started = std::time::Instant::now();
             let answer = client
                 .get(&url)
@@ -498,6 +516,23 @@ impl RegionsBackend for LiveBackend {
             answer.status().is_success().then(|| started.elapsed())
         })
     }
+}
+
+/// The latency probes' client while relays are dialed directly: no proxy,
+/// HTTPS only, no redirect followed. Kept, so that a region's second probe
+/// reuses the first one's connection.
+fn direct_client() -> Option<reqwest::Client> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok()
+        })
+        .clone()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -530,6 +565,8 @@ pub mod testing {
         pinging: AtomicUsize,
         most_pinging: AtomicUsize,
         pinged: AtomicUsize,
+        /// Of those, the ones through the proxy.
+        proxied: AtomicUsize,
     }
 
     impl FakeRegionsBackend {
@@ -583,6 +620,11 @@ pub mod testing {
         pub fn pinged(&self) -> usize {
             self.pinged.load(Ordering::SeqCst)
         }
+
+        /// Every ping through the proxy so far.
+        pub fn proxied(&self) -> usize {
+            self.proxied.load(Ordering::SeqCst)
+        }
     }
 
     impl RegionsBackend for FakeRegionsBackend {
@@ -612,10 +654,17 @@ pub mod testing {
             Box::pin(async {})
         }
 
-        fn ping(&self, url: String, _timeout: Duration) -> BoxFuture<'_, Option<Duration>> {
+        fn ping(
+            &self,
+            url: String,
+            _timeout: Duration,
+            use_proxy: bool,
+        ) -> BoxFuture<'_, Option<Duration>> {
             let delay = *self.ping_delay.lock().unwrap();
             Box::pin(async move {
                 self.pinged.fetch_add(1, Ordering::SeqCst);
+                self.proxied
+                    .fetch_add(usize::from(use_proxy), Ordering::SeqCst);
                 let now = self.pinging.fetch_add(1, Ordering::SeqCst) + 1;
                 self.most_pinging.fetch_max(now, Ordering::SeqCst);
                 if let Some(delay) = delay {
@@ -675,7 +724,6 @@ mod tests {
         assert_eq!(kr.api, MAIN);
         assert_eq!(kr.shell_domain, "kr.relay.codeg.app");
         assert_eq!(kr.nodes[0].url, "https://kr-1.relay.codeg.app");
-        assert_eq!(config.parent_domain().as_deref(), Some("relay.codeg.app"));
         codeg_relay_proto::validate_regions(&config, &RegionRules::production()).unwrap();
     }
 
@@ -750,7 +798,7 @@ mod tests {
         let changes = regions.subscribe();
         let rev = builtin_config().rev + 1;
         for answer in [
-            // a node outside SpaceRing's domain
+            // a regional API outside SpaceRing's domain
             config_json(rev, &[("jp", "https://evil.example.com")]),
             "not json".to_string(),
             json!({ "v": 2, "rev": rev, "regions": [] }).to_string(),
@@ -861,7 +909,7 @@ mod tests {
         // Each region shows up on its own, as soon as it is measured.
         let seen = Mutex::new(Vec::new());
         regions
-            .measure_latency(MANUAL_REFRESH_MIN_GAP, &|| {
+            .measure_latency(MANUAL_REFRESH_MIN_GAP, true, &|| {
                 seen.lock().unwrap().push(regions.snapshot().latency.len())
             })
             .await;
@@ -892,7 +940,7 @@ mod tests {
         backend.push_pings(&url("cc"), &[ms(70), ms(60)]);
         let seen = Mutex::new(Vec::new());
         regions
-            .measure_latency(MANUAL_REFRESH_MIN_GAP, &|| {
+            .measure_latency(MANUAL_REFRESH_MIN_GAP, true, &|| {
                 seen.lock().unwrap().push(regions.snapshot().latency.len())
             })
             .await;
@@ -910,15 +958,17 @@ mod tests {
         let regions = store(&backend).await;
         let per_region = PING_TRIES;
 
-        regions.measure_latency(LATENCY_REUSE, &|| {}).await;
+        regions.measure_latency(LATENCY_REUSE, true, &|| {}).await;
         assert_eq!(backend.pinged(), 2 * per_region);
 
         // Opening the page again soon after: the numbers stand.
         tokio::time::advance(Duration::from_secs(60)).await;
-        regions.measure_latency(LATENCY_REUSE, &|| {}).await;
+        regions.measure_latency(LATENCY_REUSE, true, &|| {}).await;
         assert_eq!(backend.pinged(), 2 * per_region);
         // The refresh button measures again.
-        regions.measure_latency(MANUAL_REFRESH_MIN_GAP, &|| {}).await;
+        regions
+            .measure_latency(MANUAL_REFRESH_MIN_GAP, true, &|| {})
+            .await;
         assert_eq!(backend.pinged(), 4 * per_region);
 
         // A region the config gained has no number yet: measured at once.
@@ -926,13 +976,21 @@ mod tests {
         backend.push_answer(Ok(config_json(rev + 1, &three).into_bytes()));
         regions.refresh(RefreshTrigger::Manual, None).await;
         assert_eq!(regions.current().rev, rev + 1);
-        regions.measure_latency(LATENCY_REUSE, &|| {}).await;
+        regions.measure_latency(LATENCY_REUSE, true, &|| {}).await;
         assert_eq!(backend.pinged(), 7 * per_region);
         assert_eq!(regions.snapshot().latency.len(), 3);
 
         // And once the numbers are old.
         tokio::time::advance(LATENCY_REUSE).await;
-        regions.measure_latency(LATENCY_REUSE, &|| {}).await;
+        regions.measure_latency(LATENCY_REUSE, true, &|| {}).await;
         assert_eq!(backend.pinged(), 10 * per_region);
+
+        // Relays dialed the other way: the numbers say nothing about it.
+        assert_eq!(backend.proxied(), 10 * per_region);
+        regions.measure_latency(LATENCY_REUSE, false, &|| {}).await;
+        assert_eq!(backend.pinged(), 13 * per_region);
+        assert_eq!(backend.proxied(), 10 * per_region);
+        regions.measure_latency(LATENCY_REUSE, false, &|| {}).await;
+        assert_eq!(backend.pinged(), 13 * per_region);
     }
 }

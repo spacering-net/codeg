@@ -225,6 +225,15 @@ export function useAgentSkills(
   return useSyncExternalStore(subscribeToFolder, getSnapshot, emptySnapshot)
 }
 
+/** The skills of an agent in a folder as far as they were read there, for
+ *  whoever can't wait for a scan. */
+export function knownAgentSkills(
+  agentType: AgentType,
+  workspacePath: string | null
+): readonly AgentSkillItem[] {
+  return entries.get(makeKey(agentType, workspacePath))?.skills ?? EMPTY
+}
+
 /**
  * Drop what is known about an agent's skills (every agent's, without one) after
  * they changed. A folder something on screen reads is rescanned at once, its

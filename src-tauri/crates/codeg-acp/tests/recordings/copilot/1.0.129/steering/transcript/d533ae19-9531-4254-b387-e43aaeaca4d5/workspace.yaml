@@ -1,0 +1,12 @@
+id: d533ae19-9531-4254-b387-e43aaeaca4d5
+cwd: /NDLIVE/ws/steering
+git_root: /NDLIVE/ws/steering
+branch: master
+client_name: probe
+last_client_name: probe
+name: RUN sleep 3 && echo one
+user_named: false
+summary_count: 0
+fork_count: 0
+created_at: 2026-12-28T05:05:15.785Z
+updated_at: 2026-12-28T05:05:15.813Z

@@ -35,6 +35,12 @@ export type AttachDetachReason =
  * frame; subsequent `onEvent` envelopes have `envelope.seq > highWaterSeq`.
  */
 export interface AttachHandlers {
+  /**
+   * The attach was answered (called ahead of `onSnapshot` / `onReplay`): from
+   * here on the connection's `agent://event`s after `seq` arrive. Those up to
+   * it may never have been sent to this client.
+   */
+  onTranscriptSeq?(seq: number): void
   onSnapshot(snapshot: LiveSessionSnapshot, eventSeq: number): void
   onReplay(events: EventEnvelope[], highWaterSeq: number): void
   onEvent(envelope: EventEnvelope): void
@@ -110,6 +116,21 @@ export interface CallOptions {
    * WebTransport only; the Tauri and remote-desktop transports ignore it.
    */
   authToken?: string
+  /**
+   * The call may be made twice (it reads, or the server knows a repeated one
+   * by an id in its arguments), so an answer lost on the way is asked for
+   * again until the server gives one: it then fails only by the server's
+   * word, never for the network (`ask-until-answered.ts`). `timeoutMs` is
+   * what the first ask waits. End it with `signal` once nobody wants the
+   * answer. Tauri ignores this: its calls are always answered.
+   */
+  untilAnswered?: boolean
+  /**
+   * With `untilAnswered`: no ask goes out after this moment (`Date.now()`).
+   * The call then fails as its last ask did, so nobody knows what became of
+   * it.
+   */
+  repeatUntil?: number
 }
 
 /** The detail of a call made with {@link CallOptions.authToken} that the
@@ -123,6 +144,19 @@ export interface Transport {
   call<T>(
     command: string,
     args?: Record<string, unknown>,
+    options?: CallOptions
+  ): Promise<T>
+
+  /**
+   * Invoke a backend command whose input is raw bytes, which JSON would
+   * triple in size: `body` is sent as it is, the arguments go beside it (the
+   * `x-codeg-args` header, `commands::voice::parse_binary_args`). Undefined
+   * for a remote-desktop window's transport, whose proxy carries only JSON.
+   */
+  callBinary?<T>(
+    command: string,
+    args: Record<string, unknown>,
+    body: Uint8Array,
     options?: CallOptions
   ): Promise<T>
 

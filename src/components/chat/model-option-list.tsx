@@ -8,6 +8,7 @@ import { useZoomLevel } from "@/hooks/use-appearance"
 import { cn } from "@/lib/utils"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { DropdownRadioItemContent } from "@/components/chat/dropdown-radio-item-content"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import {
   filterModelGroups,
   flattenModelGroups,
@@ -37,6 +38,12 @@ interface ModelOptionListProps {
   autoFocus?: boolean
   /** Cap on the list's height, in rem (the search box comes on top). */
   maxHeightRem?: number
+  /** The list takes what the search box leaves of the column it is in, rather
+   *  than a height of its own. */
+  fill?: boolean
+  /** As `fill`, in a column that is as tall as what is in it: some three rows
+   *  at least, and more where the column has a least height of its own. */
+  grows?: boolean
 }
 
 // Coarse per-row viewport estimate (headers are shorter, two-line options
@@ -48,6 +55,10 @@ interface ModelOptionListProps {
 // seven and stop growing with the window.
 const ROW_ESTIMATE_REM = 2.75 // 44px @100%
 const MAX_LIST_HEIGHT_REM = 20 // 320px @100%
+
+/** A list's box that takes the room left in its column, from some three rows
+ *  up. The basis keeps the column from being as tall as all the rows. */
+export const LIST_GROWS = "min-h-34 grow basis-34"
 
 // The keyboard cursor's starting place: the current value's row, so the list
 // opens on the row the user came to change (and Enter there is a no-op, not a
@@ -87,7 +98,10 @@ export function ModelOptionList({
   emptyLabel,
   autoFocus = false,
   maxHeightRem = MAX_LIST_HEIGHT_REM,
+  fill = false,
+  grows = false,
 }: ModelOptionListProps) {
+  const phone = useMobileUi()
   const ime = useImeGuard()
   const { zoomLevel } = useZoomLevel()
   const [query, setQuery] = useState("")
@@ -230,7 +244,13 @@ export function ModelOptionList({
   }, [viewportEl, activeFlatIndex])
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-col">
+    <div
+      className={cn(
+        "flex min-h-0 min-w-0 flex-col",
+        fill && "flex-1",
+        grows && "grow"
+      )}
+    >
       {/* `shrink-0`: when the popover is capped to the room it has, the rows
           below give way — the search box never does. */}
       <div className="flex shrink-0 items-center gap-2 border-b px-2 py-2">
@@ -255,12 +275,20 @@ export function ModelOptionList({
           }}
           {...ime.props}
           onKeyDown={handleKeyDown}
-          className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          className={cn(
+            "w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground",
+            phone && "h-7"
+          )}
         />
       </div>
 
       {optionCount === 0 ? (
-        <div className="px-3 py-6 text-center text-sm text-muted-foreground">
+        <div
+          className={cn(
+            "px-3 py-6 text-center text-sm text-muted-foreground",
+            grows && LIST_GROWS
+          )}
+        >
           {emptyLabel}
         </div>
       ) : (
@@ -277,7 +305,14 @@ export function ModelOptionList({
         // wanted height when the popover is capped to the available room, and
         // the ScrollArea takes the shrunken height through `flex-1` rather than
         // a percentage (`h-full` would resolve against the unshrunken value).
-        <div className="flex min-h-0 flex-col" style={{ height: listHeight }}>
+        <div
+          className={cn(
+            "flex min-h-0 flex-col",
+            fill && "flex-1",
+            grows && LIST_GROWS
+          )}
+          style={fill || grows ? undefined : { height: listHeight }}
+        >
           <ScrollArea
             onViewportRef={handleViewportRef}
             className="min-h-0 flex-1"
@@ -319,13 +354,20 @@ export function ModelOptionList({
                         role="option"
                         id={optionId(optionIndex)}
                         aria-selected={selected}
+                        data-decor-part="menuItem"
+                        data-active={phone ? selected : active}
                         title={row.option.name}
                         onMouseMove={() => setActiveKey(row.key)}
                         onClick={() => onSelect(row.option.value)}
                         className={cn(
-                          "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-start text-sm transition-colors",
-                          active && "bg-accent text-accent-foreground",
-                          selected && !active && "bg-accent/60"
+                          "flex w-full items-start gap-2 rounded-md px-2 text-start text-sm transition-colors",
+                          // A finger tall on a phone, where no cursor marks
+                          // the row Enter would pick.
+                          phone ? "py-3" : "py-1.5",
+                          active &&
+                            !phone &&
+                            "bg-accent text-accent-foreground",
+                          selected && (phone || !active) && "bg-accent/60"
                         )}
                       >
                         <DropdownRadioItemContent

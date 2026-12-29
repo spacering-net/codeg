@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type ReactNode,
@@ -15,6 +16,7 @@ import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useAssistantsBadge } from "@/components/personal-agent/use-assistants-badge"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { usePrimaryAgent } from "@/contexts/personal-agent-context"
+import { useReleaseEditing } from "@/hooks/use-release-editing"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
 import { DESKTOP_UI_PATH } from "@/lib/mobile-ui"
@@ -54,6 +56,8 @@ import {
 } from "./mobile-navigator"
 import { MOBILE_TAB_BAR_INSET, MobileTabBar } from "./mobile-tab-bar"
 import { MobileTabRail } from "./mobile-tab-rail"
+import { MobileSearchScreen } from "./search/mobile-search-screen"
+import { sourceSub } from "./settings/agents/agent-levels"
 import { MobileSettingsScreen } from "./settings/mobile-settings-screen"
 import { MobileSettingsSectionScreen } from "./settings/mobile-settings-section-screen"
 import { useKeyboardInset } from "./use-keyboard-inset"
@@ -75,6 +79,9 @@ import { MobileWorkbenchScreen } from "./workbench/mobile-workbench-screen"
  * assistant, the page — with the bar at the list's foot, or the tabs on a
  * rail along the start edge. The tasks have no list: their page takes the
  * width, its settings over it.
+ *
+ * The search takes the place of the conversations' list, tab bar and all, on
+ * a phone and in the list's column alike.
  *
  * On a phone whose status bar runs down one side (`useSideStrip`), the tabs
  * stand in that strip instead, in every layout and over a pushed screen too:
@@ -114,23 +121,24 @@ export function MobileShell() {
  * "Open Settings" while the phone UI is here (`openSettingsWindow`, and a
  * page leading to another): there is no Settings window to open, so the
  * page is pushed over what is shown — back returns to it — with the agent
- * asked for opened on the agents page. A page the phone leaves out (the
- * keyboard shortcuts), one hidden here or one it does not know opens the
- * Settings tab itself.
+ * asked for (or one of its connections) opened on the agents page. A page the
+ * phone leaves out (the keyboard shortcuts), one hidden here or one it does
+ * not know opens the Settings tab itself.
  */
 function MobileSettingsOpener() {
   const { push, switchTab } = useMobileNavActions()
   useEffect(() => {
-    return setMobileSettingsOpener(({ section, agentType }) => {
+    return setMobileSettingsOpener(({ section, agentType, source }) => {
       const id = phoneSettingsSectionOf(section ?? null)
       if (id === null) {
         switchTab("settings")
         return
       }
+      const agent = id === "agents" ? agentType || null : null
       push({
         v: "settings",
         section: id,
-        sub: id === "agents" ? agentType || null : null,
+        sub: agent && source ? sourceSub(agent, source) : agent,
       })
     })
   }, [push, switchTab])
@@ -186,6 +194,11 @@ function MobileShellLayout() {
     () => new Set([shownTab])
   )
   if (!visited.has(shownTab)) setVisited(new Set(visited).add(shownTab))
+  // Mounted for as long as the address has it, under what is opened from it:
+  // its words, its results and where they were scrolled to are there on the
+  // way back.
+  const searchOpen = nav.location.search === true
+  const searchShown = searchOpen && shownTab === "conversations"
   const onConversation = view?.v === "conv" || view?.v === "new"
   const onExtension = view?.v === "page" && view.route === "extension"
   // A file opened from the screen on top covers it — a conversation under
@@ -308,11 +321,22 @@ function MobileShellLayout() {
           }
         >
           {MOBILE_TABS.filter((root) => visited.has(root)).map((root) => (
-            <Layer key={root} shown={rootsShown && root === shownTab}>
+            <Layer
+              key={root}
+              shown={rootsShown && root === shownTab && !searchShown}
+            >
               <MobileTabRoot tab={root} />
             </Layer>
           ))}
-          {tabsOverList && rootsShown ? (
+          {searchOpen ? (
+            <Layer
+              shown={rootsShown && searchShown}
+              className="pb-[max(var(--safe-bottom),var(--kb-inset,0px))]"
+            >
+              <MobileSearchScreen />
+            </Layer>
+          ) : null}
+          {tabsOverList && rootsShown && !searchShown ? (
             <MobileTabBar
               active={shownTab}
               onSelect={nav.switchTab}
@@ -391,8 +415,11 @@ function Layer({
   className?: string
   children: ReactNode
 }) {
+  const ref = useRef<HTMLElement | null>(null)
+  useReleaseEditing(ref, !shown)
   return (
     <section
+      ref={ref}
       hidden={!shown}
       className={cn("absolute inset-0 flex flex-col", className)}
     >

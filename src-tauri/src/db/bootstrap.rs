@@ -21,13 +21,14 @@ pub async fn init_database(
     app_version: &str,
 ) -> Result<AppDatabase, DbError> {
     let app_data_dir = app_data_dir.as_ref();
+    let mut restored = false;
     let db = super::init_database_with(app_data_dir, app_version, |app_data_dir| {
         // Apply any pending restore BEFORE opening a connection — swapping
         // `codeg.db` under a live SQLite handle would corrupt it. A failure here
         // aborts startup loudly (leaving the safety snapshot intact) rather than
         // booting a half-restored data dir.
         match apply_pending_restore_on_startup(app_data_dir) {
-            Ok(RestoreApplied::Applied { .. }) => {}
+            Ok(RestoreApplied::Applied { .. }) => restored = true,
             Ok(RestoreApplied::None) => {}
             Err(e) => return Err(e),
         }
@@ -40,5 +41,17 @@ pub async fn init_database(
     // tables they belong in, before anything reads them. What cannot be
     // kept is dropped, never taken from the backup.
     finish_restored_access(app_data_dir)?;
+    // The transcripts here need not be those the restored search was read from.
+    if restored {
+        if let Err(e) =
+            super::service::conversation_search_service::mark_stale(&db.conn, None).await
+        {
+            tracing::warn!("[db] the search is not read again after the restore: {e}");
+        }
+    }
+    // Moves between sources that didn't commit before the last exit roll back
+    // (DESIGN §5B); switches to another agent are settled further on, once it is
+    // known that no other runtime is at them.
+    crate::moves::recover_pending_moves(&db.conn).await;
     Ok(db)
 }

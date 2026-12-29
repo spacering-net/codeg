@@ -6,10 +6,38 @@ const h = vi.hoisted(() => ({
   toastError: vi.fn(),
   viewerOpen: false,
   hostMounts: 0,
+  hits: [] as ConversationSearchHit[],
 }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
+// Asked by the conversations' list and the empty screen beside it; each has
+// tests of its own.
+vi.mock("@/lib/api/onboarding", () => ({
+  shouldOfferAgentGuide: async () => false,
+}))
+vi.mock("@/hooks/use-acp-agents", () => ({
+  useAcpAgents: () => ({ agents: [], fresh: true }),
+}))
+vi.mock("@/stores/sources-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/sources-store")>()),
+  useSources: () => ({
+    kinds: null,
+    current: null,
+    error: null,
+    refresh: vi.fn(),
+  }),
+}))
 // The conversations list's own tests cover its sync; here it would only reach a backend.
 vi.mock("./conversations/inbox-sync", () => ({ InboxSync: () => null }))
+// Finds `h.hits` for any words.
+vi.mock("@/components/conversations/search/use-conversation-search", () => ({
+  useConversationSearch: ({ query }: { query: string }) => ({
+    hits: query ? h.hits : [],
+    more: false,
+    status: { enabled: true, building: false, done: 9, total: 9 },
+    searching: false,
+    failed: false,
+  }),
+}))
 // The screens' own tests cover them; here only where the shell puts them.
 vi.mock("./conversation/mobile-conversation-host", async () => {
   const { useEffect } = await import("react")
@@ -73,16 +101,19 @@ vi.mock("./workbench/mobile-workbench-screen", async () => {
 })
 
 import enMessages from "@/i18n/messages/en.json"
+import type { ConversationSearchHit } from "@/lib/api/conversation-search"
 import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
+import { useConversationJumpStore } from "@/stores/conversation-jump-store"
 
 import { openInMobileSettings } from "@/lib/mobile-settings-opener"
 
 import { MobileShell } from "./mobile-shell"
 
 const M = enMessages.Mobile
+const P = enMessages.ConversationSearch.phone
 const address = () => `${window.location.pathname}${window.location.search}`
 
 function renderShell() {
@@ -139,6 +170,7 @@ beforeEach(() => {
   h.toastError.mockReset()
   h.viewerOpen = false
   h.hostMounts = 0
+  h.hits = []
   localStorage.removeItem("codeg:mobile-list-hidden")
   resetAppWorkspaceStore()
   useAppWorkspaceStore.setState({
@@ -257,6 +289,17 @@ describe("MobileShell", () => {
     expect(
       screen.getByRole("heading", { name: "settings-page:agents:codex" })
     ).toBeVisible()
+    // One of the agent's connections is its own level.
+    act(() => {
+      openInMobileSettings({
+        section: "agents",
+        agentType: "codex",
+        source: "codex@work",
+      })
+    })
+    expect(new URLSearchParams(window.location.search).get("sub")).toBe(
+      "codex/codex@work"
+    )
     // Only the agents page takes an agent.
     act(() => {
       openInMobileSettings({ section: "system", agentType: "codex" })
@@ -364,6 +407,175 @@ describe("MobileShell, side by side", () => {
     viewport.set(390)
     expect(h.hostMounts).toBe(1)
     expect(screen.getByTestId("conversation-host").dataset.shown).toBe("true")
+  })
+})
+
+describe("MobileShell, the search", () => {
+  const box = () =>
+    screen.getByRole<HTMLInputElement>("textbox", {
+      name: P.title,
+      hidden: true,
+    })
+  const result = (name: string) =>
+    screen.getByRole("button", { name: new RegExp(name) })
+  /** What the results scroll in. */
+  const scroller = (row: HTMLElement) =>
+    row.closest<HTMLElement>(".overflow-y-auto")!
+  const listHeading = () =>
+    screen.getByRole("heading", { name: M.tabs.conversations, hidden: true })
+
+  async function goBack() {
+    await act(async () => {
+      const popped = new Promise((resolve) =>
+        window.addEventListener("popstate", resolve, { once: true })
+      )
+      window.history.back()
+      await popped
+    })
+  }
+
+  beforeEach(() => {
+    useConversationJumpStore.setState({ jump: null })
+    h.hits = [7, 8].map((id) => ({
+      conversation: {
+        id,
+        folder_id: 3,
+        title: `Conversation ${id}`,
+        title_locked: false,
+        agent_type: "codex",
+        status: "completed",
+        kind: "regular",
+        model: null,
+        git_branch: null,
+        external_id: null,
+        message_count: 2,
+        child_count: 0,
+        created_at: "2026-12-28T10:00:00Z",
+        updated_at: "2026-12-28T10:00:00Z",
+        pinned_at: null,
+      },
+      title_matched: false,
+      best: {
+        match_id: id * 10,
+        role: "agent",
+        excerpt: "The \u0002loader\u0003 is wrong.",
+        at: "2026-12-28T10:00:00Z",
+      },
+      matches: 1,
+    }))
+  })
+  afterEach(() => {
+    delete (window as { __codegShell?: unknown }).__codegShell
+  })
+
+  it("takes the list's place, ready to type in, until a back", async () => {
+    renderShell()
+    fireEvent.click(screen.getByRole("button", { name: P.title }))
+    expect(address()).toBe("/mobile?tab=conversations&search=1")
+    // Within the tap: iOS brings up no keyboard for a later focus.
+    expect(box()).toHaveFocus()
+    expect(box()).toBeVisible()
+    expect(listHeading()).not.toBeVisible()
+    expect(screen.queryByRole("navigation", { name: M.tabBar })).toBeNull()
+    await goBack()
+    expect(address()).toBe("/mobile?tab=conversations")
+    expect(listHeading()).toBeVisible()
+    expect(screen.queryByRole("textbox", { name: P.title })).toBeNull()
+  })
+
+  it("is as it was left when a conversation opened from it goes back", async () => {
+    renderShell()
+    fireEvent.click(screen.getByRole("button", { name: P.title }))
+    fireEvent.change(box(), { target: { value: "loader" } })
+    const row = result("Conversation 8")
+    scroller(row).scrollTop = 120
+    fireEvent.click(row)
+    expect(address()).toBe("/mobile?tab=conversations&search=1&v=conv&id=8")
+    expect(screen.getByTestId("conversation-host").dataset.shown).toBe("true")
+    expect(box()).not.toBeVisible()
+    expect(useConversationJumpStore.getState().jump).toMatchObject({
+      conversationId: 8,
+      target: { matchId: 80 },
+    })
+
+    await goBack()
+    expect(address()).toBe("/mobile?tab=conversations&search=1")
+    expect(box()).toBeVisible()
+    expect(box()).toHaveValue("loader")
+    // The very rows, never mounted again, where they were scrolled to.
+    expect(result("Conversation 8")).toBe(row)
+    expect(scroller(row).scrollTop).toBe(120)
+  })
+
+  it("opens from its address, with the list to go back to", () => {
+    window.history.replaceState(null, "", "/mobile?tab=conversations&search=1")
+    renderShell()
+    expect(box()).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: M.back }))
+    expect(address()).toBe("/mobile?tab=conversations")
+    expect(listHeading()).toBeVisible()
+  })
+
+  it("keeps the last result above the keyboard", () => {
+    // jsdom lays nothing out: what holds is that the keyboard's height is
+    // taken off the screen the results scroll in, not off the page.
+    Object.assign(window, { __codegShell: { keyboardInset: 300 } })
+    window.history.replaceState(null, "", "/mobile?tab=conversations&search=1")
+    renderShell()
+    fireEvent.change(box(), { target: { value: "loader" } })
+    expect(document.documentElement.style.getPropertyValue("--kb-inset")).toBe(
+      "300px"
+    )
+    const screenOf = box().closest("section")!
+    expect(screenOf).toHaveClass(
+      "flex-col",
+      "pb-[max(var(--safe-bottom),var(--kb-inset,0px))]"
+    )
+    const results = scroller(result("Conversation 8"))
+    expect(results.parentElement).toBe(screenOf)
+    expect(results).toHaveClass("min-h-0", "flex-1")
+  })
+
+  it.each([820, 1180])(
+    "stays beside the conversation it opened at %ipx",
+    (width) => {
+      viewport.set(width)
+      renderShell()
+      fireEvent.click(screen.getByRole("button", { name: P.title }))
+      expect(screen.getByText(M.split.emptyConversations)).toBeVisible()
+      // At the list's foot there is no bar over the results; a rail stays.
+      expect(
+        screen.queryAllByRole("navigation", { name: M.tabBar })
+      ).toHaveLength(width === 820 ? 0 : 1)
+
+      fireEvent.change(box(), { target: { value: "loader" } })
+      fireEvent.click(result("Conversation 7"))
+      expect(address()).toBe("/mobile?tab=conversations&search=1&v=conv&id=7")
+      expect(screen.getByTestId("conversation-host").dataset.shown).toBe("true")
+      expect(box()).toBeVisible()
+      expect(result("Conversation 7")).toHaveAttribute("aria-current", "page")
+
+      // The list again, the conversation still beside it.
+      fireEvent.click(screen.getByRole("button", { name: M.back }))
+      expect(address()).toBe("/mobile?tab=conversations&v=conv&id=7")
+      expect(listHeading()).toBeVisible()
+      expect(screen.getByTestId("conversation-host").dataset.shown).toBe("true")
+    }
+  )
+
+  it("keeps its words as the width crosses the breaks", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=conversations&search=1&v=conv&id=7"
+    )
+    viewport.set(390)
+    renderShell()
+    expect(box()).not.toBeVisible()
+    fireEvent.change(box(), { target: { value: "loader" } })
+    viewport.set(1180)
+    expect(box()).toBeVisible()
+    expect(box()).toHaveValue("loader")
   })
 })
 

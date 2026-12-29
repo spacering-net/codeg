@@ -188,6 +188,19 @@ describe("ConversationManageDialog", () => {
     h.listAll.mockResolvedValue(ROWS)
   })
 
+  it("names a failed, an interrupted and a stopped conversation apart", async () => {
+    const status = "cancelled"
+    h.listAll.mockResolvedValue([
+      conversation({ id: 1, status, turn_failed: true }),
+      conversation({ id: 2, status, cut_off_at: "2026-06-10T10:00:00.000Z" }),
+      conversation({ id: 3, status }),
+    ])
+    renderDialog()
+    expect(await screen.findByTitle("Failed")).toHaveClass("bg-red-500")
+    expect(screen.getByTitle("Interrupted")).toHaveClass("bg-red-500")
+    expect(screen.getByTitle("Cancelled")).not.toHaveClass("bg-red-500")
+  })
+
   it("offers configured custom agents by name and sends their exact filter id", async () => {
     const user = renderDialog()
     await screen.findByText("on main")
@@ -490,7 +503,7 @@ describe("ConversationManageDialog", () => {
     await user.click(screen.getByRole("button", { name: "Confirm" }))
 
     await waitFor(() => expect(h.deleteConv).toHaveBeenCalledWith(1))
-    expect(h.closeConversationTab).toHaveBeenCalledWith(1, 1, "claude_code")
+    expect(h.closeConversationTab).toHaveBeenCalledWith(1)
   })
 
   it("moves the selection to another folder and drops what moved from it", async () => {

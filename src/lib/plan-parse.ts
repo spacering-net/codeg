@@ -126,9 +126,8 @@ const ANTIGRAVITY_UPDATE_STEPS = "updatesteps"
 /**
  * The checklist a persisted plan-like tool call wrote (`isPlanLikeToolName`
  * first), for the history adapter and the plan overlay. Google Antigravity's
- * `update_steps` reads exactly what the live builder reads
- * (`antigravityUpdateStepsEntries`), so a call converts on reload iff it did
- * live; every other tool keeps `parseTodosFromJson`.
+ * `update_steps` has its own shape (`antigravityUpdateStepsEntries`); every
+ * other tool keeps `parseTodosFromJson`.
  */
 export function planEntriesForToolCall(
   toolName: string,
@@ -141,15 +140,14 @@ export function planEntriesForToolCall(
 }
 
 /**
- * The checklist of a live Google Antigravity `update_steps` call, or `null`
- * for any other call.
+ * The checklist of a Google Antigravity `update_steps` call, or `null` for any
+ * other call.
  *
  * agy sends no ACP `plan` update for it — the tool call is the only record of
- * the checklist — so the live builder turns the call itself into a plan, as
- * the history adapter does for the persisted call (`isPlanLikeToolName` +
- * `parseTodosFromJson`). Identity is the call's NAME (the backend rewrites
- * agy's "Run update_steps" title to the bare name) plus a non-empty `steps`
- * list: an empty or unparsable one stays an ordinary tool call.
+ * the checklist — so the call itself is drawn as a plan. Identity is the call's
+ * NAME (the backend rewrites agy's "Run update_steps" title to the bare name)
+ * plus a non-empty `steps` list: an empty or unparsable one stays an ordinary
+ * tool call.
  */
 export function antigravityUpdateStepsEntries(
   toolName: string | null | undefined,
@@ -165,55 +163,6 @@ export function antigravityUpdateStepsEntries(
   } catch {
     return null
   }
-}
-
-const antigravityStepsByCall = new WeakMap<object, PlanEntryInfo[] | null>()
-
-/**
- * `antigravityUpdateStepsEntries` of a live tool call, cached by the call's
- * info object: a live call's info is replaced, never mutated, when a frame
- * revises it, so an unchanged call keeps its entries — and the same array —
- * across the streaming batches that re-read every call in the reply.
- */
-export function antigravityStepsOfCall(call: {
-  title?: string | null
-  raw_input?: string | null
-}): PlanEntryInfo[] | null {
-  let entries = antigravityStepsByCall.get(call)
-  if (entries === undefined) {
-    entries = antigravityUpdateStepsEntries(call.title, call.raw_input)
-    antigravityStepsByCall.set(call, entries)
-  }
-  return entries
-}
-
-/**
- * Plan-*mode* transition tools — Claude Code's `EnterPlanMode`/`ExitPlanMode`,
- * Cline's `switch_mode`, and codex-acp ≥1.1.8's Plan-mode review gate
- * (`plan_review`). These are mode signals (not work tools), drawn by the
- * timeline's plan-mode row rather than as ordinary tool calls.
- *
- * Distinct from `isPlanLikeToolName`: that matches anything containing "plan"
- * (e.g. Codex's `update_plan`, which legitimately converts to a plan
- * checklist). `update_plan` normalizes to "updateplan" and is intentionally
- * NOT matched here, so its checklist path stays untouched. `plan_review` DOES
- * also match `isPlanLikeToolName`, but harmlessly: the seeded call carries no
- * input, so `agent-plan.ts` extracts no entries from it.
- *
- * Uses the separator-stripping `normalizeToolName` above, so `switch_mode`
- * normalizes to "switchmode". (The timeline's gate, `PLAN_MODE_TOOLS` in
- * `lib/activity/describe-tool-call.ts`, uses the underscore-preserving
- * `tool-call-normalization` form and matches "switch_mode" directly — keep the
- * two in sync.)
- */
-export function isPlanModeToolName(toolName: string): boolean {
-  const normalized = normalizeToolName(toolName)
-  return (
-    normalized === "enterplanmode" ||
-    normalized === "exitplanmode" ||
-    normalized === "switchmode" ||
-    normalized === "planreview"
-  )
 }
 
 /**
@@ -243,60 +192,4 @@ export function extractPlanMarkdown(
   }
 
   return null
-}
-
-/**
- * Statuses accepted by Kimi Code's `TodoListInputSchema`
- * (`status: enum(["pending","in_progress","done"])`). Used as a structural
- * identity signal for a live Kimi todo *write*.
- */
-const KIMI_TODO_STATUSES = new Set(["pending", "in_progress", "done"])
-
-/**
- * Parse the `{ todos: [...] }` payload of a Kimi Code `TodoList` *write* into
- * plan entries, or return `null` when the input is not a genuine Kimi todo
- * write.
- *
- * This is the live-path identity signal for Kimi's todo tool. Over ACP, Kimi's
- * tool call carries only a localized `title` ("Updating todo list") and a coarse
- * `kind: "other"` — the real tool name "TodoList" is never serialized — so the
- * exact input shape per Kimi's `TodoListInputSchema`
- * (`{ todos: [{ title: <non-empty>, status: "pending"|"in_progress"|"done" }] }`)
- * is the strongest available identity. It is deliberately stricter than
- * `parseTodosFromJson` (which also accepts `entries`/`plan` arrays and
- * `content`/`step`/`name` item keys) so an unrelated tool that merely carries a
- * `todos`-shaped argument cannot be mistaken for a todo write. Field trimming is
- * intentional — a whitespace-only title is rejected.
- *
- * Returns `null` for read (`{}`) / clear (`{ todos: [] }`) forms, for any
- * non-Kimi shape, and for non-object / non-JSON input.
- */
-export function kimiTodoWriteEntries(
-  input: string | null | undefined
-): PlanEntryInfo[] | null {
-  if (!input) return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(input)
-  } catch {
-    return null
-  }
-  const obj = asRecord(parsed)
-  if (!obj || !Array.isArray(obj.todos) || obj.todos.length === 0) return null
-
-  const everyItemIsKimiTodo = obj.todos.every((item) => {
-    const record = asRecord(item)
-    return (
-      !!record &&
-      typeof record.title === "string" &&
-      record.title.trim().length > 0 &&
-      typeof record.status === "string" &&
-      KIMI_TODO_STATUSES.has(record.status.trim().toLowerCase())
-    )
-  })
-  if (!everyItemIsKimiTodo) return null
-
-  // Every item was validated to carry a non-empty title, so no entry is dropped:
-  // `parsePlanEntriesArray` yields exactly one entry per todo.
-  return parsePlanEntriesArray(obj.todos)
 }

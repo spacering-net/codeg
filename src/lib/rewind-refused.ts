@@ -12,14 +12,18 @@
  * and the agent's reason is read back out of that same string.
  */
 
-const REWIND_REFUSED_PATTERN = /edited message refused: ([A-Za-z_]+)/
+const REWIND_REFUSED_PATTERN = /edited message refused: ([\s\S]+)/
 
 /** Thrown by `acpPrompt` when the agent declined an edited message's rewind.
- *  `reason` is the agent's word for why (`busy`, `beforeCompaction`, …) or
- *  codeg's `unavailable`. */
+ *  `reason` is the agent's word for why (`busy`, `beforeCompaction`, …),
+ *  codeg's `unavailable`, or `other` for one that said it in a sentence:
+ *  `detail`. */
 export class RewindRefusedError extends Error {
-  constructor(readonly reason: string) {
-    super(`edited message refused: ${reason}`)
+  constructor(
+    readonly reason: string,
+    readonly detail: string | null = null
+  ) {
+    super(`edited message refused: ${detail ?? reason}`)
     this.name = "RewindRefusedError"
   }
 }
@@ -38,5 +42,9 @@ export function asRewindRefusedError(err: unknown): RewindRefusedError | null {
   if (err instanceof RewindRefusedError) return err
   const message = rejectionMessage(err)
   const match = message == null ? null : REWIND_REFUSED_PATTERN.exec(message)
-  return match ? new RewindRefusedError(match[1]) : null
+  if (!match) return null
+  const said = match[1].trim()
+  return /^[A-Za-z_]+$/.test(said)
+    ? new RewindRefusedError(said)
+    : new RewindRefusedError("other", said)
 }

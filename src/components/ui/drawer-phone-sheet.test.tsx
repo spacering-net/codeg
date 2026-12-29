@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
@@ -64,6 +64,53 @@ describe("drawer on the phone", () => {
         ?.hasAttribute("data-base-ui-swipe-ignore")
     ).toBe(false)
     expect(el.querySelector("[data-slot=drawer-swipe-handle]")).not.toBeNull()
+    // A drag that starts on an icon scrolls the list the icon is in.
+    expect(el.querySelector("[data-slot=drawer-content]")?.className).toContain(
+      "[&_svg]:pointer-events-none"
+    )
+  })
+
+  it("gives the focus back to what had it, and to nothing else", async () => {
+    const page = (open: boolean) => (
+      <MobileUiProvider>
+        {/* A tap on a button gives it no focus on iOS, but what is around it
+            that takes one. */}
+        <div data-testid="around" tabIndex={-1}>
+          <input aria-label="composer" />
+        </div>
+        <Drawer open={open} swipeDirection="down">
+          <DrawerContent>
+            <DrawerTitle>Panel</DrawerTitle>
+            <button type="button">pick</button>
+          </DrawerContent>
+        </Drawer>
+      </MobileUiProvider>
+    )
+    const composer = () => screen.getByLabelText("composer")
+    const openAndClose = async () => {
+      rerender(page(true))
+      await waitFor(() =>
+        expect(popup()?.contains(document.activeElement)).toBe(true)
+      )
+      rerender(page(false))
+      await waitFor(() => expect(popup()).toBeNull())
+      await settle()
+    }
+    const { rerender } = render(page(false))
+
+    composer().focus()
+    await openAndClose()
+    expect(composer()).toHaveFocus()
+
+    // Not the first thing in there that takes it, nor what the sheet before
+    // was opened over: the keyboard would come up.
+    screen.getByTestId("around").focus()
+    await openAndClose()
+    expect(composer()).not.toHaveFocus()
+
+    composer().blur()
+    await openAndClose()
+    expect(composer()).not.toHaveFocus()
   })
 
   it("leaves the desktop's drawers as they are", async () => {

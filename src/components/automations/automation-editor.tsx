@@ -1,11 +1,13 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
+import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { ArrowLeft, Globe, Wand2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { AgentSelector } from "@/components/chat/agent-selector"
+import { SourceSelect, sourceOfKind } from "@/components/agents/source-picker"
 import {
   RichComposer,
   type RichComposerHandle,
@@ -14,6 +16,7 @@ import { useReferenceSearch } from "@/components/chat/composer/use-reference-sea
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { docToPromptBlocks } from "@/components/chat/composer/to-prompt-blocks"
 import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-chrome-focus"
+import { VoiceBar, VoiceButton } from "@/components/chat/composer/voice"
 import {
   AgentConfigSection,
   effectiveSelections,
@@ -32,8 +35,11 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { FolderSelect } from "@/components/shared/folder-select"
-import { cn } from "@/lib/utils"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
+import { cn, randomUUID } from "@/lib/utils"
 import { automationComputeNextRun } from "@/lib/api"
+import { useVoiceShortcut } from "@/lib/voice/shortcut"
+import { useComposerVoice } from "@/lib/voice/use-composer-voice"
 import type {
   AgentType,
   Automation,
@@ -91,6 +97,12 @@ export function AutomationEditor({
   const [agentType, setAgentType] = useState<AgentType>(
     automation?.agent_type ?? "claude_code"
   )
+  // The source fixed for its runs; `null`: picked by the rules at each run.
+  const [sourcePick, setSourcePick] = useState(
+    automation?.agent_instance ?? null
+  )
+  // Read against the agent shown, which may be a substitute for the saved one.
+  const source = sourceOfKind(agentType, sourcePick)
   // Mirrors the composer's plain text for live validation; the authoritative
   // value is read from the editor ref at submit (so a prefilled edit validates
   // even before the user types — defaultText applies without firing onChange).
@@ -142,6 +154,25 @@ export function AutomationEditor({
     [folders, folderId]
   )
 
+  const phone = useMobileUi()
+  // The editor mounts anew for each automation, and for each new one.
+  const [voiceOwner] = useState(
+    () =>
+      `automation:${automation && "id" in automation ? automation.id : randomUUID()}`
+  )
+  // Its limits count, also while the project isn't open in the workspace.
+  const voiceFolder = useAppWorkspaceStore((s) =>
+    folderId === null ? undefined : s.getFolder(folderId)
+  )
+  const folderName = voiceFolder?.name
+  const voice = useComposerVoice({
+    editorRef,
+    ownerKey: voiceOwner,
+    hints: folderName ? [folderName] : [],
+    folderPath: voiceFolder?.path ?? null,
+  })
+  useVoiceShortcut(voice, composerBoxRef)
+
   // Task boards bind to project roots only — the enqueue action narrows the
   // folder choice accordingly (sessions can still target any folder).
   const projectFolders = useMemo(
@@ -180,7 +211,9 @@ export function AutomationEditor({
     agentType,
     folderPath,
     true,
-    configValues
+    configValues,
+    [],
+    source
   )
   const booleanLabels = useBooleanOptionLabels()
   const invocations = useComposerInvocations({
@@ -265,7 +298,6 @@ export function AutomationEditor({
       // Capture friendly labels for the chosen agent/folder/mode/options so the
       // detail page renders names, not raw value ids — and keeps doing so if the
       // agent is later uninstalled or the folder removed.
-      const folderName = folders.find((f) => f.id === folderId)?.name
       // If the saved agent is unavailable on this device, AgentSelector shows a
       // substitute via onFallback. That swap is display-only: persisting it would
       // silently change the automation's agent (and invalidate its per-agent
@@ -297,6 +329,7 @@ export function AutomationEditor({
         cron: trigger === "schedule" ? cron.trim() : null,
         timezone,
         agent_type: persistedAgentType,
+        agent_instance: sourceOfKind(persistedAgentType, sourcePick),
         root_folder_id: folderId,
         isolation: enqueue ? "worktree_per_run" : isolation,
         branch:
@@ -330,7 +363,7 @@ export function AutomationEditor({
       }
       await onSubmit(draft)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(toErrorMessage(e))
     } finally {
       setSaving(false)
     }
@@ -359,19 +392,39 @@ export function AutomationEditor({
       />
 
       {/* Agent pill — above the composer box, as on the new-conversation screen */}
-      <div className="flex">
+      <div className="flex flex-wrap items-center gap-2">
         <AgentSelector
           defaultAgentType={agentType}
           onSelect={(a) => {
             // Switching agents changes the option universe — reset overrides.
             userChoseAgentRef.current = true
             setAgentType(a)
+            if (a !== agentType) setSourcePick(null)
             setModeId(null)
             setConfigValues({})
           }}
           // A system substitution (saved agent unavailable) updates the type but
           // must NOT be treated as a user choice that wipes the saved config.
           onFallback={setAgentType}
+        />
+        <SourceSelect
+          kind={agentType}
+          value={source}
+          onChange={(next) => {
+            // A source of the substitute shown picks that agent, as the agent
+            // list would have.
+            if (
+              !userChoseAgentRef.current &&
+              automation &&
+              automation.agent_type !== agentType
+            ) {
+              userChoseAgentRef.current = true
+              setModeId(null)
+              setConfigValues({})
+            }
+            setSourcePick(next)
+          }}
+          className="w-auto max-w-56"
         />
       </div>
 
@@ -394,6 +447,9 @@ export function AutomationEditor({
           defaultText={automation?.config?.display_text ?? ""}
           placeholder={t("promptPlaceholder")}
           ariaLabel={t("prompt")}
+          disabled={voice.sendPending}
+          // A phone has no pointer coming near the microphone first.
+          onFocus={phone ? voice.prewarm : undefined}
           referenceSearch={referenceSearch}
           mentionUiLabels={mentionUiLabels}
           tabLabels={referenceGroupLabels}
@@ -407,27 +463,36 @@ export function AutomationEditor({
           onExternalMenuKeyDown={invocations.onKeyDown}
           className="max-h-[18rem] min-h-[7.5rem]"
         />
-        <div className="px-2 pb-2 pt-1">
-          <AgentConfigSection
-            agentType={agentOptions.snapshotAgentType}
-            snapshot={agentOptions.snapshot}
-            loading={agentOptions.loading}
-            stale={!agentOptions.current}
-            error={agentOptions.error}
-            onReload={agentOptions.reload}
-            modeId={modeId}
-            configValues={configValues}
-            layout="inline"
-            onModeChange={setModeId}
-            onConfigChange={(optionId, valueId) =>
-              setConfigValues((prev) => {
-                const next = { ...prev }
-                if (valueId === null) delete next[optionId]
-                else next[optionId] = valueId
-                return next
-              })
-            }
-          />
+        <div className="flex items-center gap-1 px-2 pb-2 pt-1">
+          {voice.phase === "idle" ? (
+            <>
+              <div className="min-w-0 flex-1">
+                <AgentConfigSection
+                  agentType={agentOptions.snapshotAgentType}
+                  snapshot={agentOptions.snapshot}
+                  loading={agentOptions.loading}
+                  stale={!agentOptions.current}
+                  error={agentOptions.error}
+                  onReload={agentOptions.reload}
+                  modeId={modeId}
+                  configValues={configValues}
+                  layout="inline"
+                  onModeChange={setModeId}
+                  onConfigChange={(optionId, valueId) =>
+                    setConfigValues((prev) => {
+                      const next = { ...prev }
+                      if (valueId === null) delete next[optionId]
+                      else next[optionId] = valueId
+                      return next
+                    })
+                  }
+                />
+              </div>
+              <VoiceButton voice={voice} />
+            </>
+          ) : (
+            <VoiceBar voice={voice} />
+          )}
         </div>
       </div>
 
@@ -667,7 +732,10 @@ export function AutomationEditor({
         </Button>
         <Button
           type="button"
-          onClick={submit}
+          onClick={() => {
+            const save = () => void submit()
+            if (!voice.interceptSend(save)) save()
+          }}
           disabled={saving || folderPathResolving}
         >
           {t("save")}

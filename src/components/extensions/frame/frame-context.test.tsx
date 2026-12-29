@@ -11,6 +11,7 @@ import {
   withFrameLaunch,
 } from "@/components/extensions/frame/frame-context"
 import { clearFrameFonts } from "@/components/extensions/frame/frame-font"
+import type { ThemeDecor } from "@/lib/theme-decor"
 
 const root = document.documentElement
 
@@ -21,6 +22,7 @@ afterEach(() => {
   Reflect.deleteProperty(document, "styleSheets")
   root.removeAttribute("style")
   root.removeAttribute("data-workspace-bg")
+  root.removeAttribute("data-theme-scene")
   root.classList.remove("dark")
 })
 
@@ -48,6 +50,16 @@ describe("readFrameTheme", () => {
   })
 })
 
+describe("readFrameTheme over a theme's scene", () => {
+  it("passes the panels' opacity there, not the user's for an image", () => {
+    root.style.setProperty("--ws-surface-alpha", "0.3")
+    root.style.setProperty("--theme-scene-surface-alpha", "0.72")
+    root.setAttribute("data-workspace-bg", "on")
+    root.setAttribute("data-theme-scene", "")
+    expect(readFrameTheme(root).variables["--ws-surface-alpha"]).toBe("0.72")
+  })
+})
+
 describe("sameFrameTheme", () => {
   it("tells themes apart by zoom", () => {
     const light = { mode: "light" as const, variables: { "--a": "1" } }
@@ -56,6 +68,13 @@ describe("sameFrameTheme", () => {
     const zoomed = { ...light, zoom: 125 }
     expect(sameFrameTheme(zoomed, { ...light, zoom: 125 })).toBe(true)
     expect(sameFrameTheme(zoomed, { ...light, zoom: 150 })).toBe(false)
+  })
+
+  it("tells themes apart by decor", () => {
+    const light = { mode: "light" as const, variables: {} }
+    const iced = { ...light, decor: ":root{}" }
+    expect(sameFrameTheme(light, iced)).toBe(false)
+    expect(sameFrameTheme(iced, { ...iced })).toBe(true)
   })
 
   it("tells themes apart by font", () => {
@@ -84,6 +103,13 @@ describe("sameFrameTheme", () => {
 })
 
 describe("useFrameTheme", () => {
+  const glow = (color: string): ThemeDecor => {
+    const parts = { button: { shadow: [{ color, blur: 8 }] } }
+    return { light: { parts }, dark: { parts } }
+  }
+  const withDecor = (themeDecor: ThemeDecor | undefined) =>
+    ({ zoomLevel: 100, themeDecor }) as never
+
   function withZoom(zoomLevel: number) {
     return function Wrapper({ children }: { children: ReactNode }) {
       return (
@@ -119,6 +145,41 @@ describe("useFrameTheme", () => {
       vi.advanceTimersByTime(FRAME_THEME_SETTLE_MS)
     })
     expect(result.current.variables["--ws-surface-alpha"]).toBe("0.6")
+  })
+
+  it("carries the theme's looks for components, settled with its colors", async () => {
+    vi.useFakeTimers()
+    let value = withDecor(glow("#abc"))
+    const { result, rerender } = renderHook(() => useFrameTheme(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <AppearanceContext.Provider value={value}>
+          {children}
+        </AppearanceContext.Provider>
+      ),
+    })
+    expect(result.current.decor).toContain("#abc")
+    const first = result.current
+
+    // Another theme: its decor comes at once, its colors a moment later.
+    value = withDecor(glow("#def"))
+    rerender()
+    await act(async () => {
+      root.style.setProperty("--background", "oklch(0 0 0)")
+      await Promise.resolve()
+    })
+    expect(result.current).toBe(first)
+    await act(async () => {
+      vi.advanceTimersByTime(FRAME_THEME_SETTLE_MS)
+    })
+    expect(result.current.decor).toContain("#def")
+    expect(result.current.variables["--background"]).toBe("oklch(0 0 0)")
+
+    value = withDecor(undefined)
+    rerender()
+    await act(async () => {
+      vi.advanceTimersByTime(FRAME_THEME_SETTLE_MS)
+    })
+    expect(result.current).not.toHaveProperty("decor")
   })
 
   it("adds the bundled interface font's file once it is read", async () => {

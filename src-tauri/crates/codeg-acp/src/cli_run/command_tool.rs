@@ -305,9 +305,27 @@ fn add_to_user_path(dir: &Path) -> Result<(), String> {
     Err(format!("cannot add {} to PATH here", dir.display()))
 }
 
+/// Adds to this process's PATH the folders that the computer's and the user's
+/// have and it lacks: Windows gives a program the PATH of the moment it starts,
+/// and what an installer (Node.js's) adds to it later is only in the registry.
+#[cfg(windows)]
+pub(crate) fn take_new_path_folders() {
+    let Ok(own) = std::env::var("PATH") else {
+        return;
+    };
+    let recorded = [windows_user_path::read_machine(), windows_user_path::read()];
+    let path = recorded
+        .iter()
+        .flatten()
+        .fold(own.clone(), |path, more| windows_user_path::with_new(path, more));
+    if path != own {
+        std::env::set_var("PATH", path);
+    }
+}
+
 /// The user's `Path` in `HKCU\Environment`, read and written as the system's
 /// own environment editor does: kept `REG_EXPAND_SZ`, and announced to the
-/// running programs that listen for a change.
+/// running programs that listen for a change. The computer's is only read.
 #[cfg(windows)]
 mod windows_user_path {
     use std::os::windows::ffi::OsStrExt;
@@ -316,11 +334,14 @@ mod windows_user_path {
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-        KEY_READ, KEY_WRITE, REG_EXPAND_SZ,
+        HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
     };
+
+    const USER: &str = "Environment";
+    const MACHINE: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
     fn wide(s: &str) -> Vec<u16> {
         std::ffi::OsStr::new(s)
@@ -338,19 +359,26 @@ mod windows_user_path {
         }
     }
 
-    fn open(access: u32) -> Result<Key, String> {
-        let name = wide("Environment");
+    fn open(root: HKEY, name: &str, access: u32) -> Result<Key, String> {
+        let wide_name = wide(name);
         let mut key: HKEY = std::ptr::null_mut();
         // SAFETY: valid name, out pointer to a local.
-        let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, access, &mut key) };
+        let rc = unsafe { RegOpenKeyExW(root, wide_name.as_ptr(), 0, access, &mut key) };
         if rc != ERROR_SUCCESS {
-            return Err(format!("cannot open HKCU\\Environment (error {rc})"));
+            return Err(format!("cannot open {name} in the registry (error {rc})"));
         }
         Ok(Key(key))
     }
 
     pub fn read() -> Result<String, String> {
-        let key = open(KEY_READ)?;
+        read_from(open(HKEY_CURRENT_USER, USER, KEY_READ)?)
+    }
+
+    pub fn read_machine() -> Result<String, String> {
+        read_from(open(HKEY_LOCAL_MACHINE, MACHINE, KEY_READ)?)
+    }
+
+    fn read_from(key: Key) -> Result<String, String> {
         let value = wide("Path");
         let mut size: u32 = 0;
         // SAFETY: size query with a null buffer.
@@ -368,7 +396,7 @@ mod windows_user_path {
             return Ok(String::new());
         }
         if rc != ERROR_SUCCESS {
-            return Err(format!("cannot read the user's Path (error {rc})"));
+            return Err(format!("cannot read Path (error {rc})"));
         }
         let mut buf = vec![0u16; (size as usize).div_ceil(2) + 1];
         let mut size = (buf.len() * 2) as u32;
@@ -384,14 +412,14 @@ mod windows_user_path {
             )
         };
         if rc != ERROR_SUCCESS {
-            return Err(format!("cannot read the user's Path (error {rc})"));
+            return Err(format!("cannot read Path (error {rc})"));
         }
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         Ok(String::from_utf16_lossy(&buf[..len]))
     }
 
     pub fn write(path: &str) -> Result<(), String> {
-        let key = open(KEY_WRITE)?;
+        let key = open(HKEY_CURRENT_USER, USER, KEY_WRITE)?;
         let value = wide("Path");
         let data = wide(path);
         // SAFETY: data is a NUL-terminated UTF-16 string of the given size.
@@ -434,6 +462,21 @@ mod windows_user_path {
         path.split(';')
             .map(|p| expand(p.trim()))
             .any(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(want))
+    }
+
+    /// `path` with the folders of `recorded` that it lacks, at its end.
+    pub fn with_new(mut path: String, recorded: &str) -> String {
+        for entry in recorded.split(';') {
+            let dir = expand(entry.trim());
+            if dir.is_empty() || contains(&path, Path::new(&dir)) {
+                continue;
+            }
+            if !path.is_empty() && !path.ends_with(';') {
+                path.push(';');
+            }
+            path.push_str(&dir);
+        }
+        path
     }
 
     /// `%NAME%` replaced by the variable's value, as `REG_EXPAND_SZ` is read;
@@ -600,5 +643,18 @@ mod tests {
             r"C:\Windows;%LOCALAPPDATA%\codeg\bin",
             &under_local
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folders_an_installer_added_to_path_are_taken_over_once() {
+        let local = std::env::var("LOCALAPPDATA").unwrap();
+        let recorded = r"C:\WINDOWS\;C:\Program Files\nodejs\;;%LOCALAPPDATA%\Programs\uv";
+        let path = windows_user_path::with_new(r"C:\Windows;D:\x;".to_owned(), recorded);
+        assert_eq!(
+            path,
+            format!(r"C:\Windows;D:\x;C:\Program Files\nodejs\;{local}\Programs\uv")
+        );
+        assert_eq!(windows_user_path::with_new(path.clone(), recorded), path);
     }
 }

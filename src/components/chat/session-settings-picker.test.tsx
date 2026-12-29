@@ -1,4 +1,5 @@
 import {
+  createRef,
   forwardRef,
   useEffect,
   useImperativeHandle,
@@ -6,10 +7,17 @@ import {
   type ReactNode,
   type Ref,
 } from "react"
-import { cleanup, render, screen, within } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createTranslator, NextIntlClientProvider } from "next-intl"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 // A long list renders `ModelOptionList`, which needs the same three stand-ins
 // as its own suite: the zoom level (it sizes in rem, and throws outside an
@@ -34,15 +42,21 @@ vi.mock("virtua", () => ({
 vi.mock("@/components/ui/scroll-area", () => ({
   ScrollArea: ({
     children,
+    className,
     onViewportRef,
   }: {
     children?: ReactNode
+    className?: string
     onViewportRef?: (el: HTMLElement | null) => void
   }) => {
     useEffect(() => {
       onViewportRef?.(document.createElement("div"))
     }, [onViewportRef])
-    return <div data-slot="scroll-area">{children}</div>
+    return (
+      <div data-slot="scroll-area" className={className}>
+        {children}
+      </div>
+    )
   },
 }))
 
@@ -50,23 +64,48 @@ const registry = vi.hoisted(() => ({ agents: [] as unknown[] }))
 vi.mock("@/hooks/use-acp-agents", () => ({
   useAcpAgents: () => ({ agents: registry.agents, fresh: true }),
 }))
+const found = vi.hoisted(() => ({ snapshots: [] as ReadinessSnapshot[] }))
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: async () => found.snapshots,
+  subscribeAgentReadiness: () => () => {},
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  onTransportReconnect: () => null,
+}))
 
+import { notInstalled } from "@/components/agents/readiness-row/test-fixtures"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
+import { resetAgentAvailability } from "@/hooks/use-agent-availability"
 import enMessages from "@/i18n/messages/en.json"
+import { trustRequestFixture } from "./__fixtures__/agent-contract"
 import { SessionSettingsPicker } from "./session-settings-picker"
-import type { ComposerAgentPicker } from "./settings-agent-rail"
+import type {
+  AgentSwitchView,
+  ComposerAgentPicker,
+} from "./settings-agent-rail"
+import type { ReadinessSnapshot } from "@/lib/agent-contract"
 import {
   localizeConfigOptions,
   type AgentVocabularyTranslator,
 } from "@/lib/agent-label-vocabulary"
-import { buildSessionSettings } from "@/lib/session-settings"
+import {
+  buildSessionSettings,
+  type ComposerConfigOption,
+} from "@/lib/session-settings"
 import type {
   SessionConfigOptionInfo,
   SessionConfigSelectOptionInfo,
   SessionModeInfo,
 } from "@/lib/types"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const MSGS = enMessages.Folder.chat.messageInput
 
+beforeEach(() => {
+  found.snapshots = []
+  resetAgentAvailability()
+})
 afterEach(() => cleanup())
 
 function select(
@@ -144,14 +183,14 @@ function renderPicker({
   loadingLabel = null,
   brief = false,
 }: {
-  configOptions?: SessionConfigOptionInfo[]
+  configOptions?: ComposerConfigOption[]
   modes?: SessionModeInfo[]
   currentModeId?: string | null
   loadingLabel?: string | null
   brief?: boolean
 } = {}) {
   const onChange = vi.fn()
-  const tree = (options: SessionConfigOptionInfo[]) => (
+  const tree = (options: ComposerConfigOption[]) => (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <SessionSettingsPicker
         agentType="claude_code"
@@ -169,7 +208,7 @@ function renderPicker({
   )
   const view = render(tree(configOptions))
   // A live update from the agent: same picker, new options.
-  const update = (options: SessionConfigOptionInfo[]) =>
+  const update = (options: ComposerConfigOption[]) =>
     view.rerender(tree(options))
   return { onChange, view, update }
 }
@@ -216,17 +255,114 @@ describe("SessionSettingsPicker — the chip", () => {
     expect(summary()).toBe("Opus 5.5/High/Plan")
   })
 
-  it("reads the model and the effort only when brief, and still speaks every one", () => {
+  it("reads the model, the effort and the mode only when brief, and still speaks every one", () => {
+    const picked: Record<string, string> = { mode: "plan", fast: "on" }
     renderPicker({
       brief: true,
-      configOptions: CLAUDE.map((option) =>
-        option.id === "mode"
-          ? { ...option, kind: { ...option.kind, current_value: "plan" } }
+      configOptions: CLAUDE.map((option) => {
+        const current = picked[option.id]
+        return current
+          ? { ...option, kind: { ...option.kind, current_value: current } }
           : option
-      ) as SessionConfigOptionInfo[],
+      }) as SessionConfigOptionInfo[],
     })
-    expect(summary()).toBe("Opus 5.5/High")
-    expect(trigger().getAttribute("aria-label")).toContain("Plan")
+    expect(summary()).toBe("Opus 5.5/High/Plan")
+    expect(trigger().getAttribute("aria-label")).toContain("Fast mode")
+  })
+
+  describe("brief, beside the text (`textRef`)", () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+
+    // A value is 7px a letter, the separator 10px, the chip's own icon and
+    // padding 60px; the text and the chip share `line` px, 150 of them the
+    // chip's. "Opus 5.5 / High / Plan": 60 + 56 + 28 + 28 + 20 = 192.
+    function renderBeside(line: number) {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        }
+      )
+      const width = function (this: Element) {
+        if (this.hasAttribute("data-measure-part"))
+          return (this.textContent ?? "").length * 7
+        if (this.hasAttribute("data-measure-separator")) return 10
+        if (this.getAttribute("data-slot") === "settings-slot") return 150
+        if (this.getAttribute("data-testid") === "text") return line - 150
+        return this.tagName === "BUTTON" ? 60 : 0
+      }
+      vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
+        width
+      )
+      vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(
+        width
+      )
+      const textRef = createRef<HTMLDivElement>()
+      render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <div ref={textRef} data-testid="text" />
+          <SessionSettingsPicker
+            agentType="claude_code"
+            settings={buildSessionSettings({
+              configOptions: CLAUDE.map((option) =>
+                option.id === "mode"
+                  ? {
+                      ...option,
+                      kind: { ...option.kind, current_value: "plan" },
+                    }
+                  : option
+              ) as SessionConfigOptionInfo[],
+              modes: [],
+              currentModeId: null,
+              modeTitle: MSGS.modeLabel,
+            })}
+            loadingLabel={null}
+            onChange={vi.fn()}
+            fit
+            brief
+            textRef={textRef}
+          />
+        </NextIntlClientProvider>
+      )
+      return document.querySelector<HTMLElement>('[data-slot="settings-slot"]')!
+    }
+
+    it("shows the values that leave the text 4.75rem, the mode dropped first", () => {
+      // 192 for the chip and 76 for the text.
+      renderBeside(268)
+      expect(summary()).toBe("Opus 5.5/High/Plan")
+      cleanup()
+      renderBeside(267)
+      expect(summary()).toBe("Opus 5.5/High")
+      cleanup()
+      // 60 + 56 + 10 + 28 = 154, and 76.
+      renderBeside(230)
+      expect(summary()).toBe("Opus 5.5/High")
+      cleanup()
+      renderBeside(229)
+      expect(summary()).toBe("Opus 5.5")
+    })
+
+    it("cuts the model short rather than the text's room", () => {
+      // 116 for the chip, 190 - 76 = 114 to be had.
+      expect(renderBeside(190).style.maxWidth).toBe("114px")
+      expect(summary()).toBe("Opus 5.5")
+    })
+
+    it("leaves the text more at a larger zoom", () => {
+      document.documentElement.style.fontSize = "24px"
+      try {
+        renderBeside(268)
+        expect(summary()).toBe("Opus 5.5/High")
+      } finally {
+        document.documentElement.style.fontSize = ""
+      }
+    })
   })
 
   it("leaves a default value and a switch that is off out of the label", () => {
@@ -492,7 +628,11 @@ describe("SessionSettingsPicker — the popover", () => {
     const popover = await openPopover(user)
     await expand(user, popover, "Effort")
     const flyout = popover.querySelector('[data-slot="settings-options"]')
-    expect(flyout).not.toBeNull()
+    expect(decorPartOf(flyout!, "menu")).toBe(flyout)
+    // The chosen option is lit as the row of any menu is.
+    const chosen = flyout!.querySelectorAll('[aria-current="true"]')
+    expect(chosen).toHaveLength(1)
+    expect(decorPartOf(chosen[0], "menuItem", "active")).toBe(chosen[0])
     // Beside the settings, not among them: the rows' list does not hold it.
     expect(row(popover, "Effort").parentElement?.contains(flyout!)).toBe(false)
     // The arrow points along the way it opens.
@@ -846,13 +986,8 @@ describe("SessionSettingsPicker — the popover", () => {
 describe("SessionSettingsPicker — the agents", () => {
   const agent = (
     agent_type: string,
-    { installed = true, enabled = true, available = true } = {}
-  ) => ({
-    agent_type,
-    enabled,
-    available,
-    installed_version: installed ? "1.0.0" : null,
-  })
+    { enabled = true, available = true } = {}
+  ) => ({ agent_type, enabled, available, installed_version: null })
 
   function renderWithAgents(
     initial: Partial<ComponentProps<typeof SessionSettingsPicker>> = {},
@@ -862,7 +997,7 @@ describe("SessionSettingsPicker — the agents", () => {
       agent("codex"),
       agent("claude_code"),
       agent("gemini", { enabled: false }),
-      agent("cursor", { installed: false }),
+      agent("cursor"),
       agent("grok", { available: false }),
     ]
     const onSelect = vi.fn()
@@ -909,8 +1044,10 @@ describe("SessionSettingsPicker — the agents", () => {
 
   it("lists the enabled agents in the user's order, the current one marked", async () => {
     const user = userEvent.setup()
+    found.snapshots = [notInstalled("cursor")]
     renderWithAgents()
     const list = agents(await openPopover(user))
+    await act(async () => {})
     expect(list.map((button) => button.dataset.agentType)).toEqual([
       "codex",
       "claude_code",
@@ -930,9 +1067,13 @@ describe("SessionSettingsPicker — the agents", () => {
       false,
       true,
     ])
-    expect(list[2].title).toContain(
-      enMessages.Folder.chat.agentSelector.notInstalled
-    )
+    const hint = enMessages.Folder.chat.agentSelector.notInstalled
+    expect(list.map((button) => button.title.includes(hint))).toEqual([
+      false,
+      false,
+      true,
+      false,
+    ])
   })
 
   it("stays open over a switch: loading, then the picked agent's settings", async () => {
@@ -958,6 +1099,58 @@ describe("SessionSettingsPicker — the agents", () => {
     update({ agentType: "codex" })
     expect(within(popover).queryByRole("status")).toBeNull()
     expect(row(popover, "Effort")).toBeInTheDocument()
+  })
+
+  it("keeps its height as the agents are gone through, the models making up for the rest", async () => {
+    const user = userEvent.setup()
+    const { update } = renderWithAgents()
+    const popover = await openPopover(user)
+    const growing = () => popover.querySelector(".basis-34")
+    expect(popover.style.minHeight).toBe("")
+    expect(growing()).toBeNull()
+
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(433)
+    await user.click(agents(popover)[0])
+    height.mockRestore()
+    expect(popover.style.minHeight).toContain("433px")
+    // What is in it as well: only so is there room for the models to take.
+    const held = Array.from(popover.querySelectorAll("div")).filter((div) =>
+      div.style.minHeight.includes("433px")
+    )
+    expect(held).toHaveLength(1)
+
+    const models = (count: number) =>
+      update({
+        agentType: "codex",
+        settings: buildSessionSettings({
+          configOptions: [
+            select(
+              "model",
+              "Model",
+              "model",
+              "m0",
+              Array.from({ length: count }, (_, i) => `m${i}`)
+            ),
+          ],
+          modes: [],
+          currentModeId: null,
+          modeTitle: MSGS.modeLabel,
+        }),
+      })
+    // With a search box, and without one.
+    models(9)
+    expect(growing()).toContainElement(
+      within(popover).getByRole("option", { name: "m0" })
+    )
+    models(5)
+    expect(growing()).toContainElement(
+      within(popover).getByRole("button", { name: "m0" })
+    )
+    // So few take less than the least a list grows from.
+    models(2)
+    expect(growing()).toBeNull()
   })
 
   it("says at once why the picked agent cannot run, and where to fix it", async () => {
@@ -1067,6 +1260,56 @@ describe("SessionSettingsPicker — the agents", () => {
     expect(onOpen).toHaveBeenCalledOnce()
   })
 
+  describe("while what it is set to isn't known", () => {
+    // What the agent offers is, from the last time it was used here.
+    const settings = buildSessionSettings({
+      configOptions: CLAUDE.slice(0, 3).map(
+        (option) =>
+          ({
+            ...option,
+            kind: { ...option.kind, current_value: "" },
+          }) as SessionConfigOptionInfo
+      ),
+      modes: [],
+      currentModeId: null,
+      modeTitle: MSGS.modeLabel,
+    })
+    it("claims no value, and can be changed already", async () => {
+      const user = userEvent.setup()
+      const onChange = vi.fn()
+      const { update } = renderWithAgents({
+        settings,
+        onChange,
+        loadingLabel: MSGS.loadingSettings,
+      })
+      expect(summary()).toBe("Claude Code")
+      expect(trigger()).toHaveAccessibleName(
+        `${MSGS.agentSettings}: Claude Code`
+      )
+
+      const popover = await openPopover(user)
+      expect(within(popover).queryByRole("status")).toBeNull()
+      expect(popover.querySelector("[aria-current]")).toBeNull()
+      const effort = within(popover).getByRole("button", { name: "Effort" })
+      await user.click(within(popover).getByRole("button", { name: /^Opus/ }))
+      expect(onChange).toHaveBeenCalledWith(
+        { type: "config", configId: "model" },
+        "opus"
+      )
+
+      // The values come in under the open panel, which stays as it is.
+      update({ onChange })
+      expect(summary()).toBe("Opus 5.5/High")
+      expect(popover).toBeInTheDocument()
+      expect(row(popover, "Effort")).toBe(effort)
+    })
+
+    it("reads the agent's name with nothing on its way", () => {
+      renderWithAgents({ settings })
+      expect(summary()).toBe("Claude Code")
+    })
+  })
+
   it("only shows the agent of an existing conversation", async () => {
     const user = userEvent.setup()
     const { onSelect } = renderWithAgents({}, { locked: true })
@@ -1079,4 +1322,505 @@ describe("SessionSettingsPicker — the agents", () => {
     // Its settings are still there to change.
     expect(row(popover, "Effort")).toBeEnabled()
   })
+
+  const NOTICES = enMessages.Folder.chat.composerNotices
+  const settingsOf = (configOptions: ComposerConfigOption[]) =>
+    buildSessionSettings({
+      configOptions,
+      modes: [],
+      currentModeId: null,
+      modeTitle: MSGS.modeLabel,
+    })
+
+  it("asks for the sign-in where a signed-out agent has no models", async () => {
+    const user = userEvent.setup()
+    const signInForModels = vi.fn()
+    renderWithAgents(
+      { settings: [], loadingLabel: MSGS.loadingSettings },
+      { signInForModels }
+    )
+    const popover = await openPopover(user)
+    expect(popover).toHaveTextContent(NOTICES.signInForModels)
+    expect(popover).not.toHaveTextContent(MSGS.noAgentSettings)
+    await user.click(
+      within(popover).getByRole("button", {
+        name: enMessages.AgentReadiness.fix.signIn,
+      })
+    )
+    expect(signInForModels).toHaveBeenCalledOnce()
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("does so in place of an empty model list, beside the other settings", async () => {
+    const user = userEvent.setup()
+    renderWithAgents(
+      {
+        settings: settingsOf([
+          {
+            ...select("model", "Model", "model", "", []),
+            lock: "sign_in",
+          },
+          CLAUDE[2],
+        ]),
+      },
+      { signInForModels: vi.fn() }
+    )
+    const popover = await openPopover(user)
+    expect(popover).toHaveTextContent(NOTICES.signInForModels)
+    expect(row(popover, "Effort")).toBeEnabled()
+  })
+})
+
+describe("SessionSettingsPicker — settings held for now", () => {
+  const during = CLAUDE.map((option) =>
+    option.id === "effort" ? { ...option, lock: "after_turn" as const } : option
+  )
+  const reason = enMessages.Folder.chat.composerNotices.lock.afterTurn
+
+  it("shows one with its value and why, and frees it at the turn's end", async () => {
+    const user = userEvent.setup()
+    const { onChange, update } = renderPicker()
+    const popover = await openPopover(user)
+    await expand(user, popover, "Effort")
+    expect(
+      within(popover).getByRole("group", { name: "Effort" })
+    ).toBeInTheDocument()
+
+    // A turn starts while its options are out: they go.
+    update(during)
+    expect(within(popover).queryByRole("group", { name: "Effort" })).toBeNull()
+    expect(
+      within(popover).queryByRole("button", { name: /^Effort, / })
+    ).toBeNull()
+    const held = within(popover).getByRole("group", {
+      name: `Effort, High, ${reason}`,
+    })
+    expect(held).toHaveAttribute("aria-disabled", "true")
+    expect(held).toHaveAttribute("title", reason)
+    // The others still change.
+    expect(row(popover, "Mode")).toBeEnabled()
+
+    // They don't come back out on their own.
+    update(CLAUDE)
+    expect(row(popover, "Effort")).toHaveAttribute("aria-expanded", "false")
+    await expand(user, popover, "Effort")
+    await user.click(within(popover).getByRole("button", { name: "Low" }))
+    expect(onChange).toHaveBeenLastCalledWith(
+      { type: "config", configId: "effort" },
+      "low"
+    )
+  })
+
+  it("writes the reason out on the phone, where nothing hovers", async () => {
+    const user = userEvent.setup()
+    render(
+      <MobileUiProvider>
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <SessionSettingsPicker
+            agentType="claude_code"
+            settings={buildSessionSettings({
+              configOptions: during,
+              modes: [],
+              currentModeId: null,
+              modeTitle: MSGS.modeLabel,
+            })}
+            loadingLabel={null}
+            onChange={vi.fn()}
+          />
+        </NextIntlClientProvider>
+      </MobileUiProvider>
+    )
+    const popover = await openPopover(user)
+    expect(within(popover).getByText(reason)).toBeInTheDocument()
+  })
+})
+
+describe("SessionSettingsPicker — the phone's sheet", () => {
+  const MODELS = Array.from({ length: 14 }, (_, i) => ({
+    value: `m${i}`,
+    name: `Model ${i}`,
+    description: null,
+  }))
+
+  async function openSheet(
+    configOptions: ComposerConfigOption[] = CLAUDE,
+    agentPicker: Partial<ComposerAgentPicker> | null = null
+  ) {
+    registry.agents = ["codex", "claude_code"].map((agent_type) => ({
+      agent_type,
+      enabled: true,
+      available: true,
+      installed_version: "1.0.0",
+    }))
+    const onChange = vi.fn()
+    const onSelect = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <MobileUiProvider>
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <SessionSettingsPicker
+            agentType="claude_code"
+            settings={buildSessionSettings({
+              configOptions,
+              modes: [],
+              currentModeId: null,
+              modeTitle: MSGS.modeLabel,
+            })}
+            loadingLabel={agentPicker?.trust ? MSGS.loadingSettings : null}
+            onChange={onChange}
+            agentPicker={
+              agentPicker && {
+                onSelect,
+                locked: false,
+                error: null,
+                noneEnabled: false,
+                ...agentPicker,
+              }
+            }
+          />
+        </NextIntlClientProvider>
+      </MobileUiProvider>
+    )
+    return { user, sheet: await openPopover(user), onChange, onSelect }
+  }
+
+  it("lists the models at once, as the popover does", async () => {
+    const { user, sheet, onChange } = await openSheet()
+    expect(sheet).toHaveAttribute("data-slot", "drawer-popup")
+    await user.click(within(sheet).getByRole("button", { name: /^Sonnet 5.5/ }))
+    expect(onChange).toHaveBeenCalledWith(
+      { type: "config", configId: "model" },
+      "sonnet"
+    )
+    expect(sheet).toBeInTheDocument()
+  })
+
+  it("opens any other setting's options a level down, and comes back", async () => {
+    const { user, sheet, onChange } = await openSheet()
+    await user.click(row(sheet, "Effort"))
+    const page = sheet.querySelector<HTMLElement>(
+      "[data-slot=phone-sheet-page]"
+    )
+    expect(page).toHaveAccessibleName("Effort")
+    await user.click(within(page!).getByRole("button", { name: /^Low/ }))
+    expect(onChange).toHaveBeenCalledWith(
+      { type: "config", configId: "effort" },
+      "low"
+    )
+    // Back at the settings, for the next one.
+    expect(row(sheet, "Effort")).toBeEnabled()
+    expect(
+      sheet.querySelector("[data-slot=phone-sheet-page]")
+    ).not.toBeInTheDocument()
+  })
+
+  it("searches a long model list without bringing the keyboard up first", async () => {
+    const { user, sheet, onChange } = await openSheet([
+      select("model", "Model", "model", "m0", MODELS),
+    ])
+    const search = within(sheet).getByRole("combobox", {
+      name: MSGS.searchModelAria,
+    })
+    expect(search).not.toHaveFocus()
+    const chosen = within(sheet).getByRole("option", { selected: true })
+    expect(decorPartOf(chosen, "menuItem", "active")).toBe(chosen)
+    await user.type(search, "13")
+    await user.click(within(sheet).getByRole("option", { name: "Model 13" }))
+    expect(onChange).toHaveBeenCalledWith(
+      { type: "config", configId: "model" },
+      "m13"
+    )
+  })
+
+  it("asks what the agent waits for in place of its settings", async () => {
+    const onRespond = vi.fn()
+    const request = trustRequestFixture("workspace_trust")
+    const { user, sheet } = await openSheet([], {
+      trust: { request, onRespond },
+    })
+    const card = within(sheet).getByTestId("trust-card")
+    // A part of the sheet: no card of its own in a theme either.
+    expect(decorPartOf(card, "dialog")).not.toBeNull()
+    expect(decorPartOf(card, "notice")).toBeNull()
+    expect(within(sheet).queryByText(MSGS.noAgentSettings)).toBeNull()
+    expect(within(sheet).queryByRole("status")).toBeNull()
+    await user.click(
+      within(card).getByRole("button", { name: "Trust and continue" })
+    )
+    expect(onRespond).toHaveBeenCalledWith(request, {
+      type: "option",
+      option_id: "trusted",
+    })
+  })
+
+  it("flips a switch in place", async () => {
+    const { user, sheet, onChange } = await openSheet()
+    await user.click(within(sheet).getByText("Fast mode"))
+    expect(onChange).toHaveBeenCalledWith(
+      { type: "config", configId: "fast" },
+      "on"
+    )
+  })
+
+  it("has the agents down its side, the picked one named beside them", async () => {
+    const { user, sheet, onSelect } = await openSheet(CLAUDE, {})
+    const rail = within(sheet).getByRole("group", { name: MSGS.agentList })
+    expect(
+      within(rail).getByRole("button", { pressed: true })
+    ).toHaveAccessibleName("Claude Code")
+    // The icons carry an SVG <title> of the same name.
+    expect(
+      within(sheet).getByText("Claude Code", { selector: "div" })
+    ).toBeInTheDocument()
+    // The sheet's own name is only read out.
+    expect(within(sheet).getByText(MSGS.agentSettings)).toHaveClass("sr-only")
+    await user.click(within(rail).getByRole("button", { name: "Codex" }))
+    expect(onSelect).toHaveBeenCalledWith("codex")
+  })
+
+  it("says why a conversation can't switch, as nothing hovers there", async () => {
+    const { sheet } = await openSheet(CLAUDE, { locked: true })
+    const rail = within(sheet).getByRole("group", { name: MSGS.agentList })
+    for (const agent of within(rail).getAllByRole("button")) {
+      expect(agent).toBeDisabled()
+    }
+    expect(within(sheet).getByText(MSGS.agentLocked)).toBeInTheDocument()
+  })
+})
+
+describe.each([
+  ["on the desktop", (picker: ReactNode) => picker],
+  [
+    "on the phone",
+    (picker: ReactNode) => <MobileUiProvider>{picker}</MobileUiProvider>,
+  ],
+])("SessionSettingsPicker — another agent to go on with, %s", (_, around) => {
+  const MENU = enMessages.SourceMenu
+  const NEXT: AgentSwitchView = {
+    inUse: "claude_code",
+    notReady: ["cursor"],
+    shown: null,
+    pending: null,
+    panel: null,
+    onOpenChange: () => {},
+  }
+
+  function renderOpen(
+    next: Partial<AgentSwitchView> = {},
+    more: Partial<ComposerAgentPicker> = {},
+    configOptions = CLAUDE
+  ) {
+    registry.agents = ["codex", "claude_code", "cursor"].map((agent_type) => ({
+      agent_type,
+      enabled: true,
+      available: true,
+      installed_version: "1.0.0",
+    }))
+    const onSelect = vi.fn()
+    const tree = (view: Partial<AgentSwitchView>, agentType: string) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        {around(
+          <SessionSettingsPicker
+            agentType={agentType}
+            settings={buildSessionSettings({
+              configOptions,
+              modes: [],
+              currentModeId: null,
+              modeTitle: MSGS.modeLabel,
+            })}
+            loadingLabel={null}
+            onChange={vi.fn()}
+            agentPicker={{
+              onSelect,
+              locked: false,
+              error: null,
+              noneEnabled: false,
+              ...more,
+              next: { ...NEXT, ...view },
+            }}
+          />
+        )}
+      </NextIntlClientProvider>
+    )
+    const agentType = next.pending ? "codex" : "claude_code"
+    const view = render(tree(next, agentType))
+    return {
+      user: userEvent.setup(),
+      onSelect,
+      update: (to: Partial<AgentSwitchView>, shown = agentType) =>
+        view.rerender(tree(to, shown)),
+    }
+  }
+
+  const onRail = (panel: HTMLElement, name: string) => {
+    const rail = within(panel).getByRole("group", { name: MSGS.agentList })
+    return within(rail).getByRole("button", { name })
+  }
+  const PENDING = { carried: null, mode: null }
+
+  it("offers the others from the next message on, and takes a pick back", async () => {
+    const { user, onSelect, update } = renderOpen()
+    const panel = await openPopover(user)
+    expect(onRail(panel, "Codex").title).toBe(`Codex · ${MENU.fromNext}`)
+    expect(onRail(panel, "Cursor").title).toBe(`Cursor · ${MENU.out.other}`)
+    expect(onRail(panel, "Claude Code").title).toBe("Claude Code")
+    expect(onRail(panel, "Claude Code")).toHaveAttribute("aria-current", "true")
+    await user.click(onRail(panel, "Codex"))
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("codex")
+
+    update({ pending: PENDING }, "codex")
+    expect(onRail(panel, "Codex")).toHaveAttribute("aria-pressed", "true")
+    // The one the conversation is with stays marked, and a click away.
+    const inUse = onRail(panel, "Claude Code")
+    expect(inUse).toHaveAttribute("aria-current", "true")
+    expect(inUse.title).toBe(`Claude Code · ${MENU.keepAgent}`)
+    await user.click(inUse)
+    expect(onSelect).toHaveBeenLastCalledWith("claude_code")
+  })
+
+  it("says under its name when it takes over, and what goes along", async () => {
+    const { user, update } = renderOpen({ pending: PENDING })
+    const panel = await openPopover(user)
+    const line = within(panel).getByRole("status")
+    expect(line).toHaveTextContent(/^Codex takes over from your next message$/)
+    update({ pending: { ...PENDING, carried: "recent" } })
+    expect(line).toHaveTextContent(
+      `Codex takes over from your next message · ${MENU.carried.recent}`
+    )
+    // Its settings are there to change.
+    expect(row(panel, "Effort")).toBeEnabled()
+    // Taken back, there is nothing to say.
+    update({}, "claude_code")
+    expect(within(panel).queryByRole("status")).toBeNull()
+  })
+
+  it("says that it waits for the turn", async () => {
+    const pending = { ...PENDING, carried: "recent" as const }
+    const { user } = renderOpen({ pending }, { turnRuns: true })
+    const panel = await openPopover(user)
+    expect(within(panel).getByRole("status")).toHaveTextContent(
+      /^Codex takes over once this turn is done$/
+    )
+  })
+
+  it("asks for a mode, or to go without", async () => {
+    const onAgree = vi.fn()
+    const mode = { startedIn: null, agreed: false, onAgree }
+    const { user, update } = renderOpen({ pending: { ...PENDING, mode } })
+    const panel = await openPopover(user)
+    const asked = "Codex may act without asking for permission"
+    expect(panel).toHaveTextContent(asked)
+    expect(row(panel, "Mode")).toBeEnabled()
+    const agree = () =>
+      within(panel).queryByRole("button", { name: "Use Codex anyway" })
+    await user.click(agree()!)
+    expect(onAgree).toHaveBeenCalledOnce()
+    // Agreed to, it stays said.
+    update({ pending: { ...PENDING, mode: { ...mode, agreed: true } } })
+    expect(agree()).toBeNull()
+    expect(panel).toHaveTextContent(asked)
+    // It began in one all the same.
+    update({ pending: { ...PENDING, mode: { ...mode, startedIn: "plan" } } })
+    expect(panel).toHaveTextContent("Codex started in “Plan”")
+    expect(agree()).toBeEnabled()
+  })
+
+  it("says that the mode couldn't be read, and reads it again", async () => {
+    const unread = { retrying: false, onRetry: vi.fn() }
+    const { user, update } = renderOpen({ pending: { ...PENDING, unread } })
+    const panel = await openPopover(user)
+    expect(panel).toHaveTextContent(
+      "Couldn't check which permission mode Codex starts in"
+    )
+    const retry = within(panel).getByRole("button", { name: "Try again" })
+    await user.click(retry)
+    expect(unread.onRetry).toHaveBeenCalledOnce()
+    // Meanwhile it stays where it is.
+    update({ pending: { ...PENDING, unread: { ...unread, retrying: true } } })
+    expect(retry).toBeInTheDocument()
+    expect(retry).toBeDisabled()
+    update({ pending: PENDING })
+    expect(retry).not.toBeInTheDocument()
+  })
+
+  it("says that an agent without modes may not ask", async () => {
+    const mode = { startedIn: null, agreed: false, onAgree: vi.fn() }
+    const { user } = renderOpen({ pending: { ...PENDING, mode } }, {}, [])
+    expect(await openPopover(user)).toHaveTextContent(
+      "Codex may act without asking for permission"
+    )
+  })
+
+  it("shows what one lacks in place of the settings, until it can be used", async () => {
+    const onOpenChange = vi.fn()
+    const onSwitch = vi.fn()
+    const lacks = { agent: "cursor", missing: "Not installed", onSwitch: null }
+    const { user, update } = renderOpen({ shown: lacks, onOpenChange })
+    // The conversation is where it was.
+    expect(summary()).toBe("Opus 5.5/High")
+    const panel = await openPopover(user)
+    expect(onOpenChange).toHaveBeenLastCalledWith(true)
+    expect(panel).toHaveTextContent("Not installed")
+    expect(onRail(panel, "Cursor")).toHaveAttribute("aria-pressed", "true")
+    expect(
+      within(panel).queryByRole("button", { name: /^Effort, / })
+    ).toBeNull()
+    const go = () =>
+      within(panel).queryByRole("button", { name: "Switch to Cursor" })
+    expect(go()).toBeNull()
+
+    update({ shown: { ...lacks, missing: null, onSwitch }, onOpenChange })
+    await user.click(go()!)
+    expect(onSwitch).toHaveBeenCalledOnce()
+    await user.keyboard("{Escape}")
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it("opens and closes as it is told, once each time", async () => {
+    const opened = { open: true }
+    const { user, update } = renderOpen({ panel: opened })
+    const panel = () => screen.queryByRole("dialog")
+    // That was before this composer was there.
+    expect(panel()).toBeNull()
+    const again = { open: true }
+    update({ panel: again })
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(panel()).toBeNull())
+    update({ panel: again, pending: PENDING })
+    expect(panel()).toBeNull()
+    await openPopover(user)
+    update({ panel: { open: false } })
+    await waitFor(() => expect(panel()).toBeNull())
+  })
+})
+
+it("says whose word a sub-agent's agent was", async () => {
+  registry.agents = ["codex", "claude_code"].map((agent_type) => ({
+    agent_type,
+    enabled: true,
+    available: true,
+    installed_version: "1.0.0",
+  }))
+  render(
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <SessionSettingsPicker
+        agentType="claude_code"
+        settings={[]}
+        loadingLabel={null}
+        onChange={vi.fn()}
+        agentPicker={{
+          onSelect: vi.fn(),
+          locked: true,
+          followsParent: true,
+          error: null,
+          noneEnabled: false,
+        }}
+      />
+    </NextIntlClientProvider>
+  )
+  const panel = await openPopover(userEvent.setup())
+  expect(within(panel).getByRole("button", { name: "Codex" }).title).toBe(
+    `Codex · ${MSGS.agentLockedSubAgent}`
+  )
 })

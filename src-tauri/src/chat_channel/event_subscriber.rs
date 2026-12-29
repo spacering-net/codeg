@@ -245,7 +245,7 @@ impl EventConfigCache {
 /// The session relay may remove that session (on a terminal error) well
 /// before this subscriber, which awaits IM sends inline, reaches the same
 /// events, so the bridge keeps a removed session's conversation until this
-/// subscriber handles the connection's `Disconnected` and forgets it. The
+/// subscriber handles the connection's last event and forgets it. The
 /// manager's live state is the last fallback (it also covers a link this
 /// receiver missed in a `Lagged` gap).
 #[derive(Default)]
@@ -262,8 +262,8 @@ impl ConnectionDirectory {
         }
     }
 
-    /// Track links and forget disconnected connections. Runs for EVERY
-    /// envelope, before any filtering.
+    /// Track links and forget connections that ended, or that their
+    /// conversation has left. Runs for EVERY envelope, before any filtering.
     async fn observe(&mut self, envelope: &EventEnvelope, bridge: &Arc<Mutex<SessionBridge>>) {
         match &envelope.payload {
             AcpEvent::ConversationLinked {
@@ -274,7 +274,8 @@ impl ConnectionDirectory {
             }
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
-            } => {
+            }
+            | AcpEvent::ConnectionReplaced { .. } => {
                 self.linked.remove(&envelope.connection_id);
                 // Nothing after this needs the connection's conversation.
                 bridge.lock().await.forget_ended(&envelope.connection_id);
@@ -627,10 +628,19 @@ fn parse_acp_event(payload: &AcpEvent, lang: Lang) -> Option<(String, RichMessag
         AcpEvent::TurnComplete {
             stop_reason,
             agent_type,
+            agents_at_work,
+            failure,
             ..
         } => {
-            // Only push for end_turn, not for intermediate completions.
-            if stop_reason != "end_turn" {
+            if let Some(failure) = failure {
+                return Some((
+                    "error".to_string(),
+                    message_formatter::format_agent_error(agent_type, None, failure, lang),
+                ));
+            }
+            // Only push for end_turn, not for intermediate completions; one
+            // with sub-agents still at work is told when they have ended.
+            if stop_reason != "end_turn" || *agents_at_work {
                 return None;
             }
             Some((
@@ -638,13 +648,18 @@ fn parse_acp_event(payload: &AcpEvent, lang: Lang) -> Option<(String, RichMessag
                 message_formatter::format_turn_complete(agent_type, stop_reason, lang),
             ))
         }
+        AcpEvent::BackgroundWorkEnded { agent_type } => Some((
+            "turn_complete".to_string(),
+            message_formatter::format_turn_complete(agent_type, "end_turn", lang),
+        )),
         AcpEvent::Error {
             message,
             agent_type,
+            code,
             ..
         } => Some((
             "error".to_string(),
-            message_formatter::format_agent_error(agent_type, message, lang),
+            message_formatter::format_agent_error(agent_type, code.as_deref(), message, lang),
         )),
         AcpEvent::PermissionRequest { tool_call, .. } => Some((
             "permission_request".to_string(),
@@ -801,6 +816,8 @@ mod permission_push_tests {
             connection_id: connection_id.into(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -878,6 +895,7 @@ mod permission_push_tests {
             delegation_rendered: HashSet::new(),
             last_flushed: Instant::now(),
             pending_prompt: None,
+            told_stop: None,
             permission_pending: None,
         }
     }
@@ -1084,6 +1102,8 @@ mod permission_push_tests {
             connection_id: "c".into(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1133,6 +1153,8 @@ mod permission_push_tests {
             connection_id: "c".into(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1151,6 +1173,80 @@ mod permission_push_tests {
         .await;
 
         assert_eq!(sent(&rec).await.len(), 1);
+    }
+
+    /// A turn that leaves sub-agents at work is pushed once, when they have
+    /// ended.
+    #[tokio::test]
+    async fn turn_complete_waits_for_sub_agents_at_work() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (chat, rec) = manager_with_recorder(7).await;
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+        let config = config_all_on(7);
+        let mut last_push = HashMap::new();
+        let agent_type = String::from("claude_code");
+        let held = AcpEvent::TurnComplete {
+            origin: Default::default(),
+            agents_at_work: true,
+            failure: None,
+            session_id: "s".into(),
+            stop_reason: "end_turn".into(),
+            agent_type: agent_type.clone(),
+        };
+        let ended = AcpEvent::BackgroundWorkEnded { agent_type };
+
+        for (payload, pushed) in [(held, 0), (ended, 1)] {
+            let envelope = EventEnvelope {
+                seq: 1,
+                connection_id: "c".into(),
+                payload,
+            };
+            process_envelope(
+                &envelope,
+                &bridge,
+                &chat,
+                &db.conn,
+                &config,
+                &mut last_push,
+                &test_client(),
+                &ConnectionDirectory::default(),
+            )
+            .await;
+            assert_eq!(sent(&rec).await.len(), pushed);
+        }
+    }
+
+    /// A failed turn is pushed as an error with its reason, also when its agent
+    /// ended it `end_turn`.
+    #[tokio::test]
+    async fn a_failed_turn_is_pushed_as_an_error() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (chat, rec) = manager_with_recorder(7).await;
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+        let mut config = config_all_on(7);
+        config.global_filter = Some(vec!["error".to_string()]);
+        let mut last_push = HashMap::new();
+        let mut envelope = turn_complete_envelope("c");
+        if let AcpEvent::TurnComplete { failure, .. } = &mut envelope.payload {
+            *failure = Some("You've hit your limit".to_string());
+        }
+
+        process_envelope(
+            &envelope,
+            &bridge,
+            &chat,
+            &db.conn,
+            &config,
+            &mut last_push,
+            &test_client(),
+            &ConnectionDirectory::default(),
+        )
+        .await;
+
+        let msgs = sent(&rec).await;
+        assert_eq!(msgs.len(), 1, "expected one push, got {msgs:?}");
+        assert!(msgs[0].contains("Agent Error"), "got {:?}", msgs[0]);
+        assert!(msgs[0].contains("You've hit your limit"), "got {:?}", msgs[0]);
     }
 
     /// Once explicitly enabled (filter contains the id), a user_prompt_sent
@@ -2031,6 +2127,7 @@ mod permission_push_tests {
                         avatar: None,
                     },
                 }),
+                agent_instance: None,
             }),
         )
         .await
@@ -2657,27 +2754,35 @@ mod permission_push_tests {
     /// A disconnect forgets a bridge-learned link too, even while the bridge
     /// entry is still there, so the directory does not grow per connection.
     #[tokio::test]
-    async fn bridge_learned_link_is_forgotten_on_disconnect() {
-        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
-        let mut session = bridged_session("chat-1", 9);
-        session.conversation_id = 5;
-        bridge.lock().await.register("chat-1".into(), session);
-        let mut directory = ConnectionDirectory::default();
-
-        directory
-            .observe(&prompting_envelope("chat-1"), &bridge)
-            .await;
-        assert_eq!(directory.linked_conversation_id("chat-1"), Some(5));
-
-        let disconnected = EventEnvelope {
-            seq: 2,
-            connection_id: "chat-1".into(),
-            payload: AcpEvent::StatusChanged {
+    async fn bridge_learned_link_is_forgotten_when_the_connection_is_left() {
+        for left in [
+            AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
             },
-        };
-        directory.observe(&disconnected, &bridge).await;
-        assert_eq!(directory.linked_conversation_id("chat-1"), None);
+            AcpEvent::ConnectionReplaced {
+                by_connection_id: "chat-2".into(),
+                instance: codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            },
+        ] {
+            let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+            let mut session = bridged_session("chat-1", 9);
+            session.conversation_id = 5;
+            bridge.lock().await.register("chat-1".into(), session);
+            let mut directory = ConnectionDirectory::default();
+
+            directory
+                .observe(&prompting_envelope("chat-1"), &bridge)
+                .await;
+            assert_eq!(directory.linked_conversation_id("chat-1"), Some(5));
+
+            let left = EventEnvelope {
+                seq: 2,
+                connection_id: "chat-1".into(),
+                payload: left,
+            };
+            directory.observe(&left, &bridge).await;
+            assert_eq!(directory.linked_conversation_id("chat-1"), None);
+        }
     }
 
     #[tokio::test]

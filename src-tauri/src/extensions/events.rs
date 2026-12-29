@@ -216,9 +216,14 @@ impl EventProjection {
             AcpEvent::SessionStarted { .. } => {
                 Some(ExtensionEvent::SessionStarted(blank_session()))
             }
+            // Replaced: the conversation goes on with another agent, whose
+            // session starts with a `session.started` of its own.
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
-            } => Some(ExtensionEvent::SessionClosed(blank_session())),
+            }
+            | AcpEvent::ConnectionReplaced { .. } => {
+                Some(ExtensionEvent::SessionClosed(blank_session()))
+            }
             AcpEvent::Error {
                 message,
                 agent_type,
@@ -249,6 +254,7 @@ impl EventProjection {
             AcpEvent::TurnComplete {
                 origin,
                 stop_reason,
+                failure,
                 agent_type,
                 ..
             } => Some(ExtensionEvent::TurnCompleted(TurnCompletedEvent {
@@ -257,6 +263,7 @@ impl EventProjection {
                 folder_id: None,
                 origin: turn_origin(*origin),
                 stop_reason: stop_reason.clone(),
+                failure: failure.clone(),
                 // The bus carries no per-turn token usage (CCR EV-1).
                 usage: None,
             })),
@@ -1893,7 +1900,8 @@ fn envelope_event_name(payload: &AcpEvent) -> Option<EventName> {
         AcpEvent::SessionStarted { .. } => EventName::SessionStarted,
         AcpEvent::StatusChanged {
             status: ConnectionStatus::Disconnected,
-        } => EventName::SessionClosed,
+        }
+        | AcpEvent::ConnectionReplaced { .. } => EventName::SessionClosed,
         AcpEvent::Error { .. } | AcpEvent::SessionLoadFailed { .. } => EventName::SessionError,
         AcpEvent::TurnComplete { .. } => EventName::TurnCompleted,
         AcpEvent::ToolCall { .. } => EventName::ToolCalled,
@@ -2309,6 +2317,7 @@ mod tests {
             folder_id: None,
             origin: TurnOrigin::Prompt,
             stop_reason: "end_turn".to_owned(),
+            failure: None,
             usage: None,
         });
         h.projection.publish(event.clone());
@@ -2323,6 +2332,27 @@ mod tests {
         assert_eq!(h.queued("acme.b"), Some(Vec::new()));
         assert_eq!(h.queued("acme.c"), Some(Vec::new()));
         stop(token, handles).await;
+    }
+
+    /// The conversation went on with another agent: for whoever listens to
+    /// sessions, this one closed.
+    #[test]
+    fn events_a_replaced_connection_is_a_closed_session() {
+        let replaced = envelope(
+            "conn-1",
+            AcpEvent::ConnectionReplaced {
+                by_connection_id: "conn-2".to_owned(),
+                instance: codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            },
+        );
+        assert_eq!(
+            envelope_event_name(&replaced.payload),
+            Some(EventName::SessionClosed)
+        );
+        assert!(matches!(
+            EventProjection::project_envelope(&replaced),
+            Some(ExtensionEvent::SessionClosed(_))
+        ));
     }
 
     #[tokio::test]
@@ -2356,6 +2386,8 @@ mod tests {
             "conn-1",
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::AgentInitiated,
+                agents_at_work: false,
+                failure: None,
                 session_id: "s-1".to_owned(),
                 stop_reason: "end_turn".to_owned(),
                 agent_type: AgentType::Codex.to_string(),
@@ -2384,6 +2416,8 @@ mod tests {
             "gone",
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::Prompt,
+                agents_at_work: false,
+                failure: None,
                 session_id: "s-2".to_owned(),
                 stop_reason: "cancelled".to_owned(),
                 agent_type: AgentType::Codex.to_string(),
@@ -2394,8 +2428,36 @@ mod tests {
         };
         assert_eq!(turn.agent, "codex");
         assert_eq!(turn.origin, TurnOrigin::Prompt);
+        assert_eq!(turn.failure, None);
         assert_eq!(turn.usage, None);
         stop(token, handles).await;
+    }
+
+    #[test]
+    fn events_turn_completed_says_what_the_turn_failed_on() {
+        let projected = EventProjection::project_envelope(&envelope(
+            "conn-1",
+            AcpEvent::TurnComplete {
+                origin: TurnCompletionOrigin::Prompt,
+                agents_at_work: false,
+                failure: Some("The API is overloaded.".to_owned()),
+                session_id: "s-1".to_owned(),
+                stop_reason: "end_turn".to_owned(),
+                agent_type: AgentType::Codex.to_string(),
+            },
+        ));
+        assert_eq!(
+            serde_json::to_value(projected.expect("an event")).expect("serialize"),
+            json!({
+                "event": "turn.completed",
+                "payload": {
+                    "agent": "codex",
+                    "origin": "prompt",
+                    "stopReason": "end_turn",
+                    "failure": "The API is overloaded."
+                }
+            })
+        );
     }
 
     #[tokio::test]
@@ -2959,6 +3021,7 @@ mod tests {
                 cron: None,
                 timezone: "UTC".to_owned(),
                 agent_type: "claude_code".to_owned(),
+                agent_instance: None,
                 root_folder_id: None,
                 isolation: crate::models::IsolationMode::WorktreePerRun,
                 branch: None,

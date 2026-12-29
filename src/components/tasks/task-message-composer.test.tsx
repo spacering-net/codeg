@@ -1,9 +1,11 @@
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { Editor } from "@tiptap/core"
 import { NextIntlClientProvider } from "next-intl"
 import { createRef, useState } from "react"
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { fakeVoice } from "@/components/chat/composer/voice/fake-voice"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
 import type { ReferenceSearch } from "@/components/chat/composer/suggestion/types"
 import type {
@@ -12,6 +14,7 @@ import type {
   AvailableCommandInfo,
   PromptInputBlock,
 } from "@/lib/types"
+import type { ComposerVoice } from "@/lib/voice/use-composer-voice"
 
 import {
   TaskMessageComposer,
@@ -95,18 +98,30 @@ vi.mock("@/components/chat/composer/use-reference-search", () => ({
   useReferenceSearch: () => search,
 }))
 
+// Dictating for real is in `task-voice-input.test.tsx`.
+const dictation = vi.hoisted(() => ({
+  voice: null as unknown as ComposerVoice,
+}))
+vi.mock("@/lib/voice/use-composer-voice", () => ({
+  useComposerVoice: () => dictation.voice,
+}))
+beforeEach(() => {
+  dictation.voice = fakeVoice({ visible: false })
+})
+
 async function mount(
   props: Partial<React.ComponentProps<typeof TaskMessageComposer>> = {}
 ) {
   const ref = createRef<TaskMessageComposerHandle>()
   const onChange = vi.fn()
   const onSubmit = vi.fn()
-  render(
+  const { unmount } = render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <TaskMessageComposer
         ref={ref}
         agentType="claude_code"
         folderPath="/repo-task-7"
+        voiceOwner="task-test:7"
         defaultText=""
         placeholder="What should the agent change?"
         ariaLabel="Follow up"
@@ -122,7 +137,7 @@ async function mount(
     timeout: 5000,
   })
   const editor = ref.current?.getEditor() as Editor
-  return { ref, editor, onChange, onSubmit }
+  return { ref, editor, onChange, onSubmit, unmount }
 }
 
 describe("TaskMessageComposer", () => {
@@ -303,6 +318,7 @@ describe("TaskMessageComposer", () => {
             ref={ref}
             agentType="claude_code"
             folderPath={null}
+            voiceOwner="task-test:7"
             defaultText={text}
             placeholder={placeholder}
             ariaLabel="Follow up"
@@ -336,5 +352,87 @@ describe("TaskMessageComposer", () => {
     rerender(<Host placeholder="What should it change?" />)
     expect(ref.current?.getEditor()).toBe(editor)
     expect(ref.current?.getText()).toContain("check the retry path")
+  })
+})
+
+describe("TaskMessageComposer voice input", () => {
+  const microphone = () =>
+    screen.queryByRole("button", { name: /^Voice input/ })
+  const addButton = () =>
+    screen.queryByRole("button", {
+      name: enMessages.Folder.chat.messageInput.addActions,
+    })
+  const toolbar = () =>
+    document.querySelector(".codeg-composer-chrome > .justify-between")
+  const pressEnter = (editor: Editor) =>
+    fireEvent.keyDown(editor.view.dom, {
+      key: "Enter",
+      code: "Enter",
+      keyCode: 13,
+    })
+
+  it("is as before with voice input off", async () => {
+    const { editor, onSubmit } = await mount()
+    expect(microphone()).toBeNull()
+    expect(addButton()).toBeInTheDocument()
+    // No gap held for it either.
+    expect(toolbar()?.childElementCount).toBe(1)
+    pressEnter(editor)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows the microphone in the row of buttons", async () => {
+    dictation.voice = fakeVoice()
+    await mount()
+    expect(toolbar()?.contains(microphone())).toBe(true)
+  })
+
+  it("gives the row to the bar and tells the host while dictating", async () => {
+    const interceptSend = vi.fn(() => true)
+    dictation.voice = fakeVoice({ phase: "transcribing", interceptSend })
+    const onDictation = vi.fn()
+    const { editor, onSubmit, unmount } = await mount({ onDictation })
+    const bar = screen.getByRole("group", { name: "Voice input" })
+    expect(toolbar()?.contains(bar)).toBe(true)
+    expect(addButton()).toBeNull()
+    expect(onDictation).toHaveBeenLastCalledWith(interceptSend)
+
+    pressEnter(editor)
+    expect(interceptSend).toHaveBeenCalledWith(onSubmit)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    unmount()
+    expect(onDictation).toHaveBeenLastCalledWith(null)
+  })
+
+  it("takes no typing while a send waits for the text", async () => {
+    dictation.voice = fakeVoice({ phase: "transcribing", sendPending: true })
+    const { editor } = await mount()
+    await waitFor(() => expect(editor.isEditable).toBe(false))
+  })
+
+  it("loads the engine when a phone's box is focused", async () => {
+    dictation.voice = fakeVoice()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MobileUiProvider>
+          <TaskMessageComposer
+            agentType="claude_code"
+            folderPath={null}
+            voiceOwner="task-test:7"
+            defaultText=""
+            placeholder="What should it change?"
+            ariaLabel="Follow up"
+            onChange={() => {}}
+          />
+        </MobileUiProvider>
+      </NextIntlClientProvider>
+    )
+    await waitFor(
+      () => expect(document.querySelector(".ProseMirror")).not.toBeNull(),
+      { timeout: 5000 }
+    )
+    fireEvent.focus(document.querySelector(".ProseMirror") as HTMLElement)
+    await waitFor(() => expect(dictation.voice.prewarm).toHaveBeenCalled())
   })
 })

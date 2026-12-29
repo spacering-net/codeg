@@ -898,6 +898,7 @@ describe("Folder-tabs split layouts per folder", () => {
             { type: "group", id: "g-two" },
           ],
         },
+        // As an earlier version stored it, folder and agent in the tab ids.
         assignments: {
           "conv-1-claude_code-11": "g-main",
           "conv-1-claude_code-12": "g-two",
@@ -926,7 +927,7 @@ describe("Folder-tabs split layouts per folder", () => {
     } as never)
     await useTabStore.getState().refetchTabs()
     expect(leaves()).toEqual(["g-main", "g-two"])
-    expect(shellOf("conv-1-claude_code-12")).toBe("g-two")
+    expect(shellOf("conv-12")).toBe("g-two")
   })
 
   it("drops the last session's folder views when the stored mode comes back off", async () => {

@@ -22,12 +22,14 @@ import type { ToolCallState } from "@/lib/adapters/ai-elements-adapter"
 /**
  * The full status a delegation card can render. Extends the wire-level
  * `DelegationStatus` ("running" | "ok" | "err") with UI-only "starting"
- * (binding not yet arrived) and "waiting" (child blocked on a permission
- * decision).
+ * (binding not yet arrived), "waiting" (child blocked on a permission
+ * decision) and "replied" (the child's turn is over, a command it started is
+ * not, and the task waits for that).
  */
 export type DelegationCardStatus =
   | "starting"
   | "running"
+  | "replied"
   | "waiting"
   | "ok"
   | "err"

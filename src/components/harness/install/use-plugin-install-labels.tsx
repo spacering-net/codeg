@@ -76,6 +76,7 @@ export const PLUGIN_INSTALL_REASON_CODES = [
   "plugin_host_entry_mismatch",
   "plugin_host_cache_missing",
   "plugin_hooks_unreadable",
+  "plugin_conversations_at_work",
   // The plugin's own skills.
   "experts_linked",
   "owned_set_differs",

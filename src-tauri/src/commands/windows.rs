@@ -8,6 +8,7 @@ use std::sync::Mutex;
 
 use sea_orm::DatabaseConnection;
 use tauri::{
+    webview::{PermissionKind, PermissionResponse},
     window::{Effect, EffectState, EffectsBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
 };
@@ -228,6 +229,61 @@ fn should_use_dark_background() -> bool {
     }
 }
 
+/// Scheme and host tauri serves codeg's own pages from in a release build.
+const APP_PAGE_ORIGIN: (&str, &str) = if cfg!(target_os = "windows") {
+    ("http", "tauri.localhost")
+} else {
+    ("tauri", "localhost")
+};
+
+/// Whether `page` is one of codeg's own: served from the app itself, or from
+/// `dev_url`, the dev server, when this is a build that uses one.
+fn is_app_page(page: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
+    let (scheme, host) = APP_PAGE_ORIGIN;
+    let from_app =
+        page.scheme() == scheme && page.host_str() == Some(host) && page.port().is_none();
+    from_app || dev_url.is_some_and(|dev| page.origin() == dev.origin())
+}
+
+/// The microphone, for codeg's own pages, is given without the engine asking:
+/// the person has pressed the microphone button, and on macOS has answered the
+/// system's own question. Everything else is left to the engine.
+fn app_window_permission(kind: PermissionKind, own_page: bool) -> PermissionResponse {
+    match kind {
+        PermissionKind::Microphone if own_page => PermissionResponse::Allow,
+        _ => PermissionResponse::Default,
+    }
+}
+
+/// Answer the permission requests of an app window's page. Set on every
+/// platform: wry grants camera and microphone to a macOS window without a
+/// handler, whatever page it is on.
+///
+/// The page is the window's top one; tauri does not say which frame asked. A
+/// frame of another origin (an extension's page, an HTML preview) is refused
+/// by the engine before it gets here, as long as its `allow` attribute does
+/// not name `microphone` — so none may.
+fn answer_permission_requests<'a, R, M>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M>
+where
+    R: tauri::Runtime,
+    M: tauri::Manager<R>,
+{
+    builder.on_permission_request(|webview, kind| {
+        let dev_url = if tauri::is_dev() {
+            webview.config().build.dev_url.as_ref()
+        } else {
+            None
+        };
+        let own_page = webview.url().is_ok_and(|page| is_app_page(&page, dev_url));
+        app_window_permission(kind, own_page)
+    })
+}
+
+/// What the windows a person works in share (not the pet's, nor the marks an
+/// agent's computer use puts on screen): their chrome, first background and
+/// the answer to their page's permission requests.
 pub(crate) fn apply_platform_window_style<'a, R, M>(
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M>
@@ -235,6 +291,8 @@ where
     R: tauri::Runtime,
     M: tauri::Manager<R>,
 {
+    let builder = answer_permission_requests(builder);
+
     #[cfg(target_os = "macos")]
     {
         let builder = if should_use_dark_background() {
@@ -287,8 +345,34 @@ pub(crate) fn post_window_setup(window: &tauri::WebviewWindow) {
     // Keep WebView2's own visibility in step with the window (minimise, tray
     // hide, restore). See `crate::webview_visibility` for why wry does not.
     crate::webview_visibility::watch(window);
+    // Keep the caret where an input method can find it after switching windows.
+    crate::webview_focus::defer(window);
     #[cfg(target_os = "windows")]
     renderer_recovery::watch(window);
+    #[cfg(target_os = "linux")]
+    enable_media_stream(window);
+}
+
+/// WebKitGTK may leave `navigator.mediaDevices` out of a page unless told
+/// otherwise (it depends on the version), and voice input records through it.
+/// Browser tabs do not come through here and keep the engine's default. The
+/// page's first load is still under way: this runs as soon as the window is
+/// built, and the setting is read when a document is created.
+#[cfg(target_os = "linux")]
+fn enable_media_stream(window: &tauri::WebviewWindow) {
+    use webkit2gtk::{SettingsExt, WebViewExt};
+
+    let asked = window.with_webview(|platform| {
+        if let Some(settings) = platform.inner().settings() {
+            settings.set_enable_media_stream(true);
+        }
+    });
+    if let Err(err) = asked {
+        tracing::warn!(
+            "[window] {}: cannot turn microphone capture on: {err}",
+            window.label()
+        );
+    }
 }
 
 /// What brings an app window back when its WebView2 renderer process dies.
@@ -594,6 +678,7 @@ fn resolve_settings_route(section: Option<&str>) -> &'static str {
         Some("collaboration") => "settings/collaboration",
         Some("browser") => "settings/browser",
         Some("computer-use") => "settings/computer-use",
+        Some("voice") => "settings/voice",
         Some("version-control") => "settings/version-control",
         Some("shortcuts") => "settings/shortcuts",
         Some("system") => "settings/system",
@@ -610,26 +695,14 @@ fn resolve_settings_route(section: Option<&str>) -> &'static str {
     }
 }
 
-fn normalize_agent_query(agent_type: Option<&str>) -> Option<String> {
-    let raw = agent_type?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if raw
-        .chars()
-        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
-    {
-        return Some(raw.to_string());
-    }
-    None
-}
-
-fn resolve_settings_target(section: Option<&str>, agent_type: Option<&str>) -> String {
+fn resolve_settings_target(
+    section: Option<&str>,
+    agent_type: Option<&str>,
+    source: Option<&str>,
+) -> String {
     let route = resolve_settings_route(section);
     if route == "settings/agents" {
-        if let Some(agent) = normalize_agent_query(agent_type) {
-            return format!("{route}?agent={agent}");
-        }
+        return crate::web::handlers::folders::agents_settings_path(route, agent_type, source);
     }
     route.to_string()
 }
@@ -711,6 +784,7 @@ struct WindowTitles {
     push: &'static str,
     project_boot: &'static str,
     import_sessions: &'static str,
+    welcome: &'static str,
 }
 
 fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
@@ -724,6 +798,7 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             push: "推送",
             project_boot: "项目启动器",
             import_sessions: "导入本地会话",
+            welcome: "欢迎",
         },
         AppLocale::ZhTw => WindowTitles {
             settings: "設定",
@@ -733,6 +808,7 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             push: "推送",
             project_boot: "專案啟動器",
             import_sessions: "匯入本機工作階段",
+            welcome: "歡迎",
         },
         AppLocale::Ja => WindowTitles {
             settings: "設定",
@@ -742,6 +818,7 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             push: "プッシュ",
             project_boot: "プロジェクトブート",
             import_sessions: "ローカルセッションをインポート",
+            welcome: "ようこそ",
         },
         AppLocale::Ko => WindowTitles {
             settings: "설정",
@@ -751,6 +828,7 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             push: "푸시",
             project_boot: "프로젝트 부트",
             import_sessions: "로컬 세션 가져오기",
+            welcome: "환영합니다",
         },
         AppLocale::Es => WindowTitles {
             settings: "Configuración",
@@ -760,6 +838,7 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             push: "Enviar",
             project_boot: "Inicio de Proyecto",
             import_sessions: "Importar sesiones locales",
+            welcome: "Te damos la bienvenida",
         },
         AppLocale::De => WindowTitles {
             settings: "Einstellungen",
@@ -769,6 +848,7 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             push: "Push",
             project_boot: "Projekt-Starter",
             import_sessions: "Lokale Sitzungen importieren",
+            welcome: "Willkommen",
         },
         AppLocale::Fr => WindowTitles {
             settings: "Paramètres",
@@ -778,6 +858,7 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             push: "Pousser",
             project_boot: "Lanceur de projet",
             import_sessions: "Importer les sessions locales",
+            welcome: "Bienvenue",
         },
         AppLocale::Pt => WindowTitles {
             settings: "Configurações",
@@ -787,6 +868,7 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             push: "Enviar",
             project_boot: "Inicializador de Projeto",
             import_sessions: "Importar sessões locais",
+            welcome: "Boas-vindas",
         },
         AppLocale::Ar => WindowTitles {
             settings: "الإعدادات",
@@ -796,6 +878,7 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             push: "دفع",
             project_boot: "مُنشئ المشروع",
             import_sessions: "استيراد الجلسات المحلية",
+            welcome: "مرحبًا",
         },
         AppLocale::En => WindowTitles {
             settings: "Settings",
@@ -805,6 +888,7 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             push: "Push",
             project_boot: "Project Boot",
             import_sessions: "Import Local Sessions",
+            welcome: "Welcome",
         },
     }
 }
@@ -849,6 +933,11 @@ pub async fn open_folder_window(
         .await
         .map_err(AppCommandError::from)?
         .ok_or_else(|| AppCommandError::not_found("Folder not found after add"))?;
+
+    crate::commands::folders::emit_folder_upsert(
+        &crate::web::event_bridge::EventEmitter::from_app(&app),
+        folder.clone(),
+    );
 
     // Bring the main window to focus if it exists
     if let Some(main) = app.get_webview_window("main") {
@@ -931,6 +1020,7 @@ pub async fn open_settings_window(
     db: tauri::State<'_, AppDatabase>,
     section: Option<String>,
     agent_type: Option<String>,
+    source: Option<String>,
     locale: Option<crate::models::system::AppLocale>,
     remote_connection_id: Option<i32>,
     state: tauri::State<'_, SettingsWindowState>,
@@ -954,7 +1044,11 @@ pub async fn open_settings_window(
                 register_remote_window_cleanup(&app, &existing, remote_window_id);
             }
             let target_route = append_remote_context(
-                resolve_settings_target(section.as_deref(), agent_type.as_deref()),
+                resolve_settings_target(
+                    section.as_deref(),
+                    agent_type.as_deref(),
+                    source.as_deref(),
+                ),
                 remote_connection_id,
                 remote_window_id,
             );
@@ -978,7 +1072,11 @@ pub async fn open_settings_window(
 
     let titles = resolve_window_titles(&db.conn, locale).await;
     let (target_route, remote_window_id) = route_with_new_remote_window(
-        resolve_settings_target(section.as_deref(), agent_type.as_deref()),
+        resolve_settings_target(
+            section.as_deref(),
+            agent_type.as_deref(),
+            source.as_deref(),
+        ),
         remote_connection_id,
     );
     let url = WebviewUrl::App(target_route.into());
@@ -1151,7 +1249,7 @@ pub fn restore_window_after_commit(
     }
 }
 
-/// Owner restore for the stash / push / project-boot / import windows. Called
+/// Owner restore for the stash / push / project-boot / import / welcome windows. Called
 /// for every closing window rather than from a list of label prefixes: a
 /// window that never registered an owner has none to hand back, so the map is
 /// the only place that has to know which labels take part.
@@ -1516,6 +1614,93 @@ pub async fn open_project_boot_window(
     })?;
     register_remote_window_cleanup(&app, &boot_window, remote_window_id.as_deref());
     post_window_setup(&boot_window);
+    state.set_owner(label, owner_label);
+
+    Ok(())
+}
+
+/// The welcome page's route: `section` (a step of it) or `agent` (an account's
+/// row) to open at. Anything else in `section` is dropped, `agent` is encoded.
+fn welcome_route(section: Option<&str>, agent: Option<&str>) -> String {
+    let mut route = "welcome".to_string();
+    if let Some(section) =
+        section.filter(|s| !s.is_empty() && s.chars().all(|ch| ch.is_ascii_lowercase()))
+    {
+        route = append_query_param(route, "section", section);
+    }
+    if let Some(agent) = agent.map(str::trim).filter(|a| !a.is_empty()) {
+        route = append_query_param(route, "agent", &urlencoding::encode(agent));
+    }
+    route
+}
+
+/// "Set up agents": the welcome page in a window of its own, beside the
+/// workspace, which keeps its state. Leaving the page closes the window and
+/// brings the workspace back, also when Settings asked for it.
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
+pub async fn open_welcome_window(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    db: tauri::State<'_, AppDatabase>,
+    state: tauri::State<'_, AuxWindowState>,
+    settings_state: tauri::State<'_, SettingsWindowState>,
+    section: Option<String>,
+    agent: Option<String>,
+    locale: Option<crate::models::system::AppLocale>,
+    remote_connection_id: Option<i32>,
+) -> Result<(), AppCommandError> {
+    let owner_label = settings_state
+        .owner_of(window.label())
+        .unwrap_or_else(|| window.label().to_string());
+    let label = match remote_connection_id {
+        Some(id) => format!("remote-welcome-{id}"),
+        None => "welcome".to_string(),
+    };
+    let route = welcome_route(section.as_deref(), agent.as_deref());
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        // A link to one agent's row goes there. The general entry only brings
+        // the window forward, so a sign-in under way in it isn't lost.
+        if agent.is_some() {
+            let existing_remote_window_id = remote_window_id_from_window(&existing);
+            let route = append_remote_context(
+                route,
+                remote_connection_id,
+                existing_remote_window_id.as_deref(),
+            );
+            let target_json = serde_json::to_string(&format!("/{route}")).map_err(|e| {
+                AppCommandError::window("Failed to build welcome navigation target", e.to_string())
+            })?;
+            existing
+                .eval(format!("window.location.replace({target_json});"))
+                .map_err(|e| {
+                    AppCommandError::window("Failed to navigate welcome window", e.to_string())
+                })?;
+        }
+        post_window_setup(&existing);
+        state.set_owner(label, owner_label);
+        let _ = existing.unminimize();
+        existing
+            .set_focus()
+            .map_err(|e| AppCommandError::window("Failed to focus welcome window", e.to_string()))?;
+        return Ok(());
+    }
+
+    let titles = resolve_window_titles(&db.conn, locale).await;
+    let (url_str, remote_window_id) = route_with_new_remote_window(route, remote_connection_id);
+    let url = WebviewUrl::App(url_str.into());
+    let builder = WebviewWindowBuilder::new(&app, &label, url)
+        .title(titles.welcome)
+        .inner_size(960.0, 760.0)
+        .min_inner_size(640.0, 560.0)
+        .center();
+    let welcome_window = apply_platform_window_style(builder)
+        .build()
+        .map_err(|e| AppCommandError::window("Failed to open welcome window", e.to_string()))?;
+    register_remote_window_cleanup(&app, &welcome_window, remote_window_id.as_deref());
+    post_window_setup(&welcome_window);
     state.set_owner(label, owner_label);
 
     Ok(())
@@ -2274,11 +2459,30 @@ pub async fn resize_pet_panel(app: AppHandle, height: f64) -> Result<(), AppComm
     Ok(())
 }
 
-/// From the settings window: bring the workspace window it was opened from
-/// to the front, on the assistants page with its settings open at `page`
-/// (the executor configs, from Collaboration's "moved to the assistants
-/// page"). An event, not a reload, so the workspace keeps its state; the
-/// workspace's `PersonalAgentOpenBridge` takes it.
+/// From the settings window: bring the workspace window it was opened from to
+/// the front and send it `event`. An event, not a reload, so the workspace
+/// keeps its state.
+#[cfg(feature = "tauri-runtime")]
+fn tell_owning_workspace(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    state: &SettingsWindowState,
+    event: &str,
+    payload: serde_json::Value,
+) -> Result<(), AppCommandError> {
+    let owner = state
+        .owner_of(window.label())
+        .filter(|label| app.get_webview_window(label).is_some())
+        .unwrap_or_else(|| "main".to_string());
+    show_and_focus_window(app, &owner);
+    app.emit_to(owner.as_str(), event, payload).map_err(|e| {
+        AppCommandError::window("Failed to signal the workspace window", e.to_string())
+    })
+}
+
+/// The assistants page with its settings open at `page` (the executor configs,
+/// from Collaboration's "moved to the assistants page"). The workspace's
+/// `PersonalAgentOpenBridge` takes it.
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn open_personal_agent_page(
@@ -2287,18 +2491,13 @@ pub async fn open_personal_agent_page(
     state: tauri::State<'_, SettingsWindowState>,
     page: String,
 ) -> Result<(), AppCommandError> {
-    let owner = state
-        .owner_of(window.label())
-        .filter(|label| app.get_webview_window(label).is_some())
-        .unwrap_or_else(|| "main".to_string());
-    show_and_focus_window(&app, &owner);
-    app.emit_to(
-        owner.as_str(),
+    tell_owning_workspace(
+        &app,
+        &window,
+        &state,
         "workspace://open-personal-agent",
         serde_json::json!({ "page": page }),
     )
-    .map_err(|e| AppCommandError::window("Failed to signal the workspace window", e.to_string()))?;
-    Ok(())
 }
 
 /// Bring the main workspace to the foreground and ask it to focus a specific
@@ -3501,6 +3700,75 @@ pub fn set_tray_locale(
 }
 
 #[cfg(test)]
+mod permission_request_tests {
+    use tauri::webview::{PermissionKind, PermissionResponse};
+    use tauri::Url;
+
+    use super::{app_window_permission, is_app_page, APP_PAGE_ORIGIN};
+
+    fn url(raw: &str) -> Url {
+        Url::parse(raw).unwrap()
+    }
+
+    fn app_url(path: &str) -> Url {
+        let (scheme, host) = APP_PAGE_ORIGIN;
+        url(&format!("{scheme}://{host}{path}"))
+    }
+
+    #[test]
+    fn only_codegs_own_pages_are_its_own() {
+        assert!(is_app_page(
+            &app_url("/workspace?remoteConnectionId=1"),
+            None
+        ));
+
+        for other in [
+            "https://example.com/",
+            "https://tauri.localhost.example.com/",
+            "http://tauri.localhost:8080/",
+            "http://localhost:3000/workspace",
+            "about:blank",
+        ] {
+            assert!(!is_app_page(&url(other), None), "{other}");
+        }
+    }
+
+    #[test]
+    fn dev_server_counts_when_there_is_one() {
+        let dev = url("http://localhost:3000/");
+        assert!(is_app_page(
+            &url("http://localhost:3000/settings"),
+            Some(&dev)
+        ));
+        assert!(!is_app_page(&url("http://localhost:5173/"), Some(&dev)));
+    }
+
+    #[test]
+    fn only_the_microphone_of_an_own_page_is_allowed() {
+        assert_eq!(
+            app_window_permission(PermissionKind::Microphone, true),
+            PermissionResponse::Allow
+        );
+        assert_eq!(
+            app_window_permission(PermissionKind::Microphone, false),
+            PermissionResponse::Default
+        );
+        for kind in [
+            PermissionKind::Camera,
+            PermissionKind::DisplayCapture,
+            PermissionKind::Geolocation,
+            PermissionKind::Other,
+        ] {
+            assert_eq!(
+                app_window_permission(kind, true),
+                PermissionResponse::Default,
+                "{kind}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod owner_window_tests {
     use super::{AuxWindowState, SettingsWindowState};
 
@@ -3670,6 +3938,30 @@ mod pet_panel_geometry_tests {
 }
 
 #[cfg(test)]
+mod welcome_route_tests {
+    use super::welcome_route;
+
+    #[test]
+    fn opens_at_a_section_or_an_accounts_row() {
+        assert_eq!(welcome_route(None, None), "welcome");
+        assert_eq!(welcome_route(Some("agents"), None), "welcome?section=agents");
+        assert_eq!(
+            welcome_route(None, Some("codex@work")),
+            "welcome?agent=codex%40work"
+        );
+    }
+
+    #[test]
+    fn nothing_else_gets_into_the_address() {
+        assert_eq!(welcome_route(Some("agents&next=x"), Some(" ")), "welcome");
+        assert_eq!(
+            welcome_route(None, Some("a&section=done")),
+            "welcome?agent=a%26section%3Ddone"
+        );
+    }
+}
+
+#[cfg(test)]
 mod settings_route_tests {
     use super::resolve_settings_route;
 
@@ -3690,6 +3982,7 @@ mod settings_route_tests {
             "collaboration",
             "browser",
             "computer-use",
+            "voice",
             "version-control",
             "shortcuts",
             "system",

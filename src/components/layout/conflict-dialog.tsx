@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import { toErrorMessage } from "@/lib/app-error"
 import { subscribe } from "@/lib/platform"
 import { AlertTriangle, Check, FileWarning, Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -163,7 +164,7 @@ export function ConflictDialog({
     try {
       await openMergeWindow(folderId, operation, conflictInfo?.upstream_commit)
     } catch (err) {
-      toast.error(String(err))
+      toast.error(toErrorMessage(err))
     }
   }
 
@@ -181,7 +182,7 @@ export function ConflictDialog({
       onClose()
       onResolved()
     } catch (err) {
-      toast.error(String(err))
+      toast.error(toErrorMessage(err))
     } finally {
       setAborting(false)
     }
@@ -196,7 +197,7 @@ export function ConflictDialog({
       onResolved()
       onClose()
     } catch (err) {
-      toast.error(String(err))
+      toast.error(toErrorMessage(err))
     } finally {
       setCompleting(false)
     }

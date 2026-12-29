@@ -26,6 +26,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+use super::broker::DelegationBroker;
 use super::listener::DelegationListener;
 use super::transport::client_ping;
 
@@ -75,6 +76,10 @@ impl DelegationService {
 
     pub fn socket_path(&self) -> &Path {
         &self.socket_path
+    }
+
+    pub(crate) fn broker(&self) -> &DelegationBroker {
+        &self.listener.broker
     }
 
     /// Bind the socket and spawn its accept loop, replacing whatever was
@@ -257,7 +262,7 @@ pub fn current() -> Option<Arc<DelegationService>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::delegation::broker::{ConversationDepthLookup, DelegationBroker};
+    use crate::acp::delegation::broker::ConversationDepthLookup;
     use crate::acp::delegation::listener::{ParentSessionLookup, TokenRegistry};
     use crate::acp::delegation::spawner::{mock::MockSpawner, ConnectionSpawner};
     use crate::acp::delegation::types::DelegationError;
@@ -317,6 +322,7 @@ mod tests {
             &self,
             session_id: i32,
             _max_messages: u32,
+            _before: Option<u32>,
         ) -> crate::acp::session_info::SessionInfo {
             crate::acp::session_info::SessionInfo::not_found(session_id)
         }

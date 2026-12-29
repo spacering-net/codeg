@@ -6,7 +6,7 @@ import {
   dismissSessionFailures,
   hasActiveRetryIncident,
   knownSessionFailureActions,
-  lastUserPromptText,
+  lastUserPrompt,
   latestActiveTerminalFailure,
   mergeSessionFailures,
   mostRecentRecoveredWarning,
@@ -446,7 +446,7 @@ describe("sessionFailureCategoryLabelKey", () => {
   })
 })
 
-describe("lastUserPromptText", () => {
+describe("lastUserPrompt", () => {
   function turn(
     role: MessageTurn["role"],
     blocks: MessageTurn["blocks"]
@@ -461,30 +461,33 @@ describe("lastUserPromptText", () => {
     uri: null,
   } as const
 
-  it("returns the MOST RECENT user turn's joined text", () => {
+  it("returns the MOST RECENT user turn as it was sent", () => {
     const turns = [
       turn("user", [text("first prompt")]),
       turn("assistant", [text("reply")]),
       turn("user", [text("line one"), image, text("line two")]),
       turn("assistant", [text("failed mid-way")]),
     ]
-    expect(lastUserPromptText(turns)).toBe("line one\nline two")
+    expect(lastUserPrompt(turns)).toEqual({
+      blocks: [text("line one"), image, text("line two")],
+      displayText: "line one\nline two",
+    })
   })
 
-  it("skips image-only and blank user turns, and handles no-user/undefined", () => {
-    // The retry action must resend something MEANINGFUL: an image-only or
-    // whitespace user turn yields nothing, so the scan continues backwards.
+  it("resends a picture-only message, never the one before it", () => {
+    const turns = [turn("user", [text("real prompt")]), turn("user", [image])]
+    expect(lastUserPrompt(turns)).toEqual({ blocks: [image], displayText: "" })
+  })
+
+  it("has nothing for a blank message, no user turn, or no turns", () => {
     const turns = [
       turn("user", [text("real prompt")]),
-      turn("user", [image]),
       turn("user", [text("   ")]),
     ]
-    expect(lastUserPromptText(turns)).toBe("real prompt")
-    expect(lastUserPromptText([turn("assistant", [text("only agent")])])).toBe(
-      null
-    )
-    expect(lastUserPromptText([])).toBe(null)
-    expect(lastUserPromptText(undefined)).toBe(null)
+    expect(lastUserPrompt(turns)).toBeNull()
+    expect(lastUserPrompt([turn("assistant", [text("only agent")])])).toBeNull()
+    expect(lastUserPrompt([])).toBeNull()
+    expect(lastUserPrompt(undefined)).toBeNull()
   })
 })
 

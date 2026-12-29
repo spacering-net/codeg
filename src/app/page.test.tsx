@@ -1,9 +1,17 @@
 import { render, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import type { OnboardingState } from "@/lib/agent-contract"
+
 const router = vi.hoisted(() => ({ replace: vi.fn() }))
+const onboardingState = vi.hoisted(() =>
+  vi.fn<() => Promise<OnboardingState>>()
+)
 vi.mock("next/navigation", () => ({ useRouter: () => router }))
 vi.mock("@/lib/platform", () => ({ isDesktop: () => false }))
+vi.mock("@/lib/api/onboarding", () => ({
+  getOnboardingState: onboardingState,
+}))
 
 import Page from "./page"
 
@@ -18,6 +26,8 @@ let locationReplace: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
   router.replace.mockClear()
+  onboardingState.mockReset()
+  onboardingState.mockResolvedValue({ done: true, step: "done" })
   localStorage.setItem("codeg_token", "tok")
   fetchMock = vi.fn()
   vi.stubGlobal("fetch", fetchMock)
@@ -81,5 +91,49 @@ describe("root page without a token", () => {
     render(<Page />)
     await waitFor(() => expect(locationReplace).toHaveBeenCalledWith("/login"))
     expect(router.replace).not.toHaveBeenCalled()
+  })
+})
+
+describe("root page onboarding", () => {
+  beforeEach(() => fetchMock.mockResolvedValue(reply(200)))
+
+  it("opens onboarding on a first run", async () => {
+    onboardingState.mockResolvedValue({ step: "agents" })
+    render(<Page />)
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/welcome"))
+  })
+
+  it("carries the workspace's entry query through onboarding", async () => {
+    onboardingState.mockResolvedValue({ step: "welcome" })
+    vi.stubGlobal("location", {
+      ...window.location,
+      search: "?srn=ok&harness=pack",
+      replace: locationReplace,
+    })
+    render(<Page />)
+    // Handed back on the way out (see `welcome/page.test.tsx`).
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith(
+        "/welcome?next=%3Fsrn%3Dok%26harness%3Dpack"
+      )
+    )
+  })
+
+  it("never opens onboarding on the phone UI", async () => {
+    onboardingState.mockResolvedValue({ step: "welcome" })
+    localStorage.setItem("codeg:ui-mode", "mobile")
+    render(<Page />)
+    await waitFor(() => expect(locationReplace).toHaveBeenCalledWith("/mobile"))
+    expect(onboardingState).not.toHaveBeenCalled()
+    expect(router.replace).not.toHaveBeenCalled()
+  })
+
+  it("opens the app as usual when the state can't be read", async () => {
+    onboardingState.mockRejectedValue(new Error("offline"))
+    render(<Page />)
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith("/workspace")
+    )
+    expect(router.replace).not.toHaveBeenCalledWith("/welcome")
   })
 })

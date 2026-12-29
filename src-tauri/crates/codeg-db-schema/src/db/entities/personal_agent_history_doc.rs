@@ -1,20 +1,19 @@
 use sea_orm::entity::prelude::*;
 
 /// One thing the time machine finds (8.2): a timeline row, a message between
-/// assistants, a turn of a conversation (the owner's input or the agent's
-/// last answer), or a board task. `personal_agent_history_fts` indexes its
-/// body.
+/// assistants, or a board task. `personal_agent_history_fts` indexes its body.
+/// What conversations say is in `conversation_search_doc`.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "personal_agent_history_doc")]
 pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i32,
-    /// `timeline`, `message`, `session` or `task`.
+    /// `timeline`, `message` or `task`.
     #[sea_orm(column_type = "Text")]
     pub source: String,
-    /// The row, message, conversation or task.
+    /// The row, message or task.
     pub ref_id: i32,
-    /// Within a conversation, its turn or `title`; empty otherwise.
+    /// The piece of a long text, `#1` on; empty for the first.
     #[sea_orm(column_type = "Text")]
     pub part: String,
     /// `owner`, `assistant`, `agent`, `codeg`, `message`, `task`, `title`.

@@ -285,11 +285,7 @@ export interface TabContextValue {
   ) => void
   /** See `TabStoreState.closeTab` for `recordForReopen`. */
   closeTab: (tabId: string, options?: { recordForReopen?: boolean }) => void
-  closeConversationTab: (
-    folderId: number,
-    conversationId: number,
-    agentType: TabItem["agentType"]
-  ) => void
+  closeConversationTab: (conversationId: number) => void
   closeOtherTabs: (tabId: string) => void
   closeAllTabs: () => void
   closeTabsByFolder: (folderId: number) => void

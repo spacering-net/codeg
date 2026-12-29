@@ -1401,6 +1401,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1408,7 +1417,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "codeg"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "agent-client-protocol",
@@ -1445,7 +1454,6 @@ dependencies = [
  "cron",
  "dirs 6.0.0",
  "ed25519-dalek",
- "fix-path-env",
  "flate2",
  "futures",
  "futures-lite",
@@ -1469,6 +1477,7 @@ dependencies = [
  "kill_tree",
  "libc",
  "mac-notification-sys",
+ "mime_guess",
  "minisign-verify",
  "notify",
  "objc2",
@@ -1535,7 +1544,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-acp"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1564,6 +1573,7 @@ dependencies = [
  "prost",
  "regex",
  "reqwest 0.12.28",
+ "ring",
  "rusqlite",
  "sea-orm",
  "semver",
@@ -1590,11 +1600,12 @@ dependencies = [
  "which 7.0.3",
  "windows-sys 0.59.0",
  "zip",
+ "zstd 0.13.6",
 ]
 
 [[package]]
 name = "codeg-base"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -1613,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-cli"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "clap",
  "codeg-extension",
@@ -1633,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-computer-helper"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "base64 0.22.1",
  "codeg-protocol",
@@ -1658,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-core"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -1675,22 +1686,28 @@ dependencies = [
  "codeg-protocol",
  "cron",
  "dirs 6.0.0",
+ "ed25519-dalek",
  "futures",
  "http",
  "iana-time-zone",
  "ignore",
  "image",
+ "junction",
  "keyring",
  "kill_tree",
  "libc",
  "mac-notification-sys",
  "objc2",
+ "plist",
  "regex",
  "reqwest 0.12.28",
  "sea-orm",
  "sea-orm-migration",
+ "semver",
  "serde",
  "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
  "tauri",
  "tauri-plugin-notification",
  "temp-env",
@@ -1698,6 +1715,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "toml_edit 0.19.15",
  "tracing",
  "url",
  "urlencoding",
@@ -1709,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-db-schema"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1723,10 +1741,9 @@ dependencies = [
 
 [[package]]
 name = "codeg-extension"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
- "codeg-base",
  "codeg-protocol",
  "flate2",
  "libc",
@@ -1749,7 +1766,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-harness"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1801,12 +1818,13 @@ dependencies = [
 
 [[package]]
 name = "codeg-history"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.22.1",
  "chrono",
  "codeg-base",
+ "codeg-db-schema",
  "codeg-protocol",
  "dirs 6.0.0",
  "flate2",
@@ -1819,6 +1837,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "tempfile",
@@ -1835,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-macros"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1844,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-mcp"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "codeg-base",
  "codeg-protocol",
@@ -1860,7 +1879,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-mobile"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "base64 0.22.1",
  "codeg-mobile-core",
@@ -1921,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-personal-agent"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1944,7 +1963,6 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "sea-orm",
- "semver",
  "serde",
  "serde_json",
  "sha1 0.10.7",
@@ -1962,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-protocol"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2003,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-relay"
-version = "0.1.5"
+version = "0.1.7"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2031,7 +2049,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-relay-client"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "bytes",
  "codeg-relay",
@@ -2052,7 +2070,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-relay-proto"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "base64 0.22.1",
  "data-encoding",
@@ -2071,8 +2089,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "codeg-speech"
+version = "0.60.0"
+dependencies = [
+ "codeg-protocol",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "transcribe-cpp",
+]
+
+[[package]]
 name = "codeg-work"
-version = "0.59.0"
+version = "0.60.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3206,16 +3236,6 @@ name = "find-msvc-tools"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
-
-[[package]]
-name = "fix-path-env"
-version = "0.0.0"
-source = "git+https://github.com/tauri-apps/fix-path-env-rs#c4c45d503ea115a839aae718d02f79e7c7f0f673"
-dependencies = [
- "home",
- "strip-ansi-escapes",
- "thiserror 1.0.69",
-]
 
 [[package]]
 name = "fixedbitset"
@@ -8388,15 +8408,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "strip-ansi-escapes"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a8f8038e7e7969abb3f1b7c2a811225e9296da208539e0f79c5251d6cac0025"
-dependencies = [
- "vte",
-]
-
-[[package]]
 name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8761,7 +8772,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-codeg-native"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "plist",
  "serde",
@@ -8772,7 +8783,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-codeg-secrets"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9614,6 +9625,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "transcribe-cpp"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed958c9cb5e615db6d234747d45c02d20dafd7f61a67a89fde9c4cba4523ebba"
+dependencies = [
+ "log",
+ "thiserror 2.0.21",
+ "transcribe-cpp-sys",
+ "transcribe-cpp-types",
+]
+
+[[package]]
+name = "transcribe-cpp-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f20aca77f01e07a7080ee850286b03518e65514b7478348287d2c7a7c69473e"
+dependencies = [
+ "cmake",
+ "serde_json",
+]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e7f97482b15eaef61f3233de7ddbf6b0fcef437e87df2f714408c4b79112d91"
+
+[[package]]
 name = "tray-icon"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9901,15 +9940,6 @@ checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
 dependencies = [
  "cc",
  "libc",
-]
-
-[[package]]
-name = "vte"
-version = "0.14.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "231fdcd7ef3037e8330d8e17e61011a2c244126acc0a982f4040ac3f9f0bc077"
-dependencies = [
- "memchr",
 ]
 
 [[package]]

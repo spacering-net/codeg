@@ -17,10 +17,13 @@
 //!   Code often writes an attachment (`prompt_snapshot` and the like) between
 //!   a reply and the next prompt, and a rewind resumes at the reply itself, so
 //!   the replacement hangs off the reply while the dropped prompt hangs off
-//!   the attachment below it (t605 live capture). Only a typed prompt starts
-//!   the check: tool results, attachments and progress records also branch
-//!   off an assistant record in ordinary transcripts, and none of them is a
-//!   rewind.
+//!   the attachment below it (t605 live capture). The replacement can stand
+//!   below attachments of its own just the same: stopped before its record was
+//!   written, all it leaves is a run of them and the interrupt marker, and the
+//!   next prompt goes on from there (#1577). Only a typed prompt, or
+//!   attachments that lead straight to one, starts the check: tool results,
+//!   other attachments and progress records also branch off an assistant
+//!   record in ordinary transcripts, and none of them is a rewind.
 //! * **`<session dir>/rewind.json`** (`{resumeSessionAt, droppedPromptUuid}`),
 //!   which claude-agent-acp writes for its own rewinds and removes only once a
 //!   later resume shows the cut in Claude Code's own history. It is the one
@@ -37,14 +40,24 @@
 //! (#1760) links it for load, rewind and resume alike.
 //! Records without a uuid (`last-prompt`, `queue-operation`, cost and mode
 //! bookkeeping) are kept: none of them is conversation.
+//!
+//! # A fork without a transcript
+//!
+//! Claude Code writes a forked session's transcript with its first prompt.
+//! Until then Codeg's Claude driver leaves **`<fork's session dir>/fork.json`**
+//! ([`ForkPoint`]) in the parent's project directory: the fork's conversation
+//! is the parent's up to that entry ([`lines_outside_fork`]). Once the fork
+//! has a transcript the marker says nothing any more. A point always names a
+//! session with a transcript, for a fork of such a fork too, so there is no
+//! chain to follow.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The fields of one transcript record the branch pass reads. Everything else
 /// — a tool result's whole output included — is skipped without being built.
@@ -136,6 +149,7 @@ struct Node<'a> {
     /// `compactMetadata.preservedSegment.tailUuid` of a `compact_boundary`.
     preserved_tail: Option<String>,
     is_prompt: bool,
+    is_attachment: bool,
 }
 
 impl Node<'_> {
@@ -175,6 +189,81 @@ pub fn pending_rewind_drop(path: &Path) -> Option<String> {
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
+}
+
+/// `fork.json`: where a session was forked, for as long as it has no
+/// transcript of its own (module docs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkPoint {
+    /// The session whose transcript holds the conversation.
+    pub parent_session_id: String,
+    /// The conversation's last entry there.
+    pub resume_session_at: String,
+}
+
+impl ForkPoint {
+    /// The marker of the session `session_id`, forked from the one whose
+    /// transcript is `parent`.
+    pub fn marker_path(parent: &Path, session_id: &str) -> PathBuf {
+        parent.with_file_name(session_id).join("fork.json")
+    }
+
+    /// The point `marker` holds; `None` when it isn't there or isn't one.
+    pub fn read(marker: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(marker).ok()?).ok()
+    }
+
+    /// The point of `session_id`, whose marker is in any project directory of
+    /// `projects`. Only for a session with no transcript: with one, the
+    /// marker is void.
+    pub fn find_in(projects: &Path, session_id: &str) -> Option<Self> {
+        if session_id.is_empty() || !super::is_safe_subagent_id(session_id) {
+            return None;
+        }
+        std::fs::read_dir(projects)
+            .ok()?
+            .flatten()
+            .find_map(|project| Self::read(&project.path().join(session_id).join("fork.json")))
+    }
+}
+
+/// Which of a parent's `lines` a fork that ends at the entry `at` does not
+/// hold; `None` when `at` isn't among them. It holds what Claude Code copies:
+/// the entries from the start to `at`, and what hangs off one of them without
+/// a prompt between (one of several parallel tool calls). What the parent
+/// edited away or went on with is not the fork's, nor is its bookkeeping.
+pub fn lines_outside_fork(lines: &[&str], at: &str) -> Option<Vec<bool>> {
+    let nodes: Vec<Option<Node<'_>>> = lines.iter().map(|line| parse_node(line)).collect();
+    let positions: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, node)| node.as_ref().map(|n| (n.uuid.as_ref(), idx)))
+        .collect();
+    let parent = |node: &Node<'_>| -> Option<usize> {
+        node.parent
+            .as_deref()
+            .and_then(|parent| positions.get(parent))
+            .or_else(|| positions.get(node.logical_edge(&positions)?))
+            .copied()
+    };
+
+    let end = *positions.get(at)?;
+    let mut held = HashSet::new();
+    let mut next = Some(end);
+    while let Some(idx) = next.filter(|idx| held.insert(*idx)) {
+        next = nodes[idx].as_ref().and_then(parent);
+    }
+    // An entry comes after the one it hangs off.
+    for (idx, node) in nodes.iter().enumerate() {
+        let Some(node) = node.as_ref().filter(|node| !node.is_prompt) else {
+            continue;
+        };
+        if parent(node).is_some_and(|above| above != end && held.contains(&above)) {
+            held.insert(idx);
+        }
+    }
+    Some((0..lines.len()).map(|idx| !held.contains(&idx)).collect())
 }
 
 /// Which of `lines` belong to a rewound branch. `None` when nothing does —
@@ -234,9 +323,29 @@ pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<b
     }
 
     let is_prompt = |idx: usize| nodes[idx].as_ref().is_some_and(|n| n.is_prompt);
+    // Whether a branch starting here opens with a prompt, attachments above it
+    // aside.
+    let opens_with_prompt = |root: usize| -> bool {
+        let mut seen = HashSet::from([root]);
+        let mut stack = vec![root];
+        while let Some(idx) = stack.pop() {
+            if is_prompt(idx) {
+                return true;
+            }
+            let Some(node) = nodes[idx].as_ref().filter(|n| n.is_attachment) else {
+                continue;
+            };
+            for &child in siblings.get(node.uuid.as_ref()).into_iter().flatten() {
+                if seen.insert(child) {
+                    stack.push(child);
+                }
+            }
+        }
+        false
+    };
     for children in siblings.values() {
         for (pos, &later) in children.iter().enumerate().skip(1) {
-            if !is_prompt(later) {
+            if !opens_with_prompt(later) {
                 continue;
             }
             for &earlier in &children[..pos] {
@@ -296,12 +405,14 @@ fn parse_node(line: &str) -> Option<Node<'_>> {
             .map(str::to_owned)
     })
     .flatten();
+    let is_attachment = record.kind.as_deref() == Some("attachment");
     Some(Node {
         uuid,
         parent: record.parent_uuid.filter(|p| !p.is_empty()),
         logical_parent: record.logical_parent_uuid.filter(|p| !p.is_empty()),
         preserved_tail,
         is_prompt,
+        is_attachment,
     })
 }
 
@@ -338,6 +449,35 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_fork_holds_its_branch_of_the_parent_up_to_where_it_was_taken() {
+        let lines = [
+            user("u1", None, "first"),
+            assistant("a1", "u1"),
+            // Two calls at once: the second's result hangs beside the rest.
+            assistant("a2", "a1"),
+            tool_result("r2", "a2"),
+            tool_result("r1", "a1"),
+            assistant("a3", "r1"),
+            json!({"type": "ai-title", "aiTitle": "The parent"}).to_string(),
+            attachment("at1", "a3"),
+            user("u2", Some("a3"), "second"),
+            assistant("a4", "u2"),
+            // The parent edited its second prompt away since.
+            user("u3", Some("a3"), "edited second"),
+            assistant("a5", "u3"),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let held = |at: &str| -> Option<Vec<usize>> {
+            let outside = lines_outside_fork(&refs, at)?;
+            Some((0..refs.len()).filter(|&idx| !outside[idx]).collect())
+        };
+        assert_eq!(held("a3"), Some(vec![0, 1, 2, 3, 4, 5]));
+        assert_eq!(held("a4"), Some(vec![0, 1, 2, 3, 4, 5, 7, 8, 9]));
+        assert_eq!(held("a5"), Some(vec![0, 1, 2, 3, 4, 5, 7, 10, 11]));
+        assert_eq!(held("elsewhere"), None);
     }
 
     #[test]
@@ -408,6 +548,41 @@ mod tests {
             assistant("a4", "u4"),
         ];
         assert_eq!(dropped(&lines, None), vec![2, 3, 4, 5, 6]);
+    }
+
+    /// An edited message stopped before Claude Code wrote it down (#1577,
+    /// t801 live capture): the new branch is attachments and the interrupt
+    /// marker, and the next prompt hangs off that. The old message is out of
+    /// the agent's conversation all the same.
+    #[test]
+    fn an_edit_stopped_before_its_record_still_drops_the_old_prompt() {
+        let mut lines = vec![
+            user("u1", None, "first"),
+            assistant("a1", "u1"),
+            attachment("s1", "a1"),
+            user("u2", Some("s1"), "second"),
+            user("i1", Some("u2"), "[Request interrupted by user]"),
+            attachment("m1", "a1"),
+            attachment("m2", "m1"),
+            user("i2", Some("m2"), "[Request interrupted by user]"),
+        ];
+        assert_eq!(dropped(&lines, None), vec![2, 3, 4]);
+        lines.push(user("u3", Some("i2"), "next"));
+        lines.push(assistant("a3", "u3"));
+        assert_eq!(dropped(&lines, None), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn attachments_beside_a_prompt_that_lead_to_none_are_not_a_rewind() {
+        let lines = vec![
+            user("u1", None, "first"),
+            assistant("a1", "u1"),
+            user("u2", Some("a1"), "second"),
+            assistant("a2", "u2"),
+            attachment("s1", "a1"),
+            attachment("s2", "s1"),
+        ];
+        assert!(dropped(&lines, None).is_empty());
     }
 
     #[test]

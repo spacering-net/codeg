@@ -20,12 +20,18 @@
 //! result card on the timeline at once.
 
 use chrono::Utc;
+use codeg_acp::sources::picker::{PickFor, PickRequest};
+use codeg_acp::sources::start::{self, Start};
+use codeg_acp::sources::stops;
+use codeg_protocol::agent::Picked;
 
 use super::engine::{enum_str, settings_of, PersonalAgentEngine};
 use super::read_check::OrFailed;
 use super::DISPATCH_OWNER_LABEL;
+use crate::acp::lifecycle::turn_end_status;
 use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope, PromptInputBlock};
+use crate::db::entities::conversation::ConversationStatus;
 use crate::db::entities::folder::FolderKind;
 use crate::db::entities::personal_agent_dispatch::{self as dispatch_entity, DispatchMode, DispatchState};
 use crate::db::entities::personal_agent_item::{ItemKind, ItemStatus, WaitsFor};
@@ -39,7 +45,9 @@ use crate::db::service::personal_agent_service::{
     CardSettle, DispatchWrite, ItemWrite, LedgerSlot, Ledgered, NewDispatch, NewEvent, NewOp, NewRow,
 };
 use crate::models::personal_agent::{DispatchWorkSnapshot, PersonalAgentChange};
-use crate::models::{AgentType, AssistantRunSnapshot, FollowUpIntent, WorkTaskConfig, WorkTaskDraft};
+use crate::models::{
+    AgentPick, AgentType, AssistantRunSnapshot, FollowUpIntent, WorkTaskConfig, WorkTaskDraft,
+};
 
 /// Longest result excerpt kept on a dispatch, in characters.
 const EXCERPT_CHARS: usize = 2_000;
@@ -451,7 +459,7 @@ fn hold_timing() -> Option<crate::acp::turn_end_hold::HoldTiming> {
 
 /// The failure a dispatched conversation's open round told as its reply
 /// (`SessionFailureRecord::echoed_in_reply` — Antigravity's dead executor),
-/// by `connection_id`: codeg took those words out of the reply, so the
+/// or that its end names (`TurnComplete::failure`), by `connection_id`: the
 /// round's `end_turn` is no success with an empty result. Process-wide, as
 /// connection ids are, so it holds whichever engine routes the round (a
 /// hand-over moves the route, not this); every way of seeing the round end
@@ -488,19 +496,23 @@ enum RoundEnd {
     /// The connection is gone and the conversation reads finished, or
     /// cancelled.
     Gone { canceled: bool },
-    /// It ended `end_turn` on a failure the agent told as its reply, which
-    /// codeg took out of that reply: the failure, in the agent's words.
+    /// It ended on a failure ([`ROUND_FAILURES`]), as if well or refused:
+    /// the failure, in the agent's words.
     Told(String),
 }
 
 impl RoundEnd {
-    /// The end, given the failure the round told as its reply: one that
-    /// ended as if well (`end_turn`, or found over by the backstop or with
-    /// its connection gone) failed in those words; a cancel or another stop
+    /// The end, given the failure the round told: one that ended as if well
+    /// (`end_turn`, or found over by the backstop or with its connection
+    /// gone) or was refused failed in those words; a cancel or another stop
     /// stays what it was.
     fn told(self, failure: Option<String>) -> RoundEnd {
         match (failure, self) {
-            (Some(failure), RoundEnd::Stop(reason)) if reason == "end_turn" => RoundEnd::Told(failure),
+            (Some(failure), RoundEnd::Stop(reason))
+                if reason == "end_turn" || reason == "rejected" =>
+            {
+                RoundEnd::Told(failure)
+            }
             (Some(failure), RoundEnd::Missed { .. } | RoundEnd::Gone { canceled: false }) => {
                 RoundEnd::Told(failure)
             }
@@ -627,6 +639,50 @@ pub async fn work_agent_on(db: &crate::db::AppDatabase, agent_type: AgentType) -
         .ok()
         .flatten()
         .is_none_or(|s| s.enabled)
+}
+
+/// What a dispatch's work runs on: what the assistant it is with (`owner`)
+/// has set for its work while that is `agent_type`, the agent the work was
+/// frozen with; else `agent_type` by the rules (the snapshot freezes the
+/// agent, not the source).
+pub fn dispatch_work_pick(
+    owner: Option<&crate::db::entities::personal_agent::Model>,
+    agent_type: AgentType,
+) -> AgentPick {
+    owner
+        .and_then(svc::work_pick)
+        .filter(|pick| pick.agent == agent_type)
+        .unwrap_or_else(|| AgentPick::by_rules(agent_type))
+}
+
+/// The task a task dispatch files: its prompt, and the assistant's work
+/// tuple as it is now frozen as the task's own, on `pick`.
+pub fn task_dispatch_config(
+    work: &DispatchWorkSnapshot,
+    pick: &AgentPick,
+    deliverable: Option<&str>,
+    prompt_blocks: Vec<serde_json::Value>,
+    display_text: String,
+) -> WorkTaskConfig {
+    WorkTaskConfig {
+        prompt_blocks,
+        display_text,
+        agent_type: Some(pick.to_string()),
+        mode_id: work.agent_options.mode_id.clone(),
+        config_values: work.agent_options.config_values.clone(),
+        label_snapshot: work
+            .label_snapshot
+            .as_ref()
+            .and_then(|l| serde_json::to_value(l).ok()),
+        deliverable: (deliverable == Some("report"))
+            .then(|| crate::models::DELIVERABLE_REPORT.to_string()),
+        base_branch: None,
+        executor_name: Some(work.name.clone()),
+        // The assistant's work tuple, as it is now, is the task's own.
+        agent_config_frozen: true,
+        branch_hint: None,
+        branch_suffix: None,
+    }
 }
 
 pub fn work_of(d: &dispatch_entity::Model) -> DispatchWorkSnapshot {
@@ -1331,6 +1387,23 @@ impl PersonalAgentEngine {
         }
     }
 
+    /// What dispatch `d`'s work runs on ([`dispatch_work_pick`]), its
+    /// assistant read now. A failed read is an error: work with a source fixed
+    /// for it never goes to another one.
+    async fn work_pick_of(
+        &self,
+        d: &dispatch_entity::Model,
+        agent_type: AgentType,
+    ) -> Result<AgentPick, String> {
+        let owner = match d.bot_id {
+            Some(b) => svc::get_bot_any(&self.db.conn, b)
+                .await
+                .map_err(|e| format!("the dispatch's assistant could not be read: {e}"))?,
+            None => None,
+        };
+        Ok(dispatch_work_pick(owner.as_ref(), agent_type))
+    }
+
     async fn start_task_dispatch(&self, d: &dispatch_entity::Model) -> Result<(), String> {
         let work = work_of(d);
         let folder_id = d.folder_id.ok_or("a task dispatch without a project")?;
@@ -1348,25 +1421,9 @@ impl PersonalAgentEngine {
         {
             blocks.push(serde_json::json!({ "type": "text", "text": brief }));
         }
-        let config = WorkTaskConfig {
-            prompt_blocks: blocks,
-            display_text,
-            agent_type: Some(work.agent_type.as_wire().into_owned()),
-            mode_id: work.agent_options.mode_id.clone(),
-            config_values: work.agent_options.config_values.clone(),
-            label_snapshot: work
-                .label_snapshot
-                .as_ref()
-                .and_then(|l| serde_json::to_value(l).ok()),
-            deliverable: (d.deliverable.as_deref() == Some("report"))
-                .then(|| crate::models::DELIVERABLE_REPORT.to_string()),
-            base_branch: None,
-            executor_name: Some(work.name.clone()),
-            // The assistant's work tuple, as it is now, is the task's own.
-            agent_config_frozen: true,
-            branch_hint: None,
-            branch_suffix: None,
-        };
+        let pick = self.work_pick_of(d, work.agent_type).await?;
+        let config =
+            task_dispatch_config(&work, &pick, d.deliverable.as_deref(), blocks, display_text);
         let draft = WorkTaskDraft {
             folder_id,
             title: d.title.clone(),
@@ -1751,8 +1808,26 @@ impl PersonalAgentEngine {
 
     /// Run a conversation dispatch's first turn, the way an automation run
     /// starts: the row exists and is announced, the connection is registered,
-    /// and only then is the prompt sent.
+    /// and only then is the prompt sent. While every connection its work may
+    /// use is used up it stays queued: the passes to come try it again.
     async fn start_conversation_dispatch(&self, d: &dispatch_entity::Model) -> Result<(), String> {
+        let work = work_of(d);
+        let agent_type = work.agent_type;
+        // Known before anything is made: the conversation is written on it.
+        let pick = self.work_pick_of(d, agent_type).await?;
+        let request = PickRequest {
+            kind: agent_type,
+            folder_id: d.folder_id,
+            for_whom: PickFor::Background,
+            fixed: pick.fixed.as_ref(),
+        };
+        let Picked {
+            instance, reason, ..
+        } = match start::start(&self.db, &self.data_dir, request).await {
+            Start::On(picked) => picked,
+            Start::Later { .. } => return Ok(()),
+            Start::Not { why } => return Err(why),
+        };
         // Claim the slot first, so a second pass cannot start it twice.
         let Some(d) = svc::update_dispatch(
             &self.db.conn,
@@ -1768,8 +1843,6 @@ impl PersonalAgentEngine {
         else {
             return Ok(());
         };
-        let work = work_of(&d);
-        let agent_type = work.agent_type;
         // A check of a message ("is this right?") runs in a conversation
         // nested under the conversation the message is in, the way an ask is —
         // not a root row of the owner's list. Nested as it is created, so no
@@ -1784,6 +1857,8 @@ impl PersonalAgentEngine {
         } else {
             None
         };
+        // Written on the work's source in the insert: extensions hear of the
+        // row as it is created, and may prompt it before anything else runs.
         let (folder_id, cwd, conversation_id) = match d.mode {
             DispatchMode::Chat => {
                 let created = match checked {
@@ -1793,6 +1868,7 @@ impl PersonalAgentEngine {
                             &self.data_dir,
                             checked,
                             agent_type,
+                            Some(&instance),
                             Some(d.title.clone()),
                         )
                         .await
@@ -1802,6 +1878,7 @@ impl PersonalAgentEngine {
                             &self.db.conn,
                             &self.data_dir,
                             agent_type,
+                            Some(&instance),
                             Some(d.title.clone()),
                             None,
                         )
@@ -1825,17 +1902,20 @@ impl PersonalAgentEngine {
                             checked,
                             folder_id,
                             agent_type,
+                            Some(&instance),
                             Some(d.title.clone()),
                         )
                         .await
                         .map(|row| row.id)
                     }
                     None => {
-                        crate::commands::conversation_ops::create_conversation_core(
+                        crate::commands::conversation_ops::create_conversation_core_on(
                             &self.db.conn,
                             folder_id,
                             agent_type,
+                            Some(&instance),
                             Some(d.title.clone()),
+                            None,
                         )
                         .await
                     }
@@ -1868,6 +1948,12 @@ impl PersonalAgentEngine {
         )
         .await;
         let _ = crate::db::service::conversation_service::lock_title(&self.db.conn, conversation_id).await;
+        let _ = crate::db::service::conversation_source_service::set_reason(
+            &self.db.conn,
+            conversation_id,
+            Some(&reason),
+        )
+        .await;
         crate::commands::conversation_ops::emit_conversation_upsert(
             &self.emitter,
             &self.db.conn,
@@ -1895,9 +1981,10 @@ impl PersonalAgentEngine {
         )
         .await;
 
-        let env = crate::commands::acp::build_session_runtime_env(&self.db, agent_type, None, &self.data_dir)
-            .await
-            .map_err(|e| e.to_string())?;
+        let launch =
+            crate::commands::acp::resolve_for_spawn(&self.db, &instance, None, &self.data_dir)
+                .await
+                .map_err(|e| e.to_string())?;
         no_real_agent_in_tests()?;
         crate::commands::acp::verify_agent_installed(agent_type)
             .await
@@ -1906,10 +1993,10 @@ impl PersonalAgentEngine {
             .manager
             .spawn_agent(
                 crate::acp::ext_launch::LaunchPurpose::Session,
-                agent_type,
+                instance,
                 Some(cwd),
                 None,
-                env,
+                launch,
                 DISPATCH_OWNER_LABEL.to_string(),
                 self.emitter.clone(),
                 work.agent_options.mode_id.clone(),
@@ -2033,6 +2120,7 @@ impl PersonalAgentEngine {
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::Prompt,
                 stop_reason,
+                failure,
                 ..
             } => {
                 let conn_id = env.connection_id.as_str();
@@ -2040,11 +2128,22 @@ impl PersonalAgentEngine {
                 // `guide`): a guidance looking at the round meanwhile finds
                 // it settled — or followed up — never half way.
                 let (slot, mut held) = super::guide::hold_slot(conn_id).await;
+                // It failed, and the work goes on: the round stays open for
+                // the turn that comes next, whose failure this isn't.
+                let failed = turn_end_status(stop_reason, failure.as_deref())
+                    == Some(ConversationStatus::Cancelled);
+                if failed && self.goes_on_after(id, conn_id, env.seq).await {
+                    set_round_failure(conn_id, None);
+                    super::guide::release_slot(conn_id, &slot, &held).await;
+                    return;
+                }
                 let round = self.close_round_of(conn_id, Some(env.seq)).await;
                 if round == RoundOf::NotIt {
                     super::guide::release_slot(conn_id, &slot, &held).await;
                     return;
                 }
+                // Before a guidance opens the next round, which clears it.
+                set_round_failure(conn_id, round_failure(conn_id).or_else(|| failure.clone()));
                 match self
                     .guide_at_turn_end(id, conn_id, stop_reason, &round, &mut held)
                     .await
@@ -2080,10 +2179,12 @@ impl PersonalAgentEngine {
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::AgentInitiated,
                 stop_reason,
+                failure,
                 ..
             } => {
                 // On the heap: this match's future is awaited deep in others.
-                Box::pin(self.held_turn_ended(&env.connection_id, stop_reason)).await;
+                let failure = failure.clone();
+                Box::pin(self.held_turn_ended(&env.connection_id, stop_reason, failure)).await;
             }
             AcpEvent::SessionFailure { record } if record.echoed_in_reply => {
                 // Only the open round's: `session/load` replays a resumed
@@ -2172,11 +2273,20 @@ impl PersonalAgentEngine {
             }
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected | ConnectionStatus::Error,
-            } => {
+            }
+            | AcpEvent::ConnectionReplaced { .. } => {
                 self.settle_lost_connection(id, &env.connection_id).await;
             }
             _ => {}
         }
+    }
+
+    /// Whether dispatch `id`'s work goes on though its turn on `conn_id` failed,
+    /// as the event `seq` told ([`stops::goes_on_after`]).
+    async fn goes_on_after(&self, id: i32, conn_id: &str, seq: u64) -> bool {
+        let dispatch = svc::get_dispatch(&self.db.conn, id).await.ok().flatten();
+        let conversation = dispatch.and_then(|d| d.conversation_id);
+        stops::goes_on_after(&self.manager, &self.db.conn, conversation, conn_id, seq).await
     }
 
     /// A dispatched conversation's round ended — `round`, as its
@@ -2212,7 +2322,7 @@ impl PersonalAgentEngine {
         reply: Option<String>,
     ) {
         // Whichever way the end was seen — its completion, the backstop, the
-        // connection gone — a round that told a failure as its reply failed.
+        // connection gone — a round that told a failure failed.
         let end = end.told(round_failure(conn_id));
         let Some(round_op) = self.round_op_of(id, conn_id, round).await else {
             return;
@@ -2381,10 +2491,11 @@ impl PersonalAgentEngine {
     /// A turn the agent ran on its own ended (`stop_reason`) on `conn_id`:
     /// noted on the hold of its round, if held — ending the wait when it did
     /// not end normally.
-    async fn held_turn_ended(&self, conn_id: &str, stop_reason: &str) {
+    async fn held_turn_ended(&self, conn_id: &str, stop_reason: &str, failure: Option<String>) {
         let reply = crate::acp::turn_end_hold::last_turn_reply(&self.manager, conn_id).await;
         let st = self.state.lock().await;
         if let Some(hold) = st.dispatch_conns.get(conn_id).and_then(|c| c.hold.as_ref()) {
+            set_round_failure(conn_id, round_failure(conn_id).or(failure));
             if hold.later.lock().unwrap_or_else(|e| e.into_inner()).record(stop_reason, reply) {
                 hold.stop.cancel();
             }
@@ -3351,6 +3462,7 @@ impl PersonalAgentEngine {
                         && !waiting
                         && !held.has_pending()
                         && idle_for > chrono::Duration::seconds(10)
+                        && !self.goes_on_after(d.id, &conn_id, seq).await
                     {
                         // A turn stopped for a guidance taken back ended as
                         // a turn does.
@@ -3556,6 +3668,11 @@ impl PersonalAgentEngine {
             {
                 self.record_progress(&updated, None, Some("codeg restarted".into()), "boot")
                     .await;
+                // Its assistant decides what comes next, not the reset its
+                // turn waited for.
+                if let Some(conversation) = updated.conversation_id {
+                    stops::moved_on(conversation).await;
+                }
             }
         }
     }
@@ -4431,6 +4548,15 @@ impl PersonalAgentEngine {
                 None => conn_id = None,
             }
         }
+        if conn_id.is_none() {
+            conn_id = codeg_acp::sources::before::before_open(
+                &self.manager,
+                conversation_id,
+                DISPATCH_OWNER_LABEL,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
         let conn_id = match conn_id {
             Some(c) => c,
             None => {
@@ -4438,9 +4564,17 @@ impl PersonalAgentEngine {
                     .external_id
                     .clone()
                     .ok_or("the conversation has no session to resume")?;
-                let env = crate::commands::acp::build_session_runtime_env(
-                    &self.db,
+                // Its session lives where it ran.
+                let instance = crate::commands::acp::instance_of_conversation(
+                    &self.db.conn,
+                    conversation_id,
                     work.agent_type,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                let launch = crate::commands::acp::resolve_for_spawn(
+                    &self.db,
+                    &instance,
                     Some(&session_id),
                     &self.data_dir,
                 )
@@ -4450,10 +4584,10 @@ impl PersonalAgentEngine {
                 self.manager
                     .spawn_agent(
                         crate::acp::ext_launch::LaunchPurpose::Session,
-                        work.agent_type,
+                        instance,
                         Some(folder.path.clone()),
                         Some(session_id),
-                        env,
+                        launch,
                         DISPATCH_OWNER_LABEL.to_string(),
                         self.emitter.clone(),
                         work.agent_options.mode_id.clone(),
@@ -4643,14 +4777,15 @@ mod tests {
         );
     }
 
-    /// A round that told a failure as its reply failed however its end was
-    /// seen to be a normal one — its completion, the backstop, the
-    /// connection gone; a cancel or another stop keeps its own reading.
+    /// A round that told a failure failed however its end was seen to be a
+    /// normal one — its completion, the backstop, the connection gone — and
+    /// when it was refused; a cancel or another stop keeps its own reading.
     #[test]
     fn a_told_failure_fails_every_normal_end() {
         let told = |end: RoundEnd| end.told(Some("Quota exhausted.".into())).outcome();
         let failed = (DispatchState::Failed, Some("Quota exhausted.".to_string()));
         assert_eq!(told(RoundEnd::Stop("end_turn".into())), failed);
+        assert_eq!(told(RoundEnd::Stop("rejected".into())), failed);
         assert_eq!(told(RoundEnd::Missed { abnormal: false }), failed);
         assert_eq!(told(RoundEnd::Missed { abnormal: true }), failed);
         assert_eq!(told(RoundEnd::Gone { canceled: false }), failed);
