@@ -1318,7 +1318,9 @@ pub async fn set_batch_why(conn: &DatabaseConnection, id: i32, why: &str) -> Res
 }
 
 /// A batch's `why`, from its detail: how it ended when that was not an
-/// ordinary completion (`"preempted"`: it gave way to the owner's message).
+/// ordinary completion (`"preempted"`: it gave way to the owner's message;
+/// `"switch"`: the assistant was moved to another agent or source while it
+/// waited for a usage limit).
 pub fn batch_why(batch: &batch::Model) -> Option<String> {
     batch
         .detail
@@ -3028,11 +3030,12 @@ pub async fn revert_batch_events(conn: &DatabaseConnection, batch_id: i32) -> Re
     Ok(back)
 }
 
-/// The batch gave way to the owner's message: every event it was handed
-/// waits again, to ride with that message — `requeued_from` names the batch
-/// (its ledger is inherited, its note written), and `requeues` is NOT
-/// counted: giving way is not a failure, and the one requeue a failure gets
-/// stays available. Returns the ids put back.
+/// The batch gave way to the owner's message, or to a new session where the
+/// assistant was moved: every event it was handed waits again, to ride with
+/// what goes next — `requeued_from` names the batch (its ledger is
+/// inherited, its note written), and `requeues` is NOT counted: giving way
+/// is not a failure, and the one requeue a failure gets stays available.
+/// Returns the ids put back.
 pub async fn yield_batch_events(conn: &DatabaseConnection, batch_id: i32) -> Result<Vec<i32>, DbError> {
     let back = delivered_event_ids(conn, batch_id).await?;
     if back.is_empty() {

@@ -262,6 +262,11 @@ struct ActiveTurn {
     /// message of theirs, so it was told to stop and give way. When it
     /// stops, its events ride with the owner's message, not as a failure.
     preempted: bool,
+    /// It waited for a usage limit to reset when the owner had the assistant
+    /// moved to another agent or source, so it was told to stop
+    /// ([`PersonalAgentEngine::leave_limit`]). When it stops, what it carried
+    /// goes out again in the new session.
+    moved: bool,
     /// For a delivery: the notes before a compaction (7.7) — no reply; it
     /// gives way to the owner's message like any turn without one (4.7).
     flush: Option<FlushRun>,
@@ -823,6 +828,7 @@ impl PersonalAgentEngine {
             owner_writes: 0,
             ledger_scope: vec![batch_id],
             preempted: false,
+            moved: false,
             flush: None,
             internal: None,
         });
@@ -873,6 +879,7 @@ impl PersonalAgentEngine {
             owner_writes: 0,
             ledger_scope: vec![batch_id],
             preempted: false,
+            moved: false,
             flush: None,
             internal: None,
         });
@@ -1364,9 +1371,11 @@ impl PersonalAgentEngine {
         }
     }
 
-    /// Mark a delivery's owner messages interrupted and put its events back
-    /// (unread again). Its reply row, still running when nothing settled it
-    /// first (a restart), keeps what it last recorded.
+    /// Mark a delivery's owner messages interrupted — or, when the assistant
+    /// was moved while the delivery waited for a usage limit (`"switch"`),
+    /// back in the queue — and put its events back (unread again). Its reply
+    /// row, still running when nothing settled it first (a restart), keeps
+    /// what it last recorded.
     async fn interrupt_delivery(&self, batch_id: i32, segment_id: Option<i32>, why: &'static str) {
         if let Ok(Some(reply)) = svc::reply_row_of_batch(&self.db.conn, batch_id).await {
             if svc::reply_state(&reply) == Some("running") {
@@ -1392,16 +1401,22 @@ impl PersonalAgentEngine {
             .unwrap_or_default();
         let ids: Vec<i32> = owners.iter().map(|r| r.id).collect();
         // A question they answered goes back to the owner: the turn that
-        // had the answer did not finish.
+        // had the answer did not finish. In the queue again, they are the
+        // answer still.
+        let (to, read, answers) = if why == "switch" {
+            (OwnerStatus::Queued, ReadMark::Unread, matter_svc::AnswerMove::Keep)
+        } else {
+            (OwnerStatus::Interrupted, ReadMark::Keep, matter_svc::AnswerMove::Revert)
+        };
         let moved = matter_svc::move_owner_rows_settling(
             &self.db.conn,
             &ids,
             &[OwnerStatus::Delivered],
-            OwnerStatus::Interrupted,
+            to,
             None,
             None,
-            ReadMark::Keep,
-            matter_svc::AnswerMove::Revert,
+            read,
+            answers,
             Some(batch_id),
         )
         .await
@@ -1409,10 +1424,10 @@ impl PersonalAgentEngine {
         self.emit_moved(moved);
         // Put back means not handled: the cards of exactly those are unread
         // again; an event already put back once is settled, and stays read.
-        // A turn that gave way to the owner's message put everything back,
-        // with no requeue counted: giving way is not the failure that rule
-        // is about.
-        let back = if why == "preempted" {
+        // A turn that gave way to the owner's message, or left a limit for
+        // another session, put everything back, with no requeue counted:
+        // neither is the failure that rule is about.
+        let back = if matches!(why, "preempted" | "switch") {
             svc::yield_batch_events(&self.db.conn, batch_id).await
         } else {
             svc::requeue_batch_events(&self.db.conn, batch_id).await
@@ -2124,6 +2139,47 @@ impl PersonalAgentEngine {
             };
             self.finish_turn(TurnEnd::Completed(stop), Some(seq), capture)
                 .await;
+            return;
+        }
+        // The assistant was moved before the turn came to wait for a limit.
+        self.leave_limit().await;
+    }
+
+    /// Whether the turn in flight waits for a usage limit to reset.
+    async fn turn_waits_at_limit(&self) -> bool {
+        let conn = self.state.lock().await.turn.as_ref().map(|t| t.conn_id.clone());
+        conn.is_some_and(|conn| waits_at_limit(&conn))
+    }
+
+    /// Stop the turn in flight while it waits for a usage limit to reset, when
+    /// its session is to be left for one on another agent or source: that one
+    /// starts now, with what the turn carried, instead of after the reset.
+    async fn leave_limit(&self) {
+        let turn = self
+            .state
+            .lock()
+            .await
+            .turn
+            .as_ref()
+            .filter(|t| !t.moved)
+            .map(|t| (t.batch_id, t.segment_id, t.conn_id.clone()));
+        let Some((batch_id, segment_id, conn_id)) = turn else {
+            return;
+        };
+        if !waits_at_limit(&conn_id) {
+            return;
+        }
+        let seg = svc::get_segment(&self.db.conn, segment_id).await.ok().flatten();
+        if seg.and_then(|s| s.pending_reason) != Some(SegmentReason::Switch) {
+            return;
+        }
+        match self.state.lock().await.turn.as_mut() {
+            Some(t) if t.batch_id == batch_id => t.moved = true,
+            _ => return,
+        }
+        if let Err(e) = self.manager.cancel(&self.db.conn, &conn_id).await {
+            // Gone already: the liveness check settles the turn.
+            tracing::info!(target: "codeg_lib::personal_agent::engine", "[personal_agent] could not stop the turn waiting for its limit: {e}");
         }
     }
 
@@ -3166,6 +3222,7 @@ impl PersonalAgentEngine {
                 owner_writes: 0,
                 ledger_scope: vec![batch.id],
                 preempted: false,
+                moved: false,
                 flush: Some(FlushRun {
                     then,
                     timed_out: false,
@@ -3368,6 +3425,7 @@ impl PersonalAgentEngine {
                 owner_writes: 0,
                 ledger_scope: Vec::new(),
                 preempted: false,
+                moved: false,
                 flush: None,
                 internal: None,
             });
@@ -3581,13 +3639,18 @@ impl PersonalAgentEngine {
 
     /// Whether batch `b` ended by giving way to the owner's message.
     async fn gave_way(&self, b: i32) -> bool {
+        self.ended_for(b, "preempted").await
+    }
+
+    /// Whether batch `b` ended for `why`.
+    async fn ended_for(&self, b: i32, why: &str) -> bool {
         svc::get_batch(&self.db.conn, b)
             .await
             .ok()
             .flatten()
             .and_then(|batch| svc::batch_why(&batch))
             .as_deref()
-            == Some("preempted")
+            == Some(why)
     }
 
     /// The batches whose ledger a delivery re-delivering `direct` inherits:
@@ -3776,10 +3839,16 @@ impl PersonalAgentEngine {
             prefs_handed = true;
         }
         // What this delivery re-delivers: events an interrupted turn had
-        // been handed, messages the owner sent again after one. Their
-        // batches' ledger entries count as this one's.
+        // been handed, messages the owner sent again after one, or that a
+        // turn had when the assistant was moved. Their batches' ledger
+        // entries count as this one's.
         let mut resent_from_batches = Vec::new();
         for o in &owners {
+            if let Some(b) = o.batch_id {
+                if self.ended_for(b, "switch").await {
+                    resent_from_batches.push(b);
+                }
+            }
             let from = o
                 .data
                 .as_deref()
@@ -4193,6 +4262,7 @@ impl PersonalAgentEngine {
                 owner_writes: 0,
                 ledger_scope,
                 preempted: false,
+                moved: false,
                 flush: None,
                 internal: internal.clone(),
             });
@@ -4558,11 +4628,16 @@ impl PersonalAgentEngine {
         // with that message. A turn that ran to its end before the stop
         // landed finished as any other.
         let preempted = turn.preempted && canceled;
+        // Or it was told to stop because the assistant was moved while it
+        // waited for a limit: all it carried goes out again there.
+        let put_back = preempted || (turn.moved && canceled);
         let rejected = stop.as_deref() == Some("rejected");
-        let interrupted = preempted || lost.is_some() || turn.overflow || rejected
+        let interrupted = put_back || lost.is_some() || turn.overflow || rejected
             || (turn.error.is_some() && !has_text && !canceled);
         let why = if preempted {
             "preempted"
+        } else if put_back {
+            "switch"
         } else if turn.overflow {
             "overflow"
         } else if lost.is_some() {
@@ -4574,7 +4649,7 @@ impl PersonalAgentEngine {
         };
         // The face says how it went for a few seconds (10.6): a stop the
         // owner asked for, or one to give way to them, is neither.
-        if interrupted && !preempted {
+        if interrupted && !put_back {
             self.flash_face(crate::models::personal_agent_roster::FaceState::Failed).await;
         } else if !canceled {
             self.flash_face(crate::models::personal_agent_roster::FaceState::Done).await;
@@ -4609,7 +4684,7 @@ impl PersonalAgentEngine {
                     },
                     why: interrupted.then_some(why),
                     stop_reason: stop.clone(),
-                    error: turn.error.clone().or(lost.clone()),
+                    error: if put_back { None } else { turn.error.clone().or(lost.clone()) },
                 },
                 content,
                 turn.auto_quote,
@@ -4672,14 +4747,15 @@ impl PersonalAgentEngine {
                 None,
             )
             .await;
-            if preempted {
-                let _ = svc::set_batch_why(&self.db.conn, turn.batch_id, "preempted").await;
+            if put_back {
+                let _ = svc::set_batch_why(&self.db.conn, turn.batch_id, why).await;
             }
             self.interrupt_delivery(turn.batch_id, Some(turn.segment_id), why).await;
             if turn.overflow {
                 self.on_overflow(turn.segment_id).await;
-            } else if preempted {
-                // Nothing failed: the message that cut in is delivered next.
+            } else if put_back {
+                // Nothing failed: the message that cut in, or what it carried
+                // itself, is delivered next.
             } else if let Some(err) = turn.error.as_ref().or(lost.as_ref()) {
                 self.marker(
                     Some(turn.segment_id),
@@ -4792,8 +4868,9 @@ impl PersonalAgentEngine {
         }
         // An executor's question this turn carried and did not answer is
         // the owner's now (7.3.1) — unless the turn gave way to the owner's
-        // message, and its events ride with that one.
-        if !preempted {
+        // message, and its events ride with that one, or they go out again
+        // where the assistant was moved.
+        if !put_back {
             self.forward_unanswered(&asks, interrupted).await;
         }
         // The routine runs it carried come to what it came to (6.9).
@@ -6169,8 +6246,11 @@ impl PersonalAgentEngine {
         // new session (a source's sessions are its own). The open segment
         // keeps its options snapshot — it ran, and resumes, on those. Set to
         // be picked by the rules, or fixed to where it runs already, it goes
-        // on: only its next session is picked anew.
-        let moved = old.pick() != new.pick() && !runs_as(&seg, new);
+        // on: only its next session is picked anew — which is the next one at
+        // once where the rules may pick and this one waits for its limit.
+        let moved = old.pick() != new.pick()
+            && (!runs_as(&seg, new)
+                || (new.pick().fixed.is_none() && self.turn_waits_at_limit().await));
         if old.agent_type != new.agent_type || moved {
             let _ = svc::set_pending_reason(&self.db.conn, seg.id, Some(SegmentReason::Switch)).await;
             self.marker(
@@ -6188,6 +6268,7 @@ impl PersonalAgentEngine {
                 }),
             )
             .await;
+            self.leave_limit().await;
             return;
         }
         if old.agent_options == new.agent_options {
