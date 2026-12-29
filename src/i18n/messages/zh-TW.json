@@ -1143,6 +1143,13 @@
       "networkAccessLabel": "允許網路存取",
       "excludeTmpdirLabel": "從可寫目錄中排除 TMPDIR",
       "excludeSlashTmpLabel": "從可寫目錄中排除 /tmp",
+      "contextGroupTitle": "上下文",
+      "largeContextLabel": "啟用 1M 上下文",
+      "largeContextHint": "對話可以更長，更晚才壓縮。自身上限較低的模型，以它自己的上限為準。",
+      "contextWindowSet": "目前設為 {tokens, number} token。",
+      "autoCompactLabel": "自動壓縮閾值",
+      "autoCompactHint": "對話達到這麼多 token 時，Codex 會自動壓縮；最晚在上下文視窗的 90% 時壓縮。留空則由 Codex 決定。",
+      "autoCompactError": "請填大於 0 的整數。",
       "configTomlNative": "config.toml（原生）",
       "managedKeysHint": "Codeg 發布模型清單期間，model_catalog_json 和根鍵 model 由它寫入，請在「預設值」的模型清單裡修改。"
     },

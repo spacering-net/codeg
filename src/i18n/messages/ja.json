@@ -1143,6 +1143,13 @@
       "networkAccessLabel": "ネットワークアクセスを許可",
       "excludeTmpdirLabel": "書き込み可能ルートから TMPDIR を除外",
       "excludeSlashTmpLabel": "書き込み可能ルートから /tmp を除外",
+      "contextGroupTitle": "コンテキスト",
+      "largeContextLabel": "1M コンテキストを有効化",
+      "largeContextHint": "会話がより長くなるまで圧縮されません。上限がこれより低いモデルでは、そのモデルの上限が使われます。",
+      "contextWindowSet": "現在の設定は {tokens, number} トークンです。",
+      "autoCompactLabel": "自動圧縮のしきい値",
+      "autoCompactHint": "会話がこのトークン数に達すると Codex が圧縮します。遅くともコンテキストウィンドウの 90% で圧縮されます。空欄なら Codex が決めます。",
+      "autoCompactError": "0 より大きい整数を入力してください。",
       "configTomlNative": "config.toml（ネイティブ）",
       "managedKeysHint": "Codeg がモデル一覧を公開している間は、model_catalog_json とルートの model を Codeg が書き込みます。「既定値」のモデル一覧で変更してください。"
     },

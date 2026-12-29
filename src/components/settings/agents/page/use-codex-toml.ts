@@ -15,24 +15,31 @@ export function codexTomlParams(
 }
 
 /** Codex's config.toml, and the way to change a key of it: `change` makes the
- *  new text of the one that is stored by then. */
+ *  new text of the one that is stored by then. `eager` as for `writeConfig`. */
 export function useCodexToml(): {
   toml: string
-  writeToml: (change: (toml: string) => string) => Promise<void>
+  writeToml: (
+    change: (toml: string) => string,
+    eager?: boolean
+  ) => Promise<void>
 } {
   const { agent, writeConfig } = useAgentPage()
   return {
     toml: agent.codex_config_toml ?? "",
-    writeToml: (change) =>
-      writeConfig(agent.agent_type, (now) => {
-        const toml = now.codex_config_toml ?? ""
-        const next = change(toml)
-        return next === toml
-          ? null
-          : {
-              params: codexTomlParams(now, next),
-              known: { codex_config_toml: next },
-            }
-      }),
+    writeToml: (change, eager = true) =>
+      writeConfig(
+        agent.agent_type,
+        (now) => {
+          const toml = now.codex_config_toml ?? ""
+          const next = change(toml)
+          return next === toml
+            ? null
+            : {
+                params: codexTomlParams(now, next),
+                known: { codex_config_toml: next },
+              }
+        },
+        eager
+      ),
   }
 }

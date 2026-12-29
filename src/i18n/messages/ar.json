@@ -1143,6 +1143,13 @@
       "networkAccessLabel": "السماح بالوصول إلى الشبكة",
       "excludeTmpdirLabel": "استبعاد TMPDIR من الجذور القابلة للكتابة",
       "excludeSlashTmpLabel": "استبعاد /tmp من الجذور القابلة للكتابة",
+      "contextGroupTitle": "السياق",
+      "largeContextLabel": "سياق 1M",
+      "largeContextHint": "يمكن أن تطول المحادثة أكثر قبل أن يضغطها Codex. النموذج الذي حدّه الخاص أقل يلتزم بحدّه.",
+      "contextWindowSet": "القيمة المضبوطة الآن هي {tokens, number} رمز.",
+      "autoCompactLabel": "عتبة الضغط التلقائي",
+      "autoCompactHint": "يضغط Codex المحادثة عندما تبلغ هذا العدد من الرموز، وعند 90% من نافذة السياق على أبعد تقدير. اتركه فارغًا ليقرر Codex.",
+      "autoCompactError": "أدخل عددًا صحيحًا أكبر من صفر.",
       "configTomlNative": "config.toml (أصلي)",
       "managedKeysHint": "أثناء نشر Codeg لقائمة النماذج، يكتب model_catalog_json والمفتاح الجذري model بنفسه. عدّلهما في قائمة النماذج ضمن «القيم الافتراضية»."
     },

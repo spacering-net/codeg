@@ -1143,6 +1143,13 @@
       "networkAccessLabel": "Netzwerkzugriff erlauben",
       "excludeTmpdirLabel": "TMPDIR von den beschreibbaren Wurzeln ausschließen",
       "excludeSlashTmpLabel": "/tmp von den beschreibbaren Wurzeln ausschließen",
+      "contextGroupTitle": "Kontext",
+      "largeContextLabel": "1M-Kontext",
+      "largeContextHint": "Eine Unterhaltung kann länger werden, bevor Codex sie verdichtet. Ein Modell mit niedrigerem eigenem Limit bleibt bei diesem.",
+      "contextWindowSet": "Derzeit auf {tokens, number} Tokens gesetzt.",
+      "autoCompactLabel": "Schwellenwert für Auto-Verdichtung",
+      "autoCompactHint": "Codex verdichtet eine Unterhaltung, sobald sie so viele Tokens umfasst, spätestens bei 90% des Kontextfensters. Leer lassen, damit Codex entscheidet.",
+      "autoCompactError": "Gib eine ganze Zahl größer als null ein.",
       "configTomlNative": "config.toml (nativ)",
       "managedKeysHint": "Solange Codeg die Modellliste bereitstellt, schreibt es model_catalog_json und das model der obersten Ebene selbst. Ändere sie in der Modellliste unter „Standardwerte“."
     },

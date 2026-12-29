@@ -12,11 +12,14 @@ import { describe, expect, it } from "vitest"
 import { parseCodexModelConfig } from "@/lib/types"
 
 import {
+  codexContextLimitsOf,
   codexListIsManaged,
   codexRouteOf,
   extractCodexImportantValues,
+  parseCodexTokens,
   patchCodexConfigTomlText,
   patchCodexSuppressUnstableFeaturesWarning,
+  setCodexContextLimit,
 } from "./codex"
 
 describe("codexRouteOf", () => {
@@ -898,5 +901,54 @@ describe("codex suppress_unstable_features_warning toggle", () => {
   it("ignores the same key outside the root table", () => {
     expect(readsBackAs(`[profiles.fast]\n${KEY} = true\n`)).toBe(false)
     expect(readsBackAs(`[features]\n${KEY} = true\n`)).toBe(false)
+  })
+})
+
+describe("codex's context window and auto-compact threshold", () => {
+  const PROFILE = "[profiles.small]\nmodel_context_window = 128000\n"
+
+  it("are the root keys, not a profile's", () => {
+    expect(codexContextLimitsOf(PROFILE)).toEqual({
+      contextWindow: null,
+      autoCompactAt: null,
+    })
+    const toml = [
+      "model_context_window = 1_000_000",
+      "model_auto_compact_token_limit = 800000 # mine",
+      PROFILE,
+    ].join("\n")
+    expect(codexContextLimitsOf(toml)).toEqual({
+      contextWindow: 1000000,
+      autoCompactAt: 800000,
+    })
+  })
+
+  it("are set and taken out one by one", () => {
+    const large = setCodexContextLimit(PROFILE, "contextWindow", 1000000)
+    const both = setCodexContextLimit(large, "autoCompactAt", 800000)
+    expect(parseTomlDocument(both)).toEqual({
+      model_context_window: 1000000,
+      model_auto_compact_token_limit: 800000,
+      profiles: { small: { model_context_window: 128000 } },
+    })
+    expect(setCodexContextLimit(both, "autoCompactAt", null)).toBe(large)
+    expect(setCodexContextLimit(large, "contextWindow", null)).toBe(PROFILE)
+  })
+
+  it.each([
+    ["", null],
+    ["  ", null],
+    ["800000", 800000],
+    [" 800,000 ", 800000],
+    ["800_000", 800000],
+    ["800 000", 800000],
+    ["0", undefined],
+    ["-5", undefined],
+    ["1.5", undefined],
+    ["800k", undefined],
+    [",", undefined],
+    ["9".repeat(30), undefined],
+  ])("take %j as typed for %j", (text, tokens) => {
+    expect(parseCodexTokens(text)).toBe(tokens)
   })
 })

@@ -11,8 +11,9 @@ import {
   isTomlSectionHeader,
   tomlSectionHeaderName,
   tomlLinesInsideMultilineString,
+  readTomlRootInteger,
   updateTomlRootStringKey,
-  updateTomlRootBooleanKey,
+  updateTomlRootPlainKey,
   findTomlSectionRange,
   findTomlKeyInRange,
   upsertTomlSectionBooleanKey,
@@ -607,9 +608,61 @@ export function patchCodexSuppressUnstableFeaturesWarning(
   configTomlText: string,
   enabled: boolean
 ): string {
-  return updateTomlRootBooleanKey(
+  return updateTomlRootPlainKey(
     configTomlText,
     CODEX_SUPPRESS_UNSTABLE_FEATURES_WARNING_KEY,
     enabled ? true : null
   )
+}
+
+/** What the "1M context" switch writes. */
+export const CODEX_LARGE_CONTEXT_WINDOW = 1_000_000
+
+/** How long a conversation may get, in tokens; `null`: config.toml doesn't
+ *  say. */
+export interface CodexContextLimits {
+  /** Stands in for every model's own window, up to the most the model takes. */
+  contextWindow: number | null
+  /** Codex compacts here, and at 90 % of the window at the latest. */
+  autoCompactAt: number | null
+}
+
+const CODEX_CONTEXT_LIMIT_KEYS = {
+  contextWindow: "model_context_window",
+  autoCompactAt: "model_auto_compact_token_limit",
+} as const satisfies Record<keyof CodexContextLimits, string>
+
+export function codexContextLimitsOf(
+  configTomlText: string
+): CodexContextLimits {
+  const read = (limit: keyof CodexContextLimits) =>
+    readTomlRootInteger(configTomlText, CODEX_CONTEXT_LIMIT_KEYS[limit])
+  return {
+    contextWindow: read("contextWindow"),
+    autoCompactAt: read("autoCompactAt"),
+  }
+}
+
+/** Sets one of them; `null` takes it out, for Codex's own default. Every other
+ *  line stays as the user wrote it. */
+export function setCodexContextLimit(
+  configTomlText: string,
+  limit: keyof CodexContextLimits,
+  tokens: number | null
+): string {
+  return updateTomlRootPlainKey(
+    configTomlText,
+    CODEX_CONTEXT_LIMIT_KEYS[limit],
+    tokens
+  )
+}
+
+/** A number of tokens as typed, `800,000` and `800_000` too: empty is `null`
+ *  (not set), anything that is no whole number above zero `undefined`. */
+export function parseCodexTokens(text: string): number | null | undefined {
+  if (!text.trim()) return null
+  const digits = text.replace(/[\s,_]/g, "")
+  if (!/^\d+$/.test(digits)) return undefined
+  const tokens = Number(digits)
+  return tokens > 0 && Number.isSafeInteger(tokens) ? tokens : undefined
 }

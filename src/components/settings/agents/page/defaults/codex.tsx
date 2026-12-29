@@ -26,10 +26,14 @@ import {
 } from "@/lib/types"
 
 import {
+  CODEX_LARGE_CONTEXT_WINDOW,
+  codexContextLimitsOf,
   codexListIsManaged,
   codexRouteOf,
   extractCodexImportantValues,
+  parseCodexTokens,
   patchCodexConfigTomlText,
+  setCodexContextLimit,
 } from "../codex"
 import {
   CODEX_APPROVAL_POLICY_VALUES,
@@ -48,7 +52,7 @@ import {
   type CodexWorkspaceSwitch,
 } from "../codex-sandbox"
 import { SaveRow, useSaveState } from "../save-row"
-import { SelectSetting, SwitchSetting } from "../setting-fields"
+import { SelectSetting, SwitchSetting, TextSetting } from "../setting-fields"
 import { useFormDraft } from "../text-drafts"
 import { AgentTextField } from "../text-field"
 import { updateTomlRootStringKey } from "../toml-text"
@@ -65,6 +69,7 @@ export function CodexDefaults() {
   return (
     <>
       <CodexSandboxFields />
+      <CodexContextFields />
       {provider !== null && byKey ? (
         <SettingCard>
           <SwitchSetting
@@ -261,6 +266,66 @@ function Warning({ children }: { children: string }) {
     <p className="px-1 text-xs leading-5 text-amber-600 dark:text-amber-400">
       {children}
     </p>
+  )
+}
+
+/** How long a conversation may get before Codex compacts it. */
+function CodexContextFields() {
+  const t = useTranslations("AcpAgentSettings")
+  const { save } = useAgentPage()
+  const { toml, writeToml } = useCodexToml()
+  const { contextWindow, autoCompactAt } = codexContextLimitsOf(toml)
+
+  return (
+    <SettingGroup title={t("codex.contextGroupTitle")}>
+      <SettingCard>
+        <SwitchSetting
+          title={t("codex.largeContextLabel")}
+          description={
+            contextWindow === null ||
+            contextWindow === CODEX_LARGE_CONTEXT_WINDOW
+              ? t("codex.largeContextHint")
+              : `${t("codex.largeContextHint")} ${t("codex.contextWindowSet", { tokens: contextWindow })}`
+          }
+          checked={(contextWindow ?? 0) >= CODEX_LARGE_CONTEXT_WINDOW}
+          onChange={(on) =>
+            void save(
+              writeToml((now) =>
+                setCodexContextLimit(
+                  now,
+                  "contextWindow",
+                  on ? CODEX_LARGE_CONTEXT_WINDOW : null
+                )
+              )
+            )
+          }
+        />
+        <TextSetting
+          field="codex-auto-compact"
+          title={t("codex.autoCompactLabel")}
+          description={t("codex.autoCompactHint")}
+          stored={autoCompactAt?.toString() ?? ""}
+          placeholder="800000"
+          short
+          check={(text) =>
+            parseCodexTokens(text) === undefined
+              ? t("codex.autoCompactError")
+              : null
+          }
+          write={(text) =>
+            writeToml(
+              (now) =>
+                setCodexContextLimit(
+                  now,
+                  "autoCompactAt",
+                  parseCodexTokens(text) ?? null
+                ),
+              false
+            )
+          }
+        />
+      </SettingCard>
+    </SettingGroup>
   )
 }
 

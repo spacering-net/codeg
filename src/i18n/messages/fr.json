@@ -1143,6 +1143,13 @@
       "networkAccessLabel": "Autoriser l'accès réseau",
       "excludeTmpdirLabel": "Exclure TMPDIR des racines inscriptibles",
       "excludeSlashTmpLabel": "Exclure /tmp des racines inscriptibles",
+      "contextGroupTitle": "Contexte",
+      "largeContextLabel": "Contexte de 1M",
+      "largeContextHint": "Une conversation peut devenir plus longue avant que Codex la compacte. Un modèle dont la limite est plus basse garde la sienne.",
+      "contextWindowSet": "Réglé actuellement sur {tokens, number} tokens.",
+      "autoCompactLabel": "Seuil de compactage automatique",
+      "autoCompactHint": "Codex compacte une conversation dès qu'elle atteint ce nombre de tokens, au plus tard à 90% de la fenêtre de contexte. Laissez vide pour que Codex décide.",
+      "autoCompactError": "Saisissez un nombre entier supérieur à zéro.",
       "configTomlNative": "config.toml (natif)",
       "managedKeysHint": "Tant que Codeg publie la liste de modèles, il écrit lui-même model_catalog_json et la clé racine model. Modifiez-les dans la liste de modèles, sous « Valeurs par défaut »."
     },

@@ -194,6 +194,100 @@ describe("the sandbox and approvals", () => {
   })
 })
 
+describe("the context", () => {
+  const large = () => screen.getByRole("switch", { name: "1M context" })
+  const threshold = () =>
+    screen.getByRole("textbox", { name: "Auto-compact threshold" })
+  const type = (text: string) =>
+    fireEvent.change(threshold(), { target: { value: text } })
+  const save = () => screen.getByRole("button", { name: "Save" })
+  const written = (page: ReturnType<typeof open>) =>
+    configWritten(page)?.params?.codex_config_toml ?? ""
+
+  it("is made larger by one key", () => {
+    const page = open()
+    expect(large()).not.toBeChecked()
+    expect(screen.queryByText(/tokens now/)).toBeNull()
+    fireEvent.click(large())
+    expect(parse(written(page))).toEqual({
+      ...parse(CONFIG),
+      model_context_window: 1000000,
+    })
+    expect(configWritten(page)?.params?.codex_config_toml_baseline).toBe(CONFIG)
+  })
+
+  it("is the model's own again without that key", () => {
+    const page = open({
+      codex_config_toml: `model_context_window = 1_000_000\n${CONFIG}`,
+    })
+    expect(large()).toBeChecked()
+    expect(screen.queryByText(/tokens now/)).toBeNull()
+    fireEvent.click(large())
+    expect(written(page)).toBe(CONFIG)
+  })
+
+  it("names another window the file has", () => {
+    const page = open({
+      codex_config_toml: `model_context_window = 400000\n${CONFIG}`,
+    })
+    expect(large()).not.toBeChecked()
+    expect(screen.getByText(/Set to 400,000 tokens now/)).toBeInTheDocument()
+    fireEvent.click(large())
+    expect(written(page)).toBe(`model_context_window = 1000000\n${CONFIG}`)
+  })
+
+  it("is large with a window above that, too", () => {
+    open({ codex_config_toml: `model_context_window = 2000000\n${CONFIG}` })
+    expect(large()).toBeChecked()
+    expect(screen.getByText(/Set to 2,000,000 tokens now/)).toBeInTheDocument()
+  })
+
+  it("is compacted at the number of tokens typed", () => {
+    const page = open()
+    expect(threshold()).toHaveValue("")
+    type("800,000")
+    fireEvent.click(save())
+    expect(parse(written(page))).toEqual({
+      ...parse(CONFIG),
+      model_auto_compact_token_limit: 800000,
+    })
+    // What is typed stays there until it is stored.
+    expect(page.writeConfig).toHaveBeenCalledWith(
+      "codex",
+      expect.anything(),
+      false
+    )
+  })
+
+  it("is compacted when Codex decides once the field is emptied", () => {
+    const page = open({
+      codex_config_toml: `model_auto_compact_token_limit = 800000\n${CONFIG}`,
+    })
+    expect(threshold()).toHaveValue("800000")
+    type("")
+    fireEvent.click(save())
+    expect(written(page)).toBe(CONFIG)
+  })
+
+  it("takes nothing but a number of tokens", () => {
+    const page = open()
+    type("80%")
+    expect(
+      screen.getByText("Enter a whole number above zero.")
+    ).toBeInTheDocument()
+    expect(save()).toBeDisabled()
+    fireEvent.keyDown(threshold(), { key: "Enter" })
+    expect(page.writeConfig).not.toHaveBeenCalled()
+  })
+
+  it("is there for a ChatGPT sign-in too", () => {
+    const page = open({ codex_auth_json: CHATGPT, codex_config_toml: null })
+    expect(threshold()).toBeInTheDocument()
+    fireEvent.click(large())
+    expect(written(page)).toBe("model_context_window = 1000000\n")
+  })
+})
+
 describe("the WebSocket switch", () => {
   const websocket = () => screen.queryByRole("switch", { name: /WebSocket/ })
 

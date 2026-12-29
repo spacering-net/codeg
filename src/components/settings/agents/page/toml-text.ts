@@ -61,45 +61,71 @@ export function parseTomlAssignmentKey(rawLine: string): string | null {
 }
 
 /**
- * Boolean value of `rawLine` when it assigns exactly the single key `key` —
- * bare, `"key"` or `'key'` (all one TOML key) — with an optional trailing
- * comment, which TOML allows with or without whitespace (`true# note`). `null`
- * when the line assigns anything else.
+ * What `rawLine` has after the `=` (a trailing comment included) when it
+ * assigns exactly the single key `key` — bare, `"key"` or `'key'` (all one
+ * TOML key). `null` when the line assigns anything else.
  *
  * Kept apart from {@link parseTomlAssignmentKey} on purpose: teaching the
  * shared parser quoted keys widens every scanner that uses it (a quoted
  * multi-line `model_provider` would then be half-deleted by the root writer).
- * Only the root boolean switches that need it read and write through this.
+ * Only the root booleans and integers that need it read and write through
+ * this.
  */
+function parseTomlNamedAssignment(rawLine: string, key: string): string | null {
+  const match = rawLine
+    .trim()
+    // `[\s\S]`, not `.`: a comment may hold U+2028/U+2029, which `.` skips.
+    .match(/^("[^"]*"|'[^']*'|[A-Za-z0-9_-]+)\s*=\s*([\s\S]*)$/)
+  if (!match) return null
+  const written = match[1]
+  const name = /^["']/.test(written) ? written.slice(1, -1) : written
+  return name === key ? match[2] : null
+}
+
+/** The boolean `rawLine` assigns to `key`, else `null`. TOML allows a comment
+ *  after it with or without whitespace (`true# note`). */
 export function parseTomlNamedBooleanAssignment(
   rawLine: string,
   key: string
 ): boolean | null {
-  const match = rawLine
-    .trim()
-    // `[\s\S]`, not `.`: a comment may hold U+2028/U+2029, which `.` skips.
-    .match(
-      /^("[^"]*"|'[^']*'|[A-Za-z0-9_-]+)\s*=\s*(true|false)\s*(?:#[\s\S]*)?$/
-    )
-  if (!match) return null
-  const written = match[1]
-  const name = /^["']/.test(written) ? written.slice(1, -1) : written
-  return name === key ? match[2] === "true" : null
+  const match = parseTomlNamedAssignment(rawLine, key)?.match(
+    /^(true|false)\s*(?:#[\s\S]*)?$/
+  )
+  return match ? match[1] === "true" : null
 }
 
-/** Index of the ROOT-table line that assigns `key` as a boolean in any of
- *  the spellings {@link parseTomlNamedBooleanAssignment} reads; -1 if none. */
-function findTomlRootBooleanAssignmentIndex(
-  lines: string[],
+/** The integer `rawLine` assigns to `key`, else `null`; TOML allows a `_`
+ *  between two digits. */
+function parseTomlNamedIntegerAssignment(
+  rawLine: string,
   key: string
-): number {
+): number | null {
+  const match = parseTomlNamedAssignment(rawLine, key)?.match(
+    /^([+-]?\d(?:_?\d)*)\s*(?:#[\s\S]*)?$/
+  )
+  return match ? Number(match[1].replace(/_/g, "")) : null
+}
+
+/** Index of the ROOT-table line that assigns `key`, whatever the value, in any
+ *  of the spellings {@link parseTomlNamedAssignment} reads; -1 if none. */
+function findTomlRootNamedIndex(lines: string[], key: string): number {
   const rootEnd = findTomlRootEndIndex(lines)
   const inString = tomlLinesInsideMultilineString(lines)
   for (let i = 0; i < rootEnd; i += 1) {
     if (inString[i]) continue
-    if (parseTomlNamedBooleanAssignment(lines[i], key) !== null) return i
+    if (parseTomlNamedAssignment(lines[i], key) !== null) return i
   }
   return -1
+}
+
+/** A ROOT-table integer; `null` when it isn't set, or is no integer. */
+export function readTomlRootInteger(
+  configTomlText: string,
+  key: string
+): number | null {
+  const lines = configTomlText.split(/\r?\n/)
+  const index = findTomlRootNamedIndex(lines, key)
+  return index < 0 ? null : parseTomlNamedIntegerAssignment(lines[index], key)
 }
 
 export function parseTomlBooleanAssignment(
@@ -263,7 +289,7 @@ export function updateTomlRootStringKey(
 }
 
 /**
- * Set (`true`/`false`) or remove (`null`) a ROOT-table boolean key. A new key
+ * Set (a boolean or an integer) or remove (`null`) a ROOT-table key. A new key
  * goes at the end of the root table — only the assignment line, no separator,
  * so switching on and back off returns the original text exactly.
  *
@@ -271,14 +297,14 @@ export function updateTomlRootStringKey(
  * (CRLF stays CRLF). Only the one assignment line is added, replaced or
  * dropped.
  */
-export function updateTomlRootBooleanKey(
+export function updateTomlRootPlainKey(
   configTomlText: string,
   key: string,
-  value: boolean | null
+  value: boolean | number | null
 ): string {
   const eol = configTomlText.includes("\r\n") ? "\r\n" : "\n"
   const lines = configTomlText.split(/\r?\n/)
-  const assignmentIndex = findTomlRootBooleanAssignmentIndex(lines, key)
+  const assignmentIndex = findTomlRootNamedIndex(lines, key)
   if (value === null) {
     if (assignmentIndex >= 0) {
       lines.splice(assignmentIndex, 1)
@@ -286,7 +312,7 @@ export function updateTomlRootBooleanKey(
     return lines.join(eol)
   }
 
-  const lineText = `${key} = ${value ? "true" : "false"}`
+  const lineText = `${key} = ${value}`
   if (assignmentIndex >= 0) {
     lines[assignmentIndex] = lineText
     return lines.join(eol)

@@ -1143,6 +1143,13 @@
       "networkAccessLabel": "네트워크 접근 허용",
       "excludeTmpdirLabel": "쓰기 가능 루트에서 TMPDIR 제외",
       "excludeSlashTmpLabel": "쓰기 가능 루트에서 /tmp 제외",
+      "contextGroupTitle": "컨텍스트",
+      "largeContextLabel": "1M 컨텍스트 사용",
+      "largeContextHint": "대화가 더 길어진 뒤에 압축됩니다. 자체 한도가 더 낮은 모델은 그 한도를 따릅니다.",
+      "contextWindowSet": "현재 {tokens, number} 토큰으로 설정되어 있습니다.",
+      "autoCompactLabel": "자동 압축 임계값",
+      "autoCompactHint": "대화가 이 토큰 수에 도달하면 Codex가 압축하며, 늦어도 컨텍스트 윈도우의 90%에서 압축합니다. 비워 두면 Codex가 정합니다.",
+      "autoCompactError": "0보다 큰 정수를 입력하세요.",
       "configTomlNative": "config.toml (네이티브)",
       "managedKeysHint": "Codeg가 모델 목록을 게시하는 동안에는 model_catalog_json과 루트 model을 Codeg가 씁니다. \"기본값\"의 모델 목록에서 수정하세요."
     },
