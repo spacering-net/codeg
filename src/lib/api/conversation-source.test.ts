@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest"
 
-import { settleAgentSwitch } from "./conversation-source"
+import { settleAgentSwitch, switchSource } from "./conversation-source"
 
 const { call } = vi.hoisted(() => ({ call: vi.fn() }))
 vi.mock("@/lib/transport", () => ({
@@ -18,11 +18,24 @@ it("settles a message, and gives it to the one who took it back", async () => {
     source: expect.objectContaining(SOURCE),
     message,
   })
-  expect(call).toHaveBeenCalledWith("agent_switch_settle", {
-    conversationId: 5,
-    goesOn: false,
-  })
+  expect(call).toHaveBeenCalledWith(
+    "agent_switch_settle",
+    { conversationId: 5, goesOn: false },
+    { timeoutMs: 600_000 }
+  )
   call.mockResolvedValueOnce({ source: SOURCE })
   const { message: none } = await settleAgentSwitch(5, false)
   expect(none ?? null).toBeNull()
+})
+
+it("waits for an agent that is slow to start when it switches", async () => {
+  call.mockResolvedValueOnce(SOURCE)
+  await expect(
+    switchSource({ conversationId: 5, to: "codex@work", when: "now" })
+  ).resolves.toMatchObject(SOURCE)
+  expect(call).toHaveBeenCalledWith(
+    "source_switch",
+    expect.objectContaining({ conversationId: 5, to: "codex@work" }),
+    { timeoutMs: 600_000 }
+  )
 })

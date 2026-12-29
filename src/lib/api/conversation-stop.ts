@@ -10,6 +10,11 @@ import {
 } from "@/lib/agent-contract"
 import { getTransport } from "@/lib/transport"
 
+/** Going on starts an agent, for each of the stops that are answered. The
+ *  backend carries that through whoever waits, so a call given up early would
+ *  say it failed when it then goes through. */
+const ANSWER_MS = 600_000
+
 /** Why the conversation stopped and what it could go on with; `null`: it
  *  isn't stopped. */
 export async function getConversationStop(
@@ -50,11 +55,15 @@ export function answerStop({
   remember,
   others,
 }: AnswerStopInput): Promise<StopAnswered[]> {
-  return getTransport().call("source_stop_answer", {
-    conversationId,
-    attemptId,
-    action,
-    remember: remember ?? false,
-    others: others ?? [],
-  })
+  return getTransport().call(
+    "source_stop_answer",
+    {
+      conversationId,
+      attemptId,
+      action,
+      remember: remember ?? false,
+      others: others ?? [],
+    },
+    { timeoutMs: ANSWER_MS }
+  )
 }

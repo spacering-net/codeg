@@ -71,6 +71,7 @@ describe("conversation stop calls", () => {
           remember: false,
           others: [],
         },
+        { timeoutMs: 600_000 },
       ],
       [
         "source_stop_answer",
@@ -81,6 +82,7 @@ describe("conversation stop calls", () => {
           remember: true,
           others,
         },
+        { timeoutMs: 600_000 },
       ],
     ])
   })

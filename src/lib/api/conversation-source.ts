@@ -16,6 +16,11 @@ import {
 } from "@/lib/agent-contract"
 import { getTransport } from "@/lib/transport"
 
+/** Going on with another one starts it: its program, a session, what was said
+ *  before. The backend carries that through whoever waits, so a call given up
+ *  early would say a switch failed that then goes through. */
+const SWITCH_ANSWER_MS = 600_000
+
 function answered(value: unknown): ConversationSource {
   const source = parseConversationSource(value)
   if (!source) throw new Error("not a conversation's source")
@@ -69,7 +74,8 @@ export async function settleAgentSwitch(
 ): Promise<AgentSwitchSettled> {
   const { source, message } = await getTransport().call<AgentSwitchSettled>(
     "agent_switch_settle",
-    { conversationId, goesOn }
+    { conversationId, goesOn },
+    { timeoutMs: SWITCH_ANSWER_MS }
   )
   return { source: answered(source), message }
 }
@@ -97,14 +103,18 @@ export async function switchSource({
   start,
 }: SwitchSourceInput): Promise<ConversationSource> {
   return answered(
-    await getTransport().call<unknown>("source_switch", {
-      conversationId,
-      to,
-      model: model ?? null,
-      when,
-      stopBackgroundWork: stopBackgroundWork ?? false,
-      start: start ?? null,
-    })
+    await getTransport().call<unknown>(
+      "source_switch",
+      {
+        conversationId,
+        to,
+        model: model ?? null,
+        when,
+        stopBackgroundWork: stopBackgroundWork ?? false,
+        start: start ?? null,
+      },
+      { timeoutMs: SWITCH_ANSWER_MS }
+    )
   )
 }
 
