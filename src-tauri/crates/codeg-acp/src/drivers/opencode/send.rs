@@ -77,6 +77,9 @@ impl Live {
         let shared = &self.shared;
         let op = Op::new(&op_id, &turn, kind, None);
         shared.update(|state| {
+            // It is a conversation's from here on, though the message may never
+            // get to it: that one opens it again.
+            state.fresh = false;
             state.turns.add(op);
             Vec::new()
         });

@@ -342,7 +342,7 @@ impl Live {
         shared.silence();
     }
 
-    /// Leave nothing running, and no session nothing was said in.
+    /// Leave nothing running, and no session nobody said anything to.
     async fn quiet(&self) {
         let (shared, api) = (&self.shared, self.shared.api.as_ref());
         if shared.lock().one_shot {

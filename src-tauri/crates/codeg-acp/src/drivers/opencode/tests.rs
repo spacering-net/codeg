@@ -2373,6 +2373,24 @@ async fn a_session_nothing_was_said_in_goes_with_its_connection() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_session_whose_only_message_never_got_there_stays_for_its_conversation() {
+    let play = Play::opened().await;
+    play.api().fail("prompt", refused(400, "InvalidRequestError", "File is too large"));
+    let outcome = play.send("a", "t1", "hello").await.unwrap();
+    assert!(matches!(outcome, DispatchOutcome::Rejected { .. }));
+    play.close().await.unwrap().unwrap();
+    assert!(play.api().calls_of("delete_session").is_empty());
+
+    let play = Play::new().await;
+    play.api().answer("commands", json!([{ "name": "goal" }]));
+    play.open(opening()).await;
+    let outcome = play.send("a", "t1", "/goal pause").await.unwrap();
+    assert_eq!(outcome, DispatchOutcome::Handled);
+    play.close().await.unwrap().unwrap();
+    assert!(play.api().calls_of("delete_session").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_server_that_doesnt_answer_is_killed_and_a_hung_call_is_let_go() {
     let play = Play::opened().await;
     let held = play.api().hold("prompt");

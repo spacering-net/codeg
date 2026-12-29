@@ -193,7 +193,7 @@ pub struct State {
     cut: Option<String>,
     /// No session of OpenCode's: one text of a model.
     pub one_shot: bool,
-    /// Codeg made it, and nothing was said in it yet.
+    /// Codeg made it, and nobody has said anything to it yet.
     pub fresh: bool,
     /// The MCP servers may be gone from the folder.
     pub unmounted: bool,
