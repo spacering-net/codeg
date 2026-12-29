@@ -170,11 +170,10 @@ import type {
 const WORK_TASK_CHANGED_EVENT = "task://changed"
 
 /**
- * Typography for the agent's Markdown result inside the drawer's compact
- * panel. Streamdown sizes its own elements for the full-width chat column
- * (h1 at `text-3xl`, 24px above every heading), which is far too loud at the
- * panel's 12px scale — and a descendant selector outranks the class Streamdown
- * puts on the element itself, so these win without `!important`. Lists and the
+ * Results and thread replies share the drawer's 12px scale. Descendant
+ * selectors override Streamdown's fixed sizes for headings, table cells
+ * and fenced code (11px like the drawer's other monospace text). Inline
+ * code scales with its parent via globals.css. Lists and the
  * first/last block's collapsed margin already come from `MessageResponse`.
  * `prose` is deliberately absent: the repo has no typography plugin, so those
  * classes generate nothing.
@@ -184,6 +183,11 @@ const RESULT_MARKDOWN =
   "[&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_h4]:font-semibold " +
   "[&_h1]:mt-3 [&_h2]:mt-3 [&_h3]:mt-2 [&_h4]:mt-2 " +
   "[&_h1]:mb-1 [&_h2]:mb-1 [&_h3]:mb-1 [&_h4]:mb-1 " +
+  "[&_h5]:text-xs [&_h6]:text-xs [&_h5]:font-semibold [&_h6]:font-semibold " +
+  "[&_h5]:mt-2 [&_h6]:mt-2 [&_h5]:mb-1 [&_h6]:mb-1 " +
+  '[&_[data-streamdown="code-block-body"]]:text-[0.6875rem] ' +
+  '[&_[data-streamdown="raw-code-block"]]:text-[0.6875rem] ' +
+  "[&_th]:text-xs [&_td]:text-xs " +
   "[&_p]:mt-0 [&_p]:mb-2 [&_ul]:my-2 [&_ol]:my-2 [&_li]:my-0.5 " +
   "[&_blockquote]:my-2 [&_hr]:my-3"
 

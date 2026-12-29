@@ -77,6 +77,37 @@ function renderReply() {
   return render(<MessageResponse>{REPLY}</MessageResponse>)
 }
 
+describe("MessageResponse inline code", () => {
+  const inlineCode = 'code[data-streamdown="inline-code"]'
+
+  it("targets inline code without matching fenced code", () => {
+    const { container } = render(
+      <MessageResponse>
+        {["Use `answer`.", "", REPLY].join("\n")}
+      </MessageResponse>
+    )
+    expect([...container.querySelectorAll(inlineCode)]).toEqual([
+      screen.getByText("answer"),
+    ])
+    expect(container.querySelector(`${CODE_ROOT} code`)).toBeInstanceOf(
+      HTMLElement
+    )
+  })
+
+  it("sizes inline code relative to its parent in the utilities layer", () => {
+    let size: string | undefined
+    stylesheet.walkAtRules("layer", (layer) => {
+      if (layer.params !== "utilities") return
+      layer.walkRules(inlineCode, (rule) => {
+        rule.walkDecls("font-size", (decl) => {
+          size = decl.value
+        })
+      })
+    })
+    expect(size).toBe("0.875em")
+  })
+})
+
 describe("MessageResponse code block chrome", () => {
   it("frames the block once: the root, never the body or the actions chip", () => {
     const { container } = renderReply()
