@@ -53,7 +53,8 @@
 //! `--version` runs only on candidates being evaluated, with a time limit,
 //! and its result is cached per file (path, mtime, size, cwd), except for a
 //! per-cwd shim, which is asked every time: picking another version changes
-//! what the shim runs, not the shim. The output is read strictly
+//! what the shim runs, not the shim. Only when it doesn't answer in time does
+//! its last answer count. The output is read strictly
 //! ([`parse_version_output`]).
 //!
 //! # Codeg's copies: [`RuntimeStore`]

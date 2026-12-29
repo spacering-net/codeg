@@ -13,6 +13,7 @@ use serde_json::json;
 use super::*;
 use crate::runtime_store::install::detect_or_adopt_from;
 use crate::runtime_store::shim::codex_vendor_binary;
+use crate::runtime_store::version::probe_version_within;
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -641,4 +642,36 @@ async fn a_per_folder_shim_is_asked_again_after_the_selection_changes() {
         .run(cli, SourceSetting::Auto, &CatalogCompat, None, Some(&project))
         .await;
     assert_eq!(second.chosen.unwrap().version, "2.1.410");
+}
+
+#[tokio::test]
+async fn a_program_too_busy_to_answer_is_what_it_said_before() {
+    let f = fixture();
+    let program = f.path("mise/shims/claude");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    let busy = f.path("busy");
+    let script = |version: &str| {
+        let body = format!(
+            "#!/bin/sh\nif [ -e '{}' ]; then exec sleep 30; fi\necho '{version}'\n",
+            busy.display()
+        );
+        crate::process::write_test_script(&program, &body);
+    };
+    let ask = |limit: Duration| {
+        probe_version_within(Cli::Claude, &program, &[], None, false, limit)
+    };
+
+    script("2.1.400");
+    let said = VersionProbe::Version("2.1.400".to_owned());
+    assert_eq!(ask(Duration::from_secs(60)).await, said);
+    std::fs::write(&busy, "").unwrap();
+    assert_eq!(ask(Duration::from_millis(100)).await, said);
+
+    // Another program at the same place: nothing is known of it.
+    script("2.1.410-beta.1");
+    let failed = ask(Duration::from_millis(100)).await;
+    assert!(
+        matches!(&failed, VersionProbe::Failed(why) if why.contains("did not answer")),
+        "{failed:?}"
+    );
 }

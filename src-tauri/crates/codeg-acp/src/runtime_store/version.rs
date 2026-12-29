@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime};
 use super::cli::Cli;
 use crate::agents::catalog::Version;
 
-/// How long `--version` may take. A Bun-compiled CLI's first start after an
-/// install can take a few seconds while macOS checks it.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long `--version` may take: a fraction of a second, but a good ten on a
+/// computer that is busy, or that checks the program at its first start.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// The same for the very first start of a copy just installed: an antivirus
 /// may read all of its 100 to 250 MB first.
 pub(super) const FIRST_START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -76,13 +76,25 @@ fn version_on_line(cli: Cli, line: &str) -> Option<String> {
 /// `cwd` when given) and reads it. With `cache`, a file probed before,
 /// unchanged since (same path, modification time and size, same `cwd`),
 /// isn't run again. A version manager's shim is probed without: picking
-/// another version changes what it runs, not the shim.
+/// another version changes what it runs, not the shim. When it can't be asked
+/// now, or takes too long to answer, what it said before still holds.
 pub async fn probe_version(
     cli: Cli,
     program: &Path,
     env: &[(String, String)],
     cwd: Option<&Path>,
     cache: bool,
+) -> VersionProbe {
+    probe_version_within(cli, program, env, cwd, cache, VERSION_TIMEOUT).await
+}
+
+pub(super) async fn probe_version_within(
+    cli: Cli,
+    program: &Path,
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+    cache: bool,
+    limit: Duration,
 ) -> VersionProbe {
     let metadata = match std::fs::metadata(program) {
         Ok(metadata) => metadata,
@@ -100,18 +112,20 @@ pub async fn probe_version(
             return hit;
         }
     }
-    let probe = match run_version(cli, program, env, cwd, VERSION_TIMEOUT).await {
-        Ok(output) => match parse_version_output(cli, &output) {
-            Some(version) => VersionProbe::Version(version),
-            None => VersionProbe::Unreadable(shown(&output)),
-        },
-        Err(failure) => VersionProbe::Failed(failure.reason),
+    // A failure may be passing (a busy disk, a slow first start): it isn't
+    // remembered.
+    let output = match run_version(cli, program, env, cwd, limit).await {
+        Ok(output) => output,
+        Err(failure) => {
+            let before = if failure.ran { None } else { cached(&key) };
+            return before.unwrap_or(VersionProbe::Failed(failure.reason));
+        }
     };
-    // A failure may be passing (a busy disk, a slow first start): retried
-    // next time.
-    if cache && !matches!(probe, VersionProbe::Failed(_)) {
-        remember(key, probe.clone());
-    }
+    let probe = match parse_version_output(cli, &output) {
+        Some(version) => VersionProbe::Version(version),
+        None => VersionProbe::Unreadable(shown(&output)),
+    };
+    remember(key, probe.clone());
     probe
 }
 

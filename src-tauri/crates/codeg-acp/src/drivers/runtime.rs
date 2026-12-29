@@ -245,7 +245,8 @@ fn not_installed(kind: AgentType) -> AcpError {
     ))
 }
 
-/// Why no copy can run, from the first candidate that could have.
+/// Why no copy can run, from the first candidate that could have: one too old
+/// or known not to work, else one that is there and didn't say its version.
 fn nothing_usable(kind: AgentType, detection: &Detection) -> AcpError {
     let name = name_of(kind);
     for candidate in &detection.candidates {
@@ -286,7 +287,20 @@ fn nothing_usable(kind: AgentType, detection: &Detection) -> AcpError {
             _ => {}
         }
     }
-    not_installed(kind)
+    let silent = detection.candidates.iter().find(|candidate| {
+        matches!(
+            candidate.verdict,
+            CliVerdict::NotExecutable | CliVerdict::UnreadableVersion
+        ) && Path::new(&candidate.path).is_file()
+    });
+    match silent {
+        Some(candidate) => AcpError::protocol(format!(
+            "{name} at {} can't be used: {}. Try again, or use Codeg's copy in Agent Settings.",
+            candidate.path,
+            candidate.detail.as_deref().unwrap_or("it can't be run")
+        )),
+        None => not_installed(kind),
+    }
 }
 
 static INSTALLED: OnceLock<Arc<NativeClis>> = OnceLock::new();
@@ -391,5 +405,40 @@ mod tests {
         let error = not_installed(AgentType::Codex);
         assert_eq!(error.code(), Some("sdk_not_installed"));
         assert!(error.to_string().contains("is not installed"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_that_is_there_and_says_no_version_is_not_called_missing() {
+        use crate::runtime_store::{CatalogCompat, Platform, SourceSetting};
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("pi");
+        let fails = "#!/bin/sh\necho 'no room left' >&2\nexit 1\n";
+        crate::process::write_test_script(&program, fails);
+        let host = HostEnv {
+            platform: Platform::current().unwrap(),
+            home: Some(dir.path().to_path_buf()),
+            path: vec![dir.path().to_path_buf()],
+            login_shell_path: Vec::new(),
+            vars: BTreeMap::new(),
+            homebrew_bins: Vec::new(),
+            app_dirs: Vec::new(),
+            version_manager_dirs: Vec::new(),
+        };
+        let detection = runtime_store::detect(&DetectRequest {
+            cli: Cli::Pi,
+            source: SourceSetting::Auto,
+            explicit_path: None,
+            host: &host,
+            store: &RuntimeStore::new(dir.path().join("agent-runtimes")),
+            compat: &CatalogCompat,
+            cwd: None,
+        })
+        .await;
+        let error = nothing_usable(AgentType::Pi, &detection).to_string();
+        assert!(!error.contains("is not installed"), "{error}");
+        assert!(error.contains(&*program.to_string_lossy()), "{error}");
+        assert!(error.contains("no room left"), "{error}");
     }
 }
