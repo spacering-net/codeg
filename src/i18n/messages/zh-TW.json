@@ -2581,6 +2581,10 @@
         "signIn": "登入",
         "addDevice": "新增裝置",
         "enableWithSrn": "用 SpaceRing 中繼開啟"
+      },
+      "agentUpdates": {
+        "title": "智慧體新版本",
+        "available": "{count} 個智慧體可升級"
       }
     },
     "auxPanel": {

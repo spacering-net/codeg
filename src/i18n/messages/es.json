@@ -2581,6 +2581,10 @@
         "signIn": "Iniciar sesión",
         "addDevice": "Añadir dispositivo",
         "enableWithSrn": "Activar con el relé SpaceRing"
+      },
+      "agentUpdates": {
+        "title": "Versiones nuevas de agentes",
+        "available": "{count, plural, one {# agente por actualizar} other {# agentes por actualizar}}"
       }
     },
     "auxPanel": {

@@ -2581,6 +2581,10 @@
         "signIn": "登录",
         "addDevice": "添加设备",
         "enableWithSrn": "用 SpaceRing 中继开启"
+      },
+      "agentUpdates": {
+        "title": "智能体新版本",
+        "available": "{count} 个智能体可升级"
       }
     },
     "auxPanel": {

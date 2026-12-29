@@ -2581,6 +2581,10 @@
         "signIn": "تسجيل الدخول",
         "addDevice": "إضافة جهاز",
         "enableWithSrn": "التشغيل عبر مُرحِّل SpaceRing"
+      },
+      "agentUpdates": {
+        "title": "إصدارات جديدة للوكلاء",
+        "available": "{count, plural, one {وكيل واحد للترقية} two {وكيلان للترقية} few {# وكلاء للترقية} many {# وكيلًا للترقية} other {# وكيل للترقية}}"
       }
     },
     "auxPanel": {

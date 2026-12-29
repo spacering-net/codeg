@@ -2581,6 +2581,10 @@
         "signIn": "Anmelden",
         "addDevice": "Gerät hinzufügen",
         "enableWithSrn": "Mit SpaceRing-Relay einschalten"
+      },
+      "agentUpdates": {
+        "title": "Neue Agentenversionen",
+        "available": "{count, plural, one {# Agent aktualisierbar} other {# Agenten aktualisierbar}}"
       }
     },
     "auxPanel": {

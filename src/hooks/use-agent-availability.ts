@@ -40,6 +40,17 @@ let latestRead = 0
  *  may be from before that. */
 let changedSince: ReadinessSnapshot[] = []
 
+/** `snapshot` as it is held. Of an agent being looked at again, what was found
+ *  before stands until then; what is being done to it doesn't. `null`: nothing
+ *  was found of it yet. */
+function heldAs(snapshot: ReadinessSnapshot): ReadinessSnapshot | null {
+  if (snapshot.launch.type !== "checking") return snapshot
+  const before = useReadinessStore
+    .getState()
+    .snapshots.find((one) => one.instance === snapshot.instance)
+  return before ? { ...before, install: snapshot.install } : null
+}
+
 function readSnapshots(): void {
   latestRead += 1
   const read = latestRead
@@ -48,15 +59,9 @@ function readSnapshots(): void {
     .then(() => listAgentReadiness())
     .then((list) => {
       if (read !== latestRead) return
-      const held = useReadinessStore.getState().snapshots
       const snapshots = list.flatMap((value) => {
         const snapshot = parseReadinessSnapshot(value)
-        if (!snapshot) return []
-        // Being looked at again: what was found before stands until then.
-        const before =
-          snapshot.launch.type === "checking" &&
-          held.find((one) => one.instance === snapshot.instance)
-        return [before || snapshot]
+        return snapshot ? [heldAs(snapshot) ?? snapshot] : []
       })
       useReadinessStore.setState({
         snapshots: upsertSnapshots(snapshots, changedSince),
@@ -69,8 +74,9 @@ function readSnapshots(): void {
 }
 
 function applyChange(value: ReadinessSnapshot): void {
-  const snapshot = parseReadinessSnapshot(value)
-  if (!snapshot || snapshot.launch.type === "checking") return
+  const told = parseReadinessSnapshot(value)
+  const snapshot = told && heldAs(told)
+  if (!snapshot) return
   changedSince = upsertSnapshot(changedSince, snapshot)
   useReadinessStore.setState(({ snapshots }) => ({
     snapshots: upsertSnapshot(snapshots, snapshot),
@@ -199,6 +205,12 @@ export function useNotInstalledAgents(): readonly AgentType[] {
   return useReadinessStore(
     useShallow((state) => kindsNotInstalled(state.snapshots, state.lookedFor))
   )
+}
+
+/** What the backend found of every agent, and what it is doing to it. */
+export function useAgentSnapshots(): readonly ReadinessSnapshot[] {
+  useEffect(followSnapshots, [])
+  return useReadinessStore((state) => state.snapshots)
 }
 
 function isUsable(agent: AcpAgentInfo): boolean {

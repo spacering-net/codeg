@@ -2581,6 +2581,10 @@
         "signIn": "Sign in",
         "addDevice": "Add device",
         "enableWithSrn": "Turn on with SpaceRing relay"
+      },
+      "agentUpdates": {
+        "title": "New agent versions",
+        "available": "{count, plural, one {# agent to upgrade} other {# agents to upgrade}}"
       }
     },
     "auxPanel": {

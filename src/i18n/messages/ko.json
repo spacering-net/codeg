@@ -2581,6 +2581,10 @@
         "signIn": "로그인",
         "addDevice": "기기 추가",
         "enableWithSrn": "SpaceRing 릴레이로 켜기"
+      },
+      "agentUpdates": {
+        "title": "에이전트 새 버전",
+        "available": "업그레이드 가능한 에이전트 {count}개"
       }
     },
     "auxPanel": {

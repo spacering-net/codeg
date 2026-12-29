@@ -2581,6 +2581,10 @@
         "signIn": "Se connecter",
         "addDevice": "Ajouter un appareil",
         "enableWithSrn": "Activer avec le relais SpaceRing"
+      },
+      "agentUpdates": {
+        "title": "Nouvelles versions d’agents",
+        "available": "{count, plural, one {# agent à mettre à niveau} other {# agents à mettre à niveau}}"
       }
     },
     "auxPanel": {

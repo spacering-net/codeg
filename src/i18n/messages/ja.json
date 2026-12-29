@@ -2581,6 +2581,10 @@
         "signIn": "サインイン",
         "addDevice": "デバイスを追加",
         "enableWithSrn": "SpaceRing リレーでオンにする"
+      },
+      "agentUpdates": {
+        "title": "エージェントの新しいバージョン",
+        "available": "{count} 個のエージェントをアップグレード可能"
       }
     },
     "auxPanel": {

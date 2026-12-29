@@ -36,11 +36,15 @@ export function useUpgrades({
   agents: { agents, update },
   snapshots,
   onEnded,
+  onlyAsked = false,
 }: {
   agents: Pick<AgentsState, "agents" | "update">
   snapshots: readonly ReadinessSnapshot[]
   /** An upgrade is over: look at the agent again. */
   onEnded: (agentType: AgentType) => void
+  /** Says it only of those asked for here: where another window may say it
+   *  of the others. */
+  onlyAsked?: boolean
 }): Upgrades {
   const t = useTranslations("AcpAgentSettings")
   const format = useFormatter()
@@ -48,6 +52,7 @@ export function useUpgrades({
   const before = useRef(snapshots)
   const done = useRef<AcpAgentInfo[]>([])
   const left = useRef<readonly string[]>([])
+  const asked = useRef(new Set<AgentType>())
 
   useEffect(() => {
     const was = before.current
@@ -66,17 +71,21 @@ export function useUpgrades({
         continue
       }
       // One that waited and no longer does was removed.
-      if (!isUpgrading(last)) continue
-      if (install.type === "failed") {
+      if (!isUpgrading(last)) {
+        if (last?.type === "queued") asked.current.delete(agentType)
+        continue
+      }
+      const isTold = asked.current.delete(agentType) || !onlyAsked
+      if (install.type !== "failed") {
+        // Before the agents are read again it would offer the same upgrade.
+        update(agentType, { installed_version: agent.registry_version })
+        if (isTold) done.current.push(agent)
+      } else if (isTold) {
         const hint = getInstallErrorHintKey(install.log)
         toast.error(
           t("toasts.agentActionFailed", { name, action: t("actions.upgrade") }),
           { description: hint ? t(hint, { name }) : install.log }
         )
-      } else {
-        // Before the agents are read again it would offer the same upgrade.
-        update(agentType, { installed_version: agent.registry_version })
-        done.current.push(agent)
       }
       onEnded(agentType)
     }
@@ -107,15 +116,17 @@ export function useUpgrades({
           }
         : undefined
     )
-  }, [agents, format, onEnded, snapshots, t, update])
+  }, [agents, format, onEnded, onlyAsked, snapshots, t, update])
 
   const upgrade = useCallback<Upgrades["upgrade"]>(
     (upgraded, ownCopies = []) => {
       left.current = ownCopies
       const types = upgraded.map((agent) => agent.agent_type)
       setAsking((prev) => [...prev, ...types])
+      for (const type of types) asked.current.add(type)
       upgradeAgents(types)
         .catch((err: unknown) => {
+          for (const type of types) asked.current.delete(type)
           const names = upgraded.map(({ name }) => name)
           toast.error(
             t("toasts.agentActionFailed", {
