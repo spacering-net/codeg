@@ -1141,7 +1141,7 @@ def sources(r):
         all_removed,
     ]
     scenes = {
-        "claude_code": common,
+        "claude_code": [*common[:-1], out_of_credit, all_removed],
         # Claude Code tries a refused key again for minutes by itself.
         "codex": [refused_key, *common],
         "pi": [pi_provider, pi_built_in, pi_fork, one_shot],
@@ -1288,29 +1288,29 @@ def refused_key(r):
     r.must("acp_disconnect", {"connectionId": c})
 
 
-def runs_out(r, word):
+def runs_out(r, word, order="LIMIT"):
     """A conversation whose second message finds the first source used up: the
     conversation, its connection, and the stop that asks what to do."""
     conv = r.new()
     c, _ = r.connect(conv)
     r.turn(c, conv, "SAY " + word, "a conversation before the limit")
-    r.prompt(c, conv, "LIMIT sk-one")
+    r.prompt(c, conv, f"{order} sk-one")
     stop = r.stopped(conv)
     if not stop:
         raise RuntimeError(f"no stop, but {r.stop(conv)} and {r.snap(c)['turns'][-1:]}")
     return conv, c, stop
 
 
-def goes_on(r, conv, c, mark, source):
+def goes_on(r, conv, c, mark, source, order="LIMIT"):
     """The stopped message is answered there, in the turn it was sent in."""
     end = r.settled(c, 2)
     said = json.dumps(r.items(c, "assistant_text"))
     r.check(end and end["stop_reason"] == "end_turn" and "relayed" in said, "the turn goes on and ends", end)
     turns = r.snap(c)["turns"]
-    shown = json.dumps(r.items(c, "user_message")).count("LIMIT sk-one")
+    shown = json.dumps(r.items(c, "user_message")).count(f"{order} sk-one")
     r.check(len(turns) == 2 and shown == 1, "as one turn with one message", [turns, shown])
     only(r, mark, source, f"answered by {source} alone")
-    got = [x for x in r.asked_since(mark) if x["kind"] == "LIMIT"]
+    got = [x for x in r.asked_since(mark) if x["kind"] == order]
     r.check(got and got[-1]["times"] == 1, "which reads the message once", got[-1:])
     r.check(r.runs_on(conv)["instance"] == source, "the conversation is on it now", r.runs_on(conv))
     r.check(until(lambda: not r.stop(conv), 10), "and nothing asks any more", r.stop(conv))
@@ -1330,6 +1330,19 @@ def used_up(r):
     goes_on(r, conv, c, mark, r.second)
     r.turn(c, conv, "SAY afterwards", "and so does the next message")
     only(r, mark, r.second, "on the same source")
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def out_of_credit(r):
+    """An account that is paid as you go, with nothing left on it, asks the same
+    way, and says that it is the balance."""
+    conv, c, stop = runs_out(r, "with credit", "EMPTY")
+    said = stop["instance"] == r.source and stop["reason"] == "no_balance"
+    r.check(said, "the card says that nothing is left on the account", stop)
+    mark = len(r.llm_log())
+    done = r.answer_stop(conv, stop, {"type": "switch", "to": r.second})
+    r.check([x["done"] for x in done] == [True], "the answer is taken", done)
+    goes_on(r, conv, c, mark, r.second, "EMPTY")
     r.must("acp_disconnect", {"connectionId": c})
 
 

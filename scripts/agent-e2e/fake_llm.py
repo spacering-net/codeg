@@ -15,6 +15,7 @@ The last user text decides the reply:
   FAIL <code>   that HTTP status
   LIMIT <key>   a used-up plan (429) for the account with that key, "relayed" for others;
                 with a number behind the key, after that many seconds
+  EMPTY <key>   an account without credit (402) for that key, "relayed" for others
   KEY <key>     "right key" for a request with that key, 401 for any other
   HOLD <key>    no answer at all for the account with that key, "let through" for others
   RESETS <n>    a used-up plan that resets n seconds after it was first asked, then "carried on"
@@ -36,7 +37,7 @@ DELEGATE = "delegate_to_agent"
 LOOK_UP = "get_session_info"
 # How the agent, or Codeg for it, asks for the user's next message.
 PREDICTS = r"\[SUGGESTION MODE|most likely to send you next"
-BY_KEY = ("LIMIT", "KEY", "RESETS", "HOLD")  # orders whose answer depends on the account
+BY_KEY = ("LIMIT", "EMPTY", "KEY", "RESETS", "HOLD")  # orders whose answer depends on the account
 resets = {}  # order -> when that plan resets
 
 
@@ -51,7 +52,7 @@ def text_of(c):
 
 
 def orders(text):
-    known = "SAY|RUN|DO|WRITE|BG|AGENT|HELP|LOOK|SLOW|FAIL|LIMIT|KEY|RESETS|HOLD"
+    known = "SAY|RUN|DO|WRITE|BG|AGENT|HELP|LOOK|SLOW|FAIL|LIMIT|EMPTY|KEY|RESETS|HOLD"
     return re.findall(rf"^({known})\b[ ]?(.*)$", text or "", re.M)
 
 
@@ -124,6 +125,8 @@ class H(BaseHTTPRequestHandler):
         API, or holds the request; for any other, what to say."""
         if kind == "KEY":
             return "right key" if self.key() == arg.strip() else self.fail("401")
+        if kind == "EMPTY":
+            return "relayed" if self.key() != arg.strip() else self.fail("402", "Insufficient Balance")
         if kind == "HOLD":
             if self.key() != arg.strip():
                 return "let through"
@@ -221,10 +224,10 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             self.note(hangup=True)
 
-    def fail(self, code):
+    def fail(self, code, message=None):
         kinds = {"401": "authentication_error", "429": "rate_limit_error"}
         self.js(int(code or 500), {"type": "error", "error": {
-            "type": kinds.get(code, "api_error"), "message": f"fake {code}"}})
+            "type": kinds.get(code, "api_error"), "message": message or f"fake {code}"}})
 
     def anthropic(self, b):
         turns = []
