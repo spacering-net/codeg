@@ -705,8 +705,11 @@ pub(super) async fn key_left_in_shell(kind: AgentType, env: &EffectiveEnv) -> Op
     if let Some(form) = catalog::own_key(kind) {
         let key = left(&form.env)?;
         // One for an address that the source can't be given is none here.
-        let (url, _, _) = agent_env_keys(kind);
-        if left(url).is_some() && !form.extra.iter().any(|name| name == url) {
+        let is_lost = |name: &String| {
+            is_address(name) && says_it(kind, name) && !form.extra.contains(name)
+        };
+        let mut set = terminal.overrides().iter();
+        if set.any(|(name, value)| is_lost(name) && filled(value).is_some()) {
             return None;
         }
         let base_url = vendors_key_address(kind, left);
@@ -2235,8 +2238,15 @@ pub(super) fn vendors_key_address(
     catalog::own_key(kind)?
         .extra
         .iter()
-        .filter(|name| name.ends_with("_BASE_URL") || name.ends_with("_HOST"))
+        .filter(|name| is_address(name))
         .find_map(|name| value(name))
+}
+
+/// Whether a variable `name` holds the address of a service.
+fn is_address(name: &str) -> bool {
+    ["_BASE_URL", "_ENDPOINT", "_HOST"]
+        .iter()
+        .any(|end| name.ends_with(end))
 }
 
 #[cfg(test)]
@@ -3261,11 +3271,13 @@ pub(super) mod tests {
     async fn a_key_whose_address_would_be_lost_isnt_offered() {
         let home = Home::with(&[]);
         let env = home.env_with(&[], &[]);
-        let address = ("CURSOR_API_BASE_URL", "https://cursor.example");
-        let shell = [("CURSOR_API_KEY", "key-1"), address];
         let is_offered = || async { key_left_in_shell(AgentType::Cursor, &env).await.is_some() };
-        assert!(with_shell(&shell[..1], is_offered()).await);
-        assert!(!with_shell(&shell, is_offered()).await);
+        let key = ("CURSOR_API_KEY", "key-1");
+        assert!(with_shell(&[key], is_offered()).await);
+        for name in ["CURSOR_API_BASE_URL", "CURSOR_API_ENDPOINT"] {
+            let shell = [key, (name, "https://cursor.example")];
+            assert!(!with_shell(&shell, is_offered()).await, "{name}");
+        }
     }
 
     /// What a launch runs on and what is said of it are the same, whatever the
