@@ -11847,7 +11847,8 @@
         "restart": "codeg が再起動しました",
         "unknown": "予期せず停止しました"
       },
-      "requestInputs": "このターンは複数の件を扱っていました：{list}"
+      "requestInputs": "このターンは複数の件を扱っていました：{list}",
+      "switch": "新しい設定でやり直すために止まりました"
     },
     "dispatchCard": {
       "continue": "続き：{title}",

@@ -11847,7 +11847,8 @@
         "restart": "codeg 重新啟動了",
         "unknown": "意外停止了"
       },
-      "requestInputs": "這一回合同時在處理幾件事：{list}"
+      "requestInputs": "這一回合同時在處理幾件事：{list}",
+      "switch": "已停下，依新的設定重新開始"
     },
     "dispatchCard": {
       "continue": "繼續：{title}",

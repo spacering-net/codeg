@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { BotLive, RosterEntry, TimelineRow } from "@/lib/types"
+import { resetConversationStopsForTest } from "@/stores/conversation-stops-store"
 import {
   __resetRosterForTests,
   ELSEWHERE_POLL_MS,
@@ -31,6 +32,12 @@ const api = vi.hoisted(() => ({
   personalAgentSave: vi.fn(async () => ({})),
 }))
 vi.mock("@/lib/api", () => api)
+const stops = vi.hoisted(() => ({ list: vi.fn() }))
+vi.mock("@/lib/api/conversation-stop", () => ({
+  getConversationStop: async () => null,
+  listConversationStops: stops.list,
+  answerStop: async () => [],
+}))
 const events = vi.hoisted(() => ({
   handlers: new Map<string, (p: unknown) => void>(),
 }))
@@ -1216,6 +1223,33 @@ describe("the status line", () => {
       { timeout: VAGUE_DELAY_MS + 1000 }
     )
     expect(line.querySelector("[data-pa-status-dots]")).toBeNull()
+  })
+
+  it.each([
+    ["waiting", "Waiting for the usage limit to reset"],
+    ["asking", "Waiting for you"],
+  ])("says what a stopped reply waits for (%s)", async (phase, said) => {
+    api.personalAgentBots.mockResolvedValue([entry(1, "Nova", busy("edit"))])
+    resetConversationStopsForTest()
+    stops.list.mockResolvedValue([{ conversation_id: 42, phase }])
+    pa.snapshot = {
+      agent: {
+        id: 1,
+        name: "Nova",
+        avatar: { kind: "face", shape: "ring", color: "black" },
+      },
+      status: {
+        engine: "here",
+        connected: true,
+        segment: { conversation_id: 42 },
+        turn: { batch_id: 5, kind: "delivery" },
+      },
+    }
+    wrap(<StatusLine botId={1} name="Nova" />)
+    const text = await screen.findByText(said)
+    // Nothing moves, and it can still be stopped.
+    expect(text.className).not.toContain("activity-shimmer")
+    expect(screen.getByRole("button", { name: "Stop the reply" })).toBeTruthy()
   })
 
   it("folds away when its state went stale, whatever an old snapshot says", async () => {

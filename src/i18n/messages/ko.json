@@ -11847,7 +11847,8 @@
         "restart": "codeg가 다시 시작되었습니다",
         "unknown": "예기치 않게 중지되었습니다"
       },
-      "requestInputs": "이 턴은 여러 건을 다루고 있었습니다: {list}"
+      "requestInputs": "이 턴은 여러 건을 다루고 있었습니다: {list}",
+      "switch": "새 설정으로 다시 시작하려고 멈췄습니다"
     },
     "dispatchCard": {
       "continue": "이어서: {title}",

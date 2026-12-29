@@ -11847,7 +11847,8 @@
         "restart": "codeg wurde neu gestartet",
         "unknown": "es brach unerwartet ab"
       },
-      "requestInputs": "Dieser Durchgang befasste sich mit mehreren Dingen: {list}"
+      "requestInputs": "Dieser Durchgang befasste sich mit mehreren Dingen: {list}",
+      "switch": "Angehalten, um mit deinen neuen Einstellungen neu zu beginnen"
     },
     "dispatchCard": {
       "continue": "Weiter: {title}",

@@ -11847,7 +11847,8 @@
         "restart": "codeg 重启了",
         "unknown": "意外停止了"
       },
-      "requestInputs": "这一回合同时在处理几件事：{list}"
+      "requestInputs": "这一回合同时在处理几件事：{list}",
+      "switch": "已停下，按新的设置重新开始"
     },
     "dispatchCard": {
       "continue": "继续：{title}",

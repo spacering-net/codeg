@@ -14,6 +14,8 @@
  *   ("Edited parser.rs +14 −10"), read again as the turn moves.
  * - One round pill, the turn's stop button at its end (while the turn runs
  *   here); no chevron.
+ * - The turn waiting for a usage limit to reset, or for the owner to choose
+ *   how it goes on: that, still (the card under it has the ways on).
  * - Started with nothing to say yet (the owner's message just sent, a vague
  *   first step not lasted yet): three dots rising in turn.
  * - The face in it moves with what it is doing (`bot-avatar`): pondering
@@ -48,7 +50,7 @@ import {
 import { BotAvatar } from "./bot-avatar"
 import { StopButton } from "./message-actions"
 import { viewOf } from "./roster-order"
-import { useOpenWork, workTargetOf } from "./shared"
+import { useOpenWork, useStopWord, workTargetOf } from "./shared"
 import { ShimmerLight } from "@/components/ui/shimmer-text"
 
 /** A vague step shows after this. */
@@ -96,6 +98,7 @@ export function StatusLine({
   const tt = useActivityTranslate()
   const { snapshot, dispatchById } = usePersonalAgent()
   const openWork = useOpenWork()
+  const stopWord = useStopWord()
   const live = useBotLive(botId)
   const turnRunning = snapshot?.status.turn != null
   const now = useTick(turnRunning || live?.work === "busy", 1000)
@@ -182,7 +185,10 @@ export function StatusLine({
       ? held
       : null
   let text: string | null = null
-  if (shown) {
+  const stopped = shownAs === "turn" ? stopWord : null
+  if (stopped) {
+    text = stopped
+  } else if (shown) {
     if (activity && !vague) {
       text = activityText(tt, activity, now)
     } else if (settled === key) {
@@ -238,6 +244,8 @@ export function StatusLine({
           ? t("notFinished")
           : null
   }
+  // Nothing goes on: no shimmer.
+  const still = lingering || stopped !== null
   const click = () => {
     if (lingering) return
     if (workActivity?.work) {
@@ -326,11 +334,11 @@ export function StatusLine({
             aria-live="polite"
             className={cn(
               "min-w-0 truncate",
-              text ? (lingering ? null : "activity-shimmer") : "sr-only"
+              text ? (still ? null : "activity-shimmer") : "sr-only"
             )}
           >
             {text ?? ""}
-            {text && !lingering ? <ShimmerLight text={text} /> : null}
+            {text && !still ? <ShimmerLight text={text} /> : null}
           </span>
           {text == null && !lingering ? (
             <span

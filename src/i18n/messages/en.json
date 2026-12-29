@@ -11847,7 +11847,8 @@
         "restart": "codeg restarted",
         "unknown": "it stopped unexpectedly"
       },
-      "requestInputs": "This turn was working on several things: {list}"
+      "requestInputs": "This turn was working on several things: {list}",
+      "switch": "Stopped to start over with your new settings"
     },
     "dispatchCard": {
       "continue": "Continue: {title}",

@@ -11847,7 +11847,8 @@
         "restart": "أُعيد تشغيل codeg",
         "unknown": "توقف على نحو غير متوقع"
       },
-      "requestInputs": "كان هذا الدور يعالج عدة أمور: {list}"
+      "requestInputs": "كان هذا الدور يعالج عدة أمور: {list}",
+      "switch": "توقّف ليبدأ من جديد بإعداداتك الجديدة"
     },
     "dispatchCard": {
       "continue": "متابعة: {title}",

@@ -11847,7 +11847,8 @@
         "restart": "codeg a redémarré",
         "unknown": "elle s'est arrêtée de façon inattendue"
       },
-      "requestInputs": "Ce tour traitait plusieurs choses : {list}"
+      "requestInputs": "Ce tour traitait plusieurs choses : {list}",
+      "switch": "Interrompue pour recommencer avec vos nouveaux réglages"
     },
     "dispatchCard": {
       "continue": "Suite : {title}",

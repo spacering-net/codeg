@@ -11847,7 +11847,8 @@
         "restart": "o codeg reiniciou",
         "unknown": "parou inesperadamente"
       },
-      "requestInputs": "Este turno tratava de várias coisas: {list}"
+      "requestInputs": "Este turno tratava de várias coisas: {list}",
+      "switch": "Parou para recomeçar com as suas novas configurações"
     },
     "dispatchCard": {
       "continue": "Continuar: {title}",
