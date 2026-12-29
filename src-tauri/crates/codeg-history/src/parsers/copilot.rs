@@ -142,7 +142,8 @@ pub fn subagent_input(input: &Value) -> Option<Value> {
 }
 
 /// The input of a look at a background command's output (the `read_bash`
-/// tool) with the command's id under the key the card reads.
+/// tool, on Windows `read_powershell`) with the command's id under the key the
+/// card reads.
 pub fn shell_read_input(input: &Value) -> Option<Value> {
     let mut out = input.as_object()?.clone();
     let shell = out.remove("shellId")?;
@@ -682,7 +683,7 @@ fn tool_call(request: &Value) -> Option<ContentBlock> {
     let input = request.get("arguments");
     let canonical = match name.as_str() {
         "task" => input.and_then(subagent_input).map(|input| ("Agent", input)),
-        "read_bash" => input
+        "read_bash" | "read_powershell" => input
             .and_then(shell_read_input)
             .map(|input| (SHELL_READ_TOOL, input)),
         _ => None,
@@ -1548,6 +1549,29 @@ mod tests {
                 parser.get_conversation(unknown),
                 Err(ParseError::ConversationNotFound(_))
             ));
+        }
+    }
+
+    /// Copilot names its shell's tools after the shell.
+    #[test]
+    fn a_look_at_a_commands_output_reads_the_same_on_every_system() {
+        for name in ["read_bash", "read_powershell"] {
+            let request = json!({
+                "toolCallId": "look",
+                "name": name,
+                "arguments": {"shellId": "7", "delay": 5},
+            });
+            let Some(ContentBlock::ToolUse {
+                tool_name,
+                input_preview: Some(input),
+                ..
+            }) = tool_call(&request)
+            else {
+                panic!("no call of {name}");
+            };
+            assert_eq!(tool_name, SHELL_READ_TOOL);
+            let input: Value = serde_json::from_str(&input).unwrap();
+            assert_eq!(input, json!({"bash_id": "7", "delay": 5}));
         }
     }
 
