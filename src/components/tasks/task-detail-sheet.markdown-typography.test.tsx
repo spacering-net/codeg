@@ -61,7 +61,7 @@ describe("task Markdown typography", () => {
       files_changed: 0,
       result_summary: markdown("summary"),
       writeback_drafts: { "42": markdown("reply") },
-    } as WorkTask
+    } as unknown as WorkTask
 
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
