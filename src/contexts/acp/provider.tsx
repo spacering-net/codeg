@@ -3696,8 +3696,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
-  // Attach this client to a live backend connection. One ANOTHER client owns
-  // is attached to as a viewer (cross-client live streaming): a NON-OWNING,
+  // Attach this client to a live backend connection. One that a message of
+  // this surface's is starting is its own; one ANOTHER client owns is
+  // attached to as a viewer (cross-client live streaming): a NON-OWNING,
   // co-controlling client that streams the same turn and may also drive the
   // shared agent (sendPrompt/cancel go to the owner's connection, serialized
   // server-side by its prompt_lock; turn-level concurrency rejection is tracked
@@ -3721,7 +3722,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       connectionId: string,
       agentType: AgentType,
       workingDir: string | null,
-      isViewer = true
+      isViewer = !startedBySendRef.current.has(contextKey)
     ): Promise<boolean> => {
       dispatch({
         type: "CONNECTION_CREATED",
@@ -4760,8 +4761,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
    * again as after any connection that is gone.
    *
    * `left` is `null` for a surface that had none: it attaches where one is
-   * live now, and stays as it is otherwise. A connect under way there finds out
-   * by itself, unless it fails.
+   * live now, as the owner if its own message started that one, and stays as it
+   * is otherwise. A connect under way there finds out by itself, unless it
+   * fails.
    */
   const follow = useCallback(
     (contextKey: string, left: string | null): Promise<void> => {
@@ -4826,7 +4828,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           next,
           agentType,
           conn?.workingDir ?? remembered?.workingDir ?? null,
-          conn === null || left === null || conn.isViewer
+          left === null ? undefined : conn?.isViewer
         )
         if (!attached && left !== null) reopenShown(contextKey)
       }

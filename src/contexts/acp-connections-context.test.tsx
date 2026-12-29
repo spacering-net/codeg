@@ -8827,7 +8827,11 @@ describe("a conversation that goes on with another agent", () => {
       // Before the message is out: the agent may ask something first.
       h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
       await sourceChanged()
-      expect(entry()).toMatchObject({ connectionId: NEW, agentType: "codex" })
+      expect(entry()).toMatchObject({
+        connectionId: NEW,
+        agentType: "codex",
+        isViewer: false,
+      })
       expect(h.store!.getConnectError(TAB)).toBeUndefined()
 
       const attached = h.attach.mock.calls.length
@@ -8868,6 +8872,46 @@ describe("a conversation that goes on with another agent", () => {
         answer()
         await expect(sent).resolves.toBe(true)
       })
+    })
+
+    it("owns what its message started, however it finds it", async () => {
+      await openFails()
+      h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+      // The news of the change was missed.
+      await act(async () => {
+        await h.actions!.sendPrompt(TAB, text, {
+          conversationId: 42,
+          goesTo: "codex",
+        })
+      })
+      expect(entry()).toMatchObject({ connectionId: NEW, isViewer: false })
+      // Closed, it takes the agent along.
+      await act(async () => h.actions!.disconnect(TAB))
+      expect(h.acpDisconnect).toHaveBeenCalledWith(NEW)
+
+      // The page opened the conversation again meanwhile.
+      let answer: () => void = () => {}
+      prompts.mockReturnValue(
+        new Promise((resolve) => {
+          answer = () => resolve({ kind: "admitted", conversationId: 42 })
+        })
+      )
+      let sent: Promise<boolean> | undefined
+      await act(async () => {
+        sent = h.actions!.sendPrompt(TAB, text, {
+          conversationId: 42,
+          goesTo: "codex",
+        })
+      })
+      await act(async () => {
+        await h.actions!.connect(TAB, "codex", "/tmp/x", undefined, 42)
+      })
+      expect(entry()).toMatchObject({ connectionId: NEW, isViewer: false })
+      await act(async () => {
+        answer()
+        await sent
+      })
+      expect(entry()).toMatchObject({ connectionId: NEW, isViewer: false })
     })
 
     it("comes back when the other can't start either", async () => {
