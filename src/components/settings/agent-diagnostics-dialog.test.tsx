@@ -214,6 +214,15 @@ describe("AgentDiagnosticsDialog", () => {
     expect(screen.getByText(/out of memory/)).toHaveClass("whitespace-pre-wrap")
   })
 
+  it("shows why it could not be read when a command answers an object", async () => {
+    vi.mocked(acpEnvDiagnostics).mockRejectedValue({
+      code: "task_execution_failed",
+      message: "the shell did not answer",
+    })
+    render(<AgentDiagnosticsDialog open onOpenChange={() => {}} />)
+    expect(await screen.findByText(/the shell did not answer/)).toBeTruthy()
+  })
+
   it("copies the backend plain_text blob and toasts", async () => {
     const user = userEvent.setup()
 

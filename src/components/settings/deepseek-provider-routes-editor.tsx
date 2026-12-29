@@ -33,6 +33,7 @@ import {
   loadDeepSeekProviderRoutes,
   updateDeepSeekProviderRoutes,
 } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 import { PI_BUILTIN_PROVIDERS, piProviderEnvName } from "@/lib/pi-providers"
 import type { DeepSeekProviderRoute, DeepSeekProviderRoutes } from "@/lib/types"
 
@@ -219,11 +220,7 @@ export function DeepSeekProviderRoutesEditor() {
       toast.success(t("toastSaved"))
     } catch (error) {
       console.error("[DeepSeek] save provider routes failed", error)
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : t("toastSaveFailed")
-      )
+      toast.error(toErrorMessage(error) || t("toastSaveFailed"))
     } finally {
       setSaving(false)
     }
@@ -238,11 +235,7 @@ export function DeepSeekProviderRoutesEditor() {
       toast.success(t("toastCleared"))
     } catch (error) {
       console.error("[DeepSeek] clear provider routes failed", error)
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : t("toastSaveFailed")
-      )
+      toast.error(toErrorMessage(error) || t("toastSaveFailed"))
     } finally {
       setSaving(false)
     }

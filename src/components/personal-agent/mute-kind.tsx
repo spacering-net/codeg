@@ -19,6 +19,7 @@ import { personalAgentNoticeAct } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
+import { useMatterError } from "./matter-text"
 import { str, usePageScope } from "./shared"
 
 export function MuteKindButton({
@@ -31,6 +32,7 @@ export function MuteKindButton({
   onFailed?: (error: string) => void
 }) {
   const t = useTranslations("PersonalAgent.rules")
+  const errorText = useMatterError()
   const botId = useBotId()
   const { readOnly } = usePageScope()
   const [busy, setBusy] = useState(false)
@@ -41,7 +43,7 @@ export function MuteKindButton({
     try {
       await personalAgentNoticeAct(noticeId, "mute", botId)
     } catch (e) {
-      onFailed?.(e instanceof Error ? e.message : String(e))
+      onFailed?.(errorText(e))
     } finally {
       setBusy(false)
     }

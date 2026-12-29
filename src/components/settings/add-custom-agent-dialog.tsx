@@ -33,6 +33,7 @@ import {
   type RegistryCatalogAgent,
 } from "@/lib/api"
 import { MaskedMonoIcon } from "@/components/agent-icon"
+import { toErrorMessage } from "@/lib/app-error"
 import { isMonochromeSvgDataUrl } from "@/lib/custom-agents"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { Badge } from "@/components/ui/badge"
@@ -271,7 +272,7 @@ export function AddCustomAgentDialog({
     try {
       setCatalog(await acpFetchRegistryCatalog())
     } catch (err) {
-      setCatalogError(err instanceof Error ? err.message : String(err))
+      setCatalogError(toErrorMessage(err))
     } finally {
       setLoadingCatalog(false)
     }
@@ -317,7 +318,7 @@ export function AddCustomAgentDialog({
       })
       .catch((err) => {
         if (cancelled) return
-        toast.error(err instanceof Error ? err.message : String(err))
+        toast.error(toErrorMessage(err))
         onOpenChange(false)
       })
     return () => {
@@ -407,7 +408,7 @@ export function AddCustomAgentDialog({
         onAdded()
         onOpenChange(false)
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err))
+        toast.error(toErrorMessage(err))
       } finally {
         setAddingId(null)
       }
@@ -472,7 +473,7 @@ export function AddCustomAgentDialog({
       onAdded()
       onOpenChange(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(toErrorMessage(err))
     } finally {
       setSavingManual(false)
     }

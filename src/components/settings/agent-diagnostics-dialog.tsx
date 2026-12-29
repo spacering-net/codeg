@@ -25,6 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { toErrorMessage } from "@/lib/app-error"
 import { cn, copyTextToClipboard } from "@/lib/utils"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { acpEnvDiagnostics } from "@/lib/api"
@@ -144,7 +145,7 @@ export function AgentDiagnosticsDialog({
     try {
       setReport(await acpEnvDiagnostics(kind, connectionId))
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(toErrorMessage(e))
     } finally {
       setLoading(false)
     }

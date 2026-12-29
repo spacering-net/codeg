@@ -19,6 +19,7 @@ import { useBotId } from "@/contexts/personal-agent-context"
 import { personalAgentNoticeAct } from "@/lib/api"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
+import { useMatterError } from "./matter-text"
 import type { MessageItem } from "./message-items"
 import { splitLine } from "./list-row"
 import { MessageRow } from "./message-row"
@@ -72,6 +73,7 @@ export function SkillCard({ item }: { item: NoticeItem }) {
   const t = useTranslations("PersonalAgent.skill")
   const tm = useTranslations("PersonalAgent.memory")
   const tn = useTranslations("PersonalAgent.notice")
+  const errorText = useMatterError()
   const { readOnly } = usePageScope()
   const botId = useBotId()
   const openBotPage = usePersonalAgentUi((s) => s.openBotPage)
@@ -99,7 +101,7 @@ export function SkillCard({ item }: { item: NoticeItem }) {
       await personalAgentNoticeAct(id, action, botId)
       setConfirming(false)
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      setFailed(errorText(e))
     } finally {
       setBusy(null)
     }

@@ -28,6 +28,7 @@ import {
   acpPatchCustomAgent,
   type CustomAgentInfo,
 } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 
 const MCP_SWITCH_ID = "custom-agent-mcp-supported"
 
@@ -75,7 +76,7 @@ export function CustomAgentMcpToggle({
         await acpPatchCustomAgent(info.registryId, { supportsMcp: next })
       } catch (err) {
         if (mountedRef.current) setInfo({ ...info, supportsMcp: !next })
-        toast.error(err instanceof Error ? err.message : String(err))
+        toast.error(toErrorMessage(err))
       } finally {
         if (mountedRef.current) setSaving(false)
       }

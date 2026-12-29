@@ -37,6 +37,7 @@ import {
   type ProviderModelsInput,
 } from "@/hooks/use-provider-models"
 import { loadDeepSeekModelCatalog, updateDeepSeekModelCatalog } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 import type {
   DeepSeekCatalogModel,
   DeepSeekModelCatalog,
@@ -422,11 +423,7 @@ export function DeepSeekModelListEditor({
       toast.success(t("toastSaved"))
     } catch (error) {
       console.error("[DeepSeek] save model catalog failed", error)
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : t("toastSaveFailed")
-      )
+      toast.error(toErrorMessage(error) || t("toastSaveFailed"))
     } finally {
       setSaving(false)
     }
@@ -441,11 +438,7 @@ export function DeepSeekModelListEditor({
       toast.success(t("toastRestored"))
     } catch (error) {
       console.error("[DeepSeek] restore model catalog failed", error)
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : t("toastSaveFailed")
-      )
+      toast.error(toErrorMessage(error) || t("toastSaveFailed"))
     } finally {
       setSaving(false)
     }

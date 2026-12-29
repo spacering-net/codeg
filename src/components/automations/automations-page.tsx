@@ -101,6 +101,7 @@ import {
   automationUpdate,
 } from "@/lib/api"
 import { CONVERSATION_STOP_CHANGED_EVENT } from "@/lib/api/sources"
+import { toErrorMessage } from "@/lib/app-error"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import { resetClock } from "@/lib/usage-limits/format"
 import { useNow } from "@/lib/usage-limits/use-now"
@@ -399,7 +400,7 @@ export function AutomationsPage() {
         await fn()
         await refetch()
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : String(e))
+        toast.error(toErrorMessage(e))
       }
     },
     [refetch]
@@ -1103,7 +1104,7 @@ export function AutomationDetail({
       await fn()
       await refetch()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(toErrorMessage(e))
     } finally {
       setBusy(false)
     }
@@ -1376,7 +1377,7 @@ function RunHistory({
       await load()
       await onChanged()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      toast.error(toErrorMessage(e))
     }
   }
 

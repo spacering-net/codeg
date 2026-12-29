@@ -108,6 +108,22 @@ describe("OpenCodeConnectDialog — editing a provider", () => {
     })
   })
 
+  it("shows why a provider could not be saved", async () => {
+    const user = userEvent.setup()
+    // What a command rejects with in a browser: its answer, not an `Error`.
+    const onConnect = vi.fn(() =>
+      Promise.reject({
+        code: "task_execution_failed",
+        message: "Failed to connect provider",
+        detail: "OpenCode refused the key",
+      })
+    )
+    render(<EditDialog onConnect={onConnect} />)
+    await user.type(screen.getByPlaceholderText("sk-..."), "sk-new")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    expect(await screen.findByText("OpenCode refused the key")).toBeVisible()
+  })
+
   it("asks before a typed key is lost", async () => {
     const user = userEvent.setup()
     const onOpenChange = vi.fn()

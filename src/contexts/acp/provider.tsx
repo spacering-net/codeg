@@ -852,7 +852,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           level: "error",
           key,
           title: t("cursorTrust.failed", { path }),
-          description: err instanceof Error ? err.message : String(err),
+          description: toErrorMessage(err),
         })
         return
       }

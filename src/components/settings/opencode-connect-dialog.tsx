@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { Badge } from "@/components/ui/badge"
+import { toErrorMessage } from "@/lib/app-error"
 import { cn } from "@/lib/utils"
 import { useLeave } from "@/components/settings/agents/page/confirm-dialog"
 import { FetchedModelPicker } from "@/components/settings/provider-models"
@@ -234,7 +235,7 @@ export function OpenCodeConnectDialog({
       reset()
       onOpenChange(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(toErrorMessage(err))
     } finally {
       setSubmitting(false)
     }
@@ -597,7 +598,7 @@ export function OpenCodeCustomProviderDialog({
       reset()
       onOpenChange(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(toErrorMessage(err))
     } finally {
       setSubmitting(false)
     }

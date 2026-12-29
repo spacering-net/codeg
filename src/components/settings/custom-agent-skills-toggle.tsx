@@ -29,6 +29,7 @@ import {
   acpPatchCustomAgent,
   type CustomAgentInfo,
 } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 
 const SHARED_STORE_SWITCH_ID = "custom-agent-skills-shared-store"
 const SKILLS_DIR_INPUT_ID = "custom-agent-skills-dir"
@@ -89,7 +90,7 @@ export function CustomAgentSkillsToggle({
         if (mountedRef.current) {
           setInfo({ ...info, skillsSharedStore: !next })
         }
-        toast.error(err instanceof Error ? err.message : String(err))
+        toast.error(toErrorMessage(err))
       } finally {
         if (mountedRef.current) setSaving(false)
       }
@@ -113,7 +114,7 @@ export function CustomAgentSkillsToggle({
       }
     } catch (err) {
       // Keep the draft as typed so the user can correct it in place.
-      toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(toErrorMessage(err))
     } finally {
       if (mountedRef.current) setSaving(false)
     }

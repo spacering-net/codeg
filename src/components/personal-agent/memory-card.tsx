@@ -26,6 +26,7 @@ import type { MemoryFileChange } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
+import { useMatterError } from "./matter-text"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import {
@@ -124,6 +125,7 @@ export function MemoryCard({ item }: { item: NoticeItem }) {
   const t = useTranslations("PersonalAgent.memory")
   const tt = useTranslations("PersonalAgent.tidy")
   const tn = useTranslations("PersonalAgent.notice")
+  const errorText = useMatterError()
   const { readOnly } = usePageScope()
   const botId = useBotId()
   const openBotPage = usePersonalAgentUi((s) => s.openBotPage)
@@ -154,7 +156,7 @@ export function MemoryCard({ item }: { item: NoticeItem }) {
     try {
       await personalAgentNoticeAct(id, action, botId)
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      setFailed(errorText(e))
     } finally {
       setBusy(false)
     }

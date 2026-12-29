@@ -2224,12 +2224,7 @@ export const ConversationTabView = memo(function ConversationTabView({
             err instanceof TurnBusyError
               ? t("forkSessionBusy")
               : t("forkSessionFailed", {
-                  error:
-                    err instanceof Error
-                      ? err.message
-                      : typeof err === "object" && err !== null
-                        ? JSON.stringify(err)
-                        : String(err),
+                  error: toErrorMessage(err),
                 }),
         })
       }
@@ -2493,7 +2488,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           level: "error",
           key: `async-task-stop:${connectionId}:${taskId}`,
           title: tAsyncTasks("stopFailed", {
-            error: err instanceof Error ? err.message : String(err),
+            error: toErrorMessage(err),
           }),
         })
         return false
