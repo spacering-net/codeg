@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import {
+  Activity,
   Children,
   forwardRef,
   useImperativeHandle,
@@ -916,6 +917,33 @@ describe("MessageNavList", () => {
       expect(
         within(screen.getByTestId("virtual-list")).getByText("first message")
       ).toBeInTheDocument()
+    })
+
+    it("restores the navigator offset when returning to a child row in a long list", () => {
+      const area = scrollArea(60)
+      const tree = (viewport: HTMLElement, hidden: boolean, loaded = true) => (
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <Activity mode={hidden ? "hidden" : "visible"}>
+            <MessageNavScrollContext.Provider value={viewport}>
+              <MessageNavList
+                entries={loaded ? entries : []}
+                onSelect={vi.fn()}
+              />
+            </MessageNavScrollContext.Provider>
+          </Activity>
+        </NextIntlClientProvider>
+      )
+      const view = render(tree(area, false))
+      scrollTo(area, 42)
+      view.rerender(tree(area, true))
+      const replacement = scrollArea(60)
+      view.rerender(tree(replacement, false, false))
+      expect(replacement.scrollTo).not.toHaveBeenCalled()
+      view.rerender(tree(replacement, false))
+      expect(replacement.scrollTo).toHaveBeenCalledExactlyOnceWith({
+        top: 42,
+        behavior: "instant",
+      })
     })
 
     it("offers a way back to the current message while it is out of view", async () => {

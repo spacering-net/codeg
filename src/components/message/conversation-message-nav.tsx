@@ -169,6 +169,21 @@ export const MessageNavList = memo(function MessageNavList({
   const [view, setView] = useSessionDetailsDiffView()
   const scrollElement = useContext(MessageNavScrollContext)
 
+  // Activity keeps the expanded message but tears down the scroll area
+  // while its child is open. Restore the offset once both the replacement
+  // viewport and the on-demand rows are back.
+  const savedOffset = useRef<number | null>(null)
+  const hasRows = entries.length > 0
+  useLayoutEffect(() => {
+    if (!scrollElement || !hasRows) return
+    if (savedOffset.current != null) {
+      scrollElement.scrollTo({ top: savedOffset.current, behavior: "instant" })
+    }
+    return () => {
+      savedOffset.current = scrollElement.scrollTop
+    }
+  }, [scrollElement, hasRows])
+
   // The message showing its sub-agents and files: the one last clicked, or —
   // until one is — the latest. `{ turnId: null }` is "closed by hand".
   const [chosen, setChosen] = useState<{ turnId: string | null } | null>(null)
