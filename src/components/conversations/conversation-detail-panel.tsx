@@ -4009,7 +4009,7 @@ export function ConversationDetailPanel() {
   const tileTabRefs = useRef<Map<string, HTMLDivElement | null>>(new Map())
   const groupContainerRef = useRef<HTMLDivElement | null>(null)
   // The panel's context menu wraps the transcript, so a touch long-press that
-  // selects text would also open it — modal, over the selection's copy bubble.
+  // selects text would also open it — modal, over the system's own bubble.
   const panelMenu = useTouchSelectionMenuGuard(groupContainerRef)
 
   // Scroll each TILED group's selected tab into view when the selection (or
@@ -4308,7 +4308,7 @@ export function ConversationDetailPanel() {
             <div
               ref={groupContainerRef}
               className="relative min-h-0 flex-1 overflow-hidden"
-              onPointerDownCapture={panelMenu.onPointerDownCapture}
+              {...panelMenu.triggerProps}
             >
               {/* Flat sibling shells keyed by stable group id + divider
                   overlays — stable across every split/tile flip, otherwise

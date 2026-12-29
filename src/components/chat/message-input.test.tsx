@@ -3362,6 +3362,24 @@ describe("MessageInput right-click token selection", () => {
     expect(shape()).toBe("line")
   })
 
+  it("leaves a finger's long press to the system", async () => {
+    const editor = await mountWithEditor()
+    seed(editor, "ping adam@example.com today", 8)
+    const at = { clientX: 40, clientY: 12 }
+
+    firePointer(editingSurface(), "pointerdown", "touch")
+    // Not prevented, or Android would leave its own bubble out; and what is
+    // selected stays as the system has it.
+    expect(fireEvent.contextMenu(editingSurface(), at)).toBe(true)
+    expect(screen.queryByRole("menuitem", { name: "Select all" })).toBeNull()
+    expect(selectedText(editor)).toBe("")
+
+    firePointer(editingSurface(), "pointerdown", "mouse")
+    expect(fireEvent.contextMenu(editingSurface(), at)).toBe(false)
+    await screen.findByRole("menuitem", { name: "Select all" })
+    expect(selectedText(editor)).toBe("adam@example.com")
+  })
+
   it("selects the address under the pointer and offers to write to it", async () => {
     const editor = await mountWithEditor()
     seed(editor, "ping adam@example.com today", 8)

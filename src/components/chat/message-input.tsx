@@ -101,6 +101,7 @@ import {
 } from "@/lib/session-settings"
 import { useAgentSkills } from "@/hooks/use-agent-skills"
 import { isPrimaryPointerCoarse } from "@/hooks/use-is-coarse-pointer"
+import { useTouchMenuGuard } from "@/hooks/use-touch-selection-menu-guard"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
 import {
   clearMessageInputDraftV2,
@@ -371,6 +372,10 @@ interface MessageInputProps {
 
 /** What every agent takes. */
 const PLAIN_BLOCKS: PromptInputBlock["type"][] = ["text", "resource_link"]
+
+/** In the box a finger's long press is always the system's
+ *  (`useTouchMenuGuard`). */
+const always = () => true
 
 /** The notice for a send held while the agent is still responding (see
  *  `handleSend`), under one id: pressing Enter into the hold again updates the
@@ -1795,9 +1800,11 @@ export function MessageInput({
   // open: radix's on the way back up, and the native one (which takes over
   // wherever the custom menu is disabled) right after. Clicks on the chrome
   // around the editor — the action bar, the padding — are left alone; there is
-  // no text under those to mean anything.
+  // no text under those to mean anything. A finger's is the system's to answer
+  // (`touchMenu` stopped it), selection included.
   const handleComposerContextMenu = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
+      if (event.isPropagationStopped()) return
       const editor = editorRef.current?.getEditor()
       const target = event.target
       const overText =
@@ -1832,6 +1839,9 @@ export function MessageInput({
     },
     [menuShortcuts]
   )
+  // To a finger the box is a text field like any other: the system's bubble has
+  // Cut, Copy and Paste, and the "+" has the quick messages.
+  const touchMenu = useTouchMenuGuard(always, handleContextMenuOpenChange)
 
   // Plain-text ("paste without formatting") paste, shared by the custom
   // right-click menu item and the Ctrl/⌘+Shift+V shortcut. Reads only the
@@ -2861,14 +2871,22 @@ export function MessageInput({
             "ring-1 ring-primary/40"
         )}
       >
-        <ContextMenu onOpenChange={handleContextMenuOpenChange}>
+        <ContextMenu
+          open={touchMenu.open}
+          onOpenChange={touchMenu.onOpenChange}
+        >
           {/* Disabled in non-secure web (no async clipboard read) so the native
               context menu — whose Paste still works over the editor text — is
               not suppressed. Desktop/secure-web get the full custom menu. */}
           <ContextMenuTrigger asChild disabled={!clipboardReadSupported}>
             <div
               {...chromeFocus}
-              onContextMenuCapture={handleComposerContextMenu}
+              onPointerDownCapture={touchMenu.triggerProps.onPointerDownCapture}
+              onKeyDownCapture={touchMenu.triggerProps.onKeyDownCapture}
+              onContextMenuCapture={(event) => {
+                touchMenu.triggerProps.onContextMenuCapture(event)
+                handleComposerContextMenu(event)
+              }}
               className={cn(
                 // `codeg-composer-chrome` paints the text I-beam across the box's
                 // blank areas (padding, the dead space below a short message, the
