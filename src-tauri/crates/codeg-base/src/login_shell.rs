@@ -109,14 +109,44 @@ pub fn vars() -> &'static BTreeMap<String, String> {
     VARS.get().unwrap_or(&NONE)
 }
 
+/// Windows has no login shell.
+#[cfg(not(unix))]
+pub fn path() -> Option<String> {
+    None
+}
+
+/// The login shell's `PATH` as it is now: what the user installed since the
+/// start may have added to it. Waits for the shell at most five seconds.
+/// `None` without an answer.
+#[cfg(unix)]
+pub fn path() -> Option<String> {
+    let command = crate::process::std_command(shell());
+    match unix::ask_by(command, &[PATH], dirs::home_dir().as_deref(), unix::LIMIT) {
+        Ok(mut found) => found.remove(PATH).filter(|path| !path.is_empty()),
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::login_shell",
+                "[PATH] reading the login shell's PATH failed: {error}"
+            );
+            None
+        }
+    }
+}
+
+/// The user's shell.
+#[cfg(unix)]
+fn shell() -> std::ffi::OsString {
+    std::env::var_os("SHELL")
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| unix::DEFAULT_SHELL.into())
+}
+
 #[cfg(not(unix))]
 fn start(_set_path: bool, _more: &[String]) {}
 
 #[cfg(unix)]
 fn start(set_path: bool, more: &[String]) {
-    let shell = std::env::var_os("SHELL")
-        .filter(|shell| !shell.is_empty())
-        .unwrap_or_else(|| unix::DEFAULT_SHELL.into());
+    let shell = shell();
     let mut names = vec![PATH];
     names.extend_from_slice(NAMES);
     names.extend(
@@ -211,12 +241,22 @@ mod unix {
         home: Option<&Path>,
         limit: Duration,
     ) -> Result<BTreeMap<String, String>, ShellError> {
+        ask_by(Command::new(shell), names, home, limit)
+    }
+
+    /// [`ask`], the shell started by `command`.
+    pub(super) fn ask_by(
+        mut command: Command,
+        names: &[&str],
+        home: Option<&Path>,
+        limit: Duration,
+    ) -> Result<BTreeMap<String, String>, ShellError> {
         let deadline = Instant::now() + limit;
         let mark = mark();
         let end = format!("{mark}{mark}");
-        let mut command = Command::new(shell);
+        let flags = flags(command.get_program());
         command
-            .args([flags(shell), script(names, &mark).as_str()])
+            .args([flags, script(names, &mark).as_str()])
             // Oh My Zsh would ask whether to update, and wait.
             .env("DISABLE_AUTO_UPDATE", "true")
             .stdin(Stdio::null())
@@ -424,6 +464,32 @@ mod unix {
             let found = ask(shell.as_os_str(), &["CG_KEY"], Some(dir.path()), TIME).unwrap();
             assert_eq!(found, map(&[("CG_KEY", "right")]));
             assert!(started.elapsed() < TIME);
+        }
+
+        /// In the group of whoever started it, an interactive shell that isn't
+        /// the terminal's foreground job would have the system stop them all.
+        #[test]
+        fn the_shell_has_a_session_of_its_own() {
+            let dir = tempfile::tempdir().unwrap();
+            let shell = shell(
+                dir.path(),
+                "zsh",
+                "export CG_SELF=$$\n\
+                 export CG_GROUP=$(ps -o pgid= -p $$ | tr -d ' ')",
+            );
+            let names = ["CG_SELF", "CG_GROUP"];
+            let found = ask(shell.as_os_str(), &names, Some(dir.path()), TIME).unwrap();
+            assert!(!found["CG_SELF"].is_empty());
+            assert_eq!(found["CG_GROUP"], found["CG_SELF"]);
+        }
+
+        #[test]
+        fn the_path_is_the_one_the_profile_leaves() {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = "echo PATH=/wrong\nexport PATH=/cg/one:/usr/bin:/bin";
+            let shell = shell(dir.path(), "bash", profile);
+            let path = temp_env::with_var("SHELL", Some(&shell), super::super::path);
+            assert_eq!(path.as_deref(), Some("/cg/one:/usr/bin:/bin"));
         }
 
         #[test]

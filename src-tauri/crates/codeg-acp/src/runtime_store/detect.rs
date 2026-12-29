@@ -3,10 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-#[cfg(not(windows))]
-use std::process::Stdio;
-#[cfg(not(windows))]
-use std::time::Duration;
 
 use codeg_protocol::agent::{BinaryOrigin, BinarySource};
 use serde::{Deserialize, Serialize};
@@ -19,12 +15,6 @@ use super::store::{is_executable_file, RuntimeStore};
 use super::version::{probe_version, VersionProbe};
 use crate::agents::catalog::Version;
 
-/// How long the login shell may take to print its PATH.
-#[cfg(not(windows))]
-const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
-/// The sentinel the login shell prints its PATH after.
-#[cfg(any(not(windows), test))]
-const PATH_SENTINEL: &str = "CODEG_PATH=";
 /// On Windows, the extensions a command is looked up with, preferred first.
 const WINDOWS_EXTENSIONS: &[&str] = &["exe", "cmd", "bat", "com"];
 /// The variables detection reads besides [`Cli::path_vars`].
@@ -773,7 +763,7 @@ pub async fn login_shell_path() -> Vec<PathBuf> {
     // Held over the capture: whoever comes meanwhile shares it.
     let mut path = LOGIN_SHELL_PATH.lock().await;
     if path.is_none() {
-        *path = Some(capture_login_shell_path().await);
+        *path = Some(ask_login_shell_path().await.unwrap_or_default());
     }
     path.clone().unwrap_or_default()
 }
@@ -783,54 +773,16 @@ pub async fn forget_login_shell_path() {
     *LOGIN_SHELL_PATH.lock().await = None;
 }
 
-/// The login shell's PATH: `$SHELL -lic` prints it after a sentinel, within
-/// 5 s. Empty on Windows (its PATH comes from the registry, which the
-/// process already has) or when the shell doesn't answer.
-async fn capture_login_shell_path() -> Vec<PathBuf> {
-    #[cfg(windows)]
-    {
-        Vec::new()
-    }
-    #[cfg(not(windows))]
-    {
-        let Some(shell) = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()) else {
-            return Vec::new();
-        };
-        let mut command = crate::process::tokio_command(&shell);
-        command
-            .arg("-lic")
-            .arg(format!("printf '{PATH_SENTINEL}%s\\n' \"$PATH\""))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let Ok(child) = command.spawn() else {
-            return Vec::new();
-        };
-        match tokio::time::timeout(LOGIN_SHELL_TIMEOUT, child.wait_with_output()).await {
-            Ok(Ok(output)) => parse_login_shell_path(&String::from_utf8_lossy(&output.stdout)),
-            _ => {
-                tracing::debug!(
-                    target: "codeg_lib::runtime_store::detect",
-                    "the login shell did not print its PATH"
-                );
-                Vec::new()
-            }
-        }
-    }
-}
-
-/// The folders after the last sentinel line (rc files may print before it).
-#[cfg(any(not(windows), test))]
-pub(crate) fn parse_login_shell_path(stdout: &str) -> Vec<PathBuf> {
-    stdout
-        .lines()
-        .rev()
-        .find_map(|line| line.trim_end().strip_prefix(PATH_SENTINEL))
-        .map(|path| {
-            path.split(':')
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default()
+/// The folders of the login shell's PATH as it is now
+/// ([`codeg_base::login_shell::path`]); `None` when the shell doesn't answer,
+/// and on Windows.
+pub(crate) async fn ask_login_shell_path() -> Option<Vec<PathBuf>> {
+    let path = tokio::task::spawn_blocking(codeg_base::login_shell::path)
+        .await
+        .ok()??;
+    Some(
+        std::env::split_paths(&path)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .collect(),
+    )
 }

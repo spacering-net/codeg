@@ -122,9 +122,9 @@ pub(super) struct TerminalProbe {
     /// Dirs in the login-shell PATH that are ABSENT from the app PATH — the
     /// smoking gun for a GUI PATH gap.
     pub(super) extra_dirs: Vec<String>,
-    /// `command -v <cmd>` result in the login shell.
+    /// Where the command is on the login shell's PATH.
     pub(super) cmd_resolved: Option<String>,
-    /// Why the probe didn't run (Windows / no `$SHELL` / timeout).
+    /// Why the probe didn't run (Windows / no answer).
     pub(super) note: Option<String>,
 }
 
@@ -206,47 +206,28 @@ pub(super) fn node_meets_requirement(current: &str, required: &str) -> Option<bo
 /// robust login-shell probe is out of scope for v1).
 #[cfg(not(windows))]
 pub(super) async fn diag_terminal_probe(cmd: &str, app_path: &[String]) -> TerminalProbe {
-    let mut probe = TerminalProbe::default();
-    let shell = match std::env::var("SHELL") {
-        Ok(s) if !s.trim().is_empty() => s,
-        _ => {
-            probe.note = Some("$SHELL not set".to_string());
-            return probe;
-        }
+    let Some(dirs) = crate::runtime_store::ask_login_shell_path().await else {
+        return TerminalProbe {
+            note: Some("login shell probe timed out or failed".to_string()),
+            ..Default::default()
+        };
     };
-    // `cmd` is a static registry command name — no shell metacharacters.
-    let script =
-        format!("printf 'CODEG_PATH=%s\\n' \"$PATH\"; command -v {cmd} 2>/dev/null || true");
-    let mut c = crate::process::tokio_command(&shell);
-    c.arg("-lic").arg(&script).kill_on_drop(true);
-    let out = match tokio::time::timeout(DIAG_PROBE_TIMEOUT, c.output()).await {
-        Ok(Ok(o)) => o,
-        _ => {
-            probe.note = Some("login shell probe timed out or failed".to_string());
-            return probe;
-        }
-    };
-    probe.ran = true;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut term_path: Option<String> = None;
-    for line in stdout.lines() {
-        if let Some(p) = line.strip_prefix("CODEG_PATH=") {
-            term_path = Some(p.to_string());
-        } else if line.starts_with('/') && probe.cmd_resolved.is_none() {
-            probe.cmd_resolved = Some(line.trim().to_string());
-        }
+    let cmd_resolved = std::env::join_paths(&dirs)
+        .ok()
+        .and_then(|path| which::which_in(cmd, Some(path), "/").ok())
+        .map(|path| path.to_string_lossy().into_owned());
+    let app_set: std::collections::HashSet<&str> = app_path.iter().map(String::as_str).collect();
+    let mut seen = std::collections::HashSet::new();
+    TerminalProbe {
+        ran: true,
+        cmd_resolved,
+        extra_dirs: dirs
+            .iter()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .filter(|dir| !app_set.contains(dir.as_str()) && seen.insert(dir.clone()))
+            .collect(),
+        ..Default::default()
     }
-    if let Some(tp) = term_path {
-        let app_set: std::collections::HashSet<&str> = app_path.iter().map(String::as_str).collect();
-        let mut seen = std::collections::HashSet::new();
-        probe.extra_dirs = tp
-            .split(':')
-            .filter(|d| !d.is_empty() && !app_set.contains(*d))
-            .filter(|d| seen.insert(d.to_string()))
-            .map(String::from)
-            .collect();
-    }
-    probe
 }
 
 #[cfg(windows)]

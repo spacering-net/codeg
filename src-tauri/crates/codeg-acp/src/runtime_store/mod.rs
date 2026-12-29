@@ -194,6 +194,8 @@ mod version;
 mod tests;
 
 pub use cli::{CatalogCompat, Cli, CompatPolicy, SourceSetting};
+#[cfg(not(windows))]
+pub(crate) use detect::ask_login_shell_path;
 pub use detect::{
     detect, forget_login_shell_path, login_shell_path, AgentDiagnostics, CliCandidate, CliOrigin,
     CliVerdict, DetectRequest, Detection, HostEnv, Resolved,

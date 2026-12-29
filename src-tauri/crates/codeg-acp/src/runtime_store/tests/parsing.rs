@@ -10,7 +10,6 @@ use serde_json::json;
 
 use super::*;
 use crate::models::agent::AgentType;
-use crate::runtime_store::detect::parse_login_shell_path;
 use crate::runtime_store::install::{decide_upgrade, UpgradeFacts};
 use crate::runtime_store::shim::{
     cmd_shim_target, codex_js_package_root, is_codex_desktop_app, is_cwd_sensitive,
@@ -439,16 +438,6 @@ fn platform_names() {
         assert_eq!(platform.opencode_asset(avx2), asset);
     }
     assert_eq!(windows.exe("codex"), "codex.exe");
-}
-
-#[test]
-fn login_shell_path_is_read_after_the_sentinel() {
-    let stdout = "welcome!\nCODEG_PATH=/early\nmore\nCODEG_PATH=/a:/b::/c\n";
-    assert_eq!(
-        parse_login_shell_path(stdout),
-        vec![PathBuf::from("/a"), PathBuf::from("/b"), PathBuf::from("/c")]
-    );
-    assert!(parse_login_shell_path("no sentinel").is_empty());
 }
 
 fn facts<'a>(
