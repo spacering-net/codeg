@@ -704,6 +704,11 @@ pub(super) async fn key_left_in_shell(kind: AgentType, env: &EffectiveEnv) -> Op
     };
     if let Some(form) = catalog::own_key(kind) {
         let key = left(&form.env)?;
+        // One for an address that the source can't be given is none here.
+        let (url, _, _) = agent_env_keys(kind);
+        if left(url).is_some() && !form.extra.iter().any(|name| name == url) {
+            return None;
+        }
         let base_url = vendors_key_address(kind, left);
         let names = std::iter::once(&form.env).chain(&form.extra);
         return Some(ShellKey {
@@ -3248,6 +3253,19 @@ pub(super) mod tests {
             .unwrap();
         look_again().await.unwrap();
         assert!(own_row(&db, DEEPSEEK).await.is_some());
+    }
+
+    /// A key's source of Cursor has no address: a key for another one would go to
+    /// Cursor.
+    #[tokio::test]
+    async fn a_key_whose_address_would_be_lost_isnt_offered() {
+        let home = Home::with(&[]);
+        let env = home.env_with(&[], &[]);
+        let address = ("CURSOR_API_BASE_URL", "https://cursor.example");
+        let shell = [("CURSOR_API_KEY", "key-1"), address];
+        let is_offered = || async { key_left_in_shell(AgentType::Cursor, &env).await.is_some() };
+        assert!(with_shell(&shell[..1], is_offered()).await);
+        assert!(!with_shell(&shell, is_offered()).await);
     }
 
     /// What a launch runs on and what is said of it are the same, whatever the
