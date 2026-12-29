@@ -16,6 +16,7 @@ use crate::commands::token_usage::facts_from_turns;
 use crate::db::entities::conversation;
 use crate::db::error::DbError;
 use crate::db::service::conversation_service::ReadFrom;
+use crate::db::service::token_usage_service::TimeSpan;
 use crate::db::service::{
     agent_setting_service, conversation_service, folder_service, tool_approval_service,
 };
@@ -592,6 +593,8 @@ pub struct ReadConversation {
     /// What the current session was read from, for a write of what it told;
     /// `None` when it couldn't be read.
     pub current: Option<ReadFrom>,
+    /// When the conversation was in the segments that couldn't be read.
+    pub unread: Vec<TimeSpan>,
 }
 
 /// Core logic for loading a folder conversation with full OpenClaw fallback.
@@ -655,7 +658,7 @@ pub async fn conversation_detail(
         title,
         model: parsed_model,
         transcript_watermark,
-        incomplete,
+        unread,
     } = tokio::task::spawn_blocking(move || read_segments(segments, &fallback))
         .await
         .map_err(|e| {
@@ -725,11 +728,12 @@ pub async fn conversation_detail(
             user_turns_before_offset: None,
             prefix_hash: None,
             uncovered_prefix_max_ts: None,
-            incomplete,
+            incomplete: !unread.is_empty(),
         },
         title,
         agents,
         current,
+        unread,
     })
 }
 
@@ -750,8 +754,8 @@ struct SegmentsRead {
     title: Option<String>,
     model: Option<String>,
     transcript_watermark: Option<u64>,
-    /// A segment could not be read.
-    incomplete: bool,
+    /// When the segments that couldn't be read were the current one.
+    unread: Vec<TimeSpan>,
 }
 
 /// Blocking: it parses every segment's session.
@@ -763,7 +767,7 @@ fn read_segments(
     let mut reader = SegmentReader::default();
     let joined = segments.len() > 1;
     let mut used_turns: HashSet<String> = HashSet::new();
-    for segment in &segments {
+    for (index, segment) in segments.iter().enumerate() {
         if segment.external_id.is_none() {
             continue;
         }
@@ -775,7 +779,10 @@ fn read_segments(
             .collect();
         let read = read_segment(&mut reader, segment, &on_session, joined, fallback)?;
         let Some((mut detail, resolved)) = read else {
-            out.incomplete = true;
+            out.unread.push(TimeSpan {
+                from: segment.opened_at,
+                until: segments.get(index + 1).and_then(|next| next.opened_at),
+            });
             continue;
         };
         if joined {

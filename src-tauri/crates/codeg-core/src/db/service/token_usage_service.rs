@@ -17,8 +17,8 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, Func};
 use sea_orm::ExprTrait;
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, JoinType, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, RelationTrait, Set, TransactionTrait,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, FromQueryResult, JoinType,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, RelationTrait, Set, TransactionTrait,
 };
 
 use crate::db::entities::{conversation, folder, token_usage_sync, token_usage_turn};
@@ -28,6 +28,14 @@ use crate::db::error::DbError;
 /// parameters — comfortably under SQLite's per-statement variable limit on
 /// every version we support.
 const INSERT_CHUNK: usize = 200;
+
+/// A stretch of time; an end that is `None` is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimeSpan {
+    pub from: Option<DateTime<Utc>>,
+    /// Not in it any more.
+    pub until: Option<DateTime<Utc>>,
+}
 
 /// One turn's usage, ready to persist. The service assigns nothing itself —
 /// the caller (which owns the parser) fills every field.
@@ -354,15 +362,39 @@ pub async fn replace_conversation_facts(
     source_updated_at: DateTime<Utc>,
     facts: &[UsageFact],
 ) -> Result<(u32, i64), DbError> {
+    replace_facts_outside(conn, conversation_id, source_updated_at, facts, &[]).await
+}
+
+/// [`replace_conversation_facts`] for a conversation that can't be read whole:
+/// the rows of the `unread` times stay as they were counted, and `facts` take the
+/// place of the others.
+pub async fn replace_facts_outside(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    source_updated_at: DateTime<Utc>,
+    facts: &[UsageFact],
+    unread: &[TimeSpan],
+) -> Result<(u32, i64), DbError> {
     let now = Utc::now();
     let total_tokens: i64 = facts.iter().map(|f| f.total_tokens()).sum();
     let turn_count = facts.len() as u32;
 
     let txn = conn.begin().await?;
 
-    token_usage_turn::Entity::delete_many()
+    let mut replaced = token_usage_turn::Entity::delete_many()
+        .filter(token_usage_turn::Column::ConversationId.eq(conversation_id));
+    for span in unread {
+        let before = span.from.map(|from| token_usage_turn::Column::OccurredAt.lt(from));
+        let after = span.until.map(|until| token_usage_turn::Column::OccurredAt.gte(until));
+        replaced = replaced.filter(Condition::any().add_option(before).add_option(after));
+    }
+    replaced.exec(&txn).await?;
+    let kept: Vec<i64> = token_usage_turn::Entity::find()
+        .select_only()
+        .column(token_usage_turn::Column::TotalTokens)
         .filter(token_usage_turn::Column::ConversationId.eq(conversation_id))
-        .exec(&txn)
+        .into_tuple()
+        .all(&txn)
         .await?;
     let current_agent: Option<String> = conversation::Entity::find_by_id(conversation_id)
         .select_only()
@@ -400,8 +432,8 @@ pub async fn replace_conversation_facts(
     let stamp = token_usage_sync::ActiveModel {
         conversation_id: Set(conversation_id),
         source_updated_at: Set(source_updated_at),
-        turn_count: Set(turn_count as i32),
-        total_tokens: Set(total_tokens),
+        turn_count: Set(kept.len() as i32 + turn_count as i32),
+        total_tokens: Set(kept.iter().sum::<i64>() + total_tokens),
         synced_at: Set(now),
     };
     token_usage_sync::Entity::insert(stamp)
@@ -921,6 +953,57 @@ mod tests {
             .await
             .expect("fetch");
         assert_eq!(rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn what_was_counted_where_nothing_can_be_read_stays_and_the_rest_is_replaced() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/tu-unread").await;
+        let conv = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let read_at = at("2026-08-01T15:00:00Z");
+        let whole = [
+            fact("t1", "2026-08-01T10:00:00Z", 100, 0),
+            fact("t2", "2026-08-01T11:00:00Z", 200, 0),
+            fact("t3", "2026-08-01T12:00:00Z", 300, 0),
+            fact("t4", "2026-08-01T13:00:00Z", 400, 0),
+        ];
+        replace_conversation_facts(&db.conn, conv, read_at, &whole)
+            .await
+            .expect("the whole of it");
+
+        // Two of its sessions are gone: the first, and the one from 12 to 13. The
+        // turn at 11 reads otherwise now, the last one grew, and another followed.
+        // The turns of a session are numbered from the start again.
+        let unread = [
+            TimeSpan {
+                from: None,
+                until: Some(at("2026-08-01T10:30:00Z")),
+            },
+            TimeSpan {
+                from: Some(at("2026-08-01T12:00:00Z")),
+                until: Some(at("2026-08-01T13:00:00Z")),
+            },
+        ];
+        let left = [
+            fact("t1", "2026-08-01T11:00:00Z", 201, 0),
+            fact("t2", "2026-08-01T13:00:00Z", 450, 0),
+            fact("t3", "2026-08-01T14:00:00Z", 7, 0),
+        ];
+        for _ in 0..2 {
+            let written = replace_facts_outside(&db.conn, conv, read_at, &left, &unread)
+                .await
+                .expect("what is left of it");
+            assert_eq!(written, (3, 658));
+
+            let mut rows = fetch_facts(&db.conn, &FactQuery::default(), 1000)
+                .await
+                .expect("fetch");
+            rows.sort_by_key(|row| row.occurred_at);
+            let tokens: Vec<i64> = rows.iter().map(|row| row.total_tokens).collect();
+            assert_eq!(tokens, [100, 201, 300, 450, 7]);
+            let candidate = list_sync_candidates(&db.conn).await.expect("c")[0].clone();
+            assert_eq!(candidate.synced_turn_count, Some(5));
+        }
     }
 
     #[tokio::test]

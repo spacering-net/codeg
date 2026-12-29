@@ -1036,11 +1036,10 @@ pub async fn token_usage_status_core(
 
 // ─── Sync ───────────────────────────────────────────────────────────────
 
-/// True when a parse came back empty, or without one of the conversation's
-/// sessions (`incomplete`), for a conversation that previously had recorded
-/// usage — the signature of an unreadable source rather than a real drop.
-/// Never judged by how much came back: a lost session that was expensive and
-/// a few cheap turns since read as more turns and fewer tokens.
+/// True when a parse came back empty for a conversation that previously had
+/// recorded usage — the signature of an unreadable source rather than a real
+/// drop. One that came back without some of its sessions
+/// (`ReadConversation::unread`) is written: only their own rows are left alone.
 ///
 /// Empty is `turns.is_empty()`, not `facts.is_empty()`: a conversation whose
 /// turns parsed fine but genuinely carry no token counts (Cursor) must still be
@@ -1049,7 +1048,8 @@ fn parse_lost_a_readable_source(
     detail: &DbConversationDetail,
     candidate: &usage_service::SyncCandidate,
 ) -> bool {
-    (detail.incomplete || (detail.turns.is_empty() && detail.session_stats.is_none()))
+    detail.turns.is_empty()
+        && detail.session_stats.is_none()
         && candidate.synced_turn_count.unwrap_or(0) > 0
 }
 
@@ -1197,11 +1197,12 @@ pub async fn token_usage_sync_core(
             }
             Ok(read) => {
                 let facts = facts_from_detail(&read.detail, &read.agents, candidate.updated_at);
-                match usage_service::replace_conversation_facts(
+                match usage_service::replace_facts_outside(
                     conn,
                     candidate.id,
                     candidate.updated_at,
                     &facts,
+                    &read.unread,
                 )
                 .await
                 {
@@ -1638,27 +1639,24 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_segment_keeps_recorded_usage() {
-        // The session before an account move is gone, and the ones since have
-        // more turns that cost less: neither count gives the loss away.
-        let cheap = (0..20)
-            .map(|n| {
-                turn(
-                    &format!("turn-{n}"),
-                    Some(usage(1, 1, 0, 0)),
-                    "2026-08-01T10:00:00Z",
-                )
-            })
-            .collect();
-        let whole = detail(cheap, None);
-        assert!(!parse_lost_a_readable_source(&whole, &candidate(Some(3))));
+    fn a_conversation_that_lost_one_of_its_sessions_is_still_counted() {
+        // What it spends from now on is in the sessions that can be read.
         let partial = DbConversationDetail {
             incomplete: true,
-            ..whole
+            ..detail(
+                vec![turn("a", Some(usage(1, 1, 0, 0)), "2026-08-01T10:00:00Z")],
+                None,
+            )
         };
-        assert!(parse_lost_a_readable_source(&partial, &candidate(Some(3))));
-        // Nothing recorded yet: what can be read is better than nothing.
-        assert!(!parse_lost_a_readable_source(&partial, &candidate(None)));
+        assert!(!parse_lost_a_readable_source(&partial, &candidate(Some(3))));
+        let nothing_left = DbConversationDetail {
+            incomplete: true,
+            ..detail(vec![], None)
+        };
+        assert!(parse_lost_a_readable_source(
+            &nothing_left,
+            &candidate(Some(3))
+        ));
     }
 
     #[test]

@@ -23,6 +23,7 @@ use crate::commands::conversation_ops::conversation_detail;
 use crate::commands::token_usage::facts_from_detail;
 use crate::db::entities::conversation::{self, ConversationKind};
 use crate::db::service::agent_instance_service::{self, NewInstance};
+use crate::db::service::token_usage_service::TimeSpan;
 use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
 use crate::driver::shell::testing::{
     eventually, every_capability, host_launch, session_state, FakeFactory,
@@ -1462,9 +1463,19 @@ async fn a_moved_conversation_counts_every_segment() {
     assert_eq!(output_of(&y_alone), (vec![10, 10, 10], Some(30)));
 
     std::fs::remove_dir_all(&store_a).expect("drop A's folder");
-    let detail = detail_at(&db, &data_dir, id).await;
-    assert_eq!(output_of(&detail), (vec![10, 10, 10], Some(30)));
-    assert!(detail.incomplete);
+    let read = conversation_detail(&db.conn, segments_at(&db, &data_dir, id).await)
+        .await
+        .expect("what is left");
+    assert_eq!(output_of(&read.detail), (vec![10, 10, 10], Some(30)));
+    assert!(read.detail.incomplete);
+    let (_, moves) = conversation_service::get_with_moves(&db.conn, id)
+        .await
+        .expect("its move");
+    let until_it_moved = TimeSpan {
+        from: None,
+        until: Some(moves[0].created_at),
+    };
+    assert_eq!(read.unread, [until_it_moved]);
 }
 
 /// A session that goes on under another source is one session still.
