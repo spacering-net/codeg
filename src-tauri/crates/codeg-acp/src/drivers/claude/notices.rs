@@ -2,9 +2,9 @@
 //!
 //! What the CLI tells its host's user beside the reply, in the words
 //! claude-agent-acp used (its `session-notices.js`): why a hook stopped a
-//! prompt, a model that declined, servers and plugins that did not load,
-//! Fast mode turned off. [`super::turn`] puts each one in the transcript as a
-//! notice item.
+//! prompt, a model that declined, servers and plugins that did not load, what
+//! a plugin writes, Fast mode turned off. [`super::turn`] puts each one in the
+//! transcript as a notice item.
 
 use std::collections::HashSet;
 
@@ -49,20 +49,41 @@ pub fn informational(raw: &Value) -> Option<Announcement> {
         Some("warning") => NoticeSeverity::Warning,
         _ => NoticeSeverity::Info,
     };
-    let (first, rest) = content.split_once('\n').unwrap_or((content, ""));
-    let (text, detail) = if first.trim_end().chars().count() > MAX_TEXT_CHARS {
+    let (text, detail) = headline(content).unwrap_or_else(|| {
         let text = if severity == NoticeSeverity::Warning {
             "Claude reported a warning"
         } else {
             "Claude reported a notice"
         };
         (text, content)
-    } else {
-        (first.trim_end(), rest.trim())
-    };
+    });
     Some(Announcement {
         severity,
         text: text.to_string(),
+        detail: (!detail.is_empty()).then(|| detail.to_string()),
+    })
+}
+
+/// The first line of `content` and the rest; `None` when that line is too long
+/// to stand as a notice's text.
+fn headline(content: &str) -> Option<(&str, &str)> {
+    let (first, rest) = content.split_once('\n').unwrap_or((content, ""));
+    let first = first.trim_end();
+    (first.chars().count() <= MAX_TEXT_CHARS).then_some((first, rest.trim()))
+}
+
+/// `system/ui_log`: a line that a plugin writes for the user, which the CLI's
+/// own screen shows under the plugin's name.
+pub fn plugin_line(raw: &Value) -> Option<Announcement> {
+    let content = field(raw, "text")?;
+    let plugin = field(raw, "plugin").unwrap_or("A plugin");
+    let (text, detail) = match headline(content) {
+        Some((first, rest)) => (format!("{plugin}: {first}"), rest),
+        None => (format!("{plugin} reported a notice"), content),
+    };
+    Some(Announcement {
+        severity: NoticeSeverity::Info,
+        text,
         detail: (!detail.is_empty()).then(|| detail.to_string()),
     })
 }
@@ -202,6 +223,21 @@ mod tests {
         assert_eq!(notice.severity, NoticeSeverity::Info);
         assert_eq!(notice.text, "Claude reported a notice");
         assert_eq!(notice.detail, Some(long));
+    }
+
+    #[test]
+    fn a_plugins_line_is_a_notice_under_its_name() {
+        let told = |text: &str| plugin_line(&json!({ "plugin": "greeter", "text": text }));
+        assert_eq!(told(" \n"), None);
+        let line = told("Sent a note\nwith your prompt").unwrap();
+        assert_eq!(line.severity, NoticeSeverity::Info);
+        assert_eq!(line.text, "greeter: Sent a note");
+        assert_eq!(line.detail.as_deref(), Some("with your prompt"));
+        assert_eq!(told("Hello").unwrap().detail, None);
+        let long = "x".repeat(MAX_TEXT_CHARS + 1);
+        let line = told(&long).unwrap();
+        assert_eq!(line.text, "greeter reported a notice");
+        assert_eq!(line.detail, Some(long));
     }
 
     #[test]

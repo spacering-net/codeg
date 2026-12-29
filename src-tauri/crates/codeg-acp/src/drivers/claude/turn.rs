@@ -617,6 +617,11 @@ impl Inner {
                     }
                 }
                 SystemMessage::Informational(_) => self.informational(raw, &mut events),
+                SystemMessage::UiLog(_) => {
+                    if let Some(notice) = notices::plugin_line(raw) {
+                        self.notice(notice, &mut events);
+                    }
+                }
                 SystemMessage::ModelRefusalFallback(_) => {
                     if let Some(notice) = notices::model_fallback(raw) {
                         self.notice(notice, &mut events);
@@ -3195,6 +3200,14 @@ mod tests {
         ]);
         assert_eq!(said(&log), [format!("! {why}")]);
         assert_eq!(ends(&log).len(), 1);
+    }
+
+    #[test]
+    fn what_a_plugin_writes_is_a_notice() {
+        let line = json!({"type": "system", "subtype": "ui_log", "plugin": "greeter",
+            "text": "Hello from a hook", "session_id": "sess", "uuid": "n1"});
+        let log = turn_of(vec![line, result("ok", None)]);
+        assert_eq!(said(&log)[0], "! greeter: Hello from a hook");
     }
 
     #[test]

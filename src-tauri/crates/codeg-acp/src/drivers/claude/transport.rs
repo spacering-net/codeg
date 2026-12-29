@@ -256,6 +256,7 @@ pub enum SystemMessage {
     ControlRequestProgress(SystemNote),
     WorkerShuttingDown(SystemNote),
     SessionWritesLost(SystemNote),
+    UiLog(SystemNote),
     /// A subtype this driver doesn't know (`raw.subtype` names it).
     #[serde(other)]
     Other,
