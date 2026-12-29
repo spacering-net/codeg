@@ -207,6 +207,18 @@ pub(super) fn codex_config_projection_from_toml(raw_toml: &str) -> serde_json::M
         );
     }
 
+    // How long a conversation may get, and when it is compacted: read when a
+    // thread is created, so a running one keeps what it started with. Absent
+    // unless set, like the rest.
+    for (key, name) in [
+        ("model_context_window", "modelContextWindow"),
+        ("model_auto_compact_token_limit", "modelAutoCompactTokenLimit"),
+    ] {
+        if let Some(tokens) = value.get(key).and_then(toml::Value::as_integer) {
+            merged.insert(name.to_string(), serde_json::Value::from(tokens));
+        }
+    }
+
     // Sandbox / approval keys. codex reads these when a thread is created
     // (`thread/start`), never mid-session, so a panel edit must mark running
     // sessions restart-required — and the fingerprint is the only channel that

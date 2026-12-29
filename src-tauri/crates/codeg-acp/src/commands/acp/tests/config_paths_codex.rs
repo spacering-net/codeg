@@ -476,6 +476,34 @@ fn codex_projection_folds_default_mode_request_user_input() {
 }
 
 #[test]
+fn codex_projection_folds_the_context_limits() {
+    // Read when a thread is created: a changed one must mark running sessions
+    // restart-required, and a config without them keeps its fingerprint.
+    let plain = codex_config_projection_from_toml("model = \"gpt-5\"\n");
+    assert!(!plain.contains_key("modelContextWindow"));
+    assert!(!plain.contains_key("modelAutoCompactTokenLimit"));
+
+    let large = codex_config_projection_from_toml(
+        "model = \"gpt-5\"\nmodel_context_window = 1000000\nmodel_auto_compact_token_limit = 800000\n",
+    );
+    assert_eq!(
+        large.get("modelContextWindow").and_then(serde_json::Value::as_i64),
+        Some(1_000_000)
+    );
+    assert_eq!(
+        large
+            .get("modelAutoCompactTokenLimit")
+            .and_then(serde_json::Value::as_i64),
+        Some(800_000)
+    );
+
+    let earlier = codex_config_projection_from_toml(
+        "model = \"gpt-5\"\nmodel_context_window = 1000000\nmodel_auto_compact_token_limit = 600000\n",
+    );
+    assert_ne!(large, earlier, "the fingerprint input must change");
+}
+
+#[test]
 fn codex_config_projection_tracks_model_provider_for_fingerprint() {
     // Two configs sharing one base_url but naming different providers must
     // produce different projections, so `fingerprint_config` (which hashes
