@@ -554,8 +554,8 @@ fn the_bundled_manifest_parses_and_matches_the_catalog() {
     for (version, verdict) in [
         ("2.6.5", Compat::Unsupported),
         ("2.6.6", Compat::Supported),
-        ("2.6.7", Compat::Supported),
-        ("2.6.8", Compat::Unsupported),
+        ("2.7.0", Compat::Supported),
+        ("2.7.1", Compat::Unsupported),
     ] {
         assert_eq!(bundled.compat(AgentType::OpenCode, version), verdict, "{version}");
     }

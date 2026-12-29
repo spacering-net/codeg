@@ -113,7 +113,7 @@ fn versions_parse_and_the_floor_is_at_most_the_tested_version() {
         (Some("0.166.0"), Some("0.180.0"))
     );
     assert_eq!(versions(AgentType::Pi), (Some("1.5.1"), Some("1.12.0")));
-    assert_eq!(versions(AgentType::OpenCode), (Some("2.6.6"), Some("2.6.7")));
+    assert_eq!(versions(AgentType::OpenCode), (Some("2.6.6"), Some("2.7.0")));
     assert_eq!(versions(AgentType::ZCode), (Some("0.18.4"), Some("0.18.4")));
 }
 

@@ -451,6 +451,7 @@ def trouble(r):
             agent_stopped,
             command_comes_back,
             agents_command,
+            agent_waits,
             hands_over,
             deleted,
             limit_resets,
@@ -758,11 +759,13 @@ def command_comes_back(r):
 
 def agents_command(r):
     """A command that an agent left running goes on after the agent, and its
-    end wakes first the agent, then the conversation."""
+    end wakes first the agent, then the conversation. OpenCode's agent waits for
+    it instead, unless the command is one to keep."""
     conv = r.new()
     c, _ = r.connect(conv)
     quiet = r.answering_in_the_background(c)
-    r.turn(c, conv, "AGENT BG sleep 12; echo 42 passed", "a turn leaves an agent at work")
+    kept = r.agent == "open_code"
+    r.turn(c, conv, f"AGENT {'KEEP' if kept else 'BG'} sleep 12; echo 42 passed", "a turn leaves an agent at work")
     woken = r.settled(c, 2, 30)
     r.check(woken and woken["stop_reason"] == "end_turn", "the agent's end starts a turn", r.snap(c)["turns"])
     task = running_task(r, c, 1)
@@ -775,6 +778,34 @@ def agents_command(r):
     woken = r.settled(c, 3, 30)
     r.check(woken and woken["stop_reason"] == "end_turn", "and what the agent says then, another", r.snap(c)["turns"])
     r.check(until(lambda: not r.row(conv).get("background_work"), 3), "and nothing is waited for", r.row(conv))
+    same_in_history(r, c, conv)
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def agent_waits(r):
+    """An agent of OpenCode's (from 2.7.0) is at work until the command it left
+    running has ended, and what it says then is all it reports."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    quiet = r.answering_in_the_background(c)
+    r.turn(c, conv, "AGENT BG sleep 8; echo 42 passed", "a turn leaves an agent at work")
+    at_work = lambda: {t["kind"]: t["task_id"] for t in r.items(c, "background_task") if t["status"] == "in_progress"}
+    both = until(lambda: len(at_work()) == 2 and at_work(), 10)
+    quiet()
+    if not r.check(both, "it leaves a command running", r.items(c, "background_task")):
+        return
+    # Time enough for what it says before it waits.
+    time.sleep(3)
+    r.check(at_work() == both and len(r.snap(c)["turns"]) == 1, "and waits for it", r.items(c, "background_task"))
+    status = task_ends(r, c, both["shell"], 30)
+    r.check(status == "completed", "the command ends by itself", status)
+    woken = r.settled(c, 2, 30)
+    r.check(woken and woken["stop_reason"] == "end_turn", "then the agent, whose end starts a turn", r.snap(c)["turns"])
+    status = task_ends(r, c, both["agent"], 3)
+    r.check(status == "completed", "both show as done", r.items(c, "background_task"))
+    r.check(until(lambda: not r.row(conv).get("background_work"), 3), "and nothing is waited for", r.row(conv))
+    time.sleep(3)
+    r.check(len(r.snap(c)["turns"]) == 2, "it reports once", r.snap(c)["turns"])
     same_in_history(r, c, conv)
     r.must("acp_disconnect", {"connectionId": c})
 

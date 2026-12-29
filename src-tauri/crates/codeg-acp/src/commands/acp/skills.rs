@@ -98,12 +98,20 @@ pub fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSpec> {
             global_dirs: vec![hermes_home_dir().join("skills")],
             project_rel_dirs: vec![],
         }),
-        // CodeBuddy is a Claude Code derivative: same `skills` directory
-        // layout, under `~/.codebuddy` instead of `~/.claude`.
+        // CodeBuddy loads `<id>/SKILL.md` bundles, never a flat `<id>.md`, from
+        // `~/.codebuddy/skills` and `.codebuddy/skills`, and from 2.192.0 also
+        // from the shared `~/.agents/skills` store and, in a folder its own
+        // settings trust (`trustAll`, `trustedDirectories`), from
+        // `.agents/skills`. Verified on 2.192.0 by planting one skill in each.
+        // Its own directory leads: CodeBuddy prefers it on a name clash, and
+        // toggling a skill there leaves the shared store alone.
         AgentType::CodeBuddy => Some(SkillStorageSpec {
             kind: SkillStorageKind::SkillDirectoryOnly,
-            global_dirs: vec![home_dir_or_default().join(".codebuddy").join("skills")],
-            project_rel_dirs: vec![".codebuddy/skills"],
+            global_dirs: vec![
+                home_dir_or_default().join(".codebuddy").join("skills"),
+                home_dir_or_default().join(".agents").join("skills"),
+            ],
+            project_rel_dirs: vec![".codebuddy/skills", ".agents/skills"],
         }),
         // Kimi Code scans four roots, not two (`features/skill/catalog/
         // skillRoots.ts`): a user pair of `<KIMI_CODE_HOME>/skills` +

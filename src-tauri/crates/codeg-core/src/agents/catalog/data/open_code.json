@@ -10,7 +10,7 @@
     }
   ],
   "floor_version": "2.6.6",
-  "tested_version": "2.6.7",
+  "tested_version": "2.7.0",
   "update_command": "opencode upgrade",
   "home_vars": [["XDG_DATA_HOME"]],
   "store_vars": ["OPENCODE_DB"],

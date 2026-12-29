@@ -7,6 +7,7 @@ The last user text decides the reply:
   DO <cmd>      the same, without asking to leave the sandbox (Codex)
   WRITE <file> <word>  the same with the tool that writes a file (ZCode)
   BG <cmd>      the same, left running in the background (not Pi)
+  KEEP <cmd>    the same, for whoever uses it once the agent is done (OpenCode)
   AGENT <order> a sub-agent told <order>, not waited for (not Pi)
   WAITS <n> <order>  the same after n seconds, waited for (Claude Code)
   LATER <n> <order>  <order> given again in n minutes, by a job of the agent's (Claude Code)
@@ -54,7 +55,7 @@ def text_of(c):
 
 
 def orders(text):
-    known = "SAY|RUN|DO|WRITE|BG|AGENT|WAITS|LATER|HELP|LOOK|SLOW|FAIL|LIMIT|EMPTY|KEY|RESETS|HOLD"
+    known = "SAY|RUN|DO|WRITE|BG|KEEP|AGENT|WAITS|LATER|HELP|LOOK|SLOW|FAIL|LIMIT|EMPTY|KEY|RESETS|HOLD"
     return re.findall(rf"^({known})\b[ ]?(.*)$", text or "", re.M)
 
 
@@ -413,10 +414,12 @@ class H(BaseHTTPRequestHandler):
             self.ev(o, name=False) if "type" in o else self.wfile.write(b"data: " + json.dumps(o).encode() + b"\n\n")
             self.wfile.flush()
 
-        if kind in ("RUN", "DO", "BG", "AGENT", "HELP", "LOOK"):
+        if kind in ("RUN", "DO", "BG", "KEEP", "AGENT", "HELP", "LOOK"):
             tool, args = "shell" if "shell" in names else "bash", {"command": arg}
             if kind == "BG":
                 args["background"] = True
+            if kind == "KEEP":
+                args["persistent"] = True
             if kind == "AGENT":
                 tool, args = "subagent", {"description": "e2e", "prompt": arg, "agent": "general"}
             if kind == "HELP":

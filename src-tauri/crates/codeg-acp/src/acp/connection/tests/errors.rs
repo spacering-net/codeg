@@ -266,6 +266,29 @@ fn agent_error_text_leaves_out_the_protocol_meta() {
     assert_eq!(agent_error_text(&internal), without.to_string());
 }
 
+/// Qoder 1.2.7 puts a rejected prompt's error code, and the service's own
+/// words, in `data.qoder`, beside the credit tally.
+#[test]
+fn agent_error_text_leaves_out_qoders_error_code() {
+    let error = |body: serde_json::Value| -> agent_client_protocol::Error {
+        serde_json::from_value(body).expect("an ACP error body")
+    };
+    let coded = serde_json::json!({
+        "error_code": 118, "error_message": "Credits used up"
+    });
+    for data in [
+        serde_json::json!({ "qoder": coded }),
+        serde_json::json!({
+            "qoder": coded, "_meta": { "quota": { "total_credits": 1.5 } }
+        }),
+    ] {
+        let e = error(serde_json::json!({
+            "code": 500, "message": "Credits used up", "data": data
+        }));
+        assert_eq!(agent_error_text(&e), "Credits used up");
+    }
+}
+
 /// The reason is the machine-readable twin of the CLI's sentence, so the
 /// text the user reads stops at the sentence. Any other `data` stays.
 #[test]

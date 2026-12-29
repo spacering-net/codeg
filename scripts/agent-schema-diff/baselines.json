@@ -10,7 +10,7 @@
     "ai_package": "@earendil-works/pi-ai",
     "ai_baseline": "1.12.0"
   },
-  "opencode": { "baseline": "2.6.7" },
+  "opencode": { "baseline": "2.7.0" },
   "zcode": { "baseline": "4.2.1" },
   "acp": { "package": "@agentclientprotocol/sdk", "baseline": "2.15.0" },
   "dsh": {

@@ -155,6 +155,7 @@ export function OpenCodePermissionsSection({
       glob: t("openCode.permissions.keys.glob"),
       grep: t("openCode.permissions.keys.grep"),
       execute: t("openCode.permissions.keys.execute"),
+      opencode_api: t("openCode.permissions.keys.opencode_api"),
       question: t("openCode.permissions.keys.question"),
       todowrite: t("openCode.permissions.keys.todowrite"),
     }),

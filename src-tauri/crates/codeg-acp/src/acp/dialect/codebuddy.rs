@@ -178,7 +178,7 @@ impl AcpDialect for CodeBuddy {
     /// that prompt ran to the end: its forwarding keeps the session's aborted
     /// signal from the Stop. Such an answer carries
     /// `_meta["codebuddy.ai/finishReason"]: "stop"`, which a cancelled run never
-    /// has. A prompt codeg cancelled is not judged here (`finished` is false).
+    /// has. 2.192.0 answers `end_turn` itself. A prompt codeg cancelled is not judged here (`finished` is false).
     fn stop_reason(&self, reason: &'static str, stop: &StopContext<'_>) -> Option<&'static str> {
         let ran_to_the_end = stop
             .meta
@@ -188,9 +188,9 @@ impl AcpDialect for CodeBuddy {
         (reason == "cancelled" && stop.finished && ran_to_the_end).then_some("end_turn")
     }
 
-    /// CodeBuddy (2.171.0 through 2.191.6) answers a `session/prompt` that
+    /// CodeBuddy (2.171.0 through 2.192.0) answers a `session/prompt` that
     /// starts within 500 ms of a `session/cancel` it took mid-turn with
-    /// `cancelled`, and does not run the prompt or keep it in its history
+    /// `cancelled`, and does not run the prompt
     /// (`isCancelBarrierActive` in its ACP view), so the next prompt waits
     /// for the cancelled one's answer and the barrier.
     fn turn_flag(&self, flag: TurnFlag) -> bool {

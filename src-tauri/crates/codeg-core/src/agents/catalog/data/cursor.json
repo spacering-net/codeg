@@ -5,7 +5,7 @@
   "install": [
     { "type": "binary_release", "source": "https://downloads.cursor.com/lab" }
   ],
-  "tested_version": "2026.12.15-99da7c2",
+  "tested_version": "2026.12.23-045d656",
   "home_vars": [["CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME"]],
   "account_modes": [],
   "sign_in": ["terminal"],

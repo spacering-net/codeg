@@ -4824,35 +4824,41 @@ fn upsert_copilot_server_at(path: &Path, id: &str, spec: &Value) -> Result<(), A
 // object. The CLI (checked against 2026.10.22-27dcf5f; 2026.11.05-86047df,
 // 2026.11.11-b912975, 2026.11.13-eacade1, 2026.11.22-e9042b2,
 // 2026.11.30-6facbbb, 2026.12.02-5c6ebdc, 2026.12.04-3564be9,
-// 2026.12.10-bbb5732, 2026.12.14-b001b4d and 2026.12.15-99da7c2 start, list
-// and reject the same entries, but for `executionTarget` and the secret-key
-// fields below) parses each entry with a Zod union: stdio when it has a
+// 2026.12.10-bbb5732, 2026.12.14-b001b4d, 2026.12.15-99da7c2 and
+// 2026.12.23-045d656 start and list the same entries, but for the changes
+// named below) parses each entry with a Zod union: stdio when it has a
 // `command` and its optional
 // `type` is `"stdio"`, otherwise remote when it has a `url` and its optional
-// `type` is `"http"` or `"sse"`. A remote entry tries
+// `type` is `"http"` or `"sse"`. From 045d656 an entry with a `url` and no
+// `command` may also carry any other `type` (`"streamable-http"`, say), which
+// Cursor ignores. A remote entry tries
 // streamable HTTP first and falls back to SSE unless it says `type: "sse"`,
 // which goes straight to SSE.
-// Unknown keys are stripped, but an entry that fits neither branch, or a
-// field Cursor knows with the wrong shape, fails the WHOLE file, and Cursor
-// then loads none of its servers.
+// Unknown keys are stripped, but an entry that fits neither branch, or that
+// has a field Cursor knows with the wrong shape, is refused: 045d656 leaves
+// that one server out and `cursor-agent mcp list` names the field, where
+// every build before it (and an IDE that shares the file may be one) loaded
+// NONE of the file's servers.
 //
 // Besides the canonical fields, Cursor models `envFile` and `envSecretKeys`
 // (stdio), `auth`, `tls`, `placement`, `headerSecretKeys` and `connectFrom`
-// (remote), and `enabledTools`, `startupTimeoutSec`, `executionTarget` and
-// `skills` (both). `skills` is one of `"approve"`, `"auto"` or `"disabled"`,
+// (remote), and `enabledTools`, `startupTimeoutSec`, `executionTarget`,
+// `machineId` and `skills` (both). `skills` is one of `"approve"`, `"auto"` or `"disabled"`,
 // `executionTarget` one of `"box"` or `"desktop"`, `envSecretKeys` and
-// `headerSecretKeys` are string arrays and `connectFrom` is only `"worker"`;
-// the 2026.12.15-99da7c2 CLI validates all five but reads none of them from
+// `headerSecretKeys` are string arrays, `machineId` is a string and
+// `connectFrom` is only `"worker"`;
+// the 2026.12.23-045d656 CLI validates all six but reads none of them from
 // this file (likely the IDE's, which shares it), and reads
 // `startupTimeoutSec` only for a stdio server. `executionTarget`, and
 // `startupTimeoutSec` on a remote entry, are new in 3564be9: 5c6ebdc stripped
 // them as unknown keys; `envSecretKeys`, `headerSecretKeys` and `connectFrom`
-// are new in 99da7c2, and b001b4d stripped them.
+// are new in 99da7c2, and b001b4d stripped them; `machineId` is new in
+// 045d656, and 99da7c2 stripped it.
 // The writer emits the canonical fields plus those, each validated to the
 // shape Cursor takes (`is_cursor_extension_field`), and writes `type` only
-// for SSE. A field Cursor knows with the wrong shape fails the whole file,
-// `skills`, `executionTarget` and the three 99da7c2 keys included (an unknown
-// value, or `null`). The
+// for SSE. A field Cursor knows with the wrong shape is refused as above,
+// `skills`, `executionTarget`, `machineId` and the three 99da7c2 keys
+// included (an unknown value, or `null`). The
 // scan folds Cursor's own copies back into a server another agent claimed
 // first (`merge_cursor_extension_fields`), a
 // save from the editor keeps Cursor's value for every field the user left
@@ -4905,7 +4911,8 @@ fn read_cursor_servers_at(path: &Path) -> Result<BTreeMap<String, Value>, AppCom
 ///
 /// The transport is the branch of Cursor's union the entry lands in: stdio
 /// when it passes [`fits_cursor_stdio`], otherwise remote when it passes
-/// [`fits_cursor_remote`], with its `type` (none meaning `http`). So an entry
+/// [`fits_cursor_remote`], as SSE when its `type` says so and as HTTP
+/// otherwise. So an entry
 /// with both a `command` and a `url` is remote when a stdio field is
 /// malformed, as it is for Cursor. An entry that lands in neither is one
 /// Cursor rejects; its `type` is dropped and canonicalize infers the
@@ -4922,7 +4929,10 @@ fn cursor_entry_to_canonical(spec: &Value, id: &str) -> Result<Value, AppCommand
     let transport = if fits_cursor_stdio(obj) {
         Some("stdio")
     } else if fits_cursor_remote(obj) {
-        Some(obj.get("type").and_then(Value::as_str).unwrap_or("http"))
+        Some(match obj.get("type").and_then(Value::as_str) {
+            Some("sse") => "sse",
+            _ => "http",
+        })
     } else {
         None
     };
@@ -4937,7 +4947,12 @@ fn cursor_entry_to_canonical(spec: &Value, id: &str) -> Result<Value, AppCommand
     }
     if obj.get("auth").is_some_and(is_cursor_auth) {
         if let Some(Value::Object(auth)) = obj.get_mut("auth") {
-            auth.retain(|key, _| matches!(key.as_str(), "CLIENT_ID" | "CLIENT_SECRET" | "scopes"));
+            auth.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "CLIENT_ID" | "CLIENT_SECRET" | "scopes" | "redirectUris"
+                )
+            });
         }
     }
     canonicalize_spec(&Value::Object(obj), &source)
@@ -4959,15 +4974,21 @@ pub fn fits_cursor_stdio(entry: &Map<String, Value>) -> bool {
         && absent_or("cwd", Value::is_string)
         && absent_or("enabledTools", is_string_array)
         && absent_or("executionTarget", is_cursor_execution_target)
+        && absent_or("machineId", Value::is_string)
         && absent_or("skills", is_cursor_skills_mode)
 }
 
 /// Whether `entry` passes the remote branch of Cursor's union: a string
-/// `url`, and every other remote field it has well-formed.
+/// `url`, and every other remote field it has well-formed. An entry without a
+/// string `command` may carry any `type`: Cursor (from 2026.12.23-045d656)
+/// drops one other than `"http"` and `"sse"` before it looks at the entry.
 pub fn fits_cursor_remote(entry: &Map<String, Value>) -> bool {
     let absent_or = |key: &str, check: fn(&Value) -> bool| entry.get(key).is_none_or(check);
     entry.get("url").is_some_and(Value::is_string)
-        && absent_or("type", |value| matches!(value.as_str(), Some("http" | "sse")))
+        && (!entry.get("command").is_some_and(Value::is_string)
+            || absent_or("type", |value| {
+                matches!(value.as_str(), Some("http" | "sse"))
+            }))
         && absent_or("headers", is_string_map)
         && absent_or("auth", is_cursor_auth)
         && absent_or("tls", is_cursor_tls)
@@ -4978,6 +4999,7 @@ pub fn fits_cursor_remote(entry: &Map<String, Value>) -> bool {
         && absent_or("connectFrom", |value| value.as_str() == Some("worker"))
         && absent_or("enabledTools", is_string_array)
         && absent_or("executionTarget", is_cursor_execution_target)
+        && absent_or("machineId", Value::is_string)
         && absent_or("skills", is_cursor_skills_mode)
 }
 
@@ -5010,13 +5032,15 @@ const CURSOR_EXTENSION_KEYS: &[&str] = &[
     "envSecretKeys",
     "headerSecretKeys",
     "connectFrom",
+    "machineId",
 ];
 
 /// A Cursor field, validated to the shape Cursor's schema takes for this
 /// transport.
 ///
 /// A wrong-shaped value is dropped rather than written: one would cost the
-/// user every server in the file. Only `startupTimeoutSec` is forgiving —
+/// user the server, and with a Cursor before 2026.12.23-045d656 every server
+/// in the file. Only `startupTimeoutSec` is forgiving —
 /// Cursor discards a bad value and waits the default 60 s (it caps a good one
 /// at 300 s) — but codeg still writes only a value Cursor would use. An
 /// `auth` must also be recognizably Cursor's: pi's object is one Cursor
@@ -5034,13 +5058,14 @@ fn is_cursor_extension_field(key: &str, value: &Value, stdio: bool) -> bool {
         "envSecretKeys" => stdio && is_string_array(value),
         "headerSecretKeys" => !stdio && is_string_array(value),
         "connectFrom" => !stdio && value.as_str() == Some("worker"),
+        "machineId" => value.is_string(),
         _ => false,
     }
 }
 
 /// Cursor's `auth`, the static OAuth client of a server that has no dynamic
-/// registration: a string `CLIENT_ID`, optionally a string `CLIENT_SECRET`
-/// and string `scopes`. Cursor drops any other key in it.
+/// registration: a string `CLIENT_ID`, optionally a string `CLIENT_SECRET`,
+/// string `scopes` and string `redirectUris`. Cursor drops any other key in it.
 fn is_cursor_auth(value: &Value) -> bool {
     let Some(obj) = value.as_object() else {
         return false;
@@ -5048,6 +5073,7 @@ fn is_cursor_auth(value: &Value) -> bool {
     obj.get("CLIENT_ID").is_some_and(Value::is_string)
         && obj.get("CLIENT_SECRET").is_none_or(Value::is_string)
         && obj.get("scopes").is_none_or(is_string_array)
+        && obj.get("redirectUris").is_none_or(is_string_array)
 }
 
 /// Whether `value` is meant as Cursor's `auth`, valid or not: an object naming
@@ -5147,7 +5173,8 @@ fn without_cursor_only_fields(app: McpAppType, spec: &Value) -> Value {
     if let Some(obj) = spec.as_object_mut() {
         obj.retain(|key, value| match key.as_str() {
             "envFile" | "startupTimeoutSec" | "tls" | "placement" | "skills"
-            | "executionTarget" | "envSecretKeys" | "headerSecretKeys" | "connectFrom" => false,
+            | "executionTarget" | "envSecretKeys" | "headerSecretKeys" | "connectFrom"
+            | "machineId" => false,
             "enabledTools" => app == McpAppType::KimiCode,
             "auth" => !is_cursor_style_auth(value),
             _ => true,
@@ -8136,6 +8163,7 @@ mod tests {
             "enabledTools": ["resolve", "get-docs"],
             "startupTimeoutSec": 90,
             "executionTarget": "desktop",
+            "machineId": "m1",
             "skills": "disabled",
             "envSecretKeys": ["TOKEN"]
         });
@@ -8143,12 +8171,16 @@ mod tests {
             "type": "sse",
             "url": "https://mcp.example.com/sse",
             "headers": {"X-Team": "a"},
-            "auth": {"CLIENT_ID": "${env:ID}", "CLIENT_SECRET": "s", "scopes": ["read"]},
+            "auth": {
+                "CLIENT_ID": "${env:ID}", "CLIENT_SECRET": "s", "scopes": ["read"],
+                "redirectUris": ["http://localhost:8765/callback"]
+            },
             "tls": {"caBundle": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----"},
             "placement": "client",
             "enabledTools": [],
             "startupTimeoutSec": 45,
             "executionTarget": "box",
+            "machineId": "m2",
             "skills": "auto",
             "headerSecretKeys": ["X-Team"],
             "connectFrom": "worker"
@@ -8233,15 +8265,21 @@ mod tests {
             ("enabledTools", json!("all")),
             ("skills", json!("Auto")),
             ("executionTarget", json!("cloud")),
+            ("machineId", json!(7)),
         ] {
             let mut entry = json!({"command": "node", "url": "https://h/mcp"});
             entry[key] = broken;
             assert_eq!(classify(entry), json!("stdio"), "{key}");
         }
-        assert_eq!(
-            classify(json!({"type": "streamableHttp", "url": "https://h/mcp"})),
-            json!("http")
-        );
+        // Without a `command`, Cursor ignores a `type` it does not know.
+        for other in [json!("streamable-http"), json!("stdio"), json!(null)] {
+            let entry = json!({"type": other, "url": "https://h/mcp"});
+            assert!(fits_cursor_remote(entry.as_object().unwrap()), "{entry}");
+            assert_eq!(classify(entry), json!("http"));
+        }
+        let both = json!({"type": "streamable-http", "command": "x", "url": "https://h/mcp"});
+        assert!(!fits_cursor_stdio(both.as_object().unwrap()));
+        assert!(!fits_cursor_remote(both.as_object().unwrap()));
         assert_eq!(
             classify(json!({"type": "http", "command": "x"})),
             json!("stdio")
@@ -8271,9 +8309,9 @@ mod tests {
         );
     }
 
-    // Cursor validates the whole file at once, so a field it knows with the
-    // wrong shape would cost every server in it. Such a value is dropped, as
-    // is anything Cursor does not model.
+    // Cursor refuses an entry that has a field it knows with the wrong shape,
+    // and before 2026.12.23-045d656 every other server in the file with it.
+    // Such a value is dropped, as is anything Cursor does not model.
     #[test]
     fn cursor_writer_drops_what_cursor_would_reject() {
         let write = |spec: Value| canonical_to_cursor_entry(&spec).expect("entry");
@@ -8287,6 +8325,7 @@ mod tests {
             "placement": "client",
             "skills": "Auto",
             "executionTarget": "Desktop",
+            "machineId": 7,
             "envSecretKeys": "TOKEN",
             "connectFrom": "worker",
             "disabled": true
@@ -8301,6 +8340,7 @@ mod tests {
             "placement": "edge",
             "skills": null,
             "executionTarget": null,
+            "machineId": null,
             "envFile": ".env",
             "startupTimeoutSec": 0,
             "headerSecretKeys": 7,
@@ -8318,6 +8358,8 @@ mod tests {
         assert!(!auth(json!({"CLIENT_SECRET": "s"})));
         assert!(!auth(json!({"CLIENT_ID": "id", "CLIENT_SECRET": null})));
         assert!(!auth(json!({"CLIENT_ID": "id", "scopes": "read"})));
+        assert!(auth(json!({"CLIENT_ID": "id", "redirectUris": ["cb"]})));
+        assert!(!auth(json!({"CLIENT_ID": "id", "redirectUris": "cb"})));
         assert!(!is_cursor_extension_field(
             "auth",
             &json!({"CLIENT_ID": "id"}),
@@ -8700,7 +8742,8 @@ mod tests {
             "auth": {"CLIENT_ID": "id"}, "tls": {"caBundle": "PEM"}, "placement": "client",
             "enabledTools": ["read"], "envFile": ".env", "startupTimeoutSec": 30,
             "skills": "approve", "executionTarget": "box", "headersHelper": "/bin/headers",
-            "envSecretKeys": ["B"], "headerSecretKeys": ["A"], "connectFrom": "worker"
+            "envSecretKeys": ["B"], "headerSecretKeys": ["A"], "connectFrom": "worker",
+            "machineId": "m1"
         });
         let plain = json!({
             "type": "http", "url": "https://h/mcp", "headers": {"A": "b"},
@@ -8751,6 +8794,7 @@ mod tests {
                 "envSecretKeys" => (json!(["A"]), true),
                 "headerSecretKeys" => (json!(["A"]), false),
                 "connectFrom" => (json!("worker"), false),
+                "machineId" => (json!("m1"), true),
                 other => panic!("{other:?} was listed with no sample value here"),
             };
             assert!(

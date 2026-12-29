@@ -1379,7 +1379,7 @@ async fn hermes_setup_argvs_address_the_hermes_bin() {
                 .expect("npx recipe must pin via --package");
             assert_eq!(
                 argv.get(pkg_idx + 1).map(String::as_str),
-                Some("hermes-agent@1.1.0")
+                Some("hermes-agent@1.1.2")
             );
             assert_eq!(argv.get(pkg_idx + 2).map(String::as_str), Some("hermes"));
         } else {

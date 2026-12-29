@@ -91,6 +91,15 @@
 //! is `M` again. Its closure is `U` on darwin/arm64 and `F` in the other five,
 //! and darwin/x64 passes its tools as `T` where the others pass `P`.
 //!
+//! `2026.12.23-045d656` comes out of a different minifier. The statement and
+//! the closure say the same, but no name survives: callback parameters are no
+//! longer `e` (`onConnectionStateChange:he=>{…}`), the comparisons are printed
+//! the way they are written (`he.state==="reconnecting"`, where every earlier
+//! build has `"reconnecting"===e.state`), and most locals have two letters. It
+//! also swaps two of them between archives again: the action is `Ae` and the
+//! model request `Pe` in five, and the other way round on darwin/x64. The
+//! anchor takes either order of the comparison and any parameter name.
+//!
 //! So nothing about the splice is transcribed by hand any more:
 //!
 //!   * the anchor ([`RUN_OPTIONS_ANCHOR`]) is matched structurally, with the
@@ -156,6 +165,7 @@ const TRIAGED_AFFECTED_VERSIONS: &[&str] = &[
     "2026.12.10-bbb5732",
     "2026.12.14-b001b4d",
     "2026.12.15-99da7c2",
+    "2026.12.23-045d656",
 ];
 
 /// Cursor agent-cli versions whose bundle was inspected and found to already
@@ -172,8 +182,8 @@ const UNAFFECTED_VERSIONS: &[&str] = &[];
 
 const AGENT_SESSION_MODULE: &str = "\"./src/acp/agent-session.ts\"";
 
-/// The `agentClient.run` options tail as it appears WITHOUT the flag, in both
-/// outputs Cursor's build has produced.
+/// The `agentClient.run` options tail as it appears WITHOUT the flag, in every
+/// output Cursor's build has produced.
 ///
 /// The first group is the bytes that open the tail, and the policy is inserted
 /// right after them, in front of `onConnectionStateChange`, without rewriting a
@@ -181,6 +191,11 @@ const AGENT_SESSION_MODULE: &str = "\"./src/acp/agent-session.ts\"";
 /// `2026.09.26-dd393fe`), where the handlers are the last `Object.assign`
 /// argument, and `),` in the ES2020 output (from `2026.09.28-64d2043`), where
 /// they follow a spread in one object literal.
+///
+/// The state comparisons are `"reconnecting"===e.state` through
+/// `2026.12.15-99da7c2` and `he.state==="reconnecting"` from
+/// `2026.12.23-045d656`, whose minifier also names the callbacks' parameters
+/// freely.
 ///
 /// Every identifier Cursor's minifier owns is a wildcard: the debug-log callee
 /// (`S.debugLog` in the September 2 generation, `w.debugLog` from September 15,
@@ -192,10 +207,12 @@ const AGENT_SESSION_MODULE: &str = "\"./src/acp/agent-session.ts\"";
 /// the ACP chunk, and [`plan_splice`] refuses to touch a bundle where it does
 /// not.
 const RUN_OPTIONS_ANCHOR: &str = concat!(
-    r#"(\)\),\{|\),)onConnectionStateChange:e=>\{"reconnecting"===e\.state\?"#,
+    r#"(\)\),\{|\),)onConnectionStateChange:\w+=>\{"#,
+    r#"(?:"reconnecting"===\w+\.state|\w+\.state==="reconnecting")\?"#,
     r#"\(0,(\w+\.\w+)\)\("Connection state: reconnecting"\):"#,
-    r#""connected"===e\.state&&\(0,(\w+\.\w+)\)\("Connection state: connected"\)\},"#,
-    r#"onErrorNotRetried:e=>\{\(0,\w+\.\w+\)\(\{configProvider:this\.sharedServices\.configProvider,info:e\}\)\}\}"#,
+    r#"(?:"connected"===\w+\.state|\w+\.state==="connected")&&"#,
+    r#"\(0,(\w+\.\w+)\)\("Connection state: connected"\)\},"#,
+    r#"onErrorNotRetried:\w+=>\{\(0,\w+\.\w+\)\(\{configProvider:this\.sharedServices\.configProvider,info:\w+\}\)\}\}"#,
 );
 
 /// The declarator that starts building the run options the policy lands in:
@@ -216,8 +233,9 @@ const RUN_OPTIONS_DECL: &str = r"(\w+)=(?:Object\.assign\()*\{conversationId:";
 /// `2026.11.05-86047df` and `2026.11.11-b912975`, and `U` on darwin/arm64 but
 /// `F` elsewhere in `2026.11.13-eacade1` (darwin/x64 passing its tools as `T`),
 /// `O` in every archive of `2026.11.22-e9042b2`, `2026.11.30-6facbbb`,
-/// `2026.12.02-5c6ebdc` and `2026.12.04-3564be9`, and `_` in every archive
-/// of `2026.12.10-bbb5732`, `2026.12.14-b001b4d` and `2026.12.15-99da7c2`.
+/// `2026.12.02-5c6ebdc` and `2026.12.04-3564be9`, `_` in every archive of
+/// `2026.12.10-bbb5732`, `2026.12.14-b001b4d` and `2026.12.15-99da7c2`, and
+/// `Ce=he=>…` in every archive of `2026.12.23-045d656`.
 /// The drain reuses it for follow-ups, run options and all.
 ///
 /// Captures the parameter, the follow-up splice when one is already there, and
@@ -1173,6 +1191,47 @@ mod tests {
         r#"(0,y.Z)({configProvider:this.sharedServices.configProvider,info:e})}}"#,
     );
 
+    /// The statement as `2026.12.23-045d656` ships it on darwin/arm64
+    /// (`dist-package/3978.index.js`), the first build out of another minifier.
+    /// Both linux archives (`6136`) ship the same bytes, and both windows ones
+    /// (`5337` arm64, `8183` x64) name the requested model `we` instead of
+    /// `Se` and `onErrorNotRetried`'s module `w` instead of `S`.
+    const REAL_2026_12_23_RUN_OPTIONS: &str = concat!(
+        r#"Ae=new y.ConversationAction({action:{case:"userMessageAction",value:fe}}),"#,
+        r#"Re={conversationId:this.agentStore.getId(),headers:(0,x.o)(this.agentStore),"#,
+        r#"requestedModel:Pe.requestedModel,...(0,v.U)({modelManager:this.sharedServices.modelManager,"#,
+        r#"configProvider:this.sharedServices.configProvider,parentMaxMode:Se?.maxMode}),"#,
+        r#"onConnectionStateChange:he=>{he.state==="reconnecting"?"#,
+        r#"(0,t.cY)("Connection state: reconnecting"):he.state==="connected"&&"#,
+        r#"(0,t.cY)("Connection state: connected")},onErrorNotRetried:he=>{"#,
+        r#"(0,S.Z)({configProvider:this.sharedServices.configProvider,info:he})}}"#,
+    );
+
+    /// The same build's **darwin/x64** archive (`dist-package/5817.index.js`):
+    /// `Ae` is the model request here, and the action is `Pe`.
+    const REAL_2026_12_23_DARWIN_X64_RUN_OPTIONS: &str = concat!(
+        r#"Pe=new y.ConversationAction({action:{case:"userMessageAction",value:fe}}),"#,
+        r#"Re={conversationId:this.agentStore.getId(),headers:(0,x.o)(this.agentStore),"#,
+        r#"requestedModel:Ae.requestedModel,...(0,v.U)({modelManager:this.sharedServices.modelManager,"#,
+        r#"configProvider:this.sharedServices.configProvider,parentMaxMode:Se?.maxMode}),"#,
+        r#"onConnectionStateChange:he=>{he.state==="reconnecting"?"#,
+        r#"(0,t.cY)("Connection state: reconnecting"):he.state==="connected"&&"#,
+        r#"(0,t.cY)("Connection state: connected")},onErrorNotRetried:he=>{"#,
+        r#"(0,S.Z)({configProvider:this.sharedServices.configProvider,info:he})}}"#,
+    );
+
+    /// What follows [`REAL_2026_12_23_RUN_OPTIONS`] up to the first run. The
+    /// linux archives ship the same bytes, windows names the requested model
+    /// `we`, and darwin/x64 names the tools `Ne` and the context `P`.
+    const REAL_2026_12_23_RUN_CLOSURE: &str = concat!(
+        r#";(0,j.sx)("cli.request.create",{length:J.length,model:Se?.modelId??"#,
+        r#"this.currentModel.modelId??"unknown",mode:_,conversationId:this.agentStore.getId()});"#,
+        r#"const ke=await this.mcpLease.getTools(A);"#,
+        r#"Ce=he=>this.sharedServices.agentClient.run(A,this.agentStore.getConversationStateStructure(),"#,
+        r#"he,Pe.modelDetails,ye,this.resources,this.agentStore.getBlobStore(),ce,this.agentStore,ke,Re),"#,
+        r#"await Ce(Ae)"#,
+    );
+
     /// What follows [`REAL_ES2020_RUN_OPTIONS`] up to the first run, exactly as
     /// `2026.10.01-14929f9` and both `2026.10.14` builds ship it on darwin/arm64:
     /// the closure every action of the prompt is run through, which the
@@ -1261,6 +1320,13 @@ mod tests {
             ("windows", REAL_WINDOWS_RUN_OPTIONS, "y", ")),{"),
             ("old-generation", OLD_GENERATION_RUN_OPTIONS, "I", ")),{"),
             ("es2020", REAL_ES2020_RUN_OPTIONS, "f", "}),"),
+            ("2026.12.23", REAL_2026_12_23_RUN_OPTIONS, "Ae", "}),"),
+            (
+                "2026.12.23 darwin/x64",
+                REAL_2026_12_23_DARWIN_X64_RUN_OPTIONS,
+                "Pe",
+                "}),",
+            ),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             write_bundle(tmp.path(), &chunk(run_options));
@@ -1343,7 +1409,11 @@ mod tests {
 
     #[test]
     fn second_application_is_already_fixed() {
-        for run_options in [REAL_DARWIN_RUN_OPTIONS, REAL_ES2020_RUN_OPTIONS] {
+        for run_options in [
+            REAL_DARWIN_RUN_OPTIONS,
+            REAL_ES2020_RUN_OPTIONS,
+            REAL_2026_12_23_RUN_OPTIONS,
+        ] {
             let tmp = tempfile::tempdir().unwrap();
             write_bundle(tmp.path(), &chunk(run_options));
             assert_eq!(
@@ -1375,6 +1445,11 @@ mod tests {
                 REAL_ES2020_RUN_OPTIONS,
                 "}),onConnectionStateChange",
                 "}),enableAgentRetries:(0,v.w5)(f.action.case),onConnectionStateChange",
+            ),
+            (
+                REAL_2026_12_23_RUN_OPTIONS,
+                "}),onConnectionStateChange",
+                "}),enableAgentRetries:(0,F.w5)(Ae.action.case),onConnectionStateChange",
             ),
         ] {
             let tmp = tempfile::tempdir().unwrap();
@@ -1459,7 +1534,7 @@ mod tests {
     }
 
     // The two connection-state calls are one debug-log callee in every build
-    // (`w.debugLog`, `I.cY`). A pair that disagrees is some other statement.
+    // (`w.debugLog`, `I.cY`, `t.cY`). A pair that disagrees is some other statement.
     #[test]
     fn the_two_debug_log_calls_must_share_a_callee() {
         for (run_options, second, other) in [
@@ -1472,6 +1547,11 @@ mod tests {
                 REAL_ES2020_RUN_OPTIONS,
                 "(0,I.cY)(\"Connection state: connected\")",
                 "(0,I.cZ)(\"Connection state: connected\")",
+            ),
+            (
+                REAL_2026_12_23_RUN_OPTIONS,
+                "(0,t.cY)(\"Connection state: connected\")",
+                "(0,t.cZ)(\"Connection state: connected\")",
             ),
         ] {
             let tmp = tempfile::tempdir().unwrap();
@@ -1740,40 +1820,61 @@ mod tests {
     // gives it none.
     #[test]
     fn the_run_closure_gets_the_policy_of_the_action_it_runs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let original = chunk_with_closure(REAL_ES2020_RUN_OPTIONS);
-        write_bundle(tmp.path(), &original);
-        assert_eq!(
-            maybe_apply(tmp.path(), SAMPLE_VERSION),
-            CompatPatchStatus::Applied
-        );
-        let patched = patched_bundle(tmp.path());
-        let options_policy = retry_policy_expression("f");
-        let closure_policy = follow_up_policy_prefix("w", "e");
-        assert!(patched.contains(&format!("}}),{options_policy}onConnectionStateChange:")));
-        assert!(
-            patched.contains(&format!(
-                "E=e=>{closure_policy}this.sharedServices.agentClient.run(t,"
-            )),
-            "the closure must re-evaluate the policy for its own parameter"
-        );
-        // Two insertions; not one byte of Cursor's rewritten.
-        assert_eq!(
-            patched
-                .replacen(&options_policy, "", 1)
-                .replacen(&closure_policy, "", 1),
-            original
-        );
+        for (original, action, options, param, closure, context) in [
+            (
+                chunk_with_closure(REAL_ES2020_RUN_OPTIONS),
+                "f",
+                "w",
+                "e",
+                "E",
+                "t",
+            ),
+            (
+                chunk(&format!(
+                    "{REAL_2026_12_23_RUN_OPTIONS}{REAL_2026_12_23_RUN_CLOSURE}"
+                )),
+                "Ae",
+                "Re",
+                "he",
+                "Ce",
+                "A",
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            write_bundle(tmp.path(), &original);
+            assert_eq!(
+                maybe_apply(tmp.path(), SAMPLE_VERSION),
+                CompatPatchStatus::Applied
+            );
+            let patched = patched_bundle(tmp.path());
+            let options_policy = retry_policy_expression(action);
+            let closure_policy = follow_up_policy_prefix(options, param);
+            assert!(patched.contains(&format!("}}),{options_policy}onConnectionStateChange:")));
+            assert!(
+                patched.contains(&format!(
+                    "{closure}={param}=>{closure_policy}\
+                     this.sharedServices.agentClient.run({context},"
+                )),
+                "the closure must re-evaluate the policy for its own parameter"
+            );
+            // Two insertions; not one byte of Cursor's rewritten.
+            assert_eq!(
+                patched
+                    .replacen(&options_policy, "", 1)
+                    .replacen(&closure_policy, "", 1),
+                original
+            );
 
-        assert_eq!(
-            maybe_apply(tmp.path(), SAMPLE_VERSION),
-            CompatPatchStatus::AlreadyFixed
-        );
-        assert_eq!(
-            patched_bundle(tmp.path()),
-            patched,
-            "a second pass wrote again"
-        );
+            assert_eq!(
+                maybe_apply(tmp.path(), SAMPLE_VERSION),
+                CompatPatchStatus::AlreadyFixed
+            );
+            assert_eq!(
+                patched_bundle(tmp.path()),
+                patched,
+                "a second pass wrote again"
+            );
+        }
     }
 
     // An install patched before the closure splice existed carries the options

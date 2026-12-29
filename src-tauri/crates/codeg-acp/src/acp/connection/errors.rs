@@ -643,15 +643,19 @@ pub fn agent_error_text(e: &agent_client_protocol::Error) -> String {
     // user. Qoder 1.1.104 puts the session's credit tally there
     // (`_meta.quota: {total_credits, credits_by_model}`) on every
     // `session/prompt` rejection once the session has spent credits; the
-    // rest of `data` is shown as before.
+    // rest of `data` is shown as before. Nor is the `qoder` object 1.2.7 adds
+    // (`{error_code, error_message}`), the machine-readable twin of the message.
+    let for_programs = |key: &str, value: &serde_json::Value| {
+        key == "_meta" || (key == "qoder" && value.is_object())
+    };
     if let Some(data) = e
         .data
         .as_ref()
         .and_then(serde_json::Value::as_object)
-        .filter(|data| data.contains_key("_meta"))
+        .filter(|data| data.iter().any(|(key, value)| for_programs(key, value)))
     {
         let mut rest = data.clone();
-        rest.remove("_meta");
+        rest.retain(|key, value| !for_programs(key, value));
         let mut shown = e.clone();
         shown.data = (!rest.is_empty()).then_some(serde_json::Value::Object(rest));
         return agent_error_text(&shown);
@@ -813,7 +817,7 @@ pub(super) fn kimi_session_stale(e: &agent_client_protocol::Error) -> bool {
 /// reset (e.g. by /new or /clear) and no longer accepts prompts. …" (since
 /// 2.191.5; before, the prompt was never answered). Only that process refuses
 /// it: a new one loads the session with its history and prompts normally
-/// (measured on 2.191.6).
+/// (measured on 2.191.6; 2.192.0 answers the same).
 fn codebuddy_session_reset(e: &agent_client_protocol::Error) -> bool {
     e.data
         .as_ref()

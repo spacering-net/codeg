@@ -70,6 +70,7 @@ describe("OpenCodePermissionsSection", () => {
       "glob",
       "grep",
       "execute",
+      "opencode_api",
       "question",
       "todowrite",
     ]) {

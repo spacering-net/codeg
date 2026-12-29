@@ -272,8 +272,9 @@ fn classify(
                     _ => McpTransport::Http,
                 })
             } else {
-                // Cursor refuses an entry that fits neither shape — and with
-                // it the whole file. Still say what the entry is trying to be.
+                // Cursor refuses an entry that fits neither shape (before
+                // 2026.12.23-045d656, the whole file with it). Still say what
+                // the entry is trying to be.
                 let shape = infer_from_shape(obj)?;
                 problems.push(McpIssue::new(codes::REJECTED_BY_AGENT));
                 Ok(shape)
@@ -1183,7 +1184,8 @@ mod tests {
         assert_eq!(codes_of(&refused), [codes::REJECTED_BY_AGENT]);
 
         // Cursor: from 2026.12.04-3564be9 a bad `executionTarget` fails both
-        // branches, and with them the whole file.
+        // branches, and from 2026.12.23-045d656 a `type` it does not know is
+        // ignored on an entry with only a url.
         let cursor = read(
             McpAppType::Cursor,
             json!({"command": "x", "executionTarget": "desktop"}),
@@ -1195,6 +1197,12 @@ mod tests {
             json!({"command": "x", "executionTarget": "cloud"}),
         );
         assert_eq!(codes_of(&cursor_bad), [codes::REJECTED_BY_AGENT]);
+        let cursor_type = read(
+            McpAppType::Cursor,
+            json!({"type": "streamable-http", "url": "https://x.test"}),
+        );
+        assert_eq!(cursor_type.definition, Some(http("https://x.test", &[])));
+        assert!(codes_of(&cursor_type).is_empty());
 
         // Gemini: `httpUrl` is streamable HTTP and wins.
         let gemini = read(

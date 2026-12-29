@@ -5,7 +5,7 @@
   "install": [
     { "type": "npm", "package": "@xai-official/grok", "min_node": "20.0.0" }
   ],
-  "tested_version": "1.0.116",
+  "tested_version": "1.0.122",
   "home_vars": [["GROK_HOME"]],
   "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],

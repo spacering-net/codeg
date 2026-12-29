@@ -69,6 +69,27 @@ fn kimi_code_skill_storage_spec_shared_store_ignores_kimi_code_home() {
 }
 
 #[test]
+fn codebuddy_skill_storage_spec_reads_its_own_and_the_shared_store() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    temp_env::with_vars([("HOME", Some(tmp.path()))], || {
+        let spec = skill_storage_spec(AgentType::CodeBuddy).expect("CodeBuddy supports skills");
+        assert_eq!(spec.kind, SkillStorageKind::SkillDirectoryOnly);
+        assert_eq!(
+            spec.project_rel_dirs,
+            vec![".codebuddy/skills", ".agents/skills"]
+        );
+        // CodeBuddy's own dir first (the link target), the shared store second.
+        assert_eq!(
+            spec.global_dirs,
+            vec![
+                home_dir_or_default().join(".codebuddy").join("skills"),
+                home_dir_or_default().join(".agents").join("skills"),
+            ]
+        );
+    });
+}
+
+#[test]
 fn pi_skill_storage_spec_targets_pi_agent_dir() {
     // `pi_agent_dir()` and `home_dir_or_default()` both read the process-wide
     // `$HOME`, and other tests mutate HOME via `temp_env`. Pin it (and clear
