@@ -100,8 +100,8 @@ export interface ContinueCutOffOptions {
 /**
  * The offer to go on, or `null` where there is none: no cut-off turn, a
  * conversation that runs, connects or is somebody else's, or one without a
- * session. Without a connection it connects first, and sends once that is up; if
- * it doesn't come up, the click is over.
+ * session. Without a connection it connects first, and sends once that is up;
+ * if it doesn't come up, the click is over.
  */
 export function useContinueCutOff({
   conversationId,

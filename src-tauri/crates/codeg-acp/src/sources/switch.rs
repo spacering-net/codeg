@@ -54,11 +54,12 @@ pub struct SwitchRequest {
     pub reason: PickReason,
     /// The held turn that goes on there; it stays open. `None`: between turns.
     pub expected_turn: Option<TurnRef>,
-    /// What a new session is told first, behind the conversation. With `expected_turn` it is sent right away, as the next
-    /// attempt of the held turn; without, the caller sends it next. Another
-    /// agent is always sent it by the switch, which is only over when the agent
-    /// has it (`AccountMoves::hand`). `None`: the conversation's next message
-    /// isn't known yet.
+    /// What a new session is told first, behind the conversation. With
+    /// `expected_turn` it is sent right away, as the next attempt of the held
+    /// turn; without, the caller sends it next. Another agent is always sent it
+    /// by the switch, which is only over when the agent has it
+    /// (`AccountMoves::hand`). `None`: the conversation's next message isn't
+    /// known yet.
     pub first_message: Option<Vec<PromptInputBlock>>,
     /// The id `first_message` is sent under.
     pub first_message_id: Option<String>,

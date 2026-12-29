@@ -10,7 +10,7 @@ import time
 
 from harness import alive, until
 from host_os import KILL
-from suites import offers_to_continue, play, running_task
+from suites import offers_to_continue, play, running_task, turns_of
 from suites_restart import AGENTS, comes_back  # noqa: F401  # who has it: the same
 
 # What Codeg tells the agent begins with this (codeg-acp's
@@ -217,9 +217,16 @@ def used_up_meanwhile(r):
     r.check(stop["instance"] == r.source and stop["reason"] == "usage_limit", "the card says so", stop)
     r.check(r.runs_on(conv)["instance"] == r.source, "the conversation stays where it is", r.runs_on(conv))
     c = open_on(r, conv)
+    mark = len(r.llm_log())
     r.answer_stop(conv, stop, {"type": "switch", "to": r.second})
-    answered = until(lambda: "relayed" in json.dumps(r.items(c, "assistant_text")), 60)
-    r.check(answered, "an answer to the card has it go on", r.snap(c)["turns"][-1:])
+    last = lambda: (r.snap(c)["turns"] or [{}])[-1]
+    ended = lambda: r.asked_since(mark) and last().get("stop_reason") == "end_turn"
+    if r.check(until(ended, 60), "an answer to the card has it go on", last()):
+        asked = r.asked_since(mark)[0]
+        # In its own session or in a new one that is told the conversation.
+        given = "\n".join(text for _, text in turns_of(r)[asked["n"]])
+        knows = asked["key"] == "sk-two" and "LIMIT sk-one" in given and TURN in given
+        r.check(knows, "with the other key, and what it was asked", [asked, given[-600:]])
     r.must("acp_disconnect", {"connectionId": c})
 
 

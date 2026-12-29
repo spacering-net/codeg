@@ -159,6 +159,12 @@ def words(item):
     return "".join(own(block.get("text") or "") for block in item["content"])
 
 
+def goes_on_in(r, conv, session, what):
+    """A move is settled a moment after the first words of its reply."""
+    there = until(lambda: r.session_of(conv) == session, 10)
+    r.check(there, what, [session, r.session_of(conv)])
+
+
 def turns_of(r):
     """The messages of each request the model had, by the request's number."""
     with open(r.root / "logs/llm.jsonl.turns", encoding="utf-8") as log:
@@ -285,7 +291,7 @@ def accounts(r):
     move(r, conv, r.source, c)
     reaches(r, c, conv, "five", "sk-one", "and back on the first one")
     holds(r, "five", own, ["four"])
-    r.check(r.session_of(conv) == session, "in the session it had there", [session, r.session_of(conv)])
+    goes_on_in(r, conv, session, "in the session it had there")
     if codex:
         usage_limit(r, conv, c, other)
 
@@ -301,7 +307,7 @@ def another_key(r, conv, c):
     move(r, conv, r.source, c)
     reaches(r, c, conv, "home", "sk-one", "and back with the first one")
     holds(r, "home", *(["one"], ["elsewhere"]) if codex else (["one", "elsewhere"], []))
-    r.check(r.session_of(conv) == session, "in the session it began in", [session, r.session_of(conv)])
+    goes_on_in(r, conv, session, "in the session it began in")
     r.must("source_remove", {"id": second, "signOut": False})
 
 

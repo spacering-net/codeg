@@ -24,6 +24,7 @@ from suites import (
     RECORD,
     RECORD_ENDS,
     found,
+    goes_on_in,
     holds,
     located,
     play,
@@ -398,12 +399,12 @@ def there_and_back(r):
     r.check(row.get("carried") == "since_then", "back, with what happened since", row)
     t.say("SAY gamma", first, "and back")
     holds(r, "gamma", ["alpha"], ["beta"])
-    r.check(t.session() == home, "in the session it had there", [home, t.session()])
+    goes_on_in(r, t.conv, home, "in the session it had there")
 
     t.pick(second)
     t.say("SAY delta", second, "and there again")
     holds(r, "delta", ["beta"], ["gamma"])
-    r.check(t.session() == away, "in the session it had there, too", [away, t.session()])
+    goes_on_in(r, t.conv, away, "in the session it had there, too")
 
     one, two = t.on[first].source, t.on[second].source
     back = "resume_with_handoff"
