@@ -18,6 +18,11 @@
  * they do — a chevron, a third of its box in, would stand short of it.
  */
 export const MOBILE_GUTTER = "px-4"
+/** A list section's heading: its name over its rows, on the gutter, on a
+ *  1.25rem line anything beside it sits centred on. */
+export const MOBILE_SECTION_HEADING = `flex h-10 items-end gap-2 bg-background/95 pb-1.5 text-[0.8125rem] leading-5 font-semibold text-muted-foreground backdrop-blur ${MOBILE_GUTTER}`
+/** How many rows it is over, after its name. */
+export const MOBILE_SECTION_COUNT = "font-medium tabular-nums opacity-70"
 export const MOBILE_HEADER_ROW = "h-13 px-1"
 /** The title of a header row with no back button, on the gutter (the row's
  *  0.25rem and this 0.75rem). */

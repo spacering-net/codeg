@@ -35,7 +35,12 @@ import {
   useInboxStore,
 } from "@/stores/inbox-store"
 
-import { MOBILE_GUTTER, MOBILE_ICON } from "../mobile-metrics"
+import {
+  MOBILE_GUTTER,
+  MOBILE_ICON,
+  MOBILE_SECTION_COUNT,
+  MOBILE_SECTION_HEADING,
+} from "../mobile-metrics"
 import { useMobileLayout } from "../mobile-layout"
 import {
   useMobileLocationSelect,
@@ -82,11 +87,9 @@ const GUTTER = MOBILE_GUTTER
 const MORE_BUTTON =
   "inline-flex h-8 items-center gap-1.5 rounded-4xl bg-muted px-3.5 text-[0.8125rem] font-medium text-muted-foreground active:bg-muted/70"
 
-/** A section's heading: its name over its rows, on the gutter, on a 1.25rem
- *  line its chevron sits centred on. Each holds to the top while its section
- *  scrolls under it, until the next one's takes its place. */
-const HEADING =
-  "sticky top-0 z-10 flex h-10 items-end gap-2 bg-background/95 pb-1.5 text-[0.8125rem] leading-5 font-semibold text-muted-foreground backdrop-blur"
+/** Each heading holds to the top while its section scrolls under it, until
+ *  the next one's takes its place. */
+const HEADING = cn(MOBILE_SECTION_HEADING, "sticky top-0 z-10")
 
 function SectionHeading({
   children,
@@ -96,7 +99,7 @@ function SectionHeading({
   action?: ReactNode
 }) {
   return (
-    <div className={cn(HEADING, GUTTER)}>
+    <div className={HEADING}>
       {children}
       {action ? <span className="ms-auto">{action}</span> : null}
     </div>
@@ -306,9 +309,7 @@ export function ConversationsScreen() {
       <section key={key} aria-label={title}>
         <SectionHeading action={action}>
           {title}
-          <span className="font-medium tabular-nums opacity-70">
-            {live[key].length}
-          </span>
+          <span className={MOBILE_SECTION_COUNT}>{live[key].length}</span>
         </SectionHeading>
         {rows(live[key])}
       </section>
@@ -342,10 +343,10 @@ export function ConversationsScreen() {
               aria-expanded={!pinsClosed}
               onClick={() => setPinsClosed((v) => !v)}
               // A heading's place and type (`SectionHeading`), as a button.
-              className={cn(HEADING, GUTTER, "w-full")}
+              className={cn(HEADING, "w-full")}
             >
               {t("conversations.groups.pinned")}
-              <span className="font-medium tabular-nums opacity-70">
+              <span className={MOBILE_SECTION_COUNT}>
                 {sections.pinned.length}
               </span>
               <ChevronDown
