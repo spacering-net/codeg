@@ -11,6 +11,9 @@
 //! after the item `to_start` names. A fork copies the session from its
 //! beginning, in order, and gives the copies ids of their own: [`CameBack`]
 //! finds the copy of that item, at the same place and with the same words.
+//!
+//! An agent that rewinds into a new session (Pi) makes such a copy too, and the
+//! conversation goes on in it with the rows it has.
 
 use std::mem::{discriminant, Discriminant};
 
@@ -19,7 +22,9 @@ use codeg_history::segments::{
     boundary_of, label_of, segment_label, segments_of, within_session, Segment, SegmentStore,
 };
 use codeg_protocol::agent::{Item, ItemBody, ItemId, UserBlock};
-use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{
+    ActiveValue::Set, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder,
+};
 
 use crate::acp::delegation::instances::conversation_instance;
 use crate::acp::error::AcpError;
@@ -58,6 +63,8 @@ fn opened_by(moves: &[MoveRow]) -> Option<&MoveRow> {
 /// A conversation that came back to an agent, and where in the agent's
 /// session it did.
 pub(super) struct CameBack {
+    /// The move that says so.
+    row_id: i32,
     kind: AgentType,
     store: SegmentStore,
     /// The last item from before it did, as its move names it.
@@ -79,7 +86,8 @@ impl CameBack {
     ) -> Result<Option<Self>, AcpError> {
         let failed = |error: DbErr| AcpError::protocol(error.to_string());
         let moves = committed(conn, conversation_id).await.map_err(failed)?;
-        let Some(start) = opened_by(&moves).and_then(|row| row.to_start.as_deref()) else {
+        let opened = opened_by(&moves).and_then(|row| Some((row.id, row.to_start.as_deref()?)));
+        let Some((row_id, start)) = opened else {
             return Ok(None);
         };
         let start = ItemId::from(start);
@@ -109,6 +117,7 @@ impl CameBack {
             .ok_or_else(|| AcpError::protocol(PLACE_UNKNOWN))?;
         let said = said(&items[index]);
         Ok(Some(Self {
+            row_id,
             kind,
             store,
             start,
@@ -127,6 +136,22 @@ impl CameBack {
             .ok_or_else(|| AcpError::protocol(PLACE_UNKNOWN))?;
         let label = label_of(&self.start);
         Ok(format!("{label}:{}", within_session(&copy.id)))
+    }
+
+    /// The conversation goes on in the session `copy`, which a rewind opened:
+    /// its move names `start` as that one does.
+    pub async fn goes_on_in(&self, conn: &DatabaseConnection, copy: &str) -> Result<(), AcpError> {
+        let start = self.start_in(copy).await?;
+        conversation_instance_move::Entity::update_many()
+            .set(conversation_instance_move::ActiveModel {
+                to_start: Set(Some(start)),
+                ..Default::default()
+            })
+            .filter(Column::Id.eq(self.row_id))
+            .exec(conn)
+            .await
+            .map_err(|error| AcpError::protocol(error.to_string()))?;
+        Ok(())
     }
 }
 

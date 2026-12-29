@@ -580,6 +580,40 @@ pub async fn move_text<C: ConnectionTrait>(txn: &C, from: i32, to: i32) -> Resul
     bump(txn, to, true).await
 }
 
+/// The label of the segment `conversation_id` is in.
+pub async fn current_label<C: ConnectionTrait>(
+    conn: &C,
+    conversation_id: i32,
+) -> Result<String, DbErr> {
+    Ok(last_segment(conn, conversation_id).await?.0)
+}
+
+/// `conversation_id` got its moves only now, with the text of its session
+/// already there ([`move_text`]): the segment that was `before` has the label of
+/// its last one from here on.
+pub async fn relabel<C: ConnectionTrait>(
+    txn: &C,
+    conversation_id: i32,
+    before: &str,
+) -> Result<(), DbErr> {
+    let label = current_label(txn, conversation_id).await?;
+    if label == before {
+        return Ok(());
+    }
+    txn.execute_raw(sql(
+        "UPDATE OR IGNORE conversation_search_doc SET item_id = ? || substr(item_id, ?) \
+         WHERE conversation_id = ? AND item_id LIKE ?",
+        [
+            label.into(),
+            (before.len() as i32 + 1).into(),
+            conversation_id.into(),
+            format!("{before}:%").into(),
+        ],
+    ))
+    .await?;
+    bump(txn, conversation_id, true).await
+}
+
 /// The label of the conversation's last segment, and whether it has earlier
 /// ones.
 async fn last_segment<C: ConnectionTrait>(

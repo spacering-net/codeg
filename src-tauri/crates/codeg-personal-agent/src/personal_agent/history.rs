@@ -908,19 +908,25 @@ pub async fn search(
     } else {
         q.since
     };
+    // What was said in conversations is in an index of its own. This one had it
+    // before, and a Codeg of that time that still runs writes it here.
+    let in_sessions = sources.contains(&SESSION);
+    sources.retain(|s| *s != SESSION);
     let filter = Filter {
         sources,
         since,
         folders: folder_ids,
     };
-    let mut found = if short_only {
+    let mut found = if filter.sources.is_empty() {
+        Ok(Vec::new())
+    } else if short_only {
         store::search_scan(&db.conn, &short, &filter, FOUND_MAX).await
     } else {
         store::search_index(&db.conn, &long, &short, &filter, FOUND_MAX).await
     }
     .map_err(|e| format!("could not search: {e}"))?;
     let all_terms: Vec<String> = long.iter().chain(short.iter()).cloned().collect();
-    if filter.sources.contains(&SESSION) {
+    if in_sessions {
         found.extend(
             search_sessions(db, &all_terms, &filter)
                 .await

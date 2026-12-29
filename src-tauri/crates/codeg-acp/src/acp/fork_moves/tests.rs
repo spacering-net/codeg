@@ -15,7 +15,8 @@ use crate::acp::manager::test_support::{insert_live_connection, manager_with_fak
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{AcpEvent, EventEnvelope, ForkResultInfo};
 use crate::commands::history_transcript::conversation_history_transcript_core;
-use crate::db::service::conversation_service;
+use crate::db::entities::conversation_search_doc;
+use crate::db::service::{conversation_search_service as search, conversation_service};
 use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
 use crate::db::AppDatabase;
 
@@ -158,6 +159,16 @@ impl Rig {
             .expect("its moves")
     }
 
+    /// The items the search has of `conversation_id`.
+    async fn found(&self, conversation_id: i32) -> Vec<String> {
+        let rows = conversation_search_doc::Entity::find()
+            .filter(conversation_search_doc::Column::ConversationId.eq(conversation_id))
+            .all(&self.db.conn)
+            .await
+            .expect("its text");
+        rows.into_iter().map(|row| row.item_id).collect()
+    }
+
     /// The agent forks the session `from` to `to`.
     async fn fork(
         &self,
@@ -245,15 +256,33 @@ async fn a_fork_between_two_accounts_shows_the_older_part_on_both_sides() {
 async fn a_sibling_that_is_there_already_gets_the_moves_too() {
     let rig = Rig::handed_over().await;
     rig.write(B, "y2", "y", 1);
+    let conn = &rig.db.conn;
+    let ticket = search::begin_read(conn, rig.id).await.expect("begun");
+    let said = search::Said {
+        messages: vec![search::NewMessage {
+            item_id: "s1:claude:y:a:ya1:0".to_owned(),
+            from_user: false,
+            body: "y1!".to_owned(),
+            at: Utc::now(),
+            turn_at: Utc::now(),
+        }],
+        ..Default::default()
+    };
+    let stored = search::store(conn, &ticket.expect("searched"), &said).await;
+    assert_eq!(stored.expect("stored"), search::Stored::Kept);
     let kept = conversation_service::bind_external_id(&rig.db.conn, rig.id, "y2", &[])
         .await
         .expect("bound")
         .expect("a row of its own for the old session");
     assert!(rig.moves(kept).await.is_empty());
+    let found = |id| rig.found(id);
+    assert_eq!(found(kept).await, ["s0:claude:y:a:ya1:0"]);
 
     let (_, forked) = rig.fork("y", "y2").await;
     assert_eq!(forked.expect("forked").sibling_conversation_id, kept);
     assert_eq!(rig.shows(kept).await, "x1? x1! x2? x2! | y1? y1!");
+    assert_eq!(found(kept).await, ["s1:claude:y:a:ya1:0"]);
+    assert!(found(rig.id).await.is_empty());
     assert_eq!(sessions(&rig.moves(rig.id).await), [(1, Some("y2"), None)]);
 }
 
@@ -277,6 +306,26 @@ async fn a_fork_after_coming_back_begins_at_the_same_place_in_the_new_session() 
     // From here on the session is anyone's to tell.
     let state = manager.get_state("c").await.expect("still connected");
     assert!(!state.read().await.fork_writes_session);
+}
+
+/// As Pi rewinds: into a new session, which has what is left under its own ids.
+#[tokio::test]
+async fn a_rewind_into_a_new_session_after_coming_back_shows_every_turn_once() {
+    let rig = Rig::came_back().await;
+    let before = "x1? x1! x2? x2! | y1? y1! | x3? x3!";
+    assert_eq!(rig.shows(rig.id).await, before);
+    let came_back = CameBack::of(&rig.db.conn, rig.id).await.expect("found");
+    let came_back = came_back.expect("it came back");
+
+    rig.write(A, "x2", "x", 3);
+    conversation_service::bind_external_id(&rig.db.conn, rig.id, "x2", &["x".to_owned()])
+        .await
+        .expect("bound");
+    let gone_on = came_back.goes_on_in(&rig.db.conn, "x2").await;
+    gone_on.expect("the place is there");
+    assert_eq!(rig.shows(rig.id).await, before);
+    let starts: Vec<_> = rig.moves(rig.id).await.into_iter().map(|row| row.to_start).collect();
+    assert_eq!(starts, [None, Some("s0:claude:x2:a:xa2:0".to_owned())]);
 }
 
 #[tokio::test]

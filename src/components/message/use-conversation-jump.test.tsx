@@ -705,6 +705,25 @@ describe("a jump while the agent's transcript replaces the history", () => {
     expect(toast.error).toHaveBeenCalledTimes(1)
   })
 
+  it("doesn't call a message gone that only has another name in it", async () => {
+    seed(WHOLE, { connectionId: null })
+    api.livePage.mockResolvedValue({
+      seq: 1,
+      turns: [ended("t1"), ended("t2"), ended("t3")],
+      items: [userItem("live-u1", "t1", "Question u1")],
+    })
+    render(page(view()))
+    ask({ place: PLACE_U1 })
+    await pass()
+    expect(scrolledTo).toEqual(["user-u1"])
+    connect(LATER)
+    await pass()
+    expect(api.livePage).toHaveBeenCalledTimes(1)
+    expect(scrolledTo).toEqual(["user-u1"])
+    expect(toast.warning).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
   it("leaves a reader alone who has moved on", async () => {
     seed(WHOLE, { connectionId: null })
     api.locate.mockResolvedValue(PLACE_U1)
@@ -750,6 +769,27 @@ describe("a jump that is left behind", () => {
     expect(scrolledTo).toEqual([])
     expect(toast.warning).not.toHaveBeenCalled()
     expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("is given up for a message that is sent", async () => {
+    seed(TAIL)
+    api.locate.mockResolvedValue(PLACE_U1)
+    const slow = deferred<TranscriptPage>()
+    api.livePage.mockReturnValue(slow.promise)
+    const { rerender } = render(page(view()))
+    ask({ matchId: MATCH })
+    await pass()
+    expect(api.livePage).toHaveBeenCalledTimes(1)
+    rerender(page(view({ sendSignal: 1 })))
+    slow.resolve(EARLIER_PAGE)
+    await pass()
+    expect(scrolledTo).toEqual([])
+    expect(thread.stopScroll).not.toHaveBeenCalled()
+
+    // The next one is not.
+    ask({ matchId: MATCH })
+    await pass()
+    expect(scrolledTo).toEqual(["user-u1"])
   })
 
   it("lands once a window that was hidden is back", async () => {
@@ -891,6 +931,7 @@ describe("a jump to a place that is known", () => {
         { key: "user-u1", group: { id: "u1" } },
         { key: "assistant-a1", group: { id: "a1" } },
       ],
+      sendSignal: 0,
       scrollApiRef: {
         current: {
           scrollToIndex: () => {},
@@ -926,6 +967,25 @@ describe("a jump to a place that is known", () => {
 describe("the find bar of a conversation", () => {
   const pressFind = () =>
     fireEvent.keyDown(document.body, { key: "f", metaKey: true })
+
+  it("leaves the thread where it is when it closes on the way", async () => {
+    seed(TAIL)
+    api.find.mockResolvedValue([{ place: PLACE_U1, role: "owner", count: 1 }])
+    const slow = deferred<TranscriptPage>()
+    api.livePage.mockReturnValue(slow.promise)
+    render(page(view()))
+    await pass()
+    pressFind()
+    const input = within(screen.getByRole("search")).getByRole("textbox")
+    fireEvent.change(input, { target: { value: "question" } })
+    await pass(300)
+    expect(api.livePage).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(input, { key: "Escape" })
+    slow.resolve(EARLIER_PAGE)
+    await pass()
+    expect(scrolledTo).toEqual([])
+    expect(thread.stopScroll).not.toHaveBeenCalled()
+  })
 
   it("goes to a message above the loaded turns", async () => {
     seed(TAIL)

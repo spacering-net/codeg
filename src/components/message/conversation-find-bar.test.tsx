@@ -66,7 +66,7 @@ const FIRST = match("u1", 0)
 const SECOND = match("a1", 0, 3)
 const THIRD = match("u2", 1)
 
-const goTo = vi.fn<(target: JumpTarget) => void>()
+const goTo = vi.fn<(target: JumpTarget) => () => void>(() => () => {})
 
 /** A conversation's tab: its thread's corner, and its composer. */
 function Tab({

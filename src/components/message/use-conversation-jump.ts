@@ -47,6 +47,8 @@ interface ConversationJumpOptions {
   /** What lies over the thread's upper edge, while there is something: a row
    *  lands below it. */
   coverRef?: RefObject<HTMLElement | null>
+  /** Bumped with every message sent from the view. */
+  sendSignal: number
 }
 
 /**
@@ -73,9 +75,11 @@ export function useConversationJump(
     rows,
     scrollApiRef,
     coverRef,
+    sendSignal,
   }: ConversationJumpOptions
 ): {
-  goTo: (target: JumpTarget) => void
+  /** Returns what gives the jump up while it is on its way. */
+  goTo: (target: JumpTarget) => () => void
   /** The thread's bottom lock, for `MessageThread`'s `contextRef`. */
   threadRef: RefObject<StickToBottomContext | null>
 } {
@@ -84,8 +88,9 @@ export function useConversationJump(
 
   const goTo = useCallback(
     (target: JumpTarget) => {
-      const go = () =>
-        jumper.begin(conversationId, target, (miss, over) => {
+      let leave = () => {}
+      const go = () => {
+        leave = jumper.begin(conversationId, target, (miss, over) => {
           if (miss === "gone") {
             toast.warning(t("gone"))
             // Where the conversation opens without a message to go to.
@@ -99,7 +104,9 @@ export function useConversationJump(
           })
           over.addEventListener("abort", () => toast.dismiss(failed))
         })
+      }
       go()
+      return () => leave()
     },
     [jumper, conversationId, t]
   )
@@ -110,6 +117,15 @@ export function useConversationJump(
     if (!shown) return
     return () => jumper.drop()
   }, [jumper, shown, conversationId])
+
+  // A message that is sent takes the thread to its end, and the reply is
+  // followed from there: a jump that is still on its way would take it off.
+  const sentRef = useRef(sendSignal)
+  useEffect(() => {
+    if (sentRef.current === sendSignal) return
+    sentRef.current = sendSignal
+    jumper.drop()
+  }, [jumper, sendSignal])
 
   const request = useConversationJumpStore(({ jump }) =>
     takesRequests && jump?.conversationId === dbConversationId ? jump : null

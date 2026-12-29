@@ -44,7 +44,9 @@ use crate::commands::after_restart::ThisRun;
 use crate::commands::history_transcript::ConversationHistory;
 use crate::db::entities::conversation::{self, ConversationKind, ConversationStatus};
 use crate::db::error::DbError;
-use crate::db::service::{conversation_service, conversation_source_service};
+use crate::db::service::{
+    conversation_search_service, conversation_service, conversation_source_service,
+};
 use crate::db::AppDatabase;
 use crate::driver::shell::{asked_call, CloseCause, HistorySource};
 use crate::driver::DriverError;
@@ -4466,6 +4468,12 @@ impl ConnectionManager {
         }
         let item_cursor = shell.rewind_cursor(&item_id, &target.text)?;
         let shown = crate::conversation_search::Shown::of(&shell);
+        // Where a conversation that came back to its agent did, for a session
+        // the rewind may open. Asked before that is the conversation's.
+        let came_back = match conversation_id {
+            Some(id) if hosted.is_some() => CameBack::of(&db.conn, id).await,
+            _ => Ok(None),
+        };
         let cursor_id = if hosted.is_some() {
             Some(item_cursor)
         } else {
@@ -4548,10 +4556,24 @@ impl ConnectionManager {
                     let bound = self
                         .bind_session(&db.conn, conversation_id, conn_id, kind, &session_id)
                         .await;
+                    let begins = match (&bound, came_back) {
+                        (Ok((true, _)), Ok(Some(came_back))) => {
+                            came_back.goes_on_in(&db.conn, &session_id).await
+                        }
+                        (Ok((true, _)), Err(error)) => Err(error),
+                        _ => Ok(()),
+                    };
                     if let Err(error) = bound {
                         tracing::warn!(target: "codeg_lib::acp::manager",
                             conversation_id,
                             "the session a rewind opened isn't its conversation's yet: {error}"
+                        );
+                    }
+                    if let Err(error) = begins {
+                        tracing::warn!(target: "codeg_lib::acp::manager",
+                            conversation_id,
+                            "where the conversation came back isn't known in the session a \
+                             rewind opened: {error}"
                         );
                     }
                 }
@@ -5479,9 +5501,13 @@ impl ConnectionManager {
                                 .exec(txn)
                                 .await?;
                         }
+                        // So did the text of S1, before the row had moves.
+                        let label =
+                            conversation_search_service::current_label(txn, existing.id).await?;
                         copy_moves_for_fork(txn, conversation_id, existing.id, &forked)
                             .await
                             .map_err(not_copied)?;
+                        conversation_search_service::relabel(txn, existing.id, &label).await?;
                         return Ok(existing.id);
                     }
 
@@ -5535,12 +5561,8 @@ impl ConnectionManager {
                     )
                     .await?;
                     // Its text is found where its history now is.
-                    crate::db::service::conversation_search_service::move_text(
-                        txn,
-                        conversation_id,
-                        inserted.id,
-                    )
-                    .await?;
+                    conversation_search_service::move_text(txn, conversation_id, inserted.id)
+                        .await?;
                     Ok(inserted.id)
                 })
             })

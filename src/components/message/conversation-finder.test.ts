@@ -52,14 +52,15 @@ function deferred<T>() {
 function finding(...matches: ConversationFindMatch[]) {
   const find = vi.fn<(words: string) => Promise<ConversationFindMatch[]>>()
   find.mockResolvedValue(matches)
-  const goTo = vi.fn<(target: JumpTarget) => void>()
+  const leave = vi.fn()
+  const goTo = vi.fn<(target: JumpTarget) => () => void>(() => leave)
   const finder = new ConversationFinder(find, goTo)
   /** The messages the thread was taken to. */
   const wentTo = () =>
     goTo.mock.calls.map(([target]) =>
       "place" in target ? target.place.item_id : null
     )
-  return { finder, find, wentTo }
+  return { finder, find, wentTo, leave }
 }
 
 const rest = (ms = FIND_DEBOUNCE_MS) => vi.advanceTimersByTimeAsync(ms)
@@ -118,6 +119,27 @@ describe("looking for words", () => {
     await rest()
     expect(finder.read().answer?.at).toBe(1)
     expect(wentTo()).toEqual(["u3", "a2", "u3"])
+  })
+
+  it("gives up the way to a message once its words are gone", async () => {
+    const { finder, find, leave } = finding(THIRD)
+    finder.look("cache")
+    await rest()
+    // More words the same message has: it is still where to go.
+    finder.look("cache key")
+    await rest()
+    expect(leave).not.toHaveBeenCalled()
+
+    find.mockResolvedValue([])
+    finder.look("cache keys")
+    await rest()
+    expect(leave).toHaveBeenCalledTimes(1)
+
+    find.mockResolvedValue([THIRD])
+    finder.look("cache")
+    await rest()
+    finder.stop()
+    expect(leave).toHaveBeenCalledTimes(2)
   })
 
   it("takes no answer to words that were replaced since", async () => {

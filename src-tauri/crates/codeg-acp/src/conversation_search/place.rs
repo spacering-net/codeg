@@ -28,9 +28,12 @@ pub(super) fn place_of(transcript: &Transcript, kept: &NewMessage) -> Option<Con
         })
         .map(|message| ItemId::from(message.item_id));
     let item_id = nearest.or_else(|| {
-        let item = transcript.item(&id)?;
-        let from_user = matches!(item.body, ItemBody::UserMessage { .. });
-        (from_user == kept.from_user).then_some(id)
+        let is_theirs = match transcript.item(&id)?.body {
+            ItemBody::UserMessage { .. } => kept.from_user,
+            ItemBody::AssistantText { .. } => !kept.from_user,
+            _ => false,
+        };
+        is_theirs.then_some(id)
     })?;
     Some(ConversationPlace {
         turn_index: transcript.turn_index_of(&item_id)?,

@@ -231,8 +231,11 @@ export class ConversationJumper {
   private readonly listeners = new Set<() => void>()
   /** Ends the last jump, with everything still to come of it. */
   private over: AbortController | null = null
-  /** Where the last jump landed, and whether its reader is still there. */
-  private landing: { key: string; stays: AbortSignal } | null = null
+  /** Whether the reader is still where the last jump landed; null while it is
+   *  on its way. */
+  private stays: AbortSignal | null = null
+  /** The row the last jump has highlighted. */
+  private seenKey: string | null = null
   private thread: JumpThread | null = null
   private fading: ReturnType<typeof setTimeout> | undefined
 
@@ -249,12 +252,15 @@ export class ConversationJumper {
    * Take the view to `target`. `tell` hears when that comes to nothing, with
    * the signal of the jump: what it shows stands until then. It hears nothing
    * of a conversation that can't be opened, which the view says itself.
+   *
+   * Returns what gives this jump up while it is on its way. One that landed
+   * stays as it is.
    */
   begin(
     conversationId: number,
     target: JumpTarget,
     tell: (miss: JumpMiss, over: AbortSignal) => void
-  ): void {
+  ): () => void {
     this.drop()
     const over = new AbortController()
     this.over = over
@@ -266,13 +272,17 @@ export class ConversationJumper {
       })
     )
     void this.run(conversationId, target, tell, over.signal)
+    return () => {
+      if (this.over === over && this.stays === null) this.drop()
+    }
   }
 
   /** Give up the last jump: what it waits for and what it still shows. */
   drop(): void {
     this.over?.abort()
     this.over = null
-    this.landing = null
+    this.stays = null
+    this.seenKey = null
     this.thread = null
     clearTimeout(this.fading)
     this.set(IDLE)
@@ -294,8 +304,9 @@ export class ConversationJumper {
     const stays = whileReaderStays(thread, this.over.signal)
     hold(align, thread, stays)
     // Highlighted once: brought back to the row, the reader knows it.
-    if (this.landing?.key !== key) this.highlight(key)
-    this.landing = { key, stays }
+    if (this.seenKey !== key) this.highlight(key)
+    this.seenKey = key
+    this.stays = stays
     this.thread = thread
     arrival.answer("landed")
   }
@@ -306,10 +317,16 @@ export class ConversationJumper {
     tell: (miss: JumpMiss, over: AbortSignal) => void,
     signal: AbortSignal
   ): Promise<void> {
+    const shown = () => getRuntimeSession(conversationId)?.transcript?.loaded
+    const from = shown()
     let end = await this.seek(conversationId, target, signal)
     while (end === "landed" && (await this.losesPlace(conversationId))) {
+      this.stays = null
       end = await this.seek(conversationId, target, signal)
     }
+    // A place is one in the transcript it was found in. That another doesn't
+    // have it there says nothing about the message.
+    if (end === "gone" && "place" in target && shown() !== from) return
     if (end === "gone" || end === "failed") tell(end, signal)
   }
 
@@ -393,18 +410,18 @@ export class ConversationJumper {
    * can't any more.
    */
   private async losesPlace(conversationId: number): Promise<boolean> {
-    const { landing, thread } = this
+    const { stays, thread } = this
     const landedIn = getRuntimeSession(conversationId)?.transcript
-    if (!landing || landedIn?.connectionId !== null) return false
+    if (!stays || landedIn?.connectionId !== null) return false
     const next = await untilSession(
       conversationId,
       (session) =>
         session?.transcript && session.transcript.loaded !== landedIn.loaded
           ? session.transcript
           : undefined,
-      landing.stays
+      stays
     )
-    // Back at the end: a message was sent, or the way down pressed.
+    // Back at the end: the way down was pressed.
     return next !== null && !thread?.state.isAtBottom
   }
 

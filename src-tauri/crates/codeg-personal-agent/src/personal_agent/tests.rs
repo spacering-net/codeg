@@ -19836,6 +19836,47 @@ async fn hits_for(db: &crate::db::AppDatabase, text: &str) -> Vec<super::history
     super::history::search(db, None, &q).await.unwrap().hits
 }
 
+/// A Codeg from before the conversations had an index of their own may still
+/// run on this database, and go on writing them to the assistants'.
+#[tokio::test]
+async fn conversations_are_searched_only_where_they_are_kept_now() {
+    use super::history::{search, Query, Scope};
+    use crate::db::service::personal_agent_history_service::{self as store, NewDoc};
+    let (host, ..) = hosted().await;
+    let engine = host.primary();
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-older").await;
+    let id = titled(&engine, folder, "Packaging").await;
+    let written = NewDoc {
+        source: store::SESSION,
+        ref_id: id,
+        part: "0:turn-0".into(),
+        role: "owner",
+        bot_id: None,
+        peer_bot_id: None,
+        folder_id: Some(folder),
+        agent_type: None,
+        title: None,
+        body: "an axolotl".into(),
+        weight: 2,
+        at: chrono::Utc::now(),
+        row_id: None,
+        conversation_id: Some(id),
+    };
+    store::replace(&host.db.conn, store::SESSION, id, vec![written])
+        .await
+        .unwrap();
+    for scope in [Scope::All, Scope::Sessions] {
+        for text in ["axolotl", "ax"] {
+            let q = Query {
+                text: text.into(),
+                scope,
+                ..Default::default()
+            };
+            assert!(search(&host.db, None, &q).await.unwrap().hits.is_empty());
+        }
+    }
+}
+
 #[test]
 fn the_time_machine_finds_what_was_said_and_done_and_leaves_out_what_the_owner_turned_off() {
     // A thread of its own with room: in a debug build the steps' poll keeps a

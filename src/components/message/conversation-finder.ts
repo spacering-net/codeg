@@ -62,7 +62,7 @@ const IDLE: FindState = { words: "", answer: null }
 
 export class ConversationFinder {
   private readonly find: (words: string) => Promise<ConversationFindMatch[]>
-  private readonly goTo: (target: JumpTarget) => void
+  private readonly goTo: (target: JumpTarget) => () => void
   private state = IDLE
   private readonly listeners = new Set<() => void>()
   private resting: ReturnType<typeof setTimeout> | null = null
@@ -73,10 +73,13 @@ export class ConversationFinder {
   private wanted = false
   /** The message the thread was taken to last. */
   private itemId: ItemId | null = null
+  /** Leaves the thread where it is if it hasn't come to that message yet. */
+  private leave = () => {}
 
+  /** `goTo` returns what gives the jump up while it is on its way. */
   constructor(
     find: (words: string) => Promise<ConversationFindMatch[]>,
-    goTo: (target: JumpTarget) => void
+    goTo: (target: JumpTarget) => () => void
   ) {
     this.find = find
     this.goTo = goTo
@@ -134,6 +137,7 @@ export class ConversationFinder {
   /** Forget the words, and whatever is still out for them. */
   stop(): void {
     this.drop()
+    this.leave()
     this.wanted = false
     this.itemId = null
     this.set(IDLE)
@@ -175,6 +179,7 @@ export class ConversationFinder {
     if (at < 0 && wanted && matches.length > 0) {
       this.go(words, matches, matches.length - 1)
     } else {
+      if (at < 0) this.leave()
       this.set({ words, answer: { words, matches, at } })
     }
   }
@@ -187,7 +192,7 @@ export class ConversationFinder {
     const { place } = matches[at]
     this.itemId = place.item_id
     this.set({ words, answer: { words, matches, at } })
-    this.goTo({ place })
+    this.leave = this.goTo({ place })
   }
 
   private set(state: FindState): void {

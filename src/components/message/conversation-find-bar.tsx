@@ -36,7 +36,7 @@ interface ConversationFindProps {
   active: boolean
   /** Its tab is on screen. */
   shown: boolean
-  goTo: (target: JumpTarget) => void
+  goTo: (target: JumpTarget) => () => void
   /** The bar, while it is open: it lies over the thread. */
   barRef: RefObject<HTMLDivElement | null>
 }

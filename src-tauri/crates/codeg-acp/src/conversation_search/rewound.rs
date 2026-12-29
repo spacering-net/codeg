@@ -46,7 +46,7 @@ impl Shown {
     ) {
         let now = Self::of(shell);
         let (left, cut) = self.0.split_at(self.left(&now));
-        let Some(at) = cut.iter().map(|(_, at)| *at).min() else {
+        let Some(at) = cut.iter().map(|(_, at)| to_the_second(*at)).min() else {
             return;
         };
         let cut: Vec<&str> = cut.iter().map(|(id, _)| id.as_str()).collect();
@@ -72,9 +72,24 @@ impl Shown {
     }
 }
 
+/// Some agents write down no more of a time than its second, and name an item
+/// otherwise than their connection does: what was cut can be known by neither its
+/// id nor the time Codeg showed it at. What was left of that second is read again
+/// with the message that comes now.
+fn to_the_second(at: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp(at.timestamp(), 0).unwrap_or(at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_agent_dates_by_the_second_is_not_before_the_cut() {
+        let millis = |at| DateTime::from_timestamp_millis(at).expect("time");
+        assert_eq!(to_the_second(millis(1_798_452_000_400)), millis(1_798_452_000_000));
+        assert_eq!(to_the_second(millis(1_798_452_000_000)), millis(1_798_452_000_000));
+    }
 
     fn shown(items: &[(&str, i64)]) -> Shown {
         Shown(

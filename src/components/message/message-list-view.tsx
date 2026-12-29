@@ -2781,6 +2781,7 @@ export function MessageListView({
     rows: threadItems,
     scrollApiRef,
     coverRef: findBarRef,
+    sendSignal,
   })
 
   // --- Session Details side panel ---------------------------------------------
