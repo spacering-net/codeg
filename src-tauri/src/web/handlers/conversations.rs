@@ -366,7 +366,8 @@ pub async fn create_chat_conversation(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<CreateChatConversationParams>,
 ) -> Result<Json<conv_commands::CreateChatConversationResult>, AppCommandError> {
-    let result = conv_commands::create_chat_conversation_core(
+    let result = conv_commands::create_chat_conversation_and_broadcast_core(
+        &state.emitter,
         &state.db.conn,
         &state.data_dir,
         params.agent_type,
@@ -375,10 +376,6 @@ pub async fn create_chat_conversation(
         params.existing_dir.as_deref(),
     )
     .await?;
-    let picked = params.agent_instance.as_ref();
-    conv_commands::begins_by_hand(&state.db.conn, result.conversation_id, picked).await?;
-    conv_commands::emit_conversation_upsert(&state.emitter, &state.db.conn, result.conversation_id)
-        .await;
     Ok(Json(result))
 }
 

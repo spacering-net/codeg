@@ -1209,53 +1209,65 @@ pub async fn import_selected_sessions(
 
 /// A normalized, comparable view of a user turn's renderable content. Used to
 /// match the live in-flight prompt (`UserMessageBlock`s) against a parser-built
-/// user turn (`ContentBlock`s), whose two id namespaces never line up. Mirrors
-/// the frontend `userTurnContentKey`: only text and image carry identity, text
-/// is compared verbatim, images by `(mime_type, data)`, and block order is
-/// preserved so a rearrangement of the same pieces is not a match.
+/// user turn (`ContentBlock`s), whose two id namespaces never line up.
+///
+/// Block boundaries and whitespace runs do not count, because a parser does not
+/// keep them. A task launch sends its prompt as several text blocks; Codex
+/// history holds them as one, with repeated spaces collapsed, so a block by
+/// block comparison never matched and the viewer showed the prompt twice. Text
+/// is compared the way [`crate::acp::rewind::user_turn_text`] reads it, images
+/// by `(mime_type, data)` in their own order. The time gate and the ambiguity
+/// check in [`apply_in_flight_message_id`] keep an earlier look-alike out.
 #[derive(PartialEq)]
-enum UserContentSig {
-    Text(String),
-    Image { mime_type: String, data: String },
+struct UserContentSig {
+    text: String,
+    images: Vec<(String, String)>,
 }
 
+impl UserContentSig {
+    fn new(joined_text: &str, images: Vec<(String, String)>) -> Self {
+        let words: Vec<&str> = joined_text.split_whitespace().collect();
+        Self {
+            text: words.join(" "),
+            images,
+        }
+    }
+}
+
+/// The live prompt with its text blocks joined by `separator`.
 fn sig_from_user_message_blocks(
     blocks: &[crate::acp::types::UserMessageBlock],
-) -> Vec<UserContentSig> {
-    blocks
-        .iter()
-        .map(|b| match b {
-            crate::acp::types::UserMessageBlock::Text { text } => {
-                UserContentSig::Text(text.clone())
-            }
+    separator: &str,
+) -> UserContentSig {
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
+    for b in blocks {
+        match b {
+            crate::acp::types::UserMessageBlock::Text { text } => texts.push(text.as_str()),
             crate::acp::types::UserMessageBlock::Image { data, mime_type } => {
-                UserContentSig::Image {
-                    mime_type: mime_type.clone(),
-                    data: data.clone(),
-                }
+                images.push((mime_type.clone(), data.clone()))
             }
-        })
-        .collect()
+        }
+    }
+    UserContentSig::new(&texts.join(separator), images)
 }
 
 /// `Some(sig)` only for a plain user prompt (text/image blocks). Any other block
 /// type means this isn't a prompt we can match by content, so we return `None`
 /// and the caller leaves the turn untouched.
-fn sig_from_turn_blocks(blocks: &[ContentBlock]) -> Option<Vec<UserContentSig>> {
-    let mut sig = Vec::with_capacity(blocks.len());
+fn sig_from_turn_blocks(blocks: &[ContentBlock]) -> Option<UserContentSig> {
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
     for b in blocks {
         match b {
-            ContentBlock::Text { text } => sig.push(UserContentSig::Text(text.clone())),
+            ContentBlock::Text { text } => texts.push(text.as_str()),
             ContentBlock::Image {
                 data, mime_type, ..
-            } => sig.push(UserContentSig::Image {
-                mime_type: mime_type.clone(),
-                data: data.clone(),
-            }),
+            } => images.push((mime_type.clone(), data.clone())),
             _ => return None,
         }
     }
-    Some(sig)
+    Some(UserContentSig::new(&texts.join("\n"), images))
 }
 
 /// How many USER turns [`apply_in_flight_message_id`]'s walk will compare
@@ -1342,7 +1354,10 @@ fn apply_in_flight_message_id(
         return None;
     }
     let started_at = started_at?;
-    let want = sig_from_user_message_blocks(&pending.blocks);
+    // The two ways history joins a prompt's text blocks: a line apart, or — in a
+    // legacy Codex rollout (codex ≤ 0.147) — with nothing in between, which runs
+    // the last word of one block into the first of the next.
+    let wanted = ["\n", ""].map(|sep| sig_from_user_message_blocks(&pending.blocks, sep));
 
     // Walk back over the turns THIS turn produced and keep the EARLIEST user
     // turn whose content is the pending prompt's.
@@ -1436,7 +1451,7 @@ fn apply_in_flight_message_id(
         if user_turns_seen > MAX_IN_FLIGHT_WALK_USER_TURNS {
             return None;
         }
-        if sig_from_turn_blocks(&turns[i].blocks).as_ref() == Some(&want) {
+        if sig_from_turn_blocks(&turns[i].blocks).is_some_and(|sig| wanted.contains(&sig)) {
             matched += 1;
             target_idx = Some(i);
         }
@@ -2062,6 +2077,35 @@ pub struct CreateChatDirResult {
     pub path: String,
 }
 
+/// Create a folderless chat conversation (and its backing hidden `kind = "chat"`
+/// folder) and broadcast both across all clients. The folder upsert is emitted
+/// strictly before the conversation upsert so peer clients already have the
+/// hidden folder in `allFolders` (resolving `workingDir`) by the time the
+/// conversation arrives. Shared by the Tauri command and the web handler.
+pub async fn create_chat_conversation_and_broadcast_core(
+    emitter: &EventEmitter,
+    conn: &sea_orm::DatabaseConnection,
+    data_dir: &std::path::Path,
+    agent_type: AgentType,
+    agent_instance: Option<&codeg_protocol::agent::AgentInstanceId>,
+    title: Option<String>,
+    existing_dir: Option<&str>,
+) -> Result<CreateChatConversationResult, AppCommandError> {
+    let result = create_chat_conversation_core(
+        conn,
+        data_dir,
+        agent_type,
+        agent_instance,
+        title,
+        existing_dir,
+    )
+    .await?;
+    begins_by_hand(conn, result.conversation_id, agent_instance).await?;
+    crate::commands::folders::emit_folder_upsert(emitter, result.folder.clone());
+    emit_conversation_upsert(emitter, conn, result.conversation_id).await;
+    Ok(result)
+}
+
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn create_chat_conversation(
@@ -2079,7 +2123,8 @@ pub async fn create_chat_conversation(
         .app_data_dir()
         .map(|p| crate::paths::resolve_effective_data_dir(&p))
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let result = create_chat_conversation_core(
+    create_chat_conversation_and_broadcast_core(
+        &EventEmitter::from_app(&app),
         &db.conn,
         &data_dir,
         agent_type,
@@ -2087,10 +2132,7 @@ pub async fn create_chat_conversation(
         title,
         existing_dir.as_deref(),
     )
-    .await?;
-    begins_by_hand(&db.conn, result.conversation_id, agent_instance.as_ref()).await?;
-    emit_conversation_upsert(&EventEmitter::from_app(&app), &db.conn, result.conversation_id).await;
-    Ok(result)
+    .await
 }
 
 /// Eagerly create a chat-mode scratch directory (no DB rows) and return its
@@ -2732,6 +2774,40 @@ mod tests {
     }
 
     #[test]
+    fn stamps_a_task_prompt_the_parser_joined_into_one_block() {
+        // A task launch: the prompt and the worktree guard are separate blocks,
+        // and the prompt has a nested list. Codex history holds one text block
+        // with the indent collapsed; the blocks are a line apart when read from
+        // a paginated rollout and run together in a legacy one.
+        let pending = crate::acp::session_state::PendingUserMessage {
+            message_id: "msg-live".into(),
+            blocks: ["# Task\n- a\n  - nested", "-- Work task context --\nCommit."]
+                .map(|text| crate::acp::types::UserMessageBlock::Text { text: text.into() })
+                .to_vec(),
+        };
+        for persisted in [
+            "# Task\n- a\n - nested\n-- Work task context --\nCommit.",
+            "# Task\n- a\n - nested-- Work task context --\nCommit.",
+        ] {
+            let mut turns = vec![user_text_turn("turn-0", persisted, at(1))];
+            let stamped = apply_in_flight_message_id(&mut turns, &pending, Some(turn_started()));
+            assert_eq!(stamped.as_deref(), Some("msg-live"), "{persisted:?}");
+            assert_eq!(turns[0].id, "msg-live");
+        }
+
+        // One word more, or two words of one block run together, is another
+        // prompt.
+        for other in [
+            "# Task\n- a\n - nested\n-- Work task context --\nCommit. Now",
+            "# Task\n- a\n - nested\n-- Worktask context --\nCommit.",
+        ] {
+            let mut turns = vec![user_text_turn("turn-0", other, at(1))];
+            let stamped = apply_in_flight_message_id(&mut turns, &pending, Some(turn_started()));
+            assert_eq!(stamped, None, "{other:?}");
+        }
+    }
+
+    #[test]
     fn stamps_user_turn_before_partial_trailing_assistant_regardless_of_completion() {
         // OpenCode/Gemini mid-stream: a partial assistant turn is persisted, so
         // the tail is [user X, partial assistant Y]. The recency of the user turn
@@ -3147,6 +3223,54 @@ mod tests {
         .await
         .expect("list");
         assert!(rows.iter().any(|c| c.id == result.conversation_id));
+    }
+
+    #[tokio::test]
+    async fn create_chat_conversation_and_broadcast_emits_folder_before_conversation() {
+        use crate::web::event_bridge::{
+            WebEventBroadcaster, CONVERSATION_CHANGED_EVENT, FOLDER_CHANGED_EVENT,
+        };
+
+        let db = fresh_in_memory_db().await;
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let result = create_chat_conversation_and_broadcast_core(
+            &emitter,
+            &db.conn,
+            data_dir.path(),
+            AgentType::ClaudeCode,
+            None,
+            Some("hello cross-client chat".into()),
+            None,
+        )
+        .await
+        .expect("create chat conversation");
+
+        let first = rx
+            .try_recv()
+            .expect("folder upsert must broadcast first");
+        assert_eq!(first.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(first.payload["kind"], "upsert");
+        assert_eq!(first.payload["folder"]["id"], result.folder_id);
+        assert_eq!(first.payload["folder"]["kind"], "chat");
+        assert_eq!(first.payload["folder"]["path"], result.folder.path);
+
+        let second = rx
+            .try_recv()
+            .expect("conversation upsert must follow folder upsert");
+        assert_eq!(second.channel, CONVERSATION_CHANGED_EVENT);
+        assert_eq!(second.payload["kind"], "upsert");
+        assert_eq!(second.payload["summary"]["id"], result.conversation_id);
+        assert_eq!(second.payload["summary"]["folder_id"], result.folder_id);
+        assert_eq!(second.payload["summary"]["kind"], "chat");
+
+        assert!(
+            rx.try_recv().is_err(),
+            "no extra events expected after folder + conversation upserts"
+        );
     }
 
     /// Deleting a conversation ends the agent working on it. A view's teardown

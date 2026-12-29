@@ -1472,6 +1472,13 @@ pub fn create_chat_dir_core(data_dir: &std::path::Path) -> Result<String, AppCom
 ///
 /// `agent_instance`: the account the conversation's connection runs on
 /// (`None`: the default one), written in the insert.
+///
+/// Note: this broadcasts nothing to clients (callers such as personal agent
+/// dispatch stamp additional metadata before broadcasting). Client-facing
+/// callers must broadcast `emit_folder_upsert` before `emit_conversation_upsert`
+/// (or use `commands::conversations::create_chat_conversation_and_broadcast_core`)
+/// so peer clients have the hidden chat folder in `allFolders` before the
+/// conversation arrives.
 #[codeg_macros::boxed_async]
 pub async fn create_chat_conversation_core(
     conn: &sea_orm::DatabaseConnection,
