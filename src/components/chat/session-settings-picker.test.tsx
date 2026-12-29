@@ -42,15 +42,21 @@ vi.mock("virtua", () => ({
 vi.mock("@/components/ui/scroll-area", () => ({
   ScrollArea: ({
     children,
+    className,
     onViewportRef,
   }: {
     children?: ReactNode
+    className?: string
     onViewportRef?: (el: HTMLElement | null) => void
   }) => {
     useEffect(() => {
       onViewportRef?.(document.createElement("div"))
     }, [onViewportRef])
-    return <div data-slot="scroll-area">{children}</div>
+    return (
+      <div data-slot="scroll-area" className={className}>
+        {children}
+      </div>
+    )
   },
 }))
 
@@ -1093,6 +1099,58 @@ describe("SessionSettingsPicker — the agents", () => {
     update({ agentType: "codex" })
     expect(within(popover).queryByRole("status")).toBeNull()
     expect(row(popover, "Effort")).toBeInTheDocument()
+  })
+
+  it("keeps its height as the agents are gone through, the models making up for the rest", async () => {
+    const user = userEvent.setup()
+    const { update } = renderWithAgents()
+    const popover = await openPopover(user)
+    const growing = () => popover.querySelector(".basis-34")
+    expect(popover.style.minHeight).toBe("")
+    expect(growing()).toBeNull()
+
+    const height = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(433)
+    await user.click(agents(popover)[0])
+    height.mockRestore()
+    expect(popover.style.minHeight).toContain("433px")
+    // What is in it as well: only so is there room for the models to take.
+    const held = Array.from(popover.querySelectorAll("div")).filter((div) =>
+      div.style.minHeight.includes("433px")
+    )
+    expect(held).toHaveLength(1)
+
+    const models = (count: number) =>
+      update({
+        agentType: "codex",
+        settings: buildSessionSettings({
+          configOptions: [
+            select(
+              "model",
+              "Model",
+              "model",
+              "m0",
+              Array.from({ length: count }, (_, i) => `m${i}`)
+            ),
+          ],
+          modes: [],
+          currentModeId: null,
+          modeTitle: MSGS.modeLabel,
+        }),
+      })
+    // With a search box, and without one.
+    models(9)
+    expect(growing()).toContainElement(
+      within(popover).getByRole("option", { name: "m0" })
+    )
+    models(5)
+    expect(growing()).toContainElement(
+      within(popover).getByRole("button", { name: "m0" })
+    )
+    // So few take less than the least a list grows from.
+    models(2)
+    expect(growing()).toBeNull()
   })
 
   it("says at once why the picked agent cannot run, and where to fix it", async () => {

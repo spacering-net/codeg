@@ -30,7 +30,10 @@ import { useOverlaySafeArea } from "@/components/ui/overlay-safe-area"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Switch } from "@/components/ui/switch"
 import { COMPOSER_HOVER_PILL } from "@/components/chat/composer/composer-frame"
-import { ModelOptionList } from "@/components/chat/model-option-list"
+import {
+  LIST_GROWS,
+  ModelOptionList,
+} from "@/components/chat/model-option-list"
 import {
   SettingsAgentRail,
   useLockedHint,
@@ -487,7 +490,8 @@ function SettingsChip({
   // The panel's height when an agent was last picked, kept as its least until
   // it closes. Standing on the chip, it would otherwise shrink and grow from
   // the top as the agents' settings load, moving the agents from under the
-  // pointer that is going through them.
+  // pointer that is going through them. The model list gives way for the same
+  // reason, to an agent with a few more settings than the last.
   const [heldHeight, setHeldHeight] = useState<number | null>(null)
   const [wasOpen, setWasOpen] = useState(open)
   if (open !== wasOpen) {
@@ -617,6 +621,12 @@ function SettingsChip({
       <ChevronDown className="size-3.5 shrink-0" />
     </Button>
   )
+  const leastHeight =
+    heldHeight && !noneEnabled
+      ? {
+          minHeight: `min(${heldHeight}px, var(--radix-popover-content-available-height))`,
+        }
+      : undefined
   const pending = shown ? null : next?.pending
   const heading =
     agentPicker && panelAgent && !empty ? (
@@ -706,7 +716,11 @@ function SettingsChip({
             ) : setting.kind === "switch" ? (
               <SwitchSetting setting={setting} onChange={onChange} />
             ) : setting.isModel ? (
-              <ModelSetting setting={setting} onChange={onChange} />
+              <ModelSetting
+                setting={setting}
+                fills={leastHeight !== undefined}
+                onChange={onChange}
+              />
             ) : (
               <ChoiceSetting
                 setting={setting}
@@ -828,13 +842,7 @@ function SettingsChip({
             !noneEnabled &&
             "min-h-[min(20rem,var(--radix-popover-content-available-height))]"
         )}
-        style={
-          heldHeight && !noneEnabled
-            ? {
-                minHeight: `min(${heldHeight}px, var(--radix-popover-content-available-height))`,
-              }
-            : undefined
-        }
+        style={leastHeight}
       >
         {/* A press on anything but a setting's row closes the options out
             beside it. */}
@@ -864,6 +872,7 @@ function SettingsChip({
                 key={panelAgent}
                 ref={panelRef}
                 className="flex flex-col gap-0.5 p-1.5"
+                style={leastHeight}
               >
                 {heading}
                 {panel}
@@ -1190,21 +1199,33 @@ function SettingHeader({
   )
 }
 
+/** A list of so few models is no taller than one that grows is at least
+ *  (`LIST_GROWS`), and keeps its own height. */
+const FEW_MODELS = 4
+
 /** The model picker: its list always open under its title, searchable past a
  *  threshold — the one setting changed most, a click away. */
 function ModelSetting({
   setting,
+  fills,
   onChange,
 }: {
   setting: SessionChoiceSetting
+  /** The panel has a least height of its own, which the list makes up for. */
+  fills: boolean
   onChange: OnChange
 }) {
   const headerId = useId()
   const commit = (value: string) => {
     if (value !== setting.currentValue) onChange(setting.target, value)
   }
+  const models = setting.groups.reduce(
+    (count, group) => count + group.options.length,
+    0
+  )
+  const grows = fills && models > FEW_MODELS
   return (
-    <div className="flex min-h-0 shrink-0 flex-col">
+    <div className={cn("flex min-h-0 shrink-0 flex-col", grows && "grow")}>
       <SettingHeader
         id={headerId}
         title={setting.title}
@@ -1216,6 +1237,7 @@ function ModelSetting({
         focusOnMount={false}
         focusSearch={false}
         onPick={commit}
+        grows={grows}
       />
     </div>
   )
@@ -1433,11 +1455,13 @@ function SearchableOptions({
   onPick,
   autoFocus = false,
   fill = false,
+  grows = false,
 }: {
   setting: SessionChoiceSetting
   onPick: (value: string) => void
   autoFocus?: boolean
   fill?: boolean
+  grows?: boolean
 }) {
   const t = useTranslations("Folder.chat.messageInput")
   const phone = useMobileUi()
@@ -1461,6 +1485,7 @@ function SearchableOptions({
       autoFocus={autoFocus}
       maxHeightRem={phone ? 17 : 13}
       fill={fill}
+      grows={grows}
     />
   )
 }
@@ -1474,6 +1499,7 @@ function ChoiceOptions({
   focusSearch,
   onPick,
   scrollClassName,
+  grows = false,
 }: {
   setting: SessionChoiceSetting
   labelId: string
@@ -1484,6 +1510,8 @@ function ChoiceOptions({
   onPick: (value: string) => void
   /** The plain list's scroll box: capped on its own by default. */
   scrollClassName?: string
+  /** The list takes the room there is (see `ModelOptionList`). */
+  grows?: boolean
 }) {
   const t = useTranslations("Folder.chat.messageInput")
   const phone = useMobileUi()
@@ -1498,19 +1526,23 @@ function ChoiceOptions({
     // Mounted on arrival, and these are fixed until the options close.
   }, [focusOnMount, focusSearch, setting.searchable])
   return (
-    <div ref={rootRef} className="flex min-h-0 flex-col">
+    <div ref={rootRef} className={cn("flex min-h-0 flex-col", grows && "grow")}>
       {setting.searchable ? (
         <SearchableOptions
           setting={setting}
           onPick={onPick}
           autoFocus={focusOnMount && focusSearch}
+          grows={grows}
         />
       ) : (
         // Capped and scrolling on its own, so a long list never pushes the
         // settings below it out of the panel.
         <ScrollArea
           className={
-            scrollClassName ?? cn("shrink-0", phone ? "max-h-68" : "max-h-52")
+            scrollClassName ??
+            (grows
+              ? LIST_GROWS
+              : cn("shrink-0", phone ? "max-h-68" : "max-h-52"))
           }
         >
           <PlainList
