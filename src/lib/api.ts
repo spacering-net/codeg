@@ -999,9 +999,9 @@ export async function acpEnvDiagnostics(
   return getTransport().call("acp_env_diagnostics", { agentType, connectionId })
 }
 
-/** An agent's download of some hundred MB, or npm on a slow line. The backend
- *  goes on without the request; waiting less only tells of a failure there is
- *  none of, and offers the button again meanwhile. */
+/** For a download of some hundred MB, or npm on a slow line. The backend goes
+ *  on without the request, so giving it up early would report a failure that
+ *  isn't one and offer the button again while the install still runs. */
 const INSTALL_ANSWER_MS = 30 * 60_000
 
 export async function acpDownloadAgentBinary(
