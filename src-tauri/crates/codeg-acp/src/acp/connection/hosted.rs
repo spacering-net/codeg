@@ -56,7 +56,7 @@ use crate::driver::shell::{
     SessionTarget, TrustPolicy, ORIGINAL_SEGMENT,
 };
 use crate::driver::{DriverError, DriverFactory};
-use crate::drivers::opencode::store::newest_user_message;
+use crate::drivers::opencode::store::newest_messages;
 use crate::drivers::runtime::{self, RunningCli};
 use crate::drivers::zcode::store as zcode;
 use crate::models::pet::PetPermissionSummary;
@@ -547,23 +547,24 @@ impl Hosted {
     }
 
     /// Whether the transcript doesn't have the newest message a person sent to
-    /// the session `session_id` in `database`.
+    /// the session `session_id` in `database`, or, with OpenCode, the newest one
+    /// of the agent's.
     fn lacks_newest_message(&self, database: &Path, session_id: &str) -> bool {
-        let is_zcode = self.launch().instance.kind() == AgentType::ZCode;
-        let newest = match is_zcode {
-            true => zcode::newest_user_message(database, session_id),
-            false => newest_user_message(database, session_id),
-        };
-        let Some(message_id) = self.read_there(newest) else {
-            return false;
-        };
-        let message_id = message_id.as_str();
         let segment = lock(&self.session).segment.clone();
-        let item = match is_zcode {
-            true => item_id(&segment, session_id, ItemRef::User { message_id }),
-            false => history_id(&segment, session_id, HistoryRef::Message { message_id }),
-        };
-        !self.is_shown(&item)
+        if self.launch().instance.kind() == AgentType::ZCode {
+            let newest = self.read_there(zcode::newest_user_message(database, session_id));
+            return newest.is_some_and(|message_id| {
+                let message_id = message_id.as_str();
+                !self.is_shown(&item_id(&segment, session_id, ItemRef::User { message_id }))
+            });
+        }
+        let [sent, written] = self.read_there(newest_messages(database, session_id));
+        let sent = sent.as_deref();
+        let sent = sent.map(|message_id| HistoryRef::Message { message_id });
+        let written = written.as_deref();
+        let written = written.map(|message_id| HistoryRef::AssistantText { message_id });
+        let mut newest = sent.into_iter().chain(written);
+        newest.any(|message| !self.is_shown(&history_id(&segment, session_id, message)))
     }
 
     /// Whether a rewind outside Codeg took the newest message of the transcript
@@ -663,9 +664,15 @@ impl Hosted {
 
     /// Whether the session's file holds a user message the connection's
     /// transcript doesn't (history gives an item the id its live frame gets);
-    /// `None` when it could not be read.
+    /// `None` when it could not be read. With OpenCode an answer counts, too:
+    /// an automation of the session runs in any of the user's OpenCode
+    /// processes, without a message of anybody's.
     async fn has_foreign_message(&self) -> Option<bool> {
-        let ids = user_messages(&self.native_events().await?);
+        let events = self.native_events().await?;
+        let mut ids = user_messages(&events);
+        if self.launch().instance.kind() == AgentType::OpenCode {
+            ids.extend(answers(&events));
+        }
         let foreign = self
             .shell
             .read_transcript(|transcript| ids.iter().any(|id| transcript.item(id).is_none()));
@@ -891,6 +898,16 @@ fn user_messages(events: &[AgentEvent]) -> Vec<ItemId> {
             _ => None,
         })
         .collect()
+}
+
+/// What the agent said, by item id.
+fn answers(events: &[AgentEvent]) -> impl Iterator<Item = ItemId> + '_ {
+    events.iter().filter_map(|event| match event {
+        AgentEvent::ItemUpsert { item } => {
+            matches!(item.body, ItemBody::AssistantText { .. }).then(|| item.id.clone())
+        }
+        _ => None,
+    })
 }
 
 // ---------------------------------------------------------------------------

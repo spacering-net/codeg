@@ -1555,6 +1555,24 @@ async fn a_message_written_to_opencodes_database_is_shown_without_a_restart() {
     live.state.write().await.turn_in_flight = false;
     live.hosted.reload_if_changed().await;
     assert_eq!(live.shown(), ["hello", "from the terminal"]);
+
+    // An automation's turn has no message of a person's.
+    let answer = serde_json::json!({
+        "content": [{ "type": "text", "text": "All is well" }], "time": { "created": 3 },
+    });
+    store
+        .execute(
+            "INSERT INTO session_message VALUES ('msg_3', 'ses_a', 'assistant', 3, 3, 3, ?1)",
+            [answer.to_string()],
+        )
+        .unwrap();
+    live.hosted.reload_if_changed().await;
+    let has_answer = live.hosted.shell().read_transcript(|transcript| {
+        let mut bodies = transcript.items().map(|item| &item.body);
+        bodies.any(|body| matches!(body, ItemBody::AssistantText { text } if text == "All is well"))
+    });
+    assert!(has_answer);
+    assert_eq!(live.shown(), ["hello", "from the terminal"]);
     assert_eq!(rig.factory.created(), 1, "the agent has it already");
 }
 
