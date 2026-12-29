@@ -9,7 +9,7 @@ import {
 } from "@/lib/adapters/ai-elements-adapter"
 import { legacyTurnOfMessage } from "@/lib/adapters/timeline-turns"
 import { timelineViewsOf } from "@/lib/adapters/timeline-views"
-import type { OlderCursor } from "@/lib/agent-contract"
+import type { Item, OlderCursor } from "@/lib/agent-contract"
 import { getFolderConversation } from "@/lib/api"
 import { getReplyStats, type ReplyStats } from "@/lib/api/reply-stats"
 import {

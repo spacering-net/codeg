@@ -634,6 +634,13 @@ describe("a jump to a message a search found", () => {
 })
 
 describe("a jump while the agent's transcript replaces the history", () => {
+  /** With a turn the history doesn't have, so nothing of that one stays. */
+  const LATER = {
+    ...TAIL,
+    turns: [ended("t4")],
+    items: [userItem("u4", "t4", "Question u4"), reply("a4", "t4")],
+    older: { before: 3, prefix_hash: "h" },
+  }
   const connect = (snapshot = TAIL) => {
     placed.key = null
     act(() =>
@@ -676,13 +683,7 @@ describe("a jump while the agent's transcript replaces the history", () => {
     // Its highlight is over by the time the agent is up.
     await pass(2_000)
 
-    // With a turn the history doesn't have, so nothing of that one stays.
-    connect({
-      ...TAIL,
-      turns: [ended("t4")],
-      items: [userItem("u4", "t4", "Question u4"), reply("a4", "t4")],
-      older: { before: 3, prefix_hash: "h" },
-    })
+    connect(LATER)
     await pass()
     expect(api.livePage).toHaveBeenCalledTimes(1)
     expect(scrolledTo).toEqual(["user-u1", "user-u1"])
@@ -698,7 +699,7 @@ describe("a jump while the agent's transcript replaces the history", () => {
     ask({ matchId: MATCH })
     await pass()
     expect(toast.error).not.toHaveBeenCalled()
-    connect()
+    connect(LATER)
     await pass()
     expect(scrolledTo).toEqual(["user-u1"])
     expect(toast.error).toHaveBeenCalledTimes(1)
