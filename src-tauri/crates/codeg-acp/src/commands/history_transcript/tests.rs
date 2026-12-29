@@ -561,11 +561,13 @@ fn segment_stores_read_every_root_the_launch_resolves() {
         for var in &record.store_vars {
             // Not where history is: Codex reads its rollouts under
             // `CODEX_HOME` (`CODEX_SQLITE_HOME` moves its state database),
-            // Kiro's database and Antigravity's file have the sign-in, and
-            // Qoder's `QODER_CONFIG_DIR` already has its name applied.
+            // Anthropic's folder, Kiro's database and Antigravity's file have
+            // the sign-in, and Qoder's `QODER_CONFIG_DIR` already has its name
+            // applied.
             let unread = matches!(
                 (record.kind, var.as_str()),
                 (AgentType::Codex, "CODEX_SQLITE_HOME")
+                    | (AgentType::ClaudeCode, "ANTHROPIC_CONFIG_DIR")
                     | (AgentType::Antigravity, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
                     | (AgentType::Kiro, "KIRO_TEST_DB_PATH")
                     | (AgentType::Qoder, "QODER_CONFIG_DIR_NAME")

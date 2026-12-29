@@ -384,6 +384,11 @@ fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Where Claude Code keeps its Console sign-ins when its folder is `dir`.
+fn anthropic_in(dir: &str) -> String {
+    Path::new(dir).join("anthropic").to_string_lossy().into_owned()
+}
+
 /// `env_set` without the git credential helper every launch gets.
 fn set_vars(launch: &ResolvedLaunch) -> BTreeMap<String, String> {
     launch
@@ -738,10 +743,12 @@ async fn an_added_claude_account_runs_in_its_own_folder_without_codegs_credentia
         .unwrap();
     assert_eq!(launch.instance, instance_id("claude_code@work"));
     // The kind's env without its key, address and model, its own env, its
-    // folder.
+    // folder, with Anthropic's in it.
+    let anthropic = anthropic_in(&work);
     assert_eq!(
         set_vars(&launch),
         vars(&[
+            ("ANTHROPIC_CONFIG_DIR", anthropic.as_str()),
             ("CLAUDE_CONFIG_DIR", work.as_str()),
             ("DISABLE_AUTOUPDATER", "1"),
         ])
@@ -1638,9 +1645,11 @@ async fn an_added_accounts_home_is_its_own_whatever_else_names_one() {
     let launch = resolve(&db, &data_dir, "claude_code@work", &codeg)
         .await
         .unwrap();
+    let anthropic = anthropic_in(&work);
     assert_eq!(
         set_vars(&launch),
         vars(&[
+            ("ANTHROPIC_CONFIG_DIR", anthropic.as_str()),
             ("CLAUDE_CONFIG_DIR", work.as_str()),
             ("DISABLE_AUTOUPDATER", "1"),
         ])

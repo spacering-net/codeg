@@ -147,7 +147,9 @@ pub struct AgentRecord {
     /// where `{folder}` stands for that folder: for a store the agent keeps in
     /// one place for the whole computer, whatever its home variable says. In
     /// Kiro's database and in Antigravity's keyring entry is the sign-in, so
-    /// without it a second login would take the place of the first.
+    /// without it a second login would take the place of the first. Claude
+    /// Code reads a Console sign-in without a key, and a company's, from
+    /// Anthropic's folder: an added login would run on the user's.
     #[serde(default)]
     pub folder_stores: BTreeMap<String, String>,
     /// How a login of this kind can be kept beside the one in the kind's own

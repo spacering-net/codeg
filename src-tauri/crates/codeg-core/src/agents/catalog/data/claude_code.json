@@ -14,6 +14,8 @@
   "tested_version": "2.1.358",
   "update_command": "claude update",
   "home_vars": [["CLAUDE_CONFIG_DIR"]],
+  "store_vars": ["ANTHROPIC_CONFIG_DIR"],
+  "folder_stores": { "ANTHROPIC_CONFIG_DIR": "{folder}/anthropic" },
   "account_modes": ["separate_folder"],
   "sign_in": ["browser", "paste_code", "terminal"],
   "login": { "args": ["auth", "login"], "logout_args": ["auth", "logout"] },

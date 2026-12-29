@@ -1141,7 +1141,8 @@ impl Ctx<'_> {
     /// The kind's own home, as a `same_folder` source runs in it: the bare
     /// kind's home selectors (the kind's home and store variables, `HOME` and
     /// `USERPROFILE`) exactly as the kind's env has them, set or unset, in its
-    /// spelling; no other env names one.
+    /// spelling; no other env names one. A store of sign-ins that the kind's
+    /// env names is left out: the source has its own.
     fn kind_home_plan(&self) -> HomePlan {
         let fixed: Vec<String> = self
             .record()
@@ -1162,6 +1163,7 @@ impl Ctx<'_> {
         let set = kind_env(self.kind, self.rows.kind_row)
             .into_iter()
             .filter(|(name, _)| fixed.iter().any(|var| same_name(name, var, case_insensitive)))
+            .filter(|(name, _)| !is_credential_var(self.kind, name, case_insensitive))
             .collect();
         HomePlan {
             kind_home: true,
@@ -1926,6 +1928,11 @@ mod tests {
             .collect()
     }
 
+    /// Where Claude Code keeps its Console sign-ins when its folder is `dir`.
+    fn anthropic_in(dir: &str) -> String {
+        Path::new(dir).join("anthropic").to_string_lossy().into_owned()
+    }
+
     /// `sessions` under `dir`, as `Path::join` spells it on this platform.
     fn sessions_of(dir: &str) -> String {
         Path::new(dir).join("sessions").to_string_lossy().into_owned()
@@ -2042,7 +2049,7 @@ mod tests {
                 Some(expected.as_str()),
                 "{instance}"
             );
-            assert_eq!(managed.home_set, map(&[(var, expected.as_str())]));
+            assert_eq!(managed.home_set.get(var), Some(&expected), "{instance}");
             // … else the typed folder exactly as stored, never resolved.
             let typed = "/Volumes/Work Disk/My Agent Home ";
             let typed_plan = plan_of(
@@ -2094,6 +2101,39 @@ mod tests {
             let plan = plan_of(id, &kiro, &added, &fixture).unwrap();
             assert!(!env_of(&plan).contains_key(DATABASE), "{id}");
         }
+    }
+
+    /// Claude Code keeps a Console sign-in without a key, and reads a
+    /// company's, in one folder for the computer, and would run an added login
+    /// on it (2.1.358).
+    #[test]
+    fn an_added_claude_login_never_runs_on_a_console_sign_in_of_the_computer() {
+        const PROFILES: &str = "ANTHROPIC_CONFIG_DIR";
+        let fixture = Fixture::new().inheriting(&[PROFILES]);
+        let kind = kind_row(AgentType::ClaudeCode, &[(PROFILES, "/company")]);
+        let mut work = row("claude_code@work", "separate_folder", Some("/work/claude"), None);
+        work.env_json = Some(format!(r#"{{"{PROFILES}":"/elsewhere"}}"#));
+        let added = [
+            work,
+            row("claude_code@within", "same_folder", None, Some("claude_code@work")),
+            row("claude_code@beside", "same_folder", None, None),
+        ];
+        let own = Path::new("/work/claude").join("anthropic");
+        for id in ["claude_code@work", "claude_code@within"] {
+            let plan = plan_of(id, &kind, &added, &fixture).unwrap();
+            let env = split_env(&plan, env_of(&plan), &fixture);
+            assert_eq!(env.env_set.get(PROFILES).map(String::as_str), own.to_str(), "{id}");
+            assert!(!env.env_remove.contains(&PROFILES.to_owned()), "{id}");
+        }
+        // Beside the kind's own login it is not the kind's either.
+        let plan = plan_of("claude_code@beside", &kind, &added, &fixture).unwrap();
+        let env = split_env(&plan, env_of(&plan), &fixture);
+        assert!(!env.env_set.contains_key(PROFILES));
+        assert!(env.env_remove.contains(&PROFILES.to_owned()));
+        // The user's own settings stay on what they name.
+        let plan = plan_of("claude_code", &kind, &added, &fixture).unwrap();
+        let env = split_env(&plan, env_of(&plan), &fixture);
+        assert_eq!(env.env_set.get(PROFILES).map(String::as_str), Some("/company"));
     }
 
     /// Antigravity keeps its sign-in in one entry of the computer's keyring,
@@ -2189,6 +2229,7 @@ mod tests {
             env_of(&plan),
             BTreeMap::from([
                 ("ANTHROPIC_AUTH_TOKEN".to_owned(), "tok-secret".to_owned()),
+                ("ANTHROPIC_CONFIG_DIR".to_owned(), anthropic_in("/work/claude")),
                 ("CLAUDE_CODE_MAX_OUTPUT_TOKENS".to_owned(), "8000".to_owned()),
                 // Its home as stored wins over a home its own env names.
                 ("CLAUDE_CONFIG_DIR".to_owned(), "/work/claude".to_owned()),
@@ -2635,9 +2676,11 @@ mod tests {
                 .to_owned(),
         );
         let plan = plan_of("claude_code@work", &kind, &[work], &fixture).unwrap();
+        let anthropic = anthropic_in("/work/claude");
         assert_eq!(
             env_of(&plan),
             map(&[
+                ("ANTHROPIC_CONFIG_DIR", anthropic.as_str()),
                 ("CLAUDE_CONFIG_DIR", "/work/claude"),
                 ("DISABLE_AUTOUPDATER", "1"),
             ])
@@ -2658,6 +2701,7 @@ mod tests {
         assert_eq!(
             env.env_set,
             map(&[
+                ("ANTHROPIC_CONFIG_DIR", anthropic.as_str()),
                 ("CLAUDE_CONFIG_DIR", "/work/claude"),
                 ("DISABLE_AUTOUPDATER", "1"),
             ])
@@ -3090,7 +3134,15 @@ mod tests {
         let plan = plan_of("claude_code@alt", &bare, &alt, &fixture).unwrap();
         assert!(env_of(&plan).is_empty());
         assert!(plan.home_set.is_empty());
-        assert_eq!(plan.home_fixed, strings(&["CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE"]));
+        assert_eq!(
+            plan.home_fixed,
+            strings(&[
+                "CLAUDE_CONFIG_DIR",
+                "ANTHROPIC_CONFIG_DIR",
+                "HOME",
+                "USERPROFILE",
+            ])
+        );
         let env = split_env(&plan, BTreeMap::new(), &fixture);
         assert!(env.env_set.is_empty());
         assert!(!env.env_remove.contains(&"CLAUDE_CONFIG_DIR".to_owned()));
