@@ -90,4 +90,42 @@ describe("SubagentSessionDialog", () => {
       "codex@work"
     )
   })
+
+  it("reads once more when the sub-agent finishes, even while a read is out", async () => {
+    // Begun before the sub-agent's last words, and still out when it ends.
+    mocks.getSessionTranscript.mockReset()
+    mocks.getSessionTranscript.mockReturnValueOnce(new Promise(() => {}))
+    mocks.getSessionTranscript.mockResolvedValueOnce({
+      seq: 1,
+      session: {},
+      turns: [{ turn_id: "t1", attempt: 1, stop_reason: "end_turn" }],
+      items: [
+        {
+          id: "a1",
+          turn_id: "t1",
+          status: "completed",
+          type: "assistant_text",
+          text: "In conclusion",
+        },
+      ],
+    })
+    const dialog = (live: boolean) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SubagentSessionDialog
+          open
+          onOpenChange={() => {}}
+          sessionId="019a1cf0-5aaa-7bbb-8ccc-0123456789ab"
+          agentType="codex"
+          instance="codex@work"
+          live={live}
+        />
+      </NextIntlClientProvider>
+    )
+    const { rerender } = render(dialog(true))
+    expect(mocks.getSessionTranscript).toHaveBeenCalledTimes(1)
+
+    rerender(dialog(false))
+    expect(await screen.findByText("codex on codex@work")).toBeInTheDocument()
+    expect(mocks.getSessionTranscript).toHaveBeenCalledTimes(2)
+  })
 })

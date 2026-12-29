@@ -185,6 +185,19 @@ export function SubagentSessionDialog({
     return () => window.clearInterval(timer)
   }, [open, live, load])
 
+  // Once it finishes, one more read: its last words came after the last tick.
+  // A read still outstanding may have begun before them, so this one replaces
+  // it.
+  const wasLiveRef = useRef(live)
+  useEffect(() => {
+    const finished = wasLiveRef.current && !live
+    wasLiveRef.current = live
+    if (!open || !finished) return
+    inFlightRef.current = false
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- as above; a refresh keeps what is shown until it has read
+    void load(false)
+  }, [open, live, load])
+
   // Adapted like the main thread: one adapter for the dialog's lifetime, so a
   // refresh that changed one turn re-adapts that turn only. While the parent
   // card says the child is at work, its open turn streams.
