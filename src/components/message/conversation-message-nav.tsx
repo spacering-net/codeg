@@ -33,7 +33,7 @@ import { useLocale, useTranslations } from "next-intl"
 import { Virtualizer, type VirtualizerHandle } from "virtua"
 
 import { CompactDiff } from "@/components/diff/compact-diff"
-import { ViewModeToggle } from "@/components/diff/unified-diff-preview"
+import { ViewModeToggle } from "@/components/diff/view-mode-toggle"
 import { RailIcon } from "@/components/message/activity/rail-icon"
 import {
   DelegationIdentityGlyph,

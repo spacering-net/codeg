@@ -3,7 +3,7 @@
 import { Fragment, useMemo, useState, type CSSProperties } from "react"
 import { useTranslations } from "next-intl"
 
-import type { DiffViewMode } from "@/lib/diff-view-mode-prefs"
+import { useDiffViewMode, type DiffViewMode } from "@/lib/diff-view-mode-prefs"
 import { cn } from "@/lib/utils"
 import {
   parseUnifiedDiff,
@@ -12,6 +12,7 @@ import {
   type ParsedDiffRow,
   type SplitCell,
 } from "./unified-diff-preview"
+import { ViewModeToggle } from "./view-mode-toggle"
 
 /**
  * Rows rendered before the rest waits behind a "show more" button. Each row is
@@ -266,7 +267,7 @@ function SplitRows({
  * file's changes open inline under its row. Unlike `UnifiedDiffPreview` its
  * line-number gutters are only as wide as their numbers, and it wraps long
  * lines instead of scrolling them sideways, so a change can be read without
- * leaving the panel; `view` lays it out inline or side by side.
+ * leaving the panel. A host can supply `view` when it has its own toggle.
  *
  * It draws no frame, no background and no scroll box of its own: the host
  * frames it on its surface, and a tall diff grows the panel, which already
@@ -275,7 +276,7 @@ function SplitRows({
  */
 export function CompactDiff({
   diffText,
-  view = "unified",
+  view: controlledView,
   className,
 }: {
   diffText: string
@@ -283,6 +284,8 @@ export function CompactDiff({
   className?: string
 }) {
   const t = useTranslations("Folder.diffPreview")
+  const [preferredView, switchView] = useDiffViewMode()
+  const view = controlledView ?? preferredView
   const blocks = useMemo(() => toBlocks(diffText), [diffText])
   const [expanded, setExpanded] = useState(false)
   // Reset the reveal when the diff changes under it (a streaming reply adds an
@@ -353,6 +356,14 @@ export function CompactDiff({
 
   return (
     <div className={root}>
+      {controlledView === undefined &&
+        blocks.some(
+          (block) => block.kind === "hunk" && block.rows.length > 0
+        ) && (
+          <div className="flex justify-end px-2 pt-1">
+            <ViewModeToggle view={view} onSwitch={switchView} />
+          </div>
+        )}
       {/* Code reads left to right whatever the UI language. */}
       <div dir="ltr" className="py-0.5">
         {shown.map((block) => (

@@ -19,7 +19,9 @@ import {
   useMonacoWorkspaceTheme,
 } from "@/lib/monaco-themes"
 import { useZoomLevel, useEditorFont } from "@/hooks/use-appearance"
+import { useDiffViewMode } from "@/lib/diff-view-mode-prefs"
 import { cn } from "@/lib/utils"
+import { ViewModeToggle } from "./view-mode-toggle"
 
 import "@/lib/monaco-local"
 
@@ -59,6 +61,7 @@ export function DiffViewer({
   // already lazy — Monaco is loading for this editor anyway.
   const monaco = useMonaco()
   const editorTheme = useMonacoWorkspaceTheme(monaco)
+  const [view, switchView] = useDiffViewMode()
   const { zoomLevel } = useZoomLevel()
   const { editorFontStack, editorFontSize, editorLigatures, editorWordWrap } =
     useEditorFont()
@@ -166,7 +169,7 @@ export function DiffViewer({
   const diffOptions = useMemo<MonacoEditorNs.IDiffEditorConstructionOptions>(
     () => ({
       readOnly: true,
-      renderSideBySide: true,
+      renderSideBySide: view === "split",
       renderSideBySideInlineBreakpoint: 0,
       automaticLayout: true,
       fontSize: (editorFontSize * zoomLevel) / 100,
@@ -182,6 +185,7 @@ export function DiffViewer({
       originalEditable: false,
     }),
     [
+      view,
       zoomLevel,
       editorFontStack,
       editorFontSize,
@@ -214,7 +218,7 @@ export function DiffViewer({
 
   return (
     <div className={cn("flex h-full flex-col", className)}>
-      <div className="flex items-center gap-3 border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
         <span className="font-medium">{originalLabel}</span>
         <span className="text-muted-foreground/60">↔</span>
         <span className="font-medium">{modifiedLabel}</span>
@@ -228,7 +232,11 @@ export function DiffViewer({
               {diffChanges.length}{" "}
               {diffChanges.length === 1 ? "change" : "changes"}
             </span>
-            <div className="ml-auto flex items-center gap-1">
+          </>
+        )}
+        <div className="ms-auto flex items-center gap-2">
+          {diffChanges.length > 0 && (
+            <div className="flex items-center gap-1 whitespace-nowrap">
               <button
                 type="button"
                 onClick={handlePrevChange}
@@ -251,8 +259,9 @@ export function DiffViewer({
                 <ChevronRight className="h-3 w-3" />
               </button>
             </div>
-          </>
-        )}
+          )}
+          <ViewModeToggle view={view} onSwitch={switchView} />
+        </div>
       </div>
       <div className="min-h-0 flex-1">
         <MonacoDiffEditor
