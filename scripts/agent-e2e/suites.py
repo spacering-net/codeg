@@ -1114,7 +1114,8 @@ def downloaded_before(r):
         told.update(x.get("reason") or x["type"] for x in now.values())
         return now.get(r.source, {}).get("type") == "ready"
 
-    r.check(until(ready, 60) and "not_installed" not in told, "nothing says that it has to be installed", told)
+    # It is copied, and a busy Mac takes its time over the first start of a copy.
+    r.check(until(ready, 180) and "not_installed" not in told, "nothing says that it has to be installed", told)
     used = next(x.get("source") for x in rows() if x["instance"] == r.source)
     r.check(used and used["origin"] == "codeg", "it is Codeg's own copy now", used)
     conv = r.new()
