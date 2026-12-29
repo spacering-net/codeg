@@ -450,6 +450,7 @@ def trouble(r):
             refused_resume,
             rewound,
             forked,
+            only_a_command,
             goal_survives,
             quit_app,
             quit_behind_a_turn,
@@ -984,6 +985,19 @@ def forked(r):
     same_in_history(r, c, conv)
     for x in (c, d):
         r.must("acp_disconnect", {"connectionId": x})
+
+
+def only_a_command(r):
+    """A conversation whose one message never got to the model opens again,
+    though OpenCode has nothing of it."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.prompt(c, conv, "/goal pause")
+    end = r.settled(c, 1, 30)
+    r.check(end and end["stop_reason"] == "end_turn", "a command is answered without the model", end)
+    c = r.reopen(conv, c)
+    r.turn(c, conv, "SAY after the command", "its conversation is opened again and goes on")
+    r.must("acp_disconnect", {"connectionId": c})
 
 
 def goal_survives(r):
