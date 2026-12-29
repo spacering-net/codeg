@@ -221,14 +221,16 @@ impl Account {
         }
     }
 
-    /// Which plans ZCode is told of; `None` when nobody knows how. A launch that is
-    /// limited to a provider has none, whatever sign-ins ZCode finds.
+    /// Which plans ZCode is told of as a session opens; `None` when nobody knows
+    /// how. A launch that is limited to a provider has none, whatever sign-ins
+    /// ZCode finds.
     pub(super) async fn config(self: &Arc<Self>) -> Option<AccountConfig> {
         let config = self.blocking(|account| {
             let table = account.table.as_ref()?;
             let Some(own) = &account.own else {
                 return Some(table.account(|_| false));
             };
+            own.home.store().ask_again();
             let holdings = own.home.look();
             // One that can't be used is there all the same: whoever chooses it hears
             // what to do about it.
@@ -317,8 +319,9 @@ fn why_not(why: NoAccess, provider: &str) -> String {
         ),
         NoAccess::Sealed => format!(
             "ZCode's sign-in for {provider} is locked in the keyring of the system, and Codeg \
-             can't open it here. Add the key of your Coding Plan to Codeg as a model provider: \
-             it needs no keyring."
+             can't open it here. To be asked for it again, close this conversation and open it \
+             again. Or add the key of your Coding Plan to Codeg as a model provider: it needs \
+             no keyring."
         ),
         NoAccess::BadKey => format!(
             "The key ZCode has for {provider} isn't one it can use: that looks like \

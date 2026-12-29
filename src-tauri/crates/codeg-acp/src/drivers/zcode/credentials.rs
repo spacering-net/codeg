@@ -53,8 +53,9 @@ pub(super) struct Store {
     /// What is made of the computer.
     fallback: String,
     /// What the system's keyring gave, by the fingerprint of the key that was
-    /// wanted: asking may put a question to the user, so it is done once.
-    asked: Mutex<HashMap<String, Option<Key>>>,
+    /// wanted: asking may put a question to the user, so it is done once. An
+    /// error may be the user's no, and counts until [`Self::ask_again`].
+    asked: Mutex<HashMap<String, Result<Option<Key>, ()>>>,
     ask: fn(&str, &str) -> Result<Option<String>, String>,
 }
 
@@ -137,27 +138,34 @@ impl Store {
         unseal(&self.given_key()?, sealed)
     }
 
+    /// Put a question to the user again that got no key.
+    pub(super) fn ask_again(&self) {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.retain(|_, answer| answer.is_ok());
+    }
+
     /// The key with the fingerprint `wanted`, when the system has it.
     fn system_key(&self, wanted: &str) -> Option<Key> {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(known) = asked.get(wanted) {
-            return *known;
+            return known.unwrap_or_default();
         }
         let account = fingerprint(self.file.to_string_lossy().as_bytes());
-        let answer = (self.ask)(KEYRING_SERVICE, &account);
-        if let Err(error) = &answer {
+        let answer = (self.ask)(KEYRING_SERVICE, &account).map_err(|error| {
             tracing::warn!(
                 target: "codeg_lib::drivers::zcode::credentials",
                 "[zcode] the key of ZCode's sign-ins can't be read: {error}"
             );
-        }
-        // Windows keeps a text as UTF-16.
-        let text = answer.ok().flatten().map(|text| text.replace('\0', ""));
-        let key = text.and_then(|text| URL_SAFE_NO_PAD.decode(text.trim()).ok());
-        let key: Option<Key> = key.and_then(|key| key.try_into().ok());
-        let key = key.filter(|key| fingerprint(key).starts_with(wanted));
+        });
+        let key = answer.map(|text| {
+            // Windows keeps a text as UTF-16.
+            let text = text?.replace('\0', "");
+            let key = URL_SAFE_NO_PAD.decode(text.trim()).ok()?;
+            let key: Key = key.try_into().ok()?;
+            fingerprint(key).starts_with(wanted).then_some(key)
+        });
         asked.insert(wanted.to_owned(), key);
-        key
+        key.unwrap_or_default()
     }
 
     /// The key made of the secret somebody has set.
@@ -356,6 +364,29 @@ pub(super) mod tests {
         let older = format!("enc:v2:os:0000:{}", seal(&[3; 32], "a token"));
         assert_eq!(store.open(&older), None);
         assert_eq!(store.open(&older), None);
+        assert_eq!(ASKED.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_question_that_got_no_key_is_put_again_only_when_told_to() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+
+        let home = tempfile::tempdir().unwrap();
+        let mut store = store(home.path(), &[]);
+        store.ask = |_, _| match ASKED.fetch_add(1, Ordering::SeqCst) {
+            0 => Err("the user said no".to_owned()),
+            _ => Ok(Some(URL_SAFE_NO_PAD.encode([9; 32]))),
+        };
+        let print = &fingerprint([9; 32])[..24];
+        let value = format!("enc:v2:os:{print}:{}", seal(&[9; 32], "a token"));
+        assert_eq!(store.open(&value), None);
+        assert_eq!(store.open(&value), None);
+        assert_eq!(ASKED.load(Ordering::SeqCst), 1);
+        store.ask_again();
+        assert_eq!(store.open(&value).as_deref(), Some("a token"));
+        store.ask_again();
+        assert_eq!(store.open(&value).as_deref(), Some("a token"));
         assert_eq!(ASKED.load(Ordering::SeqCst), 2);
     }
 
