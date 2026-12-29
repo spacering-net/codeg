@@ -1,13 +1,14 @@
 //! Codex's limits: one request to the ChatGPT backend's `wham/usage`, which is
 //! where Codex has them from, with the token in `auth.json` while that lasts.
 //!
-//! Without such a token (a login in the keyring, one that ran out), or where
-//! the request brings neither figures nor a wait, Codex's own app-server is
-//! asked — `account/read`, then `account/rateLimits/read`. It is run from the
-//! codex the account's sessions use, started as they are (its home, env and
-//! provider arguments), and reads (and itself refreshes) its login wherever it
-//! keeps it. That takes several times as long: the program starts, and asks
-//! for the account's workspaces before the limits.
+//! Without such a token (a login in the keyring, one that ran out), with a proxy
+//! of the account's own, or where the request brings neither figures nor a
+//! wait, Codex's own app-server is asked — `account/read`, then
+//! `account/rateLimits/read`. It is run from the codex the account's sessions
+//! use, started as they are (its home, env and provider arguments), and reads
+//! (and itself refreshes) its login wherever it keeps it. That takes several
+//! times as long: the program starts, and asks for the account's workspaces
+//! before the limits.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -86,6 +87,34 @@ impl CodexLocation {
 
     pub fn report_id(&self) -> String {
         report_id("codex", &self.home.display().to_string())
+    }
+
+    /// Its env names a proxy, which a request of Codeg's own would go past.
+    fn has_own_proxy(&self) -> bool {
+        self.overrides.keys().any(|key| {
+            key.eq_ignore_ascii_case("HTTPS_PROXY") || key.eq_ignore_ascii_case("ALL_PROXY")
+        })
+    }
+
+    /// Codex keeps its login out of `auth.json`, whatever such a file is left:
+    /// by an argument, else by its `config.toml`.
+    async fn keeps_no_auth_file(&self) -> bool {
+        const STORE: &str = "cli_auth_credentials_store";
+        let argued = self.args.iter().rfind(|arg| {
+            arg.strip_prefix(STORE)
+                .is_some_and(|value| value.starts_with('='))
+        });
+        let config = match argued {
+            Some(argued) => argued.clone(),
+            None => tokio::fs::read_to_string(self.home.join("config.toml"))
+                .await
+                .unwrap_or_default(),
+        };
+        let store = config
+            .parse::<toml::Table>()
+            .ok()
+            .and_then(|config| Some(config.get(STORE)?.as_str()?.to_owned()));
+        matches!(store.as_deref(), Some("keyring" | "ephemeral"))
     }
 }
 
@@ -167,13 +196,16 @@ impl AuthFile {
 /// auth file's [`AuthFile::fingerprint`], or `None` for a login kept in the
 /// keyring, which ties no figures to it.
 pub async fn current_fingerprint(location: &CodexLocation) -> Option<String> {
-    read_auth_file(&location.home)
+    read_auth_file(location)
         .await
         .map(|auth| auth.fingerprint())
 }
 
-async fn read_auth_file(home: &Path) -> Option<AuthFile> {
-    let raw = tokio::fs::read_to_string(home.join("auth.json"))
+async fn read_auth_file(location: &CodexLocation) -> Option<AuthFile> {
+    if location.keeps_no_auth_file().await {
+        return None;
+    }
+    let raw = tokio::fs::read_to_string(location.home.join("auth.json"))
         .await
         .ok()?;
     Some(AuthFile::parse(&raw))
@@ -199,37 +231,51 @@ where
     F: FnOnce(String, Option<String>) -> Fut,
     Fut: Future<Output = Result<Fetched, Failure>>,
 {
-    let auth = read_auth_file(&location.home).await;
-    // In the keyring the login cannot be seen, so nothing ties old figures to
-    // it: `None` keeps none on a failure (plan §5.3).
-    let fingerprint = auth.as_ref().map(AuthFile::fingerprint);
-    let mut refused = None;
-    if let Some(auth) = &auth {
-        if let Some(token) = auth.live_token(now) {
-            match ask(token.to_owned(), auth.account_id.clone()).await {
-                // Codex may do better: it renews its login, and has a proxy of
-                // its own where the account's env names one.
-                Err(failure) if failure.retry_after_secs == 0 => refused = Some(failure),
-                // A wait holds for the account, whoever asks.
-                answer => {
-                    return Attempt {
-                        fingerprint,
-                        result: answer,
-                    };
-                }
-            }
-        }
+    let auth = read_auth_file(location).await;
+    let attempt = Attempt {
+        // In the keyring the login cannot be seen, so nothing ties old figures
+        // to it: `None` keeps none on a failure (plan §5.3).
+        fingerprint: auth.as_ref().map(AuthFile::fingerprint),
+        result: read_once(ask, program, location, auth.as_ref(), now).await,
+    };
+    if attempt.fingerprint.is_none() {
+        return attempt;
     }
-    let result = match app_server(program.await.as_deref(), location).await {
+    attempt.unless_signed_in_anew(current_fingerprint(location).await)
+}
+
+async fn read_once<F, Fut>(
+    ask: F,
+    program: impl Future<Output = Option<PathBuf>>,
+    location: &CodexLocation,
+    auth: Option<&AuthFile>,
+    now: DateTime<Utc>,
+) -> Result<Fetched, Failure>
+where
+    F: FnOnce(String, Option<String>) -> Fut,
+    Fut: Future<Output = Result<Fetched, Failure>>,
+{
+    let login = auth
+        .filter(|_| !location.has_own_proxy())
+        .and_then(|auth| Some((auth.live_token(now)?, auth.account_id.clone())));
+    let mut first = None;
+    if let Some((token, account_id)) = login {
+        let answer = ask(token.to_owned(), account_id).await;
+        // A wait holds for the account, whoever asks. Otherwise Codex may do
+        // better: it renews its login.
+        let is_final = match &answer {
+            Ok(fetched) => !fetched.figures.is_empty(),
+            Err(failure) => failure.retry_after_secs > 0,
+        };
+        if is_final {
+            return answer;
+        }
+        first = Some(answer);
+    }
+    match app_server(program.await.as_deref(), location).await {
         Ok(fetched) => Ok(fetched),
         Err(RpcOutcome::Answered(failure)) => Err(failure),
-        Err(RpcOutcome::NotAsked(reason)) => {
-            Err(refused.unwrap_or_else(|| Failure::failed(reason)))
-        }
-    };
-    Attempt {
-        fingerprint,
-        result,
+        Err(RpcOutcome::NotAsked(reason)) => first.unwrap_or_else(|| Err(Failure::failed(reason))),
     }
 }
 
@@ -647,6 +693,23 @@ pub fn parse_wham(body: &Value) -> (UsageFigures, Option<String>, Option<String>
     )
 }
 
+/// Why `answer` brings no figures, with the wait it asks for.
+fn refusal(answer: &http::HttpAnswer, token: &str, now: DateTime<Utc>) -> Option<Failure> {
+    let wait = http::retry_after_secs(answer.retry_after.as_deref(), now);
+    if answer.status == 429 {
+        return Some(Failure {
+            // At least a minute, so a 429 without `Retry-After` still reads
+            // as a wait where another login's answer would hide it (Pi).
+            retry_after_secs: wait.max(WHAM_MIN_WAIT_SECS),
+            ..Failure::failed("rate limited")
+        });
+    }
+    http::status_problem(answer, token).map(|problem| Failure {
+        retry_after_secs: wait,
+        ..Failure::new(problem)
+    })
+}
+
 pub(crate) async fn wham(
     token: &str,
     account_id: Option<&str>,
@@ -666,20 +729,8 @@ pub(crate) async fn wham(
     let answer = http::get(WHAM_URL, WHAM_HOSTS, &headers, token, WHAM_TIMEOUT)
         .await
         .map_err(Failure::new)?;
-    if answer.status == 429 {
-        return Err(Failure {
-            problem: UsageProblem::Failed {
-                message: "rate limited".into(),
-            },
-            // At least a minute, so a 429 without `Retry-After` still reads
-            // as a wait where another login's answer would hide it (Pi).
-            retry_after_secs: http::retry_after_secs(answer.retry_after.as_deref(), now)
-                .max(WHAM_MIN_WAIT_SECS),
-            claude_rate_limited: false,
-        });
-    }
-    if let Some(problem) = http::status_problem(&answer, token) {
-        return Err(Failure::new(problem));
+    if let Some(failure) = refusal(&answer, token, now) {
+        return Err(failure);
     }
     if answer.body.trim_start().starts_with('<') {
         return Err(Failure::failed("the usage endpoint answered HTML"));
@@ -829,6 +880,23 @@ mod tests {
         assert!(!asks(r#""OPENAI_API_KEY":"sk-x","#, &lasting));
     }
 
+    #[test]
+    fn a_refusal_keeps_the_wait_it_names() {
+        let refused = |status, retry_after: Option<&str>| {
+            let answer = http::HttpAnswer {
+                status,
+                retry_after: retry_after.map(str::to_owned),
+                body: String::new(),
+            };
+            refusal(&answer, "t", Utc::now()).map(|failure| failure.retry_after_secs)
+        };
+        assert_eq!(refused(200, None), None);
+        assert_eq!(refused(401, None), Some(0));
+        assert_eq!(refused(429, None), Some(60));
+        assert_eq!(refused(429, Some("90")), Some(90));
+        assert_eq!(refused(503, Some("120")), Some(120));
+    }
+
     fn location_at(home: &Path) -> CodexLocation {
         CodexLocation {
             instance: AgentInstanceId::default_for(AgentType::Codex),
@@ -921,6 +989,57 @@ done
         let wait = |_, _| async move { Err(failure(60)) };
         let attempt = fetch_with(wait, not_looked_for(), &location, Utc::now()).await;
         assert_eq!(attempt.result.unwrap_err(), failure(60));
+    }
+
+    /// A file left beside the keyring is another login's, and Codeg's own
+    /// request would not take the account's proxy.
+    #[tokio::test]
+    async fn codeg_asks_only_as_codex_would() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("auth.json"), LOGIN).unwrap();
+        let mut proxied = location_at(dir.path());
+        let proxy = ("HTTPS_PROXY".to_owned(), "http://127.0.0.1:9".to_owned());
+        proxied.overrides.extend([proxy]);
+        let attempt = fetch_with(not_asked, async { None }, &proxied, Utc::now()).await;
+        assert!(attempt.result.is_err());
+
+        let config = "cli_auth_credentials_store = \"keyring\"\n";
+        std::fs::write(dir.path().join("config.toml"), config).unwrap();
+        let mut location = location_at(dir.path());
+        let attempt = fetch_with(not_asked, async { None }, &location, Utc::now()).await;
+        assert!(attempt.result.is_err());
+        assert_eq!(attempt.fingerprint, None);
+
+        // The arguments go before the file.
+        location.args = vec![
+            "-c".to_owned(),
+            "cli_auth_credentials_store=\"file\"".to_owned(),
+        ];
+        assert!(current_fingerprint(&location).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn figures_of_a_login_that_changed_meanwhile_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("auth.json");
+        std::fs::write(&file, LOGIN).unwrap();
+        let other = r#"{"tokens":{"access_token":"b","account_id":"ws2"}}"#;
+        let ask = |_, _| async {
+            std::fs::write(&file, other).unwrap();
+            let (figures, plan_label, account_label) = parse_wham(&fixture("wham"));
+            Ok(Fetched {
+                figures,
+                account_label,
+                plan_label,
+            })
+        };
+        let location = location_at(dir.path());
+        let attempt = fetch_with(ask, not_looked_for(), &location, Utc::now()).await;
+        assert!(attempt.result.is_err());
+        assert_eq!(
+            attempt.fingerprint,
+            Some(AuthFile::parse(other).fingerprint())
+        );
     }
 
     /// The account's own codex is started as its sessions are: `app-server`,

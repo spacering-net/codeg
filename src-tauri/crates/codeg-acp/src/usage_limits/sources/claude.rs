@@ -269,30 +269,10 @@ pub fn plan_label(
 
 pub async fn fetch(location: &ClaudeLocation, now: DateTime<Utc>) -> Attempt {
     let attempt = read_once(location, now).await;
-    // Signed in to another account while the request was out: whatever came
-    // back — figures or a failure — is the old login's, and is not kept
-    // under the new one.
-    if attempt.fingerprint.is_some() {
-        let now_fingerprint = current_fingerprint(location).await;
-        if now_fingerprint != attempt.fingerprint {
-            // The endpoint's wait is the location's, whoever is signed in.
-            let (retry_after_secs, claude_rate_limited) = match &attempt.result {
-                Err(failure) => (failure.retry_after_secs, failure.claude_rate_limited),
-                Ok(_) => (0, false),
-            };
-            return Attempt {
-                fingerprint: now_fingerprint,
-                result: Err(Failure {
-                    problem: UsageProblem::Failed {
-                        message: "the sign-in changed during the read".into(),
-                    },
-                    retry_after_secs,
-                    claude_rate_limited,
-                }),
-            };
-        }
+    if attempt.fingerprint.is_none() {
+        return attempt;
     }
-    attempt
+    attempt.unless_signed_in_anew(current_fingerprint(location).await)
 }
 
 async fn read_once(location: &ClaudeLocation, now: DateTime<Utc>) -> Attempt {
