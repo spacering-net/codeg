@@ -1559,6 +1559,123 @@ fn older_pages_walk_back_without_gaps() {
     assert_eq!(one.turns[0].turn_id.as_str(), "turn-9");
 }
 
+/// Turns `t<n>` with as many of the agent's items each as `counts` says.
+fn turns_of(counts: &[usize]) -> Transcript {
+    let mut events = Vec::new();
+    for (n, &count) in counts.iter().enumerate() {
+        let turn = format!("t{n}");
+        events.push(started(&turn));
+        for step in 0..count {
+            events.push(said(&format!("{turn}-{step}"), Some(&turn), "ok"));
+        }
+        events.push(completed(&turn, StopReason::EndTurn));
+    }
+    run(&events)
+}
+
+fn ids_of_turns(turns: &[TurnSummary]) -> Vec<&str> {
+    turns.iter().map(|turn| turn.turn_id.as_str()).collect()
+}
+
+/// A turn is a prompt with all that was done for it: a few long ones fill a
+/// window, and a page asked for without a number.
+#[test]
+fn a_window_and_a_page_end_at_a_number_of_steps() {
+    let mut transcript = turns_of(&[1, 250, 250, 20]);
+    let snapshot = transcript.snapshot();
+    assert_eq!(ids_of_turns(&snapshot.turns), ["t2", "t3"]);
+    assert_eq!(snapshot.items.len(), 270);
+    let cursor = snapshot.older.expect("older turns");
+    assert_eq!(cursor.before, 2);
+    let page = transcript.previous_page(&cursor).expect("a fresh cursor");
+    assert_eq!(ids_of_turns(&page.turns), ["t0", "t1"]);
+    assert_eq!(page.items.len(), 251);
+    assert_eq!(page.older, None);
+    // Asked for a number of turns, it has those.
+    let page = transcript.older_page(&cursor, 1).expect("a fresh cursor");
+    assert_eq!(ids_of_turns(&page.turns), ["t1"]);
+
+    // What a sub-agent did is one step of the conversation's.
+    let nested: Vec<AgentEvent> = (0..500)
+        .map(|n| upsert(nested_text(&format!("sub-{n}"), "t3-0", "ok")))
+        .collect();
+    apply_all(&mut transcript, &nested);
+    assert_eq!(transcript.snapshot().turns.len(), 2);
+
+    // The last turn is whole, however long it is.
+    let long = turns_of(&[1, 1, 900]).snapshot();
+    assert_eq!(ids_of_turns(&long.turns), ["t2"]);
+    assert_eq!(long.items.len(), 900);
+
+    // So is the last one of a page.
+    let long = turns_of(&[1, 900, 1]);
+    let cursor = long.snapshot().older.expect("older turns");
+    let page = long.previous_page(&cursor).expect("a fresh cursor");
+    assert_eq!(ids_of_turns(&page.turns), ["t1"]);
+    assert_eq!(page.items.len(), 900);
+}
+
+#[test]
+fn a_window_ends_at_an_amount_with_its_pictures() {
+    let picture = "A".repeat(1536 * 1024);
+    let mut transcript = Transcript::new();
+    for n in 0..5 {
+        let turn = format!("t{n}");
+        let id = format!("u{n}");
+        // Pasted by the user, or what a tool gave back.
+        let shown = if n % 2 == 0 {
+            item(json!({
+                "id": id,
+                "turn_id": &turn,
+                "status": "completed",
+                "type": "user_message",
+                "source": "prompt",
+                "content": [{ "type": "image", "data": &picture, "mime_type": "image/png" }],
+            }))
+        } else {
+            item(json!({
+                "id": id,
+                "turn_id": &turn,
+                "status": "completed",
+                "type": "tool_call",
+                "name": "screenshot",
+                "canonical": "other",
+                "images": [{ "mime_type": "image/png", "data": &picture }],
+            }))
+        };
+        apply_all(
+            &mut transcript,
+            &[
+                started(&turn),
+                upsert(shown),
+                completed(&turn, StopReason::EndTurn),
+            ],
+        );
+    }
+    let snapshot = transcript.snapshot();
+    assert_eq!(ids_of_turns(&snapshot.turns), ["t3", "t4"]);
+    let cursor = snapshot.older.expect("older turns");
+    let page = transcript.previous_page(&cursor).expect("a fresh cursor");
+    assert_eq!(ids_of_turns(&page.turns), ["t1", "t2"]);
+
+    // The last turn is whole, whatever it weighs.
+    let more: Vec<AgentEvent> = (0..4)
+        .map(|n| {
+            upsert(item(json!({
+                "id": format!("more-{n}"),
+                "turn_id": "t4",
+                "status": "completed",
+                "type": "image_generation",
+                "images": [{ "mime_type": "image/png", "data": &picture }],
+            })))
+        })
+        .collect();
+    apply_all(&mut transcript, &more);
+    let snapshot = transcript.snapshot();
+    assert_eq!(ids_of_turns(&snapshot.turns), ["t4"]);
+    assert_eq!(snapshot.items.len(), 5);
+}
+
 #[test]
 fn a_cursor_from_before_a_truncate_or_reset_is_stale() {
     let mut transcript = long_transcript(5);
@@ -1727,6 +1844,122 @@ fn a_subagents_calls_are_trimmed_before_the_conversations_own() {
     assert_eq!(page.trimmed, [id("step-0"), id("step-1")]);
 }
 
+/// The message navigator lists the window's messages from what the client
+/// loaded, and those above it from the outline: a round's files and
+/// sub-agents, and their line counts, must be the same in both.
+#[test]
+fn a_cut_call_keeps_what_the_navigator_lists_of_it() {
+    let edited = |item_id: &str, call: Value| -> Item {
+        let mut value = json!({
+            "id": item_id,
+            "turn_id": "t1",
+            "status": "completed",
+            "type": "tool_call",
+            "name": item_id,
+            "output": "done",
+        });
+        value
+            .as_object_mut()
+            .expect("an object")
+            .extend(call.as_object().expect("an object").clone());
+        item(value)
+    };
+    let mib = "x".repeat(1024 * 1024);
+    let spend = |item_id: &str| edited(item_id, json!({ "canonical": "shell", "output": &mib }));
+    let mut transcript = run(&[
+        started("t1"),
+        upsert(edited(
+            "changes",
+            json!({
+                "canonical": "edit",
+                "input": { "path": "a.rs" },
+                "changes": [{
+                    "op": "update", "path": "a.rs", "old": "1", "new": "2",
+                    "unified": "@@ -1 +1 @@\n-1\n+2",
+                }],
+            }),
+        )),
+        upsert(edited(
+            "arguments",
+            json!({ "canonical": "write", "input": { "path": "b.rs", "content": "3" } }),
+        )),
+        upsert(edited(
+            "printed",
+            json!({ "canonical": "edit", "output": "@@ -1 +1 @@\n-1\n+2" }),
+        )),
+        upsert(edited(
+            "delegates",
+            json!({ "canonical": "other", "input": { "task": "review it" } }),
+        )),
+        upsert(delegation("delegated", "delegates")),
+        upsert(edited(
+            "runs",
+            json!({ "canonical": "shell", "input": { "cmd": "ls" } }),
+        )),
+        upsert(spend("big-0")),
+        upsert(spend("big-1")),
+        completed("t1", StopReason::EndTurn),
+    ]);
+    let window = transcript.snapshot();
+    let cut = ["changes", "arguments", "printed", "delegates", "runs"];
+    assert_eq!(window.trimmed, cut.map(ItemId::new));
+
+    apply_all(&mut transcript, &[started("t2")]);
+    let cursor = transcript.snapshot_with_tail(1).older.expect("older turns");
+    let outline = transcript.outline(&cursor).expect("a fresh cursor");
+    let read = |items: &[Item], item_id: &str| {
+        let item = items.iter().find(|item| item.id.as_str() == item_id)?;
+        match &item.body {
+            ItemBody::ToolCall(call) => Some((
+                call.input.clone(),
+                call.output.clone(),
+                call.changes.clone(),
+            )),
+            _ => None,
+        }
+    };
+    for item_id in &cut[..4] {
+        let kept = read(&window.items, item_id);
+        assert!(kept.is_some(), "{item_id}");
+        assert_eq!(kept, read(&outline.items, item_id), "{item_id}");
+    }
+    assert_eq!(read(&outline.items, "runs"), None);
+    assert_eq!(read(&window.items, "runs"), Some((None, None, Vec::new())));
+}
+
+#[test]
+fn items_are_read_whole_by_id_as_many_as_the_budget_has_room_for() {
+    let mib = "x".repeat(1024 * 1024);
+    let mut events = vec![started("t1")];
+    for n in 0..5 {
+        let call = format!("c{n}");
+        events.push(upsert(tool_call(&call, None, None)));
+        events.push(output(&call, &mib, false));
+        events.push(close(&call, ItemStatus::Completed));
+    }
+    let transcript = run(&events);
+    let trimmed = transcript.snapshot().trimmed;
+    assert_eq!(trimmed, [id("c0"), id("c1"), id("c2")]);
+
+    // In the order asked; one that isn't there is in neither list.
+    let asked = [id("c2"), id("nope"), id("c1"), id("c0")];
+    let answer = transcript.whole_items(&asked);
+    assert_eq!(ids_of(&answer.items), ["c2", "c1"]);
+    assert_eq!(answer.items[0], *transcript.item(&id("c2")).expect("the call"));
+    assert_eq!(answer.rest, [id("c0")]);
+    let answer = transcript.whole_items(&answer.rest);
+    assert_eq!(ids_of(&answer.items), ["c0"]);
+    assert!(answer.rest.is_empty());
+
+    // One that is more than the budget by itself comes all the same.
+    let mut transcript = transcript;
+    apply_all(&mut transcript, &[output("c0", &mib.repeat(3), false)]);
+    let answer = transcript.whole_items(&[id("c0"), id("c1")]);
+    assert_eq!(ids_of(&answer.items), ["c0"]);
+    assert_eq!(answer.rest, [id("c1")]);
+    assert_eq!(transcript.whole_items(&[]), TranscriptItems::default());
+}
+
 /// The budget as it was cut before: every item copied first, then trimmed.
 fn copied_then_trimmed(mut items: Vec<Item>) -> (Vec<Item>, Vec<ItemId>) {
     let total = items
@@ -1755,7 +1988,7 @@ fn copied_then_trimmed(mut items: Vec<Item>) -> (Vec<Item>, Vec<ItemId>) {
             call.input = None;
             call.input_streaming = None;
             call.output = None;
-            call.changes.clear();
+            // Its changes stay, in the one form they have: the navigator's.
             call.locations.clear();
             call.extra = None;
             cut.push(index);
@@ -2273,6 +2506,54 @@ fn any_event(dice: &mut Dice, transcript: &Transcript) -> AgentEvent {
         24 => resolved(&request_id),
         _ => session_patch(json!({ "title": words })),
     }
+}
+
+/// A turn's start and end only look at the items kept for them, which are all
+/// they may concern, whatever happened before.
+#[test]
+fn what_a_turn_may_close_or_take_in_is_kept_track_of() {
+    let (mut were_open, mut were_early) = (0, 0);
+    for start in 0..40 {
+        let mut dice = Dice(start);
+        let mut transcript = Transcript::new();
+        for _ in 0..150 {
+            let next = transcript.seq() + 1 + dice.roll(4);
+            let item_id = format!("i{}", dice.roll(16));
+            let event = match dice.roll(60) {
+                0 => AgentEvent::ThreadReset,
+                1 => truncate(&item_id),
+                2 => {
+                    let read_at = transcript.seq().saturating_sub(dice.roll(5));
+                    transcript.seed(long_transcript(dice.roll(4) as usize), read_at);
+                    continue;
+                }
+                // Names a turn that may start later.
+                3..=8 => {
+                    let turn = format!("t{next}");
+                    upsert(text(&item_id, Some(&turn), ItemStatus::InProgress, "early"))
+                }
+                _ => any_event(&mut dice, &transcript),
+            };
+            apply_all(&mut transcript, &[event]);
+
+            let turns = turn_ids(&transcript);
+            for entry in &transcript.items {
+                let item = &entry.item;
+                let open = ends_with_turn(item);
+                let named = item.turn_id.as_ref();
+                let early = named.is_some_and(|turn| !turns.contains(&turn.as_str()));
+                assert_eq!(transcript.open.contains(&item.id), open, "{item:?}");
+                assert_eq!(transcript.early.contains(&item.id), early, "{item:?}");
+                // A turn that is here has all that name it.
+                if let Some(turn) = named.and_then(|turn| transcript.turn_index(turn)) {
+                    assert_eq!(entry.turn, Some(transcript.turns[turn].no), "{item:?}");
+                }
+                were_open += usize::from(open);
+                were_early += usize::from(early);
+            }
+        }
+    }
+    assert!(were_open > 0 && were_early > 0);
 }
 
 /// Whatever happens after a window was loaded, what changed since, put into

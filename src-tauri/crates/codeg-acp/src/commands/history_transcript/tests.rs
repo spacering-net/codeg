@@ -604,11 +604,10 @@ fn approval_records_land_on_their_calls() {
 }
 
 #[test]
-fn a_page_is_the_default_size_and_never_more_than_the_cap() {
-    assert_eq!(page_limit(None), TRANSCRIPT_PAGE_TURNS);
-    assert_eq!(page_limit(Some(0)), 1);
-    assert_eq!(page_limit(Some(10)), 10);
-    assert_eq!(page_limit(Some(10_000)), MAX_PAGE_TURNS as usize);
+fn a_page_of_a_number_of_turns_is_never_more_than_the_cap() {
+    assert_eq!(page_limit(0), 1);
+    assert_eq!(page_limit(10), 10);
+    assert_eq!(page_limit(10_000), MAX_PAGE_TURNS as usize);
 }
 
 #[test]
@@ -2222,6 +2221,64 @@ fn a_native_session_is_read_as_segment_s0() {
     let missing = read_session(AgentType::ClaudeCode, &env, "nope", instance("claude_code"))
         .expect_err("no such session");
     assert!(matches!(missing.code, AppErrorCode::NotFound), "{missing:?}");
+}
+
+/// What a first load leaves out of the older calls comes when it is asked for,
+/// with no agent running: of a conversation, and of a sub-agent's session.
+#[tokio::test]
+async fn the_calls_a_window_cut_are_read_whole() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let store = homes.path().join("a");
+    let mib = "x".repeat(1024 * 1024);
+    let mut records = vec![prompt("x", "xu1", 0)];
+    for n in 0..4 {
+        let call = format!("toolu_{n}");
+        let second = 10 * (n + 1);
+        records.push(reply(
+            "x",
+            &format!("xa{n}"),
+            second,
+            json!([{"type": "tool_use", "id": &call, "name": "Bash",
+                    "input": {"command": format!("run {n}")}}]),
+        ));
+        records.push(tool_result("x", &format!("xr{n}"), second + 1, &call, &mib));
+    }
+    write_session(&store, "x", &records);
+    let db = fresh_in_memory_db().await;
+    let id = conversation_in(&db, &store, "x").await;
+    let data_dir = homes.path().join("data");
+
+    let view = conversation_history_transcript_core(&db, &data_dir, id)
+        .await
+        .expect("the history view");
+    assert_eq!(view.trimmed.len(), 2);
+    let run_by = |items: &[Item], id: &ItemId| -> Option<String> {
+        match &item(items, id.as_str()).body {
+            ItemBody::ToolCall(call) => Some(call.input.as_ref()?["command"].to_string()),
+            _ => None,
+        }
+    };
+    assert_eq!(run_by(&view.items, &view.trimmed[0]), None);
+
+    let asked = view.trimmed.clone();
+    let answer = conversation_history_transcript_items_core(&db, &data_dir, id, asked)
+        .await
+        .expect("the calls");
+    assert_eq!(ids_of(&answer.items), [view.trimmed[0].as_str(), view.trimmed[1].as_str()]);
+    assert_eq!(run_by(&answer.items, &view.trimmed[0]).as_deref(), Some("\"run 0\""));
+    assert_eq!(run_by(&answer.items, &view.trimmed[1]).as_deref(), Some("\"run 1\""));
+
+    // The same session, with no conversation around it: its home is named, so
+    // that no real one is read.
+    let env = AgentEnv::with_overrides(&[(
+        "CLAUDE_CONFIG_DIR",
+        store.to_str().expect("a UTF-8 temp dir"),
+    )]);
+    let events = read_session(AgentType::ClaudeCode, &env, "x", instance("claude_code"))
+        .expect("the session");
+    let session = replay(events);
+    assert_eq!(session.snapshot().trimmed, view.trimmed);
+    assert_eq!(session.whole_items(&view.trimmed), answer);
 }
 
 #[tokio::test]

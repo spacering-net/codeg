@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{extract::Extension, routing::post, Json, Router};
 use codeg_protocol::agent::{
-    Item, ItemId, OlderCursor, RequestAnswer, RequestId, RespondOutcome, SnapshotSince,
+    ItemId, OlderCursor, RequestAnswer, RequestId, RespondOutcome, SnapshotSince, TranscriptItems,
     TranscriptPage, TranscriptSnapshot,
 };
 use serde::Deserialize;
@@ -29,8 +29,8 @@ pub fn routes() -> Router {
             post(conversation_transcript_outline),
         )
         .route(
-            "/conversation_transcript_item",
-            post(conversation_transcript_item),
+            "/conversation_transcript_items",
+            post(conversation_transcript_items),
         )
         .route(
             "/conversation_request_respond",
@@ -104,19 +104,19 @@ pub async fn conversation_transcript_outline(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TranscriptItemParams {
+pub struct TranscriptItemsParams {
     pub connection_id: String,
-    pub item_id: ItemId,
+    pub item_ids: Vec<ItemId>,
 }
 
-pub async fn conversation_transcript_item(
+pub async fn conversation_transcript_items(
     Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<TranscriptItemParams>,
-) -> Result<Json<Option<Item>>, AppCommandError> {
-    commands::conversation_transcript_item_core(
+    Json(params): Json<TranscriptItemsParams>,
+) -> Result<Json<TranscriptItems>, AppCommandError> {
+    commands::conversation_transcript_items_core(
         &state.connection_manager,
         &params.connection_id,
-        params.item_id,
+        params.item_ids,
     )
     .await
     .map(Json)

@@ -80,9 +80,12 @@
 //! that was the latest when it first arrived. When the first turn appears,
 //! every item before it that names no turn is counted with it (an item that
 //! names a turn not known yet waits for that turn). A snapshot carries the
-//! most recent [`TRANSCRIPT_TAIL_TURNS`] turns and the items counting with
-//! them, in arrival order; [`Transcript::older_page`] walks back the same way
-//! from an [`OlderCursor`]. The cursor's fingerprint covers the earlier turns'
+//! most recent turns and the items counting with them, in arrival order: at
+//! most [`TRANSCRIPT_TAIL_TURNS`], and fewer once they hold [`WINDOW_ITEMS`]
+//! steps or [`WINDOW_BYTES`], pictures included, but always all of the last
+//! one. [`Transcript::previous_page`] walks back the same way from an
+//! [`OlderCursor`], [`Transcript::older_page`] by as many turns as it is asked
+//! for. The cursor's fingerprint covers the earlier turns'
 //! ids, their never-reused numbers and how often a truncation took items out
 //! of each, so a cursor taken before a reset (even one rebuilt with the same
 //! turn ids) or before a truncation reaching into those turns reads as
@@ -102,9 +105,11 @@
 //! calls first, the conversation's own before the ones nested in a card (a
 //! sub-agent's steps never cost the turn around it its payload), and once it
 //! is spent the finished calls further back lose their bulky payload (input,
-//! streamed input, output, file changes, locations, `extra`). In-flight calls
-//! and every call's images are counted but never trimmed. The trimmed calls
-//! are listed in the snapshot's or page's `trimmed`.
+//! streamed input, output, file changes, locations, `extra`), but for what the
+//! outline keeps of a call. In-flight calls and every call's images are counted
+//! but never trimmed. The trimmed calls are listed in the snapshot's or page's
+//! `trimmed`, and [`Transcript::whole_items`] gives them back, by the same
+//! budget.
 //!
 //! # Outline
 //!
@@ -119,8 +124,8 @@ use codeg_protocol::agent::{
     AgentEvent, AnswerOrigin, ApprovalSubject, CancelCause, EventEnvelope, FileChange, Image,
     Item, ItemBody, ItemId, ItemStatus, OlderCursor, Request, RequestAnswer, RequestId,
     RequestPayload, SessionPatch, SessionView, SnapshotChanges, SnapshotSince, StopReason,
-    TextChannel, ToolApproval, ToolCall, TranscriptPage, TranscriptSnapshot, TurnId, TurnSummary,
-    TRANSCRIPT_TAIL_TURNS,
+    TextChannel, ToolApproval, ToolCall, TranscriptItems, TranscriptPage, TranscriptSnapshot,
+    TurnId, TurnSummary, UserBlock, TRANSCRIPT_TAIL_TURNS,
 };
 
 use crate::acp::event_stream::{json_str_len, opt_json_size, opt_str_size};
@@ -134,6 +139,15 @@ const MAX_RESOLUTIONS: usize = 64;
 
 /// The most turns one older page carries, whatever a client asks for.
 const MAX_PAGE_TURNS: usize = 500;
+
+/// How many items of the conversation's own (a sub-agent's steps aside) a
+/// window holds before it starts at a later turn than
+/// [`TRANSCRIPT_TAIL_TURNS`] says: a turn is a prompt and everything done for
+/// it, which can be hundreds of steps.
+const WINDOW_ITEMS: usize = 400;
+
+/// How many bytes of text, tool payload and pictures it holds before it does.
+const WINDOW_BYTES: usize = 4 * 1024 * 1024;
 
 /// FNV-1a 64-bit offset basis / prime (public-domain constants), as in
 /// `commands::turn_window`.
@@ -203,6 +217,13 @@ pub struct Transcript {
     items: Vec<Entry>,
     /// Item id → its place in `items`.
     index: HashMap<ItemId, usize>,
+    /// The items a turn's end may have to close: those still `pending` or
+    /// `in_progress` that don't outlive it. With `early`, what keeps a turn's
+    /// start and end from walking all the items; both may hold ids of items
+    /// removed since.
+    open: HashSet<ItemId>,
+    /// The items that name a turn which isn't here yet.
+    early: HashSet<ItemId>,
     /// The items removed and not back since the last seed, and the `seq`
     /// they went at: a history read before it still has them.
     gone: HashMap<ItemId, u64>,
@@ -355,6 +376,7 @@ impl Transcript {
         self.leave_out_gone(since);
         self.reindex();
         self.keep_changed(live_items, live_turns, since);
+        self.retrack();
         let asked: Vec<usize> = self
             .open_requests
             .iter()
@@ -579,15 +601,19 @@ impl Transcript {
         Some(truncate_chars(&answer, max_chars))
     }
 
-    /// What a client loads: the most recent [`TRANSCRIPT_TAIL_TURNS`] turns.
+    /// What a client loads: the most recent turns, as many as a window holds
+    /// (module docs).
     pub fn snapshot(&self) -> TranscriptSnapshot {
-        self.snapshot_with_tail(TRANSCRIPT_TAIL_TURNS)
+        self.snapshot_from(self.window_start(self.turns.len()))
     }
 
     /// A snapshot of the most recent `tail_turns` turns (at least one) and
     /// the items counting with them, within the wire budget.
     pub fn snapshot_with_tail(&self, tail_turns: usize) -> TranscriptSnapshot {
-        let first = self.turns.len().saturating_sub(tail_turns.max(1));
+        self.snapshot_from(self.turns.len().saturating_sub(tail_turns.max(1)))
+    }
+
+    fn snapshot_from(&self, first: usize) -> TranscriptSnapshot {
         let (items, trimmed) = within_budget(self.items_in(first..usize::MAX));
         TranscriptSnapshot {
             seq: self.seq,
@@ -671,6 +697,13 @@ impl Transcript {
         })
     }
 
+    /// The turns before `cursor`, as many as a window holds, and their items,
+    /// within the wire budget.
+    pub fn previous_page(&self, cursor: &OlderCursor) -> Result<TranscriptPage, StaleCursor> {
+        let before = self.turns_before(cursor)?;
+        Ok(self.page(self.window_start(before), before))
+    }
+
     /// The `limit` turns (1 to 500) before `cursor`, and their items, within
     /// the wire budget.
     pub fn older_page(
@@ -680,14 +713,68 @@ impl Transcript {
     ) -> Result<TranscriptPage, StaleCursor> {
         let before = self.turns_before(cursor)?;
         let first = before.saturating_sub(limit.clamp(1, MAX_PAGE_TURNS));
+        Ok(self.page(first, before))
+    }
+
+    fn page(&self, first: usize, before: usize) -> TranscriptPage {
         let (items, trimmed) = within_budget(self.items_in(first..before));
-        Ok(TranscriptPage {
+        TranscriptPage {
             seq: self.seq,
             turns: self.turn_summaries(first, before),
             items,
             trimmed,
             older: self.cursor_before(first),
-        })
+        }
+    }
+
+    /// The first turn of the window that ends before turn `end`.
+    fn window_start(&self, end: usize) -> usize {
+        let earliest = end.saturating_sub(TRANSCRIPT_TAIL_TURNS);
+        let mut first = earliest;
+        // How many items and bytes each turn has, as far as they are counted,
+        // and those from `first` on together.
+        let mut held = vec![(0usize, 0usize); end - earliest];
+        let (mut items, mut bytes) = (0usize, 0usize);
+        for entry in self.items.iter().rev() {
+            let turn = self.membership(entry);
+            if turn < first || turn >= end {
+                continue;
+            }
+            let count = usize::from(entry.item.parent_id.is_none());
+            let size = item_bytes(&entry.item);
+            let of_turn = &mut held[turn - earliest];
+            of_turn.0 += count;
+            of_turn.1 = of_turn.1.saturating_add(size);
+            items += count;
+            bytes = bytes.saturating_add(size);
+            while first + 1 < end && (items > WINDOW_ITEMS || bytes > WINDOW_BYTES) {
+                let (count, size) = held[first - earliest];
+                items -= count;
+                bytes = bytes.saturating_sub(size);
+                first += 1;
+            }
+        }
+        first
+    }
+
+    /// The items `ids` name, whole and in that order, until the wire budget is
+    /// spent (always one), and the ids that are left to ask for again. An id
+    /// among neither isn't here any more.
+    pub fn whole_items(&self, ids: &[ItemId]) -> TranscriptItems {
+        let mut answer = TranscriptItems::default();
+        let mut spent = 0usize;
+        for id in ids {
+            let Some(item) = self.item(id) else {
+                continue;
+            };
+            if spent >= MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES {
+                answer.rest.push(id.clone());
+                continue;
+            }
+            spent = spent.saturating_add(item_bytes(item));
+            answer.items.push(item.clone());
+        }
+        answer
     }
 
     /// How many turns `cursor` names, while they are the ones it was handed
@@ -723,6 +810,46 @@ impl Transcript {
             .enumerate()
             .map(|(pos, entry)| (entry.item.id.clone(), pos))
             .collect();
+    }
+
+    /// Keep `open` and `early` right about the item at `pos`, whose id, status
+    /// or turn may have changed.
+    fn track(&mut self, pos: usize) {
+        let item = &self.items[pos].item;
+        let waits = item
+            .turn_id
+            .as_ref()
+            .is_some_and(|turn_id| self.turn_index(turn_id).is_none());
+        if ends_with_turn(item) {
+            self.open.insert(item.id.clone());
+        } else {
+            self.open.remove(&item.id);
+        }
+        if waits {
+            self.early.insert(item.id.clone());
+        } else {
+            self.early.remove(&item.id);
+        }
+    }
+
+    /// [`Self::track`] every item, after the items and turns were replaced.
+    fn retrack(&mut self) {
+        let turns: HashSet<&TurnId> = self
+            .turns
+            .iter()
+            .map(|turn| &turn.summary.turn_id)
+            .collect();
+        self.open.clear();
+        self.early.clear();
+        for entry in &self.items {
+            let item = &entry.item;
+            if ends_with_turn(item) {
+                self.open.insert(item.id.clone());
+            }
+            if item.turn_id.as_ref().is_some_and(|id| !turns.contains(id)) {
+                self.early.insert(item.id.clone());
+            }
+        }
     }
 
     fn upsert(&mut self, item: &Item, now: DateTime<Utc>) {
@@ -776,6 +903,7 @@ impl Transcript {
                 pos
             }
         };
+        self.track(pos);
         self.project_open_approval(pos);
     }
 
@@ -858,6 +986,7 @@ impl Transcript {
         entry.touched_at = now;
         entry.seq = self.seq;
         entry.rev = rev;
+        self.track(pos);
     }
 
     /// Remove `item_id` and everything that depends on it (module docs). The
@@ -931,11 +1060,12 @@ impl Transcript {
         }
         self.gone.insert(from.clone(), self.seq);
         self.gone.remove(to);
+        if let Some(pos) = self.index.get(to).copied() {
+            self.items[pos].seq = self.seq;
+            self.track(pos);
+        }
         for entry in &mut self.items {
             let item = &mut entry.item;
-            if item.id == *to {
-                entry.seq = self.seq;
-            }
             if item.parent_id.as_ref() == Some(from) {
                 item.parent_id = Some(to.clone());
                 entry.seq = self.seq;
@@ -965,14 +1095,26 @@ impl Transcript {
     fn add_turn(&mut self, summary: TurnSummary) -> u64 {
         let no = self.next_turn_no;
         self.next_turn_no += 1;
-        let first = self.turns.is_empty();
-        for entry in &mut self.items {
-            let named = entry.item.turn_id.as_ref() == Some(&summary.turn_id);
-            let before_any = first && entry.item.turn_id.is_none() && entry.turn.is_none();
-            if named || before_any {
-                entry.turn = Some(no);
+        let items = &mut self.items;
+        if self.turns.is_empty() {
+            for entry in items.iter_mut() {
+                if entry.item.turn_id.is_none() && entry.turn.is_none() {
+                    entry.turn = Some(no);
+                }
             }
         }
+        let index = &self.index;
+        self.early.retain(|id| {
+            let Some(&pos) = index.get(id) else {
+                return false;
+            };
+            let entry = &mut items[pos];
+            let named = entry.item.turn_id.as_ref() == Some(&summary.turn_id);
+            if named {
+                entry.turn = Some(no);
+            }
+            !named
+        });
         self.turns.push(TurnEntry {
             no,
             rewrites: 0,
@@ -1010,22 +1152,25 @@ impl Transcript {
             None => self.add_turn(summary),
         };
         let rev = self.next_rev();
-        for entry in &mut self.items {
+        let seq = self.seq;
+        let (items, index) = (&mut self.items, &self.index);
+        self.open.retain(|id| {
+            let Some(&pos) = index.get(id) else {
+                return false;
+            };
+            let entry = &mut items[pos];
             let of_turn = match &entry.item.turn_id {
                 Some(id) => *id == turn_id,
                 None => entry.turn == Some(no),
             };
-            let open = matches!(
-                entry.item.status,
-                ItemStatus::Pending | ItemStatus::InProgress
-            );
-            if of_turn && open && !outlives_turn(&entry.item.body) {
+            if of_turn {
                 entry.item.status = closed;
                 entry.touched_at = now;
-                entry.seq = self.seq;
+                entry.seq = seq;
                 entry.rev = rev;
             }
-        }
+            !of_turn
+        });
     }
 
     fn reset(&mut self) {
@@ -1034,6 +1179,8 @@ impl Transcript {
         self.gone
             .extend(self.items.drain(..).map(|entry| (entry.item.id, seq)));
         self.index.clear();
+        self.open.clear();
+        self.early.clear();
         self.turns.clear();
     }
 
@@ -1211,6 +1358,12 @@ fn counts_with(entry: &Entry, turn: &TurnEntry) -> bool {
     }
 }
 
+/// Whether the end of its turn closes `item`.
+fn ends_with_turn(item: &Item) -> bool {
+    matches!(item.status, ItemStatus::Pending | ItemStatus::InProgress)
+        && !outlives_turn(&item.body)
+}
+
 /// Work a turn's end leaves running: its producer closes it.
 fn outlives_turn(body: &ItemBody) -> bool {
     matches!(
@@ -1355,6 +1508,7 @@ fn apply_session_patch(view: &mut SessionView, patch: &SessionPatch) {
 fn within_budget(items: Vec<&Item>) -> (Vec<Item>, Vec<ItemId>) {
     let cut = over_budget(&items);
     let trimmed = cut.iter().map(|&index| items[index].id.clone()).collect();
+    let delegating = outline::delegating_calls(items.iter().copied());
     let mut cut = cut.into_iter().peekable();
     let items = items
         .into_iter()
@@ -1366,7 +1520,11 @@ fn within_budget(items: Vec<&Item>) -> (Vec<Item>, Vec<ItemId>) {
                 parent_id: item.parent_id.clone(),
                 status: item.status,
                 at: item.at,
-                body: ItemBody::ToolCall(Box::new(without_payload(call))),
+                body: ItemBody::ToolCall(Box::new(without_payload(
+                    call,
+                    item.status,
+                    delegating.contains(&item.id),
+                ))),
             },
             _ => item.clone(),
         })
@@ -1415,10 +1573,12 @@ fn over_budget(items: &[&Item]) -> Vec<usize> {
     cut
 }
 
-/// A copy of a tool call without its bulky payload. Destructured so a field
-/// added to `ToolCall` later has to be classified here as identity or as
-/// payload.
-fn without_payload(call: &ToolCall) -> ToolCall {
+/// A copy of a tool call without its bulky payload, but for what the message
+/// navigator reads of one that changes files or `delegates`: it lists the
+/// window's messages from these copies, and must find there what the outline
+/// has of those above. Destructured so a field added to `ToolCall` later has to
+/// be classified here as identity or as payload.
+fn without_payload(call: &ToolCall, status: ItemStatus, delegates: bool) -> ToolCall {
     let ToolCall {
         name,
         canonical,
@@ -1436,17 +1596,20 @@ fn without_payload(call: &ToolCall) -> ToolCall {
         subagent_ref,
         extra: _,
     } = call;
+    let (input, input_streaming, output, changes) = outline::outline_call(call, status, delegates)
+        .map(|kept| (kept.input, kept.input_streaming, kept.output, kept.changes))
+        .unwrap_or_default();
     ToolCall {
         name: name.clone(),
         canonical: *canonical,
         title: title.clone(),
         kind: *kind,
-        input: None,
-        input_streaming: None,
-        output: None,
+        input,
+        input_streaming,
+        output,
         images: images.clone(),
         exit_code: *exit_code,
-        changes: Vec::new(),
+        changes,
         terminal_ref: terminal_ref.clone(),
         locations: Vec::new(),
         approval: approval.clone(),
@@ -1455,8 +1618,32 @@ fn without_payload(call: &ToolCall) -> ToolCall {
     }
 }
 
-/// The serialized size of what [`without_payload`] drops, sized with the same
-/// escape-aware accounting as the per-event cap (`event_stream`).
+/// The serialized size of what is bulky in `item`: its text, its tool payload
+/// and its pictures.
+fn item_bytes(item: &Item) -> usize {
+    match &item.body {
+        ItemBody::ToolCall(call) => {
+            tool_payload_bytes(call).saturating_add(images_bytes(&call.images))
+        }
+        ItemBody::UserMessage { content, .. } => content
+            .iter()
+            .map(|block| match block {
+                UserBlock::Text { text } => json_str_len(text),
+                UserBlock::Image { data, .. } => json_str_len(data),
+            })
+            .fold(0usize, usize::saturating_add),
+        ItemBody::AssistantText { text }
+        | ItemBody::Reasoning { text }
+        | ItemBody::Plan { text } => json_str_len(text),
+        ItemBody::ImageGeneration { images, .. } => images_bytes(images),
+        ItemBody::Unmodelled { payload, .. } => opt_json_size(payload),
+        _ => 0,
+    }
+}
+
+/// The serialized size of what is bulky in a tool call, all of which
+/// [`without_payload`] may drop, sized with the same escape-aware accounting as
+/// the per-event cap (`event_stream`).
 fn tool_payload_bytes(call: &ToolCall) -> usize {
     let changes = call
         .changes

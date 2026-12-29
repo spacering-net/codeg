@@ -99,6 +99,7 @@ fn every_known_fixture_round_trips() {
             "dispatch" => round_trip::<DispatchOutcome>(&name, &value),
             "transcript_snapshot" => round_trip::<TranscriptSnapshot>(&name, &value),
             "transcript_page" => round_trip::<TranscriptPage>(&name, &value),
+            "transcript_items" => round_trip::<TranscriptItems>(&name, &value),
             "snapshot_since" => round_trip::<SnapshotSince>(&name, &value),
             other => panic!("{name}: no contract type for {other:?}"),
         }

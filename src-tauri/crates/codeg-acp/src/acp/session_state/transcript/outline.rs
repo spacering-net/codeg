@@ -42,12 +42,7 @@ impl Transcript {
     /// with.
     pub fn outline(&self, cursor: &OlderCursor) -> Result<TranscriptPage, StaleCursor> {
         let before = self.turns_before(cursor)?;
-        let delegating: HashSet<&ItemId> = self
-            .items
-            .iter()
-            .filter(|entry| matches!(entry.item.body, ItemBody::Delegation { .. }))
-            .filter_map(|entry| entry.item.parent_id.as_ref())
-            .collect();
+        let delegating = delegating_calls(self.items());
         let items = self
             .items
             .iter()
@@ -124,6 +119,14 @@ impl Transcript {
     }
 }
 
+/// The calls among `items` that delegated to a Codeg sub-agent.
+pub(super) fn delegating_calls<'a>(items: impl Iterator<Item = &'a Item>) -> HashSet<&'a ItemId> {
+    items
+        .filter(|item| matches!(item.body, ItemBody::Delegation { .. }))
+        .filter_map(|item| item.parent_id.as_ref())
+        .collect()
+}
+
 /// Whether the transcript shows a message as the user's: not one Codeg sent
 /// all of.
 fn is_users(content: &[UserBlock]) -> bool {
@@ -153,8 +156,13 @@ fn outline_message(content: &[UserBlock]) -> Option<Vec<UserBlock>> {
     )
 }
 
-/// A call that changes files or delegates, cut to what says so.
-fn outline_call(call: &ToolCall, status: ItemStatus, delegates: bool) -> Option<ToolCall> {
+/// A call that changes files or delegates, cut to what says so. A window's
+/// calls past the wire budget keep that much too (`without_payload`).
+pub(super) fn outline_call(
+    call: &ToolCall,
+    status: ItemStatus,
+    delegates: bool,
+) -> Option<ToolCall> {
     let edits = !call.changes.is_empty()
         || matches!(call.canonical, ToolCanonical::Edit | ToolCanonical::Write);
     if !edits && !delegates {

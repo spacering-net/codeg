@@ -1,9 +1,9 @@
 //! History transcripts (task A24; DESIGN §5B "Segments", §2.3, §16.8,
 //! `_API.md` "Live transcript → History"): a conversation with no live
 //! connection, read as normalized items in the shapes a live one loads
-//! (`TranscriptSnapshot`, `TranscriptPage`). The frontend calls them through
-//! `src/lib/api/history-transcript.ts`; the web handlers are
-//! `web::handlers::history_transcript`.
+//! (`TranscriptSnapshot`, `TranscriptPage`, `TranscriptItems`). The frontend
+//! calls them through `src/lib/api/history-transcript.ts`; the web handlers
+//! are `web::handlers::history_transcript`.
 //!
 //! # A conversation's transcript
 //!
@@ -110,7 +110,7 @@ use codeg_history::segments::{
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, AnswerOrigin, IntentAction, IntentScope, Item, ItemBody, ItemId,
     ItemStatus, NoticeCode, NoticeSeverity, OlderCursor, OptionIntent, RequestId, ResolvedLaunch,
-    SessionPatch, ToolApproval, TranscriptPage, TranscriptSnapshot, TurnId, TRANSCRIPT_PAGE_TURNS,
+    SessionPatch, ToolApproval, TranscriptItems, TranscriptPage, TranscriptSnapshot, TurnId,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
@@ -149,13 +149,14 @@ pub async fn conversation_history_transcript_core(
     data_dir: &Path,
     conversation_id: i32,
 ) -> Result<TranscriptSnapshot, AppCommandError> {
-    Ok(conversation_transcript(db, data_dir, conversation_id)
-        .await?
-        .snapshot())
+    from_conversation(db, data_dir, conversation_id, |transcript| {
+        transcript.snapshot()
+    })
+    .await
 }
 
-/// Up to `limit` turns (default [`TRANSCRIPT_PAGE_TURNS`], at most
-/// [`MAX_PAGE_TURNS`]) of a conversation's history before `cursor`.
+/// The turns of a conversation's history before `cursor`: `limit` of them (at
+/// most [`MAX_PAGE_TURNS`]), or as many as a first load has.
 #[codeg_macros::boxed_async]
 pub async fn conversation_history_transcript_page_core(
     db: &AppDatabase,
@@ -164,10 +165,12 @@ pub async fn conversation_history_transcript_page_core(
     cursor: OlderCursor,
     limit: Option<u32>,
 ) -> Result<TranscriptPage, AppCommandError> {
-    conversation_transcript(db, data_dir, conversation_id)
-        .await?
-        .older_page(&cursor, page_limit(limit))
-        .map_err(stale_cursor_error)
+    from_conversation(db, data_dir, conversation_id, move |transcript| match limit {
+        Some(limit) => transcript.older_page(&cursor, page_limit(limit)),
+        None => transcript.previous_page(&cursor),
+    })
+    .await?
+    .map_err(stale_cursor_error)
 }
 
 /// Every turn of a conversation's history before `cursor`, cut down to what
@@ -179,10 +182,26 @@ pub async fn conversation_history_transcript_outline_core(
     conversation_id: i32,
     cursor: OlderCursor,
 ) -> Result<TranscriptPage, AppCommandError> {
-    conversation_transcript(db, data_dir, conversation_id)
-        .await?
-        .outline(&cursor)
-        .map_err(stale_cursor_error)
+    from_conversation(db, data_dir, conversation_id, move |transcript| {
+        transcript.outline(&cursor)
+    })
+    .await?
+    .map_err(stale_cursor_error)
+}
+
+/// The items `item_ids` name of a conversation's history, whole: the calls a
+/// snapshot or a page trimmed ([`Transcript::whole_items`]).
+#[codeg_macros::boxed_async]
+pub async fn conversation_history_transcript_items_core(
+    db: &AppDatabase,
+    data_dir: &Path,
+    conversation_id: i32,
+    item_ids: Vec<ItemId>,
+) -> Result<TranscriptItems, AppCommandError> {
+    from_conversation(db, data_dir, conversation_id, move |transcript| {
+        transcript.whole_items(&item_ids)
+    })
+    .await
 }
 
 /// The history of one native session with no conversation row (the
@@ -196,20 +215,26 @@ pub async fn conversation_history_session_transcript_core(
     session_id: String,
     instance: Option<AgentInstanceId>,
 ) -> Result<TranscriptSnapshot, AppCommandError> {
-    let instance = instance.unwrap_or_else(|| AgentInstanceId::default_for(agent_type));
-    if instance.kind() != agent_type {
-        return Err(AppCommandError::invalid_input(format!(
-            "{instance} is not an instance of {}",
-            agent_type.as_wire()
-        )));
-    }
-    let Some(env) = instance_env(db, data_dir, &instance).await else {
-        return Err(parse_error_to_app_error(ParseError::ConversationNotFound(
-            session_id,
-        )));
-    };
-    let events = blocking(move || read_session(agent_type, &env, &session_id, instance)).await??;
-    Ok(replay(events).snapshot())
+    from_session(db, data_dir, agent_type, session_id, instance, |transcript| {
+        transcript.snapshot()
+    })
+    .await
+}
+
+/// [`conversation_history_transcript_items_core`] of such a session.
+#[codeg_macros::boxed_async]
+pub async fn conversation_history_session_transcript_items_core(
+    db: &AppDatabase,
+    data_dir: &Path,
+    agent_type: AgentType,
+    session_id: String,
+    instance: Option<AgentInstanceId>,
+    item_ids: Vec<ItemId>,
+) -> Result<TranscriptItems, AppCommandError> {
+    from_session(db, data_dir, agent_type, session_id, instance, move |transcript| {
+        transcript.whole_items(&item_ids)
+    })
+    .await
 }
 
 /// What each finished reply of a conversation cost and which models gave it,
@@ -240,8 +265,8 @@ pub async fn conversation_reply_stats_core(
     Ok(reply_stats(&shown, counted_replies(&turns)))
 }
 
-fn page_limit(limit: Option<u32>) -> usize {
-    limit.map_or(TRANSCRIPT_PAGE_TURNS, |limit| limit.clamp(1, MAX_PAGE_TURNS) as usize)
+fn page_limit(limit: u32) -> usize {
+    limit.clamp(1, MAX_PAGE_TURNS) as usize
 }
 
 fn stale_cursor_error(stale: StaleCursor) -> AppCommandError {
@@ -277,6 +302,44 @@ pub(crate) async fn conversation_transcript(
     data_dir: &Path,
     conversation_id: i32,
 ) -> Result<Transcript, AppCommandError> {
+    from_conversation(db, data_dir, conversation_id, |transcript| transcript).await
+}
+
+/// What `take` makes of the whole history of a native session
+/// ([`conversation_history_session_transcript_core`]).
+async fn from_session<T: Send + 'static>(
+    db: &AppDatabase,
+    data_dir: &Path,
+    agent_type: AgentType,
+    session_id: String,
+    instance: Option<AgentInstanceId>,
+    take: impl FnOnce(Transcript) -> T + Send + 'static,
+) -> Result<T, AppCommandError> {
+    let instance = instance.unwrap_or_else(|| AgentInstanceId::default_for(agent_type));
+    if instance.kind() != agent_type {
+        return Err(AppCommandError::invalid_input(format!(
+            "{instance} is not an instance of {}",
+            agent_type.as_wire()
+        )));
+    }
+    let Some(env) = instance_env(db, data_dir, &instance).await else {
+        return Err(parse_error_to_app_error(ParseError::ConversationNotFound(
+            session_id,
+        )));
+    };
+    let events = blocking(move || read_session(agent_type, &env, &session_id, instance)).await??;
+    blocking(move || take(replay(events))).await
+}
+
+/// What `take` makes of the whole history of `conversation_id`. Putting a long
+/// one together, cutting from it and letting go of it take long enough to hold
+/// up an async worker.
+async fn from_conversation<T: Send + 'static>(
+    db: &AppDatabase,
+    data_dir: &Path,
+    conversation_id: i32,
+    take: impl FnOnce(Transcript) -> T + Send + 'static,
+) -> Result<T, AppCommandError> {
     let conn = &db.conn;
     let (mut summary, moves) = conversation_service::get_with_moves(conn, conversation_id)
         .await
@@ -289,7 +352,7 @@ pub(crate) async fn conversation_transcript(
     }
     let mut events = read.events;
     events.push(session_patch(summary.external_id.clone(), instance));
-    Ok(replay(events))
+    blocking(move || take(replay(events))).await
 }
 
 /// The history of a conversation as the search reads it.
@@ -1253,6 +1316,23 @@ pub async fn conversation_history_transcript_outline(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn conversation_history_transcript_items(
+    db: tauri::State<'_, AppDatabase>,
+    app_handle: tauri::AppHandle,
+    conversation_id: i32,
+    item_ids: Vec<ItemId>,
+) -> Result<TranscriptItems, AppCommandError> {
+    conversation_history_transcript_items_core(
+        &db,
+        &app_data_dir(&app_handle),
+        conversation_id,
+        item_ids,
+    )
+    .await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn conversation_history_session_transcript(
     db: tauri::State<'_, AppDatabase>,
     app_handle: tauri::AppHandle,
@@ -1266,6 +1346,27 @@ pub async fn conversation_history_session_transcript(
         agent_type,
         session_id,
         instance,
+    )
+    .await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn conversation_history_session_transcript_items(
+    db: tauri::State<'_, AppDatabase>,
+    app_handle: tauri::AppHandle,
+    agent_type: AgentType,
+    session_id: String,
+    instance: Option<AgentInstanceId>,
+    item_ids: Vec<ItemId>,
+) -> Result<TranscriptItems, AppCommandError> {
+    conversation_history_session_transcript_items_core(
+        &db,
+        &app_data_dir(&app_handle),
+        agent_type,
+        session_id,
+        instance,
+        item_ids,
     )
     .await
 }

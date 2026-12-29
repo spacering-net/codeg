@@ -1218,6 +1218,8 @@ mod history_transcript {
         crate::commands::history_transcript::conversation_history_transcript_outline,
         crate::commands::history_transcript::conversation_history_session_transcript,
         crate::commands::history_transcript::conversation_reply_stats,
+        crate::commands::history_transcript::conversation_history_transcript_items,
+        crate::commands::history_transcript::conversation_history_session_transcript_items,
     }
 }
 
@@ -1238,7 +1240,7 @@ mod transcript {
         crate::commands::transcript::conversation_transcript_snapshot,
         crate::commands::transcript::conversation_transcript_page,
         crate::commands::transcript::conversation_transcript_outline,
-        crate::commands::transcript::conversation_transcript_item,
+        crate::commands::transcript::conversation_transcript_items,
         crate::commands::transcript::conversation_request_respond,
     }
 }

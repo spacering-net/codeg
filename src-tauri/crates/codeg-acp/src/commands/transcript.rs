@@ -2,8 +2,8 @@
 //! phase 2; `_API.md` "Live transcript").
 //!
 //! A client loads the snapshot, applies the `agent://event` envelopes after
-//! its `seq`, pages older turns on demand and asks for one item whole (a tool
-//! call the snapshot trimmed). A page asked with a cursor the transcript has
+//! its `seq`, pages older turns on demand and asks for items whole (the tool
+//! calls the snapshot trimmed). A page asked with a cursor the transcript has
 //! outgrown (a reset, a rewind) fails with [`STALE_CURSOR_I18N_KEY`]: the
 //! client reloads the snapshot. One that missed envelopes loads the snapshot
 //! again and says how far it is, and gets only what changed since.
@@ -21,9 +21,9 @@ use std::sync::Arc;
 
 use codeg_extension::hooks::PermissionDecision;
 use codeg_protocol::agent::{
-    AnswerOrigin, ApprovalSubject, IntentAction, Item, ItemId, OlderCursor, RequestAnswer,
-    RequestId, RequestPayload, RespondOutcome, SnapshotSince, TranscriptPage, TranscriptSnapshot,
-    TRANSCRIPT_PAGE_TURNS,
+    AnswerOrigin, ApprovalSubject, IntentAction, ItemId, OlderCursor, RequestAnswer, RequestId,
+    RequestPayload, RespondOutcome, SnapshotSince, TranscriptItems, TranscriptPage,
+    TranscriptSnapshot,
 };
 
 use crate::acp::ext_permission::PermissionSettlement;
@@ -87,7 +87,7 @@ pub async fn conversation_transcript_snapshot_core(
     })
 }
 
-/// Up to `limit` turns (default [`TRANSCRIPT_PAGE_TURNS`]) before `cursor`.
+/// The turns before `cursor`: `limit` of them, or as many as a first load has.
 #[codeg_macros::boxed_async]
 pub async fn conversation_transcript_page_core(
     manager: &ConnectionManager,
@@ -97,7 +97,10 @@ pub async fn conversation_transcript_page_core(
 ) -> Result<TranscriptPage, AppCommandError> {
     shell(manager, connection_id)
         .await?
-        .transcript_page(&cursor, limit.unwrap_or(TRANSCRIPT_PAGE_TURNS))
+        .read_transcript(|transcript| match limit {
+            Some(limit) => transcript.older_page(&cursor, limit),
+            None => transcript.previous_page(&cursor),
+        })
         .map_err(|stale| transcript_error(stale.into()))
 }
 
@@ -115,16 +118,17 @@ pub async fn conversation_transcript_outline_core(
         .map_err(|stale| transcript_error(stale.into()))
 }
 
-/// One item whole; `None` when the transcript has no such item.
+/// The items `item_ids` name, whole: the calls a snapshot or a page trimmed
+/// ([`Transcript::whole_items`](crate::acp::session_state::Transcript::whole_items)).
 #[codeg_macros::boxed_async]
-pub async fn conversation_transcript_item_core(
+pub async fn conversation_transcript_items_core(
     manager: &ConnectionManager,
     connection_id: &str,
-    item_id: ItemId,
-) -> Result<Option<Item>, AppCommandError> {
+    item_ids: Vec<ItemId>,
+) -> Result<TranscriptItems, AppCommandError> {
     Ok(shell(manager, connection_id)
         .await?
-        .transcript_item(&item_id))
+        .read_transcript(|transcript| transcript.whole_items(&item_ids)))
 }
 
 /// Answer the open request `request_id` (its id as published) as the user.
@@ -294,12 +298,12 @@ pub async fn conversation_transcript_outline(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn conversation_transcript_item(
+pub async fn conversation_transcript_items(
     manager: tauri::State<'_, ConnectionManager>,
     connection_id: String,
-    item_id: ItemId,
-) -> Result<Option<Item>, AppCommandError> {
-    conversation_transcript_item_core(&manager, &connection_id, item_id).await
+    item_ids: Vec<ItemId>,
+) -> Result<TranscriptItems, AppCommandError> {
+    conversation_transcript_items_core(&manager, &connection_id, item_ids).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -319,7 +323,7 @@ mod tests {
 
     use codeg_protocol::acp::question::{QuestionOption, QuestionSpec};
     use codeg_protocol::agent::{
-        AgentEvent, ItemBody, ItemStatus, QuestionReply, StopReason, TurnId, TurnOrigin,
+        AgentEvent, Item, ItemBody, ItemStatus, QuestionReply, StopReason, TurnId, TurnOrigin,
     };
     use tokio::sync::RwLock;
 
@@ -699,14 +703,14 @@ mod tests {
         assert_eq!(outline.turns, page.turns);
         assert!(outline.items.is_empty());
 
-        let item = conversation_transcript_item_core(&manager, id, ItemId::new("item-0"))
+        // Those that are there, the older turn's too.
+        let asked = ["item-121", "nope", "item-0"].map(ItemId::new);
+        let answer = conversation_transcript_items_core(&manager, id, asked.to_vec())
             .await
             .expect("an answer");
-        assert_eq!(item.map(|item| item.id), Some(ItemId::new("item-0")));
-        let missing = conversation_transcript_item_core(&manager, id, ItemId::new("nope"))
-            .await
-            .expect("an answer");
-        assert_eq!(missing, None);
+        let items: Vec<&str> = answer.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(items, vec!["item-121", "item-0"]);
+        assert!(answer.rest.is_empty());
 
         // The transcript was cleared: the cursor names turns that are gone.
         sink.emit(Fence(1), AgentEvent::ThreadReset);
@@ -755,7 +759,7 @@ mod tests {
         // In the map, but its thread (and shell) is gone.
         let id = "transcript-cmd-ended";
         drop(connection(&manager, id, AgentType::Codex).await);
-        let ended = conversation_transcript_item_core(&manager, id, ItemId::new("item-0"))
+        let ended = conversation_transcript_items_core(&manager, id, vec![ItemId::new("item-0")])
             .await
             .expect_err("the connection ended");
         assert!(matches!(ended.code, AppErrorCode::NotFound));

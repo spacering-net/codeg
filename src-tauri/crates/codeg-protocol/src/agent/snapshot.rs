@@ -11,7 +11,7 @@
 //! so a cursor taken before the transcript was reset or cut back is detected
 //! as stale rather than paging the wrong turns. Both carry the bulky payload
 //! of finished tool calls only within a byte budget, and list the calls they
-//! trimmed.
+//! trimmed, which a client asks for by id ([`TranscriptItems`]).
 //!
 //! A client that lost touch with the events says how far it is
 //! ([`SnapshotSince`]) and gets what changed after that instead of the window
@@ -31,12 +31,13 @@ use super::request::Request;
 use super::session::{ContextUsage, RemoteControl, RetryStatus, SlashCommand};
 use super::source::PickReason;
 
-/// The most recent turns a [`TranscriptSnapshot`] carries (the frontend's
-/// `TAIL_TURNS_DEFAULT`).
+/// The most turns a [`TranscriptSnapshot`] carries of the most recent ones, or
+/// an older page asked for without a number. A turn is a prompt with all that
+/// was done for it, so either ends sooner once it holds a lot.
 pub const TRANSCRIPT_TAIL_TURNS: usize = 120;
 
-/// The turns a client asks for per older page (the frontend's
-/// `OLDER_TURNS_PAGE_SIZE`).
+/// The turns a client asks for when it pages back to a place it knows, at
+/// least.
 pub const TRANSCRIPT_PAGE_TURNS: usize = 120;
 
 /// A session's transcript as a client first loads it.
@@ -54,7 +55,8 @@ pub struct TranscriptSnapshot {
     /// Finished tool calls among `items` whose bulky payload (input, streamed
     /// input, output, file changes, locations, `extra`) was left out to keep
     /// the message within the wire budget; the newest calls are never among
-    /// them.
+    /// them. One that changed files or delegated keeps what the message
+    /// navigator lists of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trimmed: Vec<ItemId>,
     /// Every open request, oldest first (not windowed).
@@ -117,6 +119,20 @@ pub struct TranscriptPage {
     /// Where the page before this one ends; absent at the first turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older: Option<OlderCursor>,
+}
+
+/// The answer to asking for items by id, whole, as for the calls a snapshot or
+/// a page `trimmed`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptItems {
+    /// Those the answer has room for, in the order they were asked for: at
+    /// least one, when any is there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Item>,
+    /// Those it doesn't: to be asked for again. One that is in neither isn't in
+    /// the transcript any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rest: Vec<ItemId>,
 }
 
 /// One logical turn and how it ended.

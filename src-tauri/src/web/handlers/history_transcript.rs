@@ -9,7 +9,9 @@ use axum::extract::Extension;
 use axum::routing::post;
 use axum::{Json, Router};
 use codeg_history::reply_stats::ReplyStats;
-use codeg_protocol::agent::{AgentInstanceId, OlderCursor, TranscriptPage, TranscriptSnapshot};
+use codeg_protocol::agent::{
+    AgentInstanceId, ItemId, OlderCursor, TranscriptItems, TranscriptPage, TranscriptSnapshot,
+};
 use serde::Deserialize;
 
 use crate::app_error::AppCommandError;
@@ -33,8 +35,16 @@ pub fn routes() -> Router {
             post(conversation_history_transcript_outline),
         )
         .route(
+            "/conversation_history_transcript_items",
+            post(conversation_history_transcript_items),
+        )
+        .route(
             "/conversation_history_session_transcript",
             post(conversation_history_session_transcript),
+        )
+        .route(
+            "/conversation_history_session_transcript_items",
+            post(conversation_history_session_transcript_items),
         )
         .route("/conversation_reply_stats", post(conversation_reply_stats))
 }
@@ -63,11 +73,28 @@ pub struct OutlineParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ItemsParams {
+    pub conversation_id: i32,
+    pub item_ids: Vec<ItemId>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionParams {
     pub agent_type: AgentType,
     pub session_id: String,
     #[serde(default)]
     pub instance: Option<AgentInstanceId>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionItemsParams {
+    pub agent_type: AgentType,
+    pub session_id: String,
+    #[serde(default)]
+    pub instance: Option<AgentInstanceId>,
+    pub item_ids: Vec<ItemId>,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +147,20 @@ pub async fn conversation_history_transcript_outline(
     .map(Json)
 }
 
+pub async fn conversation_history_transcript_items(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ItemsParams>,
+) -> Result<Json<TranscriptItems>, AppCommandError> {
+    commands::conversation_history_transcript_items_core(
+        &state.db,
+        &state.data_dir,
+        params.conversation_id,
+        params.item_ids,
+    )
+    .await
+    .map(Json)
+}
+
 pub async fn conversation_history_session_transcript(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<SessionParams>,
@@ -130,6 +171,22 @@ pub async fn conversation_history_session_transcript(
         params.agent_type,
         params.session_id,
         params.instance,
+    )
+    .await
+    .map(Json)
+}
+
+pub async fn conversation_history_session_transcript_items(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<SessionItemsParams>,
+) -> Result<Json<TranscriptItems>, AppCommandError> {
+    commands::conversation_history_session_transcript_items_core(
+        &state.db,
+        &state.data_dir,
+        params.agent_type,
+        params.session_id,
+        params.instance,
+        params.item_ids,
     )
     .await
     .map(Json)
