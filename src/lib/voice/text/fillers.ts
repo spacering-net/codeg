@@ -1,5 +1,5 @@
-// Ported from orca's `dictation-filler-words.ts` (MIT, Copyright (c) 2026
-// Lovecast Inc.), with fillers found inside unspaced Chinese and Japanese.
+// Takes out filler words, also inside unspaced Chinese and Japanese. Adapted
+// code: see src-tauri/apps/codeg-speech/NOTICE.md.
 
 import {
   HAN_RE,

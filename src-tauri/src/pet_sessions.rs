@@ -174,6 +174,8 @@ mod tests {
             },
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -205,8 +207,8 @@ mod tests {
     #[test]
     fn relevant_filter_ignores_high_volume_events() {
         let ignored = [
-            AcpEvent::ContentDelta { text: "x".into(), parent_tool_use_id: None },
-            AcpEvent::Thinking { text: "x".into(), parent_tool_use_id: None },
+            AcpEvent::ContentDelta { text: "x".into(), parent_tool_use_id: None, message_id: None },
+            AcpEvent::Thinking { text: "x".into(), parent_tool_use_id: None, message_id: None },
             AcpEvent::UsageUpdate { used: 1, size: 1 },
         ];
         for ev in &ignored {

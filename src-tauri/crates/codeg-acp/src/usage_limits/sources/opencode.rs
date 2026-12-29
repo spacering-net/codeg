@@ -1,10 +1,7 @@
 //! OpenCode Go's limits: `GET https://opencode.ai/zen/go/v1/usage` with a key
-//! OpenCode itself would serve Go with (t3code
-//! `provider-opencode/src/server/usageLimits.ts`; the same request and answer
-//! in orca `opencode-go-usage-api.ts` / `opencode-go-status-parsing.ts` and
-//! paseo `opencode-go-usage-source/server/usage.ts`).
+//! OpenCode itself would serve Go with.
 //!
-//! The keys come from where OpenCode keeps them, in t3code's order: the
+//! The keys come from where OpenCode keeps them, in this order: the
 //! credential database's selected `opencode` (Console) and `opencode-go`
 //! keys, then the `opencode-go` API entry of `auth.json` — or, without one,
 //! `OPENCODE_API_KEY`. A 401 or 403 moves on to the next key; a 403 on the
@@ -15,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use crate::models::agent::AgentType;
@@ -29,16 +27,15 @@ use super::{clamp_percent, digest, number, report_id, time, Attempt, Failure, Fe
 const USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 const HOSTS: &[&str] = &["opencode.ai"];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// t3code opens the database read-only with `PRAGMA busy_timeout = 100`.
 const DB_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 const DB_FILE: &str = "opencode.db";
 const GO_INTEGRATION: &str = "opencode-go";
-/// The Console a stored key must belong to (t3code), and the retired host
-/// OpenCode maps onto it (paseo `opencode.ts` `consoleServer`).
+/// The Console a stored key must belong to, and the retired host OpenCode maps
+/// onto it.
 const CONSOLE_SERVER: &str = "https://opencode.ai/console";
 const RETIRED_CONSOLE_SERVER: &str = "https://console.opencode.ai";
 /// The selected credential of an integration: rows without the `active` flag
-/// predate it (t3code `readStoredApiKey`).
+/// predate it.
 const SELECTED_CREDENTIAL: &str = "SELECT value FROM credential \
      WHERE integration_id = ?1 AND active IS NOT 0 \
      ORDER BY active DESC, time_created DESC, id DESC LIMIT 1";
@@ -54,7 +51,7 @@ pub struct OpenCodeLocation {
     /// `opencode.db` there; `None` for `:memory:`.
     pub database: Option<PathBuf>,
     /// `OPENCODE_AUTH_CONTENT`: replaces `auth.json` and keeps the database's
-    /// keys out (t3code), when it is JSON.
+    /// keys out, when it is JSON.
     inline_auth: Option<String>,
     /// `OPENCODE_API_KEY`: the Go key when `auth.json` holds none.
     env_key: Option<String>,
@@ -96,6 +93,12 @@ impl OpenCodeLocation {
         })
     }
 
+    /// Inline auth that is not JSON is ignored, as OpenCode ignores it.
+    fn inline(&self) -> Option<Value> {
+        let raw = self.inline_auth.as_deref()?;
+        serde_json::from_str::<Value>(raw).ok().filter(Value::is_object)
+    }
+
     pub fn auth_file(&self) -> PathBuf {
         self.data_dir.join("auth.json")
     }
@@ -118,11 +121,10 @@ impl OpenCodeLocation {
     }
 }
 
-/// Whether an OpenCode launched with `env` cannot be measured. No peer has a
-/// rule that tells an OpenCode Go login apart from another route by its env:
-/// the Go key is itself an API key, and which provider a session uses is its
-/// model's choice. A bound codeg model provider is decided before this
-/// (`ownership::decide`).
+/// Whether an OpenCode launched with `env` cannot be measured. Its env doesn't
+/// tell an OpenCode Go login apart from another route: the Go key is itself an
+/// API key, and which provider a session uses is its model's choice. A bound
+/// codeg model provider is decided before this (`ownership::decide`).
 pub fn not_subscription(_env: &EffectiveEnv) -> Option<NotApplicable> {
     None
 }
@@ -178,43 +180,55 @@ pub fn stored_key(value: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The selected `opencode` and `opencode-go` keys in the database, in that
-/// order. A database that is missing, locked or of another shape has none.
-fn stored_keys(path: &Path) -> Vec<String> {
-    use rusqlite::{Connection, OpenFlags, OptionalExtension};
-
+/// The database at `path`, to read: `None` when it is missing.
+fn open(path: &Path) -> Option<Connection> {
     if !path.is_file() {
-        return Vec::new();
+        return None;
     }
-    let Ok(conn) = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).ok()?;
+    let _ = conn.busy_timeout(DB_BUSY_TIMEOUT);
+    Some(conn)
+}
+
+/// The value of the credential selected for `integration`. A database that is
+/// locked or of another shape has none.
+fn selected(conn: &Connection, integration: &str) -> Option<String> {
+    conn.query_row(SELECTED_CREDENTIAL, [integration], |row| row.get(0))
+        .optional()
+        .ok()
+        .flatten()
+}
+
+/// The selected `opencode` and `opencode-go` keys in the database, in that
+/// order.
+fn stored_keys(path: &Path) -> Vec<String> {
+    let Some(conn) = open(path) else {
         return Vec::new();
     };
-    let _ = conn.busy_timeout(DB_BUSY_TIMEOUT);
     ["opencode", GO_INTEGRATION]
         .into_iter()
-        .filter_map(|integration| {
-            let value: Option<String> = conn
-                .query_row(SELECTED_CREDENTIAL, [integration], |row| row.get(0))
-                .optional()
-                .ok()
-                .flatten();
-            stored_key(&value?)
-        })
+        .filter_map(|integration| stored_key(&selected(&conn, integration)?))
         .collect()
+}
+
+/// Whether OpenCode has a credential of its own for the provider `id`: it
+/// takes that one before the key in its config.
+pub fn has_credential(location: &OpenCodeLocation, id: &str) -> bool {
+    match location.inline() {
+        Some(document) => document.get(id).is_some(),
+        None => location
+            .database
+            .as_deref()
+            .and_then(open)
+            .is_some_and(|conn| selected(&conn, id).is_some()),
+    }
 }
 
 /// Every key OpenCode could serve Go with, in the order they are tried,
 /// without duplicates.
 async fn read_keys(location: &OpenCodeLocation) -> Vec<String> {
-    // Inline auth that is not JSON is ignored, as OpenCode ignores it.
-    let inline = location
-        .inline_auth
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .filter(Value::is_object);
+    let inline = location.inline();
     let mut keys = Vec::new();
     // Inline auth overrides local credentials, the Console's included.
     if inline.is_none() {
@@ -348,10 +362,9 @@ async fn ask(key: &str, now: DateTime<Utc>) -> (bool, Result<Fetched, Failure>) 
     (false, result)
 }
 
-/// What a 401 / 403 means. The error's type is the vendor's own verdict
-/// (orca `classifyFailure`); without one a 403 is a key with no Go
-/// subscription (t3code: "a valid Zen key can exist without a Go
-/// subscription").
+/// What a 401 / 403 means. The error's type is the vendor's own verdict;
+/// without one a 403 is a key with no Go subscription (a valid Zen key can
+/// exist without one).
 pub fn refusal(status: u16, body: &str) -> UsageProblem {
     let kind = serde_json::from_str::<Value>(body).ok().and_then(|body| {
         body.get("error")
@@ -368,9 +381,9 @@ pub fn refusal(status: u16, body: &str) -> UsageProblem {
 }
 
 /// The figures in a `zen/go/v1/usage` answer: `usage.{rolling, weekly,
-/// monthly}` each `{percent, resetsAt}`. The rolling window is five hours
-/// (t3code, orca); the monthly one has no fixed length. A window that does
-/// not parse is left out, not fatal.
+/// monthly}` each `{percent, resetsAt}`. The rolling window is five hours;
+/// the monthly one has no fixed length. A window that does not parse is left
+/// out, not fatal.
 pub fn parse_usage(body: &Value) -> Result<UsageFigures, Failure> {
     let usage = body
         .get("usage")
@@ -645,6 +658,8 @@ mod tests {
         // auth.json's key repeats the database's and the env key stands
         // behind auth.json's, so neither is added.
         assert_eq!(read_keys(&location).await, ["console", "go-db"]);
+        assert!(has_credential(&location, "openai"));
+        assert!(!has_credential(&location, "gw"));
 
         std::fs::remove_file(data.join("auth.json")).unwrap();
         assert_eq!(read_keys(&location).await, ["console", "go-db", "from-env"]);
@@ -659,6 +674,8 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(read_keys(&inline).await, ["inline"]);
+        assert!(has_credential(&inline, "opencode-go"));
+        assert!(!has_credential(&inline, "openai"));
         // Inline auth that is not JSON is ignored.
         let broken = OpenCodeLocation::from_env(&env(&[
             ("XDG_DATA_HOME", data_home),

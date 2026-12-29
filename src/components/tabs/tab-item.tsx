@@ -120,7 +120,7 @@ export const TabItem = memo(function TabItem({
   onTouchSortingEnd,
 }: TabItemProps) {
   const t = useTranslations("Folder.tabs")
-  // 等待原因复用侧栏已翻译好的三种说法，不新增文案。
+  // 等待原因复用侧栏已翻译好的说法，不新增文案。
   const tSidebar = useTranslations("Folder.sidebar")
   const itemRef = useRef<HTMLDivElement>(null)
   // Read off the same conversation-keyed index as the sidebar, so the tab and
@@ -331,6 +331,7 @@ export const TabItem = memo(function TabItem({
           >
             <ConversationStatusDot
               status={tab.status as ConversationStatus | undefined}
+              stopped={tab.stopped}
               attention={awaiting}
               // 悬停可读到"在等什么"：静态紫色点本身说明不了原因，标签标题上
               // 的 folder / branch / title 组合也不会替它解释。

@@ -11,6 +11,7 @@
  * after the user confirms.
  */
 import { supportedLocale, type Locale } from "../i18n/index.ts"
+import { b64uEncode, utf8Encode } from "../proto/bytes.ts"
 import { isHostId, normalizeOrigin } from "../proto/codec.ts"
 import { isPairingFragment } from "../proto/pairing.ts"
 
@@ -27,6 +28,18 @@ export function pageHostId(hostname: string): string | null {
 export function pageAcceptsHost(hostname: string, hostId: string): boolean {
   const named = pageHostId(hostname)
   return named === null || named === hostId
+}
+
+/**
+ * `link` (a whole pairing link) as an address that opens the Codeg app. The
+ * system opens an app only for the domains it was built with, and a relay may
+ * be under any: `codeg.app/add` is one the app claims, and without the app it
+ * is the page to get it from. The link travels in the fragment, so no server
+ * sees it.
+ */
+export function codegAppLink(link: string): string {
+  const json = JSON.stringify({ v: 2, link })
+  return `https://codeg.app/add#d=${b64uEncode(utf8Encode(json))}`
 }
 
 export type PastedLink =

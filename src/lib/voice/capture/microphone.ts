@@ -1,6 +1,6 @@
 // The chosen microphone for the length of a recording: one stream of audio,
-// also when the device goes away and another takes over. Recovering follows
-// orca's `microphone-recovery.ts` (MIT, Copyright (c) 2026 Lovecast Inc.).
+// also when the device goes away and another takes over. Adapted code
+// (recovering): see src-tauri/apps/codeg-speech/NOTICE.md.
 
 import { openChosenMicrophone, openStream, stopStream } from "./devices"
 import { endedEarly } from "./errors"

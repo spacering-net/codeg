@@ -1,0 +1,27 @@
+{
+ "id": "session_00959ddb-2ab6-4405-ba70-2ad906558e2a",
+ "version": 2,
+ "cwd": "/NDLIVE/ws/undo",
+ "archived": false,
+ "agents": {
+  "main": {
+   "homedir": "/NDLIVE/home-undo/kimi/sessions/wd_undo_25b9e7e78809/session_00959ddb-2ab6-4405-ba70-2ad906558e2a/agents/main",
+   "type": "main"
+  }
+ },
+ "custom": {},
+ "clientKind": "acp",
+ "visibility": [
+  "acp"
+ ],
+ "title": "SAY one",
+ "titleKind": "replaceable",
+ "snapshot": {
+  "organizationInstructions": null
+ },
+ "lastPrompt": "SLOW 40",
+ "lastTurnReason": "completed",
+ "createdAt": 1798433321432,
+ "updatedAt": 1798433343331,
+ "isCustomTitle": false
+}

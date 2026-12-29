@@ -133,6 +133,11 @@ export function blobToBase64(blob: Blob): Promise<string> {
   })
 }
 
+export function fileFromBase64(data: string, name: string, type: string): File {
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+  return new File([bytes], name, { type })
+}
+
 export function getFilePath(file: File): string | null {
   const withPath = file as File & { path?: string; webkitRelativePath?: string }
   if (typeof withPath.path === "string" && withPath.path.trim().length > 0) {

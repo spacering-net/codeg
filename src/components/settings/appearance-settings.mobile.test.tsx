@@ -24,6 +24,10 @@ vi.mock("./chat-html-settings", () => ({
   ChatHtmlSettingsSection: () => <div data-testid="chat-html-section" />,
 }))
 
+vi.mock("./theme-decor-options", () => ({
+  ThemeDecorOptions: () => <div data-testid="theme-decor-options" />,
+}))
+
 import { AppearanceSettings } from "./appearance-settings"
 import { AppearanceProvider } from "@/components/appearance-provider"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
@@ -53,6 +57,7 @@ describe("AppearanceSettings on the desktop and the phone", () => {
     expect(screen.getByTestId("background-section")).toBeInTheDocument()
     expect(screen.getByTestId("pet-section")).toBeInTheDocument()
     expect(screen.getByTestId("island-gap-section")).toBeInTheDocument()
+    expect(screen.getByTestId("theme-decor-options")).toBeInTheDocument()
     expect(
       screen.getByRole("heading", { name: "Chat width" })
     ).toBeInTheDocument()
@@ -63,6 +68,7 @@ describe("AppearanceSettings on the desktop and the phone", () => {
     expect(screen.queryByTestId("background-section")).toBeNull()
     expect(screen.queryByTestId("pet-section")).toBeNull()
     expect(screen.queryByTestId("island-gap-section")).toBeNull()
+    expect(screen.queryByTestId("theme-decor-options")).toBeNull()
     expect(screen.queryByRole("heading", { name: "Chat width" })).toBeNull()
     // The rest of the page is still there.
     expect(

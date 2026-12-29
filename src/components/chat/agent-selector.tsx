@@ -13,6 +13,7 @@ import { MoreHorizontal } from "lucide-react"
 import { Reorder, motion, motionValue, type MotionValue } from "motion/react"
 import { toast } from "sonner"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
+import { useNotInstalledAgents } from "@/hooks/use-agent-availability"
 import { useIsCoarsePointer } from "@/hooks/use-is-coarse-pointer"
 import { toErrorMessage } from "@/lib/app-error"
 import {
@@ -92,6 +93,7 @@ export function AgentSelector({
   const t = useTranslations("Folder.chat.agentSelector")
   const tSettings = useTranslations("AcpAgentSettings")
   const { agents: rawAgents, refresh: refreshAgents } = useAcpAgents()
+  const notInstalledAgents = useNotInstalledAgents()
   // The full order a drop just saved, shown until the reload that carries it
   // lands. Without it the row would snap back to the old order for the length
   // of the round trip, then jump forward again.
@@ -598,7 +600,8 @@ export function AgentSelector({
           // clickable (selecting it surfaces a persistent install prompt in the
           // composer) but flagged with a marker + tooltip so it reads as "needs
           // install" instead of looking identical to a ready agent.
-          const notInstalled = agent.available && !agent.installed_version
+          const notInstalled =
+            agent.available && notInstalledAgents.includes(agent.agent_type)
           const label = getAgentLabel(agent.agent_type)
           return (
             // A collapsed pill is icon-only, so the hint names it; the selected
@@ -740,7 +743,9 @@ export function AgentSelector({
               aria-label={t("moreAgents", { count: hidden.length })}
             >
               {hidden.map((agent) => {
-                const notInstalled = agent.available && !agent.installed_version
+                const notInstalled =
+                  agent.available &&
+                  notInstalledAgents.includes(agent.agent_type)
                 const label = getAgentLabel(agent.agent_type)
                 return (
                   <button

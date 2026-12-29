@@ -1,0 +1,498 @@
+{
+ "session_v2": [
+  {
+   "id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "parent_id": null,
+   "fork_session_id": null,
+   "fork_boundary": null,
+   "directory": "/NDLIVE/ws/failure",
+   "title": null,
+   "version": "2.6.7",
+   "agent": null,
+   "model": null,
+   "time_created": 1798432577183,
+   "time_updated": 1798432591722
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_2baef56cf001iXm8MOqy1mAROm",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "user",
+   "seq": 4,
+   "time_created": 1798432577488,
+   "time_updated": 1798432577488,
+   "data": {
+    "time": {
+     "created": 1798432577488
+    },
+    "text": "FAIL 400"
+   }
+  },
+  {
+   "id": "msg_2baef57d9001Zz87eUlPL3dO7a",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "assistant",
+   "seq": 5,
+   "time_created": 1798432577499,
+   "time_updated": 1798432577550,
+   "data": {
+    "time": {
+     "created": 1798432577499,
+     "completed": 1798432577549
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "provider.invalid-request",
+     "message": "fake 400",
+     "status": 400,
+     "response": {
+      "body": "{\"type\": \"error\", \"error\": {\"type\": \"api_error\", \"message\": \"fake 400\"}}"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef5810001CALtWB6Lg2AgDp",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "idle",
+   "seq": 7,
+   "time_created": 1798432577552,
+   "time_updated": 1798432577553,
+   "data": {
+    "time": {
+     "created": 1798432577552
+    },
+    "outcome": "failed",
+    "error": {
+     "type": "provider.invalid-request",
+     "message": "fake 400",
+     "status": 400,
+     "response": {
+      "body": "{\"type\": \"error\", \"error\": {\"type\": \"api_error\", \"message\": \"fake 400\"}}"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef581c001xUpfqWBRfVJ67G",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "user",
+   "seq": 10,
+   "time_created": 1798432577569,
+   "time_updated": 1798432577569,
+   "data": {
+    "time": {
+     "created": 1798432577569
+    },
+    "text": "FAIL 401"
+   }
+  },
+  {
+   "id": "msg_2baef58250016D2MQE1o8ge0Ct",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "assistant",
+   "seq": 11,
+   "time_created": 1798432577574,
+   "time_updated": 1798432577594,
+   "data": {
+    "time": {
+     "created": 1798432577574,
+     "completed": 1798432577594
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "provider.auth",
+     "message": "fake 401",
+     "status": 401,
+     "response": {
+      "body": "{\"type\": \"error\", \"error\": {\"type\": \"authentication_error\", \"message\": \"fake 401\"}}"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef583b001gCC4zhFnL9mZdr",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "idle",
+   "seq": 13,
+   "time_created": 1798432577595,
+   "time_updated": 1798432577595,
+   "data": {
+    "time": {
+     "created": 1798432577595
+    },
+    "outcome": "failed",
+    "error": {
+     "type": "provider.auth",
+     "message": "fake 401",
+     "status": 401,
+     "response": {
+      "body": "{\"type\": \"error\", \"error\": {\"type\": \"authentication_error\", \"message\": \"fake 401\"}}"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef583d001K7vk7jIjFbe9av",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "user",
+   "seq": 16,
+   "time_created": 1798432577601,
+   "time_updated": 1798432577601,
+   "data": {
+    "time": {
+     "created": 1798432577601
+    },
+    "text": "FAIL 402"
+   }
+  },
+  {
+   "id": "msg_2baef5844001SHZClvPNioIjPr",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "assistant",
+   "seq": 17,
+   "time_created": 1798432577605,
+   "time_updated": 1798432577624,
+   "data": {
+    "time": {
+     "created": 1798432577605,
+     "completed": 1798432577624
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "provider.quota",
+     "message": "fake 402",
+     "status": 402,
+     "response": {
+      "body": "{\"type\": \"error\", \"error\": {\"type\": \"api_error\", \"message\": \"fake 402\"}}"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef5859001wdfIw1Yk50AE9v",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "idle",
+   "seq": 19,
+   "time_created": 1798432577625,
+   "time_updated": 1798432577625,
+   "data": {
+    "time": {
+     "created": 1798432577625
+    },
+    "outcome": "failed",
+    "error": {
+     "type": "provider.quota",
+     "message": "fake 402",
+     "status": 402,
+     "response": {
+      "body": "{\"type\": \"error\", \"error\": {\"type\": \"api_error\", \"message\": \"fake 402\"}}"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef585b001P20d3a2USDVH9I",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "user",
+   "seq": 22,
+   "time_created": 1798432577631,
+   "time_updated": 1798432577632,
+   "data": {
+    "time": {
+     "created": 1798432577631
+    },
+    "text": "FAIL 429"
+   }
+  },
+  {
+   "id": "msg_2baef58630017FwtmUAwPraFyU",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "assistant",
+   "seq": 23,
+   "time_created": 1798432584353,
+   "time_updated": 1798432584634,
+   "data": {
+    "time": {
+     "created": 1798432584353,
+     "completed": 1798432584633
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655"
+    },
+    "finish": "error",
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   }
+  },
+  {
+   "id": "msg_2baef73bb001P4b6L0h3GrJHD5",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "idle",
+   "seq": 30,
+   "time_created": 1798432584635,
+   "time_updated": 1798432584635,
+   "data": {
+    "time": {
+     "created": 1798432584635
+    },
+    "outcome": "interrupted"
+   }
+  },
+  {
+   "id": "msg_2baef73be001Fp8Gz5Nfiju8b6",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "user",
+   "seq": 33,
+   "time_created": 1798432584644,
+   "time_updated": 1798432584644,
+   "data": {
+    "time": {
+     "created": 1798432584644
+    },
+    "text": "FAIL 500"
+   }
+  },
+  {
+   "id": "msg_2baef73c9001s6afv1pu4LxrID",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "assistant",
+   "seq": 34,
+   "time_created": 1798432590784,
+   "time_updated": 1798432591645,
+   "data": {
+    "time": {
+     "created": 1798432590784,
+     "completed": 1798432591644
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655"
+    },
+    "finish": "error",
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   }
+  },
+  {
+   "id": "msg_2baef8f1e001QQ4HMenzFq3L6D",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "idle",
+   "seq": 41,
+   "time_created": 1798432591646,
+   "time_updated": 1798432591647,
+   "data": {
+    "time": {
+     "created": 1798432591646
+    },
+    "outcome": "interrupted"
+   }
+  },
+  {
+   "id": "msg_2baef8f21001r0QxGjpjOP8geg",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "user",
+   "seq": 44,
+   "time_created": 1798432591655,
+   "time_updated": 1798432591655,
+   "data": {
+    "time": {
+     "created": 1798432591655
+    },
+    "text": "LIMIT sk-fake-oc-1"
+   }
+  },
+  {
+   "id": "msg_2baef8f2c001m5jxjOW1M6jiqQ",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "assistant",
+   "seq": 45,
+   "time_created": 1798432591661,
+   "time_updated": 1798432591685,
+   "data": {
+    "time": {
+     "created": 1798432591661,
+     "completed": 1798432591685
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "provider.quota",
+     "message": "The usage limit has been reached",
+     "status": 429,
+     "response": {
+      "body": "{\"type\": \"error\", \"error\": {\"type\": \"usage_limit_reached\", \"message\": \"The usage limit has been reached\", \"plan_type\": \"plus\", \"resets_at\": 1798436191}}"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef8f460017vLc12mZhoP5hB",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "idle",
+   "seq": 47,
+   "time_created": 1798432591686,
+   "time_updated": 1798432591687,
+   "data": {
+    "time": {
+     "created": 1798432591686
+    },
+    "outcome": "failed",
+    "error": {
+     "type": "provider.quota",
+     "message": "The usage limit has been reached",
+     "status": 429,
+     "response": {
+      "body": "{\"type\": \"error\", \"error\": {\"type\": \"usage_limit_reached\", \"message\": \"The usage limit has been reached\", \"plan_type\": \"plus\", \"resets_at\": 1798436191}}"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef8f49001OBygyHcvLD8uh6",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "user",
+   "seq": 50,
+   "time_created": 1798432591693,
+   "time_updated": 1798432591693,
+   "data": {
+    "time": {
+     "created": 1798432591693
+    },
+    "text": "SAY fine again"
+   }
+  },
+  {
+   "id": "msg_2baef8f51001jI8de7004fG7hr",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "assistant",
+   "seq": 51,
+   "time_created": 1798432591698,
+   "time_updated": 1798432591723,
+   "data": {
+    "time": {
+     "created": 1798432591698,
+     "firstToken": 1798432591710,
+     "streamed": 1798432591713,
+     "completed": 1798432591722
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_18"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef8f6d001DUQngh0vBB5ovo",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "type": "idle",
+   "seq": 57,
+   "time_created": 1798432591725,
+   "time_updated": 1798432591725,
+   "data": {
+    "time": {
+     "created": 1798432591725
+    },
+    "outcome": "succeeded"
+   }
+  }
+ ],
+ "session_part": [
+  {
+   "message_id": "msg_2baef8f51001jI8de7004fG7hr",
+   "session_id": "ses_d4510a978ffeS7F1M3utrFh40P",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432591710,
+   "time_updated": 1798432591711,
+   "data": {
+    "type": "text",
+    "text": "fine again",
+    "native": {
+     "itemId": "item_18"
+    }
+   }
+  }
+ ]
+}

@@ -55,6 +55,7 @@ use crate::acp::chat_authoring::{AuthoringContext, AuthoringOutcome, ChatAuthori
 use crate::acp::result_tool::ResultToolAccess;
 use crate::acp::session_info::{SessionInfo, SessionInfoAccess};
 use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
+use crate::models::AgentPick;
 use serde_json::Value;
 
 /// Hard ceiling on a *positive* `get_delegation_status` long-poll, so a single
@@ -476,12 +477,19 @@ impl DelegationListener {
                 let status_fut = self.process_status(req);
                 tokio::pin!(status_fut);
                 let mut probe = [0u8; 1];
-                let reports = tokio::select! {
+                let (reports, claim) = tokio::select! {
                     biased;
-                    reports = &mut status_fut => reports,
+                    answer = &mut status_fut => answer,
                     _ = conn.read(&mut probe) => return Ok(()),
                 };
-                reports_response(reports)?
+                let written = match reports_response(reports) {
+                    Ok(resp) => write_frame(conn, &resp).await,
+                    Err(e) => Err(e),
+                };
+                if let Some(claim) = claim.filter(|_| written.is_err()) {
+                    self.broker.untell_early_replies(claim).await;
+                }
+                return written;
             }
             BrokerMessage::CancelTask(req) => report_response(self.process_cancel_task(req).await)?,
             BrokerMessage::ResumeTask(req) => report_response(self.process_resume_task(req).await)?,
@@ -822,10 +830,16 @@ impl DelegationListener {
     /// [`STATUS_WAIT_MAX_MS`]). Backs the `get_delegation_status` tool. Returns
     /// one report per requested id, in request order. An invalid token reports
     /// `Unknown` for each id — the caller can't usefully distinguish it from a
-    /// genuinely unknown task, and we don't leak which.
-    async fn process_status(&self, req: BrokerStatusRequest) -> Vec<DelegationTaskReport> {
+    /// genuinely unknown task, and we don't leak which. The second value is what
+    /// the broker has to get back when the reports can't be delivered
+    /// ([`DelegationBroker::untell_early_replies`]).
+    async fn process_status(
+        &self,
+        req: BrokerStatusRequest,
+    ) -> (Vec<DelegationTaskReport>, Option<u64>) {
         let Some(entry) = self.tokens.lookup(&req.token).await else {
-            return req.task_ids.iter().map(|id| unknown_report(id)).collect();
+            let reports = req.task_ids.iter().map(|id| unknown_report(id)).collect();
+            return (reports, None);
         };
         // Identity-less hosts (Cursor) announce this MCP call as a generic
         // "MCP: tool" and never upgrade it on the wire — the companion
@@ -866,7 +880,7 @@ impl DelegationListener {
             Some(ms) => StatusWait::Bounded(ms.min(STATUS_WAIT_MAX_MS)),
         };
         self.broker
-            .get_tasks_status(
+            .answer_status(
                 &entry.parent_connection_id,
                 parent_conversation_id,
                 &req.task_ids,
@@ -967,9 +981,10 @@ impl DelegationListener {
     /// The message rides the child's own live-feedback channel, headed by
     /// [`PARENT_STEER_HEAD`] so the child can tell it from its user's words,
     /// and the answer says how far it got: into the running turn, or queued
-    /// for the child's next `check_user_feedback`. A task with no turn to take
-    /// it is refused, never queued elsewhere — nothing interrupts the child to
-    /// make room.
+    /// for the child's next `check_user_feedback`. A child whose turn is over
+    /// while work of it still runs starts another with it. Any other with no
+    /// turn to take it is refused, never queued elsewhere — nothing interrupts
+    /// the child to make room.
     async fn process_steer_task(&self, req: BrokerSteerTaskRequest) -> DelegationTaskReport {
         let Some(entry) = self.tokens.lookup(&req.token).await else {
             return unknown_report(&req.task_id);
@@ -1028,22 +1043,35 @@ impl DelegationListener {
         // at a time keeps it with the message.
         let text = format!("{PARENT_STEER_HEAD} {message}");
         let mut report = report;
-        match self
+        let mut taken = self
             .feedback
-            .steer_delegated_child(&child_connection_id, text)
+            .steer_delegated_child(&child_connection_id, text.clone())
             .await
-        {
-            Ok(item) => {
-                let how = match item.status {
-                    FeedbackStatus::Pending => {
+            .map(Some);
+        // A child that ended its turn but isn't done takes it as its next prompt.
+        if matches!(taken, Err(AcpError::NoActiveTurn | AcpError::FeedbackDisabled)) {
+            match self.broker.prompt_held_child(&req.task_id, text).await {
+                Some(Ok(())) => taken = Ok(None),
+                Some(Err(e)) => return not_steered_report(report, &format!("{e}.")),
+                None => {}
+            }
+        }
+        match taken {
+            Ok(note) => {
+                let how = match note.map(|note| note.status) {
+                    None => {
+                        "Sent as the sub-agent's next turn: it had ended the one before, with \
+                         work still running."
+                    }
+                    Some(FeedbackStatus::Pending) => {
                         "Queued: the sub-agent sees it the next time it calls \
                          check_user_feedback, which it may not do again before it finishes."
                     }
-                    FeedbackStatus::Sent => {
+                    Some(FeedbackStatus::Sent) => {
                         "Sent into the sub-agent's running turn; its agent confirms receipt \
                          only later."
                     }
-                    FeedbackStatus::Delivered | FeedbackStatus::Failed => {
+                    Some(FeedbackStatus::Delivered | FeedbackStatus::Failed) => {
                         "Delivered into the sub-agent's running turn."
                     }
                 };
@@ -1138,7 +1166,7 @@ impl DelegationListener {
             return SessionInfo::not_found(req.session_id);
         }
         self.session_info
-            .resolve(req.session_id, req.max_messages.unwrap_or(0))
+            .resolve(req.session_id, req.max_messages.unwrap_or(0), req.before)
             .await
     }
 
@@ -1538,19 +1566,30 @@ impl DelegationListener {
                 );
             }
         };
-        let (agent_type, assistant) = match &asked {
-            DelegationTarget::Agent(agent_type) => (*agent_type, None),
+        // An agent target names the agent (`kind`), which leaves its source
+        // open, or one source of it (`kind@slug`); an assistant runs on what
+        // its work is set to. The broker refuses a source that cannot run
+        // before it spawns anything.
+        let (pick, assistant) = match &asked {
+            DelegationTarget::Agent(id) => {
+                let named = Some(id.clone()).filter(|id| !id.is_default());
+                (AgentPick::new(id.kind(), named), None)
+            }
             DelegationTarget::Bot(uid) => match self.broker.resolve_bot(uid).await {
-                Some((agent_type, assistant)) => (agent_type, Some(assistant)),
+                Some((pick, assistant)) => (pick, Some(assistant)),
                 None => return self.assistant_not_found(uid).await,
             },
             DelegationTarget::Assistant(id) => {
                 match self.broker.resolve_legacy_assistant(*id).await {
-                    Some((agent_type, assistant)) => (agent_type, Some(assistant)),
+                    Some((pick, assistant)) => (pick, Some(assistant)),
                     None => return self.assistant_not_found(&id.to_string()).await,
                 }
             }
         };
+        let AgentPick {
+            agent: agent_type,
+            fixed: agent_instance,
+        } = pick;
         let task = match req.input.get("task").and_then(|v| v.as_str()) {
             Some(s) if !s.trim().is_empty() => s.to_string(),
             _ => {
@@ -1574,6 +1613,7 @@ impl DelegationListener {
             parent_conversation_id,
             parent_tool_use_id: req.parent_tool_use_id,
             agent_type,
+            agent_instance,
             task,
             working_dir,
             requested_working_dir,
@@ -2023,7 +2063,10 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::acp::scratch_dir::short_root;
-    use crate::acp::delegation::broker::{ConversationDepthLookup, DelegationConfig};
+    use crate::acp::delegation::broker::{
+        ChildResumeContext, ChildStatusLookup, ChildStatusRecord, ConversationDepthLookup,
+        DelegationConfig, ResumeAssistant,
+    };
     use crate::models::AgentType;
     use crate::acp::delegation::spawner::{
         mock::MockSpawner, ConnectionSpawner, ResumedSpawn, SpawnerError,
@@ -2153,18 +2196,27 @@ mod tests {
         }
     }
 
-    /// In-memory session-info stub. Records every `(session_id, max_messages)` it
-    /// was asked to resolve and returns a seeded outcome — `found` sessions echo
-    /// their id, unknown ids return `not_found`. Default knows about no sessions.
+    /// In-memory session-info stub. Records every `(session_id, max_messages,
+    /// before)` it was asked to resolve and returns a seeded outcome — `found`
+    /// sessions echo their id, unknown ids return `not_found`. Default knows
+    /// about no sessions.
     #[derive(Default)]
     struct StubSessionInfo {
         known: std::collections::HashSet<i32>,
-        calls: tokio::sync::Mutex<Vec<(i32, u32)>>,
+        calls: tokio::sync::Mutex<Vec<(i32, u32, Option<u32>)>>,
     }
     #[async_trait]
     impl SessionInfoAccess for StubSessionInfo {
-        async fn resolve(&self, session_id: i32, max_messages: u32) -> SessionInfo {
-            self.calls.lock().await.push((session_id, max_messages));
+        async fn resolve(
+            &self,
+            session_id: i32,
+            max_messages: u32,
+            before: Option<u32>,
+        ) -> SessionInfo {
+            self.calls
+                .lock()
+                .await
+                .push((session_id, max_messages, before));
             if self.known.contains(&session_id) {
                 SessionInfo {
                     found: true,
@@ -2355,6 +2407,41 @@ mod tests {
             })
             .await;
         broker
+    }
+
+    /// Resolves every call_id to one canceled child owned by conversation 1.
+    struct StubResumeLookup;
+
+    #[async_trait]
+    impl ChildStatusLookup for StubResumeLookup {
+        async fn find_by_call_id(&self, _call_id: &str) -> Option<ChildStatusRecord> {
+            None
+        }
+        async fn find_resume_context_by_call_id(
+            &self,
+            _call_id: &str,
+        ) -> Option<ChildResumeContext> {
+            Some(ChildResumeContext {
+                child_conversation_id: 42,
+                status: TaskStatus::Canceled,
+                agent_type: AgentType::Codex,
+                agent_instance: None,
+                parent_id: Some(1),
+                parent_tool_use_id: Some("pt-orig".into()),
+                external_id: Some("ext-1".into()),
+                folder_id: 7,
+                working_dir: Some("/work".into()),
+                title: Some("do x".into()),
+                assistant: ResumeAssistant::None,
+            })
+        }
+    }
+
+    /// [`make_broker`] whose children have a row ([`StubResumeLookup`]).
+    async fn make_broker_with_a_row(mock: Arc<MockSpawner>) -> Arc<DelegationBroker> {
+        let broker = make_broker(mock).await;
+        let lookup = Arc::new(StubResumeLookup) as Arc<dyn ChildStatusLookup>;
+        Arc::new(broker.as_ref().clone().with_status_lookup(lookup))
     }
 
     fn make_listener(
@@ -2607,6 +2694,41 @@ mod tests {
         assert_eq!(report.error_code.as_deref(), Some("invalid_agent_type"));
     }
 
+    /// `agent_type` may name an added instance (`kind@slug`): the child runs
+    /// on it; a malformed one is refused like an unknown agent.
+    #[tokio::test]
+    async fn an_agent_type_naming_an_instance_runs_on_it() {
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn".into())).await;
+        mock.queue_send(Ok(42)).await;
+        let listener = make_listener(make_broker(mock.clone()).await, tokens, Some(1));
+        let report = listener
+            .process(make_request(json!({"agent_type": "codex@work", "task": "x"})).await)
+            .await;
+        assert_eq!(report.status, TaskStatus::Running);
+        assert_eq!(report.agent_type, Some(AgentType::Codex));
+        let spawn = mock.spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.agent_type, AgentType::Codex);
+        assert_eq!(spawn.agent_instance.to_string(), "codex@work");
+
+        let report = listener
+            .process(make_request(json!({"agent_type": "codex@Work", "task": "x"})).await)
+            .await;
+        assert_eq!(report.error_code.as_deref(), Some("invalid_agent_type"));
+        assert!(report.message.unwrap().contains("codex@Work"));
+    }
+
     /// Full async round-trip through the listener: `delegate_to_agent` returns a
     /// Running ack, the lifecycle resolves the child via `complete_call`, and a
     /// follow-up `get_delegation_status` collects the Completed result.
@@ -2708,6 +2830,7 @@ mod tests {
                 parent_conversation_id: 1,
                 parent_tool_use_id: "pt-1".into(),
                 agent_type: AgentType::Codex,
+                agent_instance: None,
                 task: "do x".into(),
                 working_dir: None,
                 requested_working_dir: None,
@@ -2864,6 +2987,7 @@ mod tests {
                         parent_conversation_id: 1,
                         parent_tool_use_id: tool_use.into(),
                         agent_type: AgentType::Codex,
+                        agent_instance: None,
                         task: "do x".into(),
                         working_dir: None,
                         requested_working_dir: None,
@@ -2969,6 +3093,7 @@ mod tests {
                 parent_conversation_id: 1,
                 parent_tool_use_id: "pt-1".into(),
                 agent_type: AgentType::Codex,
+                agent_instance: None,
                 task: "do x".into(),
                 working_dir: None,
                 requested_working_dir: None,
@@ -3002,9 +3127,18 @@ mod tests {
         feedback: Arc<StubFeedback>,
     ) -> (Arc<DelegationBroker>, Arc<DelegationListener>, String) {
         let mock = Arc::new(MockSpawner::new());
+        let broker = make_broker(mock.clone()).await;
+        steer_fixture_on(&mock, broker, feedback).await
+    }
+
+    /// [`steer_fixture`] on `broker`, which spawns with `mock`.
+    async fn steer_fixture_on(
+        mock: &MockSpawner,
+        broker: Arc<DelegationBroker>,
+        feedback: Arc<StubFeedback>,
+    ) -> (Arc<DelegationBroker>, Arc<DelegationListener>, String) {
         mock.queue_spawn(Ok("child-conn".into())).await;
         mock.queue_send(Ok(7)).await;
-        let broker = make_broker(mock.clone()).await;
         let tokens = Arc::new(TokenRegistry::default());
         for (token, parent) in [("tok", "parent-conn"), ("other-tok", "other-conn")] {
             tokens
@@ -3024,6 +3158,7 @@ mod tests {
                 parent_conversation_id: 1,
                 parent_tool_use_id: "pt-1".into(),
                 agent_type: AgentType::Codex,
+                agent_instance: None,
                 task: "do x".into(),
                 working_dir: None,
                 requested_working_dir: None,
@@ -3115,6 +3250,64 @@ mod tests {
         assert!(out["message"].as_str().unwrap().starts_with("Not delivered:"));
     }
 
+    /// A child whose turn is over, but not its work, starts another with it.
+    #[tokio::test]
+    async fn steer_task_starts_the_next_turn_of_a_child_that_has_replied() {
+        let mock = Arc::new(MockSpawner::new());
+        let broker = make_broker_with_a_row(mock.clone()).await;
+        let feedback = Arc::new(StubFeedback::default());
+        let (broker, listener, task_id) = steer_fixture_on(&mock, broker, feedback).await;
+        broker
+            .hold_call(&task_id, "child-conn", "The server is up.", chrono::Utc::now())
+            .await
+            .expect("the task runs");
+
+        // The connection may refuse it.
+        mock.queue_resume_send(Err(SpawnerError::Send("busy".into()))).await;
+        let out = steer_over_listener(listener.clone(), "tok", &task_id, "stop it").await;
+        assert_eq!(out["error_code"], crate::acp::delegation::broker::NOT_STEERED_CODE);
+        let message = out["message"].as_str().unwrap();
+        assert!(message.starts_with("Not delivered:") && message.contains("busy"), "{message}");
+
+        mock.queue_resume_send(Ok(())).await;
+        let out = steer_over_listener(listener, "tok", &task_id, "stop it").await;
+        assert_eq!(out["status"], "running");
+        assert!(out["error_code"].is_null());
+        let message = out["message"].as_str().unwrap();
+        assert!(message.starts_with("Sent as the sub-agent's next turn"), "{message}");
+        let sends = mock.resume_send_args.lock().await;
+        assert_eq!(sends[1].conn_id, "child-conn");
+        assert_eq!(sends[1].prompt, format!("{PARENT_STEER_HEAD} stop it"));
+    }
+
+    /// A reply in an answer nobody was there to take is told once more.
+    #[tokio::test]
+    async fn a_reply_that_was_not_delivered_is_told_again() {
+        let feedback = Arc::new(StubFeedback::default());
+        let (broker, listener, task_id) = steer_fixture(feedback).await;
+        broker
+            .hold_call(&task_id, "child-conn", "The server is up.", chrono::Utc::now())
+            .await
+            .expect("the task runs");
+        let (mut client, mut server) = duplex(8 * 1024);
+        let status = BrokerMessage::Status(BrokerStatusRequest {
+            token: "tok".into(),
+            task_ids: vec![task_id.clone()],
+            wait_ms: None,
+        });
+        write_frame(&mut client, &status).await.unwrap();
+        drop(client);
+        assert!(listener.serve_one(&mut server).await.is_err());
+
+        for told in [true, false] {
+            let report = broker
+                .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+                .await;
+            let message = report.message.unwrap();
+            assert_eq!(message.contains("The server is up."), told, "{message}");
+        }
+    }
+
     #[tokio::test]
     async fn steer_task_refuses_a_canceled_task_without_touching_the_child() {
         let feedback = Arc::new(StubFeedback::default());
@@ -3179,6 +3372,7 @@ mod tests {
                     parent_conversation_id: 1,
                     parent_tool_use_id: "pt-cancel".into(),
                     agent_type: AgentType::Codex,
+                    agent_instance: None,
                     task: "do x".into(),
                     working_dir: None,
                     requested_working_dir: None,
@@ -3223,55 +3417,10 @@ mod tests {
     /// and acks Running under the unchanged task id.
     #[tokio::test]
     async fn resume_task_round_trip_resumes_interrupted_child() {
-        use crate::acp::delegation::broker::{ChildResumeContext, ChildStatusLookup};
-        use crate::acp::delegation::types::TaskStatus as Ts;
-
-        /// Minimal resume-context stub: every call_id resolves to one canceled
-        /// child owned by conversation 1.
-        struct StubResumeLookup;
-        #[async_trait]
-        impl ChildStatusLookup for StubResumeLookup {
-            async fn find_by_call_id(
-                &self,
-                _call_id: &str,
-            ) -> Option<crate::acp::delegation::broker::ChildStatusRecord> {
-                None
-            }
-            async fn find_resume_context_by_call_id(
-                &self,
-                _call_id: &str,
-            ) -> Option<ChildResumeContext> {
-                Some(ChildResumeContext {
-                    child_conversation_id: 42,
-                    status: Ts::Canceled,
-                    agent_type: AgentType::Codex,
-                    parent_id: Some(1),
-                    parent_tool_use_id: Some("pt-orig".into()),
-                    external_id: Some("ext-1".into()),
-                    folder_id: 7,
-                    working_dir: Some("/work".into()),
-                    title: Some("do x".into()),
-                    assistant: crate::acp::delegation::broker::ResumeAssistant::None,
-                })
-            }
-        }
-
         let mock = Arc::new(MockSpawner::new());
         mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-conn-2"))).await;
         mock.queue_resume_send(Ok(())).await;
-        let broker = Arc::new(
-            DelegationBroker::new(
-                mock.clone() as Arc<dyn ConnectionSpawner>,
-                Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-            )
-            .with_status_lookup(Arc::new(StubResumeLookup)),
-        );
-        broker
-            .set_config(DelegationConfig {
-                enabled: true,
-                ..DelegationConfig::default()
-            })
-            .await;
+        let broker = make_broker_with_a_row(mock.clone()).await;
         let tokens = Arc::new(TokenRegistry::default());
         tokens
             .register(
@@ -3519,7 +3668,7 @@ mod tests {
     }
 
     /// A valid `get_session_info` resolves the session by id and returns its
-    /// metadata; the resolver is called with the requested id + max_messages.
+    /// metadata; the resolver is called with the requested id and messages.
     #[tokio::test]
     async fn session_info_valid_token_resolves_by_id() {
         let session_info = Arc::new(StubSessionInfo {
@@ -3547,6 +3696,7 @@ mod tests {
             token: "tok".into(),
             session_id: 42,
             max_messages: Some(15),
+            before: Some(31),
         });
         write_frame(&mut client, &msg).await.unwrap();
         let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
@@ -3555,8 +3705,11 @@ mod tests {
         assert_eq!(resp.outcome["found"], true);
         assert_eq!(resp.outcome["session_id"], 42);
         assert_eq!(resp.outcome["title"], "session 42");
-        // The resolver saw the id + the requested message budget.
-        assert_eq!(session_info.calls.lock().await.as_slice(), &[(42, 15)]);
+        // The resolver saw the id + the requested messages.
+        assert_eq!(
+            session_info.calls.lock().await.as_slice(),
+            &[(42, 15, Some(31))]
+        );
     }
 
     /// Accepted-policy coverage (deliberate single-tenant scope): a single valid
@@ -3591,6 +3744,7 @@ mod tests {
                 token: "tok".into(),
                 session_id: id,
                 max_messages: Some(0),
+                before: None,
             });
             write_frame(&mut client, &msg).await.unwrap();
             let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
@@ -3620,6 +3774,7 @@ mod tests {
             token: "bogus".into(),
             session_id: 42,
             max_messages: None,
+            before: None,
         });
         write_frame(&mut client, &msg).await.unwrap();
         let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
@@ -4824,6 +4979,7 @@ mod tests {
             name: name.into(),
             persona: format!("{name} description"),
             agent_type: AgentType::Codex,
+            agent_instance: None,
             agent_options: crate::acp::delegation::types::AgentDelegationDefaults {
                 mode_id: None,
                 config_values: [("model".to_string(), "gpt-5.5".to_string())].into(),
@@ -4933,6 +5089,121 @@ mod tests {
         assert_eq!(ack["bot"], "u-8");
         assert_eq!(ack["assistant_name"], "Writer");
         assert_eq!(mock.spawn_args.lock().await[0].agent_type, AgentType::Codex);
+    }
+
+    /// Refuses the listed agent instances, the way the database lookup does
+    /// one switched off in settings.
+    struct RefusedInstances(Vec<&'static str>);
+
+    #[async_trait]
+    impl crate::acp::delegation::broker::ChildStatusLookup for RefusedInstances {
+        async fn find_by_call_id(
+            &self,
+            _call_id: &str,
+        ) -> Option<crate::acp::delegation::broker::ChildStatusRecord> {
+            None
+        }
+        async fn instance_refusal(
+            &self,
+            instance: &codeg_protocol::agent::AgentInstanceId,
+        ) -> Option<String> {
+            let raw = instance.to_string();
+            self.0
+                .contains(&raw.as_str())
+                .then(|| format!("the account {raw} is disabled in settings"))
+        }
+    }
+
+    /// [`assistant_listener`]'s two assistants, their work on the added
+    /// account `codex@x`, with the `refused` instances switched off.
+    async fn instance_assistant_listener(
+        mock: Arc<MockSpawner>,
+        refused: Vec<&'static str>,
+    ) -> Arc<DelegationListener> {
+        let on_x = |mut a: crate::acp::delegation::assistants::DelegatableAssistant| {
+            a.agent_instance = Some("codex@x".parse().expect("a valid id"));
+            a
+        };
+        let broker = Arc::new(
+            DelegationBroker::new(
+                mock as Arc<dyn ConnectionSpawner>,
+                Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
+            )
+            .with_assistants(Arc::new(StubAssistants(vec![
+                on_x(assistant_info(7, "Reviewer", Some(3))),
+                on_x(assistant_info(8, "Writer", None)),
+            ])))
+            .with_status_lookup(Arc::new(RefusedInstances(refused))
+                as Arc<dyn crate::acp::delegation::broker::ChildStatusLookup>),
+        );
+        broker
+            .set_config(DelegationConfig {
+                enabled: true,
+                ..DelegationConfig::default()
+            })
+            .await;
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        make_listener(broker, tokens, Some(1))
+    }
+
+    /// By uid and by an old link's `assistant_id` alike, an assistant's child
+    /// runs on the account its work runs on, and its row is written there.
+    #[tokio::test]
+    async fn an_assistant_call_runs_on_the_instance_its_work_runs_on() {
+        for input in [
+            json!({"bot": "u-8", "task": "write"}),
+            json!({"assistant_id": 3, "task": "review"}),
+        ] {
+            let mock = Arc::new(MockSpawner::new());
+            mock.queue_spawn(Ok("child-1".into())).await;
+            mock.queue_send(Ok(42)).await;
+            let listener = instance_assistant_listener(mock.clone(), Vec::new()).await;
+            let ack = serve(listener, call(input.clone())).await;
+            assert_eq!(ack["status"], "running", "{input}: {ack}");
+            let spawn = mock.spawn_args.lock().await[0].clone();
+            assert_eq!(spawn.agent_type, AgentType::Codex, "{input}");
+            assert_eq!(spawn.agent_instance.to_string(), "codex@x", "{input}");
+            let send = mock.send_args.lock().await[0].clone();
+            assert_eq!(
+                send.link.agent_instance.map(|id| id.to_string()).as_deref(),
+                Some("codex@x"),
+                "{input}"
+            );
+        }
+    }
+
+    /// An assistant whose work's account is switched off is refused — by
+    /// uid and by an old link alike — before anything spawns, never run on
+    /// the agent's default account instead.
+    #[tokio::test]
+    async fn an_assistant_on_a_switched_off_account_is_refused_in_both_forms() {
+        for input in [
+            json!({"bot": "u-8", "task": "write"}),
+            json!({"assistant_id": 3, "task": "review"}),
+        ] {
+            let mock = Arc::new(MockSpawner::new());
+            let listener = instance_assistant_listener(mock.clone(), vec!["codex@x"]).await;
+            let refusal = serve(listener, call(input.clone())).await;
+            assert_eq!(refusal["status"], "failed", "{input}: {refusal}");
+            assert_eq!(refusal["error_code"], "spawn_failed", "{input}");
+            let message = refusal["message"].as_str().unwrap();
+            assert!(
+                message.contains("codex@x") && message.contains("disabled"),
+                "{input}: {message}"
+            );
+            assert!(mock.spawn_args.lock().await.is_empty(), "{input}: nothing spawned");
+            assert!(mock.send_args.lock().await.is_empty(), "{input}: no child row");
+        }
     }
 
     #[tokio::test]

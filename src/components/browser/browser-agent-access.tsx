@@ -22,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { toErrorMessage } from "@/lib/app-error"
 import { shareableOrigin } from "@/lib/browser/browser-agent-grant"
 import { browserAgentGrant } from "@/lib/browser/browser-api"
 import { useBrowserPrefs } from "@/lib/browser/browser-prefs"
@@ -111,7 +112,7 @@ export function BrowserAgentShareControl({
         )
       })
       .catch((error: unknown) => {
-        toast.error(t("shareFailed"), { description: String(error) })
+        toast.error(t("shareFailed"), { description: toErrorMessage(error) })
       })
   }
 

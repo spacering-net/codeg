@@ -47,6 +47,7 @@ vi.mock("@/stores/app-workspace-store", () => {
   const useStore = (selector: (s: typeof full) => unknown) =>
     selector({ ...full, ...h.state })
   useStore.getState = () => ({ ...full, ...h.state })
+  useStore.subscribe = () => () => {}
   return { useAppWorkspaceStore: useStore }
 })
 vi.mock("@/stores/conversation-runtime-store", () => ({

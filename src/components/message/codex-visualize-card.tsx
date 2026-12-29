@@ -21,6 +21,7 @@ import {
   readFileBase64,
   readWorkspaceFileBase64,
 } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 import {
   expandHomePath,
   isHomeRelativePath,
@@ -517,7 +518,7 @@ export const CodexVisualizeCard = memo(function CodexVisualizeCard({
           setLoaded({
             key: loadKey,
             srcDoc: null,
-            error: err instanceof Error ? err.message : String(err),
+            error: toErrorMessage(err),
             title: null,
             complete: false,
             scripts: false,

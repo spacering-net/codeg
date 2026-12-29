@@ -9,5 +9,6 @@
   },
   "code_review_rate_limit": null,
   "spend_control": { "individual_limit": { "remaining_percent": 75, "reset_at": 1798000000, "unit": "usd" } },
-  "credits": { "has_credits": true, "unlimited": false, "balance": "3" }
+  "credits": { "has_credits": true, "unlimited": false, "balance": "3" },
+  "rate_limit_reset_credits": { "available_count": 2 }
 }

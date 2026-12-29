@@ -24,7 +24,7 @@ serde_json = { workspace = true }
 # What the engine library logs through.
 log = { version = "0.4", optional = true }
 
-# Every platform as Handy (same library, same author) ships it.
+# Every platform as the library's authors ship it.
 # Apple Silicon: one file with Metal.
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"], optional = true }

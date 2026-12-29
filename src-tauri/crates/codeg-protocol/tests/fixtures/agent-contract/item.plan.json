@@ -1,0 +1,6 @@
+{
+  "id": "seg0:plan:1",
+  "status": "completed",
+  "type": "plan",
+  "text": "1. Fix the loader\n2. Re-run the suite"
+}

@@ -95,14 +95,12 @@ vi.mock("@/components/message/live-transcript-view", () => ({
   LiveTranscriptView: ({
     conversationId,
     connectionId,
-    kickoffText,
   }: {
     conversationId: number
     connectionId: string
-    kickoffText: string
   }) => (
     <div data-child={conversationId} data-connection={connectionId}>
-      {kickoffText}
+      Child transcript
     </div>
   ),
 }))
@@ -112,11 +110,13 @@ vi.mock("@/components/canvas/canvas-conversation-surface", () => ({
     contextKey,
     draftStorageKey,
     isActive,
+    takesJumps,
     connectInBackground,
   }: {
     contextKey: string
     draftStorageKey: string
     isActive: boolean
+    takesJumps: boolean
     connectInBackground: boolean
   }) => (
     <input
@@ -124,6 +124,7 @@ vi.mock("@/components/canvas/canvas-conversation-surface", () => ({
       data-session={contextKey}
       data-storage={draftStorageKey}
       data-active={isActive}
+      data-takes-jumps={takesJumps}
       data-background={connectInBackground}
     />
   ),
@@ -256,7 +257,7 @@ describe("linked conversation layout", () => {
     const view = render(workspace())
     click("Details")
     click("Child row")
-    const child = screen.getByText("Check the build")
+    const child = screen.getByText("Child transcript")
     expect(given.activateConversationPane).toHaveBeenCalledOnce()
     expect(child.closest("aside")).toBeInTheDocument()
     expect(child).toHaveAttribute("data-child", "9")
@@ -271,7 +272,7 @@ describe("linked conversation layout", () => {
     given.childConnectionId = "reconnected"
     view.rerender(workspace())
     expect(screen.getByRole("separator")).toBeInTheDocument()
-    expect(screen.getByText("Check the build")).toBe(child)
+    expect(screen.getByText("Child transcript")).toBe(child)
     expect(child).toHaveAttribute("data-connection", "reconnected")
     click(t.askConversations.collapse)
     expect(child).not.toBeInTheDocument()
@@ -287,14 +288,14 @@ describe("linked conversation layout", () => {
     click("Child row")
     expect(editor.closest("section")).toHaveAttribute("inert")
     click(t.sessionDetails.menuLabel)
-    expect(screen.queryByText("Check the build")).toBeNull()
+    expect(screen.queryByText("Child transcript")).toBeNull()
     click("Question row")
     expect(screen.getByLabelText("question")).toBe(editor)
     expect(editor).toHaveValue("unsent")
     click(t.sessionDetails.menuLabel)
     click("Child row")
     act(() => useTabStore.getState().switchTab("two"))
-    expect(screen.queryByText("Check the build")).toBeNull()
+    expect(screen.queryByText("Child transcript")).toBeNull()
     expect(screen.getByText("Child row")).toBeInTheDocument()
   })
 
@@ -373,6 +374,31 @@ describe("linked conversation layout", () => {
     act(() => ask().removeConversation(11))
     expect(screen.queryByLabelText("question")).toBeNull()
     expect(screen.queryByTitle(t.askConversations.title)).toBeNull()
+  })
+
+  it("accepts a search jump when the result opens the source tab too", () => {
+    const tabs = useTabStore.getState().tabs
+    render(workspace())
+    existing()
+    const first = screen.getByLabelText("question")
+    click(t.sessionDetails.menuLabel)
+    act(() => useTabStore.setState({ tabs: tabs.slice(0, 1) }))
+    act(() => {
+      // Search checks that the ask can open before bringing its parent up.
+      ask().openExisting({
+        ...source,
+        parentConversationId: 2,
+        conversationId: 12,
+        kind: "ask",
+      })
+      useTabStore.setState({ tabs, activeTabId: "two" })
+    })
+    expect(first).toHaveAttribute("data-takes-jumps", "false")
+    expect(
+      screen.getByLabelText("question", {
+        selector: '[data-takes-jumps="true"]',
+      })
+    ).toHaveAttribute("data-session", selectedAsk(ask(), 2)!.contextKey)
   })
 
   it("releases the kept editor when its source tab closes", () => {
@@ -488,11 +514,11 @@ describe("linked conversation layout", () => {
     expect(hideSheet).not.toHaveBeenCalled()
     click("Child row")
     expect(hideSheet).toHaveBeenCalledOnce()
-    expect(screen.getByText("Check the build")).toBeVisible()
+    expect(screen.getByText("Child transcript")).toBeVisible()
     expect(screen.getByRole("separator")).toBeInTheDocument()
     existing()
     expect(hideSheet).toHaveBeenCalledTimes(2)
-    expect(screen.queryByText("Check the build")).toBeNull()
+    expect(screen.queryByText("Child transcript")).toBeNull()
     expect(screen.getByRole("separator")).toBeInTheDocument()
     expect(screen.getByLabelText("original")).toBe(main)
     expect(

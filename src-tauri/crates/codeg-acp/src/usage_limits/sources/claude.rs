@@ -1,7 +1,6 @@
 //! Claude Code's subscription limits: the OAuth usage endpoint the CLI's own
-//! `/usage` reads (undocumented; paseo `claude-usage-source`, orca
-//! `providers/claude`, t3code `claudeUsageLimits.ts`), with the login Claude
-//! Code stored — the macOS keychain item, else `.credentials.json`.
+//! `/usage` reads (undocumented), with the login Claude Code stored — the
+//! macOS keychain item, else `.credentials.json`.
 //!
 //! The token is never refreshed here: Claude rotates refresh tokens, so a
 //! refresh by anyone but the CLI would sign the CLI out. An expired token is
@@ -28,8 +27,7 @@ use super::{
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const HOSTS: &[&str] = &["api.anthropic.com"];
 const OAUTH_BETA: &str = "oauth-2025-04-20";
-/// Without a Claude Code user agent the endpoint answers 429 much sooner
-/// (orca `claude-oauth-usage-request.ts`).
+/// Without a Claude Code user agent the endpoint answers 429 much sooner.
 const USER_AGENT: &str = "claude-code/2.1.0";
 const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 const KEYCHAIN_FALLBACK_ACCOUNT: &str = "claude-code-user";
@@ -271,30 +269,10 @@ pub fn plan_label(
 
 pub async fn fetch(location: &ClaudeLocation, now: DateTime<Utc>) -> Attempt {
     let attempt = read_once(location, now).await;
-    // Signed in to another account while the request was out: whatever came
-    // back — figures or a failure — is the old login's, and is not kept
-    // under the new one.
-    if attempt.fingerprint.is_some() {
-        let now_fingerprint = current_fingerprint(location).await;
-        if now_fingerprint != attempt.fingerprint {
-            // The endpoint's wait is the location's, whoever is signed in.
-            let (retry_after_secs, claude_rate_limited) = match &attempt.result {
-                Err(failure) => (failure.retry_after_secs, failure.claude_rate_limited),
-                Ok(_) => (0, false),
-            };
-            return Attempt {
-                fingerprint: now_fingerprint,
-                result: Err(Failure {
-                    problem: UsageProblem::Failed {
-                        message: "the sign-in changed during the read".into(),
-                    },
-                    retry_after_secs,
-                    claude_rate_limited,
-                }),
-            };
-        }
+    if attempt.fingerprint.is_none() {
+        return attempt;
     }
-    attempt
+    attempt.unless_signed_in_anew(current_fingerprint(location).await)
 }
 
 async fn read_once(location: &ClaudeLocation, now: DateTime<Utc>) -> Attempt {
@@ -528,8 +506,8 @@ struct Spend {
     currency: String,
 }
 
-/// orca `claude-usage-credits.ts`: the `spend` object, else the older
-/// `extra_usage` whose amounts are minor units at `decimal_places`.
+/// The `spend` object, else the older `extra_usage` whose amounts are minor
+/// units at `decimal_places`.
 fn spend(body: &Value) -> Option<Spend> {
     if let Some(spend) = body.get("spend").filter(|v| v.is_object()) {
         let spent = money(spend.get("used"));
@@ -674,7 +652,7 @@ pub fn parse_usage(body: &Value) -> UsageFigures {
 /// A window from the session stream's `SDKRateLimitInfo`
 /// (`_meta["_claude/rateLimit"]` of a `usage_update`, or the `rateLimit` of a
 /// prompt that failed with `errorKind: "rate_limit"`). `utilization` is a
-/// fraction there. Overage buckets are left out, as t3code leaves them.
+/// fraction there. Overage buckets are left out.
 pub fn stream_window(info: &Value) -> Option<UsageWindow> {
     let kind = info.get("rateLimitType").and_then(Value::as_str)?;
     let (id, window_kind, label, mins, scope): (&str, _, &str, u32, Option<&str>) = match kind {
@@ -816,7 +794,7 @@ mod tests {
     fn keychain_names_follow_claude_code() {
         assert_eq!(keychain_service(None), "Claude Code-credentials");
         assert_eq!(keychain_service(Some("")), "Claude Code-credentials");
-        // Same vectors as paseo's tests (sha256 hex, first 8).
+        // The suffix is sha256 hex, first 8.
         assert_eq!(
             keychain_service(Some("/fixture/work")),
             "Claude Code-credentials-84f4a13a"

@@ -1,0 +1,44 @@
+{
+  "seq": 412,
+  "turns": [
+    { "turn_id": "turn-116", "attempt": 1, "stop_reason": "end_turn" },
+    {
+      "turn_id": "turn-117",
+      "attempt": 1,
+      "origin": "agent",
+      "stop_reason": "superseded"
+    }
+  ],
+  "items": [
+    {
+      "id": "seg0:codex:thr:turn-116:m:0",
+      "turn_id": "turn-116",
+      "status": "completed",
+      "type": "user_message",
+      "source": "steer",
+      "content": [{ "type": "text", "text": "Also run the linter." }]
+    },
+    {
+      "id": "seg0:codex:thr:turn-116:i:rs_1",
+      "turn_id": "turn-116",
+      "status": "completed",
+      "type": "reasoning",
+      "text": "The linter config lives in the root."
+    },
+    {
+      "id": "seg0:codex:thr:turn-117:i:task_9",
+      "turn_id": "turn-117",
+      "status": "cancelled",
+      "type": "notice",
+      "severity": "warning",
+      "text": "Background work was stopped.",
+      "code": "background_work_stopped",
+      "params": { "tasks": "npm test -- --watch" }
+    }
+  ],
+  "older": {
+    "before": 116,
+    "prefix_hash": "04d1c9e8a7f3b260",
+    "user_messages": 114
+  }
+}

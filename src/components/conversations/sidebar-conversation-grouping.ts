@@ -4,6 +4,7 @@ import type {
   FolderGroupDetail,
   SidebarLayoutEntry,
 } from "@/lib/types"
+import { waitsForBackgroundWork } from "@/lib/background-work"
 import {
   DEFAULT_SECTION_ORDER,
   normalizeSectionOrder,
@@ -160,47 +161,22 @@ function arraysShallowEqual<T>(a: readonly T[], b: readonly T[]): boolean {
 }
 
 /**
- * Return `prev` when `next` has identical string membership, else `next`.
+ * Return `prev` when `next` has identical membership, else `next`.
  *
  * `tabs` is rebuilt (new array) on every `conversations` change (tab-context
- * re-derives titles/status), so `openTabKeys` recomputes every status event.
+ * re-derives titles/status), so `openIds` recomputes every status event.
  * Without this reuse the freshly-built Set would be a new reference each time
  * and would defeat the `FolderGroupItem` memo for *every* folder. Content
  * equality keeps the reference stable when the open-tab set is actually
  * unchanged.
  */
-export function reuseSet(prev: Set<string>, next: Set<string>): Set<string> {
+export function reuseSet<T>(prev: Set<T>, next: Set<T>): Set<T> {
   if (prev === next) return prev
   if (prev.size !== next.size) return next
   for (const key of next) {
     if (!prev.has(key)) return next
   }
   return prev
-}
-
-export interface SelectedConversationRef {
-  id: number
-  agentType: string
-}
-
-/**
- * Return `prev` when it denotes the same conversation as `next`, else `next`.
- * Same motivation as {@link reuseSet}: keeps `selectedConversation` reference
- * stable across the `tabs` churn so unaffected folders stay memoized.
- */
-export function reuseSelected(
-  prev: SelectedConversationRef | null,
-  next: SelectedConversationRef | null
-): SelectedConversationRef | null {
-  if (
-    prev &&
-    next &&
-    prev.id === next.id &&
-    prev.agentType === next.agentType
-  ) {
-    return prev
-  }
-  return next
 }
 
 /**
@@ -316,8 +292,8 @@ export function selectChatConversationsWithReuse(
  *
  * - A RUNNING conversation (`in_progress`, the same status the card spins on)
  *   goes to "priorities" whatever its stamp says, so work under way sits on
- *   top. A `pending_review` one has finished its turn and is dated like any
- *   other.
+ *   top; so does one whose turn left sub-agents at work. Any other
+ *   `pending_review` one is finished and dated like the rest.
  * - Everything else is dated by `updated_at`, the stamp the section is ordered
  *   and labelled by (see {@link selectRecentConversationsWithReuse}), so each
  *   group is a contiguous run of the flat order.
@@ -330,7 +306,8 @@ export function classifyRecentConversation(
   conv: DbConversationSummary,
   now: number
 ): RecentTimeGroupId {
-  if (conv.status === "in_progress") return "priorities"
+  if (conv.status === "in_progress" || waitsForBackgroundWork(conv))
+    return "priorities"
   const ts = parseTimestamp(conv.updated_at || conv.created_at)
   if (!ts) return "older"
   const today = new Date(now)
@@ -1745,10 +1722,10 @@ export function buildRows(args: {
 }
 
 /**
- * Flat index of the conversation row for `(id, agentType)`, or -1 if absent
- * (folder collapsed, filtered out, or unknown). Used by `scrollToActive` to
- * drive `VirtualizerHandle.scrollToIndex` — off-screen virtualized rows are not
- * in the DOM, so a querySelector-based lookup no longer works.
+ * Flat index of the conversation row for `id`, or -1 if absent (folder
+ * collapsed, filtered out, or unknown). Used by `scrollToActive` to drive
+ * `VirtualizerHandle.scrollToIndex` — off-screen virtualized rows are not in
+ * the DOM, so a querySelector-based lookup no longer works.
  *
  * A conversation listed in Recent occupies two rows; the CANONICAL one (its
  * folder / Chat / Pinned row) always wins, whichever comes first in the array,
@@ -1758,17 +1735,12 @@ export function buildRows(args: {
  */
 export function flatIndexOfConversation(
   rows: readonly SidebarRow[],
-  id: number,
-  agentType: string
+  id: number
 ): number {
   let recentMatch = -1
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]
-    if (
-      row.kind === "conversation" &&
-      row.conversation.id === id &&
-      row.conversation.agent_type === agentType
-    ) {
+    if (row.kind === "conversation" && row.conversation.id === id) {
       if (!row.recent) return i
       if (recentMatch < 0) recentMatch = i
     }

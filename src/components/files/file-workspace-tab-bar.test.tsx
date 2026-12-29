@@ -97,6 +97,7 @@ vi.mock("@/contexts/workspace-context", () => ({
 }))
 
 import { FileWorkspaceTabBar } from "./file-workspace-tab-bar"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 function fileTab(path: string): FileWorkspaceTab {
   return {
@@ -343,6 +344,13 @@ describe("FileWorkspaceTabBar — a previewed HTML file", () => {
     expect(tab.title).toBe(
       "NETRUNNER // ACCESS TERMINAL\n/repo/site/index.html"
     )
+  })
+
+  it("takes a theme's look of a tab on its island", () => {
+    mocks.fileTabs = [htmlTab("/repo/site/index.html", PAGE)]
+    renderStrip()
+    const tab = screen.getByRole("tab")
+    expect(decorPartOf(tab, "tab")).toBe(tab)
   })
 
   it("is named by the file while its source is showing", () => {

@@ -438,6 +438,44 @@ describe("parseStatusReport", () => {
     })
   })
 
+  it("reads the two-line 'Running.\\nWaiting until …' message of one at its limit", () => {
+    // It stands still until then, but it is not done.
+    const report = parseStatusReport(
+      "Running.\nWaiting until 18:30: the connection it runs on is at its " +
+        "usage limit.\nThe sub-agent goes on by itself then.",
+      null
+    )
+    expect(report.status).toBe("running")
+    expect(report.blockedOn).toBeNull()
+    expect(deriveBadge("status", report, "output-available", false)).toEqual({
+      status: "checked",
+    })
+    expect(
+      parseStatusReport("Running. Waiting until 18:30: nothing.", null).status
+    ).toBeNull()
+  })
+
+  it("reads the reply of one whose command still runs as running, once and again", () => {
+    // Its turn is over, the task is not.
+    const early = parseStatusReport(
+      "Running.\nStill running behind its reply: npm run dev\n" +
+        "The sub-agent's turn is over, but the task is not: …\n" +
+        "Its reply so far:\n\nThe server is up.",
+      null
+    )
+    const later = parseStatusReport(
+      "Running.\nStill running behind its reply: npm run dev",
+      null
+    )
+    for (const report of [early, later]) {
+      expect(report.status).toBe("running")
+      expect(deriveBadge("status", report, "output-available", false)).toEqual({
+        status: "checked",
+      })
+    }
+    expect(early.text).toContain("The server is up.")
+  })
+
   it("reads structured blocked_on from the report envelope", () => {
     const report = parseStatusReport(
       envelope({

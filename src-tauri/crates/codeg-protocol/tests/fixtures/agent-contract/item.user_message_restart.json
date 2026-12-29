@@ -1,0 +1,13 @@
+{
+  "id": "s2:msg:2",
+  "turn_id": "turn-8",
+  "status": "completed",
+  "type": "user_message",
+  "source": "prompt",
+  "content": [
+    {
+      "type": "text",
+      "text": "Codeg was restarted, and your last turn was cut off. Before you repeat a step that changes something, check whether it already took effect or is still running. If an approval was open when Codeg stopped, its result may read as a refusal: ask again. What the user had refused before stays refused. If you were waiting for an answer, ask for it again. Then finish the rest."
+    }
+  ]
+}

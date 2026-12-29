@@ -3,9 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::{AgentEvent, Failure, FailureClass, StopReason};
 use serde_json::{Map, Value};
 use walkdir::WalkDir;
 
+use crate::history_events::{self, ConvertHooks, NativeIds, TurnCtx};
 use crate::models::*;
 use crate::parsers::{
     folder_name_from_path, title_from_user_text, truncate_str, AgentEnv, AgentParser, ParseError,
@@ -172,7 +174,8 @@ impl GeminiParser {
     /// snapshot whose summary turns get fresh ids — the replies it summarized
     /// are simply gone from it, though their records, tokens included, are
     /// still in the file (gemini-cli 0.60.0 `GeminiChat::setHistory` →
-    /// `updateMessagesFromHistory`). So the spend is read off every record
+    /// `updateMessagesFromHistory`; from 0.64.0 a `$patch` names them in
+    /// `removeIds` instead). So the spend is read off every record
     /// instead: each reply line, and each reply inside a `$set.messages`
     /// array, keyed by its id so a reply restated as it updates — or kept, id
     /// and tokens intact, in a snapshot — counts once (its largest reading).
@@ -299,6 +302,100 @@ impl GeminiParser {
         }
     }
 
+    /// The id of a message, or of a tool call.
+    fn record_id(record: &Value) -> Option<&str> {
+        record.get("id").and_then(Value::as_str)
+    }
+
+    fn patch_list<'a>(patch: &'a Map<String, Value>, key: &str) -> &'a [Value] {
+        patch
+            .get(key)
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// `{id, content?, toolCalls?: [{id, result?}]}` — new content for that
+    /// message, and new results for its tool calls. An id the history doesn't
+    /// have is passed over, a message's or a call's.
+    fn patch_message(
+        messages: &mut [Value],
+        index_by_id: &HashMap<String, usize>,
+        patch: &Map<String, Value>,
+    ) {
+        let Some(message) = patch
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| index_by_id.get(id))
+            .and_then(|index| messages[*index].as_object_mut())
+        else {
+            return;
+        };
+        if let Some(content) = patch.get("content") {
+            message.insert("content".to_string(), content.clone());
+        }
+        let Some(calls) = message.get_mut("toolCalls").and_then(Value::as_array_mut) else {
+            return;
+        };
+        for change in Self::patch_list(patch, "toolCalls") {
+            let (Some(id), Some(result)) = (Self::record_id(change), change.get("result")) else {
+                continue;
+            };
+            if let Some(call) = calls
+                .iter_mut()
+                .find(|call| Self::record_id(call) == Some(id))
+                .and_then(Value::as_object_mut)
+            {
+                call.insert("result".to_string(), result.clone());
+            }
+        }
+    }
+
+    /// `{"$patch": {…}}` — what a history sync changed, in this order: the one
+    /// message the patch itself names, each of `updates`, the messages
+    /// `removeIds` drops, and `orderIds`, which moves the messages it names to
+    /// the end in its order and leaves the others in front of them.
+    fn apply_patch(
+        messages: &mut Vec<Value>,
+        index_by_id: &mut HashMap<String, usize>,
+        patch: &Map<String, Value>,
+    ) {
+        Self::patch_message(messages, index_by_id, patch);
+        for update in Self::patch_list(patch, "updates") {
+            if let Some(update) = update.as_object() {
+                Self::patch_message(messages, index_by_id, update);
+            }
+        }
+
+        let removed: std::collections::HashSet<&str> = Self::patch_list(patch, "removeIds")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        messages.retain(|message| Self::record_id(message).is_none_or(|id| !removed.contains(id)));
+
+        let mut places: HashMap<&str, usize> = HashMap::new();
+        for id in Self::patch_list(patch, "orderIds")
+            .iter()
+            .filter_map(Value::as_str)
+        {
+            let next = places.len() + 1;
+            places.entry(id).or_insert(next);
+        }
+        // Stable: the messages without a place keep the order they have.
+        messages.sort_by_key(|message| {
+            Self::record_id(message)
+                .and_then(|id| places.get(id).copied())
+                .unwrap_or(0)
+        });
+
+        index_by_id.clear();
+        for (index, message) in messages.iter().enumerate() {
+            if let Some(id) = Self::record_id(message) {
+                index_by_id.insert(id.to_string(), index);
+            }
+        }
+    }
+
     fn absorb_inline_messages(
         messages: &mut Vec<Value>,
         index_by_id: &mut HashMap<String, usize>,
@@ -315,21 +412,23 @@ impl GeminiParser {
 
     /// Replay a `.jsonl` transcript the way gemini-cli's own
     /// `loadConversationRecord` (packages/core/src/services/chatRecordingService.ts,
-    /// 0.60.0) does. It classifies each line into one of four record kinds, in
+    /// 0.74.1) does. It classifies each line into one of five record kinds, in
     /// this order:
     ///
     /// 1. `$rewindTo` (string)  — truncate from that id; clear all if unknown.
-    /// 2. `id` (string)         — a message; whole-record replace, position kept.
-    /// 3. `$set` (object)       — metadata merge; a `$set.messages` ARRAY CLEARS
+    /// 2. `$patch` (object)     — what a history sync changed (see
+    ///    [`Self::apply_patch`]); written since 0.64.0.
+    /// 3. `id` (string)         — a message; whole-record replace, position kept.
+    /// 4. `$set` (object)       — metadata merge; a `$set.messages` ARRAY CLEARS
     ///    the history and rebuilds it from that array.
-    /// 4. `sessionId` + `projectHash` (both strings) — metadata merge, plus any
+    /// 5. `sessionId` + `projectHash` (both strings) — metadata merge, plus any
     ///    inline `messages` array APPENDED (not cleared).
     ///
-    /// Kinds 1 and 3 were previously unhandled entirely, and kind 2 additionally
-    /// required a `type` field. Since `GeminiChat.initialize()` reconciles history
-    /// on startup — and resumes, aborted prompts and context compression all
-    /// rewrite the full array — most real transcripts carry their messages inside
-    /// `$set.messages`, and every one of them parsed as an empty session.
+    /// `GeminiChat.initialize()` reconciles history on startup, and resumes,
+    /// aborted prompts and context compression do too. Up to 0.63 each of these
+    /// rewrote the full array, so most transcripts of those versions carry their
+    /// messages inside `$set.messages`; later ones carry the difference in a
+    /// `$patch`.
     ///
     /// A line that is not valid JSON is SKIPPED (upstream wraps `JSON.parse` in
     /// its own try/catch); it used to abort the entire file, so one truncated
@@ -353,6 +452,11 @@ impl GeminiParser {
 
             if let Some(rewind_id) = object.get("$rewindTo").and_then(|v| v.as_str()) {
                 Self::apply_rewind(&mut messages, &mut index_by_id, rewind_id);
+                continue;
+            }
+
+            if let Some(patch) = object.get("$patch").and_then(|v| v.as_object()) {
+                Self::apply_patch(&mut messages, &mut index_by_id, patch);
                 continue;
             }
 
@@ -783,7 +887,35 @@ impl GeminiParser {
         Self::result_preview(Some(value))
     }
 
-    fn tool_call_is_error(call: &Value, output_preview: Option<&str>) -> bool {
+    /// The parts of a call's `result` that are its own. A history sync gives
+    /// every call the whole user turn that answered it, the responses to the
+    /// calls that ran beside it among them. A result with no response under
+    /// this call's id is taken as it is.
+    fn own_result(call: &Value) -> Option<Value> {
+        fn answered_call(part: &Value) -> Option<&str> {
+            part.get("functionResponse")?.get("id")?.as_str()
+        }
+
+        let result = call.get("result")?;
+        let (Some(id), Some(parts)) = (Self::record_id(call), result.as_array()) else {
+            return Some(result.clone());
+        };
+        if !parts.iter().any(|part| answered_call(part) == Some(id)) {
+            return Some(result.clone());
+        }
+        let own = parts
+            .iter()
+            .filter(|part| answered_call(part).is_none_or(|answered| answered == id))
+            .cloned()
+            .collect();
+        Some(Value::Array(own))
+    }
+
+    fn tool_call_is_error(
+        call: &Value,
+        result: Option<&Value>,
+        output_preview: Option<&str>,
+    ) -> bool {
         if call
             .get("status")
             .and_then(|v| v.as_str())
@@ -798,8 +930,7 @@ impl GeminiParser {
             return true;
         }
 
-        if call
-            .get("result")
+        if result
             .and_then(|r| r.as_array())
             .map(|items| {
                 items.iter().any(|item| {
@@ -872,9 +1003,11 @@ impl GeminiParser {
                     meta: None,
                 });
 
+                let result = Self::own_result(call);
                 let output_preview = Self::result_display_preview(call.get("resultDisplay"))
-                    .or_else(|| Self::result_preview(call.get("result")));
-                let is_error = Self::tool_call_is_error(call, output_preview.as_deref());
+                    .or_else(|| Self::result_preview(result.as_ref()));
+                let is_error =
+                    Self::tool_call_is_error(call, result.as_ref(), output_preview.as_deref());
 
                 blocks.push(ContentBlock::ToolResult {
                     tool_use_id,
@@ -939,13 +1072,39 @@ impl GeminiParser {
         })
     }
 
-    fn parse_conversation_detail(
+    /// The chat file that records `conversation_id`, parsed.
+    fn find_chat(&self, conversation_id: &str) -> Option<(PathBuf, Value)> {
+        for chat_file in self.list_chat_files() {
+            let raw = match fs::read_to_string(&chat_file) {
+                Ok(raw) => raw,
+                Err(_) => continue,
+            };
+            if !raw.contains(conversation_id) {
+                continue;
+            }
+
+            let Some(value) = Self::parse_chat_value(&chat_file, &raw) else {
+                continue;
+            };
+            let session_id = value.get("sessionId").and_then(|v| v.as_str());
+            if session_id != Some(conversation_id) {
+                continue;
+            }
+
+            return Some((chat_file, value));
+        }
+        None
+    }
+
+    /// A session's messages as `get_conversation` reads them, before they
+    /// are grouped into turns.
+    fn parse_messages(
         &self,
         path: &Path,
         value: &Value,
         conversation_id: &str,
-    ) -> Result<ConversationDetail, ParseError> {
-        let mut summary = self
+    ) -> Result<ParsedMessages, ParseError> {
+        let summary = self
             .parse_summary_from_value(path, value)
             .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
         let messages_raw = value
@@ -960,6 +1119,7 @@ impl GeminiParser {
         // `billed_replies`).
         let mut rendered_billed: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut turn_marks: HashMap<String, Vec<TurnMark>> = HashMap::new();
         for raw in messages_raw {
             let msg_id = raw
                 .get("id")
@@ -1031,9 +1191,48 @@ impl GeminiParser {
                     agent_message_id: None,
                     });
                 }
+                // No message of their own, but how the turn they close ended.
+                "error" | "info" => {
+                    let text = Self::extract_message_text(&raw);
+                    let mark = match (msg_type.as_str(), text) {
+                        // A local command's error (`/model set` without a
+                        // model) is in its own words, and fails no request.
+                        ("error", Some(text)) if text.starts_with(GEMINI_API_ERROR_PREFIX) => {
+                            TurnMark::Failed(text)
+                        }
+                        ("info", Some(text)) if GEMINI_CANCEL_NOTICES.contains(&text.as_str()) => {
+                            TurnMark::Cancelled
+                        }
+                        _ => continue,
+                    };
+                    if let Some(last) = messages.last() {
+                        turn_marks.entry(last.id.clone()).or_default().push(mark);
+                    }
+                }
                 _ => {}
             }
         }
+
+        Ok(ParsedMessages {
+            summary,
+            messages,
+            rendered_billed,
+            turn_marks,
+        })
+    }
+
+    fn parse_conversation_detail(
+        &self,
+        path: &Path,
+        value: &Value,
+        conversation_id: &str,
+    ) -> Result<ConversationDetail, ParseError> {
+        let ParsedMessages {
+            mut summary,
+            messages,
+            rendered_billed,
+            ..
+        } = self.parse_messages(path, value, conversation_id)?;
 
         let mut turns = group_into_turns(messages);
         super::relocate_orphaned_tool_results(&mut turns);
@@ -1145,29 +1344,128 @@ impl AgentParser for GeminiParser {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
-        for chat_file in self.list_chat_files() {
-            let raw = match fs::read_to_string(&chat_file) {
-                Ok(raw) => raw,
-                Err(_) => continue,
-            };
-            if !raw.contains(conversation_id) {
-                continue;
-            }
+        let (chat_file, value) = self
+            .find_chat(conversation_id)
+            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
+        self.parse_conversation_detail(&chat_file, &value, conversation_id)
+    }
 
-            let Some(value) = Self::parse_chat_value(&chat_file, &raw) else {
-                continue;
-            };
-            let session_id = value.get("sessionId").and_then(|v| v.as_str());
-            if session_id != Some(conversation_id) {
-                continue;
-            }
-
-            return self.parse_conversation_detail(&chat_file, &value, conversation_id);
-        }
-
-        Err(ParseError::ConversationNotFound(
-            conversation_id.to_string(),
+    /// The session's items under [`NativeIds`]. Gemini's store has stable ids
+    /// of its own, and `NativeIds` builds its references from exactly those:
+    /// the message record's `id` (`m:<id>:<block>`) and each tool call's `id`
+    /// (`tool:<id>`). Thoughts have none, so they keep their place in the
+    /// record. The `<session_context>` record Gemini opens a session with is
+    /// its own bootstrap, not a prompt, and makes nothing; a turn ends as the
+    /// `info` / `error` records after it say (see [`TurnMark`]).
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let (chat_file, value) = self
+            .find_chat(conversation_id)
+            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
+        let ParsedMessages {
+            mut messages,
+            turn_marks,
+            ..
+        } = self.parse_messages(&chat_file, &value, conversation_id)?;
+        messages.retain(|message| !is_session_context(message));
+        Ok(history_events::events_from_messages(
+            AgentType::Gemini,
+            segment,
+            conversation_id,
+            &messages,
+            &NativeIds {
+                kind: AgentType::Gemini,
+            },
+            &GeminiTurnEnds { marks: &turn_marks },
         ))
+    }
+}
+
+/// A session's messages before they are grouped into turns
+/// ([`GeminiParser::parse_messages`]).
+struct ParsedMessages {
+    summary: ConversationSummary,
+    messages: Vec<UnifiedMessage>,
+    /// Ids of the rendered replies that carry their own usage; every other
+    /// billed reply the file records is spend no turn shows (see
+    /// `billed_replies`).
+    rendered_billed: std::collections::HashSet<String>,
+    /// How turns ended, by the id of the message the record came after.
+    turn_marks: HashMap<String, Vec<TurnMark>>,
+}
+
+/// The `info` texts Gemini CLI records when the user cancels a request
+/// (`useGeminiStream.ts`, 0.60.0: Esc, a cancelled tool, the user's
+/// cancellation event).
+const GEMINI_CANCEL_NOTICES: [&str; 2] = ["Request cancelled.", "User cancelled the request."];
+
+/// How a failed model request reads in an `error` record: Gemini CLI 0.60.0
+/// formats it with `parseAndFormatApiError` (`[API Error: <message>]`, with
+/// the status and a rate-limit hint when it has them), which only its two
+/// model-request paths use in the interactive CLI (`handleErrorEvent` and
+/// `submitQuery`'s catch in `useGeminiStream.ts`). Every other `error` record
+/// is a local command's or a tool's diagnostic in its own words.
+const GEMINI_API_ERROR_PREFIX: &str = "[API Error:";
+
+/// How a turn ended, as a record Gemini CLI keeps for it says: its history
+/// manager records every `info`, `warning` and `error` item it shows
+/// (`useHistoryManager.ts`), among them the cancellation notices and the API
+/// failure `useGeminiStream.ts` reports ([`GEMINI_API_ERROR_PREFIX`]). A
+/// reply is only recorded once its stream completed, so a cancelled or failed
+/// stream leaves no reply after the mark. A mark ends only a prompt turn: a
+/// failure follows the request the turn's prompt made.
+enum TurnMark {
+    Cancelled,
+    /// The failure as Gemini formatted it for the user.
+    Failed(String),
+}
+
+/// Whether a user record is the `<session_context>` envelope Gemini CLI
+/// opens a session's history with, recognized as Gemini recognizes it (a
+/// text part starting with the tag), rather than a prompt.
+fn is_session_context(message: &UnifiedMessage) -> bool {
+    matches!(message.role, MessageRole::User)
+        && !message.content.is_empty()
+        && message.content.iter().all(|block| match block {
+            ContentBlock::Text { text } => text.trim_start().starts_with("<session_context>"),
+            _ => false,
+        })
+}
+
+/// A turn's end from the [`TurnMark`]s recorded in it: the last one, unless
+/// the agent replied after it or the turn has no prompt.
+struct GeminiTurnEnds<'a> {
+    marks: &'a HashMap<String, Vec<TurnMark>>,
+}
+
+impl ConvertHooks for GeminiTurnEnds<'_> {
+    fn turn_end(
+        &self,
+        cx: &TurnCtx<'_>,
+        messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        // Items before the first prompt made no request to fail or cancel.
+        cx.opener?;
+        let mut end = None;
+        for message in messages {
+            if matches!(message.role, MessageRole::Assistant) {
+                // The agent carried on after an earlier mark.
+                end = None;
+            }
+            if let Some(mark) = self.marks.get(&message.id).and_then(|marks| marks.last()) {
+                end = Some(mark);
+            }
+        }
+        Some(match end? {
+            TurnMark::Cancelled => (StopReason::Cancelled, None),
+            TurnMark::Failed(text) => (
+                StopReason::Error,
+                Some(Failure::new(FailureClass::Other, text.clone())),
+            ),
+        })
     }
 }
 
@@ -1706,6 +2004,217 @@ mod tests {
         assert_eq!(message_texts(&detail), vec!["only survivor"]);
     }
 
+    /// The messages a log leaves, as `(id, content)`: a question, its answer
+    /// and a second question, then `patch`.
+    fn patched(patch: &str) -> Vec<(String, String)> {
+        let log = format!(
+            r#"{{"sessionId":"patch-1","projectHash":"abc"}}
+{{"id":"u1","type":"user","content":"first"}}
+{{"id":"a1","type":"gemini","content":"answer"}}
+{{"id":"u2","type":"user","content":"second"}}
+{patch}
+"#
+        );
+        let value = GeminiParser::parse_jsonl_chat_value(&log).expect("a session");
+        value["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .map(|message| {
+                (
+                    message["id"].as_str().expect("id").to_string(),
+                    message["content"].as_str().expect("content").to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+        expected
+            .iter()
+            .map(|(id, content)| (id.to_string(), content.to_string()))
+            .collect()
+    }
+
+    /// A `$patch` may name one message itself, or several in `updates`.
+    #[test]
+    fn jsonl_patch_gives_messages_new_content() {
+        assert_eq!(
+            patched(r#"{"$patch":{"id":"a1","content":"masked"}}"#),
+            pairs(&[("u1", "first"), ("a1", "masked"), ("u2", "second")])
+        );
+        assert_eq!(
+            patched(
+                r#"{"$patch":{"updates":[{"id":"u1","content":"one"},{"id":"u2","content":"two"}]}}"#
+            ),
+            pairs(&[("u1", "one"), ("a1", "answer"), ("u2", "two")])
+        );
+    }
+
+    #[test]
+    fn jsonl_patch_removes_messages_wherever_they_are() {
+        assert_eq!(
+            patched(r#"{"$patch":{"removeIds":["u1","a1"]}}"#),
+            pairs(&[("u2", "second")])
+        );
+        // The places of the rest are known again: a rewind cuts at the right one.
+        assert_eq!(
+            patched(concat!(
+                r#"{"$patch":{"removeIds":["u1"]}}"#,
+                "\n",
+                r#"{"$rewindTo":"u2"}"#
+            )),
+            pairs(&[("a1", "answer")])
+        );
+    }
+
+    /// `orderIds` puts the messages it names last, in its order; one it leaves
+    /// out stays in front of them.
+    #[test]
+    fn jsonl_patch_orders_messages() {
+        assert_eq!(
+            patched(r#"{"$patch":{"orderIds":["u2","a1","u1"]}}"#),
+            pairs(&[("u2", "second"), ("a1", "answer"), ("u1", "first")])
+        );
+        assert_eq!(
+            patched(r#"{"$patch":{"orderIds":["a1","u1"]}}"#),
+            pairs(&[("u2", "second"), ("a1", "answer"), ("u1", "first")])
+        );
+    }
+
+    /// Ids the history doesn't have change nothing, and a patch is no message
+    /// for carrying an `id`.
+    #[test]
+    fn jsonl_patch_passes_over_ids_it_does_not_know() {
+        let untouched = pairs(&[("u1", "first"), ("a1", "answer"), ("u2", "second")]);
+        assert_eq!(
+            patched(
+                r#"{"$patch":{"id":"x","content":"?","updates":[{"id":"y","content":"?"}],"removeIds":["z"],"orderIds":["w"]}}"#
+            ),
+            untouched
+        );
+        assert_eq!(
+            patched(r#"{"id":"p1","$patch":{"content":"?"}}"#),
+            untouched
+        );
+    }
+
+    /// A compaction as Gemini CLI 0.64.0 on writes it: the summary as new
+    /// messages at the end, then one patch that removes what it stands for and
+    /// moves it to the front. What the removed reply cost still counts.
+    #[test]
+    fn jsonl_patch_replays_a_compaction() {
+        let base = chat_fixture("patch-compaction", "codeg");
+        let file_path = base
+            .join("tmp")
+            .join("codeg")
+            .join("chats")
+            .join("session-patch-compaction.jsonl");
+        let content = r#"{"sessionId":"compact-1","projectHash":"abc","startTime":"2026-09-09T06:00:00.000Z","lastUpdated":"2026-09-09T06:00:00.000Z"}
+{"id":"u1","timestamp":"2026-09-09T06:00:01.000Z","type":"user","content":[{"text":"long ago"}]}
+{"id":"a1","timestamp":"2026-09-09T06:00:02.000Z","type":"gemini","content":"summed up","tokens":{"input":100,"output":10,"cached":0}}
+{"id":"u2","timestamp":"2026-09-09T06:00:03.000Z","type":"user","content":[{"text":"just now"}]}
+{"id":"a2","timestamp":"2026-09-09T06:00:04.000Z","type":"gemini","content":"kept","tokens":{"input":40,"output":4,"cached":0}}
+{"id":"s1","timestamp":"2026-09-09T06:00:05.000Z","type":"user","content":[{"text":"the summary"}]}
+{"id":"s2","timestamp":"2026-09-09T06:00:05.000Z","type":"gemini","content":"Got it."}
+{"$patch":{"removeIds":["u1","a1"],"orderIds":["s1","s2","u2","a2"]}}
+{"$set":{"lastUpdated":"2026-09-09T06:00:05.000Z"}}
+"#;
+        fs::write(&file_path, content).expect("write chat file");
+
+        let parser = GeminiParser::with_base_dir(base.clone());
+        let detail = parser.get_conversation("compact-1").expect("conversation");
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(
+            message_texts(&detail),
+            vec!["the summary", "Got it.", "just now", "kept"]
+        );
+        let input: u64 = detail
+            .turns
+            .iter()
+            .filter_map(|turn| turn.usage.as_ref())
+            .map(|usage| usage.input_tokens)
+            .sum();
+        assert_eq!(input, 140);
+    }
+
+    /// A patch gives each call of a reply the whole user turn that answered
+    /// them. Every call keeps its own response out of it: its neighbour's
+    /// output isn't shown as its own, and its neighbour's failure isn't its.
+    #[test]
+    fn jsonl_patch_gives_each_tool_call_its_own_result() {
+        let base = chat_fixture("patch-calls", "codeg");
+        let file_path = base
+            .join("tmp")
+            .join("codeg")
+            .join("chats")
+            .join("session-patch-calls.jsonl");
+        let content = r#"{"sessionId":"calls-1","projectHash":"abc","startTime":"2026-09-09T06:00:00.000Z","lastUpdated":"2026-09-09T06:00:00.000Z"}
+{"id":"u1","timestamp":"2026-09-09T06:00:01.000Z","type":"user","content":[{"text":"read both"}]}
+{"id":"a1","timestamp":"2026-09-09T06:00:02.000Z","type":"gemini","content":"","toolCalls":[{"id":"c1","name":"run_shell_command","args":{"command":"cat a"},"status":"success","result":[{"functionResponse":{"id":"c1","response":{"output":"before the patch"}}}]},{"id":"c2","name":"run_shell_command","args":{"command":"cat b"},"status":"success"}]}
+{"$patch":{"updates":[{"id":"a1","toolCalls":[{"id":"c1","result":[{"functionResponse":{"id":"c1","response":{"output":"text of a"}}},{"functionResponse":{"id":"c2","response":{"error":"no such file"}}}]},{"id":"c2","result":[{"functionResponse":{"id":"c1","response":{"output":"text of a"}}},{"functionResponse":{"id":"c2","response":{"error":"no such file"}}}]},{"id":"c9","result":[]}]}]}}
+"#;
+        fs::write(&file_path, content).expect("write chat file");
+
+        let parser = GeminiParser::with_base_dir(base.clone());
+        let detail = parser.get_conversation("calls-1").expect("conversation");
+        let _ = fs::remove_dir_all(&base);
+
+        assert_own_results(&detail);
+    }
+
+    /// The same turn as Gemini CLI 0.60.0 writes it: the sync restates the whole
+    /// history, each call with the responses to both.
+    #[test]
+    fn jsonl_set_messages_give_each_tool_call_its_own_result() {
+        let base = chat_fixture("set-calls", "codeg");
+        let file_path = base
+            .join("tmp")
+            .join("codeg")
+            .join("chats")
+            .join("session-set-calls.jsonl");
+        let content = r#"{"sessionId":"calls-0","projectHash":"abc","startTime":"2026-09-09T06:00:00.000Z","lastUpdated":"2026-09-09T06:00:00.000Z"}
+{"id":"u1","timestamp":"2026-09-09T06:00:01.000Z","type":"user","content":[{"text":"read both"}]}
+{"$set":{"messages":[{"id":"u1","timestamp":"2026-09-09T06:00:01.000Z","type":"user","content":[{"text":"read both"}]},{"id":"a1","timestamp":"2026-09-09T06:00:02.000Z","type":"gemini","content":"","toolCalls":[{"id":"c1","name":"run_shell_command","args":{"command":"cat a"},"status":"success","result":[{"functionResponse":{"id":"c1","response":{"output":"text of a"}}},{"functionResponse":{"id":"c2","response":{"error":"no such file"}}}]},{"id":"c2","name":"run_shell_command","args":{"command":"cat b"},"status":"success","result":[{"functionResponse":{"id":"c1","response":{"output":"text of a"}}},{"functionResponse":{"id":"c2","response":{"error":"no such file"}}}]}]},{"id":"r1","timestamp":"2026-09-09T06:00:03.000Z","type":"user","content":[{"functionResponse":{"id":"c1","response":{"output":"text of a"}}},{"functionResponse":{"id":"c2","response":{"error":"no such file"}}}]}]}}
+"#;
+        fs::write(&file_path, content).expect("write chat file");
+
+        let parser = GeminiParser::with_base_dir(base.clone());
+        let detail = parser.get_conversation("calls-0").expect("conversation");
+        let _ = fs::remove_dir_all(&base);
+
+        assert_own_results(&detail);
+    }
+
+    /// `c1` read its file and `c2` didn't find its own.
+    #[track_caller]
+    fn assert_own_results(detail: &crate::models::ConversationDetail) {
+        let results: Vec<(&str, &str, bool)> = detail
+            .turns
+            .iter()
+            .flat_map(|turn| turn.blocks.iter())
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id: Some(id),
+                    output_preview: Some(output),
+                    is_error,
+                    ..
+                } => Some((id.as_str(), output.as_str(), *is_error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 2, "{results:?}");
+        let (id, output, is_error) = results[0];
+        assert_eq!((id, is_error), ("c1", false));
+        assert!(output.contains("text of a"), "{output}");
+        assert!(!output.contains("no such file"), "{output}");
+        let (id, output, is_error) = results[1];
+        assert_eq!((id, is_error), ("c2", true));
+        assert!(output.contains("no such file"), "{output}");
+        assert!(!output.contains("text of a"), "{output}");
+    }
+
     /// A repeated id REPLACES the record in place: the position is the first
     /// one seen, and fields the newer record omits do NOT survive.
     #[test]
@@ -2062,5 +2571,262 @@ mod tests {
             GeminiParser::for_env(&env).base_dir,
             PathBuf::from("/relocated/gemini").join(".gemini")
         );
+    }
+
+    /// `read_events`: Gemini's records as items, under `NativeIds`.
+    mod read_events {
+        use super::GeminiParser;
+        use crate::parsers::{AgentParser, ParseError};
+        use codeg_protocol::agent::{AgentEvent, Failure, FailureClass, Item, ItemBody, StopReason};
+        use std::fs;
+
+        const SEG: &str = "seg-1";
+
+        /// A parser over a scratch `.gemini` holding one chat file.
+        fn parser_with(file_name: &str, content: &str) -> (tempfile::TempDir, GeminiParser) {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let chats = dir.path().join("tmp").join("codeg").join("chats");
+            fs::create_dir_all(&chats).expect("create chat dir");
+            fs::write(chats.join(file_name), content).expect("write chat file");
+            let parser = GeminiParser::with_base_dir(dir.path().to_path_buf());
+            (dir, parser)
+        }
+
+        fn items(events: &[AgentEvent]) -> Vec<&Item> {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    AgentEvent::ItemUpsert { item } => Some(item),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// Each item's reference: its id after `<segment>:<kind>:<session>:`,
+        /// checking that it starts so.
+        fn refs<'e>(events: &'e [AgentEvent], session: &str) -> Vec<&'e str> {
+            items(events)
+                .into_iter()
+                .map(|item| {
+                    let id = item.id.as_str();
+                    assert!(id.starts_with(&format!("{SEG}:")), "{id}");
+                    id.split_once(&format!(":{session}:"))
+                        .unwrap_or_else(|| panic!("{id} names no {session}"))
+                        .1
+                })
+                .collect()
+        }
+
+        /// `(turn id, stop reason)` per turn, checking that each starts once
+        /// and completes once, and that every item is upserted inside one.
+        fn turns(events: &[AgentEvent]) -> Vec<(String, StopReason)> {
+            let mut turns = Vec::new();
+            let mut open: Option<String> = None;
+            for event in events {
+                match event {
+                    AgentEvent::TurnStarted { turn_id, .. } => {
+                        assert!(open.is_none(), "{turn_id} started inside another turn");
+                        open = Some(turn_id.to_string());
+                    }
+                    AgentEvent::ItemUpsert { item } => {
+                        assert!(open.is_some(), "{} outside a turn", item.id);
+                    }
+                    AgentEvent::TurnCompleted {
+                        turn_id,
+                        stop_reason,
+                        ..
+                    } => {
+                        let id = open.take().expect("a turn completed twice");
+                        assert_eq!(id, turn_id.as_str());
+                        turns.push((id, *stop_reason));
+                    }
+                    _ => {}
+                }
+            }
+            assert!(open.is_none(), "a turn never completed");
+            turns
+        }
+
+        /// One turn per prompt, ids from Gemini's own record and call ids
+        /// (thoughts by their place in the record), a tool call and its result
+        /// as one item, the same events on every read.
+        #[test]
+        fn a_session_reads_back_under_its_record_ids() {
+            let (_dir, parser) = parser_with(
+                "session-2026-03-02T04-30-items.json",
+                r#"{
+  "sessionId": "ses-gem",
+  "projectHash": "abc",
+  "startTime": "2026-03-02T04:30:00.000Z",
+  "lastUpdated": "2026-03-02T04:31:00.000Z",
+  "messages": [
+    {"id": "u1", "timestamp": "2026-03-02T04:30:00.000Z", "type": "user", "content": [{"text": "read it"}]},
+    {"id": "a1", "timestamp": "2026-03-02T04:30:05.000Z", "type": "gemini", "content": "done",
+     "thoughts": [{"subject": "Plan", "description": "read the file"}],
+     "toolCalls": [{"id": "read-1", "name": "read_file", "args": {"path": "README.md"}, "resultDisplay": "ok", "status": "success"}],
+     "model": "gemini-3-pro"},
+    {"id": "u2", "timestamp": "2026-03-02T04:30:30.000Z", "type": "user", "content": [{"text": "thanks"}]},
+    {"id": "a2", "timestamp": "2026-03-02T04:30:35.000Z", "type": "gemini", "content": "you're welcome"}
+  ]
+}"#,
+            );
+            let events = parser.read_events("ses-gem", SEG).expect("read_events");
+            assert_eq!(
+                events,
+                parser.read_events("ses-gem", SEG).expect("read again")
+            );
+
+            // a1's blocks: the thought, the call and its result, the text.
+            assert_eq!(
+                refs(&events, "ses-gem"),
+                ["m:u1:0", "m:a1:0", "tool:read-1", "m:a1:3", "m:u2:0", "m:a2:0"]
+            );
+            let tool = items(&events)
+                .into_iter()
+                .find(|item| item.id.as_str().ends_with(":tool:read-1"))
+                .expect("the tool call");
+            assert!(matches!(tool.body, ItemBody::ToolCall(_)));
+            assert_eq!(
+                turns(&events),
+                [
+                    ("t0".to_string(), StopReason::EndTurn),
+                    ("t1".to_string(), StopReason::EndTurn),
+                ]
+            );
+
+            assert!(matches!(
+                parser.read_events("ses-missing", SEG),
+                Err(ParseError::ConversationNotFound(_))
+            ));
+        }
+
+        /// The JSONL log's bookkeeping lines (metadata, `$set`, `$rewindTo`)
+        /// make no item, and a rewound message is gone.
+        #[test]
+        fn bookkeeping_lines_and_rewound_messages_make_no_item() {
+            let (_dir, parser) = parser_with(
+                "session-2026-09-09T06-00-rewind.jsonl",
+                r#"{"sessionId":"ses-rw","projectHash":"abc","startTime":"2026-09-09T06:00:00.000Z","lastUpdated":"2026-09-09T06:00:00.000Z"}
+{"id":"u1","timestamp":"2026-09-09T06:00:01.000Z","type":"user","content":[{"text":"first"}]}
+{"id":"a1","timestamp":"2026-09-09T06:00:02.000Z","type":"gemini","content":"one"}
+{"id":"u2","timestamp":"2026-09-09T06:00:03.000Z","type":"user","content":[{"text":"rewound"}]}
+{"$rewindTo":"u2"}
+{"$set":{"lastUpdated":"2026-09-09T06:00:04.000Z"}}
+{"id":"u3","timestamp":"2026-09-09T06:00:05.000Z","type":"user","content":[{"text":"second"}]}
+"#,
+            );
+            let events = parser.read_events("ses-rw", SEG).expect("read_events");
+            assert_eq!(refs(&events, "ses-rw"), ["m:u1:0", "m:a1:0", "m:u3:0"]);
+            assert_eq!(turns(&events).len(), 2);
+        }
+
+        /// Each turn's `(stop reason, failure)`.
+        fn ends(events: &[AgentEvent]) -> Vec<(StopReason, Option<Failure>)> {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    AgentEvent::TurnCompleted {
+                        stop_reason,
+                        failure,
+                        ..
+                    } => Some((*stop_reason, failure.clone())),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// The records Gemini CLI 0.60.0 keeps for a cancelled request and an
+        /// API failure end their turns `cancelled` and `error`, and make no
+        /// item; a failure the agent replied after, and any other notice, do
+        /// not end a turn.
+        #[test]
+        fn a_cancel_and_a_failure_end_their_turns() {
+            let (_dir, parser) = parser_with(
+                "session-2026-09-09T07-00-ends.jsonl",
+                r#"{"sessionId":"ses-end","projectHash":"abc","startTime":"2026-09-09T07:00:00.000Z","lastUpdated":"2026-09-09T07:00:00.000Z"}
+{"id":"u1","timestamp":"2026-09-09T07:00:01.000Z","type":"user","content":[{"text":"first"}]}
+{"id":"a1","timestamp":"2026-09-09T07:00:02.000Z","type":"gemini","content":"partial"}
+{"id":"i1","timestamp":"2026-09-09T07:00:03.000Z","type":"info","content":"Request cancelled."}
+{"id":"u2","timestamp":"2026-09-09T07:00:04.000Z","type":"user","content":[{"text":"second"}]}
+{"id":"e2","timestamp":"2026-09-09T07:00:05.000Z","type":"error","content":"[API Error: quota exceeded]"}
+{"id":"u3","timestamp":"2026-09-09T07:00:06.000Z","type":"user","content":[{"text":"third"}]}
+{"id":"e3","timestamp":"2026-09-09T07:00:07.000Z","type":"error","content":"[API Error: overloaded]"}
+{"id":"a3","timestamp":"2026-09-09T07:00:08.000Z","type":"gemini","content":"recovered"}
+{"id":"u4","timestamp":"2026-09-09T07:00:09.000Z","type":"user","content":[{"text":"fourth"}]}
+{"id":"a4","timestamp":"2026-09-09T07:00:10.000Z","type":"gemini","content":"fine"}
+{"id":"i4","timestamp":"2026-09-09T07:00:11.000Z","type":"info","content":"Chat history compressed."}
+{"id":"u5","timestamp":"2026-09-09T07:00:12.000Z","type":"user","content":[{"text":"fifth"}]}
+{"id":"i5","timestamp":"2026-09-09T07:00:13.000Z","type":"info","content":"User cancelled the request."}
+"#,
+            );
+            let events = parser.read_events("ses-end", SEG).expect("read_events");
+            assert_eq!(
+                refs(&events, "ses-end"),
+                ["m:u1:0", "m:a1:0", "m:u2:0", "m:u3:0", "m:a3:0", "m:u4:0", "m:a4:0", "m:u5:0"]
+            );
+            assert_eq!(turns(&events).len(), 5);
+            assert_eq!(
+                ends(&events),
+                [
+                    (StopReason::Cancelled, None),
+                    (
+                        StopReason::Error,
+                        Some(Failure::new(FailureClass::Other, "[API Error: quota exceeded]")),
+                    ),
+                    (StopReason::EndTurn, None),
+                    (StopReason::EndTurn, None),
+                    (StopReason::Cancelled, None),
+                ]
+            );
+        }
+
+        /// An `error` a local command records (`/model set` without a model,
+        /// with no prompt record of its own) after a turn that went well
+        /// leaves that turn `end_turn`, and makes no item.
+        #[test]
+        fn a_local_command_error_fails_no_turn() {
+            let (_dir, parser) = parser_with(
+                "session-2026-09-09T08-00-local.jsonl",
+                r#"{"sessionId":"ses-local","projectHash":"abc","startTime":"2026-09-09T08:00:00.000Z","lastUpdated":"2026-09-09T08:00:00.000Z"}
+{"id":"u1","timestamp":"2026-09-09T08:00:01.000Z","type":"user","content":[{"text":"hi"}]}
+{"id":"a1","timestamp":"2026-09-09T08:00:02.000Z","type":"gemini","content":"hello"}
+{"id":"e1","timestamp":"2026-09-09T08:00:03.000Z","type":"error","content":"Usage: /model set <model-name> [--persist]"}
+"#,
+            );
+            let events = parser.read_events("ses-local", SEG).expect("read_events");
+            assert_eq!(refs(&events, "ses-local"), ["m:u1:0", "m:a1:0"]);
+            assert_eq!(ends(&events), [(StopReason::EndTurn, None)]);
+        }
+
+        /// The `<session_context>` record Gemini opens a session with is no
+        /// prompt: it makes no item and no turn of its own. The detail still
+        /// shows it as before.
+        #[test]
+        fn the_session_context_bootstrap_opens_no_turn() {
+            let (_dir, parser) = parser_with(
+                "session-2026-03-02T04-30-bootstrap.json",
+                r#"{
+  "sessionId": "ses-boot",
+  "projectHash": "abc",
+  "startTime": "2026-03-02T04:30:00.000Z",
+  "lastUpdated": "2026-03-02T04:31:00.000Z",
+  "messages": [
+    {"id": "u0", "timestamp": "2026-03-02T04:30:20.796Z", "type": "user", "content": [{"text": "<session_context>\nThis is the Gemini CLI. Setting up context.\n</session_context>"}]},
+    {"id": "u1", "timestamp": "2026-03-02T04:30:21.000Z", "type": "user", "content": [{"text": "the real first prompt"}]},
+    {"id": "a1", "timestamp": "2026-03-02T04:30:25.000Z", "type": "gemini", "content": "hello"}
+  ]
+}"#,
+            );
+            let events = parser.read_events("ses-boot", SEG).expect("read_events");
+            assert_eq!(refs(&events, "ses-boot"), ["m:u1:0", "m:a1:0"]);
+            assert_eq!(turns(&events), [("t0".to_string(), StopReason::EndTurn)]);
+
+            let detail = parser.get_conversation("ses-boot").expect("detail");
+            let texts = super::message_texts(&detail);
+            assert!(
+                texts[0].starts_with("<session_context>"),
+                "the detail keeps the bootstrap: {texts:?}"
+            );
+        }
     }
 }

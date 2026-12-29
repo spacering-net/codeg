@@ -1,14 +1,12 @@
 //! Gemini CLI's Code Assist quota: `loadCodeAssist` names the user's Code
 //! Assist project, `retrieveUserQuota` reports each model's bucket for it
-//! (orca `providers/gemini/gemini-usage-fetcher.ts` and
-//! `gemini-oauth-sources.ts`; the CLI itself, 0.60.0, in
-//! `core/src/code_assist/server.ts` and `config/config.ts`
-//! `refreshUserQuota`), with the Google sign-in Gemini CLI stored in
-//! `<GEMINI_CLI_HOME|~>/.gemini/oauth_creds.json`.
+//! (the CLI itself, 0.60.0, in `core/src/code_assist/server.ts` and
+//! `config/config.ts` `refreshUserQuota`), with the Google sign-in Gemini CLI
+//! stored in `<GEMINI_CLI_HOME|~>/.gemini/oauth_creds.json`.
 //!
-//! The token is never refreshed here (orca refreshes it with the CLI's OAuth
-//! client; codeg does not): it lasts an hour, and an expired one is reported
-//! as such until Gemini CLI runs again and renews it.
+//! The token is never refreshed here with the CLI's OAuth client: it lasts an
+//! hour, and an expired one is reported as such until Gemini CLI runs again
+//! and renews it.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,7 +21,9 @@ use crate::usage_limits::model::{
 };
 use crate::usage_limits::ownership::EffectiveEnv;
 
-use super::{clamp_percent, digest, number, report_id, time, Attempt, Failure, Fetched};
+use super::{
+    clamp_percent, digest, jwt_claims, number, report_id, time, Attempt, Failure, Fetched,
+};
 
 const LOAD_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
 const QUOTA_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
@@ -34,7 +34,6 @@ const DEFAULT_ENDPOINT: &str = "https://cloudcode-pa.googleapis.com";
 /// When set to `true` the CLI keeps its sign-in in encrypted storage instead
 /// of `oauth_creds.json` (`mcp/token-storage/index.ts`, `oauth2.ts`).
 const ENCRYPTED_STORAGE_ENV: &str = "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE";
-/// orca `API_TIMEOUT_MS`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Where one Gemini CLI sign-in lives.
@@ -83,7 +82,7 @@ impl GeminiLocation {
 /// `security.auth.selectedType` of the user settings (JSON with comments,
 /// read with the same lenient parser as OpenCode's config). `Err` when the
 /// text cannot be read as settings.
-fn selected_auth_type(settings: &str) -> Result<Option<String>, ()> {
+pub(crate) fn selected_auth_type(settings: &str) -> Result<Option<String>, ()> {
     let value = crate::acp::opencode_config::parse(settings).map_err(|_| ())?;
     if !value.is_object() {
         return Err(());
@@ -157,8 +156,7 @@ impl std::fmt::Debug for GeminiCredentials {
 }
 
 /// `oauth_creds.json` as google-auth-library writes it: `access_token`,
-/// `refresh_token`, `expiry_date` in milliseconds, maybe `id_token` (orca
-/// `GeminiCredentialsSchema`).
+/// `refresh_token`, `expiry_date` in milliseconds, maybe `id_token`.
 pub fn parse_credentials(raw: &str) -> Option<GeminiCredentials> {
     let value: Value = serde_json::from_str(raw.trim()).ok()?;
     let text = |key: &str| {
@@ -180,16 +178,7 @@ pub fn parse_credentials(raw: &str) -> Option<GeminiCredentials> {
 /// `sub` and `email` of the ID token. Read locally, never verified — they
 /// only key and label the figures.
 fn id_token_claims(token: &str) -> (Option<String>, Option<String>) {
-    use base64::Engine;
-    let Some(payload) = token.split('.').nth(1) else {
-        return (None, None);
-    };
-    let Ok(bytes) =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('='))
-    else {
-        return (None, None);
-    };
-    let Ok(claims) = serde_json::from_slice::<Value>(&bytes) else {
+    let Some(claims) = jwt_claims(token) else {
         return (None, None);
     };
     let text = |key: &str| {
@@ -349,7 +338,6 @@ async fn read_quota(
     })
 }
 
-/// The body orca sends (`gemini-oauth-sources.ts:156`).
 fn load_request() -> Value {
     json!({ "metadata": { "ideType": "GEMINI_CLI", "pluginType": "GEMINI" } })
 }
@@ -389,8 +377,7 @@ async fn post(url: &str, body: Value, token: &str, now: DateTime<Utc>) -> Result
         .map_err(|_| Failure::failed("the quota endpoint did not answer JSON"))
 }
 
-/// `cloudaicompanionProject` of a `loadCodeAssist` answer (orca
-/// `loadProjectId`).
+/// `cloudaicompanionProject` of a `loadCodeAssist` answer.
 pub fn project_of(load: &Value) -> Option<String> {
     load.get("cloudaicompanionProject")
         .and_then(Value::as_str)
@@ -413,10 +400,9 @@ pub fn tier_label(load: &Value) -> Option<String> {
 }
 
 /// One window per model from a `retrieveUserQuota` answer (`buckets[]` of
-/// `{modelId, remainingFraction, resetTime}`; orca `parseQuotaResponse`
-/// also takes a bare array). A bucket without a model or a fraction is
-/// skipped, as the CLI skips it; a model reported twice keeps its most used
-/// bucket.
+/// `{modelId, remainingFraction, resetTime}`, or a bare array). A bucket
+/// without a model or a fraction is skipped, as the CLI skips it; a model
+/// reported twice keeps its most used bucket.
 pub fn parse_quota(body: &Value) -> UsageFigures {
     let buckets = match body {
         Value::Array(items) => items.as_slice(),
@@ -585,7 +571,6 @@ mod tests {
 
     #[test]
     fn credentials_parse_and_the_account_outlives_a_refresh() {
-        // Shape of orca gemini-oauth-sources.test.ts 6-12.
         let id_token = jwt(json!({"sub": "1234", "email": "a@example.com"}));
         let raw = |access: &str| {
             json!({
@@ -644,8 +629,7 @@ mod tests {
 
     #[test]
     fn buckets_become_one_window_per_model() {
-        // Buckets of gemini-cli config.test.ts 3161-3240 with reset times;
-        // field shape of orca `QuotaBucketSchema`.
+        // Buckets of gemini-cli config.test.ts 3161-3240 with reset times.
         let body: Value = serde_json::from_str(include_str!("fixtures/gemini_quota.json")).unwrap();
         let figures = parse_quota(&body);
         let ids: Vec<&str> = figures.windows.iter().map(|w| w.id.as_str()).collect();

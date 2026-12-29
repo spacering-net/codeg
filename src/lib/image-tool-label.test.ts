@@ -6,8 +6,34 @@ import {
   isImageGenerationTitle,
   pathFromToolInput,
 } from "./image-tool-label"
-import { adaptMessageTurn } from "@/lib/adapters/ai-elements-adapter"
-import { buildStreamingTurnsFromLiveMessage } from "@/stores/conversation-runtime-store"
+import { adaptLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
+import {
+  adaptTimelineTurn,
+  type AdaptContext,
+  type AdaptedMessage,
+} from "@/lib/adapters/ai-elements-adapter"
+import type { Item } from "@/lib/agent-contract"
+
+const TEXT: AdaptContext["text"] = {
+  attachedResources: "Attached resources",
+  toolCallFailed: "Tool failed",
+  pageHandoffName: () => "",
+}
+
+/** What the live transcript renders for `item`, a settled call of a running
+ *  turn. */
+function adaptLive(item: Item): AdaptedMessage["content"] {
+  const [message] = adaptTimelineTurn(
+    {
+      key: "t-1",
+      turn: { turn_id: "t-1", attempt: 1 },
+      items: [item],
+      live: true,
+    },
+    { text: TEXT }
+  )
+  return message?.content ?? []
+}
 
 describe("isImageGenerationTitle", () => {
   it("matches the hardcoded codex-acp title only", () => {
@@ -125,42 +151,30 @@ describe("imageCardLabel", () => {
 describe("image card heading — live/historical parity", () => {
   const FILE = "/Users/x/shots/page-capture.png"
 
-  /** The heading the live ACP stream puts on the card. */
+  /** The heading the live transcript puts on the card. */
   function liveLabel(): string | null | undefined {
-    const { turns } = buildStreamingTurnsFromLiveMessage(1, {
-      id: "lm-read-img",
-      role: "assistant",
-      startedAt: 0,
-      content: [
-        {
-          type: "tool_call",
-          info: {
-            tool_call_id: "toolu_1",
-            // claude-agent-acp's own human title for a Read.
-            title: `Read file '${FILE}'`,
-            kind: "read",
-            status: "completed",
-            content: null,
-            raw_input: JSON.stringify({ file_path: FILE }),
-            raw_output_chunks: [],
-            raw_output_total_bytes: 0,
-            locations: null,
-            meta: null,
-            images: [{ data: "QUJD", mime_type: "image/png" }],
-          },
-        },
-      ],
+    const [part] = adaptLive({
+      id: "toolu_1",
+      turn_id: "t-1",
+      status: "completed",
+      type: "tool_call",
+      name: "Read",
+      canonical: "read",
+      // claude-agent-acp's own human title for a Read.
+      title: `Read file '${FILE}'`,
+      kind: "read",
+      input: { file_path: FILE },
+      images: [{ data: "QUJD", mime_type: "image/png" }],
     })
-    const block = turns[0]?.blocks[0]
-    if (block?.type !== "image_generation") {
-      throw new Error("expected an image_generation block")
+    if (part?.type !== "generated-image") {
+      throw new Error("expected a generated-image part")
     }
-    return block.label
+    return part.label
   }
 
   /** The heading the same call gets after the conversation is reloaded. */
   function historicalLabel(): string | null | undefined {
-    const adapted = adaptMessageTurn(
+    const adapted = adaptLegacyTurn(
       {
         id: "read-img",
         role: "assistant",
@@ -251,37 +265,26 @@ describe("image card text — live/historical parity", () => {
   ]
 
   it("shows the tool's text once, as output, before and after a reload", () => {
-    const { turns } = buildStreamingTurnsFromLiveMessage(1, {
-      id: "lm-figma",
-      role: "assistant",
-      startedAt: 0,
-      content: [
-        {
-          type: "tool_call",
-          info: {
-            tool_call_id: "toolu_1",
-            title: TOOL,
-            kind: "other",
-            status: "completed",
-            content: CODE,
-            raw_input: "{}",
-            raw_output_chunks: [],
-            raw_output_total_bytes: 0,
-            locations: null,
-            meta: null,
-            images: IMAGES,
-          },
-        },
-      ],
-    })
-    const live = turns[0].blocks.map((block) => {
-      if (block.type !== "image_generation") {
-        throw new Error("expected an image_generation block")
+    const live = adaptLive({
+      id: "toolu_1",
+      turn_id: "t-1",
+      status: "completed",
+      type: "tool_call",
+      name: TOOL,
+      canonical: "mcp",
+      title: TOOL,
+      kind: "other",
+      input: {},
+      output: CODE,
+      images: IMAGES,
+    }).map((part) => {
+      if (part.type !== "generated-image") {
+        throw new Error("expected a generated-image part")
       }
-      return [block.revised_prompt, block.output_text]
+      return [part.revisedPrompt, part.outputText]
     })
 
-    const adapted = adaptMessageTurn(
+    const adapted = adaptLegacyTurn(
       {
         id: "figma",
         role: "assistant",
@@ -330,7 +333,7 @@ describe("image card text — live/historical parity", () => {
     const preview = JSON.stringify([
       { data, mimeType: "image/png", type: "image" },
     ]).slice(0, 300)
-    const adapted = adaptMessageTurn(
+    const adapted = adaptLegacyTurn(
       {
         id: "shot",
         role: "assistant",

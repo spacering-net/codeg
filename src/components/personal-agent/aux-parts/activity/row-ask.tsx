@@ -29,7 +29,7 @@ import {
   personalAgentRespondPermission,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
-import { parsePermissionToolCall } from "@/lib/permission-request"
+import { toolCallSummary } from "@/lib/permission-request"
 import type { PlanApprovalAnswer, QuestionAnswer, RowAsk } from "@/lib/types"
 import { refreshActivity } from "@/stores/personal-agent-activity-store"
 import {
@@ -221,10 +221,10 @@ export function useRowAsk(
       const main = options.find((o) => o.kind.startsWith("allow"))
       // What it asks to do, from the request itself: the row's own words
       // may be its work's title.
-      const parsed = parsePermissionToolCall(ask.tool_call)
+      const parsed = toolCallSummary(ask.tool_call)
       // Its words over its command — not when they are just that command
       // again (a shell call's title often is).
-      const said = parsed.description ?? parsed.title
+      const said = parsed.title
       const what =
         said && parsed.command && bare(said) === bare(parsed.command)
           ? null

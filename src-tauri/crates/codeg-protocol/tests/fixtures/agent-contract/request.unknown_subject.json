@@ -1,0 +1,8 @@
+{
+  "request_id": "future:2",
+  "response_route": "live",
+  "type": "approval",
+  "subject": "network_egress",
+  "title": "Allow network access?",
+  "options": [{ "option_id": "yes", "label": "Allow" }]
+}

@@ -1,0 +1,30 @@
+{
+ "version": 1,
+ "providers": {
+  "codeg-8": {
+   "provider": {
+    "name": "My Provider",
+    "baseUrl": "https://gateway.invalid/v1",
+    "defaultModelId": "fake-8",
+    "protocol": "anthropic",
+    "client": "anthropic",
+    "capabilities": [
+     "tools",
+     "reasoning"
+    ]
+   },
+   "models": {
+    "fake-8": {
+     "id": "fake-8",
+     "name": "Fake-8",
+     "contextWindow": 123000,
+     "capabilities": [
+      "streaming",
+      "tools",
+      "images"
+     ]
+    }
+   }
+  }
+ }
+}

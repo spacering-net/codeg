@@ -19,7 +19,7 @@ use codeg_protocol::cli_run::output_schema::check_shape;
 use codeg_protocol::cli_run::service::MAX_PROMPT_BYTES;
 use codeg_protocol::cli_run::wire::{
     capability, CancelReason, ErrorInfo, EventBody, EventsRequest, EventsResponse, PromptBlock,
-    ReserveResponse, RunEvent, StartRequest, StartResponse, Subtype,
+    ReserveResponse, RunEvent, StartRequest, StartResponse, Subtype, WAITING_FOR_CONNECTION,
 };
 use codeg_protocol::cli_run::policy::PermissionPolicy;
 
@@ -35,6 +35,8 @@ const POLL_TIMEOUT: Duration = Duration::from_secs(35);
 /// How long the launch may take: spawning the agent, its first selectors,
 /// confirming the explicit selections.
 const START_TIMEOUT: Duration = Duration::from_secs(300);
+/// How often a run that waits for a connection is asked about.
+const WAITING_LOOK: Duration = Duration::from_secs(3);
 /// After a cancel: how long to wait for the run's result.
 const SETTLE_WAIT: Duration = Duration::from_secs(10);
 /// How long the runtime may stay unreachable mid-run before giving up.
@@ -262,6 +264,7 @@ pub(super) fn start_request(
         open: args.open,
         worktree,
         output_schema: prepared.output_schema.clone(),
+        waits: true,
     }
 }
 
@@ -329,7 +332,7 @@ async fn drive_loop(
     // Given up on (a signal, the deadline), the start's answer is no longer
     // waited for; the runtime carries the launch on and the cancel stops it.
     let started: Option<StartResponse> = tokio::select! {
-        started = start_with_retry(conn, &request, deadline) => Some(started?),
+        started = start_with_retry(conn, out, &request, deadline) => Some(started?),
         code = interrupts.recv() => {
             signal_code = Some(code);
             *cancelling = Some(spawn_cancel(conn, &run_id, CancelReason::Interrupt));
@@ -430,10 +433,12 @@ async fn drive_loop(
 
 async fn start_with_retry(
     conn: &Connection,
+    out: &Output,
     request: &StartRequest,
     deadline: Option<Instant>,
 ) -> Result<StartResponse, Failure> {
     let mut attempt = 0;
+    let mut told = None;
     loop {
         attempt += 1;
         let timeout = match deadline {
@@ -452,6 +457,15 @@ async fn start_with_retry(
             // the same run id gets the same run back.
             Err(f) if is_transient(&f) && attempt < 5 => {
                 tokio::time::sleep(Duration::from_millis(300 * attempt)).await;
+            }
+            // The run is there, and starts once a connection is back.
+            Err(f) if f.code == WAITING_FOR_CONNECTION => {
+                attempt = 0;
+                if told.as_ref() != Some(&f.message) {
+                    out.note(&format!("codeg-cli: {} Waiting for it.", f.message));
+                    told = Some(f.message);
+                }
+                tokio::time::sleep(WAITING_LOOK).await;
             }
             Err(f) => return Err(f),
         }

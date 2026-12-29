@@ -1,0 +1,4 @@
+thread-A {"thread": "01a29861-f8ff-7892-add6-43bc800c57fd", "status": "completed", "shell": ["CALLER=thread-A\n"], "mcp": [{"content": [{"type": "text", "text": "{\"CODEG_CLI_CALLER\": \"thread-A\", \"pid\": 60627}"}], "structuredContent": null, "_meta": null}]}
+thread-B {"thread": "01a29861-f97a-79f3-8bc6-835e7e307c85", "status": "completed", "shell": ["CALLER=thread-B\n"], "mcp": [{"content": [{"type": "text", "text": "{\"CODEG_CLI_CALLER\": \"thread-B\", \"pid\": 60646}"}], "structuredContent": null, "_meta": null}]}
+mcp server processes: [(60627, 'thread-A'), (60646, 'thread-B')]
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-34-47-01a29861-f8ff-7892-add6-43bc800c57fd.jsonl', 'sessions/2026/12/21/rollout-2026-12-21T19-34-47-01a29861-f97a-79f3-8bc6-835e7e307c85.jsonl']

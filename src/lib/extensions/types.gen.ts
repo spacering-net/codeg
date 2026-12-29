@@ -573,6 +573,110 @@ export type McpAgents = "all" | string[]
  */
 export type ContributionId11 = string
 /**
+ * One background.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorPaint".
+ */
+export type ThemeDecorPaint =
+  | ThemeDecorLinear
+  | {
+      type: "radial"
+      /**
+       * The center, in percent of the box.
+       *
+       * @minItems 2
+       * @maxItems 2
+       */
+      at: [number, number]
+      /**
+       * The radii, in percent of the box.
+       *
+       * @minItems 2
+       * @maxItems 2
+       */
+      size: [number, number]
+      stops: ThemeDecorStops
+    }
+  | {
+      type: "art"
+      /**
+       * A drawing of `art`.
+       */
+      art: string
+      /**
+       * Where it sits, in percent: [100, 0] is the top right corner.
+       *
+       * @minItems 2
+       * @maxItems 2
+       */
+      at: [number, number]
+      /**
+       * Width and height in pixels at 100% zoom; at most 320 outside a scene.
+       *
+       * @minItems 2
+       * @maxItems 2
+       */
+      size: [number, number]
+      color?: ThemeDecorColor1
+      /**
+       * Repeated in this direction.
+       */
+      repeat?: "x" | "y" | "both"
+      /**
+       * Mirrored: `x` swaps left and right.
+       */
+      flip?: "x" | "y" | "both"
+    }
+/**
+ * A color: #rgb, #rrggbb, #rrggbbaa, or a complete rgb(), hsl() or oklch() of numbers, like rgb(20 40 80 / 50%), hsl(210 40% 50%), oklch(0.6 0.1 240 / 0.5).
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorColor".
+ */
+export type ThemeDecorColor = string
+/**
+ * 2 to 8.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorStops".
+ */
+export type ThemeDecorStops = {
+  color: ThemeDecorColor
+  /**
+   * Its place, in percent.
+   */
+  at: number
+}[]
+/**
+ * A color: #rgb, #rrggbb, #rrggbbaa, or a complete rgb(), hsl() or oklch() of numbers, like rgb(20 40 80 / 50%), hsl(210 40% 50%), oklch(0.6 0.1 240 / 0.5).
+ */
+export type ThemeDecorColor1 = string
+/**
+ * A color: #rgb, #rrggbb, #rrggbbaa, or a complete rgb(), hsl() or oklch() of numbers, like rgb(20 40 80 / 50%), hsl(210 40% 50%), oklch(0.6 0.1 240 / 0.5).
+ */
+export type ThemeDecorColor2 = string
+/**
+ * A color: #rgb, #rrggbb, #rrggbbaa, or a complete rgb(), hsl() or oklch() of numbers, like rgb(20 40 80 / 50%), hsl(210 40% 50%), oklch(0.6 0.1 240 / 0.5).
+ */
+export type ThemeDecorColor3 = string
+/**
+ * A color: #rgb, #rrggbb, #rrggbbaa, or a complete rgb(), hsl() or oklch() of numbers, like rgb(20 40 80 / 50%), hsl(210 40% 50%), oklch(0.6 0.1 240 / 0.5).
+ */
+export type ThemeDecorColor4 = string
+/**
+ * A color: #rgb, #rrggbb, #rrggbbaa, or a complete rgb(), hsl() or oklch() of numbers, like rgb(20 40 80 / 50%), hsl(210 40% 50%), oklch(0.6 0.1 240 / 0.5).
+ */
+export type ThemeDecorColor5 = string
+/**
+ * A color: #rgb, #rrggbb, #rrggbbaa, or a complete rgb(), hsl() or oklch() of numbers, like rgb(20 40 80 / 50%), hsl(210 40% 50%), oklch(0.6 0.1 240 / 0.5).
+ */
+export type ThemeDecorColor6 = string
+/**
+ * A color: #rgb, #rrggbb, #rrggbbaa, or a complete rgb(), hsl() or oklch() of numbers, like rgb(20 40 80 / 50%), hsl(210 40% 50%), oklch(0.6 0.1 240 / 0.5).
+ */
+export type ThemeDecorColor7 = string
+/**
  * Id of a contribution, unique within its kind in this manifest.
  */
 export type ContributionId12 = string
@@ -4795,7 +4899,7 @@ export interface McpServerContribution {
   agents?: McpAgents
 }
 /**
- * An interface theme: token values for light mode, dark mode, or both.
+ * An interface theme: token values for light mode, dark mode, or both, and optionally a decor.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
  * via the `definition` "ThemeContribution".
@@ -4805,6 +4909,10 @@ export interface ThemeContribution {
   title: LocalizedText10
   light?: ThemeTokens
   dark?: ThemeTokens1
+  /**
+   * Drawings, a scene behind the workspace and component looks, beyond the colors.
+   */
+  decor?: ThemeDecor | null
 }
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
@@ -4823,6 +4931,863 @@ export interface ThemeTokens {
  */
 export interface ThemeTokens1 {
   [k: string]: string
+}
+/**
+ * What a theme adds to its colors: drawings, a scene behind the workspace and a look for each kind of component. Codeg makes the CSS from it, so it holds only numbers, color literals and path data. At most 384 KiB with its drawings. A field or a part this Codeg does not know is left out, with a warning; anything it knows has to be right, or the decor is refused.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecor".
+ */
+export interface ThemeDecor {
+  /**
+   * Drawings by name: the package file each is in (theme-drawing.schema.json). For the paint, the particles, the cap and the new conversation page.
+   */
+  art?: {
+    /**
+     * A path in the package, like drawings/snow.json.
+     */
+    [k: string]: string
+  }
+  light?: ThemeDecorMode
+  dark?: ThemeDecorMode1
+}
+/**
+ * In light mode.
+ */
+export interface ThemeDecorMode {
+  scene?: ThemeDecorScene
+  welcome?: ThemeDecorWelcome
+  /**
+   * Looks by part of the interface.
+   */
+  parts?: {
+    /**
+     * The desktop workspace's islands.
+     */
+    island?: {
+      /**
+       * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+       */
+      paint?: ThemeDecorPaint[]
+      /**
+       * Shadows and glows. The focus ring stays on top of them. At most 5.
+       */
+      shadow?: ThemeDecorShadow[]
+      hover?: ThemeDecorLook
+      active?: ThemeDecorLook1
+      edge?: ThemeDecorEdge
+      cap?: ThemeDecorCap
+    }
+    tab?: ThemeDecorPartStyle
+    /**
+     * The message input. `active`: focused.
+     */
+    composer?: {
+      /**
+       * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+       */
+      paint?: ThemeDecorPaint[]
+      /**
+       * Shadows and glows. The focus ring stays on top of them. At most 5.
+       */
+      shadow?: ThemeDecorShadow[]
+      hover?: ThemeDecorLook4
+      active?: ThemeDecorLook5
+      edge?: ThemeDecorEdge1
+      cap?: ThemeDecorCap1
+    }
+    notice?: ThemeDecorPartStyle1
+    message?: ThemeDecorPartStyle2
+    buttonPrimary?: ThemeDecorPartStyle3
+    button?: ThemeDecorPartStyle4
+    field?: ThemeDecorPartStyle5
+    menu?: ThemeDecorPartStyle6
+    menuItem?: ThemeDecorPartStyle7
+    dialog?: ThemeDecorPartStyle8
+    toggle?: ThemeDecorPartStyle9
+    tabs?: ThemeDecorPartStyle10
+    row?: ThemeDecorPartStyle11
+    card?: ThemeDecorPartStyle12
+    toast?: ThemeDecorPartStyle13
+    tooltip?: ThemeDecorPartStyle14
+    scrollbar?: ThemeDecorPartStyle15
+    progress?: ThemeDecorPartStyle16
+  }
+}
+/**
+ * Behind the desktop workspace's islands and the settings. A background image of the user's own takes its place.
+ */
+export interface ThemeDecorScene {
+  /**
+   * Bottom to top, on the canvas color. At most 10.
+   */
+  layers: ThemeDecorSceneLayer[]
+  /**
+   * Over the layers. At most 4.
+   */
+  particles?: ThemeDecorParticles[]
+  /**
+   * How much of the island color covers the scene. Default 0.8.
+   */
+  islandOpacity?: number
+}
+/**
+ * One layer of a scene.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorSceneLayer".
+ */
+export interface ThemeDecorSceneLayer {
+  /**
+   * The first is on top. 1 to 8.
+   */
+  paint: ThemeDecorPaint[]
+  opacity?: number
+  /**
+   * `sway` drifts sideways, `glow` brightens and dims. None where less motion is asked for.
+   */
+  motion?: "sway" | "glow"
+  /**
+   * Seconds for one way of the motion. Default 24.
+   */
+  period?: number
+}
+/**
+ * A linear gradient.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorLinear".
+ */
+export interface ThemeDecorLinear {
+  type: "linear"
+  /**
+   * Degrees; 0 points up, 90 to the right.
+   */
+  angle: number
+  stops: ThemeDecorStops
+}
+/**
+ * Falling particles. They stand still where less motion is asked for, and stop while the window is hidden.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorParticles".
+ */
+export interface ThemeDecorParticles {
+  /**
+   * Drawings to pick from. 1 to 8.
+   */
+  art: string[]
+  color?: ThemeDecorColor2
+  /**
+   * In a window of 1600 × 1000 pixels; scaled with its area. At most 160 in all groups together.
+   */
+  count: number
+  /**
+   * Smallest and largest, in pixels.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  size: [number, number]
+  /**
+   * Slowest and fastest, in pixels a second; the larger fall faster.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  speed: [number, number]
+  /**
+   * How far they swing to each side, in pixels.
+   */
+  sway?: number
+  /**
+   * Fastest turn, in degrees a second.
+   */
+  spin?: number
+  /**
+   * Faintest and strongest.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  opacity: [number, number]
+}
+/**
+ * Experimental: its fields may change in any release. The page of a new conversation; shown where the scene is.
+ */
+export interface ThemeDecorWelcome {
+  /**
+   * Over the whole page; the first is on top. At most 8.
+   */
+  sky?: ThemeDecorPaint[]
+  /**
+   * Farthest first. At most 10.
+   */
+  backdrop?: ThemeDecorBackdrop[]
+  pile?: ThemeDecorPile
+  /**
+   * What falls on the page. At most 4.
+   */
+  particles?: ThemeDecorParticles[]
+  figure?: ThemeDecorFigure
+}
+/**
+ * A drawing along the bottom of the new conversation page: at least as wide as the page, its middle in the middle.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorBackdrop".
+ */
+export interface ThemeDecorBackdrop {
+  /**
+   * A drawing of `art`.
+   */
+  art: string
+  color?: ThemeDecorColor3
+  /**
+   * In pixels, on a page of 1160 × 800; scaled with the page.
+   */
+  height: number
+  /**
+   * How far above the page's lower edge it stands.
+   */
+  bottom?: number
+  opacity?: number
+}
+/**
+ * What falls stays where it lands, up to these heights.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorPile".
+ */
+export interface ThemeDecorPile {
+  color: ThemeDecorColor
+  shade: ThemeDecorColor4
+  light?: ThemeDecorColor5
+  /**
+   * How high the ground lies at first and in the end, in pixels.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  ground: [number, number]
+  /**
+   * The most on the edge of something, in pixels.
+   */
+  ledge: number
+  /**
+   * The most on the letters of the title, in pixels.
+   */
+  text: number
+  /**
+   * How long until nothing more stays.
+   */
+  seconds: number
+}
+/**
+ * Something put together part by part, standing on the ground.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorFigure".
+ */
+export interface ThemeDecorFigure {
+  /**
+   * Width and height, in pixels.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  size: [number, number]
+  /**
+   * Where it would like to stand, in percent of the page's width. It makes way for what is on the page, and stays away where there is no room.
+   */
+  at: number
+  /**
+   * Drawn in order. 1 to 32.
+   */
+  parts: ThemeDecorFigurePart[]
+}
+/**
+ * One part of the figure.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorFigurePart".
+ */
+export interface ThemeDecorFigurePart {
+  /**
+   * A drawing of `art`.
+   */
+  art: string
+  /**
+   * Left, top, width and height in the figure's own pixels.
+   *
+   * @minItems 4
+   * @maxItems 4
+   */
+  box: [number, number, number, number]
+  /**
+   * When it comes, in seconds on the page. Default 0.
+   */
+  after?: number
+  /**
+   * `roll` comes along the ground from the side, growing, and hops into place; `drop` falls into place; `grow` grows where it is. Default `fade`.
+   */
+  enter?: "roll" | "drop" | "grow" | "fade"
+  /**
+   * How long that takes. Default 0.6.
+   */
+  seconds?: number
+  /**
+   * With `roll`: a drawing on top that turns with it and then fades.
+   */
+  marks?: string
+  /**
+   * What it does now and then once it is there.
+   */
+  idle?: "blink" | "puff" | "hop" | "swing"
+  /**
+   * How far it moves towards the pointer, in the figure's pixels.
+   */
+  follow?: number
+}
+/**
+ * A shadow, in pixels at 100% zoom.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorShadow".
+ */
+export interface ThemeDecorShadow {
+  color: ThemeDecorColor
+  x?: number
+  y?: number
+  blur?: number
+  spread?: number
+  /**
+   * Inside the part.
+   */
+  inset?: boolean
+}
+/**
+ * While the pointer is over it.
+ */
+export interface ThemeDecorLook {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+}
+/**
+ * In the state the part names; the last word over `hover`.
+ */
+export interface ThemeDecorLook1 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+}
+/**
+ * The outline.
+ */
+export interface ThemeDecorEdge {
+  color: ThemeDecorColor6
+  gradient?: ThemeDecorLinear1
+  /**
+   * Of the gradient outline, in pixels.
+   */
+  width?: number
+}
+/**
+ * A linear gradient.
+ */
+export interface ThemeDecorLinear1 {
+  type: "linear"
+  /**
+   * Degrees; 0 points up, 90 to the right.
+   */
+  angle: number
+  stops: ThemeDecorStops
+}
+/**
+ * Something lying on the top border, beside the selected tab and on top of it.
+ */
+export interface ThemeDecorCap {
+  /**
+   * A drawing of `art`.
+   */
+  art: string
+  color?: ThemeDecorColor7
+  /**
+   * Width and height of one repetition, in pixels at 100% zoom.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  size: [number, number]
+  /**
+   * How far it reaches down over the border, in pixels.
+   */
+  overlap?: number
+  /**
+   * A second row behind the first, so the two together don't look repeated.
+   */
+  behind?: {
+    /**
+     * A drawing of `art`.
+     */
+    art: string
+    /**
+     * Of one repetition, in pixels at 100% zoom; it is as high as a tile.
+     */
+    width: number
+  }
+  /**
+   * Both ends of the border: the drawing, and mirrored at the right.
+   */
+  end?: {
+    /**
+     * A drawing of `art`, for the left end.
+     */
+    art: string
+    /**
+     * In pixels at 100% zoom; it is as high as a tile.
+     */
+    width: number
+  }
+}
+/**
+ * The selected conversation or file tab.
+ */
+export interface ThemeDecorPartStyle {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * While the pointer is over it.
+ */
+export interface ThemeDecorLook2 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+}
+/**
+ * In the state the part names; the last word over `hover`.
+ */
+export interface ThemeDecorLook3 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+}
+/**
+ * While the pointer is over it.
+ */
+export interface ThemeDecorLook4 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+}
+/**
+ * In the state the part names; the last word over `hover`.
+ */
+export interface ThemeDecorLook5 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+}
+/**
+ * The outline.
+ */
+export interface ThemeDecorEdge1 {
+  color: ThemeDecorColor6
+  gradient?: ThemeDecorLinear1
+  /**
+   * Of the gradient outline, in pixels.
+   */
+  width?: number
+}
+/**
+ * Something lying on the top border.
+ */
+export interface ThemeDecorCap1 {
+  /**
+   * A drawing of `art`.
+   */
+  art: string
+  color?: ThemeDecorColor7
+  /**
+   * Width and height of one repetition, in pixels at 100% zoom.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  size: [number, number]
+  /**
+   * How far it reaches down over the border, in pixels.
+   */
+  overlap?: number
+  /**
+   * A second row behind the first, so the two together don't look repeated.
+   */
+  behind?: {
+    /**
+     * A drawing of `art`.
+     */
+    art: string
+    /**
+     * Of one repetition, in pixels at 100% zoom; it is as high as a tile.
+     */
+    width: number
+  }
+  /**
+   * Both ends of the border: the drawing, and mirrored at the right.
+   */
+  end?: {
+    /**
+     * A drawing of `art`, for the left end.
+     */
+    art: string
+    /**
+     * In pixels at 100% zoom; it is as high as a tile.
+     */
+    width: number
+  }
+}
+/**
+ * What is said or asked right above the message input.
+ */
+export interface ThemeDecorPartStyle1 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * The user's own messages.
+ */
+export interface ThemeDecorPartStyle2 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * The main button. `active`: pressed.
+ */
+export interface ThemeDecorPartStyle3 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * The outlined and secondary buttons. `active`: pressed.
+ */
+export interface ThemeDecorPartStyle4 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * Text fields and select triggers. `active`: focused.
+ */
+export interface ThemeDecorPartStyle5 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * Drop-downs, context menus, popovers and hover cards.
+ */
+export interface ThemeDecorPartStyle6 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * A row of a menu. `active`: the highlighted one.
+ */
+export interface ThemeDecorPartStyle7 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * Dialogs, and drawers on a phone.
+ */
+export interface ThemeDecorPartStyle8 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * Switches, checkboxes and radio buttons. `active`: on.
+ */
+export interface ThemeDecorPartStyle9 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * Segmented tabs. The part is the track; `active`: the selected tab.
+ */
+export interface ThemeDecorPartStyle10 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * The selected row of the sidebar.
+ */
+export interface ThemeDecorPartStyle11 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * Cards, and the sections of the settings.
+ */
+export interface ThemeDecorPartStyle12 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * The notifications in the corner of the window.
+ */
+export interface ThemeDecorPartStyle13 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * Tooltips.
+ */
+export interface ThemeDecorPartStyle14 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * Scrollbar thumbs.
+ */
+export interface ThemeDecorPartStyle15 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * The filled part of progress bars and sliders.
+ */
+export interface ThemeDecorPartStyle16 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * In dark mode.
+ */
+export interface ThemeDecorMode1 {
+  scene?: ThemeDecorScene
+  welcome?: ThemeDecorWelcome
+  /**
+   * Looks by part of the interface.
+   */
+  parts?: {
+    /**
+     * The desktop workspace's islands.
+     */
+    island?: {
+      /**
+       * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+       */
+      paint?: ThemeDecorPaint[]
+      /**
+       * Shadows and glows. The focus ring stays on top of them. At most 5.
+       */
+      shadow?: ThemeDecorShadow[]
+      hover?: ThemeDecorLook
+      active?: ThemeDecorLook1
+      edge?: ThemeDecorEdge
+      cap?: ThemeDecorCap
+    }
+    tab?: ThemeDecorPartStyle
+    /**
+     * The message input. `active`: focused.
+     */
+    composer?: {
+      /**
+       * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+       */
+      paint?: ThemeDecorPaint[]
+      /**
+       * Shadows and glows. The focus ring stays on top of them. At most 5.
+       */
+      shadow?: ThemeDecorShadow[]
+      hover?: ThemeDecorLook4
+      active?: ThemeDecorLook5
+      edge?: ThemeDecorEdge1
+      cap?: ThemeDecorCap1
+    }
+    notice?: ThemeDecorPartStyle1
+    message?: ThemeDecorPartStyle2
+    buttonPrimary?: ThemeDecorPartStyle3
+    button?: ThemeDecorPartStyle4
+    field?: ThemeDecorPartStyle5
+    menu?: ThemeDecorPartStyle6
+    menuItem?: ThemeDecorPartStyle7
+    dialog?: ThemeDecorPartStyle8
+    toggle?: ThemeDecorPartStyle9
+    tabs?: ThemeDecorPartStyle10
+    row?: ThemeDecorPartStyle11
+    card?: ThemeDecorPartStyle12
+    toast?: ThemeDecorPartStyle13
+    tooltip?: ThemeDecorPartStyle14
+    scrollbar?: ThemeDecorPartStyle15
+    progress?: ThemeDecorPartStyle16
+  }
 }
 /**
  * A terminal color scheme for light mode, dark mode, or both.
@@ -5374,6 +6339,13 @@ export interface ExtensionContributions {
    * Interface themes.
    */
   themes: ThemeContribution[]
+  /**
+   * Every drawing the themes' decors name: package path → what is in the
+   * file. Left out when there are none.
+   */
+  drawings?: {
+    [k: string]: unknown
+  }
   /**
    * Terminal color schemes.
    */
@@ -7811,6 +8783,11 @@ export interface TurnCompletedEvent {
    */
   stopReason: string
   /**
+   * What the turn failed on, when the agent said so: a turn that failed
+   * may end `end_turn` all the same.
+   */
+  failure?: string | null
+  /**
    * The turn's token usage, when Codeg could get it.
    */
   usage?: TokenUsage | null
@@ -8606,6 +9583,17 @@ export interface FrameTheme {
    * versions.
    */
   font?: FrameFont | null
+  /**
+   * The looks the chosen extension theme gives components (its `decor`),
+   * for the current mode: a style sheet (API 1.7). Put it in a `<style>`
+   * and set `data-theme-decor` on the document's root, which every rule
+   * is under (the SDK's `applyTheme` does both). Its selectors find the
+   * components of the SDK's UI kit, and what the panel itself marks with
+   * `data-decor-part`: `button`, `field`, `menu`, `menuItem`, `card` or
+   * `notice`. Images in it are `data:` URLs. Absent when the theme has
+   * none, and from older Codeg versions.
+   */
+  decor?: string | null
 }
 /**
  * One of Codeg's built-in interface fonts, for the panel to register.
@@ -8814,6 +9802,17 @@ export interface FrameTheme1 {
    * versions.
    */
   font?: FrameFont | null
+  /**
+   * The looks the chosen extension theme gives components (its `decor`),
+   * for the current mode: a style sheet (API 1.7). Put it in a `<style>`
+   * and set `data-theme-decor` on the document's root, which every rule
+   * is under (the SDK's `applyTheme` does both). Its selectors find the
+   * components of the SDK's UI kit, and what the panel itself marks with
+   * `data-decor-part`: `button`, `field`, `menu`, `menuItem`, `card` or
+   * `notice`. Images in it are `data:` URLs. Absent when the theme has
+   * none, and from older Codeg versions.
+   */
+  decor?: string | null
 }
 /**
  * Params of `conversations/get`.
@@ -10979,6 +11978,212 @@ export interface TerminalColors2 {
   [k: string]: string
 }
 /**
+ * A drawing repeated along the top border, over it: a whole number of times, stretched to fit.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorCap".
+ */
+export interface ThemeDecorCap2 {
+  /**
+   * A drawing of `art`.
+   */
+  art: string
+  color?: ThemeDecorColor7
+  /**
+   * Width and height of one repetition, in pixels at 100% zoom.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  size: [number, number]
+  /**
+   * How far it reaches down over the border, in pixels.
+   */
+  overlap?: number
+  /**
+   * A second row behind the first, so the two together don't look repeated.
+   */
+  behind?: {
+    /**
+     * A drawing of `art`.
+     */
+    art: string
+    /**
+     * Of one repetition, in pixels at 100% zoom; it is as high as a tile.
+     */
+    width: number
+  }
+  /**
+   * Both ends of the border: the drawing, and mirrored at the right.
+   */
+  end?: {
+    /**
+     * A drawing of `art`, for the left end.
+     */
+    art: string
+    /**
+     * In pixels at 100% zoom; it is as high as a tile.
+     */
+    width: number
+  }
+}
+/**
+ * An outline.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorEdge".
+ */
+export interface ThemeDecorEdge2 {
+  color: ThemeDecorColor6
+  gradient?: ThemeDecorLinear1
+  /**
+   * Of the gradient outline, in pixels.
+   */
+  width?: number
+}
+/**
+ * The look of a part in one state.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorLook".
+ */
+export interface ThemeDecorLook6 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+}
+/**
+ * The decor of light or of dark mode.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorMode".
+ */
+export interface ThemeDecorMode2 {
+  scene?: ThemeDecorScene
+  welcome?: ThemeDecorWelcome
+  /**
+   * Looks by part of the interface.
+   */
+  parts?: {
+    /**
+     * The desktop workspace's islands.
+     */
+    island?: {
+      /**
+       * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+       */
+      paint?: ThemeDecorPaint[]
+      /**
+       * Shadows and glows. The focus ring stays on top of them. At most 5.
+       */
+      shadow?: ThemeDecorShadow[]
+      hover?: ThemeDecorLook
+      active?: ThemeDecorLook1
+      edge?: ThemeDecorEdge
+      cap?: ThemeDecorCap
+    }
+    tab?: ThemeDecorPartStyle
+    /**
+     * The message input. `active`: focused.
+     */
+    composer?: {
+      /**
+       * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+       */
+      paint?: ThemeDecorPaint[]
+      /**
+       * Shadows and glows. The focus ring stays on top of them. At most 5.
+       */
+      shadow?: ThemeDecorShadow[]
+      hover?: ThemeDecorLook4
+      active?: ThemeDecorLook5
+      edge?: ThemeDecorEdge1
+      cap?: ThemeDecorCap1
+    }
+    notice?: ThemeDecorPartStyle1
+    message?: ThemeDecorPartStyle2
+    buttonPrimary?: ThemeDecorPartStyle3
+    button?: ThemeDecorPartStyle4
+    field?: ThemeDecorPartStyle5
+    menu?: ThemeDecorPartStyle6
+    menuItem?: ThemeDecorPartStyle7
+    dialog?: ThemeDecorPartStyle8
+    toggle?: ThemeDecorPartStyle9
+    tabs?: ThemeDecorPartStyle10
+    row?: ThemeDecorPartStyle11
+    card?: ThemeDecorPartStyle12
+    toast?: ThemeDecorPartStyle13
+    tooltip?: ThemeDecorPartStyle14
+    scrollbar?: ThemeDecorPartStyle15
+    progress?: ThemeDecorPartStyle16
+  }
+}
+/**
+ * The look of a part and of its states.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorPartStyle".
+ */
+export interface ThemeDecorPartStyle17 {
+  /**
+   * Backgrounds over the part's own color and under its content; the first is on top. At most 8.
+   */
+  paint?: ThemeDecorPaint[]
+  /**
+   * Shadows and glows. The focus ring stays on top of them. At most 5.
+   */
+  shadow?: ThemeDecorShadow[]
+  hover?: ThemeDecorLook2
+  active?: ThemeDecorLook3
+}
+/**
+ * What lies behind the islands.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorScene".
+ */
+export interface ThemeDecorScene1 {
+  /**
+   * Bottom to top, on the canvas color. At most 10.
+   */
+  layers: ThemeDecorSceneLayer[]
+  /**
+   * Over the layers. At most 4.
+   */
+  particles?: ThemeDecorParticles[]
+  /**
+   * How much of the island color covers the scene. Default 0.8.
+   */
+  islandOpacity?: number
+}
+/**
+ * Experimental: its fields may change in any release. The page of a new conversation, behind its title and message input. Less motion asked for: a still picture of the end.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ThemeDecorWelcome".
+ */
+export interface ThemeDecorWelcome1 {
+  /**
+   * Over the whole page; the first is on top. At most 8.
+   */
+  sky?: ThemeDecorPaint[]
+  /**
+   * Farthest first. At most 10.
+   */
+  backdrop?: ThemeDecorBackdrop[]
+  pile?: ThemeDecorPile
+  /**
+   * What falls on the page. At most 4.
+   */
+  particles?: ThemeDecorParticles[]
+  figure?: ThemeDecorFigure
+}
+/**
  * Theme token values. `radius` is a length like `0.625rem`; every other token is a color: #rgb, #rrggbb, #rrggbbaa, or rgb(), hsl(), oklch() holding only numbers, %, deg, spaces and /.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -11439,7 +12644,7 @@ export interface WorkspaceBadgesResult {
 }
 
 /** The host API version (`x-codeg-api`): `codeg_extension::api::API_MAJOR` and `API_MINOR`. */
-export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 6 }
+export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 7 }
 
 /** The methods the Codeg window answers for a frame itself (`x-codeg-window-calls`). */
 export const FRAME_WINDOW_METHODS = [

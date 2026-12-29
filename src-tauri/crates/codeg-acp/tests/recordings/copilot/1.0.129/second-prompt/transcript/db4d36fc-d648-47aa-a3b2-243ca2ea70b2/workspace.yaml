@@ -1,0 +1,12 @@
+id: db4d36fc-d648-47aa-a3b2-243ca2ea70b2
+cwd: /NDLIVE/ws/second-prompt
+git_root: /NDLIVE/ws/second-prompt
+branch: master
+client_name: probe
+last_client_name: probe
+name: RUN sleep 3 && echo one
+user_named: false
+summary_count: 0
+fork_count: 0
+created_at: 2026-12-28T05:05:27.345Z
+updated_at: 2026-12-28T05:05:27.372Z

@@ -19,8 +19,9 @@ interface SessionDetailsDialogProps {
    * Pre-loaded session stats. When a value (or `null`) is passed the dialog
    * trusts it and renders without a fetch — the detail panel reads it straight
    * from the live runtime session. When `undefined` (the sidebar card, which
-   * only holds the summary) the dialog fetches the conversation detail on open
-   * to fill in token usage. Forwarded verbatim to `SessionDetailsContent`.
+   * only holds the summary, or a conversation that had several agents) the
+   * dialog fetches the conversation detail on open to fill in token usage.
+   * Forwarded verbatim to `SessionDetailsContent`.
    */
   stats?: SessionStats | null
   /**

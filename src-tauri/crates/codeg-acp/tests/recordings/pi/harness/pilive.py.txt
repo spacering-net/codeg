@@ -1,0 +1,1210 @@
+#!/usr/bin/env python3
+"""Pi live-check driver (P6c).
+
+Spawns `pi --mode rpc` with a clean environment (the equivalent of `env -i`),
+records every stdin/stdout/stderr line as wire.ndjson records, and runs the
+scripted cases. Raw results land in /NDLIVE/runs/<ver>/<case>/;
+scrub.py later copies scrubbed versions into the worktree.
+
+Usage: python3 -I pilive.py <case> [<ver>]
+"""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+ROOT = "/NDLIVE"
+TOOLS = ROOT + "/tools"
+EXT = TOOLS + "/ext/codeg-ext.ts"
+MCP = TOOLS + "/fake_codeg_mcp.py"
+NODEBIN = "/HOME/.nvm/versions/node/v24.18.0/bin"
+WS = ROOT + "/ws/proj"
+CLI = {
+    "1.10.0": ROOT + "/cli-1.10.0/node_modules/.bin/pi",
+    "1.5.1": ROOT + "/cli-1.5.1/node_modules/.bin/pi",
+    "standalone-1.10.0": ROOT + "/standalone-1.10.0/x/pi/pi",
+}
+PROXY_VARS = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+              "https_proxy", "http_proxy", "all_proxy", "no_proxy"]
+COUNT_PROMPT = "Count from 1 to 300, one number per line, and nothing else."
+
+
+def enc_cwd(cwd):
+    return "--" + cwd.lstrip("/").replace("/", "-").replace("\\", "-").replace(":", "-") + "--"
+
+
+def home_for(ver):
+    return ROOT + ("/home-151" if ver == "1.5.1" else "/home-a")
+
+
+def sdir_for(home, cwd=WS):
+    return home + "/agent/sessions/" + enc_cwd(cwd)
+
+
+def make_env(home, agent_dir=None, session_dir=None, extra=None):
+    env = {
+        "HOME": home,
+        "PATH": NODEBIN + ":/usr/bin:/bin:/usr/sbin:/sbin",
+        "TERM": "xterm-256color",
+        "LANG": "en_US.UTF-8",
+        "PI_SKIP_VERSION_CHECK": "1",
+    }
+    if agent_dir:
+        env["PI_CODING_AGENT_DIR"] = agent_dir
+    if session_dir:
+        env["PI_CODING_AGENT_SESSION_DIR"] = session_dir
+    for k in PROXY_VARS:
+        if k in os.environ:
+            env[k] = os.environ[k]
+    env.update(extra or {})
+    return env
+
+
+def is_ev(r, typ):
+    return r["dir"] == "a2c" and isinstance(r["line"], dict) and r["line"].get("type") == typ
+
+
+def ev(typ):
+    return lambda r: is_ev(r, typ)
+
+
+def delta_pred(r):
+    if not is_ev(r, "message_update"):
+        return False
+    t = (r["line"].get("assistantMessageEvent") or {}).get("type")
+    return t in ("text_delta", "thinking_delta")
+
+
+class Case:
+    def __init__(self, ver, name):
+        self.ver, self.name = ver, name
+        self.dir = "%s/runs/%s/%s" % (ROOT, ver, name)
+        if os.path.exists(self.dir):
+            shutil.rmtree(self.dir)
+        os.makedirs(self.dir + "/transcript")
+        self.t0 = time.monotonic()
+        self.notes = {"steps": []}
+        self.procs = []
+
+    def ms(self):
+        return int((time.monotonic() - self.t0) * 1000)
+
+    def log(self, msg):
+        line = "[%6d ms] %s" % (self.ms(), msg)
+        self.notes["steps"].append(line)
+        print(line, flush=True)
+
+    def note(self, key, val):
+        self.notes[key] = val
+        s = json.dumps(val, ensure_ascii=False)
+        print("  %s = %s" % (key, s if len(s) < 600 else s[:600] + "..."), flush=True)
+
+    def spawn(self, label, argv, env, cwd, ui=None):
+        p = Proc(self, label, argv, env, cwd, ui)
+        self.procs.append(p)
+        self.log("spawn %s: argv=%s cwd=%s env_names=%s" % (label, argv[1:], cwd, sorted(env)))
+        return p
+
+    def copy_transcript(self, src, sub=None):
+        dst_dir = self.dir + "/transcript" + ("/" + sub if sub else "")
+        os.makedirs(dst_dir, exist_ok=True)
+        shutil.copy2(src, dst_dir + "/" + os.path.basename(src))
+
+    def finish(self):
+        for p in self.procs:
+            p.save()
+        with open(self.dir + "/notes.json", "w") as f:
+            json.dump(self.notes, f, indent=2, ensure_ascii=False)
+        print("== %s/%s done -> %s" % (self.ver, self.name, self.dir), flush=True)
+
+
+class Proc:
+    def __init__(self, case, label, argv, env, cwd, ui=None):
+        self.case, self.label, self.argv = case, label, argv
+        self.recs = []
+        self.cv = threading.Condition()
+        self.wlock = threading.Lock()
+        self.seq = 0
+        self.ids = 0
+        self.ui = ui or {}
+        self.eof = {"a2c": False, "stderr": False}
+        self.p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  start_new_session=True)
+        self.pgid = self.p.pid
+        self.threads = [
+            threading.Thread(target=self._reader, args=(self.p.stdout, "a2c"), daemon=True),
+            threading.Thread(target=self._reader, args=(self.p.stderr, "stderr"), daemon=True),
+        ]
+        for t in self.threads:
+            t.start()
+
+    # ---- recording
+    def _add(self, d, line):
+        with self.cv:
+            self.recs.append({"seq": self.seq, "ts_ms": self.case.ms(), "dir": d, "line": line})
+            self.seq += 1
+            self.cv.notify_all()
+
+    def _reader(self, stream, d):
+        fd = stream.fileno()
+        buf = b""
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            while True:
+                i = buf.find(b"\n")
+                if i < 0:
+                    break
+                raw, buf = buf[:i], buf[i + 1:]
+                self._line(d, raw)
+        if buf:
+            self._line(d, buf)
+        with self.cv:
+            self.eof[d] = True
+            self.cv.notify_all()
+
+    def _line(self, d, raw):
+        if raw.endswith(b"\r"):
+            raw = raw[:-1]
+        s = raw.decode("utf-8", "replace")
+        if d == "a2c":
+            try:
+                obj = json.loads(s)
+            except ValueError:
+                obj = s
+            self._add("a2c", obj)
+            if isinstance(obj, dict) and obj.get("type") == "extension_ui_request":
+                self._ui(obj)
+        else:
+            self._add("stderr", s)
+
+    def _ui(self, fr):
+        m = fr.get("method")
+        if m not in self.ui:
+            return
+        spec = self.ui[m]
+        fields = spec(fr) if callable(spec) else dict(spec)
+        if fields is None:
+            return
+        delay = fields.pop("_delay", 0.3)
+        msg = {"type": "extension_ui_response", "id": fr["id"]}
+        msg.update(fields)
+
+        def later():
+            time.sleep(delay)
+            try:
+                self.send(msg)
+            except (BrokenPipeError, ValueError):
+                pass
+        threading.Thread(target=later, daemon=True).start()
+
+    # ---- commands
+    def send(self, obj):
+        data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+        with self.wlock:
+            self._add("c2a", obj)
+            self.p.stdin.write(data)
+            self.p.stdin.flush()
+
+    def mark(self):
+        with self.cv:
+            return len(self.recs)
+
+    def wait(self, pred, timeout=120, start=0):
+        deadline = time.monotonic() + timeout
+        i = start
+        with self.cv:
+            while True:
+                while i < len(self.recs):
+                    r = self.recs[i]
+                    i += 1
+                    if pred(r):
+                        return r["line"]
+                if self.eof["a2c"] and self.p.poll() is not None:
+                    raise RuntimeError("%s: process exited (rc=%s) while waiting" % (self.label, self.p.returncode))
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError("%s: timed out waiting" % self.label)
+                self.cv.wait(min(rem, 0.5))
+
+    def req(self, typ, timeout=90, **kw):
+        self.ids += 1
+        rid = "codeg-%d" % self.ids
+        start = self.mark()
+        self.send(dict({"id": rid, "type": typ}, **kw))
+        return self.wait(lambda r: is_ev(r, "response") and r["line"].get("id") == rid, timeout, start)
+
+    def prompt(self, message, behavior="followUp", timeout=240):
+        start = self.mark()
+        kw = {"message": message}
+        if behavior:
+            kw["streamingBehavior"] = behavior
+        resp = self.req("prompt", **kw)
+        if not resp.get("success"):
+            self.case.log("%s: prompt rejected: %s" % (self.label, resp.get("error")))
+            return resp, None
+        if (resp.get("data") or {}).get("disposition") == "handled":
+            return resp, None
+        settled = self.wait(ev("agent_settled"), timeout, start)
+        last = self.last_assistant(start)
+        self.case.log("%s: prompt %r -> %s settled=%s stopReason=%s err=%s text=%r" % (
+            self.label, message[:50], (resp.get("data") or {}).get("disposition"),
+            json.dumps(settled), last.get("stopReason") if last else None,
+            (last or {}).get("errorMessage"), assistant_text(last)[:80]))
+        return resp, settled
+
+    def last_assistant(self, start=0):
+        with self.cv:
+            recs = self.recs[start:]
+        last = None
+        for r in recs:
+            if is_ev(r, "message_end"):
+                m = r["line"].get("message") or {}
+                if m.get("role") == "assistant":
+                    last = m
+        return last
+
+    def frames(self, typ, start=0):
+        with self.cv:
+            return [r["line"] for r in self.recs[start:] if is_ev(r, typ)]
+
+    def stderr_lines(self):
+        with self.cv:
+            return [r["line"] for r in self.recs if r["dir"] == "stderr"]
+
+    # ---- lifecycle
+    def close_stdin(self):
+        with self.wlock:
+            try:
+                self.p.stdin.close()
+            except BrokenPipeError:
+                pass
+
+    def wait_exit(self, timeout):
+        try:
+            return self.p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def group_alive(self):
+        try:
+            os.killpg(self.pgid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def kill_group(self):
+        try:
+            os.killpg(self.pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def stop(self, grace=30):
+        t = time.monotonic()
+        self.case.log("%s: closing stdin (only trigger)" % self.label)
+        self.close_stdin()
+        rc = self.wait_exit(grace)
+        el = time.monotonic() - t
+        killed = False
+        if rc is None:
+            killed = True
+            self.kill_group()
+            rc = self.wait_exit(5)
+        for th in self.threads:
+            th.join(3)
+        time.sleep(0.3)
+        leftover = self.group_alive()
+        if leftover:
+            self.kill_group()
+        self.case.log("%s: exit rc=%s %.2fs after stdin close, sigkill=%s, group_alive_after_exit=%s" % (
+            self.label, rc, el, killed, leftover))
+        self.case.notes.setdefault("exits", {})[self.label] = {
+            "rc": rc, "seconds_after_stdin_close": round(el, 3), "sigkill": killed,
+            "group_alive_after_leader_exit": leftover}
+        return el
+
+    def save(self):
+        name = "wire.ndjson" if self.label == "main" else "wire.%s.ndjson" % self.label
+        with open(self.case.dir + "/" + name, "w") as f:
+            for r in self.recs:
+                f.write(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+def assistant_text(m):
+    if not m:
+        return ""
+    out = []
+    for b in m.get("content") or []:
+        if b.get("type") == "text":
+            out.append(b.get("text", ""))
+    return "".join(out)
+
+
+def launch(case, label, ver, args, home=None, agent_dir=None, session_dir="__default__",
+           cwd=WS, env_extra=None, ui=None, cli=None):
+    home = home or home_for(ver)
+    agent = agent_dir or home + "/agent"
+    if session_dir == "__default__":
+        session_dir = sdir_for(home, cwd)
+    argv = [cli or CLI[ver], "--mode", "rpc"]
+    if session_dir:
+        argv += ["--session-dir", session_dir]
+    argv += args
+    env = make_env(home, agent, session_dir, env_extra)
+    return case.spawn(label, argv, env, cwd, ui)
+
+
+def state(case, p, key):
+    st = p.req("get_state")
+    d = st.get("data") or {}
+    m = d.get("model") or {}
+    summary = {k: d.get(k) for k in ("sessionFile", "sessionId", "sessionName", "isStreaming",
+                                     "isCompacting", "messageCount", "pendingMessageCount",
+                                     "thinkingLevel", "steeringMode", "followUpMode")}
+    summary["model"] = "%s/%s" % (m.get("provider"), m.get("id")) if m else None
+    summary["file_exists"] = bool(d.get("sessionFile")) and os.path.exists(d["sessionFile"])
+    case.note(key, summary)
+    return summary
+
+
+def ls(d):
+    return sorted(os.listdir(d)) if os.path.isdir(d) else None
+
+
+def ext_env():
+    return {"CODEG_LIVE_MCP_SCRIPT": MCP, "CODEG_LIVE_PYTHON": "/usr/bin/python3"}
+
+
+# ------------------------------------------------------------------ cases
+
+def case_resume(ver):
+    c = Case(ver, "resume")
+    sdir = sdir_for(home_for(ver))
+    u1 = str(uuid.uuid4())
+    p = launch(c, "seed", ver, ["--session-id", u1])
+    state(c, p, "seed_state_before_prompt")
+    p.prompt("Reply with exactly: one")
+    s = state(c, p, "seed_state_after")
+    f = s["sessionFile"]
+    p.stop()
+    lines_before = sum(1 for _ in open(f))
+    p2 = launch(c, "main", ver, ["--session", f])
+    s2 = state(c, p2, "resume_state")
+    c.note("resume_check", {"sessionFile_same": s2["sessionFile"] == f,
+                            "sessionId_same": s2["sessionId"] == u1,
+                            "model_same": s2["model"] == s["model"]})
+    p2.prompt("Reply with exactly: two")
+    s3 = state(c, p2, "resume_state_after_prompt")
+    p2.stop()
+    c.note("file_lines_before_after", [lines_before, sum(1 for _ in open(f))])
+    c.note("session_dir_listing", ls(sdir))
+    c.copy_transcript(f)
+    c.finish()
+    return f
+
+
+def case_fork(ver):
+    c = Case(ver, "fork")
+    sdir = sdir_for(home_for(ver))
+    u1 = str(uuid.uuid4())
+    p = launch(c, "main", ver, ["--session-id", u1])
+    p.prompt("Reply with exactly: alpha")
+    p.prompt("Reply with exactly: beta")
+    s = state(c, p, "seed_state")
+    f1 = s["sessionFile"]
+    fm = p.req("get_fork_messages")
+    c.note("get_fork_messages", fm.get("data"))
+    tr = p.req("get_tree")
+    c.note("get_tree_ok", {"success": tr.get("success"), "leafId": (tr.get("data") or {}).get("leafId"),
+                           "roots": len((tr.get("data") or {}).get("tree") or [])})
+    msgs = (fm.get("data") or {}).get("messages") or []
+    beta = [m for m in msgs if "beta" in m.get("text", "")]
+    fk = p.req("fork", entryId=beta[0]["entryId"])
+    c.note("fork_response", fk)
+    s2 = state(c, p, "after_rpc_fork_state")
+    c.note("rpc_fork_file_in_session_dir", os.path.dirname(s2["sessionFile"] or "") == sdir)
+    tr2 = p.req("get_tree")
+    c.note("get_tree_after_fork", {"success": tr2.get("success"), "leafId": (tr2.get("data") or {}).get("leafId")})
+    p.stop()
+    f_rpc = s2["sessionFile"]
+    c.note("rpc_fork_file_exists_after_exit", os.path.exists(f_rpc))
+    # Fresh-process fork, the way Codeg fork/rewind starts one (§16.4).
+    u2 = str(uuid.uuid4())
+    p2 = launch(c, "fresh-fork", ver, ["--fork", f1, "--session-id", u2])
+    s3 = state(c, p2, "fresh_fork_state")
+    c.note("fresh_fork_check", {"sessionId_is_u2": s3["sessionId"] == u2,
+                                "file_in_session_dir": os.path.dirname(s3["sessionFile"] or "") == sdir,
+                                "model": s3["model"]})
+    p2.prompt("Reply with exactly: gamma")
+    s4 = state(c, p2, "fresh_fork_state_after_prompt")
+    p2.stop()
+    c.note("session_dir_listing", ls(sdir))
+    for fpath in (f1, f_rpc, s4["sessionFile"]):
+        if fpath and os.path.exists(fpath):
+            c.copy_transcript(fpath)
+    c.finish()
+
+
+def case_repeated(ver):
+    c = Case(ver, "repeated-prompt")
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4())])
+    p.prompt("Reply with exactly: ok")
+    p.prompt("Reply with exactly: ok")
+    s = state(c, p, "state")
+    p.stop()
+    c.copy_transcript(s["sessionFile"])
+    c.finish()
+    return s["sessionFile"]
+
+
+def case_interrupted(ver):
+    c = Case(ver, "interrupted-stream")
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4())])
+    start = p.mark()
+    resp = p.req("prompt", message=COUNT_PROMPT, streamingBehavior="followUp")
+    c.note("prompt_response", resp)
+    p.wait(delta_pred, 120, start)
+    time.sleep(0.6)
+    c.log("first delta seen; sending clear_queue then abort")
+    cq = p.req("clear_queue")
+    c.note("clear_queue_response", cq)
+    ab = p.req("abort", timeout=30)
+    c.note("abort_response", ab)
+    settled = p.wait(ev("agent_settled"), 30, start)
+    c.note("agent_settled", settled)
+    last = p.last_assistant(start)
+    c.note("last_assistant", {"stopReason": last.get("stopReason"), "errorMessage": last.get("errorMessage"),
+                              "text_len": len(assistant_text(last))} if last else None)
+    s = state(c, p, "state_after_abort")
+    p.stop()
+    c.note("file_exists_after_exit", os.path.exists(s["sessionFile"]))
+    if os.path.exists(s["sessionFile"]):
+        c.copy_transcript(s["sessionFile"])
+    c.finish()
+
+
+def case_shutdown_mid_stream(ver):
+    c = Case(ver, "shutdown-mid-stream")
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4())])
+    s = state(c, p, "state_before")
+    start = p.mark()
+    p.req("prompt", message=COUNT_PROMPT, streamingBehavior="followUp")
+    p.wait(delta_pred, 120, start)
+    time.sleep(0.6)
+    el = p.stop(grace=40)
+    c.note("events_after_stdin_close", {
+        "agent_end": len(p.frames("agent_end", start)),
+        "agent_settled": p.frames("agent_settled", start),
+        "assistant_message_end": [
+            {"stopReason": (f.get("message") or {}).get("stopReason"),
+             "text_len": len(assistant_text(f.get("message")))}
+            for f in p.frames("message_end", start) if (f.get("message") or {}).get("role") == "assistant"]})
+    f = s["sessionFile"]
+    c.note("file_exists_after_exit", os.path.exists(f))
+    if os.path.exists(f):
+        c.copy_transcript(f)
+        roles = []
+        for line in open(f):
+            o = json.loads(line)
+            if o.get("type") == "message":
+                m = o["message"]
+                roles.append([m.get("role"), m.get("stopReason"), len(assistant_text(m)) if m.get("role") == "assistant" else None])
+        c.note("persisted_messages", roles)
+    c.finish()
+
+
+def case_stop_during_tool(ver):
+    c = Case(ver, "stop-during-tool")
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4())])
+    start = p.mark()
+    p.req("prompt", message="Use the bash tool to run exactly this command: sleep 8; echo done. "
+                            "Then reply with its output.", streamingBehavior="followUp")
+    p.wait(ev("tool_execution_start"), 120, start)
+    time.sleep(1.0)
+    c.log("tool running; sending clear_queue then abort")
+    p.req("clear_queue")
+    ab = p.req("abort", timeout=30)
+    c.note("abort_response", ab)
+    settled = p.wait(ev("agent_settled"), 30, start)
+    c.note("agent_settled", settled)
+    c.note("assistant_stop_reasons", [(f.get("message") or {}).get("stopReason")
+                                      for f in p.frames("message_end", start)
+                                      if (f.get("message") or {}).get("role") == "assistant"])
+    c.note("tool_execution_end", [{"isError": f.get("isError"), "result": f.get("result")}
+                                  for f in p.frames("tool_execution_end", start)])
+    s = state(c, p, "state_after")
+    p.stop()
+    if os.path.exists(s["sessionFile"]):
+        c.copy_transcript(s["sessionFile"])
+    c.finish()
+
+
+def case_shutdown_during_tool(ver):
+    c = Case(ver, "shutdown-during-tool")
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4())])
+    s = state(c, p, "state_before")
+    start = p.mark()
+    p.req("prompt", message="Use the bash tool to run exactly this command: sleep 20; echo done. "
+                            "Then reply with its output.", streamingBehavior="followUp")
+    p.wait(ev("tool_execution_start"), 120, start)
+    time.sleep(1.0)
+    import subprocess as sp
+    before = sp.run(["/bin/ps", "-o", "pid,pgid,command", "-g", str(p.pgid)], capture_output=True, text=True).stdout
+    c.note("process_group_before_close", [l for l in before.splitlines() if "sleep" in l or "pi" in l][:6])
+    el = p.stop(grace=40)
+    c.note("events_after_stdin_close", {
+        "tool_execution_end": p.frames("tool_execution_end", start),
+        "agent_settled": p.frames("agent_settled", start)})
+    f = s["sessionFile"]
+    c.note("file_exists_after_exit", os.path.exists(f))
+    if os.path.exists(f):
+        c.copy_transcript(f)
+        roles = []
+        for line in open(f):
+            o = json.loads(line)
+            if o.get("type") == "message":
+                m = o["message"]
+                roles.append([m.get("role"), m.get("stopReason"), m.get("isError")])
+        c.note("persisted_messages", roles)
+    c.finish()
+
+
+def case_permission(ver):
+    c = Case(ver, "permission")
+    ui = {"confirm": {"confirmed": True}}
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4()), "-e", EXT],
+               env_extra={"CODEG_LIVE_PERMISSION": "1"}, ui=ui)
+    state(c, p, "state_before")
+    p.prompt("Use the bash tool to run exactly this command: echo approved-run. Then reply with only its output.")
+    reqs = [f for f in p.frames("extension_ui_request") if f.get("method") == "confirm"]
+    c.note("confirm_requests", reqs)
+    s = state(c, p, "state_after")
+    p.stop()
+    c.copy_transcript(s["sessionFile"])
+    c.finish()
+
+
+def write_home(name, provider="gs", key=None, extra_models=None, settings=None, rename_provider=None):
+    """Make a disposable home whose agent dir derives from home-a's copies."""
+    h = "%s/%s" % (ROOT, name)
+    a = h + "/agent"
+    if os.path.exists(h):
+        shutil.rmtree(h)
+    os.makedirs(a)
+    src = ROOT + "/home-a/agent"
+    auth = json.load(open(src + "/auth.json"))
+    models = json.load(open(src + "/models.json"))
+    if rename_provider:
+        auth = {rename_provider: auth[provider]}
+        models["providers"] = {rename_provider: models["providers"][provider]}
+        provider = rename_provider
+    if key is not None:
+        auth[provider]["key"] = key
+    if extra_models:
+        models["providers"][provider]["models"].extend(extra_models)
+    with open(a + "/auth.json", "w") as f:
+        json.dump(auth, f, indent=2)
+    os.chmod(a + "/auth.json", 0o600)
+    with open(a + "/models.json", "w") as f:
+        json.dump(models, f, indent=2)
+    st = {"defaultProvider": provider, "defaultModel": "gpt-5.6-sol", "defaultThinkingLevel": "off"}
+    st.update(settings or {})
+    with open(a + "/settings.json", "w") as f:
+        json.dump(st, f, indent=2)
+    return h
+
+
+def case_failure(ver):
+    c = Case(ver, "failure")
+    h = write_home("home-badkey", key="<REDACTED>")
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4())], home=h)
+    state(c, p, "state_before")
+    start = p.mark()
+    p.prompt("Reply with exactly: x", timeout=300)
+    c.note("auto_retry_events", p.frames("auto_retry_start", start) + p.frames("auto_retry_end", start))
+    last = p.last_assistant(start)
+    c.note("last_assistant", {k: last.get(k) for k in ("stopReason", "errorMessage", "provider", "model")} if last else None)
+    s = state(c, p, "state_after")
+    p.stop()
+    if s["file_exists"]:
+        c.copy_transcript(s["sessionFile"])
+    c.finish()
+
+
+def case_failure_invalid_model(ver):
+    c = Case(ver, "failure-invalid-model")
+    # gpt-5.5 is declared in the copied models.json but the gateway rejects it (404).
+    h = write_home("home-badmodel", settings={"defaultModel": "gpt-5.5"})
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4())], home=h)
+    state(c, p, "state_before")
+    sm = p.req("set_model", provider="gs", modelId="definitely-not-in-catalog")
+    c.note("set_model_unknown_response", sm)
+    start = p.mark()
+    p.prompt("Reply with exactly: x", timeout=300)
+    c.note("auto_retry_events", p.frames("auto_retry_start", start) + p.frames("auto_retry_end", start))
+    last = p.last_assistant(start)
+    c.note("last_assistant", {k: last.get(k) for k in ("stopReason", "errorMessage", "provider", "model")} if last else None)
+    s = state(c, p, "state_after")
+    p.stop()
+    if s["file_exists"]:
+        c.copy_transcript(s["sessionFile"])
+    c.finish()
+
+
+def case_bash(ver):
+    c = Case(ver, "bash-execution")
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4())])
+    b1 = p.req("bash", command="echo codeg-bash-ok")
+    c.note("bash_response", b1)
+    b2 = p.req("bash", command="echo excluded-output", excludeFromContext=True)
+    c.note("bash_excluded_response", b2)
+    p.prompt("What text did my first shell command print? Reply with only that text.")
+    s = state(c, p, "state")
+    p.stop()
+    c.copy_transcript(s["sessionFile"])
+    c.finish()
+
+
+def case_compact(ver):
+    c = Case(ver, "compact")
+    h = write_home("home-compact", settings={"compaction": {"keepRecentTokens": 1}})
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4())], home=h)
+    p.prompt("Reply with exactly: one")
+    p.prompt("Reply with exactly: two")
+    start = p.mark()
+    cp = p.req("compact", timeout=240)
+    c.note("compact_response_success", {"success": cp.get("success"), "error": cp.get("error"),
+                                        "keys": sorted((cp.get("data") or {}).keys())})
+    c.note("compaction_events", p.frames("compaction_start", start) + [
+        {k: v for k, v in f.items() if k != "result"} for f in p.frames("compaction_end", start)])
+    state(c, p, "state_after_compact")
+    p.prompt("Reply with exactly: three")
+    s = state(c, p, "state_end")
+    p.stop()
+    c.copy_transcript(s["sessionFile"])
+    c.finish()
+
+
+def case_extension(ver, cli=None, label_ver=None):
+    c = Case(label_ver or ver, "extension")
+    ui = {"select": {"value": "beta"}, "input": {"value": "typed-text"},
+          "editor": {"value": "edited-text"}, "confirm": {"confirmed": False}}
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4()), "-e", EXT],
+               env_extra=ext_env(), ui=ui, cli=cli)
+    state(c, p, "state")
+    cmds = p.req("get_commands")
+    c.note("get_commands", [x.get("name") for x in (cmds.get("data") or {}).get("commands") or []])
+    time.sleep(3)
+    r = p.prompt("/codeg-tools")
+    c.note("codeg_tools_response", r[0])
+    time.sleep(0.5)
+    r = p.prompt("/codeg-ui")
+    c.note("codeg_ui_response", r[0])
+    time.sleep(1.0)
+    p.prompt("Call the mcp__codeg__get_session_info tool once, then reply with only the value of its ok field.")
+    s = state(c, p, "state_end")
+    p.stop()
+    c.note("notifies", [f.get("message") for f in p.frames("extension_ui_request") if f.get("method") == "notify"])
+    c.copy_transcript(s["sessionFile"])
+    c.finish()
+
+
+def case_standalone(ver="1.10.0"):
+    c = Case("standalone-1.10.0", "extension-load")
+    ui = {"select": {"value": "beta"}, "input": {"value": "typed-text"},
+          "editor": {"value": "edited-text"}, "confirm": {"confirmed": False}}
+    p = launch(c, "main", ver, ["--no-session", "-e", EXT], session_dir=None,
+               env_extra=dict(ext_env(), PI_OFFLINE="1"), ui=ui, cli=CLI["standalone-1.10.0"])
+    state(c, p, "state")
+    cmds = p.req("get_commands")
+    c.note("get_commands", [x.get("name") for x in (cmds.get("data") or {}).get("commands") or []])
+    time.sleep(3)
+    p.prompt("/codeg-tools")
+    time.sleep(0.5)
+    p.prompt("/codeg-ui")
+    time.sleep(1.0)
+    p.stop()
+    c.note("notifies", [f.get("message") for f in p.frames("extension_ui_request") if f.get("method") == "notify"])
+    c.finish()
+
+
+def case_streaming_behavior(ver):
+    c = Case(ver, "streaming-behavior")
+    p = launch(c, "main", ver, ["--session-id", str(uuid.uuid4())])
+    r, _ = p.prompt("Reply with exactly: idle", behavior="steer")
+    c.note("idle_prompt_with_steer", r)
+    start = p.mark()
+    p.req("prompt", message=COUNT_PROMPT, streamingBehavior="followUp")
+    p.wait(delta_pred, 120, start)
+    r1 = p.req("prompt", message="Reply with exactly: late")
+    c.note("busy_prompt_without_streamingBehavior", r1)
+    r2 = p.req("prompt", message="Reply with exactly: queued", streamingBehavior="followUp")
+    c.note("busy_prompt_followUp", r2)
+    r3 = p.req("prompt", message="Reply with exactly: steered", streamingBehavior="steer")
+    c.note("busy_prompt_steer", r3)
+    time.sleep(0.3)
+    c.note("queue_updates", p.frames("queue_update", start))
+    cq = p.req("clear_queue")
+    c.note("clear_queue_response", cq)
+    ab = p.req("abort", timeout=30)
+    settled = p.wait(ev("agent_settled"), 30, start)
+    c.note("agent_settled", settled)
+    c.note("abort_response", ab)
+    after = p.mark()
+    time.sleep(3)
+    c.note("agent_starts_within_3s_after_settle", len(p.frames("agent_start", after)))
+    s = state(c, p, "state_end")
+    p.stop()
+    c.copy_transcript(s["sessionFile"])
+    c.finish()
+
+
+def case_p1(ver, src_file):
+    """P1: resume by path under a different PI_CODING_AGENT_DIR (instance B)."""
+    c = Case(ver, "p1-other-agent-dir")
+    hb = ROOT + "/home-b"
+    sdir_b = sdir_for(hb)
+    a_lines = sum(1 for _ in open(src_file))
+    # (i) B opens A's file by path; B passes its own --session-dir as Codeg always does.
+    p = launch(c, "main", ver, ["--session", src_file], home=hb)
+    s = state(c, p, "b_resume_a_path_state")
+    c.note("b_resume_a_path_check", {"sessionFile_is_A_path": s["sessionFile"] == src_file})
+    p.prompt("Reply with exactly: from-b")
+    p.stop()
+    c.note("a_file_lines_before_after", [a_lines, sum(1 for _ in open(src_file))])
+    c.note("b_session_dir_after_i", ls(sdir_b))
+    c.copy_transcript(src_file, "A")
+    # (ii) Transplant: copy into B's session dir, resume the copy.
+    os.makedirs(sdir_b, exist_ok=True)
+    dst = sdir_b + "/" + os.path.basename(src_file)
+    shutil.copy2(src_file, dst)
+    a_lines2 = sum(1 for _ in open(src_file))
+    p2 = launch(c, "transplant", ver, ["--session", dst], home=hb)
+    s2 = state(c, p2, "b_transplant_state")
+    c.note("b_transplant_check", {"sessionFile_is_copy": s2["sessionFile"] == dst})
+    p2.prompt("Reply with exactly: transplanted")
+    p2.stop()
+    c.note("a_file_unchanged_by_transplant", a_lines2 == sum(1 for _ in open(src_file)))
+    c.note("b_session_dir_after_ii", ls(sdir_b))
+    c.copy_transcript(dst, "B")
+    c.note("b_agent_dir_listing", ls(hb + "/agent"))
+    c.finish()
+
+
+def case_p4(ver, a_file):
+    """P4: B keeps its own agent dir (auth/settings/trust) but shares A's session dir."""
+    c = Case(ver, "p4-shared-session-dir")
+    ha, hb = ROOT + "/home-a", ROOT + "/home-b"
+    sdir_a = sdir_for(ha)
+    before = ls(sdir_a)
+    u = str(uuid.uuid4())
+    p = launch(c, "main", ver, ["--session-id", u], home=hb, session_dir=sdir_a)
+    s = state(c, p, "b_new_in_shared_state")
+    p.prompt("Reply with exactly: shared")
+    s = state(c, p, "b_new_in_shared_after")
+    p.stop()
+    c.note("b_new_file_in_a_dir", os.path.dirname(s["sessionFile"]) == sdir_a and os.path.exists(s["sessionFile"]))
+    c.note("a_dir_new_files", sorted(set(ls(sdir_a)) - set(before)))
+    c.note("b_agent_sessions_dir", ls(hb + "/agent/sessions/" + enc_cwd(WS)))
+    # B resumes a session A created, from the shared dir.
+    p2 = launch(c, "b-resume-a", ver, ["--session", a_file], home=hb, session_dir=sdir_a)
+    s2 = state(c, p2, "b_resume_a_state")
+    p2.prompt("Reply with exactly: b-continues")
+    p2.stop()
+    # A resumes the session B created (no prompt; read only).
+    p3 = launch(c, "a-resume-b", ver, ["--session", s["sessionFile"]], home=ha, session_dir=sdir_a)
+    s3 = state(c, p3, "a_resume_b_state")
+    en = p3.req("get_entries")
+    c.note("a_reads_b_entries", {"success": en.get("success"), "count": len((en.get("data") or {}).get("entries") or [])})
+    p3.stop()
+    c.copy_transcript(s["sessionFile"])
+    c.copy_transcript(a_file)
+    c.note("b_agent_dir_listing", ls(hb + "/agent"))
+    c.finish()
+
+
+def case_model_fallback(ver, src_file):
+    """Resume a gs/gpt-5.5 session in a home whose only provider is renamed (gs2)."""
+    c = Case(ver, "resume-model-fallback")
+    h = write_home("home-gs2", rename_provider="gs2")
+    sd = sdir_for(h)
+    os.makedirs(sd, exist_ok=True)
+    dst = sd + "/" + os.path.basename(src_file)
+    shutil.copy2(src_file, dst)
+    p = launch(c, "main", ver, ["--session", dst], home=h)
+    s = state(c, p, "resume_state")
+    p.prompt("Reply with exactly: after-switch")
+    s2 = state(c, p, "after_prompt_state")
+    p.stop()
+    c.note("stderr", p.stderr_lines())
+    c.copy_transcript(dst)
+    c.finish()
+
+
+def case_stderr_diag(ver):
+    c = Case(ver, "stderr-diagnostics")
+    h_warn = write_home("home-diag-warn", settings={"enabledModels": ["no-such-model-*"]})
+    h_broken = write_home("home-diag-broken")
+    models_path = h_broken + "/agent/models.json"
+    m = json.load(open(models_path))
+    m["providers"]["broken"] = {"api": "not-a-real-api", "baseUrl": "https://broken.invalid",
+                                "apiKey": "x", "models": [{"name": "missing-id"}]}
+    json.dump(m, open(models_path, "w"), indent=2)
+    runs = [
+        ("main", h_warn, []),
+        ("broken-models-json", h_broken, []),
+        ("missing-extension", ROOT + "/home-a", ["-e", TOOLS + "/ext/does-not-exist.ts"]),
+    ]
+    for label, h, extra in runs:
+        p = launch(c, label, ver, ["--no-session"] + extra, home=h, session_dir=None)
+        res = {}
+        try:
+            res["state"] = state(c, p, label + "_state")
+            am = p.req("get_available_models")
+            res["available_models"] = ["%s/%s" % (x.get("provider"), x.get("id"))
+                                       for x in (am.get("data") or {}).get("models") or []]
+        except (RuntimeError, TimeoutError) as e:
+            res["early_exit"] = str(e)
+        p.stop()
+        res["stderr"] = p.stderr_lines()
+        c.note("run_" + label, res)
+    c.finish()
+
+
+def case_trust(ver):
+    c = Case(ver, "trust-undecided")
+    tw = ROOT + "/ws/trust-proj"
+    if os.path.exists(tw):
+        shutil.rmtree(tw)
+    os.makedirs(tw + "/.pi/extensions")
+    json.dump({"steeringMode": "all", "followUpMode": "all"}, open(tw + "/.pi/settings.json", "w"))
+    with open(tw + "/.pi/extensions/proj-ext.ts", "w") as f:
+        f.write('import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\n'
+                'export default function (pi: ExtensionAPI) {\n'
+                '  pi.registerCommand("proj-cmd", { description: "project extension", handler: async () => {} });\n'
+                '  pi.on("session_start", async (_e, ctx) => { ctx.ui.notify("proj-ext loaded", "info"); });\n'
+                '}\n')
+    h = write_home("home-trust")
+    trust_path = h + "/agent/trust.json"
+    real = os.path.realpath(tw)
+    runs = [
+        ("main", [], None),
+        ("approve", ["--approve"], None),
+        ("no-approve", ["--no-approve"], None),
+        ("saved-trust", [], {real: True}),
+        ("saved-deny", [], {real: False}),
+        ("saved-deny-approve", ["--approve"], {real: False}),
+    ]
+    results = {}
+    for label, flags, saved in runs:
+        if saved is None:
+            if os.path.exists(trust_path):
+                os.remove(trust_path)
+        else:
+            json.dump(saved, open(trust_path, "w"))
+        before = open(trust_path).read() if os.path.exists(trust_path) else None
+        t = time.monotonic()
+        p = launch(c, label, ver, ["--no-session"] + flags, home=h, cwd=tw, session_dir=None)
+        try:
+            st = p.req("get_state", timeout=60)
+            first = time.monotonic() - t
+            cm = p.req("get_commands")
+            names = [x.get("name") for x in (cm.get("data") or {}).get("commands") or []]
+            d = st.get("data") or {}
+            results[label] = {"first_response_s": round(first, 2), "steeringMode": d.get("steeringMode"),
+                              "followUpMode": d.get("followUpMode"), "proj_cmd_loaded": "proj-cmd" in names}
+        except (RuntimeError, TimeoutError) as e:
+            results[label] = {"error": str(e)}
+        time.sleep(1)
+        p.stop()
+        after = open(trust_path).read() if os.path.exists(trust_path) else None
+        results[label]["trust_json_changed"] = before != after
+        results[label]["stderr"] = p.stderr_lines()
+        results[label]["notifies"] = [f.get("message") for f in p.frames("extension_ui_request")
+                                      if f.get("method") == "notify"]
+        results[label]["other_ui_requests"] = [f for f in p.frames("extension_ui_request")
+                                               if f.get("method") != "notify"]
+        c.note("run_" + label, results[label])
+    c.finish()
+
+
+def case_trust_ext(ver):
+    """Can a CLI -e extension's project_trust handler ask over RPC at startup?"""
+    c = Case(ver, "trust-extension-prompt")
+    tw = ROOT + "/ws/trust-proj"  # created by case_trust
+    h = write_home("home-trust2")
+    trust_path = h + "/agent/trust.json"
+    real = os.path.realpath(tw)
+    runs = [
+        ("main", {"select": {"value": "Trust (this session only)"}}, None),
+        ("deny-session", {"select": {"value": "Do not trust (this session only)"}}, None),
+        ("saved-deny", {"select": {"value": "Trust (this session only)"}}, {real: False}),
+        ("remember-trust", {"select": {"value": "Trust"}}, None),
+    ]
+    for label, ui, saved in runs:
+        if saved is None:
+            if os.path.exists(trust_path) and label != "remember-trust":
+                os.remove(trust_path)
+        else:
+            json.dump(saved, open(trust_path, "w"))
+        if label == "remember-trust" and os.path.exists(trust_path):
+            os.remove(trust_path)
+        before = open(trust_path).read() if os.path.exists(trust_path) else None
+        t = time.monotonic()
+        p = launch(c, label, ver, ["--no-session", "-e", TOOLS + "/ext/trust-ext.ts"], home=h, cwd=tw,
+                   session_dir=None, ui=ui)
+        res = {}
+        try:
+            st = p.req("get_state", timeout=30)
+            res["first_response_s"] = round(time.monotonic() - t, 2)
+            cm = p.req("get_commands")
+            names = [x.get("name") for x in (cm.get("data") or {}).get("commands") or []]
+            d = st.get("data") or {}
+            res.update({"steeringMode": d.get("steeringMode"), "proj_cmd_loaded": "proj-cmd" in names})
+        except (RuntimeError, TimeoutError) as e:
+            res["error"] = str(e)
+        time.sleep(1)
+        p.stop()
+        after = open(trust_path).read() if os.path.exists(trust_path) else None
+        res["trust_json_before"] = before
+        res["trust_json_after"] = after
+        res["ui_requests"] = [{k: f.get(k) for k in ("method", "title", "options", "message")}
+                              for f in p.frames("extension_ui_request")]
+        res["stderr"] = p.stderr_lines()
+        c.note("run_" + label, res)
+    c.finish()
+
+
+SYNTH_TOOLS = [
+    {"name": "read", "description": "Read the contents of a file.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "bash", "description": "Execute a bash command in the current working directory.",
+     "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}},
+    {"name": "edit", "description": "Edit a file.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "write", "description": "Write a file.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+                    "required": ["path", "content"]}},
+]
+
+
+def synth_session(path, sid, removed_codeg=False):
+    """A pi-acp-era conversation: written by Pi under pi-acp (no --session-dir,
+    default per-cwd folder, pi-acp prompt conversion, pi-acp auto-title), with no
+    Codeg MCP tools in its loadout. Variant `removed_codeg` adds a later system
+    message that removed mcp__codeg__* tools."""
+    ts0 = 1766300000000
+    iso = lambda ms: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms / 1000)) + ".%03dZ" % (ms % 1000)
+    user_text = "Say hi.\n[Context] file://" + WS + "/README.md"
+    entries = [{"type": "session", "version": 3, "id": sid, "timestamp": iso(ts0), "cwd": WS}]
+    sysmsg = {"role": "system", "content": "",
+              "sections": {"preamble": "You are an expert coding assistant operating inside pi.",
+                           "cwd": "Current working directory: " + WS},
+              "toolsAdded": SYNTH_TOOLS, "timestamp": ts0 + 100}
+    ids = ["a1000001", "a1000002", "a1000003", "a1000004", "a1000005", "a1000006"]
+    entries.append({"type": "message", "id": ids[0], "parentId": None, "timestamp": iso(ts0 + 100), "message": sysmsg})
+    parent = ids[0]
+    if removed_codeg:
+        entries.append({"type": "message", "id": ids[5], "parentId": parent, "timestamp": iso(ts0 + 150),
+                        "message": {"role": "system", "content": "",
+                                    "toolsAdded": [{"name": "mcp__codeg__get_session_info",
+                                                    "description": "Return information about the current Codeg session.",
+                                                    "parameters": {"type": "object", "properties": {}}}],
+                                    "timestamp": ts0 + 150}})
+        entries.append({"type": "message", "id": "a1000007", "parentId": ids[5], "timestamp": iso(ts0 + 160),
+                        "message": {"role": "system", "content": "",
+                                    "toolsRemoved": [{"name": "mcp__codeg__get_session_info"}],
+                                    "timestamp": ts0 + 160}})
+        parent = "a1000007"
+    entries.append({"type": "message", "id": ids[1], "parentId": parent, "timestamp": iso(ts0 + 200),
+                    "message": {"role": "user", "content": [{"type": "text", "text": user_text}], "timestamp": ts0 + 200}})
+    entries.append({"type": "message", "id": ids[2], "parentId": ids[1], "timestamp": iso(ts0 + 2000),
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": "Hi!"}],
+                                "api": "openai-responses", "provider": "gs", "model": "gpt-5.6-sol",
+                                "usage": {"input": 900, "output": 3, "cacheRead": 0, "cacheWrite": 0,
+                                          "totalTokens": 903,
+                                          "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
+                                "stopReason": "stop", "timestamp": ts0 + 1000}})
+    entries.append({"type": "session_info", "id": ids[3], "parentId": ids[2], "timestamp": iso(ts0 + 2100),
+                    "name": user_text.replace("\n", " ")[:80]})
+    with open(path, "w") as f:
+        for e in entries:
+            f.write(json.dumps(e, separators=(",", ":")) + "\n")
+
+
+def case_pi_acp_era(ver):
+    c = Case(ver, "pi-acp-era-resume")
+    h = ROOT + "/home-a"
+    sd = sdir_for(h)
+    os.makedirs(sd, exist_ok=True)
+    out = {}
+    for label, removed in (("main", False), ("removed-codeg", True)):
+        sid = str(uuid.uuid4())
+        path = "%s/2026-12-21T07-00-00-000Z_%s.jsonl" % (sd, sid)
+        synth_session(path, sid, removed_codeg=removed)
+        c.copy_transcript(path, label + "-input")
+        p = launch(c, label, ver, ["--session", path, "-e", EXT], env_extra=ext_env())
+        s = state(c, p, label + "_resume_state")
+        time.sleep(4)
+        start = p.mark()
+        p.prompt("/codeg-tools")
+        time.sleep(0.5)
+        notes = [f.get("message") for f in p.frames("extension_ui_request", start) if f.get("method") == "notify"]
+        out[label] = {"resume_state": s, "codeg_tools": notes}
+        if label == "main":
+            p.prompt("Call the mcp__codeg__get_session_info tool once, then reply with only the value of its ok field.")
+        p.stop()
+        c.note(label + "_stderr", p.stderr_lines())
+        c.copy_transcript(path, label)
+    c.note("summary", out)
+    c.finish()
+
+
+def pty_run(case, label, argv, env, cwd, read_s=8.0, keys=None):
+    """Run argv in a PTY, record output, then send keys (default Ctrl-C)."""
+    import pty
+    import select
+    master, slave = pty.openpty()
+    t = time.monotonic()
+    pr = subprocess.Popen(argv, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave,
+                          start_new_session=True, close_fds=True)
+    os.close(slave)
+    recs = []
+    seq = [0]
+
+    def add(d, line):
+        recs.append({"seq": seq[0], "ts_ms": case.ms(), "dir": d, "line": line})
+        seq[0] += 1
+
+    buf = b""
+
+    def pump(dur):
+        nonlocal buf
+        end = time.monotonic() + dur
+        while time.monotonic() < end:
+            r, _, _ = select.select([master], [], [], 0.2)
+            if master in r:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    return False
+                if not chunk:
+                    return False
+                buf += chunk
+                while b"\n" in buf:
+                    i = buf.find(b"\n")
+                    add("a2c", buf[:i].decode("utf-8", "replace").rstrip("\r"))
+                    buf = buf[i + 1:]
+            if pr.poll() is not None and not r:
+                return False
+        return True
+
+    pump(read_s)
+    if buf:
+        add("a2c", buf.decode("utf-8", "replace"))
+        buf = b""
+    exited_on_its_own = pr.poll() is not None
+    for k in (keys if keys is not None else ["\x03"]):
+        if pr.poll() is not None:
+            break
+        try:
+            os.write(master, k.encode())
+        except OSError:
+            break
+        add("c2a", k)
+        pump(2.0)
+    if buf:
+        add("a2c", buf.decode("utf-8", "replace"))
+    try:
+        rc = pr.wait(5)
+    except subprocess.TimeoutExpired:
+        os.killpg(pr.pid, signal.SIGKILL)
+        rc = pr.wait(5)
+    os.close(master)
+    name = "wire.ndjson" if label == "main" else "wire.%s.ndjson" % label
+    with open(case.dir + "/" + name, "w") as f:
+        for r in recs:
+            f.write(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n")
+    case.log("pty %s: argv=%s rc=%s exited_before_keys=%s %.1fs" % (label, argv[1:], rc, exited_on_its_own, time.monotonic() - t))
+    case.note("pty_" + label, {"rc": rc, "exited_before_keys": exited_on_its_own,
+                               "output": [r["line"] for r in recs if r["dir"] == "a2c"]})
+
+
+def case_auth_login(ver):
+    c = Case(ver, "auth-login")
+    h = "%s/home-auth-%s" % (ROOT, ver)
+    if os.path.exists(h):
+        shutil.rmtree(h)
+    os.makedirs(h + "/agent")
+    env = make_env(h, h + "/agent")
+    cli = CLI[ver]
+    pty_run(c, "main", [cli, "auth", "login", "--help"], env, WS, read_s=6)
+    pty_run(c, "anthropic-no-browser", [cli, "auth", "login", "anthropic", "--no-browser"], env, WS, read_s=8)
+    pty_run(c, "no-provider", [cli, "auth", "login"], env, WS, read_s=8, keys=["\x1b", "\x03"])
+    if ver == "1.10.0":
+        # Opens the system browser (macOS `open`) once; not repeated on other versions.
+        pty_run(c, "anthropic-browser-flag-absent", [cli, "auth", "login", "anthropic"], env, WS, read_s=6)
+    # Piped, no TTY.
+    pr = subprocess.run([cli, "auth", "login", "anthropic"], cwd=WS, env=env, stdin=subprocess.PIPE,
+                        capture_output=True, timeout=60)
+    c.note("piped_no_tty", {"rc": pr.returncode, "stdout": pr.stdout.decode(), "stderr": pr.stderr.decode()})
+    pr = subprocess.run([cli, "auth", "check", "--provider", "gs", "--json", "--no-refresh"], cwd=WS,
+                        env=make_env(home_for(ver), home_for(ver) + "/agent"), capture_output=True, timeout=60)
+    c.note("auth_check_gs", {"rc": pr.returncode, "stdout": pr.stdout.decode(), "stderr": pr.stderr.decode()})
+    c.note("auth_home_listing_after", {"agent": ls(h + "/agent")})
+    c.finish()
+
+
+CASES = {
+    "resume": case_resume,
+    "fork": case_fork,
+    "repeated": case_repeated,
+    "interrupted": case_interrupted,
+    "shutdown-mid": case_shutdown_mid_stream,
+    "stop-tool": case_stop_during_tool,
+    "shutdown-tool": case_shutdown_during_tool,
+    "permission": case_permission,
+    "failure": case_failure,
+    "failure-model": case_failure_invalid_model,
+    "bash": case_bash,
+    "compact": case_compact,
+    "extension": case_extension,
+    "streaming": case_streaming_behavior,
+    "stderr-diag": case_stderr_diag,
+    "trust": case_trust,
+    "trust-ext": case_trust_ext,
+    "pi-acp-era": case_pi_acp_era,
+    "auth-login": case_auth_login,
+}
+
+
+def main():
+    name = sys.argv[1]
+    ver = sys.argv[2] if len(sys.argv) > 2 else "1.10.0"
+    if name == "standalone":
+        case_standalone()
+    elif name == "p1":
+        case_p1(ver, sys.argv[3])
+    elif name == "p4":
+        case_p4(ver, sys.argv[3])
+    elif name == "model-fallback":
+        case_model_fallback(ver, sys.argv[3])
+    else:
+        CASES[name](ver)
+
+
+if __name__ == "__main__":
+    main()

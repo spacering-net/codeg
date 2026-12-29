@@ -1,0 +1,234 @@
+{
+  "codex": {
+    "titles": [
+      "Run command",
+      "Apply proposed file edits",
+      "Grant additional permissions?"
+    ],
+    "options": [
+      {
+        "option_id": "accept",
+        "label": "Yes, proceed",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "acceptForSession",
+        "label": "Yes, and don't ask again for this command in this session",
+        "intent": { "action": "allow", "scope": "session" }
+      },
+      {
+        "option_id": "acceptWithExecpolicyAmendment:2",
+        "label": "Yes, and don't ask again for commands that start with `cargo test`",
+        "intent": { "action": "allow", "scope": "always" },
+        "subject": "cargo test"
+      },
+      {
+        "option_id": "decline",
+        "label": "No, continue without running it",
+        "intent": { "action": "reject", "scope": "once" }
+      },
+      {
+        "option_id": "cancel",
+        "label": "No, and tell Codex what to do differently",
+        "intent": { "action": "reject", "scope": "turn" }
+      },
+      {
+        "option_id": "acceptForSession",
+        "label": "Yes, and don't ask again for these files",
+        "intent": { "action": "allow", "scope": "session" }
+      },
+      {
+        "option_id": "turn",
+        "label": "Yes, grant these permissions for this turn",
+        "intent": { "action": "allow", "scope": "turn" }
+      },
+      {
+        "option_id": "turnStrictAutoReview",
+        "label": "Yes, grant for this turn with strict auto review",
+        "intent": { "action": "allow", "scope": "turn" }
+      },
+      {
+        "option_id": "session",
+        "label": "Yes, grant these permissions for this session",
+        "intent": { "action": "allow", "scope": "session" }
+      },
+      {
+        "option_id": "decline",
+        "label": "No, continue without permissions",
+        "intent": { "action": "reject", "scope": "once" }
+      },
+      {
+        "option_id": "accept",
+        "label": "Yes, just this once",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "acceptForSession",
+        "label": "Yes, and allow this host for this conversation",
+        "intent": { "action": "allow", "scope": "session" }
+      },
+      {
+        "option_id": "applyNetworkPolicyAmendment:2",
+        "label": "Yes, and allow this host in the future",
+        "intent": { "action": "allow", "scope": "always" },
+        "subject": "example.com"
+      },
+      {
+        "option_id": "applyNetworkPolicyAmendment:3",
+        "label": "No, and block this host in the future",
+        "intent": { "action": "reject", "scope": "always" },
+        "subject": "example.com"
+      },
+      {
+        "option_id": "accept",
+        "label": "Allow",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "acceptForSession",
+        "label": "Allow for this session",
+        "intent": { "action": "allow", "scope": "session" }
+      },
+      {
+        "option_id": "acceptAlways",
+        "label": "Always allow",
+        "intent": { "action": "allow", "scope": "always" }
+      },
+      {
+        "option_id": "cancel",
+        "label": "Cancel",
+        "intent": { "action": "reject", "scope": "once" }
+      },
+      {
+        "option_id": "implement_plan",
+        "label": "Yes, implement this plan",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "revise_plan",
+        "label": "No, and tell Codex what to do differently",
+        "intent": { "action": "reject", "scope": "once" }
+      }
+    ]
+  },
+  "claude_code": {
+    "options": [
+      {
+        "option_id": "allow",
+        "label": "Yes",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "allow-for-session",
+        "label": "Yes, and don't ask again this session",
+        "description": "Allow Bash for this session",
+        "intent": { "action": "allow", "scope": "session" }
+      },
+      {
+        "option_id": "deny",
+        "label": "No",
+        "intent": { "action": "reject", "scope": "once" }
+      },
+      {
+        "option_id": "deny-and-stop",
+        "label": "No, and stop",
+        "intent": { "action": "reject", "scope": "once" }
+      },
+      {
+        "option_id": "allow-always",
+        "label": "Yes, and don't ask again",
+        "description": "Allow Bash in this project's local settings",
+        "intent": { "action": "allow", "scope": "always" }
+      },
+      {
+        "option_id": "plan-dontAsk",
+        "label": "Yes, and continue in dontAsk",
+        "intent": { "action": "allow", "scope": "session" },
+        "target_mode": "dontAsk",
+        "subject": "dontAsk"
+      },
+      {
+        "option_id": "plan-bypassPermissions",
+        "label": "Yes, and bypass permissions",
+        "intent": { "action": "allow", "scope": "session" },
+        "target_mode": "bypassPermissions"
+      },
+      {
+        "option_id": "plan-auto",
+        "label": "Yes, and use auto mode",
+        "intent": { "action": "allow", "scope": "session" },
+        "target_mode": "auto"
+      },
+      {
+        "option_id": "plan-acceptEdits",
+        "label": "Yes, auto-accept edits",
+        "intent": { "action": "allow", "scope": "session" },
+        "target_mode": "acceptEdits"
+      },
+      {
+        "option_id": "plan-default",
+        "label": "Yes, manually approve edits",
+        "intent": { "action": "allow", "scope": "once" },
+        "target_mode": "default"
+      },
+      {
+        "option_id": "keep-planning",
+        "label": "No, keep planning",
+        "intent": { "action": "reject", "scope": "once" }
+      }
+    ]
+  },
+  "pi": {
+    "options": [
+      {
+        "option_id": "yes",
+        "label": "Yes",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "no",
+        "label": "No",
+        "intent": { "action": "reject", "scope": "once" }
+      }
+    ]
+  },
+  "zcode": {
+    "options": [
+      {
+        "option_id": "allowOnce",
+        "label": "Allow once",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "allowAlways",
+        "label": "Always allow in this project",
+        "intent": { "action": "allow", "scope": "always" }
+      },
+      {
+        "option_id": "fullAccess",
+        "label": "Full access",
+        "intent": { "action": "allow", "scope": "session" }
+      },
+      {
+        "option_id": "deny",
+        "label": "Deny",
+        "intent": { "action": "reject", "scope": "once" }
+      },
+      {
+        "option_id": "allowSession",
+        "label": "Allow for this session",
+        "intent": { "action": "allow", "scope": "session" }
+      },
+      {
+        "option_id": "startCoding",
+        "label": "Yes, start coding",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "keepPlanning",
+        "label": "No, keep planning",
+        "intent": { "action": "reject", "scope": "once" }
+      }
+    ]
+  }
+}

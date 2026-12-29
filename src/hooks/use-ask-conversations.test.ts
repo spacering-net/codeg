@@ -105,6 +105,17 @@ describe("applyAskConversationChange", () => {
     expect(rows[0].status).toBe("completed")
   })
 
+  it("forgets that an ask failed once it goes on", () => {
+    let rows: readonly DbConversationSummary[] = [
+      { ...newer, status: "cancelled", turn_failed: true },
+    ]
+    for (const status of ["in_progress", "cancelled"]) {
+      const change = { kind: "status", id: newer.id, status } as const
+      rows = applyAskConversationChange(rows, 7, change)
+    }
+    expect(rows[0]).toMatchObject({ status: "cancelled", turn_failed: false })
+  })
+
   it("keeps a check list apart from the asks", () => {
     const check = ask({ id: 11, kind: "check" })
     // Into the checks…

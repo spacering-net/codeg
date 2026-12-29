@@ -112,6 +112,15 @@ const api = vi.hoisted(() => ({
   personalAgentMeetProjects: vi.fn(async (): Promise<unknown[]> => []),
 }))
 vi.mock("@/lib/api", () => api)
+const contentSearch = vi.hoisted(() => ({
+  getConversationSearchStatus: vi.fn(async () => ({
+    enabled: true,
+    building: false,
+    done: 8,
+    total: 8,
+  })),
+}))
+vi.mock("@/lib/api/conversation-search", () => contentSearch)
 const shell = vi.hoisted(() => ({ desktop: false }))
 vi.mock("@/lib/transport", async (orig) => ({
   ...(await orig<typeof import("@/lib/transport")>()),
@@ -546,7 +555,7 @@ describe("the settings view", () => {
     })
     expect(status.getAttribute("data-pa-history-status")).toBe("reading")
     expect(status.textContent).toBe(
-      "Reading conversations: 3 of 8 so far (120 entries)."
+      "Reading conversations: 3 of 8 so far (and 120 other entries)."
     )
     // Leaving the conversations out saves at once.
     fireEvent.click(
@@ -569,6 +578,37 @@ describe("the settings view", () => {
     await waitFor(() =>
       expect(api.personalAgentHistoryRebuild).toHaveBeenCalledTimes(1)
     )
+  })
+
+  it("says that only titles are searched while codeg keeps no contents", async () => {
+    api.personalAgentHistoryStatus.mockResolvedValueOnce({
+      ...HISTORY,
+      sessions_on: false,
+      reading: false,
+    })
+    contentSearch.getConversationSearchStatus.mockResolvedValueOnce({
+      enabled: false,
+      building: false,
+      done: 0,
+      total: 0,
+    })
+    usePersonalAgentUi.getState().openSettings("about")
+    draw()
+    const status = await waitFor(() => {
+      const el = document.querySelector("[data-pa-history-status]")
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(status.getAttribute("data-pa-history-status")).toBe("ready")
+    expect(status.textContent).toBe(
+      "120 entries. Of the conversations only the titles are searched: searching their content is turned off in Settings → General."
+    )
+    // The assistants' own choice stands as it was.
+    expect(
+      document
+        .querySelector('[data-pa-pref="history_sessions"]')
+        ?.getAttribute("aria-checked")
+    ).toBe("true")
   })
 
   it("changes the owner's hours, minds projects, counts answers and clears", async () => {

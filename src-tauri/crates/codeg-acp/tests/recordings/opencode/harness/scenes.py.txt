@@ -1,0 +1,244 @@
+import sys; sys.path.insert(0, "/NDLIVE/cli")
+from oc import *
+ALL = {}
+def scene(f): ALL[f.__name__.replace("_", "-")] = f; return f
+
+
+@scene
+def first():
+    c = Case("first"); s = c.server(); print("up", round(s.up, 2)); print(short(s.http("GET", "/api/info"))); t = time.time(); sid = s.session(); print("session", round(time.time() - t, 2)); t = time.time(); print(s.prompt(sid, "SAY hi"), round(time.time() - t, 2)); print(s.prompt(sid, "RUN echo x"))
+    seen = {}
+    for e in s.ev: seen[e["type"]] = seen.get(e["type"], 0) + 1
+    print(seen); print(mem(s.p.pid)); print(short(c.model.lines(), 900)); print("close", s.close()); c.model.stop()
+
+
+@scene
+def x_measure():
+    """not kept: start and memory, `serve --stdio` against `acp`"""
+    c = Case("x-measure"); med = lambda v: sorted(v)[len(v) // 2]
+    ups, firsts, rss = [], [], []
+    for i in range(5):
+        t = time.time(); s = c.server(f"wire.{i}.ndjson"); up = time.time() - t; sid = s.session(); r = s.prompt(sid, "SAY hi", since=0) if False else s.prompt(sid, "SAY hi"); ups.append(up); firsts.append(time.time() - t); rss.append(sum(m for _, m in mem(s.p.pid))); s.close()
+    print("serve: ready", [round(x, 2) for x in ups], "median", round(med(ups), 2), "| with a first turn", round(med(firsts), 2), "| MiB", rss)
+    ups, firsts, rss = [], [], []
+    for i in range(5):
+        t = time.time(); a = Child(c.rec, f"wire.acp{i}.ndjson", [f"{ROOT}/bin/{VERSION}/opencode", "acp"], env_for(c.home), c.ws, lambda m, p: ("error", -32601, "no"))
+        a.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}}); up = time.time() - t; sid = a.call("session/new", {"cwd": c.ws, "mcpServers": []})["result"]["sessionId"]; a.call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "SAY hi"}]}); ups.append(up); firsts.append(time.time() - t); rss.append(mem(a.p.pid)); a.close()
+    print("acp: initialize", [round(x, 2) for x in ups], "median", round(med(ups), 2), "| with a first turn", round(med(firsts), 2), "| MiB", rss); c.model.stop()
+
+
+@scene
+def generate():
+    """one text without a session: base configuration, a named model and variant, a source limit from the environment"""
+    c = Case("generate"); s = c.server("wire.ndjson"); G = "/api/experimental/generate/text"
+    def early(s, body):
+        """Right after its start the server has no models yet: 503 without a named model, 404 with one."""
+        for i in range(20):
+            t = time.time(); r = s.http("POST", G, body)
+            if r[0] == 200: return i, "refused before", r
+            time.sleep(.2)
+        return r
+    print("base", early(s, {"prompt": "SAY one"})); print("named", s.http("POST", G, {"prompt": "SAY two", "model": {"providerID": "gw", "id": "fake-1", "variant": "high"}}))
+    print("unknown", s.http("POST", G, {"prompt": "SAY x", "model": {"providerID": "gw", "id": "nope"}})); print("failing", s.http("POST", G, {"prompt": "FAIL 401"})); s.close()
+    lim = {"providers": {"codeg-src": provider(c.model.url, "openai-compatible", ("src-1", "src-2"), "{env:CODEG_OPENCODE_KEY}")}, "model": "codeg-src/src-1",
+           "policies": [{"action": "provider.use", "resource": "*", "effect": "deny"}, {"action": "provider.use", "resource": "codeg-src", "effect": "allow"}]}
+    s = c.server("wire.limited.ndjson", extra={"OPENCODE_CONFIG_CONTENT": json.dumps(lim), "CODEG_OPENCODE_KEY": "sk-fake-source-key"})
+    print("limited, base", early(s, {"prompt": "SAY three"})); print("limited, variant", s.http("POST", G, {"prompt": "SAY four", "model": {"providerID": "codeg-src", "id": "src-2", "variant": "low"}})); print("limited, other provider", s.http("POST", G, {"prompt": "SAY five", "model": {"providerID": "gw", "id": "fake-1"}}))
+    print("sessions left", short(s.http("GET", "/api/session"), 200)); s.close()
+    for x in c.model.bodies(): print(x["path"], x["body"].get("model"), x["headers"].get("authorization") or x["headers"].get("Authorization"), {k: x["body"].get(k) for k in ("reasoning", "reasoning_effort", "store", "stream") if x["body"].get(k) is not None}, "tools", len(x["body"].get("tools") or []))
+    c.model.stop()
+
+
+def goal_of(s, sid): return s.http("POST", f"/api/rpc/opencode.goal/get?{s.loc()}", {"input": {"sessionID": sid}})
+
+
+@scene
+def goal():
+    """a goal that runs in one server while a second one starts on the same database"""
+    c = Case("goal"); a = c.server("wire.a.ndjson"); sid = a.session(); a.prompt(sid, "SAY ready")
+    print("command", a.http("POST", f"/api/session/{sid}/command", {"name": "goal", "text": "RUN sleep 6; echo step"})); time.sleep(2); print("goal in a", short(goal_of(a, sid), 700)); n = len(a.ev)
+    b = c.server("wire.b.ndjson"); time.sleep(1); print("goal in b before a location is loaded", short(goal_of(b, sid), 500)); o = b.session(); time.sleep(1.5); print("goal in a", short(goal_of(a, sid), 500)); print("events in a", [short(e, 300) for e in a.ev[n:] if "goal" in json.dumps(e)][:4]); print("events in b", [short(e, 300) for e in b.ev if "goal" in json.dumps(e)][:4])
+    e = a.wait(lambda e: e["type"].startswith("session.execution.") and e["type"] != "session.execution.started", 25, n); print("execution", e and e["type"]); time.sleep(1); print("goal in a", short(goal_of(a, sid), 500)); k = len(c.model.lines()); time.sleep(3); print("more calls", len(c.model.lines()) - k)
+    print("resume", a.http("POST", f"/api/session/{sid}/command", {"name": "goal", "text": "resume"})); time.sleep(2); print("goal in a", short(goal_of(a, sid), 400)); print("pause", a.http("POST", f"/api/session/{sid}/command", {"name": "goal", "text": "pause"})); print("goal in a", short(goal_of(a, sid), 400)); print("interrupt", a.http("POST", f"/api/session/{sid}/interrupt")); print([(x["kind"], x["arg"][:40]) for x in c.model.lines()]); b.close(); a.close(); c.model.stop()
+
+
+def claimed(name, how):
+    c = Case(name); a = c.server("wire.codeg.ndjson"); sid = a.session(); print(a.prompt(sid, "SAY ready")); a.prompt(sid, "SLOW 200", wait=False); a.wait(lambda e: e["type"] == "session.text.delta" and "w5" in json.dumps(e), 15)
+    if how == "killed": a.close(kill=True)
+    if how == "closed": print("close", a.close())
+    if how == "interrupted": print(a.http("POST", f"/api/session/{sid}/interrupt")); a.wait(lambda e: e["type"] == "session.execution.interrupted", 10); print("close", a.close())
+    n = len(c.model.lines()); s = c.server("wire.service.ndjson", args=("serve", "--service", "--port", str(free_port()))) if False else None
+    b = Service(c); time.sleep(5); calls = c.model.lines()[n:]; print(how, "-> model calls after the service started:", [(x.get("kind"), str(x.get("arg"))[:40], x.get("messages"), x.get("error")) for x in calls])
+    if how == "alive": print("a still writes", a.ev[-1]["type"], short(a.ev[-1], 200)); print("interrupt in a", a.http("POST", f"/api/session/{sid}/interrupt")); time.sleep(1)
+    print("last in the service", [e["type"] for e in b.s.ev if e.get("data", {}).get("sessionID") == sid][-6:]); print("rows", short([(m.get("type"), m.get("error")) for m in (b.s.http("GET", f"/api/session/{sid}/message")[1] or {}).get("data", [])], 900)); b.stop()
+    if how == "alive": a.close()
+    c.model.stop()
+
+
+class Service:
+    """The user's own managed service on the same home, on a port of ours."""
+    def __init__(self, c):
+        port = free_port(); self.s = s = Server.__new__(Server); s.rec, s.wire, s.ws, s.home, s.ev, s.cv = c.rec, "wire.service.ndjson", c.ws, c.home, [], threading.Condition()
+        s.p = subprocess.Popen([f"{ROOT}/bin/{VERSION}/opencode", "serve", "--service", "--port", str(port)], env=env_for(c.home), cwd=c.ws, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        atexit.register(lambda: s.p.poll() is None and os.killpg(s.p.pid, signal.SIGKILL)); s.ready = threading.Event(); threading.Thread(target=s._out, daemon=True).start(); threading.Thread(target=s._err, daemon=True).start()
+        end = time.time() + 20; reg = None
+        while time.time() < end and not reg:
+            for d, _, fs in os.walk(c.home + "/.local/state"):
+                for f in fs:
+                    try: m = json.load(open(d + "/" + f))
+                    except (ValueError, OSError, UnicodeDecodeError): continue
+                    if isinstance(m, dict) and m.get("url") and m.get("password"): reg = m
+            time.sleep(.1)
+        if not reg: raise TimeoutError("the service did not register")
+        s.url = reg["url"]; s.head = {"Authorization": "Basic " + base64.b64encode(f"opencode:{reg['password']}".encode()).decode()}; threading.Thread(target=s._events, daemon=True).start(); s.wait(lambda e: e["type"] == "server.connected", 10)
+
+    def stop(self): os.killpg(self.s.p.pid, signal.SIGTERM); self.s.p.wait(10)
+
+
+@scene
+def service_alive(): claimed("service-alive", "alive")
+@scene
+def service_killed(): claimed("service-killed", "killed")
+@scene
+def service_closed(): claimed("service-closed", "closed")
+@scene
+def service_interrupted(): claimed("service-interrupted", "interrupted")
+
+
+@scene
+def x_gen():
+    c = Case("x-gen"); s = c.server(); G = "/api/experimental/generate/text"; t = time.time()
+    for i in range(6): print(round(time.time() - t, 2), s.http("POST", G, {"prompt": "SAY one"})); time.sleep(.5)
+    print("located", s.http("POST", G + "?" + s.loc(), {"prompt": "SAY one"})); print("models", short(s.http("GET", "/api/model?" + s.loc()), 300)); print("after", s.http("POST", G, {"prompt": "SAY one"})); print("located", s.http("POST", G + "?" + s.loc(), {"prompt": "SAY one"})); s.close(); c.model.stop()
+
+
+def got(s, sid, *names): return [e for e in s.ev if e["type"] in names and (not sid or e["data"].get("sessionID") == sid)]
+def rows(s, sid): return (s.http("GET", f"/api/session/{sid}/message", quiet=True)[1] or {}).get("data", [])
+def brief(ms): return [(m["type"], (m.get("text") or "")[:40] if m["type"] in ("user", "synthetic") else (m.get("error") or {}).get("type") or m.get("outcome") or [(p["type"], (p.get("state") or {}).get("status")) if p["type"] == "tool" else p["type"] for p in m.get("content") or []]) for m in reversed(ms)]
+def ask(cfg): return lambda url: {"model": "gw/fake-1", "share": "disabled", "update": "disable", "providers": {"gw": provider(url)}, "permissions": cfg}
+ended = lambda sid: (lambda e: e["type"] in ("session.execution.succeeded", "session.execution.failed", "session.execution.interrupted") and e["data"].get("sessionID") == sid)
+
+
+@scene
+def text_and_tools():
+    c = Case("text-and-tools"); s = c.server(); sid = s.session(); mid = "msg_" + "0" * 12 + "codegOwnId00001"
+    print(s.prompt(sid, "THINK SAY hello", id=mid)); print("again", short(s.http("POST", f"/api/session/{sid}/prompt", {"text": "THINK SAY hello", "id": mid}), 400)); print(s.prompt(sid, "RUN echo hi")); print(s.prompt(sid, 'TOOL write {"path":"%s/a.txt","content":"one"}' % c.ws)); print(s.prompt(sid, 'TOOL read {"path":"%s/hello.txt"}' % c.ws))
+    print("a later message with a lower id", s.prompt(sid, "SAY last", id="msg_" + "0" * 12 + "codegOwnId00000"), [str(m.get("content") or m.get("output"))[-40:] for m in c.model.bodies()[-1]["body"]["input"]][-3:])
+    print(brief(rows(s, sid))); print("mine", [m["id"] for m in rows(s, sid) if m["type"] == "user"]); print("close", s.close()); c.model.stop()
+
+
+@scene
+def permission():
+    c = Case("permission", ask([{"action": "shell", "resource": "*", "effect": "ask"}])); s = c.server(); sid = s.session()
+    def go(text, decision, **k):
+        n = len(s.ev); s.prompt(sid, text, wait=False); a = s.wait(lambda e: e["type"] == "permission.asked", 15, n); print("asked", short(a and a["data"], 600))
+        if a: print(decision, s.http("POST", f"/api/session/{sid}/permission/{a['data']['id']}/reply", {"decision": decision, **k}))
+        e = s.wait(ended(sid), 15, n); print("  ->", e and e["type"], [short(x["data"], 200) for x in s.ev[n:] if x["type"] == "permission.replied"]); return a
+    go("RUN touch a.txt", "once"); go("RUN touch b.txt", "reject", message="use c.txt instead"); go("RUN touch c.txt", "reject"); go("RUN touch d.txt", "always"); n = len(s.ev); print("same again", s.prompt(sid, "RUN touch d.txt"), "asked", bool([e for e in s.ev[n:] if e["type"] == "permission.asked"])); print("to the model", [short(m, 300) for m in c.model.bodies()[-1]["body"]["input"] if m.get("type") == "function_call_output"])
+    n = len(s.ev); s.prompt(sid, "RUN rm hello.txt", wait=False); a = s.wait(lambda e: e["type"] == "permission.asked", 15, n)
+    if a: print("listed", short(s.http("GET", f"/api/session/{sid}/permission"), 300)); print("stop", s.http("POST", f"/api/session/{sid}/interrupt")); e = s.wait(ended(sid), 10, n); print(e and e["type"], [x["type"] for x in s.ev[n:] if x["type"].startswith("permission")])
+    if a: print("late answer", s.http("POST", f"/api/session/{sid}/permission/{a['data']['id']}/reply", {"decision": "once"}))
+    print(brief(rows(s, sid))); s.close(); c.model.stop()
+
+
+@scene
+def question():
+    c = Case("question"); s = c.server(); sid = s.session(); q = {"questions": [{"question": "Which one?", "header": "Pick", "options": [{"label": "A", "description": "a"}, {"label": "B", "description": "b"}]}, {"question": "Which colours?", "header": "Colours", "multiple": True, "options": [{"label": "red", "description": "r"}, {"label": "blue", "description": "b"}]}]}
+    for how in ("answer", "decline"):
+        n = len(s.ev); s.prompt(sid, "TOOL question " + json.dumps(q), wait=False); a = s.wait(lambda e: e["type"] == "form.created" or ended(sid)(e), 15, n); print(short(a, 1800))
+        if not a or a["type"] != "form.created": print(brief(rows(s, sid))); break
+        f = a["data"].get("form") or a["data"]; key = [x["key"] for x in f["fields"]]
+        if how == "answer": print("reply", s.http("POST", f"/api/session/{sid}/form/{f['id']}/reply", {"answer": {key[0]: "B", key[-1]: ["red", "blue"]}}))
+        else: print("cancel", s.http("DELETE", f"/api/session/{sid}/form/{f['id']}?message=not+now"))
+        print(s.wait(ended(sid), 15, n)["type"], "to the model", short([m for m in c.model.bodies()[-1]["body"]["input"] if m.get("type") == "function_call_output"][-1:], 400))
+    s.close(); c.model.stop()
+
+
+@scene
+def steer():
+    c = Case("steer"); s = c.server(); sid = s.session(); n = len(s.ev)
+    s.prompt(sid, "RUN sleep 3; echo done", wait=False); s.wait(lambda e: e["type"] == "session.tool.called", 15, n); print("steer", short(s.http("POST", f"/api/session/{sid}/prompt", {"text": "SAY steered", "delivery": "steer"}), 400)); print(s.wait(ended(sid), 20, n)["type"]); print(brief(rows(s, sid)), [e["type"].split("session.")[-1] for e in s.ev[n:] if e["type"].startswith(("session.execution", "session.inbox"))])
+    n = len(s.ev); print("too late", short(s.http("POST", f"/api/session/{sid}/prompt", {"text": "SAY late", "delivery": "steer"}), 300)); print(s.wait(ended(sid), 20, n)["type"], [e["type"].split("session.")[-1] for e in s.ev[n:] if e["type"].startswith(("session.execution", "session.inbox"))])
+    n = len(s.ev); s.prompt(sid, "RUN sleep 8; echo slow", wait=False); s.wait(lambda e: e["type"] == "session.tool.called", 15, n); time.sleep(.5); t = time.time(); m = len(s.ev); s.http("POST", f"/api/session/{sid}/prompt", {"text": "SAY sooner", "delivery": "steer"}); print("background", s.http("POST", f"/api/session/{sid}/background")); s.wait(lambda e: e["type"] == "session.inbox.delivered", 12, m); print("read after", round(time.time() - t, 2)); print(s.wait(ended(sid), 20, n)["type"], round(time.time() - t, 2)); time.sleep(8); print(brief(rows(s, sid))[-8:])
+    n = len(s.ev); s.prompt(sid, "RUN sleep 5; echo q", wait=False); s.wait(lambda e: e["type"] == "session.tool.called", 15, n); r = s.http("POST", f"/api/session/{sid}/prompt", {"text": "SAY waiting", "delivery": "steer"}); print("interrupt", s.http("POST", f"/api/session/{sid}/interrupt")); print(s.wait(ended(sid), 10, n)["type"], "inbox", short(s.http("GET", f"/api/session/{sid}/inbox"), 300)); print("taken back", s.http("DELETE", f"/api/session/{sid}/inbox/{r[1]['data']['id']}")); s.close(); c.model.stop()
+
+
+@scene
+def stop():
+    c = Case("stop"); s = c.server(); sid = s.session()
+    for text, at in (("SLOW 80", "session.text.delta"), ("RUN sleep 40; echo x", "session.tool.called")):
+        n = len(s.ev); s.prompt(sid, text, wait=False); s.wait(lambda e: e["type"] == at, 15, n); time.sleep(.6); t = time.time(); print(s.http("POST", f"/api/session/{sid}/interrupt")); e = s.wait(ended(sid), 10, n); print(short(e, 300), round(time.time() - t, 2), "left", [d for *_, d in tree(s.p.pid) if "sleep" in d])
+    print("idle", s.http("POST", f"/api/session/{sid}/interrupt")); print(s.prompt(sid, "SAY after")); print(brief(rows(s, sid))); s.close(); c.model.stop()
+
+
+@scene
+def failure():
+    c = Case("failure"); s = c.server(); sid = s.session()
+    for k in ("400", "401", "402"):
+        n = len(s.ev); print(k, s.prompt(sid, "FAIL " + k)); print("  ", [short(e["data"].get("error"), 400) for e in s.ev[n:] if e["type"] in ("session.execution.failed",)])
+    for text in ("FAIL 429", "FAIL 500", "LIMIT sk-fake-oc-1"):
+        n = len(s.ev); s.prompt(sid, text, wait=False); e = s.wait(lambda e: ended(sid)(e), 7, n); print(text, e and e["type"], [short(x["data"], 420) for x in s.ev[n:] if x["type"] in ("session.retry.scheduled", "session.execution.failed")][:2], len([1 for x in s.ev[n:] if x["type"] == "session.retry.scheduled"]))
+        if not e: s.http("POST", f"/api/session/{sid}/interrupt"); s.wait(ended(sid), 10, n)
+    print(s.prompt(sid, "SAY fine again")); print(brief(rows(s, sid))); s.close(); c.model.stop()
+
+
+@scene
+def compact():
+    c = Case("compact"); s = c.server(); sid = s.session(); print(s.prompt(sid, "SAY one"), s.prompt(sid, "SAY two")); n = len(s.ev); print(short(s.http("POST", f"/api/session/{sid}/compact", {"id": "msg_" + "0" * 12 + "codegCompact001"}), 300)); s.wait(lambda e: e["type"] in ("session.compaction.ended", "session.compaction.failed"), 15, n); s.wait(ended(sid), 5, n); print([e["type"] for e in s.ev[n:] if e["type"].startswith("session.")]); print(s.prompt(sid, "SAY three")); print(brief(rows(s, sid))); s.close(); c.model.stop()
+
+
+@scene
+def subagent():
+    c = Case("subagent"); s = c.server(); sid = s.session(); n = len(s.ev); print(s.prompt(sid, 'TOOL subagent {"description":"count","prompt":"RUN echo child","agent":"general"}')); s.wait(ended(sid), 12, len(s.ev)); kid = [e["data"] for e in s.ev[n:] if e["type"] == "session.created" and e["data"].get("parentID")]; print(short(kid, 500)); print(brief(rows(s, sid)))
+    if kid: print("child", brief(rows(s, kid[0].get("sessionID") or kid[0].get("info", {}).get("id")))); print("to the model", short([m for m in c.model.bodies()[-1]["body"]["input"] if m.get("type") == "function_call_output"][-1:], 500))
+    print("tool", short([t["parameters"] for t in c.model.bodies()[1]["body"]["tools"] if t["name"] in ("subagent", "shell")], 1800)); s.close(); c.model.stop()
+
+
+@scene
+def background():
+    c = Case("background"); s = c.server(); sid = s.session(); n = len(s.ev); print(s.prompt(sid, 'TOOL shell {"command":"sleep 3; echo late","background":true}')); print("jobs", short(s.http("GET", f"/api/experimental/job?sessionID={sid}&descendants=true"), 700)); m = len(s.ev); e = s.wait(ended(sid), 12, m); print("woke", e and e["type"], [e["type"] for e in s.ev[m:] if "delta" not in e["type"]][:14]); print(brief(rows(s, sid)))
+    print(s.prompt(sid, 'TOOL shell {"command":"sleep 60","background":true}')); j = [x for x in s.http("GET", f"/api/experimental/job?sessionID={sid}")[1]["data"]]; print("jobs", short(j, 500)); m = len(s.ev)
+    if j: print("cancel, quiet", s.http("POST", f"/api/experimental/job/{j[-1]['id']}/cancel?quiet=true")); time.sleep(2); print([e["type"] for e in s.ev[m:]]); print("jobs", short(s.http("GET", f"/api/experimental/job?sessionID={sid}"), 400))
+    s.close(); c.model.stop()
+
+
+@scene
+def fork_and_rewind():
+    c = Case("fork-and-rewind"); s = c.server(); sid = s.session(); W = lambda f, t: s.prompt(sid, 'TOOL write {"path":"%s/%s","content":"%s"}' % (c.ws, f, t)); st = lambda: {f: open(f"{c.ws}/{f}").read() for f in ("f.txt", "n.txt") if os.path.exists(f"{c.ws}/{f}")}
+    print(W("f.txt", "one"), W("n.txt", "new"), W("f.txt", "two"), st()); u = [m for m in reversed(rows(s, sid)) if m["type"] == "user"]
+    t = time.time(); r = s.http("POST", f"/api/session/{sid}/fork", {"before": u[1]["id"]}); print("fork", r[0], round(time.time() - t, 2)); kid = r[1]["data"]["id"]; print(brief(rows(s, kid)), s.prompt(kid, "SAY in the fork"), st()); print("whole", s.http("POST", f"/api/session/{sid}/fork", {})[0])
+    r = s.http("POST", f"/api/session/{sid}/revert/stage", {"messageID": u[1]["id"], "files": True}); print("stage", short(r, 900), st()); print("commit", s.http("POST", f"/api/session/{sid}/revert/commit"), st(), brief(rows(s, sid))); print(s.prompt(sid, "SAY after")); print("unknown", s.http("POST", f"/api/session/{sid}/revert/stage", {"messageID": "msg_nope", "files": True}))
+    s.prompt(sid, "SLOW 40", wait=False); time.sleep(1); print("while it runs", short(s.http("POST", f"/api/session/{sid}/revert/stage", {"messageID": u[0]["id"], "files": True}), 300)); s.close(); c.model.stop()
+
+
+@scene
+def resume():
+    """another server on the same data; the stream cut in the middle of a reply and caught up from the log"""
+    c = Case("resume"); s = c.server(); sid = s.session(); print(s.prompt(sid, "SAY one")); s.close(); b = c.server("wire.again.ndjson"); print(brief(rows(b, sid)), b.prompt(sid, "SAY two")); last = max(e["durable"]["seq"] for e in b.ev if (e.get("durable") or {}).get("aggregateID") == sid); b.prompt(sid, "SLOW 30", wait=False); time.sleep(1)
+    k = b._conn(6); k.request("GET", f"/api/experimental/session/{sid}/log?after={last}", headers=b.head); r = k.getresponse(); t = r.read().decode(); b.rec.write(b.wire, "a2c", {"response": "GET /log", "status": r.status, "body": t}); print("log after", last, r.status, t[:120], [json.loads(l[5:])["type"] for l in t.splitlines() if l.startswith("data:")]); b.wait(ended(sid), 15, len(b.ev)); b.close(); c.model.stop()
+
+
+@scene
+def interrupted_stream():
+    """the server killed in a text and in a command; another one on the same data"""
+    c = Case("interrupted-stream"); a = c.server(); sid = a.session(); print(a.prompt(sid, "SAY one")); a.prompt(sid, "SLOW 60", wait=False); a.wait(lambda e: e["type"] == "session.text.delta" and "w9" in json.dumps(e), 15); a.close(kill=True)
+    b = c.server("wire.after.ndjson"); n = len(c.model.lines()); time.sleep(2.5); print("goes on by itself", len(c.model.lines()) - n, brief(rows(b, sid)), [short(p, 60) for m in rows(b, sid)[:1] for p in m.get("content") or []]); print(b.prompt(sid, "SAY two")); m = len(b.ev); b.prompt(sid, "RUN sleep 30; echo z", wait=False); b.wait(lambda e: e["type"] == "session.tool.called", 10, m); time.sleep(.4); b.close(kill=True)
+    d = c.server("wire.after-tool.ndjson"); time.sleep(1); print(brief(rows(d, sid))[-3:], short(d.http("GET", f"/api/session/{sid}"), 500)); print(d.prompt(sid, "SAY three")); print(brief(rows(d, sid))); print("to the model", short(c.model.bodies()[-1]["body"]["input"][-6:], 1200)); d.close(); c.model.stop()
+
+
+@scene
+def mcp():
+    c = Case("mcp"); s = c.server(); sid = s.session(); print("add", s.http("PUT", f"/api/experimental/mcp/codeg-mcp?{s.loc()}", {"config": {"type": "local", "command": ["/usr/bin/python3", "-I", TOOLS + "/mcp_probe.py"], "environment": mcp_env(c.out), "codemode": False}})); print(short(s.http("GET", f"/api/mcp?{s.loc()}"), 400)); time.sleep(.5); n = len(s.ev)
+    s.prompt(sid, "SAY x"); names = [t["name"] for t in c.model.bodies()[-1]["body"]["tools"]]; print([x for x in names if "marker" in x or "codeg" in x]); tool = next((x for x in names if "marker" in x), "codeg-mcp_marker"); print(s.prompt(sid, "TOOL %s {\"text\":\"a\"}" % tool)); print("to the model", short([m for m in c.model.bodies()[-1]["body"]["input"] if m.get("type") == "function_call_output"][-1:], 300)); print(open(c.out + "/mcp.log").read()[-500:]); s.close(); c.model.stop()
+
+
+@scene
+def x_twice():
+    c = Case("x-twice"); s = c.server(); sid = s.session()
+    for i in range(3):
+        mid = f"msg_00000000000{i}codegOwnId0000"; s.prompt(sid, f"SAY n{i}", id=mid); time.sleep(.3); n = len(s.ev); r = s.http("POST", f"/api/session/{sid}/prompt", {"text": f"SAY n{i}", "id": mid}); time.sleep(.7); print(r[0], [e["type"] for e in s.ev[n:]])
+    print(brief(rows(s, sid)), len(c.model.lines())); s.close(); c.model.stop()
+
+
+if __name__ == "__main__":
+    for n in sys.argv[1:]: print("=====", VERSION, n); ALL[n]()

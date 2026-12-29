@@ -44,6 +44,7 @@ import type {
 import { cn } from "@/lib/utils"
 
 import { BotAvatar } from "./bot-avatar"
+import { useMatterError } from "./matter-text"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import {
@@ -172,6 +173,7 @@ export function PlanCard({ item }: { item: NoticeItem }) {
   const t = useTranslations("PersonalAgent.plan")
   const tm = useTranslations("PersonalAgent.mode")
   const tl = useTranslations("PersonalAgent.ladder")
+  const errorText = useMatterError()
   const { readOnly, onQuote } = usePageScope()
   const botId = useBotId()
   const openWork = useOpenWork()
@@ -195,7 +197,7 @@ export function PlanCard({ item }: { item: NoticeItem }) {
     try {
       await personalAgentNoticeAct(noticeId, action, botId)
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      setFailed(errorText(e))
     } finally {
       setBusy(null)
     }

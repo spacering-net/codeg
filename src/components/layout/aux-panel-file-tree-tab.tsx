@@ -2414,10 +2414,7 @@ export function FileTreeTab() {
           worktree_branches: [],
           main_worktree_branch: null,
         })
-        const message =
-          branchesResult.reason instanceof Error
-            ? branchesResult.reason.message
-            : String(branchesResult.reason)
+        const message = toErrorMessage(branchesResult.reason)
         toast.error(t("toasts.loadBranchesFailed"), { description: message })
       }
 

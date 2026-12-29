@@ -27,6 +27,7 @@ import {
   automationRunNow,
   automationSetEnabled,
 } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 import type { Automation, FolderDetail } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import {
@@ -128,7 +129,7 @@ export function AutomationsAuxTab() {
         await fn()
         await refetch()
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : String(e))
+        toast.error(toErrorMessage(e))
       }
     },
     [refetch]

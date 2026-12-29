@@ -5,7 +5,8 @@
 //! Wakes on the same ACP lifecycle events as the pet panel's aggregator
 //! ([`crate::pet_sessions`]) and on every `conversation://changed` but a bare
 //! status flip (an upsert carries a turn's end, `read` a turn seen, `deleted`
-//! a row gone). A burst is folded into one rebuild, at most every
+//! a row gone), and as a conversation stops, or goes on, because of its source.
+//! A burst is folded into one rebuild, at most every
 //! [`THROTTLE`], trailing — a turn that streams its end, its status and its
 //! upsert costs one rebuild, not three.
 //!
@@ -17,6 +18,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use codeg_acp::sources::CONVERSATION_STOP_CHANGED_EVENT;
 use sea_orm::DatabaseConnection;
 use tokio::sync::broadcast;
 use tokio::time::Instant;
@@ -129,8 +131,9 @@ pub fn inbox_subscriber_task(
                 },
                 web = web_rx.recv() => match web {
                     Ok(WebEvent { channel, payload }) => {
-                        if channel == CONVERSATION_CHANGED_EVENT
-                            && is_conversation_change_relevant(&payload)
+                        if channel == CONVERSATION_STOP_CHANGED_EVENT
+                            || channel == CONVERSATION_CHANGED_EVENT
+                                && is_conversation_change_relevant(&payload)
                         {
                             mark(&mut due);
                         }

@@ -249,6 +249,81 @@ impl ReplyTurn {
         }
     }
 
+    /// Take back `said`: words of the reply that no longer stand, a failed
+    /// attempt's that the agent says again. They are the last it said, which
+    /// can be several runs: a row written meanwhile ends one
+    /// ([`ReplyTurns::cut`]). Words that something was said after stay: which
+    /// ones are meant, the event doesn't tell.
+    fn take_back(&mut self, said: &str) {
+        let mut said = said.trim();
+        if said.is_empty() {
+            return;
+        }
+        let open = self.run_n;
+        let runs = self.closed.iter().map(|(_, raw)| raw.as_str());
+        let mut whole = 0;
+        let mut found = None;
+        for raw in runs.chain(open.map(|_| self.run.as_str())).rev() {
+            found = raw.trim_end().strip_suffix(said).map(str::len);
+            if found.is_some() {
+                break;
+            }
+            let Some(before) = said.strip_suffix(raw.trim()) else {
+                return;
+            };
+            said = before.trim_end();
+            whole += 1;
+        }
+        let Some(at) = found else {
+            return;
+        };
+
+        self.close_run();
+        for _ in 0..whole {
+            if let Some((n, _)) = self.pop_run() {
+                self.forget_text_step(n);
+            }
+        }
+        let Some((n, raw)) = self.pop_run() else {
+            return;
+        };
+        let rest = raw[..at].trim_end().to_owned();
+        let visible = !display_text(&rest).is_empty();
+        if visible && open == Some(n) {
+            // Still being written: what comes next is a paragraph after it.
+            self.run = format!("{rest}\n\n");
+            self.run_n = open;
+            return;
+        }
+        self.quotes.extend(quote_ids(&rest));
+        if visible {
+            self.closed.push((n, rest.clone()));
+            self.last_closed = Some((n, rest));
+        } else {
+            self.forget_text_step(n);
+        }
+    }
+
+    /// Take the last closed run out, and the markers it wrote.
+    fn pop_run(&mut self) -> Option<(u32, String)> {
+        let (n, raw) = self.closed.pop()?;
+        self.last_closed = self.closed.last().cloned();
+        for id in quote_ids(&raw) {
+            if let Some(at) = self.quotes.iter().rposition(|quote| *quote == id) {
+                self.quotes.remove(at);
+            }
+        }
+        Some((n, raw))
+    }
+
+    /// The text of step `n` is gone: the step is none of the turn's.
+    fn forget_text_step(&mut self, n: u32) {
+        self.history.retain(|step| step.n != n);
+        if self.slot == Some(Slot::Text) && self.slot_n == n {
+            self.slot = None;
+        }
+    }
+
     fn text(&mut self, delta: &str) {
         self.run.push_str(delta);
         if self.run_n.is_some() {
@@ -727,10 +802,12 @@ impl ReplyTurns {
             AcpEvent::ContentDelta {
                 text,
                 parent_tool_use_id: None,
+                ..
             } => turn.text(text),
             AcpEvent::Thinking {
                 text,
                 parent_tool_use_id: None,
+                ..
             } => turn.think(text),
             AcpEvent::ToolCall {
                 tool_call_id,
@@ -783,6 +860,12 @@ impl ReplyTurns {
                 },
             ),
             AcpEvent::PlanUpdate { entries } => turn.plan(entries),
+            AcpEvent::TurnRetrying {
+                message,
+                echoed_in_reply: true,
+                echoed_text,
+                ..
+            } => turn.take_back(echoed_text.as_deref().unwrap_or(message)),
             AcpEvent::PermissionRequest {
                 request_id,
                 tool_call,
@@ -997,6 +1080,7 @@ mod tests {
         AcpEvent::ContentDelta {
             text: t.into(),
             parent_tool_use_id: None,
+            message_id: None,
         }
     }
 
@@ -1004,6 +1088,7 @@ mod tests {
         AcpEvent::ContentDelta {
             text: t.into(),
             parent_tool_use_id: Some("task-1".into()),
+            message_id: None,
         }
     }
 
@@ -1011,6 +1096,7 @@ mod tests {
         AcpEvent::Thinking {
             text: t.into(),
             parent_tool_use_id: None,
+            message_id: None,
         }
     }
 
@@ -1096,6 +1182,8 @@ mod tests {
     fn done() -> AcpEvent {
         AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
+            failure: None,
             session_id: "s".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -1327,6 +1415,7 @@ mod tests {
             AcpEvent::Thinking {
                 text: "child thought".into(),
                 parent_tool_use_id: Some("task-1".into()),
+                message_id: None,
             },
         ]);
         assert_eq!(current_step(&s).map(|s| (s.0, s.2)), Some((1, "Task: research")));
@@ -1600,5 +1689,107 @@ mod tests {
         assert_eq!(turns.cut("tok"), Some(3));
         assert_eq!(turns.snapshot("tok").unwrap().step_count, 3);
         assert_eq!(turns.cut("other"), None);
+    }
+
+    fn taken_back(said: &str) -> AcpEvent {
+        AcpEvent::TurnRetrying {
+            message: String::new(),
+            error_status: None,
+            attempt: None,
+            max_retries: None,
+            retry_delay_ms: None,
+            echoed_in_reply: true,
+            echoed_text: Some(said.into()),
+        }
+    }
+
+    fn runs(s: &ReplySnapshot) -> Vec<(u32, &str)> {
+        s.texts.iter().map(|t| (t.n, t.text.as_str())).collect()
+    }
+
+    /// An attempt that broke off and was made again: neither the text nor the
+    /// body keeps what the first one said, and nothing is on it meanwhile.
+    #[test]
+    fn what_a_retry_takes_back_is_no_text_of_the_reply() {
+        let failed = [text("The answer "), text("is"), taken_back("The answer is")];
+        let s = run(&failed);
+        assert!(s.texts.is_empty() && s.last_text.is_none() && s.current.is_none());
+
+        let [a, b, back] = failed;
+        let s = run(&[a, b, back, text("The answer is 42."), done()]);
+        assert_eq!(runs(&s), vec![(2, "The answer is 42.")]);
+        assert_eq!(last(&s), Some((2, "The answer is 42.")));
+    }
+
+    /// The runs a thought closed go too, the last first, with their steps and
+    /// the rows they quoted.
+    #[test]
+    fn a_retry_takes_back_closed_runs_and_their_quotes() {
+        let events = [
+            text("Before. [[quote:#7]]"),
+            tool("t1", "Read a.rs", "completed"),
+            text("[[quote:#12]] One. "),
+            think("hmm"),
+            text("Two"),
+            taken_back("Two"),
+            taken_back("[[quote:#12]] One. "),
+        ];
+        let s = run(&events);
+        assert_eq!(runs(&s), vec![(1, "Before.")]);
+        assert_eq!(last(&s), Some((1, "Before.")));
+        assert_eq!(s.quotes, vec![7]);
+
+        let mut turns = ReplyTurns::default();
+        turns.open("tok".into());
+        for (i, e) in events.iter().enumerate() {
+            turns.apply(e, i as u64 + 1, true);
+        }
+        let steps: Vec<u32> = turns.steps("tok").iter().map(|step| step.n).collect();
+        assert_eq!(steps, vec![1, 2, 4], "the tool and the thought stay");
+        turns.apply(&text("[[quote:#12]] One. Two."), 8, true);
+        let s = turns.snapshot("tok").unwrap();
+        assert_eq!(runs(&s), vec![(1, "Before."), (6, "One. Two.")]);
+        assert_eq!(s.quotes, vec![7, 12]);
+    }
+
+    /// Only the words named go: an answer before them in the same run stays,
+    /// and the run goes on.
+    #[test]
+    fn a_retry_leaves_the_text_before_it_in_the_run() {
+        let s = run(&[
+            text("[[quote:#3]] Done with a."),
+            text("Now b"),
+            taken_back("Now b"),
+            text("Then b."),
+        ]);
+        assert_eq!(runs(&s), vec![(1, "Done with a.\n\nThen b.")]);
+        assert_eq!(s.step_count, 1);
+        assert_eq!(s.quotes, vec![3]);
+        // Words it doesn't have change nothing, and end no run.
+        let s = run(&[text("Half of"), taken_back("something else"), text(" it")]);
+        assert_eq!(runs(&s), vec![(1, "Half of it")]);
+        // Nor do the words of an earlier run, which a later one has as well.
+        let s = run(&[
+            text("No"),
+            think("hmm"),
+            text("No changes are required."),
+            taken_back("No"),
+            done(),
+        ]);
+        assert_eq!(last(&s), Some((3, "No changes are required.")));
+    }
+
+    /// A row written halfway through the attempt split its text in two.
+    #[test]
+    fn a_retry_takes_back_a_text_a_row_cut_in_two() {
+        let mut turns = ReplyTurns::default();
+        turns.open("tok".into());
+        turns.apply(&text("Done with a. Now"), 1, true);
+        turns.cut("tok");
+        turns.apply(&text(" on to b"), 2, true);
+        turns.apply(&taken_back("Now on to b"), 3, true);
+        let s = turns.snapshot("tok").unwrap();
+        assert_eq!(runs(&s), vec![(1, "Done with a.")]);
+        assert_eq!(last(&s), Some((1, "Done with a.")));
     }
 }

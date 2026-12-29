@@ -11,6 +11,11 @@ pub struct Model {
     pub position: i32,
     pub is_active: bool,
     pub is_pinned: bool,
+    /// A draft's source, when the user picked it (`AgentInstanceId`): it is
+    /// there again after a reload, and never swapped for another. `None` =
+    /// picked by the rules. See `m20261226_000001_sources`.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub agent_instance: Option<String>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }

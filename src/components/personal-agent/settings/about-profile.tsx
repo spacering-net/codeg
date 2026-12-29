@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import { toErrorMessage } from "@/lib/app-error"
 import type {
   PersonalAgentDayHours,
   PersonalAgentProfile,
@@ -69,9 +70,7 @@ export function HoursLine({
     setError(null)
     onChange({ op: "hours", day: kind, start, end })
       .then(() => setDraft(null))
-      .catch((e: unknown) =>
-        setError(e instanceof Error ? e.message : String(e))
-      )
+      .catch((e: unknown) => setError(toErrorMessage(e)))
   }
   const how = hours.set
     ? t("setByYou")

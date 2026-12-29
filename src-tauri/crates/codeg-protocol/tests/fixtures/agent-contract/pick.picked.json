@@ -1,0 +1,10 @@
+{
+  "type": "picked",
+  "instance": "claude_code@zhipu",
+  "model": "glm-5.2",
+  "reason": {
+    "type": "switched",
+    "from": "claude_code",
+    "because": "usage_limit"
+  }
+}

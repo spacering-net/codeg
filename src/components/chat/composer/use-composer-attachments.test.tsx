@@ -1,5 +1,6 @@
 import { Editor } from "@tiptap/core"
 import { act, renderHook, waitFor } from "@testing-library/react"
+import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { ClipboardFile } from "@/lib/clipboard-files"
@@ -8,7 +9,10 @@ import { buildFileUri } from "@/lib/reference-link"
 import { DRAG_DROP_IMAGE_MAX_BYTES } from "./attachment-files"
 import { buildComposerExtensions } from "./editor-config"
 import type { RichComposerHandle } from "./rich-composer"
-import { useComposerAttachments } from "./use-composer-attachments"
+import {
+  useComposerAttachments,
+  type ComposerAttachments,
+} from "./use-composer-attachments"
 
 // A desktop window, local unless a test binds it to a remote workspace.
 const env = vi.hoisted(() => ({ remoteId: null as number | null }))
@@ -63,16 +67,21 @@ afterEach(() => {
   editor.destroy()
 })
 
+const TAKES_IMAGES = { image: true, embedded_context: true }
+const TEXT_ONLY = { image: false, embedded_context: false }
+
 function renderAttachments() {
   const editorRef = {
     current: { getEditor: () => editor } as unknown as RichComposerHandle,
   }
-  return renderHook(() =>
-    useComposerAttachments({
-      editorRef,
-      promptCapabilities: { image: true, embedded_context: true },
-      attachmentTabId: "tab-1",
-    })
+  return renderHook(
+    (promptCapabilities: typeof TAKES_IMAGES) =>
+      useComposerAttachments({
+        editorRef,
+        promptCapabilities,
+        attachmentTabId: "tab-1",
+      }),
+    { initialProps: TAKES_IMAGES }
   )
 }
 
@@ -224,6 +233,70 @@ describe("a desktop paste of files copied in Finder / Explorer", () => {
     )
     // The local path means nothing to the remote agent.
     expect(fileBadgeUris()).toEqual([buildFileUri("/uploads/tab-1/bundle.zip")])
+  })
+})
+
+describe("images put in before an agent that takes none was picked", () => {
+  const screenshot = {
+    id: "image-1",
+    type: "image" as const,
+    data: "aW1hZ2U=",
+    uri: null,
+    name: "shot.png",
+    mimeType: "image/png",
+  }
+  const dropped = {
+    ...screenshot,
+    id: "image-2",
+    uri: buildFileUri("/work/dropped.png"),
+    name: "dropped.png",
+  }
+  /** For the agent there is by now: whether there were any. */
+  async function toFiles(result: { current: ComposerAttachments }) {
+    let had: boolean | undefined
+    await act(async () => {
+      had = result.current.imagesToFiles()
+    })
+    return had
+  }
+
+  it("become files it can read", async () => {
+    const { result, rerender } = renderAttachments()
+    act(() => result.current.setAttachments([screenshot, dropped]))
+    expect(await toFiles(result)).toBe(false)
+
+    rerender(TEXT_ONLY)
+    expect(await toFiles(result)).toBe(true)
+    expect(fileBadgeUris()).toEqual([
+      dropped.uri,
+      buildFileUri("/uploads/tab-1/shot.png"),
+    ])
+    expect(result.current.attachments).toEqual([])
+    // Only what has no file yet, with its bytes.
+    expect(api.uploadAttachment).toHaveBeenCalledOnce()
+    expect(api.uploadAttachment.mock.calls[0][0]).toMatchObject({
+      name: "shot.png",
+      size: 5,
+      type: "image/png",
+    })
+    expect(await toFiles(result)).toBe(false)
+  })
+
+  it("stay when that fails, for another try", async () => {
+    const { result, rerender } = renderAttachments()
+    act(() => result.current.setAttachments([screenshot]))
+    rerender(TEXT_ONLY)
+    api.uploadAttachment.mockRejectedValueOnce(new Error("disk full"))
+    expect(await toFiles(result)).toBe(true)
+    expect(toast.error).toHaveBeenCalledWith("attachUploadFailed")
+    expect(result.current.imageAttachments).toEqual([
+      { ...screenshot, uploading: false },
+    ])
+    expect(fileBadgeUris()).toEqual([])
+
+    expect(await toFiles(result)).toBe(true)
+    expect(result.current.attachments).toEqual([])
+    expect(fileBadgeUris()).toEqual([buildFileUri("/uploads/tab-1/shot.png")])
   })
 })
 

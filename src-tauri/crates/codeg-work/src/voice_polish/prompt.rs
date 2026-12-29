@@ -1,6 +1,6 @@
 //! What the agent is asked, and the cleanup its answer gets.
 //!
-//! The rules follow the dictation cleanups of orca and t3code.
+//! Adapted code (the rules): see `src-tauri/apps/codeg-speech/NOTICE.md`.
 
 /// How much of the composer's text around the cursor goes along.
 const CONTEXT_CHARS: usize = 500;

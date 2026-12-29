@@ -1,0 +1,16 @@
+{
+  "items": [
+    {
+      "id": "seg0:codex:thr:turn-116:i:call_1",
+      "turn_id": "turn-116",
+      "status": "completed",
+      "type": "tool_call",
+      "name": "exec_command",
+      "canonical": "shell",
+      "input": { "cmd": "pnpm test" },
+      "output": "ok",
+      "exit_code": 0
+    }
+  ],
+  "rest": ["seg0:codex:thr:turn-115:i:call_7"]
+}

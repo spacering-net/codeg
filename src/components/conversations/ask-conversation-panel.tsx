@@ -44,11 +44,13 @@ import {
   type DelegationCardSource,
 } from "@/hooks/use-delegation-card-model"
 import { useIsMobile } from "@/hooks/use-mobile"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { createAskConversation } from "@/lib/api"
 import {
   clearAskPanelFocusElement,
   setAskPanelFocusElement,
 } from "@/lib/ask-panel-focus"
+import { conversationOutcome } from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { moveMessageInputDraft } from "@/lib/message-input-draft"
 import { subscribe } from "@/lib/platform"
@@ -143,8 +145,9 @@ export function AskConversationDock({ children }: { children: ReactNode }) {
         const source = tabs.tabs.find(
           (tab) => tab.conversationId === state.reveal?.parentId
         )
-        if (!source) return
-        if (source.id !== tabs.activeTabId) tabs.switchTab(source.id)
+        // A search result can open a question whose parent has no tab
+        // yet. The search opens that tab in the same event, once admitted.
+        if (source && source.id !== tabs.activeTabId) tabs.switchTab(source.id)
         openLinked()
       }),
     [openLinked]
@@ -448,12 +451,17 @@ function AskSurface({
     // conversation than the one passed (asked from an ask, it goes under
     // that ask's main conversation): the panel follows it there, so its
     // header finds the row in the right ask list.
-    async (agent: AgentType, seed: string | undefined) => {
+    async (
+      agent: AgentType,
+      seed: string | undefined,
+      agentInstance?: AgentInstanceId
+    ) => {
       const created = await createAskConversation(
         parentConversationId,
         folderId,
         agent,
-        seed
+        seed,
+        agentInstance
       )
       useAskConversationStore
         .getState()
@@ -496,6 +504,7 @@ function AskSurface({
         onCreatingChange={handleCreatingChange}
         folderPickerOverride={folderPickerOverride}
         checksOpenInPanel
+        takesJumps={visible}
         isActive={visible}
         connectInBackground={target.initialSend != null}
         className="min-h-0 min-w-0 flex-1"
@@ -516,7 +525,7 @@ function DelegationPanel({
   onCollapse: () => void
 }) {
   const t = useTranslations("Folder.chat.delegation")
-  const { identity, task, childConversationId, childConnectionId } =
+  const { identity, childConversationId, childConnectionId } =
     useDelegationCardModel(source)
 
   useEffect(() => {
@@ -545,7 +554,6 @@ function DelegationPanel({
         conversationId={childConversationId}
         connectionId={childConnectionId}
         agentType={identity.agentType}
-        kickoffText={task}
       />
     </PanelSurface>
   )
@@ -644,9 +652,10 @@ function AskTitle({ target }: { target: AskTarget }) {
     <>
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         <AgentIcon agentType={agentType} className="size-4 shrink-0" />
-        {status && (
+        {summary && (
           <ConversationStatusDot
             status={status}
+            stopped={conversationOutcome(summary) === "stopped"}
             size="sm"
             className={
               status === "in_progress" ? "motion-safe:animate-pulse" : undefined

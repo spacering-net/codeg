@@ -74,9 +74,13 @@ fn outside_plugin_tables(
     };
     let text = std::str::from_utf8(bytes).map_err(|e| PluginCommitError::Invalid(e.to_string()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut table: toml::Table = text
-        .parse()
-        .map_err(|e: toml::de::Error| PluginCommitError::Invalid(e.to_string()))?;
+    let mut table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+        PluginCommitError::Invalid(crate::commands::acp::toml_fault(
+            text,
+            e.span(),
+            e.message(),
+        ))
+    })?;
     let plugins_emptied = match table.get_mut("plugins") {
         Some(toml::Value::Table(plugins)) => {
             plugins.retain(|key, _| !is_market_plugin(key, marketplace));

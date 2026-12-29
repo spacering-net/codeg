@@ -132,9 +132,9 @@ export interface MarketplaceInstallResponse {
 
 // ─── active-session list (pet panel) ────────────────────────────────────
 
-/** Compact pending-permission view shown in the pet panel. `toolCall` is the
- *  agent's raw JSON (same as the main dialog) so `parsePermissionToolCall` can
- *  render the command / diff / plan preview. Mirrors Rust `PetPermissionSummary`. */
+/** Compact open-permission view shown in the pet panel. `toolCall` is the
+ *  call it asks about, read by `toolCallSummary` for its title, command or
+ *  change size. Mirrors Rust `PetPermissionSummary`. */
 export interface PetPermissionSummary {
   requestId: string
   toolCall: unknown

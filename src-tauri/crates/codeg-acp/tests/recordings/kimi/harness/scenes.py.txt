@@ -1,0 +1,72 @@
+import sys; sys.path.insert(0, "/NDLIVE/tools")
+from acp import *
+V = os.environ.get("KIMI_VERSION", "2.11.0")
+ARGV = [TOOLS + "/bin/node", f"{LIVE}/kimi/bin/{V}/package/dist/main.mjs", "acp"]
+ALL = {}
+def scene(f): ALL[f.__name__.replace("_", "-")] = f; return f
+def prov(c, kind="anthropic", model="fake-1", **k):
+    return {"KIMI_MODEL_NAME": model, "KIMI_MODEL_API_KEY": "sk-fake-kimi-1", "KIMI_MODEL_BASE_URL": c.model.url + ("" if kind == "anthropic" else "/v1"), "KIMI_MODEL_PROVIDER_TYPE": kind, "KIMI_MODEL_MAX_CONTEXT_SIZE": "200000", "KIMI_MODEL_DISPLAY_NAME": "Fake One", **k}
+def start(c, extra=None, wire="wire.ndjson", **k): return Acp(c.rec, wire, ARGV, base_env(c.home, {"KIMI_CODE_HOME": c.home + "/kimi", "KIMI_CODE_NO_AUTO_UPDATE": "1", **(extra or {})}), c.ws, **k)
+
+
+def provider(kind):
+    c = Case("kimi", "provider-" + kind); a = start(c, prov(c, kind)); print("init", short(a.init, 900)); sid = a.new(); print("new", short(a.opened, 1500)); 
+    if not sid: a.close(); c.done(); return
+    print("turn", a.prompt(sid, "SAY hello"), repr(a.text())); n = a.c.mark(); print("tool", a.prompt(sid, "RUN echo hi"), a.kinds(n)); print("asked", [m for m, _ in a.asked]); n = a.c.mark(); print("fail", a.prompt(sid, "FAIL 401"), repr(a.text(n))[:300]); print("sent", c.sent()); print("other", a.others()[:5]); a.close(); c.done()
+
+
+@scene
+def provider_anthropic(): provider("anthropic")
+@scene
+def provider_openai(): provider("openai")
+@scene
+def provider_kimi(): provider("kimi")
+
+
+def replay(a, sid, how="session/load", since=None):
+    n = a.c.mark(); r = a.call(how, {"sessionId": sid, "cwd": a.cwd, "mcpServers": []}); time.sleep(.4)
+    out = []
+    for u in a.updates(n):
+        k = u["sessionUpdate"]
+        if k.endswith("message_chunk"): out.append((k[:5], u["content"].get("text", "")[:60]))
+        elif k == "tool_call": out.append(("tool", u.get("title", "")[:30]))
+    return (r if "ERROR" in r else [(o["id"], o["currentValue"]) for o in r.get("configOptions") or []]), out
+
+
+def says(c, since=0): return [[str(m.get("content"))[-70:] for m in b["body"].get("messages", []) if m["role"] == "user"][-4:] for b in c.model.bodies()[since:]]
+
+
+@scene
+def undo():
+    c = Case("kimi", "undo"); a = start(c, prov(c)); sid = a.new(); 
+    for t in ("SAY one", "RUN echo two > two.txt", "SAY three", "SAY four"): print(t, a.prompt(sid, t))
+    n, k = a.c.mark(), len(c.model.lines()); print("/undo 1", a.prompt(sid, "/undo 1"), repr(a.text(n)), a.kinds(n), "calls", len(c.model.lines()) - k); n = a.c.mark(); print("/undo 2", a.prompt(sid, "/undo 2"), repr(a.text(n)), "two.txt still there", os.path.exists(c.ws + "/two.txt")); n = a.c.mark(); print("/undo 9", a.prompt(sid, "/undo 9"), repr(a.text(n))); n = a.c.mark(); print("/undo x", a.prompt(sid, "/undo x"), repr(a.text(n))); n = a.c.mark(); print("/undo", a.prompt(sid, "/undo"), repr(a.text(n)))
+    k = len(c.model.bodies()); print("SAY five", a.prompt(sid, "SAY five")); print("the model reads", says(c, k)); a.close(); b = start(c, prov(c), "wire.load.ndjson"); print("load", replay(b, sid)); k = len(c.model.bodies()); b.prompt(sid, "SAY six"); print("the model reads", says(c, k))
+    i = b.start(sid, "SLOW 40"); time.sleep(1); n = b.c.mark(); print("/undo while it runs", b.call("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "/undo 1"}]}, 20), repr(b.text(n))[:200]); print("the turn", b.end(i)); b.close(); c.done()
+
+
+@scene
+def switch():
+    """one conversation, the model by variables changed, then gone"""
+    c = Case("kimi", "switch"); a = start(c, prov(c)); sid = a.new(); print(a.prompt(sid, "SAY one")); a.close()
+    b = start(c, {**prov(c, "openai", "fake-2"), "KIMI_MODEL_API_KEY": "sk-fake-kimi-2"}, "wire.other-provider.ndjson"); print("load", replay(b, sid)); print(b.prompt(sid, "SAY two"), c.sent(1)); b.close()
+    d = start(c, {}, "wire.no-provider.ndjson"); print("new without provider or sign-in", short(d.call("session/new", {"cwd": c.ws, "mcpServers": []}), 500)); print("load", short(replay(d, sid), 700)); print("prompt", d.prompt(sid, "SAY three")); print("listed", short(d.call("session/list", {}), 300)); d.close()
+    for miss in ("KIMI_MODEL_API_KEY",):
+        e = prov(c); e.pop(miss)
+        try: x = start(c, e, "wire.no-key.ndjson"); print("without", miss, short(x.call("session/new", {"cwd": c.ws, "mcpServers": []}), 400)); x.close()
+        except (EOFError, TimeoutError) as err: print("without", miss, "-> ends", err)
+    # a model of its own in config.toml beside the variables
+    open(c.home + "/kimi/config.toml", "w").write('default_model = "mine"\n[providers.p]\ntype = "openai"\nbase_url = "%s/v1"\napi_key = "sk-fake-own-key"\n[models.mine]\nprovider = "p"\nmodel = "own-model"\nmax_context_size = 100000\n' % c.model.url); before = open(c.home + "/kimi/config.toml").read()
+    y = start(c, prov(c), "wire.beside-own.ndjson"); s2 = y.new(); print("beside own settings", [(o["id"], o["currentValue"], [v["value"] for v in o["options"]]) for o in y.opened.get("configOptions", [])][:1]); k = len(c.model.bodies()); print(y.prompt(s2, "SAY x"), c.sent(k)); print("set mine", short(y.call("session/set_config_option", {"sessionId": s2, "configId": "model", "value": "mine"}), 200)); k = len(c.model.bodies()); print(y.prompt(s2, "SAY y"), c.sent(k)); y.close(); y = start(c, prov(c), "wire.own-model-saved.ndjson"); print("load, saved on its own model", replay(y, s2)[0]); k = len(c.model.bodies()); print(y.prompt(s2, "SAY z"), c.sent(k)); y.close(); open(c.home + "/kimi/config.toml", "w").write(""); y = start(c, prov(c), "wire.own-model-gone.ndjson"); print("load, that model gone", replay(y, s2)[0]); k = len(c.model.bodies()); print(y.prompt(s2, "SAY z"), c.sent(k)); print("set", short(y.call("session/set_config_option", {"sessionId": s2, "configId": "model", "value": "__kimi_env_model__"}), 120)); print(y.prompt(s2, "SAY z"), c.sent(k)); open(c.home + "/kimi/config.toml", "w").write(before); print("config.toml unchanged", open(c.home + "/kimi/config.toml").read() == before); y.close(); c.done()
+
+
+@scene
+def base_url():
+    """not kept: where an address with and without /v1 leads"""
+    for kind in ("anthropic", "openai"):
+        for suffix in ("", "/v1"):
+            c = Case("kimi", "x-base"); a = start(c, prov(c, kind, KIMI_MODEL_BASE_URL=c.model.url + suffix)); sid = a.new(); r = a.prompt(sid, "SAY hi"); print(kind, repr(suffix), short(r, 160), c.sent() or [x.get("path") for x in c.model.lines()]); a.close(); c.done()
+
+
+if __name__ == "__main__":
+    for n in sys.argv[1:]: print("=====", V, n); ALL[n]()

@@ -105,6 +105,7 @@ describe("WebTransport over ShellWebSocket", () => {
         action: "attach",
         subscription_id: sub.subscriptionId,
         connection_id: "conn-1",
+        reads_transcript: true,
       },
     ])
 

@@ -1,8 +1,7 @@
 //! Grok's subscription credits: `GET
 //! https://cli-chat-proxy.grok.com/v1/billing?format=credits`, the request the
 //! Grok CLI's own `/usage` makes, with the session `grok login` stored in
-//! `<GROK_HOME>/auth.json` (paseo `grok-usage-source/server/usage.ts`; orca
-//! `rate-limits/providers/grok/grok-auth.ts`, `grok-fetcher.ts`).
+//! `<GROK_HOME>/auth.json`.
 //!
 //! The session is never refreshed here: the CLI owns it. An expired one is
 //! reported as such and the CLI renews it the next time it runs.
@@ -26,10 +25,9 @@ const BILLING_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=cre
 const HOSTS: &[&str] = &["cli-chat-proxy.grok.com"];
 const DEFAULT_PROXY_BASE: &str = "https://cli-chat-proxy.grok.com/v1";
 const TIMEOUT: Duration = Duration::from_secs(15);
-/// xAI's own issuer; its entries win over any other (orca).
+/// xAI's own issuer; its entries win over any other.
 const PREFERRED_ISSUER: &str = "https://auth.x.ai";
-/// Grok Build 2.0's Cursor-issued sign-in: xAI billing answers 401 to it
-/// (orca `CURSOR_GROK_AUTH_KEY`).
+/// Grok Build 2.0's Cursor-issued sign-in: xAI billing answers 401 to it.
 const CURSOR_SESSION_KEY: &str = "cursor::session";
 
 /// Where one Grok login lives.
@@ -70,12 +68,11 @@ fn api_key(var: &str) -> Option<NotApplicable> {
 ///   counts. Without a mode, any `XAI_API_KEY` does (the panel's
 ///   `inferGrokMode`). `GROK_CODE_XAI_API_KEY` is the CLI's older spelling of
 ///   it (Grok 1.0.104's bundled docs).
-/// - `GROK_CLI_CHAT_PROXY_BASE_URL` naming another proxy (orca builds its
-///   billing URL from it): the session's token goes to no host but the
-///   official one.
+/// - `GROK_CLI_CHAT_PROXY_BASE_URL` naming another proxy: the session's
+///   token goes to no host but the official one.
 /// - `GROK_AUTH_PATH` / `GROK_AUTH`: the CLI's login store moved to another
-///   file or into the env (Grok 1.0.104 `xai-grok-login-store`), which no peer
-///   reads.
+///   file or into the env (Grok 1.0.104 `xai-grok-login-store`), which is
+///   not read here.
 pub fn not_subscription(env: &EffectiveEnv) -> Option<NotApplicable> {
     let overrides = env.overrides();
     let mode = overrides.get("GROK_AUTH_MODE").map(|m| m.trim());
@@ -169,11 +166,9 @@ fn is_preferred(key: &str) -> bool {
 /// The session in `auth.json` the CLI signs requests with; `None` when the
 /// file is not a JSON object.
 ///
-/// A legacy top-level `access_token` first (paseo
-/// `extractGrokTokenFromAuth`), then the issuer-keyed entries (orca
-/// `readGrokAuthSession`): a fresh `https://auth.x.ai::…` entry, else the
-/// first expired one; another issuer only when there is no xAI entry at all;
-/// the Cursor session last.
+/// A legacy top-level `access_token` first, then the issuer-keyed entries: a
+/// fresh `https://auth.x.ai::…` entry, else the first expired one; another
+/// issuer only when there is no xAI entry at all; the Cursor session last.
 pub fn parse_auth(raw: &str, now: DateTime<Utc>) -> Option<GrokLogin> {
     let value: Value = serde_json::from_str(raw.trim()).ok()?;
     let entries = value.as_object()?;
@@ -332,7 +327,6 @@ async fn read(session: &GrokSession, now: DateTime<Utc>) -> Result<Fetched, Fail
         }));
     }
     let token = session.token.as_str();
-    // orca `grokRequestHeaders`.
     let mut headers = vec![
         ("Authorization", format!("Bearer {token}")),
         ("X-XAI-Token-Auth", "xai-grok-cli".to_string()),
@@ -366,8 +360,7 @@ async fn read(session: &GrokSession, now: DateTime<Utc>) -> Result<Fetched, Fail
     })
 }
 
-/// The fields of a billing config at the top level, in older answers (orca
-/// `FLAT_BILLING_FIELDS`).
+/// The fields of a billing config at the top level, in older answers.
 const FLAT_FIELDS: &[&str] = &[
     "creditUsagePercent",
     "currentPeriod",
@@ -389,12 +382,11 @@ fn money(value: Option<&Value>) -> Option<f64> {
 ///
 /// - `creditUsagePercent` over `currentPeriod` — `USAGE_PERIOD_TYPE_WEEKLY` the
 ///   weekly window, `…_MONTHLY` the monthly one, any other type a window of its
-///   own without an invented length (paseo `grokUsageWindow`); it resets at
-///   the period's `end`, else `billingPeriodEnd` (orca);
-/// - without a percentage, `used / monthlyLimit` as the monthly window (orca
-///   `mapMonthlyUsage`);
+///   own without an invented length; it resets at the period's `end`, else
+///   `billingPeriodEnd`;
+/// - without a percentage, `used / monthlyLimit` as the monthly window;
 /// - `monthlyLimit` and `used` (or the older `usage.creditUsage`) as a
-///   credits balance (paseo `grokCreditBalance`).
+///   credits balance.
 pub fn parse_billing(body: &Value) -> Result<(UsageFigures, Option<String>), Failure> {
     let config = match body.get("config").filter(|c| c.is_object()) {
         Some(config) => config,
@@ -473,7 +465,7 @@ pub fn parse_billing(body: &Value) -> Result<(UsageFigures, Option<String>), Fai
     let mut balances = Vec::new();
     let used = used.or_else(|| number(body.pointer("/usage/creditUsage")));
     if limit.is_some() || used.is_some() {
-        // Only a named monthly allowance makes the credits monthly (paseo).
+        // Only a named monthly allowance makes the credits monthly.
         let mut balance = match limit {
             Some(_) => {
                 UsageBalance::new("monthly_credits", "Monthly credits", BalanceUnit::Credits)
@@ -543,7 +535,6 @@ mod tests {
 
     #[test]
     fn the_xai_entry_wins_and_the_cursor_session_is_last() {
-        // orca `grok-fetcher.test.ts`, NOW = 2026-12-01T12:00Z.
         let now = at("2026-12-01T12:00:00Z");
         let raw = json!({
             "cursor::session": {"key": "cursor-token", "oidc_issuer": "https://cursor.com", "expires_at": "2026-12-02T12:00:00Z"},
@@ -581,7 +572,7 @@ mod tests {
             Some(GrokLogin::NoLogin)
         );
         assert_eq!(parse_auth("[]", now), None);
-        // The legacy shape (paseo).
+        // The legacy shape.
         assert_eq!(
             session(parse_auth(r#"{"access_token":"legacy"}"#, now)).token,
             "legacy"
@@ -590,7 +581,6 @@ mod tests {
 
     #[test]
     fn the_account_identity_outlives_a_token_refresh() {
-        // paseo's nested auth.json sample.
         let now = at("2026-07-01T00:00:00Z");
         let raw = |token: &str| {
             json!({"https://auth.x.ai::test-user-id": {
@@ -681,7 +671,7 @@ mod tests {
 
     #[test]
     fn a_weekly_percent_over_its_period() {
-        // paseo "fetches Grok unified-billing usage as a weekly window".
+        // A unified-billing answer.
         let body: Value = serde_json::from_str(include_str!("fixtures/grok_billing.json")).unwrap();
         let (figures, tier) = parse_billing(&body).unwrap();
         assert_eq!(tier, None);
@@ -699,7 +689,7 @@ mod tests {
 
     #[test]
     fn monthly_credits_become_a_window_and_a_balance() {
-        // paseo "live billing shape (config.used.val)".
+        // The live billing shape (`config.used.val`).
         let body = json!({"config": {
             "monthlyLimit": {"val": 150000}, "used": {"val": 37886},
             "billingPeriodStart": "2026-07-01T00:00:00+00:00", "billingPeriodEnd": "2026-08-01T00:00:00+00:00"
@@ -720,7 +710,7 @@ mod tests {
 
     #[test]
     fn zero_legacy_and_unfamiliar_shapes() {
-        // paseo: zeros are kept (no percentage of a zero allowance).
+        // Zeros are kept (no percentage of a zero allowance).
         let (figures, _) =
             parse_billing(&json!({"config": {"monthlyLimit": {"val": 0}, "used": {"val": 0}}}))
                 .unwrap();
@@ -758,7 +748,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tier.as_deref(), Some("tier-fixture"));
-        // A flat answer (orca), and none at all.
+        // A flat answer, and none at all.
         let (figures, _) = parse_billing(&json!({"creditUsagePercent": 25})).unwrap();
         assert_eq!(figures.windows[0].used_percent, 25.0);
         assert!(matches!(

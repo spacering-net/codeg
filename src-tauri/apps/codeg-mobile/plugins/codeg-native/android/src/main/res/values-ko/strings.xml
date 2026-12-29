@@ -9,6 +9,11 @@
     <string name="push_permission_request_generic">에이전트가 권한 승인을 기다리고 있습니다</string>
     <string name="push_question_request">%1$s이(가) 답변을 기다리고 있습니다</string>
     <string name="push_question_request_generic">에이전트가 답변을 기다리고 있습니다</string>
+    <string name="push_stop_limit">%1$s의 사용 한도를 모두 사용했습니다. 이어갈 방법을 선택하세요</string>
+    <string name="push_stop_balance">%1$s의 잔액이 부족합니다. 이어갈 방법을 선택하세요</string>
+    <string name="push_stop_sign_in">%1$s에 다시 로그인하면 이어갈 수 있습니다</string>
+    <string name="push_stop_unusable">지금은 %1$s을(를) 사용할 수 없습니다. 이어갈 방법을 선택하세요</string>
+    <string name="push_stop_generic">대화가 멈췄습니다. 이어갈 방법을 선택하세요</string>
     <string name="push_error">%1$s에서 오류가 발생했습니다</string>
     <string name="push_error_generic">에이전트에서 오류가 발생했습니다</string>
     <string name="push_test">푸시 알림이 정상적으로 작동합니다</string>

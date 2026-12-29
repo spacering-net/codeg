@@ -1,6 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -14,6 +21,7 @@ import {
   type ConnectionStoreApi,
 } from "@/contexts/acp-connections-context"
 import { useElementWidth } from "@/hooks/use-element-width"
+import { useReleaseEditing } from "@/hooks/use-release-editing"
 import { personalAgentConversationTarget } from "@/lib/api"
 import { remPx } from "@/lib/root-rem"
 import { leafIds } from "@/lib/tab-group-layout"
@@ -484,33 +492,24 @@ export function MobileConversationHost({
                   (f) => f.id === tab.folderId
                 )?.path
                 return (
-                  <div
-                    key={tab.id}
-                    className={cn(
-                      visible
-                        ? "h-full"
-                        : "conversation-tab-hidden pointer-events-none invisible absolute inset-0"
-                    )}
-                  >
-                    <OverlayHostHiddenProvider hidden={!visible}>
-                      <ConversationTabView
-                        tabId={tab.id}
+                  <HostedTab key={tab.id} visible={visible}>
+                    <ConversationTabView
+                      tabId={tab.id}
+                      conversationId={tab.conversationId}
+                      agentType={tab.agentType}
+                      workingDir={tab.workingDir ?? folderPath}
+                      isActive={tab.id === activeTabId}
+                      showActiveFlow={false}
+                      reloadSignal={0}
+                      groupId={groupOf[tab.id] ?? firstLeaf}
+                      isVisible={visible}
+                    />
+                    {visible && !filesOpen && tab.conversationId != null ? (
+                      <ConversationReadMarker
                         conversationId={tab.conversationId}
-                        agentType={tab.agentType}
-                        workingDir={tab.workingDir ?? folderPath}
-                        isActive={tab.id === activeTabId}
-                        showActiveFlow={false}
-                        reloadSignal={0}
-                        groupId={groupOf[tab.id] ?? firstLeaf}
-                        isVisible={visible}
                       />
-                      {visible && !filesOpen && tab.conversationId != null ? (
-                        <ConversationReadMarker
-                          conversationId={tab.conversationId}
-                        />
-                      ) : null}
-                    </OverlayHostHiddenProvider>
-                  </div>
+                    ) : null}
+                  </HostedTab>
                 )
               })}
             </div>
@@ -525,6 +524,33 @@ export function MobileConversationHost({
           />
         ) : null}
       </PhoneAskDock>
+    </div>
+  )
+}
+
+/** One of the conversations kept open: the one on screen, or out of sight
+ *  with its size and its scroll position. */
+function HostedTab({
+  visible,
+  children,
+}: {
+  visible: boolean
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useReleaseEditing(ref, !visible)
+  return (
+    <div
+      ref={ref}
+      className={cn(
+        visible
+          ? "h-full"
+          : "conversation-tab-hidden pointer-events-none invisible absolute inset-0"
+      )}
+    >
+      <OverlayHostHiddenProvider hidden={!visible}>
+        {children}
+      </OverlayHostHiddenProvider>
     </div>
   )
 }

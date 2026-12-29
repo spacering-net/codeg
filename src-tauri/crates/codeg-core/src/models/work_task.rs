@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::AgentInstanceId;
 use serde::{Deserialize, Serialize};
 
 pub use crate::db::entities::work_task::WorkTaskStatus;
@@ -33,6 +34,12 @@ pub struct WorkTaskInfo {
     /// anywhere, which is also the one case the engine refuses to launch.
     #[serde(default)]
     pub agent_type: Option<String>,
+    /// The source of `agent_type` it is on, resolved with it, `agent_type`
+    /// itself for the agent's own settings: what its conversation runs on,
+    /// else the one fixed for it. `null` = by the rules when it starts (and
+    /// with no agent, or one codeg does not know).
+    #[serde(default)]
+    pub agent_instance: Option<AgentInstanceId>,
     pub conversation_id: Option<i32>,
     /// Live ACP connection of the current generation — the transcript viewer
     /// attaches by it. Only meaningful while the task is running/awaiting;
@@ -123,6 +130,10 @@ pub struct WorkTaskInfo {
     /// `latest_progress`, from the generation's open `background_wait` event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_wait: Option<WorkTaskBackgroundWait>,
+    /// The task waits for a connection to be usable again: its open turn, or a
+    /// start that found every one used up (the task is a to-do again then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_wait: Option<WorkTaskLimitWait>,
     /// The bound conversation's own model / options, as the next rerun will
     /// run them (codeg#1179) — stamped only on a single-task fetch
     /// (`work_task_get`), absent on lists and on a task with no conversation.
@@ -146,6 +157,14 @@ pub struct WorkTaskBackgroundWait {
     /// list).
     #[serde(default)]
     pub tasks: Vec<String>,
+}
+
+/// See [`WorkTaskInfo::limit_wait`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkTaskLimitWait {
+    /// When it goes on; `None` when that isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<DateTime<Utc>>,
 }
 
 /// One timeline entry of a task (append-only; see `work_task_event`).
@@ -261,7 +280,10 @@ pub struct WorkTaskConfig {
     pub prompt_blocks: Vec<serde_json::Value>,
     #[serde(default)]
     pub display_text: String,
-    /// Per-task agent override. `None` = inherit folder settings.
+    /// Per-task agent override, as [`AgentPick`](crate::models::AgentPick)'s
+    /// text form: the bare kind is by the rules (every task from before an
+    /// agent had several sources), `kind@slug` one fixed source, `kind@own`
+    /// the agent's own settings. `None` = inherit folder settings.
     #[serde(default)]
     pub agent_type: Option<String>,
     #[serde(default)]
@@ -348,6 +370,10 @@ pub struct WorkTaskConversationSelection {
     pub folder_id: i32,
     /// The conversation's agent (a task with a conversation keeps it).
     pub agent_type: String,
+    /// The source it runs on, `agent_type` itself for the agent's own
+    /// settings: the task's reruns stay on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_instance: Option<AgentInstanceId>,
     /// Config option values (model, effort, …) by option id.
     pub config_values: std::collections::BTreeMap<String, String>,
     /// The conversation predates stored selections: these are what its next
@@ -364,7 +390,8 @@ pub const DELIVERABLE_REPORT: &str = "report";
 /// Per-folder defaults stored in `work_task_settings.config`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkTaskFolderSettings {
-    /// `None` → fall back to `folder.default_agent_type`.
+    /// The agent and maybe a source, as [`WorkTaskConfig::agent_type`] names
+    /// them. `None` → fall back to the folder's default agent.
     #[serde(default)]
     pub default_agent_type: Option<String>,
     #[serde(default)]

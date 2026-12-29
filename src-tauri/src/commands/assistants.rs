@@ -14,7 +14,7 @@
 use tauri::State;
 
 use crate::app_error::AppCommandError;
-use crate::db::service::assistant_service;
+use crate::db::service::{agent_instance_service, assistant_service};
 use crate::db::AppDatabase;
 use crate::models::{AssistantDraft, AssistantInfo, AssistantPatch};
 use crate::web::event_bridge::{
@@ -51,10 +51,12 @@ pub async fn assistant_create_core(
 pub async fn assistant_create_as_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
-    draft: AssistantDraft,
+    mut draft: AssistantDraft,
     uid: String,
 ) -> Result<AssistantInfo, AppCommandError> {
     let _one_at_a_time = ASSISTANT_WRITE_LOCK.lock().await;
+    let fixed = &mut draft.agent_config.agent_instance;
+    agent_instance_service::let_go_if_removed(&db.conn, fixed).await?;
     let assistant = assistant_service::create_as(&db.conn, &draft, &uid).await?;
     emit_change(
         emitter,
@@ -69,9 +71,12 @@ pub async fn assistant_update_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
     id: i32,
-    patch: AssistantPatch,
+    mut patch: AssistantPatch,
 ) -> Result<AssistantInfo, AppCommandError> {
     let _one_at_a_time = ASSISTANT_WRITE_LOCK.lock().await;
+    if let Some(config) = patch.agent_config.as_mut() {
+        agent_instance_service::let_go_if_removed(&db.conn, &mut config.agent_instance).await?;
+    }
     let assistant = assistant_service::update(&db.conn, id, &patch).await?;
     emit_change(
         emitter,
@@ -152,6 +157,7 @@ mod tests {
             },
             agent_config: AssistantAgentConfig {
                 agent_type: AgentType::ClaudeCode,
+                agent_instance: None,
                 agent_options: selection(None, &[("model", "opus")]),
                 label_snapshot: AssistantLabelSnapshot {
                     agent: "Claude Code".to_string(),

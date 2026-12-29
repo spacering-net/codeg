@@ -7,6 +7,7 @@
   "list.empty.step2": "Escanea el código que muestra o escribe su dirección y token de acceso.",
   "list.plaintext": "Sin cifrar",
   "list.version": "Codeg {version}",
+  "list.privacy": "Política de privacidad",
   "list.more": "Más opciones para {name}",
   "list.rename": "Cambiar nombre",
   "list.remove": "Quitar",

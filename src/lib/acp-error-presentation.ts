@@ -1,3 +1,5 @@
+import { extractAppCommandError } from "@/lib/app-error"
+
 /**
  * What an ACP `error` event is, keyed on its stable `code` — which decides
  * what it leaves behind besides its notification.
@@ -57,6 +59,21 @@ const ROUTES: Readonly<Record<string, AcpErrorRoute>> = {
     rawAsDetail: true,
     opensAgentSettings: true,
   },
+  // The session is not on the connection it was started for, so nothing was
+  // sent. The backend's message names what to look at.
+  source_not_in_effect: {
+    kind: "session",
+    level: "error",
+    rawAsDetail: true,
+    opensAgentSettings: true,
+  },
+  // The answer to the folder's trust question the user was just asked: the
+  // composer says what to do next, and nobody needs calling back for it.
+  workspace_trust_declined: {
+    kind: "session",
+    level: "warning",
+    rawAsDetail: false,
+  },
   // The session could not be restored and the agent started a new one. It is
   // the session's state from here on — the agent no longer has the earlier
   // context — but not a failure of anything the user can retry: amber, and no
@@ -83,15 +100,6 @@ const ROUTES: Readonly<Record<string, AcpErrorRoute>> = {
   // Grok dropped an attached image before sending the prompt. The turn still
   // runs; the user needs to know the model never saw that image.
   image_dropped: { kind: "action", level: "warning", rawAsDetail: true },
-  // An empty turn one of the user's hooks caused, as the agent said in a notice
-  // (codex's "UserPromptSubmit hook blocked the prompt", …). The localized line
-  // only says a hook stopped the agent; the agent's words, with the hook's
-  // reason, are the second line.
-  turn_failed_empty_hook: {
-    kind: "session",
-    level: "error",
-    rawAsDetail: true,
-  },
   // A grok compaction that failed: the transcript's compaction card shows it
   // in its failed state, with the reason.
   compaction_failed: {
@@ -103,6 +111,37 @@ const ROUTES: Readonly<Record<string, AcpErrorRoute>> = {
 
 export function routeAcpError(code: string | null | undefined): AcpErrorRoute {
   return (code && ROUTES[code]) || DEFAULT_ROUTE
+}
+
+/** The codes of `session_load_failed`: the agent is up, but would not open the
+ *  saved session. */
+const SESSION_LOAD_FAILURES: ReadonlySet<string> = new Set([
+  "resource_not_found",
+  "session_unavailable",
+  "session_archived",
+  "session_busy",
+  "provider_mismatch",
+  "permissions_mismatch",
+])
+
+export function isSessionLoadFailure(code: string | null): code is string {
+  return code !== null && SESSION_LOAD_FAILURES.has(code)
+}
+
+/** The server's `connect_error` names its reason under this `i18n_key`. */
+const CONNECT_CODE_PREFIX = "acpConnect."
+
+/**
+ * The code a failed `acp_connect` gives its reason by: that of the `error` or
+ * `session_load_failed` event the connection raised, which a web client never
+ * saw. Null when it gives none — on the desktop always: there the reason is a
+ * plain string, and the events do arrive.
+ */
+export function connectErrorCode(error: unknown): string | null {
+  const key = extractAppCommandError(error)?.i18n_key
+  return key?.startsWith(CONNECT_CODE_PREFIX)
+    ? key.slice(CONNECT_CODE_PREFIX.length)
+    : null
 }
 
 /** OS notifications are for a session that broke while the user was away —
@@ -135,7 +174,6 @@ const FAILED_TURN_VERDICTS: ReadonlySet<string> = new Set([
   "turn_failed_empty",
   "turn_failed_empty_protocol",
   "turn_failed_empty_metadata",
-  "turn_failed_empty_hook",
   "turn_failed_max_tokens",
   "turn_failed_context_full",
   "turn_failed_unknown",
@@ -152,6 +190,16 @@ export function isFailedTurnVerdict(code: string | null | undefined): boolean {
  */
 export function rejectedPromptText(message: string): string {
   return message.replace(/^ACP protocol error:\s*/, "")
+}
+
+/** A `workspace_trust_declined` message: `HostError::TrustDeclined`'s Display
+ *  text (`the folder {path} is not trusted`). */
+const TRUST_DECLINED = /^the folder ([\s\S]+) is not trusted$/
+
+/** The folder of a `workspace_trust_declined` message, or null when the
+ *  message is not one. */
+export function declinedTrustFolder(message: string): string | null {
+  return TRUST_DECLINED.exec(message)?.[1] ?? null
 }
 
 /** The fixed start of a `cursor_workspace_trust_required` message: the

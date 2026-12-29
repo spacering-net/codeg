@@ -1,0 +1,10 @@
+files before revert {'sessions/2026/12/21/rollout-2026-12-21T19-40-01-01a29866-c5bd-7bb0-83f5-800ea3f4d217.jsonl': 46497}
+revert ok {"thread": {"id": "01a29866-c5bd-7bb0-83f5-800ea3f4d217", "environments": [{"environmentId": "local", "cwd": "/NDLIVE/home-compact/ws", "runtimeWorkspaceRoots": ["/NDLIVE/home-compact/ws"]}], "extra": null, "sessionId": "01a29866-c5bd-7bb0-83f5-800ea3f4d
+files after revert {'sessions/2026/12/21/rollout-2026-12-21T19-40-14-01a29866-c5bd-7bb0-83f5-800ea3f4d217_01a29866-f585-7310-8bd6-8a0bef6b237f.jsonl': 22221, 'sessions/2026/12/21/rollout-2026-12-21T19-40-01-01a29866-c5bd-7bb0-83f5-800ea3f4d217.jsonl': 46497}
+settings/update ok {}
+compact/start ('ok', {})
+compact turn completed ['thread/settings/updated', 'thread/status/changed', 'turn/started', 'item/started', 'thread/tokenUsage/updated', 'account/rateLimits/updated', 'thread/tokenUsage/updated', 'account/rateLimits/updated', 'thread/tokenUsage/updated', 'account/rateLimits/updated', 'item/completed', 'thread/status/changed', 'turn/completed']
+files after compact {'sessions/2026/12/21/rollout-2026-12-21T19-40-14-01a29866-c5bd-7bb0-83f5-800ea3f4d217_01a29866-f585-7310-8bd6-8a0bef6b237f.jsonl': 46976, 'sessions/2026/12/21/rollout-2026-12-21T19-40-01-01a29866-c5bd-7bb0-83f5-800ea3f4d217.jsonl': 46497}
+turn3 completed 'MANGO'
+files at end {'sessions/2026/12/21/rollout-2026-12-21T19-40-14-01a29866-c5bd-7bb0-83f5-800ea3f4d217_01a29866-f585-7310-8bd6-8a0bef6b237f.jsonl': 56223, 'sessions/2026/12/21/rollout-2026-12-21T19-40-01-01a29866-c5bd-7bb0-83f5-800ea3f4d217.jsonl': 46497}
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-40-01-01a29866-c5bd-7bb0-83f5-800ea3f4d217.jsonl', 'sessions/2026/12/21/rollout-2026-12-21T19-40-14-01a29866-c5bd-7bb0-83f5-800ea3f4d217_01a29866-f585-7310-8bd6-8a0bef6b237f.jsonl']

@@ -1,0 +1,50 @@
+{
+  "id": "seg0:tool:toolu_01",
+  "turn_id": "turn-1",
+  "parent_id": "seg0:tool:toolu_00",
+  "status": "completed",
+  "type": "tool_call",
+  "name": "apply_patch",
+  "canonical": "edit",
+  "title": "Edit 2 files",
+  "kind": "edit",
+  "input": { "patch": "*** Begin Patch" },
+  "output": "Done",
+  "images": [{ "mime_type": "image/png", "uri": "file:///tmp/after.png" }],
+  "exit_code": 0,
+  "changes": [
+    {
+      "op": "update",
+      "path": "src/lib.rs",
+      "hunks": [
+        {
+          "old_start": 10,
+          "old_lines": 1,
+          "new_start": 10,
+          "new_lines": 1,
+          "lines": ["-let a = 1;", "+let a = 2;"]
+        }
+      ]
+    },
+    {
+      "op": "move",
+      "path": "src/new.rs",
+      "from_path": "src/old.rs",
+      "unified": "rename from src/old.rs\nrename to src/new.rs\n"
+    },
+    { "op": "add", "path": "README.md", "new": "# Hi\n" },
+    { "op": "delete", "path": "tmp.txt", "old": "x\n" }
+  ],
+  "terminal_ref": "term-3",
+  "locations": [{ "path": "src/lib.rs", "line": 10 }, { "path": "README.md" }],
+  "approval": {
+    "request_id": "jsonrpc:41/approval:2",
+    "option_id": "accept",
+    "label": "Yes",
+    "intent": { "action": "allow", "scope": "session" },
+    "origin": { "type": "user" },
+    "at": "2026-12-21T10:00:05Z"
+  },
+  "subagent_ref": "seg0:sub:1",
+  "extra": { "codex": { "callId": "call_9" } }
+}

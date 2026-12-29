@@ -1,0 +1,185 @@
+{
+ "version": 1,
+ "updated_at": "2026-12-28T04:52:32.700Z",
+ "agent": "lead",
+ "sessionId": "1798433551011_MYQOW_cli",
+ "origin": {
+  "source": "cli",
+  "mode": "user",
+  "sessionId": "1798433551011_MYQOW_cli",
+  "version": "3.0.77"
+ },
+ "messages": [
+  {
+   "id": "2880672a-5e11-46e5-90ce-a4dcae8c3500",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<user_input mode=\"act\">SAY hello</user_input>"
+    }
+   ],
+   "ts": 1798433551404
+  },
+  {
+   "id": "msg_Xb-9rvSr",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "hello"
+    }
+   ],
+   "ts": 1798433551425,
+   "modelInfo": {
+    "id": "fake-1",
+    "provider": "codeg-7"
+   },
+   "metrics": {
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0
+   }
+  },
+  {
+   "id": "9fecc86e-eb43-4a23-ae11-069797e233ba",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<user_input mode=\"act\">RUN echo hi</user_input>"
+    }
+   ],
+   "ts": 1798433551590
+  },
+  {
+   "id": "msg_YvAZdHyE",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "call_2",
+     "name": "run_commands",
+     "input": {
+      "command": "echo hi"
+     }
+    }
+   ],
+   "ts": 1798433551595,
+   "modelInfo": {
+    "id": "fake-1",
+    "provider": "codeg-7"
+   },
+   "metrics": {
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0
+   }
+  },
+  {
+   "id": "msg_SaNR77xO",
+   "role": "user",
+   "content": [
+    {
+     "type": "tool_result",
+     "tool_use_id": "call_2",
+     "name": "run_commands",
+     "content": [
+      {
+       "query": "echo hi",
+       "result": "hi\n",
+       "success": true
+      }
+     ]
+    }
+   ],
+   "ts": 1798433551601
+  },
+  {
+   "id": "msg_Ss-gxD3M",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "ran it"
+    }
+   ],
+   "ts": 1798433551607,
+   "modelInfo": {
+    "id": "fake-1",
+    "provider": "codeg-7"
+   },
+   "metrics": {
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0
+   }
+  },
+  {
+   "id": "de1a8b30-6178-4804-a9c4-bf1eac3f5571",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<user_input mode=\"act\">FAIL 401</user_input>"
+    }
+   ],
+   "ts": 1798433551767
+  },
+  {
+   "id": "error_57b7d90b-2321-4f2e-a272-db31fd81f73a",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "fake 401"
+    }
+   ],
+   "ts": 1798433551775,
+   "metadata": {
+    "displayOnly": true,
+    "displayRole": "error"
+   },
+   "modelInfo": {
+    "id": "fake-1",
+    "provider": "codeg-7"
+   }
+  },
+  {
+   "id": "d752d3e0-82fc-4bd0-815d-7e236c15e332",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<user_input mode=\"act\">SAY two</user_input>"
+    }
+   ],
+   "ts": 1798433552674
+  },
+  {
+   "id": "msg_aXkTkkrk",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "two"
+    }
+   ],
+   "ts": 1798433552697,
+   "modelInfo": {
+    "id": "fake-1",
+    "provider": "codeg-7"
+   },
+   "metrics": {
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0
+   }
+  }
+ ],
+ "system_prompt": "You are Cline, an AI coding agent. Your primary goal is to assist users with var [... 4221 characters left out]"
+}

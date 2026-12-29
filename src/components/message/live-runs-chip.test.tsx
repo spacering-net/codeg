@@ -5,11 +5,21 @@ import type { ReactElement } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
+  openRequests: new Map<number, unknown[]>(),
   openFilePreview: vi.fn(),
 }))
 
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceActions: () => ({ openFilePreview: mocks.openFilePreview }),
+}))
+
+// A delegation's open requests, by child conversation.
+vi.mock("@/stores/conversation-runtime/selectors", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/stores/conversation-runtime/selectors")
+  >()),
+  selectOpenRequests: (_state: unknown, conversationId: number) =>
+    mocks.openRequests.get(conversationId) ?? [],
 }))
 
 import enMessages from "@/i18n/messages/en.json"
@@ -95,6 +105,7 @@ function renderChip(ui: ReactElement, connectionStore = store()) {
 
 beforeEach(() => {
   mocks.openFilePreview.mockReset()
+  mocks.openRequests.clear()
 })
 
 describe("LiveRunsChip", () => {
@@ -189,18 +200,94 @@ describe("LiveRunsChip", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("marks the chip while a delegated sub-agent waits on the user", () => {
+  it("stops every task that can be stopped at once", async () => {
+    const settle = new Map<string, (stopped: boolean) => void>()
+    const onStop = vi.fn(
+      (taskId: string) =>
+        new Promise<boolean>((resolve) => settle.set(taskId, resolve))
+    )
     renderChip(
-      <LiveRunsChip runs={runs()} interactive />,
-      store({
-        "child-1": {
-          pendingPermission: {
-            request_id: "r1",
-          } as ConnectionState["pendingPermission"],
-          pendingAskQuestion: null,
-          pendingPlanApproval: null,
-        },
-      })
+      <LiveRunsChip
+        runs={runs({
+          tasks: [
+            task(),
+            task({ task_id: "t2", name: "pnpm dev" }),
+            task({ task_id: "t3", name: "watch CI", can_stop: false }),
+          ],
+          subagents: [],
+          delegations: [],
+        })}
+        interactive
+        onStopAsyncTask={onStop}
+      />
+    )
+    await userEvent.click(screen.getByRole("button", { name: "3 running" }))
+    await userEvent.click(
+      await screen.findByRole("button", { name: m.liveRuns.stopAll })
+    )
+    expect(onStop.mock.calls).toEqual([["t1"], ["t2"]])
+    // Each row waits for its own answer.
+    const rows = () =>
+      screen.getAllByRole("button", { name: m.asyncTasks.stop })
+    expect(rows()).toHaveLength(2)
+    rows().forEach((stop) => expect(stop).toBeDisabled())
+    expect(
+      screen.getByRole("button", { name: m.liveRuns.stopAll })
+    ).toBeDisabled()
+
+    // One the agent declined can be tried again, without the other.
+    await act(async () => {
+      settle.get("t2")?.(false)
+    })
+    expect(rows()[0]).toBeDisabled()
+    expect(rows()[1]).toBeEnabled()
+    await userEvent.click(
+      screen.getByRole("button", { name: m.liveRuns.stopAll })
+    )
+    expect(onStop.mock.calls).toEqual([["t1"], ["t2"], ["t2"]])
+  })
+
+  it("offers to stop all only from two tasks that can be stopped", async () => {
+    renderChip(
+      <LiveRunsChip
+        runs={runs({
+          tasks: [task(), task({ task_id: "t2", can_stop: false })],
+          subagents: [],
+          delegations: [],
+        })}
+        interactive
+        onStopAsyncTask={vi.fn()}
+      />
+    )
+    await userEvent.click(screen.getByRole("button", { name: "2 running" }))
+    await screen.findByRole("dialog")
+    expect(
+      screen.queryByRole("button", { name: m.liveRuns.stopAll })
+    ).not.toBeInTheDocument()
+  })
+
+  it("marks the chip while a delegated sub-agent waits on the user", () => {
+    mocks.openRequests.set(7, [
+      { request_id: "r1", response_route: "live", type: "unknown" },
+    ])
+    renderChip(
+      <LiveRunsChip
+        runs={runs({
+          delegations: [
+            {
+              childConnectionId: "child-1",
+              binding: {
+                parentToolUseId: "toolu_1",
+                childConnectionId: "child-1",
+                childConversationId: 7,
+                agentType: "claude_code",
+                status: "running",
+              } as never,
+            },
+          ],
+        })}
+        interactive
+      />
     )
     expect(
       screen.getByRole("button", {

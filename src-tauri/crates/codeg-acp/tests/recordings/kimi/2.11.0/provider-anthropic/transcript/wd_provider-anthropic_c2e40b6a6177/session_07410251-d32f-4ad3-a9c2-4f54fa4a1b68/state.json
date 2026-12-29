@@ -1,0 +1,27 @@
+{
+ "id": "session_07410251-d32f-4ad3-a9c2-4f54fa4a1b68",
+ "version": 2,
+ "cwd": "/NDLIVE/ws/provider-anthropic",
+ "archived": false,
+ "agents": {
+  "main": {
+   "homedir": "/NDLIVE/home-provider-anthropic/kimi/sessions/wd_provider-anthropic_c2e40b6a6177/session_07410251-d32f-4ad3-a9c2-4f54fa4a1b68/agents/main",
+   "type": "main"
+  }
+ },
+ "custom": {},
+ "clientKind": "acp",
+ "visibility": [
+  "acp"
+ ],
+ "title": "SAY hello",
+ "titleKind": "replaceable",
+ "createdAt": 1798433212305,
+ "updatedAt": 1798433212892,
+ "snapshot": {
+  "organizationInstructions": null
+ },
+ "lastPrompt": "FAIL 401",
+ "lastTurnReason": "failed",
+ "isCustomTitle": false
+}

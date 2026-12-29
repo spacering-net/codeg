@@ -1,0 +1,10 @@
+{
+  "id": "codex@work",
+  "source_type": "login",
+  "name": "Work",
+  "color": "#3b82f6",
+  "enabled": true,
+  "auto_use": true,
+  "account": "me@example.com",
+  "account_mode": "share_history"
+}

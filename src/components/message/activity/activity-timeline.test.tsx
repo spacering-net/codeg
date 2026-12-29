@@ -21,10 +21,8 @@ import {
   StaticWorkspaceActionsProvider,
   type WorkspaceActionsValue,
 } from "@/contexts/workspace-context"
-import {
-  adaptMessageTurn,
-  type AdaptedContentPart,
-} from "@/lib/adapters/ai-elements-adapter"
+import { type AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import { adaptLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
 import {
   fixtureLines,
   MOCKUP_ADAPTER_TEXT,
@@ -75,7 +73,7 @@ function renderTurn(ui: ReactElement, workspace = WORKSPACE) {
 }
 
 function partsOf(turn: MessageTurn, live = false, inProgress?: string[]) {
-  return adaptMessageTurn(
+  return adaptLegacyTurn(
     turn,
     MOCKUP_ADAPTER_TEXT,
     live,
@@ -489,7 +487,7 @@ describe("activity timeline: the reference turn", () => {
     expect(
       tokens.get('[data-workspace-bg="on"] --activity-capsule-hover')
     ).toBe(
-      "color-mix(in oklab, color-mix(in oklab, var(--muted), var(--foreground) 12%) calc(var(--ws-msg-alpha) * 100%), transparent)"
+      "color-mix(in srgb, color-mix(in oklab, var(--muted), var(--foreground) 12%) calc(var(--ws-msg-alpha) * 100%), transparent)"
     )
     expect(
       flat(
@@ -1012,7 +1010,11 @@ describe("activity timeline: where the rail ends", () => {
     })
     renderTurn(
       <MessageScrollProvider
-        value={{ scrollToIndex: vi.fn(), revealFromAbove }}
+        value={{
+          scrollToIndex: vi.fn(),
+          alignRow: () => true,
+          revealFromAbove,
+        }}
       >
         <CurrentRound
           parts={partsOf(MOCKUP_ASSISTANT_TURN)}

@@ -590,6 +590,13 @@
             }
           ],
           "description": "The interface font's file, when it is one of Codeg's built-in fonts\n(the panel cannot load Codeg's copy itself). Register it under its\n`family` with `FontFace` (the SDK's `applyTheme` does), and\n`--font-sans` uses it. Absent when the interface font is a system or\nuser-installed one (the panel has it already), and from older Codeg\nversions."
+        },
+        "decor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The looks the chosen extension theme gives components (its `decor`),\nfor the current mode: a style sheet (API 1.7). Put it in a `<style>`\nand set `data-theme-decor` on the document's root, which every rule\nis under (the SDK's `applyTheme` does both). Its selectors find the\ncomponents of the SDK's UI kit, and what the panel itself marks with\n`data-decor-part`: `button`, `field`, `menu`, `menuItem`, `card` or\n`notice`. Images in it are `data:` URLs. Absent when the theme has\nnone, and from older Codeg versions."
         }
       },
       "required": [

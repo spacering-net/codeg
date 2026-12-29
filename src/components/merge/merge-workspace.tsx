@@ -60,6 +60,7 @@ export function MergeWorkspace({
   const [aborting, setAborting] = useState(false)
   const [completing, setCompleting] = useState(false)
   const currentContentRef = useRef<string>("")
+  const selectRequestRef = useRef(0)
   const [hasUnresolvedConflicts, setHasUnresolvedConflicts] = useState(true)
   const [preparing, setPreparing] = useState(false)
 
@@ -86,26 +87,62 @@ export function MergeWorkspace({
   }
 
   async function selectFile(file: string) {
+    // Only the latest selection may fill the editor: its text is written to
+    // the selected file, so another file's versions must never land here.
+    const request = ++selectRequestRef.current
     setSelectedFile(file)
+    setVersions(null)
     setLoadingVersions(true)
     try {
       const v = await gitConflictFileVersions(folderPath, file)
+      if (request !== selectRequestRef.current) return
       setVersions(v)
       currentContentRef.current = v.base
       setHasUnresolvedConflicts(true)
     } catch (err) {
+      if (request !== selectRequestRef.current) return
       toast.error(toErrorMessage(err))
-      setVersions(null)
     } finally {
-      setLoadingVersions(false)
+      if (request === selectRequestRef.current) setLoadingVersions(false)
     }
   }
+
+  // A resolved file lets go of its versions, those still loading included. The
+  // next step of a rebase can put the same file in conflict again, and it must
+  // not be resolved with this text.
+  const dropVersions = useCallback(() => {
+    selectRequestRef.current++
+    setVersions(null)
+    setLoadingVersions(false)
+  }, [])
 
   // Load conflict files on mount (declared after the loaders it calls)
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- kicks off the conflict fetch, whose loader flips `preparing` before awaiting
     loadConflicts()
   }, [folderPath]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A file that cannot be opened here is resolved and staged elsewhere, so keep
+  // checking which files are still in conflict, as the conflict dialog does.
+  const busy = resolving || aborting || completing
+  useEffect(() => {
+    if (files.length === 0 || busy) return
+    let stale = false
+    const interval = setInterval(async () => {
+      try {
+        const remaining = await gitListConflicts(folderPath)
+        if (stale) return
+        setResolvedFiles(new Set(files.filter((f) => !remaining.includes(f))))
+        if (selectedFile && !remaining.includes(selectedFile)) dropVersions()
+      } catch {
+        // ignore refresh errors
+      }
+    }, 3000)
+    return () => {
+      stale = true
+      clearInterval(interval)
+    }
+  }, [files, folderPath, busy, selectedFile, dropVersions])
 
   const handleContentChange = useCallback((content: string) => {
     currentContentRef.current = content
@@ -116,7 +153,7 @@ export function MergeWorkspace({
   }, [])
 
   async function handleResolve() {
-    if (!selectedFile) return
+    if (!selectedFile || !versions) return
 
     const content = currentContentRef.current
     if (hasUnresolvedConflicts) {
@@ -128,6 +165,7 @@ export function MergeWorkspace({
     try {
       await gitResolveConflict(folderPath, selectedFile, content)
       setResolvedFiles((prev) => new Set([...prev, selectedFile]))
+      dropVersions()
 
       // Notify parent window
       await emitEvent("folder://merge-conflict-resolved", {
@@ -290,6 +328,7 @@ export function MergeWorkspace({
           onClick={handleResolve}
           disabled={
             !selectedFile ||
+            !versions ||
             resolving ||
             aborting ||
             completing ||

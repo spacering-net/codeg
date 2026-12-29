@@ -31,6 +31,7 @@ import type { RoutineDraft, RoutineEventSpec, RoutineKind } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
+import { useMatterError } from "./matter-text"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import { MutedNote, MuteKindButton } from "./mute-kind"
@@ -85,6 +86,7 @@ function shownOf(v: unknown): Shown | null {
 export function RoutineCard({ item }: { item: NoticeItem }) {
   const t = useTranslations("PersonalAgent.routines.card")
   const tr = useTranslations("PersonalAgent.routines")
+  const errorText = useMatterError()
   const botId = useBotId()
   const { readOnly } = usePageScope()
   const openEditor = usePersonalAgentUi((s) => s.openRoutineEditor)
@@ -130,7 +132,7 @@ export function RoutineCard({ item }: { item: NoticeItem }) {
     try {
       await personalAgentNoticeAct(noticeId, a, botId)
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      setFailed(errorText(e))
     } finally {
       setBusy(null)
     }

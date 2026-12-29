@@ -3,11 +3,9 @@ import { describe, expect, it } from "vitest"
 import {
   isCodexCollabInput,
   parseCollabToolInput,
-  mergeCollabOp,
   classifyCollabStatus,
   isErrorCollabStatusKind,
   classifyCollabOp,
-  mergeCollabAgentStatus,
   isCodexThreadId,
   shortAgentId,
   COLLAB_AGENT_TOOL_NAME,
@@ -175,28 +173,6 @@ describe("parseCollabToolInput", () => {
   })
 })
 
-describe("mergeCollabOp", () => {
-  it("merges the op into the rawInput JSON under COLLAB_OP_KEY", () => {
-    const merged = mergeCollabOp(collabRaw, "spawnAgent")
-    expect(merged).not.toBeNull()
-    const parsed = JSON.parse(merged as string)
-    expect(parsed[COLLAB_OP_KEY]).toBe("spawnAgent")
-    // round-trips through the parser
-    expect(parseCollabToolInput(merged)?.op).toBe("spawnAgent")
-    // original fields preserved (agents + #304 model/effort)
-    expect(parseCollabToolInput(merged)?.agents).toHaveLength(1)
-    expect(parseCollabToolInput(merged)?.model).toBe("gpt-5-codex")
-    expect(parseCollabToolInput(merged)?.reasoningEffort).toBe("high")
-  })
-
-  it("returns null when there is no op or the input is not a JSON object", () => {
-    expect(mergeCollabOp(collabRaw, null)).toBeNull()
-    expect(mergeCollabOp(collabRaw, "  ")).toBeNull()
-    expect(mergeCollabOp("not json", "wait")).toBeNull()
-    expect(mergeCollabOp("[1,2]", "wait")).toBeNull()
-  })
-})
-
 describe("classifyCollabStatus", () => {
   it("maps the full CollabAgentStatus enum + op status", () => {
     expect(classifyCollabStatus("pendingInit")).toBe("pending")
@@ -244,36 +220,6 @@ describe("classifyCollabOp", () => {
     expect(classifyCollabOp("sendInput")).toBe("other")
     expect(classifyCollabOp("something")).toBe("other")
     expect(classifyCollabOp(null)).toBe("other")
-  })
-})
-
-describe("mergeCollabAgentStatus", () => {
-  it("lifts spawn pendingInit to the agent's later running/completed state", () => {
-    // The whole point: spawn froze at pendingInit; a later wait reports running.
-    expect(mergeCollabAgentStatus(["pendingInit", "running"])).toBe("running")
-    // …and completed once the wait returns.
-    expect(
-      mergeCollabAgentStatus(["pendingInit", "running", "completed"])
-    ).toBe("completed")
-  })
-
-  it("prioritises errors over everything", () => {
-    expect(mergeCollabAgentStatus(["running", "errored"])).toBe("errored")
-    expect(mergeCollabAgentStatus(["completed", "notFound"])).toBe("notFound")
-  })
-
-  it("prefers completed over a later close (shutdown)", () => {
-    expect(mergeCollabAgentStatus(["completed", "shutdown"])).toBe("completed")
-  })
-
-  it("uses closed when there is no completed", () => {
-    expect(mergeCollabAgentStatus(["pendingInit", "shutdown"])).toBe("shutdown")
-  })
-
-  it("falls back to the last non-empty raw status, else null", () => {
-    expect(mergeCollabAgentStatus(["weird-a", "weird-b"])).toBe("weird-b")
-    expect(mergeCollabAgentStatus([null, "  ", undefined])).toBeNull()
-    expect(mergeCollabAgentStatus([])).toBeNull()
   })
 })
 

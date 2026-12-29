@@ -1,0 +1,5 @@
+{
+  "method": "resume_in_group",
+  "withdrawn_requests": 1,
+  "stopped_tasks": ["npm test -- --watch"]
+}

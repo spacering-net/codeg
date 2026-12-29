@@ -1,0 +1,7 @@
+{
+  "instance": "gemini",
+  "launch": { "type": "ready" },
+  "auth": "unknown",
+  "install": { "type": "queued" },
+  "version": "0.40.0"
+}

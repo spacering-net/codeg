@@ -16,8 +16,8 @@ import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 /**
  * Under a turn that hit a usage limit in this window: when the limit resets,
  * and a way to the limits page (plan §8). Shown only, never acted on — no
- * automatic retry. Nothing when no reliable reset time is known, and nothing
- * for a failure from an earlier run.
+ * automatic retry. Nothing when no reliable reset time is known, and for a
+ * failure from an earlier run.
  */
 export function LimitResetHint({ message }: { message: string }) {
   // Failures of this window, noted when they arrived (`noteTurnFailure`):

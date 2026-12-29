@@ -267,9 +267,9 @@ pub struct PetWindowStatePatch {
 /// Compact view of a pending permission request, surfaced to the pet panel so
 /// the user can approve/reject without switching to the main window.
 ///
-/// `tool_call` is the agent's raw JSON forwarded verbatim — identical to what
-/// the main permission dialog receives — so the panel can reuse
-/// `parsePermissionToolCall` to render the shell command / diff / plan preview.
+/// `tool_call` is the call it asks about as its transcript item, which the
+/// panel reads for its title, command or change size; only a `title` when the
+/// transcript has no such call.
 /// The owning `connection_id` lives on the parent [`PetSessionEntry`] (one
 /// connection ↔ at most one pending permission), so it isn't duplicated here.
 #[derive(Debug, Clone, Serialize)]

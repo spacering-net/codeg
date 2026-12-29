@@ -16,8 +16,8 @@ import {
   applyInboxSummary,
   forgetInboxItem,
   inboxCountsOf,
-  markInboxItemRead,
   markInboxStale,
+  markTurnsRead,
   refreshInbox,
   restoreInboxSummary,
   useInboxStore,
@@ -98,7 +98,7 @@ describe("inbox store", () => {
     const fetched = summary([item(1)])
     h.getInboxSummary.mockResolvedValueOnce(fetched)
     await refreshInbox()
-    expect(useInboxStore.getState()).toEqual({
+    expect(useInboxStore.getState()).toMatchObject({
       summary: fetched,
       failed: false,
       live: true,
@@ -130,7 +130,7 @@ describe("inbox store", () => {
   it("drops a row marked read at once and tells the backend which turn was seen", async () => {
     applyInboxSummary(summary([item(1), item(2, { bucket: "cancelled" })]))
     h.markConversationRead.mockResolvedValueOnce(undefined)
-    await markInboxItemRead(item(2, { bucket: "cancelled" }))
+    await markTurnsRead([{ id: 2, turnEndedAt: 1002 }])
     expect(h.markConversationRead).toHaveBeenCalledWith(2, 1002)
     const state = useInboxStore.getState().summary
     expect(state?.items.map((i) => i.conversation_id)).toEqual([1])
@@ -141,10 +141,64 @@ describe("inbox store", () => {
     applyInboxSummary(summary([item(1)]))
     h.markConversationRead.mockRejectedValueOnce(new Error("nope"))
     h.getInboxSummary.mockResolvedValueOnce(summary([item(1)]))
-    await expect(markInboxItemRead(item(1))).rejects.toThrow("nope")
+    await expect(markTurnsRead([{ id: 1, turnEndedAt: 1001 }])).rejects.toThrow(
+      "nope"
+    )
     expect(
       useInboxStore.getState().summary?.items.map((i) => i.conversation_id)
     ).toEqual([1])
+  })
+
+  it("keeps the turns marked read out of an inbox that still lists them", async () => {
+    const needs = item(9, { bucket: "needs_you" })
+    const all = [needs, item(1, { bucket: "cancelled" }), item(2), item(3)]
+    applyInboxSummary(summary(all))
+    const marks = [deferred<void>(), deferred<void>()]
+    marks.forEach((m) => h.markConversationRead.mockReturnValueOnce(m.promise))
+    const marking = markTurnsRead([
+      { id: 1, turnEndedAt: 1001 },
+      { id: 2, turnEndedAt: 1002 },
+    ])
+    const ids = () =>
+      useInboxStore.getState().summary?.items.map((i) => i.conversation_id)
+    expect(ids()).toEqual([9, 3])
+    // Published with only the first of them written.
+    marks[0].resolve()
+    applyInboxSummary(summary([needs, item(2), item(3)]))
+    expect(ids()).toEqual([9, 3])
+    expect(useInboxStore.getState().summary?.counts).toEqual(
+      inboxCountsOf([needs, item(3)])
+    )
+    marks[1].resolve()
+    await marking
+    // Built before the marks, fetched after them.
+    h.getInboxSummary.mockResolvedValueOnce(summary(all))
+    await refreshInbox()
+    expect(ids()).toEqual([9, 3])
+    // A later turn of one of them is listed; so is one that waits.
+    applyInboxSummary(
+      summary([
+        item(1, { bucket: "needs_you" }),
+        item(2, { turn_ended_at: 5000 }),
+      ])
+    )
+    expect(ids()).toEqual([1, 2])
+  })
+
+  it("puts back only the refused ones, with one fetch", async () => {
+    applyInboxSummary(summary([item(1), item(2), item(3)]))
+    h.markConversationRead
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("nope"))
+      .mockRejectedValueOnce(new Error("nope"))
+    h.getInboxSummary.mockResolvedValue(summary([item(1), item(2), item(3)]))
+    await expect(
+      markTurnsRead([1, 2, 3].map((id) => ({ id, turnEndedAt: 1000 + id })))
+    ).rejects.toThrow("nope")
+    expect(h.getInboxSummary).toHaveBeenCalledTimes(1)
+    expect(
+      useInboxStore.getState().summary?.items.map((i) => i.conversation_id)
+    ).toEqual([2, 3])
   })
 
   it("takes one off the backend's counts, not the capped list's", () => {

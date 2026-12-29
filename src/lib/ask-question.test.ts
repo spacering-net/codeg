@@ -992,6 +992,40 @@ describe("parseAskQuestionOutcome", () => {
     })
   })
 
+  it("reads an unanswered companion question without attributing dismissal", () => {
+    expect(
+      parseAskQuestionOutcome(
+        "No answer was chosen for the question(s). Proceed using your best judgment."
+      )
+    ).toEqual({ declined: true, answers: [] })
+  })
+
+  it("is answered though a question quotes how an unanswered one is told", () => {
+    const question = "Keep “No answer was chosen for the question(s).”?"
+    expect(
+      parseAskQuestionOutcome(
+        `The user answered your question(s):\n1. [Wording] ${question}\n   → Yes\n`
+      )
+    ).toEqual({
+      declined: false,
+      answers: [{ header: "Wording", question, selected: ["Yes"] }],
+    })
+  })
+
+  it("reads an unanswered companion question whose text a CLI wrapped", () => {
+    const text =
+      "No answer was chosen for the question(s). Proceed using your best judgment."
+    for (const output of [
+      JSON.stringify({ content: [{ type: "text", text }], isError: false }),
+      JSON.stringify({ result: text }),
+    ]) {
+      expect(parseAskQuestionOutcome(output)).toEqual({
+        declined: true,
+        answers: [],
+      })
+    }
+  })
+
   it("detects a declined / dismissed outcome from the text fallback", () => {
     const output =
       "The user dismissed the question(s) without choosing an answer. " +

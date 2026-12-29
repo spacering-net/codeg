@@ -224,7 +224,7 @@ fn lock_completed(
 /// removal is the mirror case — it would leak the entry and its temp files for
 /// the rest of the process.
 ///
-/// Matches the form already used in `office_watch` and `background_watch`.
+/// Matches the form already used in `office_watch`.
 fn lock_terminals(
     terminals: &Mutex<HashMap<String, TerminalInstance>>,
 ) -> std::sync::MutexGuard<'_, HashMap<String, TerminalInstance>> {

@@ -1,5 +1,4 @@
-// Ported from orca's `dictation-word-filter.ts` (MIT, Copyright (c) 2026
-// Lovecast Inc.).
+// Adapted code: see src-tauri/apps/codeg-speech/NOTICE.md.
 
 /** A Bloom filter over lowercase a-z words: about one byte a word. A false
  *  "yes" (~2%) only makes the text rules leave a word alone. */
@@ -9,7 +8,7 @@ export interface WordFilter {
   base64: string
 }
 
-// Double hashing over two FNV-1a variants, as orca's generator does it.
+// Double hashing over two FNV-1a variants, the way the filter was built.
 function wordFilterSlots(word: string, bits: number, hashes: number): number[] {
   let first = 0x811c9dc5
   let second = 0x01000193

@@ -51,6 +51,7 @@ import {
   useExtensionSlashCommandRows,
   useOpenExtensionPanel,
 } from "./slash-commands"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 type WithMounts = ExtensionContributions & {
   mounts?: MountDeclarations | null
@@ -178,6 +179,7 @@ describe("ExtensionSlashCommandRows", () => {
     expect(first).toHaveTextContent("Insert issue")
     expect(first).toHaveTextContent("Jira")
     expect(first?.hasAttribute("data-slash-row")).toBe(true)
+    expect(decorPartOf(first!, "menuItem")).toBe(first)
 
     // By name.
     rerender(

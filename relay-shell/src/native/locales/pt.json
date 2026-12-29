@@ -7,6 +7,7 @@
   "list.empty.step2": "Leia o código exibido ou digite o endereço e o token de acesso.",
   "list.plaintext": "Sem criptografia",
   "list.version": "Codeg {version}",
+  "list.privacy": "Política de Privacidade",
   "list.more": "Mais opções para {name}",
   "list.rename": "Renomear",
   "list.remove": "Remover",

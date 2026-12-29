@@ -111,6 +111,41 @@ describe("numbered tab shortcuts", () => {
   })
 })
 
+describe("find in conversation", () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it("defaults to Ctrl/Cmd+F", () => {
+    const ids = SHORTCUT_DEFINITIONS.map((definition) => definition.id)
+    expect(ids).toContain("find_in_conversation")
+    const { find_in_conversation: shortcut } = DEFAULT_SHORTCUTS
+    expect(shortcut).toBe("mod+f")
+    expect(matchShortcutEvent(keyEvent("f", { metaKey: true }), shortcut)).toBe(
+      true
+    )
+    expect(matchShortcutEvent(keyEvent("f", { ctrlKey: true }), shortcut)).toBe(
+      true
+    )
+    expect(
+      matchShortcutEvent(
+        keyEvent("F", { metaKey: true, shiftKey: true }),
+        shortcut
+      )
+    ).toBe(false)
+  })
+
+  it("leaves the key to an action it was given to before", () => {
+    localStorage.setItem(
+      SHORTCUTS_STORAGE_KEY,
+      JSON.stringify({ toggle_sidebar: "mod+f" })
+    )
+    const settings = readShortcutSettings()
+    expect(settings.toggle_sidebar).toBe("mod+f")
+    expect(settings.find_in_conversation).toBe("")
+  })
+})
+
 describe("reopen last closed tab", () => {
   it("defaults to Ctrl/Cmd+Shift+T", () => {
     const ids = SHORTCUT_DEFINITIONS.map((definition) => definition.id)

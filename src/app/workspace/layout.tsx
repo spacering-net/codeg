@@ -21,6 +21,8 @@ import type { ImperativePanelGroupHandle } from "react-resizable-panels"
 import { FolderTitleBar } from "@/components/layout/folder-title-bar"
 import { Sidebar } from "@/components/layout/sidebar"
 import { StatusBar } from "@/components/layout/status-bar"
+import { IslandSeam } from "@/components/layout/island-seam"
+import { ThemeScene } from "@/components/theme-scene"
 import { useSidebarContext } from "@/contexts/sidebar-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import {
@@ -433,6 +435,7 @@ function WorkspaceContent({
                     {convHoldsRight && (
                       <ChromeReserve width={rightCornerWidth} />
                     )}
+                    <IslandSeam />
                   </div>
                 )}
                 {/* Pane activation lives on the CONTENT, not the top bar: clicking
@@ -544,6 +547,7 @@ function WorkspaceContent({
                     <FileWorkspaceTabBar />
                   </div>
                   {fileHoldsRight && <ChromeReserve width={rightCornerWidth} />}
+                  <IslandSeam />
                 </div>
                 {/* Pane activation on the file content + its detail header, not
                     the top bar (see the conversation section). */}
@@ -1413,7 +1417,7 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
               "--ws-image-repeat": fillStyle.repeat,
               "--ws-image-blur": `${workspaceBgImageBlur}px`,
               "--ws-image-base": "var(--canvas)",
-              "--ws-veil": `color-mix(in oklch, var(--island-surface) ${Math.round(
+              "--ws-veil": `color-mix(in srgb, var(--island-surface) ${Math.round(
                 workspaceBgMaskOpacity * 100
               )}%, transparent)`,
             } as CSSProperties)
@@ -1448,7 +1452,7 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
             aria-hidden
             className="pointer-events-none absolute inset-0 -z-10"
             style={{
-              backgroundColor: `color-mix(in oklch, var(${
+              backgroundColor: `color-mix(in srgb, var(${
                 isMobile ? "--background" : "--canvas"
               }) ${Math.round(workspaceBgMaskOpacity * 100)}%, transparent)`,
             }}
@@ -1461,6 +1465,8 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
           )}
         </>
       )}
+      {/* 扩展主题自带的场景：没有自己的背景图时铺在岛下面。窄屏没有岛，不铺。 */}
+      {!isMobile && <ThemeScene />}
       {/* Global shortcuts + the search / remote-directory dialogs (formerly
           owned by the full-width FolderTitleBar). Mounted on both platforms. */}
       <WorkspaceChromeController />

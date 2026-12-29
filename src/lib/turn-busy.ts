@@ -53,7 +53,7 @@ export function isTurnInProgressRejection(err: unknown): boolean {
 
 // Substring of the backend `AcpError::NoActiveTurn` Display string. Returned
 // when live feedback is submitted but no turn is in flight (the agent already
-// finished). The caller falls back to sending the text as an ordinary prompt.
+// finished). The note stays where it was typed.
 const NO_ACTIVE_TURN_MARKER = "no active turn"
 
 /**

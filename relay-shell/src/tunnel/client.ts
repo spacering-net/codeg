@@ -944,18 +944,14 @@ function originKey(url: string): string {
 
 /**
  * The relays a SpaceRing directory (`GET /__relay/regions`) lists for the
- * page `pageHost` (`<hostId>.<shellDomain>`): https nodes whose host name
- * ends with the page's parent domain (the page host without its first two
- * labels), at most 64, the nodes of the page's own region first.
+ * page `pageHost` (`<hostId>.<shellDomain>`): its https nodes, under
+ * whatever domain, at most 64, the nodes of the page's own region first.
+ * The page's origin serves the directory, and whoever answers on a node
+ * still has to prove it is the paired Host.
  */
 export function directoryRelays(doc: unknown, pageHost: string): LinkRelay[] {
-  const labels = pageHost.toLowerCase().split(".")
-  // `<hostId>.<region>.<parent>`, the parent having at least two labels.
-  if (labels.length < 4 || !isObject(doc) || !Array.isArray(doc.regions)) {
-    return []
-  }
-  const shellDomain = labels.slice(1).join(".")
-  const suffix = `.${labels.slice(2).join(".")}`
+  if (!isObject(doc) || !Array.isArray(doc.regions)) return []
+  const shellDomain = pageHost.toLowerCase().split(".").slice(1).join(".")
   const own: LinkRelay[] = []
   const others: LinkRelay[] = []
   const seen = new Set<string>()
@@ -964,7 +960,7 @@ export function directoryRelays(doc: unknown, pageHost: string): LinkRelay[] {
     const target = region.shellDomain === shellDomain ? own : others
     for (const node of region.nodes) {
       if (seen.size >= DIRECTORY_MAX_NODES) break
-      const relay = directoryNode(node, suffix)
+      const relay = directoryNode(node)
       if (!relay || seen.has(relay.url)) continue
       seen.add(relay.url)
       target.push(relay)
@@ -973,7 +969,7 @@ export function directoryRelays(doc: unknown, pageHost: string): LinkRelay[] {
   return [...own, ...others]
 }
 
-function directoryNode(node: unknown, suffix: string): LinkRelay | null {
+function directoryNode(node: unknown): LinkRelay | null {
   if (!isObject(node) || typeof node.url !== "string") return null
   const url = node.url
   // A valid directory lists canonical origins only: anything else is
@@ -986,7 +982,6 @@ function directoryNode(node: unknown, suffix: string): LinkRelay | null {
   } catch {
     return null
   }
-  if (!host.endsWith(suffix)) return null
   const id = typeof node.id === "string" ? node.id : host
   return { id: `srn-${id}`, url }
 }

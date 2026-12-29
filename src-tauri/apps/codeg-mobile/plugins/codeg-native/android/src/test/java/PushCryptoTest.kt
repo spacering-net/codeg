@@ -89,8 +89,14 @@ class PushCryptoTest {
     val hidden = parse("""{"v":1,"kind":"permission_request","conversationId":7,"at":1}""")!!
     assertNull(hidden.title)
     assertNull(hidden.agent)
+    assertNull(hidden.reason)
     assertTrue(hidden.urgent)
     assertTrue(parse("""{"v":1,"kind":"question_request","conversationId":9}""")!!.urgent)
+    val stop = parse(
+      """{"v":1,"kind":"question_request","conversationId":9,"reason":"usage_limit","source":" Work "}"""
+    )!!
+    assertEquals("usage_limit", stop.reason)
+    assertEquals("Work", stop.source)
     val big = parse("""{"v":1,"kind":"error","conversationId":9007199254740991}""")!!
     assertEquals(9007199254740991L, big.conversationId)
     val test = parse("""{"v":1,"kind":"test","at":1}""")!!

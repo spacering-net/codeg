@@ -188,6 +188,44 @@ describe("VirtualizedMessageThread scroll API", () => {
   )
 })
 
+describe("VirtualizedMessageThread alignRow", () => {
+  it.each([
+    ["on the row", 5_000, 0, 5_000],
+    ["below what covers the edge", 4_956, 44, 4_956],
+    ["short of the row", 4_720, 0, 5_000],
+    ["past it", 5_280, 0, 5_000],
+    ["short of it, and at the end", 19_500, 0, 19_500, 19_800],
+    ["on the first row, which can't come lower", 0, 44, 0, 16],
+    ["on its way to the first row", 700, 44, 0, 16],
+  ])(
+    "puts the row in its place once: %s",
+    (_label, from, covered, to, row = 5_000) => {
+      const scrollApiRef = {
+        current: null,
+      } as RefObject<MessageScrollContextValue | null>
+      render(
+        <VirtualizedMessageThread
+          items={[{ id: "a" }]}
+          getItemKey={(item) => item.id}
+          renderItem={() => null}
+          scrollApiRef={scrollApiRef}
+        />
+      )
+      testState.itemOffset = () => row
+      const port = testState.scrollRef.current!
+      Object.defineProperties(port, {
+        scrollHeight: { value: 20_000 },
+        clientHeight: { value: 500 },
+      })
+      port.scrollTop = from
+      expect(scrollApiRef.current!.alignRow(0, covered)).toBe(from === to)
+      expect(port.scrollTop).toBe(to)
+      expect(scrollApiRef.current!.alignRow(0, covered)).toBe(true)
+      expect(testState.virtuaScrollToIndex).not.toHaveBeenCalled()
+    }
+  )
+})
+
 describe("VirtualizedMessageThread revealFromAbove", () => {
   function renderWithScrollApi() {
     const scrollApiRef = {

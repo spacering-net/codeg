@@ -7,29 +7,40 @@ import {
   useState,
   type ReactNode,
 } from "react"
+import { flushSync } from "react-dom"
 import {
   ChevronDown,
   ChevronsUp,
   CircleCheckBig,
   ListFilter,
-  Pin,
+  Search,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { AgentGuide } from "@/components/agents/agent-guide"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import {
+  useStoppedConversations,
+  waitsUntil,
+} from "@/stores/conversation-stops-store"
 import { useConversationTagsStore } from "@/stores/conversation-tags-store"
 import {
-  markInboxItemRead,
+  markTurnsRead,
   refreshInbox,
   useInboxStore,
 } from "@/stores/inbox-store"
 
-import { MOBILE_GUTTER, MOBILE_ICON } from "../mobile-metrics"
+import {
+  MOBILE_GUTTER,
+  MOBILE_ICON,
+  MOBILE_SECTION_COUNT,
+  MOBILE_SECTION_HEADING,
+} from "../mobile-metrics"
 import { useMobileLayout } from "../mobile-layout"
 import {
   useMobileLocationSelect,
@@ -76,12 +87,9 @@ const GUTTER = MOBILE_GUTTER
 const MORE_BUTTON =
   "inline-flex h-8 items-center gap-1.5 rounded-4xl bg-muted px-3.5 text-[0.8125rem] font-medium text-muted-foreground active:bg-muted/70"
 
-/** A section's heading: its name over its rows, on the gutter, on a 1.25rem
- *  line its marks sit centred on (the pin, the chevron). Each holds to the
- *  top while its section scrolls under it, until the next one's takes its
- *  place. */
-const HEADING =
-  "sticky top-0 z-10 flex h-10 items-end gap-2 bg-background/95 pb-1.5 text-[0.8125rem] leading-5 font-semibold text-muted-foreground backdrop-blur"
+/** Each heading holds to the top while its section scrolls under it, until
+ *  the next one's takes its place. */
+const HEADING = cn(MOBILE_SECTION_HEADING, "sticky top-0 z-10")
 
 function SectionHeading({
   children,
@@ -91,7 +99,7 @@ function SectionHeading({
   action?: ReactNode
 }) {
   return (
-    <div className={cn(HEADING, GUTTER)}>
+    <div className={HEADING}>
       {children}
       {action ? <span className="ms-auto">{action}</span> : null}
     </div>
@@ -129,14 +137,24 @@ function RowsSkeleton() {
 export function ConversationsScreen() {
   const t = useTranslations("Mobile")
   const tSidebar = useTranslations("Folder.sidebar")
+  const tSearch = useTranslations("ConversationSearch.phone")
   // The moves alone, and the one thing of the place it marks (below): kept
   // behind another tab, it does not render again on every navigation.
-  const { push } = useMobileNavActions()
+  const { push, openSearch } = useMobileNavActions()
   const summary = useInboxStore((s) => s.summary)
   const failed = useInboxStore((s) => s.failed)
+  const readThrough = useInboxStore((s) => s.readThrough)
+  const stops = useStoppedConversations()
   const conversations = useAppWorkspaceStore((s) => s.conversations)
   const conversationsHydrated = useAppWorkspaceStore(
     (s) => s.conversationsHydrated
+  )
+  // The conversations did not load, and none are known from before.
+  const conversationsFailed = useAppWorkspaceStore(
+    (s) => s.conversationsError !== null && s.conversations.length === 0
+  )
+  const refreshConversations = useAppWorkspaceStore(
+    (s) => s.refreshConversations
   )
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const folders = useAppWorkspaceStore((s) => s.folders)
@@ -186,8 +204,9 @@ export function ConversationsScreen() {
         allFolders,
         openFolderIds,
         filter,
+        readThrough,
       }),
-    [summary, conversations, allFolders, openFolderIds, filter]
+    [summary, conversations, allFolders, openFolderIds, filter, readThrough]
   )
   // The filter sheet's counts: every conversation a scope would list —
   // worked out while the sheet is open.
@@ -202,6 +221,7 @@ export function ConversationsScreen() {
               allFolders,
               openFolderIds,
               filter: { ...EMPTY_CONVERSATIONS_FILTER, showCompleted },
+              readThrough,
             }),
             allFolders
           )
@@ -213,6 +233,7 @@ export function ConversationsScreen() {
       allFolders,
       openFolderIds,
       showCompleted,
+      readThrough,
     ]
   )
   const countOf = useCallback(
@@ -244,20 +265,22 @@ export function ConversationsScreen() {
           onOpen={open}
           onMenu={setMenuRow}
           selected={row.id === selectedId}
+          waitsUntil={waitsUntil(stops[row.id])}
         />
       ))}
     </ul>
   )
 
   const markAllRead = () => {
-    const items = summary?.items ?? []
-    const ids = new Set(sections.unread.map((r) => r.id))
-    const targets = items.filter((i) => ids.has(i.conversation_id))
-    void Promise.allSettled(targets.map((i) => markInboxItemRead(i))).then(
-      (results) => {
-        if (results.some((r) => r.status === "rejected"))
-          toast.error(t("conversations.markReadFailed"))
-      }
+    // The unread among the past ones too: the inbox lists only so many, and
+    // the next of them would take the place of the ones just read.
+    const turns = [...sections.unread, ...sections.recent].flatMap((row) =>
+      row.unread && row.turnEndedAt != null
+        ? [{ id: row.id, turnEndedAt: row.turnEndedAt }]
+        : []
+    )
+    markTurnsRead(turns).catch(() =>
+      toast.error(t("conversations.markReadFailed"))
     )
   }
 
@@ -293,28 +316,31 @@ export function ConversationsScreen() {
       <section key={key} aria-label={title}>
         <SectionHeading action={action}>
           {title}
-          <span className="font-medium tabular-nums opacity-70">
-            {live[key].length}
-          </span>
+          <span className={MOBILE_SECTION_COUNT}>{live[key].length}</span>
         </SectionHeading>
         {rows(live[key])}
       </section>
     ) : null
 
+  const loadFailed = (
+    <div className="flex flex-col items-center gap-3 px-6 py-16 text-center text-sm text-muted-foreground">
+      <p>{t("conversations.loadFailed")}</p>
+      <Button
+        size="sm"
+        variant="secondary"
+        onClick={() => {
+          void refreshInbox()
+          if (conversationsFailed) void refreshConversations()
+        }}
+      >
+        {t("conversations.retry")}
+      </Button>
+    </div>
+  )
+
   let body: ReactNode
   if (summary === null && failed) {
-    body = (
-      <div className="flex flex-col items-center gap-3 px-6 py-16 text-center text-sm text-muted-foreground">
-        <p>{t("conversations.loadFailed")}</p>
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => void refreshInbox()}
-        >
-          {t("conversations.retry")}
-        </Button>
-      </div>
-    )
+    body = loadFailed
   } else if (summary === null || (!anything && !conversationsHydrated)) {
     // Nothing to show until both have come: "no conversations" before the
     // list has is only a flash of something untrue.
@@ -329,11 +355,10 @@ export function ConversationsScreen() {
               aria-expanded={!pinsClosed}
               onClick={() => setPinsClosed((v) => !v)}
               // A heading's place and type (`SectionHeading`), as a button.
-              className={cn(HEADING, GUTTER, "w-full")}
+              className={cn(HEADING, "w-full")}
             >
-              <Pin className="mb-[0.1875rem] size-3.5 shrink-0" aria-hidden />
               {t("conversations.groups.pinned")}
-              <span className="font-medium tabular-nums opacity-70">
+              <span className={MOBILE_SECTION_COUNT}>
                 {sections.pinned.length}
               </span>
               <ChevronDown
@@ -410,7 +435,19 @@ export function ConversationsScreen() {
             ) : null}
           </section>
         ) : null}
-        {anything ? null : (
+        {/* Nothing yet, and no agent to start with: how to get one, as on a
+            new conversation's screen. Beside a list it is in the screen next
+            to it (`MobileEmptyDetail`). */}
+        {compact &&
+        !anything &&
+        !filtered &&
+        !conversationsFailed &&
+        !sections.hiddenCompleted ? (
+          <AgentGuide className="mx-4 mt-3 w-auto" />
+        ) : null}
+        {conversationsFailed ? (
+          loadFailed
+        ) : anything ? null : (
           <div className="flex flex-col items-center gap-2 px-10 py-16 text-center text-sm text-muted-foreground">
             <CircleCheckBig className="size-8 opacity-40" aria-hidden />
             <p>
@@ -430,20 +467,32 @@ export function ConversationsScreen() {
       <MobileTabHeader
         title={t("tabs.conversations")}
         actions={
-          <button
-            type="button"
-            aria-label={t("filter.title")}
-            onClick={() => setFilterOpen(true)}
-            className={MOBILE_HEADER_BUTTON}
-          >
-            <ListFilter className={MOBILE_ICON} aria-hidden />
-            {filtered ? (
-              <span
-                aria-hidden
-                className="absolute end-2.5 top-2.5 size-[0.4375rem] rounded-full bg-primary"
-              />
-            ) : null}
-          </button>
+          <>
+            <button
+              type="button"
+              aria-label={tSearch("title")}
+              // Its box is there, with the focus, before the tap is over:
+              // iOS brings up the keyboard only for a focus given within it.
+              onClick={() => flushSync(openSearch)}
+              className={MOBILE_HEADER_BUTTON}
+            >
+              <Search className={MOBILE_ICON} aria-hidden />
+            </button>
+            <button
+              type="button"
+              aria-label={t("filter.title")}
+              onClick={() => setFilterOpen(true)}
+              className={MOBILE_HEADER_BUTTON}
+            >
+              <ListFilter className={MOBILE_ICON} aria-hidden />
+              {filtered ? (
+                <span
+                  aria-hidden
+                  className="absolute end-2.5 top-2.5 size-[0.4375rem] rounded-full bg-primary"
+                />
+              ) : null}
+            </button>
+          </>
         }
       />
       <ScrollArea className="min-h-0 flex-1">

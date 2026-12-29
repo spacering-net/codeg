@@ -184,7 +184,9 @@ export function getSavedPrefsForConnect(
       ? { ...saved, ...own.configValues }
       : saved
   return {
-    modeId: prefs?.modeId ?? null,
+    // An agent that takes its mode as an option has the last pick there: a
+    // mode saved beside it is from before it did.
+    modeId: configValues?.mode ? null : (prefs?.modeId ?? null),
     configValues,
   }
 }
@@ -224,6 +226,11 @@ export function setConnectSelection(
 
 export function clearConnectSelection(contextKey: string) {
   connectSelections.delete(contextKey)
+}
+
+/** Whether the surface's first connect starts from a one-off selection. */
+export function hasConnectSelection(contextKey: string): boolean {
+  return connectSelections.has(contextKey)
 }
 
 // ── Save (user actions only) ──

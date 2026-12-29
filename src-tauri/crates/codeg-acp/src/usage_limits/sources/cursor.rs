@@ -1,8 +1,7 @@
 //! Cursor's plan usage: the dashboard service cursor-agent itself talks to
-//! (`GetCurrentPeriodUsage`; paseo `cursor-usage-source/server/usage.ts`,
-//! t3code `provider-cursor/src/server/usageLimits.ts`), with the login
-//! cursor-agent stored — the macOS keychain item, else its `auth.json` — and
-//! the Cursor IDE's `state.vscdb` when cursor-agent has none.
+//! (`GetCurrentPeriodUsage`), with the login cursor-agent stored — the macOS
+//! keychain item, else its `auth.json` — and the Cursor IDE's `state.vscdb`
+//! when cursor-agent has none.
 //!
 //! The token is never refreshed here: cursor-agent refreshes it on its next
 //! run. An expired token is reported as such.
@@ -22,7 +21,8 @@ use crate::usage_limits::model::{
 use crate::usage_limits::ownership::EffectiveEnv;
 
 use super::{
-    clamp_percent, digest, number, report_id, time, title_case, Attempt, Failure, Fetched,
+    clamp_percent, digest, jwt_claims, number, report_id, time, title_case, Attempt, Failure,
+    Fetched,
 };
 
 const USAGE_URL: &str = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
@@ -34,7 +34,7 @@ const DEFAULT_API: &str = "https://api2.cursor.sh";
 const KEYCHAIN_SERVICE: &str = "cursor-access-token";
 #[cfg(target_os = "macos")]
 const KEYCHAIN_ACCOUNT: &str = "cursor-user";
-/// Electron safeStorage ciphertext only Cursor can open (paseo `usage.ts:42`).
+/// Electron safeStorage ciphertext only Cursor can open.
 const ENCRYPTED_PREFIX: &str = "cursor-safe-storage:";
 const IDE_TOKEN_KEY: &str = "cursorAuth/accessToken";
 const IDE_LEGACY_KEY: &str = "cursorAuthStatus";
@@ -136,8 +136,7 @@ impl CursorLocation {
 }
 
 /// cursor-agent's store for `platform` (`cli-credentials` `getAuthFilePath`,
-/// 2026.10.19; paseo `cursorAgentLogin` 416-439): `None` when the file it
-/// would use cannot be named.
+/// 2026.10.19): `None` when the file it would use cannot be named.
 pub fn cli_store_for(
     platform: Platform,
     store_kind: Option<&str>,
@@ -173,8 +172,7 @@ pub fn cli_store_for(
     }
 }
 
-/// The IDE's `state.vscdb` (orca `cursor-auth-paths.ts:6-23`, paseo
-/// `usage.ts:344-371`).
+/// The IDE's `state.vscdb`.
 pub fn ide_state_db_for(
     platform: Platform,
     home: Option<&Path>,
@@ -204,7 +202,7 @@ pub fn ide_state_db_for(
 /// policy has run (`connection.rs` `apply_cursor_env_policy`): with the
 /// panel's subscription mode an inherited key is removed unless the agent's
 /// own env sets it.
-fn launch_value<'a>(env: &'a EffectiveEnv, var: &str) -> Option<&'a str> {
+pub(crate) fn launch_value<'a>(env: &'a EffectiveEnv, var: &str) -> Option<&'a str> {
     let own = env
         .overrides()
         .get(var)
@@ -226,11 +224,10 @@ fn launch_value<'a>(env: &'a EffectiveEnv, var: &str) -> Option<&'a str> {
 
 /// Credentials in the env win over the stored login (cursor-agent
 /// `api-key-auth.ts`: `--auth-token`/`CURSOR_AUTH_TOKEN`, then
-/// `--api-key`/`CURSOR_API_KEY`; paseo `usage.ts:420`; `GROK_BUILD_API_KEY`
-/// from 2026.11.30, see `connection.rs`), and an endpoint other than the
-/// production API sends the traffic elsewhere (`CURSOR_API_ENDPOINT` in
-/// `service-urls.ts`, `CURSOR_API_BASE_URL` in the bundled fetch helper;
-/// t3code refuses a custom endpoint too).
+/// `--api-key`/`CURSOR_API_KEY`; `GROK_BUILD_API_KEY` from 2026.11.30, see
+/// `connection.rs`), and an endpoint other than the production API sends the
+/// traffic elsewhere (`CURSOR_API_ENDPOINT` in `service-urls.ts`,
+/// `CURSOR_API_BASE_URL` in the bundled fetch helper).
 pub fn not_subscription(env: &EffectiveEnv) -> Option<NotApplicable> {
     for var in ["CURSOR_AUTH_TOKEN", "CURSOR_API_KEY", GROK_KEY] {
         if launch_value(env, var).is_some() {
@@ -252,8 +249,7 @@ pub fn not_subscription(env: &EffectiveEnv) -> Option<NotApplicable> {
     None
 }
 
-/// A token Cursor can use from here: not blank, not safeStorage ciphertext
-/// (paseo `usableCursorToken`).
+/// A token Cursor can use from here: not blank, not safeStorage ciphertext.
 fn usable(token: Option<&str>) -> Option<String> {
     let token = token?.trim();
     (!token.is_empty() && !token.starts_with(ENCRYPTED_PREFIX)).then(|| token.to_string())
@@ -264,7 +260,7 @@ fn usable(token: Option<&str>) -> Option<String> {
 pub enum AuthFile {
     Token(String),
     /// Newer Linux / Windows builds leave only `{"storedIn":
-    /// "os-secret-store"}` here (orca `cursor-auth.ts:59-109`).
+    /// "os-secret-store"}` here.
     InSecretStore,
     /// A file codeg cannot read a token from although one may be there —
     /// not JSON, or the token encrypted.
@@ -290,8 +286,8 @@ pub fn parse_auth_file(raw: &str) -> AuthFile {
     AuthFile::Missing
 }
 
-/// `authInfo.email` of `cli-config.json` (orca `readCursorCliIdentity`;
-/// written by cursor-agent's `auth-info-sync.ts`).
+/// `authInfo.email` of `cli-config.json` (written by cursor-agent's
+/// `auth-info-sync.ts`).
 pub fn parse_cli_email(raw: &str) -> Option<String> {
     let value: Value = serde_json::from_str(raw).ok()?;
     value
@@ -302,8 +298,7 @@ pub fn parse_cli_email(raw: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The IDE's token: the modern key, else the legacy JSON blob (paseo
-/// `cursorTokenFromDb`).
+/// The IDE's token: the modern key, else the legacy JSON blob.
 pub fn ide_token(modern: Option<&str>, legacy: Option<&str>) -> Option<String> {
     usable(modern).or_else(|| {
         let blob: Value = serde_json::from_str(legacy?).ok()?;
@@ -343,18 +338,9 @@ pub struct TokenClaims {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-/// `sub` and `exp` of a JWT (orca `cursor-session-token.ts`).
+/// `sub` and `exp` of a JWT.
 pub fn token_claims(token: &str) -> TokenClaims {
-    use base64::Engine;
-    let Some(payload) = token.split('.').nth(1) else {
-        return TokenClaims::default();
-    };
-    let Ok(bytes) =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('='))
-    else {
-        return TokenClaims::default();
-    };
-    let Ok(claims) = serde_json::from_slice::<Value>(&bytes) else {
+    let Some(claims) = jwt_claims(token) else {
         return TokenClaims::default();
     };
     TokenClaims {
@@ -372,8 +358,7 @@ pub fn token_claims(token: &str) -> TokenClaims {
 }
 
 /// The account the figures belong to — its subject survives cursor-agent's
-/// token refreshes (paseo `cursorAccount`, orca `accountFingerprint`) —
-/// else the token itself.
+/// token refreshes — else the token itself.
 pub fn fingerprint_of(token: &str) -> String {
     match token_claims(token).subject {
         Some(subject) => digest(&["cursor-account", &subject]),
@@ -436,6 +421,33 @@ async fn keychain_query() -> Option<Result<String, Option<i32>>> {
 #[cfg(not(target_os = "macos"))]
 async fn keychain_read() -> CliRead {
     CliRead::Empty
+}
+
+/// Whether cursor-agent has a login in the keychain; `None` when the keychain
+/// didn't say. Asks for the item without its value, which needs no permission
+/// of the user's.
+#[cfg(target_os = "macos")]
+pub(crate) async fn keychain_has_login() -> Option<bool> {
+    let mut command = crate::process::tokio_command("/usr/bin/security");
+    command
+        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let status = tokio::time::timeout(KEYCHAIN_TIMEOUT, command.status())
+        .await
+        .ok()?
+        .ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(KEYCHAIN_NOT_FOUND) => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) async fn keychain_has_login() -> Option<bool> {
+    None
 }
 
 /// The IDE's token, e-mail and membership, read-only with a short busy wait
@@ -626,8 +638,6 @@ async fn read_once(location: &CursorLocation, now: DateTime<Utc>) -> Attempt {
 }
 
 async fn request(token: &str, now: DateTime<Utc>) -> Result<UsageFigures, Failure> {
-    // paseo `usage.ts:215-227`; t3code `usageLimits.ts:90-99` adds the client
-    // type.
     let headers = [
         ("Authorization", format!("Bearer {token}")),
         ("Content-Type", "application/json".to_string()),
@@ -671,15 +681,14 @@ async fn request(token: &str, now: DateTime<Utc>) -> Result<UsageFigures, Failur
     Ok(figures)
 }
 
-/// Cents as dollars (paseo `centsToDollars`).
+/// Cents as dollars.
 fn dollars(value: Option<&Value>) -> Option<f64> {
     number(value).map(|cents| cents / 100.0)
 }
 
 /// The figures in one `GetCurrentPeriodUsage` answer. The percentages are
 /// the plan's pools as Cursor's dashboard shows them (bonus usage included);
-/// only without any of them is the spend shown, in dollars (paseo
-/// `usage.ts:237-271`, t3code `cursorUsageResponseToLimits`).
+/// only without any of them is the spend shown, in dollars.
 pub fn parse_usage(body: &Value) -> UsageFigures {
     let start = time(body.get("billingCycleStart"));
     let end = time(body.get("billingCycleEnd"));
@@ -799,7 +808,7 @@ mod tests {
             cli_store_for(Platform::MacOs, Some("memory"), Some(home), None, None),
             Some(CliStore::Memory)
         );
-        // Linux: XDG_CONFIG_HOME, else ~/.config (paseo test 330-344).
+        // Linux: XDG_CONFIG_HOME, else ~/.config.
         assert_eq!(
             cli_store_for(Platform::Other, None, Some(home), None, Some("/x")),
             file("/x", &["cursor", "auth.json"])
@@ -900,7 +909,7 @@ mod tests {
 
     #[test]
     fn tokens_skip_ciphertext_and_read_every_shape() {
-        // paseo usage.test.ts 410-429 / 562-600: ciphertext is never sent.
+        // Ciphertext is never sent.
         let encrypted = "cursor-safe-storage:v1:Y2lwaGVydGV4dA==";
         assert_eq!(
             parse_auth_file(r#"{"accessToken":"tok","refreshToken":"r"}"#),
@@ -983,8 +992,7 @@ mod tests {
 
     #[test]
     fn usage_maps_the_reported_pools_to_the_billing_cycle() {
-        // paseo usage-reported-pools.test.ts 7-38 (Pro), cycle end from
-        // t3code usageLimits.test.ts 13 (milliseconds as a string).
+        // A Pro plan, the cycle's end in milliseconds as a string.
         let body: Value = serde_json::from_str(include_str!("fixtures/cursor_usage.json")).unwrap();
         let figures = parse_usage(&body);
         let ids: Vec<&str> = figures.windows.iter().map(|w| w.id.as_str()).collect();
@@ -1009,7 +1017,6 @@ mod tests {
 
     #[test]
     fn zero_is_kept_and_absent_pools_are_not_invented() {
-        // paseo usage-reported-pools.test.ts 66-72.
         let figures = parse_usage(&json!({
             "planUsage": {"totalPercentUsed": "0", "autoPercentUsed": null}
         }));
@@ -1021,7 +1028,6 @@ mod tests {
 
     #[test]
     fn dollars_only_without_percentages_and_bad_dates_are_dropped() {
-        // paseo usage.test.ts 147-183 and usage-reported-pools.test.ts 74-80.
         let figures = parse_usage(&json!({
             "planUsage": {"totalSpend": "1500", "includedSpend": "1000", "bonusSpend": "500", "remaining": "2500", "limit": "4000"},
             "billingCycleStart": "2026-01-14T12:42:14.000Z",

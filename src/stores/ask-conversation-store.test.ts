@@ -6,6 +6,10 @@ import {
   selectedAsk,
   useAskConversationStore,
 } from "./ask-conversation-store"
+import {
+  resetDraftSourcesForTest,
+  useDraftSourcesStore,
+} from "./draft-sources-store"
 
 const draft = {
   blocks: [{ type: "text" as const, text: "why?" }],
@@ -16,6 +20,7 @@ function openNew() {
   return useAskConversationStore.getState().openNew({
     parentConversationId: 1,
     agentType: "claude_code",
+    agentInstance: null,
     folderId: 3,
     workingDir: "/repo",
     initialSend: { draft, modeId: null },
@@ -33,7 +38,10 @@ function openExisting(conversationId: number) {
   })
 }
 
-beforeEach(() => useAskConversationStore.getState().reset())
+beforeEach(() => {
+  useAskConversationStore.getState().reset()
+  resetDraftSourcesForTest()
+})
 
 describe("docked ask conversations", () => {
   it("keeps each source's draft when another parent asks, without sharing discard consent", () => {
@@ -143,6 +151,28 @@ describe("docked ask conversations", () => {
     expect(openExisting(5)).toBe(true)
     store.prune(key)
     expect(getSavedPrefsForConnect("codex", key).configValues).toBeNull()
+  })
+
+  it("keeps a source pick with its draft until replacement is confirmed", () => {
+    const ask = useAskConversationStore.getState()
+    expect(
+      ask.openNew({
+        parentConversationId: 1,
+        agentType: "codex",
+        agentInstance: "codex@work",
+        folderId: 3,
+        workingDir: "/repo",
+        initialSend: { draft, modeId: null },
+      })
+    ).toBe(true)
+    const target = selectedAsk(useAskConversationStore.getState(), 1)!
+    expect(target).not.toHaveProperty("agentInstance")
+    expect(openExisting(5)).toBe(false)
+    expect(useDraftSourcesStore.getState().picks).toEqual({
+      [target.contextKey]: "codex@work",
+    })
+    expect(openExisting(5)).toBe(true)
+    expect(useDraftSourcesStore.getState().picks).toEqual({})
   })
 
   it("registers nothing when the new ask is refused", () => {

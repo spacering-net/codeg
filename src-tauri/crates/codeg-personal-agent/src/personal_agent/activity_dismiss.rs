@@ -232,6 +232,7 @@ mod tests {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let cols = AgentColumns {
             agent_type: "codex".into(),
+            agent_instance: None,
             agent_options_json: "{}".into(),
             label_snapshot_json: "{}".into(),
         };

@@ -10,7 +10,7 @@
 
 import { useLocale, useTranslations } from "next-intl"
 
-import { extractAppCommandError } from "@/lib/app-error"
+import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import type { ItemInfo } from "@/lib/types"
 
 import { useActivityTranslate } from "./activity-text"
@@ -90,8 +90,7 @@ export function useMatterError(): (e: unknown) => string {
       const words = worded(err.i18n_key, err.i18n_params)
       if (words) return words
     }
-    if (err) return err.detail?.trim() || err.message
-    return e instanceof Error ? e.message : String(e)
+    return toErrorMessage(e)
   }
 }
 

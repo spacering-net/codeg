@@ -27,9 +27,10 @@ export type TerminalFlowNode = Node<TerminalNodeData, "terminal">
  * already running, replays its recent output into the fresh emulator if so, and
  * only spawns when it is not. Unmount deliberately kills nothing.
  *
- * The shell is the workspace default; the working directory is the card's, so a
- * board can hold one terminal per repo without touching the terminal panel's
- * tabs (whose lifetime is the session, not the board).
+ * The shell is the default picked in Settings, which `TerminalView` looks up as
+ * it launches one; the working directory is the card's, so a board can hold one
+ * terminal per repo without touching the terminal panel's tabs (whose lifetime
+ * is the session, not the board).
  */
 export const TerminalNode = memo(function TerminalNode({
   data,
@@ -102,6 +103,7 @@ export const TerminalNode = memo(function TerminalNode({
             isActive
             isVisible
             attach
+            lookUpDefaultShell
             // The board has its own zoom; the app's would scale the glyphs
             // inside a box that isn't scaling with them.
             ignoreAppZoom

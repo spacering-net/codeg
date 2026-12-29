@@ -23,6 +23,7 @@ use crate::db::entities::personal_agent_notice::{
     self as notice_entity, NoticeKind, NoticeLevel, NoticeState,
 };
 use crate::db::entities::personal_agent_timeline::TimelineKind;
+use crate::db::service::agent_instance_service;
 use crate::db::service::personal_agent_message_service as msvc;
 use crate::db::service::personal_agent_service as svc;
 use crate::db::service::personal_agent_service::{
@@ -308,6 +309,18 @@ fn picked_text(picked: &[PickedOption]) -> String {
 }
 
 impl PersonalAgentEngine {
+    /// The source `config` names, unless it was removed while its editor was
+    /// open: by the rules then.
+    pub(super) async fn let_go_if_removed(
+        &self,
+        config: &mut AssistantAgentConfig,
+    ) -> Result<(), String> {
+        let fixed = &mut config.agent_instance;
+        agent_instance_service::let_go_if_removed(&self.db.conn, fixed)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     // ── making one ──────────────────────────────────────────────────────────
 
     /// Make a work assistant: its row with the primary's brain (or the one
@@ -326,8 +339,9 @@ impl PersonalAgentEngine {
             .map_err(|e| refused(e.to_string()))?
             .ok_or_else(|| refused("set the primary assistant up first".into()))?;
         let brain = match spec.brain.clone() {
-            Some(b) => {
+            Some(mut b) => {
                 check_brain(&b).map_err(refused)?;
+                self.let_go_if_removed(&mut b).await.map_err(refused)?;
                 b
             }
             None => brain_of(&primary)
@@ -350,9 +364,10 @@ impl PersonalAgentEngine {
         // same, or one picked — its own from now on.
         let (work, picked) = match spec.work.clone() {
             WorkSpec::SameAsBrain => (brain.clone(), Vec::new()),
-            WorkSpec::Config(config) => {
+            WorkSpec::Config(mut config) => {
                 crate::db::service::assistant_service::validate_agent_config(&config)
                     .map_err(|e| refused(e.to_string()))?;
+                self.let_go_if_removed(&mut config).await.map_err(refused)?;
                 (config, Vec::new())
             }
             WorkSpec::Fill { agent_type, given } => self

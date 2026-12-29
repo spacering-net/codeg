@@ -1,5 +1,6 @@
 import { create } from "zustand"
 import type { LinkedConversationKind } from "@/hooks/use-ask-conversations"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { AgentType, PromptDraft } from "@/lib/types"
 import {
   clearConnectSelection,
@@ -7,6 +8,12 @@ import {
 } from "@/lib/selector-prefs-storage"
 import { randomUUID } from "@/lib/utils"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
+import { dropDraftSource, setDraftSource } from "@/stores/draft-sources-store"
+
+function releaseSelection(key: string) {
+  clearConnectSelection(key)
+  dropDraftSource(key)
+}
 
 interface AskSource {
   parentConversationId: number
@@ -16,6 +23,7 @@ interface AskSource {
 }
 
 interface NewAsk extends AskSource {
+  agentInstance?: AgentInstanceId | null
   initialSend: { draft: PromptDraft; modeId: string | null }
   configValues?: Record<string, string> | null
 }
@@ -88,7 +96,8 @@ export const useAskConversationStore = create<AskState>()((set, get) => {
   const select = (
     parentId: number,
     next: AskTarget,
-    config?: NewAsk["configValues"]
+    config?: NewAsk["configValues"],
+    agentInstance?: NewAsk["agentInstance"]
   ) => {
     const state = get()
     const old = selectedAsk(state, parentId)
@@ -101,9 +110,10 @@ export const useAskConversationStore = create<AskState>()((set, get) => {
     }
     const targets = { ...state.targets, [next.contextKey]: next }
     if (replacing && old.initialSend) {
-      clearConnectSelection(old.contextKey)
+      releaseSelection(old.contextKey)
       delete targets[old.contextKey]
     }
+    if (agentInstance) setDraftSource(next.contextKey, agentInstance)
     if (config) setConnectSelection(next.contextKey, next.agentType, config)
     set({
       targets,
@@ -153,7 +163,7 @@ export const useAskConversationStore = create<AskState>()((set, get) => {
         }
       )
     },
-    openNew: ({ configValues, ...args }) =>
+    openNew: ({ configValues, agentInstance, ...args }) =>
       select(
         args.parentConversationId,
         {
@@ -163,7 +173,8 @@ export const useAskConversationStore = create<AskState>()((set, get) => {
           conversationId: null,
           creating: false,
         },
-        configValues
+        configValues,
+        agentInstance
       ),
     setCreated: (
       key,
@@ -186,7 +197,7 @@ export const useAskConversationStore = create<AskState>()((set, get) => {
       for (const target of Object.values(targets)) {
         if (target.conversationId !== id && target.parentConversationId !== id)
           continue
-        clearConnectSelection(target.contextKey)
+        releaseSelection(target.contextKey)
         delete targets[target.contextKey]
       }
       for (const [parent, key] of Object.entries(selected)) {
@@ -218,13 +229,13 @@ export const useAskConversationStore = create<AskState>()((set, get) => {
         Object.values(state.selected).includes(key)
       )
         return
-      clearConnectSelection(key)
+      releaseSelection(key)
       const targets = { ...state.targets }
       delete targets[key]
       set({ targets })
     },
     reset: () => {
-      for (const key of Object.keys(get().targets)) clearConnectSelection(key)
+      for (const key of Object.keys(get().targets)) releaseSelection(key)
       set({ targets: {}, selected: {}, reveal: null, discardArmed: null })
     },
   }

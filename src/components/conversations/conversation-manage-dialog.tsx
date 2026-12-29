@@ -104,6 +104,10 @@ import {
   formatFolderLabelWithAlias,
 } from "@/lib/folder-display"
 import { cn } from "@/lib/utils"
+import {
+  conversationOutcome,
+  conversationStatusLabel,
+} from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { toErrorMessage } from "@/lib/app-error"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
@@ -788,7 +792,7 @@ export function ConversationManageDialog({
         selectedConversations.map((conv) => deleteConversation(conv.id))
       )
       for (const conv of selectedConversations) {
-        closeConversationTab(conv.folder_id, conv.id, conv.agent_type)
+        closeConversationTab(conv.id)
       }
       toast.success(t("toastDeleted", { count: selectedConversations.length }))
       afterBulkOp()
@@ -1092,13 +1096,8 @@ export function ConversationManageDialog({
                             </span>
                             <ConversationStatusDot
                               status={conv.status as ConversationStatus}
-                              title={
-                                STATUS_ORDER.includes(
-                                  conv.status as ConversationStatus
-                                )
-                                  ? tStatus(conv.status as ConversationStatus)
-                                  : conv.status
-                              }
+                              stopped={conversationOutcome(conv) === "stopped"}
+                              title={conversationStatusLabel(conv, tStatus)}
                             />
                           </div>
                         </div>

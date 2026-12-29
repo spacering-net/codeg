@@ -1,0 +1,18 @@
+{
+  "conversation_id": 8,
+  "instance": "claude_code",
+  "next": {
+    "instance": "codex@work",
+    "model": "gpt-6",
+    "start": {
+      "mode": "auto",
+      "options": {
+        "effort": "high"
+      }
+    }
+  },
+  "settings": {
+    "mode": "default"
+  },
+  "unsettled": "codex@work"
+}

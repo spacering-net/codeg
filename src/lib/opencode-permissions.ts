@@ -138,6 +138,13 @@ export const OPENCODE_PERMISSION_KEYS: readonly OpenCodePermissionKeyMeta[] = [
   // Code Mode: denying it removes `execute` and the MCP tools reached only
   // through it, while nested tools keep enforcing their own rules.
   { key: "execute", fineGrained: false, defaultAction: "allow" },
+  // From 2.7.0: a script of Code Mode that calls OpenCode's own API.
+  {
+    key: "opencode_api",
+    fineGrained: true,
+    defaultAction: "allow",
+    patternExample: "POST /api/session",
+  },
   { key: "question", fineGrained: false, defaultAction: "allow" },
   // Only present with `experimental.todo`.
   { key: "todowrite", fineGrained: false, defaultAction: "allow" },

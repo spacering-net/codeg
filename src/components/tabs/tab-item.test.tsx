@@ -4,13 +4,15 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
-import type { BlockingPromptKind } from "@/lib/blocking-prompts"
+import { PARTS } from "@/lib/theme-decor/compile"
+import type { AttentionKind } from "@/lib/conversation-attention"
+import { STATUS_COLORS } from "@/lib/types"
 import enMessages from "@/i18n/messages/en.json"
 
 // 这条标签页的等待状态来自连接 store；本次只验证「标记怎么说清原因」，
 // 所以直接把那个 hook 的值换成测试用的等待种类。
 const h = vi.hoisted(() => ({
-  awaiting: null as BlockingPromptKind | null,
+  awaiting: null as AttentionKind | null,
 }))
 
 // 拖动机制是 motion 的，不是这里要验证的东西：保留 role / data-* / 事件，
@@ -66,12 +68,17 @@ function conversationTab(): TabItemData {
   }
 }
 
-function renderTab() {
+function renderTab(
+  isActive = false,
+  embedded = false,
+  fields: Partial<TabItemData> = {}
+) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <TabItem
-        tab={conversationTab()}
-        isActive={false}
+        tab={{ ...conversationTab(), ...fields }}
+        isActive={isActive}
+        embedded={embedded}
         isTileMode={false}
         folderName="repo"
         folderBranch="main"
@@ -105,14 +112,38 @@ beforeEach(() => {
 
 afterEach(cleanup)
 
+it("takes a theme's look of a tab while it is the open one", () => {
+  const found = (isActive: boolean) => {
+    const { container, unmount } = renderTab(isActive, true)
+    const tab = container.querySelector(PARTS.tab.base.join(", "))
+    unmount()
+    return tab !== null
+  }
+  expect(found(true)).toBe(true)
+  expect(found(false)).toBe(false)
+})
+
+it("shows what the user stopped in grey, a failure in red", () => {
+  const dotOf = (stopped: boolean) => {
+    const fields = { status: "cancelled", stopped } as const
+    const { container, unmount } = renderTab(false, false, fields)
+    const dot = container.querySelector(".rounded-full.h-2")!.className
+    unmount()
+    return dot
+  }
+  expect(dotOf(false)).toContain(STATUS_COLORS.cancelled)
+  expect(dotOf(true)).toContain("bg-gray-400")
+})
+
 describe("TabItem awaiting-answer mark", () => {
   it("says in a tooltip WHICH decision the tab is parked on", () => {
     // 标签页只有一个状态点，没有文案的位置；悬停标题上原本只有文件夹、分支和
-    // 标题，说不出"在等什么"。三种原因复用侧栏已有的翻译，不新增文案。
+    // 标题，说不出"在等什么"。几种原因复用侧栏已有的翻译，不新增文案。
     for (const [kind, label] of [
       ["permission", "Needs your permission"],
       ["question", "Needs your answer"],
       ["plan", "Needs your approval"],
+      ["source", "Asks how to go on"],
     ] as const) {
       h.awaiting = kind
       const view = renderTab()

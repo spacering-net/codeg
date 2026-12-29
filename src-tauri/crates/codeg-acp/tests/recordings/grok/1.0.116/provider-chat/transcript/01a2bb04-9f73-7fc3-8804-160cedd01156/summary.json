@@ -1,0 +1,25 @@
+{
+ "info": {
+  "id": "01a2bb04-9f73-7fc3-8804-160cedd01156",
+  "cwd": "/NDLIVE/ws/provider-chat"
+ },
+ "agent_id": "ag1.86a66a5bc8cc49fd90596657aee6c817",
+ "attempt_id": "at1.89d1f9f6491a49b282e27c1e618251c5",
+ "session_summary": "a side question",
+ "created_at": "2026-12-28T04:59:32.103552Z",
+ "updated_at": "2026-12-28T04:59:33.342581Z",
+ "num_messages": 12,
+ "num_chat_messages": 10,
+ "current_model_id": "fake-1",
+ "next_trace_turn": 3,
+ "chat_format_version": 1,
+ "git_root_dir": "/NDLIVE/ws/provider-chat/",
+ "head_commit": "0c1da8c7f1ea641ccc1fd7ce9908ebe5d09a4c7b",
+ "head_branch": "master",
+ "request_id": "6e97f76e-e294-460b-b1df-5ad0e3fdda10",
+ "grok_home": "/NDLIVE/home-provider-chat/grok",
+ "last_active_at": "2026-12-28T04:59:33.342581Z",
+ "generated_title": "a side question",
+ "agent_name": "grok-build-plan",
+ "sandbox_profile": "off"
+}

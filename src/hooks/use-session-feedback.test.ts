@@ -355,12 +355,18 @@ describe("useSessionFeedback", () => {
       await result.current.submit("steer")
     })
 
-    expect(mockSubmit).toHaveBeenCalledWith("c1", "steer")
+    expect(mockSubmit).toHaveBeenCalledWith(
+      "c1",
+      "steer",
+      null,
+      expect.stringMatching(/./),
+      expect.any(AbortSignal)
+    )
     expect(result.current.notes.map((n) => n.id)).toContain("s1")
     expect(result.current.dialogOpen).toBe(false)
   })
 
-  it("reroutes to onResendAsPrompt when the turn already ended", async () => {
+  it("keeps the text in the dialog when the turn already ended", async () => {
     mockSubmit.mockRejectedValue(new Error("no turn"))
     mockIsNoTurn.mockReturnValue(true)
     const onResendAsPrompt = vi.fn()
@@ -374,15 +380,46 @@ describe("useSessionFeedback", () => {
       await result.current.submit("late note")
     })
 
-    expect(onResendAsPrompt).toHaveBeenCalledWith({
-      handle: null,
-      display: {
-        text: "late note",
-        blocks: [{ type: "text", text: "late note" }],
-      },
-    })
-    expect(result.current.dialogOpen).toBe(false)
-    expect(toast.info).toHaveBeenCalled()
+    expect(onResendAsPrompt).not.toHaveBeenCalled()
+    expect(result.current.dialogOpen).toBe(true)
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith("turnEnded")
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("asks about a note no longer than its turn is the running one", async () => {
+    mockSubmit.mockReturnValue(new Promise(() => {}))
+    const { result, rerender, unmount } = renderHook(
+      (props: UseSessionFeedbackArgs) => useSessionFeedback(props),
+      { initialProps: baseProps }
+    )
+    const steer = () => {
+      act(() => void result.current.steer("go left"))
+      return mockSubmit.mock.calls[mockSubmit.mock.calls.length - 1][4]
+    }
+
+    const first = steer()
+    expect(first?.aborted).toBe(false)
+    act(() =>
+      capturedHandler!({
+        seq: 0,
+        connection_id: "c1",
+        type: "user_message",
+        message_id: "m2",
+        blocks: [],
+      } as EventEnvelope)
+    )
+    expect(first?.aborted).toBe(true)
+
+    // The next one is for the turn that began with that message.
+    const second = steer()
+    expect(second?.aborted).toBe(false)
+    rerender({ ...baseProps, connectionId: "c2" })
+    expect(second?.aborted).toBe(true)
+
+    const third = steer()
+    expect(third?.aborted).toBe(false)
+    unmount()
+    expect(third?.aborted).toBe(true)
   })
 
   it("shows an error toast on a generic submit failure", async () => {
@@ -755,7 +792,13 @@ describe("useSessionFeedback", () => {
     await act(async () => {
       await result.current.steer("go left")
     })
-    expect(mockSubmit).toHaveBeenCalledWith("c1", "go left", undefined)
+    expect(mockSubmit).toHaveBeenCalledWith(
+      "c1",
+      "go left",
+      undefined,
+      expect.stringMatching(/./),
+      expect.any(AbortSignal)
+    )
     expect(result.current.notes.map((n) => n.id)).toContain("st1")
 
     // A draft with attachments hands its full block list through untouched —
@@ -773,7 +816,17 @@ describe("useSessionFeedback", () => {
     await act(async () => {
       await result.current.steer("match this", blocks)
     })
-    expect(mockSubmit).toHaveBeenCalledWith("c1", "match this", blocks)
+    expect(mockSubmit).toHaveBeenCalledWith(
+      "c1",
+      "match this",
+      blocks,
+      expect.stringMatching(/./),
+      expect.any(AbortSignal)
+    )
+    // The server tells a repeat from a second note by the id: every press has
+    // its own.
+    const [first, second] = mockSubmit.mock.calls.map((call) => call[3])
+    expect(first).not.toBe(second)
 
     const noTurn = new Error("no turn")
     mockSubmit.mockRejectedValueOnce(noTurn)
@@ -836,6 +889,46 @@ describe("useSessionFeedback", () => {
     await waitFor(() => expect(result.current.canSubmit).toBe(true))
     expect(result.current.channel).toBe("pull")
   })
+
+  it.each(["steer", "submit"] as const)(
+    "stops offering the native channel when a %s finds that the agent takes none",
+    async (way) => {
+      const channel = (native: boolean) =>
+        mockSnapshot.mockResolvedValue(
+          snapshot({
+            feedback_tool_available: false,
+            native_steering_available: native,
+          })
+        )
+      channel(true)
+      const onResendAsPrompt = vi.fn()
+      const { result } = renderHook(() =>
+        useSessionFeedback({ ...baseProps, onResendAsPrompt })
+      )
+      await waitFor(() => expect(result.current.channel).toBe("native"))
+
+      // The composer keeps the draft of a steer, and the dialog its text.
+      const noTurn = new Error("no turn")
+      mockIsNoTurn.mockReturnValue(true)
+      const send = async () => {
+        mockSubmit.mockRejectedValueOnce(noTurn)
+        if (way === "submit") return result.current.submit("a draft")
+        await expect(result.current.steer("a draft")).rejects.toBe(noTurn)
+      }
+
+      // The turn just ended: the channel stays.
+      await act(send)
+      expect(result.current.steerAvailable).toBe(true)
+
+      channel(false)
+      await act(send)
+      await waitFor(() => expect(result.current.steerAvailable).toBe(false))
+      expect(result.current.channel).toBe("pull")
+      expect(result.current.notes).toHaveLength(0)
+      expect(mockSubmit).toHaveBeenCalledTimes(2)
+      expect(onResendAsPrompt).not.toHaveBeenCalled()
+    }
+  )
 
   it("downgrades with a notice when a native-session submit comes back pending", async () => {
     // The pull-path result on a supposedly-native session (a submit racing

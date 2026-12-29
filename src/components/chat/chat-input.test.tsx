@@ -25,7 +25,8 @@ vi.mock("@/components/chat/message-queue-display", () => ({
 }))
 
 vi.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: Record<string, string>) =>
+    [key, ...Object.values(values ?? {})].join(" "),
 }))
 
 import { ChatInput } from "./chat-input"
@@ -64,6 +65,13 @@ function renderComposer(onPointerDown: () => void, onContextMenu: () => void) {
 }
 
 describe("ChatInput event containment", () => {
+  it("is the dock a theme's welcome page measures", () => {
+    renderComposer(vi.fn(), vi.fn())
+    expect(
+      screen.getByTestId("agent-icon").closest("[data-bottom-dock]")
+    ).not.toBeNull()
+  })
+
   it("keeps a touch press from arming the conversation panel's long-press menu", () => {
     const onPointerDown = vi.fn()
     const onContextMenu = vi.fn()
@@ -167,5 +175,48 @@ describe("ChatInput slash-command loading window", () => {
     expect(renderStatus({ status: "prompting" })?.disabled).toBe(false)
     expect(renderStatus({ status: "error" })?.disabled).toBe(true)
     expect(renderStatus({ status: "disconnected" })?.disabled).toBe(true)
+  })
+})
+
+describe("ChatInput while another agent is picked for the next message", () => {
+  afterEach(() => {
+    cleanup()
+    lastProps.current = null
+  })
+
+  function boxOf(props: Partial<ComponentProps<typeof ChatInput>>) {
+    render(
+      <ChatInput
+        status="prompting"
+        promptCapabilities={{
+          image: false,
+          audio: false,
+          embedded_context: false,
+        }}
+        agentType="claude_code"
+        agentName="Claude Code"
+        onSend={() => {}}
+        onCancel={() => {}}
+        {...props}
+      />
+    )
+    return lastProps.current
+  }
+
+  it("is about that one, and says whose turn still runs", () => {
+    expect(boxOf({ nextAgent: "codex" })).toMatchObject({
+      agentType: "codex",
+      placeholder: "agentRespondingNext Claude Code Codex",
+    })
+    expect(boxOf({ nextAgent: null })).toMatchObject({
+      agentType: "claude_code",
+      placeholder: "agentResponding Claude Code",
+    })
+  })
+
+  it("invites to write as ever between turns", () => {
+    expect(
+      boxOf({ nextAgent: "codex", status: "connected" })?.placeholder
+    ).toBe("sendMessage")
   })
 })

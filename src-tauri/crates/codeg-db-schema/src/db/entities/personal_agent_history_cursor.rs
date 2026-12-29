@@ -2,8 +2,7 @@ use sea_orm::entity::prelude::*;
 
 /// How far the time machine has read a source (8.2): for the timeline, the
 /// messages and the tasks (`ref_id` 0) the last change read, `at` and the
-/// row `mark`; for a conversation (`session`, `ref_id` its id) when it was
-/// as it was last read.
+/// row `mark`.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "personal_agent_history_cursor")]
 pub struct Model {

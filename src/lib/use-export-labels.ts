@@ -38,6 +38,8 @@ export function useExportLabels(): ExportLabels {
         pending_review: tStatus("pending_review"),
         completed: tStatus("completed"),
         cancelled: tStatus("cancelled"),
+        failed: tStatus("failed"),
+        interrupted: tStatus("interrupted"),
       },
     }),
     [tExport, tStatus]

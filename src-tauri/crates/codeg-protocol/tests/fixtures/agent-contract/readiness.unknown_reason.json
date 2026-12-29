@@ -1,0 +1,8 @@
+{
+  "instance": "kiro",
+  "launch": { "type": "blocked", "reason": "needs_coffee" },
+  "auth": "unknown",
+  "install": { "type": "idle" },
+  "advisories": [{ "type": "solar_flare" }],
+  "fix": "brew_coffee"
+}

@@ -1,0 +1,128 @@
+import sys; sys.path.insert(0, "/NDLIVE/tools")
+from acp import *
+V = os.environ.get("GROK_TEST_VERSION", "1.0.116")
+ARGV = [f"{LIVE}/grok/bin/{V}/grok", "agent", "stdio"]
+ALL = {}
+def scene(f): ALL[f.__name__.replace("_", "-")] = f; return f
+
+
+def config(c, back="chat_completions", suffix="/v1", more="", models=("fake-1",)):
+    os.makedirs(c.home + "/grok", exist_ok=True)
+    open(c.home + "/grok/config.toml", "w").write('[models]\ndefault = "%s"\n%s\n' % (models[0], more) + "".join('\n[model."%s"]\nmodel = "%s"\nname = "%s"\nbase_url = "%s%s"\nenv_key = "CODEG_GROK_KEY"\napi_backend = "%s"\ncontext_window = 123000\n' % (m, m, m.title(), c.model.url, suffix, back) for m in models))
+
+
+def start(c, extra=None, wire="wire.ndjson", **k):
+    e = {"GROK_HOME": c.home + "/grok", "CODEG_GROK_KEY": "sk-fake-grok-1", "XAI_API_KEY": "sk-fake-placeholder", "GROK_DISABLE_AUTOUPDATER": "1", "GROK_TELEMETRY_ENABLED": "false", **(extra or {})}
+    return Acp(c.rec, wire, ARGV, base_env(c.home, {k: v for k, v in e.items() if v is not None}), c.ws, **k)
+
+
+def ext(a, since): return [(m.get("method"), short(m.get("params"), 330)) for _, m in a.c.frames[since:] if m.get("method") and m["method"] != "session/update"]
+def reads(c, since=0):
+    out = []
+    for b in c.model.bodies()[since:]:
+        out.append([(m.get("role"), (m["content"] if isinstance(m.get("content"), str) else json.dumps(m.get("content")))[-70:]) for m in b["body"].get("messages") or b["body"].get("input") or []][-5:])
+    return out
+
+
+def fmt(back, suffix="/v1"):
+    c = Case("grok", "provider-" + back.split("_")[0]); config(c, back, suffix); a = start(c); print("init", short(a.init, 1200)); sid = a.new(); print("new", short(a.opened, 1500)); n = a.c.mark(); print("turn", a.prompt(sid, "SAY hello"), repr(a.text(n))); n = a.c.mark(); print("tool", a.prompt(sid, "RUN echo hi"), a.kinds(n), "asked", [m for m, _ in a.asked]); print("fail", a.prompt(sid, "FAIL 401", 60)); print("sent", c.sent()); a.close(); c.done()
+
+
+@scene
+def provider_chat(): fmt("chat_completions")
+@scene
+def provider_messages(): fmt("messages")
+@scene
+def provider_responses(): fmt("responses")
+
+
+def interject(a, sid, text, n="1", **k): return a.call("_x.ai/interject", {"sessionId": sid, "text": text, "interjectionId": "ij-" + n, **k})
+
+
+@scene
+def interject_command():
+    """a word during a command, during a text, right at the end, and with nothing running"""
+    c = Case("grok", "interject-command"); config(c); a = start(c); sid = a.new()
+    k = len(c.model.bodies()); i = a.start(sid, "RUN sleep 3 && echo one"); time.sleep(1.5); n = a.c.mark(); print("during a command", interject(a, sid, "SAY steered", "1")); print("turn", short(a.end(i), 120), a.kinds(n), repr(a.text(n))); print("reads", reads(c, k)); print("frames", *ext(a, n), sep="\n   ")
+    k = len(c.model.bodies()); i = a.start(sid, "SLOW 6"); time.sleep(1); n = a.c.mark(); print("during a text", interject(a, sid, "SAY after the text", "2")); print("turn", short(a.end(i), 120), a.kinds(n), repr(a.text(n))); m = a.c.mark(); time.sleep(3); print("after its end", a.kinds(m), repr(a.text(m)), [e for e in ext(a, m)]); print("reads", reads(c, k))
+    k = len(c.model.bodies()); n = a.c.mark(); print("with nothing running", interject(a, sid, "SAY nobody there", "3")); time.sleep(3); print(a.kinds(n), repr(a.text(n))); print(*ext(a, n), sep="\n   "); print("reads", reads(c, k)); print("unknown session", interject(a, "00000000-0000-0000-0000-000000000000", "SAY x", "4")); a.close(); c.done()
+
+
+@scene
+def interject_image():
+    c = Case("grok", "interject-image"); config(c); a = start(c); sid = a.new(); png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    i = a.start(sid, "RUN sleep 2 && echo one"); time.sleep(1.2); n = a.c.mark(); print(interject(a, sid, "SAY seen it", "1", content=[{"type": "text", "text": "SAY seen it"}, {"type": "image", "mimeType": "image/png", "data": png}])); print(short(a.end(i), 100), repr(a.text(n))); print("reads", [[short(m.get("content"), 260) for m in b["body"]["messages"][-2:]] for b in c.model.bodies()][-1:]); a.close(); c.done()
+
+
+@scene
+def second_prompt():
+    """what a second session/prompt does while one runs"""
+    c = Case("grok", "second-prompt"); config(c); a = start(c); sid = a.new(); i = a.start(sid, "RUN sleep 3 && echo one"); time.sleep(1.2); n = a.c.mark(); j = a.start(sid, "SAY second"); print("first", short(a.end(i), 100), a.kinds(n)); print("second", short(a.end(j), 100), a.kinds(n), repr(a.text(n))); print("reads", reads(c)[-2:]); a.close(); c.done()
+
+
+def points(a, sid): return a.call("_x.ai/rewind/points", {"sessionId": sid})
+
+
+@scene
+def rewind():
+    c = Case("grok", "rewind"); config(c); a = start(c); sid = a.new()
+    for t in ("SAY one", "RUN echo two > two.txt", "RUN echo changed > README.md", "SAY four"): print(t, short(a.prompt(sid, t), 60))
+    print("points", short(points(a, sid), 1500)); 
+    for mode in ("bogus", None): print("mode", mode, short(a.call("_x.ai/rewind/execute", {"sessionId": sid, "targetPromptIndex": 99, "force": False, **({"mode": mode} if mode else {})}), 400))
+    n, k = a.c.mark(), len(c.model.bodies()); print("to 3, conversation only", short(a.call("_x.ai/rewind/execute", {"sessionId": sid, "targetPromptIndex": 3, "force": False, "mode": "conversation_only"}), 700)); print(a.kinds(n), ext(a, n)); print("files", sorted(os.listdir(c.ws))); a.prompt(sid, "SAY after"); print("reads", reads(c, k)[:1])
+    n, k = a.c.mark(), len(c.model.bodies()); print("to 1, all", short(a.call("_x.ai/rewind/execute", {"sessionId": sid, "targetPromptIndex": 1, "force": False, "mode": "all"}), 700)); print("force", short(a.call("_x.ai/rewind/execute", {"sessionId": sid, "targetPromptIndex": 1, "force": True, "mode": "all"}), 700)); print("files", sorted(os.listdir(c.ws)), repr(open(c.ws + "/README.md").read())); print("points", short(points(a, sid), 700)); a.prompt(sid, "SAY after two"); print("reads", reads(c, k)[:1])
+    i = a.start(sid, "SLOW 6"); time.sleep(1); print("while a turn runs", short(a.call("_x.ai/rewind/execute", {"sessionId": sid, "targetPromptIndex": 0, "force": True, "mode": "conversation_only"}), 500)); print("turn", short(a.end(i), 80)); a.close()
+    b = start(c, wire="wire.load.ndjson"); n = b.c.mark(); print("load", short(b.call("session/load", {"sessionId": sid, "cwd": c.ws, "mcpServers": []}), 80)); time.sleep(.5); print([(u["sessionUpdate"][:5], (u.get("content") or {}).get("text")) for u in b.updates(n) if "message_chunk" in u["sessionUpdate"]]); print("points", short(points(b, sid), 700)); b.close(); c.done()
+
+
+@scene
+def rewind_files():
+    """files written by Grok's own tools, one of them changed by hand afterwards"""
+    c = Case("grok", "rewind-files"); config(c); a = start(c); sid = a.new(); T = lambda name, **k: "TOOL " + name + " " + json.dumps(k); now = lambda: {f: open(c.ws + "/" + f).read() for f in ("hello.txt", "made.txt", "README.md", "later.txt") if os.path.exists(c.ws + "/" + f)}
+    for t in ("SAY zero", T("search_replace", file_path=c.ws + "/hello.txt", old_string="banana", new_string="apple"), T("write", file_path=c.ws + "/made.txt", contents="made\n", content="made\n"), T("write", file_path=c.ws + "/README.md", contents="changed\n", content="changed\n"), T("write", file_path=c.ws + "/later.txt", contents="later\n", content="later\n")): n = a.c.mark(); print(t[:60], short(a.prompt(sid, t), 30), a.kinds(n))
+    print("points", short(points(a, sid), 1200)); print("files", now()); ex = lambda i, f, m, s=sid: short(a.call("_x.ai/rewind/execute", {"sessionId": s, "targetPromptIndex": i, "force": f, "mode": m}), 900)
+    print("look at 4", ex(4, False, "all")); print("do 4, all", ex(4, True, "all"), now()); open(c.ws + "/made.txt", "w").write("by hand\n"); print("look at 1", ex(1, False, "all")); print("do 1, files_only", ex(1, True, "files_only"), now()); print("points", short(points(a, sid), 900)); print("do 1, conversation_only", ex(1, True, "conversation_only"), now()); k = len(c.model.bodies()); a.prompt(sid, "SAY then"); print("reads", reads(c, k)[:1]); a.close(); c.done()
+
+
+@scene
+def fork():
+    c = Case("grok", "fork"); config(c); a = start(c); sid = a.new()
+    for t in ("SAY one", "SAY two", "SAY three"): a.prompt(sid, t)
+    for what, p in (("at 2", {"targetPromptIndex": 2}), ("at 1", {"targetPromptIndex": 1}), ("at 0", {"targetPromptIndex": 0}), ("at 9", {"targetPromptIndex": 9}), ("whole", {})):
+        n = a.c.mark(); r = a.call("_x.ai/session/fork", {"sourceSessionId": sid, "sourceCwd": c.ws, "newCwd": c.ws, **p}); print(what, short(r, 700), ext(a, n)); new = (r.get("result") or r).get("newSessionId") or (r.get("result") or r).get("sessionId")
+        if not new: continue
+        n = a.c.mark(); print("load", short(a.call("session/load", {"sessionId": new, "cwd": c.ws, "mcpServers": []}), 80)); time.sleep(.5); print([(u["sessionUpdate"][:5], (u.get("content") or {}).get("text")) for u in a.updates(n) if "message_chunk" in u["sessionUpdate"]]); k = len(c.model.bodies()); print(short(a.prompt(new, "SAY in the fork"), 60)); print("reads", reads(c, k)[:1])
+    k = len(c.model.bodies()); a.prompt(sid, "SAY in the old one"); print("the old one reads", reads(c, k)[:1]); i = a.start(sid, "SLOW 6"); time.sleep(1); print("while a turn runs", short(a.call("_x.ai/session/fork", {"sourceSessionId": sid, "sourceCwd": c.ws, "newCwd": c.ws}), 400)); a.end(i); a.close(); c.done()
+
+
+@scene
+def provider_key():
+    """without XAI_API_KEY, without the model's own key, with the menu limited by GROK_CONFIG, and a second provider under the conversation"""
+    c = Case("grok", "provider-key"); config(c, "messages"); menu = lambda o: [m["modelId"] for m in ((o or {}).get("models") or {}).get("availableModels", [])]; t = 0; first = None
+    limit = json.dumps({"models": {"default": "fake-1", "session_summary": "fake-1", "web_search": "fake-1", "allowed_models": ["fake-*"]}})
+    for what, e, back in (("without XAI_API_KEY", {"XAI_API_KEY": None}, "messages"), ("without either key", {"XAI_API_KEY": None, "CODEG_GROK_KEY": None}, "messages"), ("only the placeholder", {"CODEG_GROK_KEY": None}, "messages"), ("GROK_CONFIG", {"GROK_CONFIG": limit, "XAI_API_KEY": None}, "messages"), ("another format", {"GROK_CONFIG": limit, "XAI_API_KEY": None, "CODEG_GROK_KEY": "sk-fake-grok-2"}, "responses")):
+        config(c, back, models=("fake-1", "fake-2")); t += 1; full = {"GROK_HOME": c.home + "/grok", "CODEG_GROK_KEY": "sk-fake-grok-1", "XAI_API_KEY": "sk-fake-placeholder", "GROK_DISABLE_AUTOUPDATER": "1", "GROK_TELEMETRY_ENABLED": "false", **e}
+        a = Acp(c.rec, f"wire.{t}.ndjson", ARGV, base_env(c.home, {k: v for k, v in full.items() if v is not None}), c.ws); sid = a.new(); k = len(c.model.bodies()); print(what, "->", menu(a.opened) if sid else short(a.opened, 300), (a.opened.get("models") or {}).get("currentModelId"))
+        if sid: r = a.prompt(sid, "SAY x"); print("  ", short(r, 220) if "ERROR" in r else r["stopReason"], repr(a.text())); time.sleep(1); print("  ", c.sent(k)); first = first or sid
+        if t == 5: print("load the first conversation", short(a.call("session/load", {"sessionId": first, "cwd": c.ws, "mcpServers": []}), 60)); k = len(c.model.bodies()); n = a.c.mark(); print(a.prompt(first, "SAY moved")["stopReason"], repr(a.text(n)), c.sent(k)[:1])
+        a.close()
+    c.done()
+
+
+@scene
+def outside():
+    """which hosts Grok wants to reach: a proxy of our own that notes the name and refuses"""
+    import socketserver
+    hosts = []
+    class P(socketserver.StreamRequestHandler):
+        def handle(self): hosts.append(self.rfile.readline().decode("latin1").split(" ")[1]); self.wfile.write(b"HTTP/1.1 502 no\r\nContent-Length: 0\r\n\r\n")
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), P); srv.daemon_threads = True; threading.Thread(target=srv.serve_forever, daemon=True).start(); px = f"http://127.0.0.1:{srv.server_address[1]}"
+    limit = json.dumps({"models": {"default": "fake-1", "session_summary": "fake-1", "web_search": "fake-1", "allowed_models": ["fake-*"]}})
+    c = Case("grok", "outside"); config(c); t = 0
+    for what, e in (("placeholder key", {}), ("empty", {"XAI_API_KEY": ""}), ("absent", {"XAI_API_KEY": None}), ("placeholder and GROK_CONFIG", {"GROK_CONFIG": limit}), ("absent and GROK_CONFIG", {"XAI_API_KEY": None, "GROK_CONFIG": limit})):
+        t += 1; hosts.clear(); k = len(c.model.bodies()); a = start(c, {"HTTPS_PROXY": px, "HTTP_PROXY": px, **e}, f"wire.{t}.ndjson"); sid = a.new(); print(what, short(a.prompt(sid, "SAY x"), 40) if sid else short(a.opened)); time.sleep(4); print("  asked for", sorted((h, hosts.count(h)) for h in set(hosts)), "  sent", [(x[1], x[3]) for x in c.sent(k)]); a.close()
+    srv.shutdown(); c.done()
+
+
+if __name__ == "__main__":
+    for n in sys.argv[1:] or ALL: print("=====", n, flush=True); ALL[n]()

@@ -1,0 +1,11 @@
+{
+  "class": "usage_limit",
+  "message": "Gateway spend limit exceeded",
+  "native_code": "gatewaySpendLimitExceeded",
+  "limit": {
+    "kind": "credits",
+    "scope": { "type": "account" },
+    "credential_binding": "codex:3f9a",
+    "provider": "openai"
+  }
+}

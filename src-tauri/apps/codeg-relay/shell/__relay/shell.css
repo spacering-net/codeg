@@ -318,6 +318,13 @@ input {
   -webkit-tap-highlight-color: transparent;
 }
 
+a.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
 .btn:focus-visible,
 .input:focus-visible,
 .banner-action:focus-visible {

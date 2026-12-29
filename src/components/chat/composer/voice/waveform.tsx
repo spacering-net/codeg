@@ -1,7 +1,6 @@
 "use client"
 
-// After t3code's `VoiceLevelLine.tsx` (https://github.com/pingdotgg/t3code,
-// MIT, Copyright (c) 2026 T3 Tools Inc.).
+// Adapted code: see src-tauri/apps/codeg-speech/NOTICE.md.
 
 import { useEffect, useRef } from "react"
 

@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use codeg_relay_proto::{parse_regions, RegionRules, REGIONS_MAX_BYTES};
+use codeg_relay_proto::{parse_regions, RegionRules, RegionsConfig, REGIONS_MAX_BYTES};
 
 use crate::keyfile::{read_cached, write_private};
 use crate::RelayError;
@@ -28,6 +28,22 @@ pub(crate) const FILE_NAME: &str = "regions.json";
 struct Fetched {
     body: Bytes,
     rev: u64,
+    /// Every region's `shellDomain`.
+    shell_domains: Vec<String>,
+}
+
+impl Fetched {
+    fn new(body: Vec<u8>, config: RegionsConfig) -> Self {
+        Fetched {
+            body: Bytes::from(body),
+            rev: config.rev,
+            shell_domains: config
+                .regions
+                .into_iter()
+                .map(|region| region.shell_domain)
+                .collect(),
+        }
+    }
 }
 
 pub(crate) struct RegionsCatalog {
@@ -62,10 +78,7 @@ impl RegionsCatalog {
                         rev = config.rev,
                         "loaded the stored region catalog"
                     );
-                    Some(Fetched {
-                        body: Bytes::from(body),
-                        rev: config.rev,
-                    })
+                    Some(Fetched::new(body, config))
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -94,6 +107,14 @@ impl RegionsCatalog {
         self.lock().as_ref().map(|fetched| fetched.body.clone())
     }
 
+    /// Whether `domain` is the `shellDomain` of a region in the last good
+    /// catalog.
+    pub fn is_shell_domain(&self, domain: &str) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|fetched| fetched.shell_domains.iter().any(|known| known == domain))
+    }
+
     /// Fetches now and then every `every`, for as long as the relay runs.
     pub async fn run(&self, every: Duration) {
         let mut interval = tokio::time::interval(every);
@@ -109,10 +130,7 @@ impl RegionsCatalog {
     pub async fn refresh(&self) {
         let result = self.download().await.and_then(|body| {
             let config = parse_regions(&body, &self.rules).map_err(|e| e.to_string())?;
-            Ok(Fetched {
-                body: Bytes::from(body),
-                rev: config.rev,
-            })
+            Ok(Fetched::new(body, config))
         });
         match result {
             Ok(fetched) => {

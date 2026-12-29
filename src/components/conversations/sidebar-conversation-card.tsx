@@ -23,6 +23,7 @@ import {
   SquareTerminal,
   ListChecks,
   Hand,
+  Hourglass,
   MessageCircleQuestionMark,
   ShieldCheck,
   Unlink,
@@ -34,6 +35,11 @@ import { emitAttachSessionToSession } from "@/lib/session-attachment-events"
 import type { DbConversationSummary, ConversationStatus } from "@/lib/types"
 import { STATUS_ORDER } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { waitsForBackgroundWork } from "@/lib/background-work"
+import {
+  conversationOutcome,
+  conversationStatusLabel,
+} from "@/lib/conversation-outcome"
 import { isUnread } from "@/lib/conversation-read"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
@@ -72,6 +78,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ConversationStatusDot } from "./conversation-status-dot"
 import { UnreadIcon } from "./unread-icon"
+import { WaitsUntil } from "./waits-until"
 import {
   SidebarRelativeTime,
   type SidebarRelativeClock,
@@ -88,7 +95,7 @@ import { AgentIcon } from "@/components/agent-icon"
 import { useIdentityAssistant } from "@/components/message/delegation-identity"
 import { BotAvatar } from "@/components/personal-agent/bot-avatar"
 import { useBranchChip, useResolvedTags } from "@/hooks/use-conversation-tags"
-import type { BlockingPromptKind } from "@/lib/blocking-prompts"
+import type { AttentionKind } from "@/lib/conversation-attention"
 import { useDetachAskConversation } from "./use-detach-ask-conversation"
 import { ExtensionSessionMenuItems } from "@/components/extensions/mounts/session-actions"
 
@@ -232,7 +239,7 @@ interface SidebarConversationCardProps {
   onSelect: (id: number, agentType: string, folderId: number) => void
   onDoubleClick?: (id: number, agentType: string, folderId: number) => void
   onRename: (id: number, newTitle: string) => Promise<void>
-  onDelete: (id: number, agentType: string, folderId: number) => Promise<void>
+  onDelete: (id: number) => Promise<void>
   onStatusChange: (id: number, status: ConversationStatus) => Promise<void>
   onNewConversation?: (folderId: number) => void
   onTogglePin?: (id: number, nextPinned: boolean) => void
@@ -257,13 +264,15 @@ interface SidebarConversationCardProps {
   /** Toggle this conversation's sub-session subtree (lazily loads on expand). */
   onToggleExpand?: (id: number) => void
   /**
-   * The agent is parked on a decision and will not move until the user acts:
-   * which one, or `null`. Derived from the live connection rather than from
-   * `conversation.status` — see `conversation-attention` — and passed DOWN by
-   * the list, which holds the one subscription. A card subscribing on its own
-   * would put a store listener on every visible row.
+   * What the conversation waits for the user with, or `null`: it will not
+   * move until they act. Not `conversation.status` — see
+   * `conversation-attention` — and passed DOWN by the list, which holds the
+   * one subscription. A card subscribing on its own would put a store listener
+   * on every visible row.
    */
-  awaiting?: BlockingPromptKind | null
+  awaiting?: AttentionKind | null
+  /** It is stopped until then and goes on by itself. */
+  waitsUntil?: string | null
 }
 
 export const SidebarConversationCard = memo(function SidebarConversationCard({
@@ -287,6 +296,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   expanded = false,
   onToggleExpand,
   awaiting = null,
+  waitsUntil = null,
 }: SidebarConversationCardProps) {
   const t = useTranslations("Folder.conversationCard")
   const ime = useImeGuard()
@@ -393,31 +403,27 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   }, [renameValue, conversation.id, conversation.title, onRename])
 
   const handleDeleteConfirm = useCallback(async () => {
-    await onDelete(
-      conversation.id,
-      conversation.agent_type,
-      conversation.folder_id
-    )
+    await onDelete(conversation.id)
     setDeleteOpen(false)
-  }, [
-    conversation.id,
-    conversation.agent_type,
-    conversation.folder_id,
-    onDelete,
-  ])
+  }, [conversation.id, onDelete])
 
   const status = conversation.status as ConversationStatus
   // A blocked session is ALSO `in_progress`, so the answer wins the right slot:
   // "running" is true but useless there, while "waiting for you" is the one
   // thing the user has to act on. Everything else keeps its old precedence.
   const isAwaiting = awaiting != null
-  const isRunning = status === "in_progress" && !isAwaiting
+  const isRunning = status === "in_progress" && !isAwaiting && !waitsUntil
   const isCancelled = status === "cancelled" && !isAwaiting
+  // The user ended it: grey, where a failed or interrupted one is red.
+  const isStopped = conversationOutcome(conversation) === "stopped"
+  const statusLabel = conversationStatusLabel(conversation, tStatus)
   const isPinned = conversation.pinned_at != null
   const isCompleted = status === "completed"
+  const waitsForWork =
+    !isAwaiting && !waitsUntil && waitsForBackgroundWork(conversation)
   // Sub-sessions take no part in unread; a session that is running or waiting
   // already says more than the unread icon would. A cancelled one keeps its
-  // red mark: unread then waits behind it for the same slot.
+  // cross: unread then waits behind it for the same slot.
   const showUnread =
     !isSubsession && !isAwaiting && !isRunning && isUnread(conversation)
 
@@ -440,7 +446,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
             <HoverCardTrigger asChild onFocus={handleHoverTriggerFocus}>
               <div
                 className="relative h-[2rem] bg-sidebar ws-transparent-bg"
-                data-conv-key={`${conversation.agent_type}:${conversation.id}`}
+                data-conv-key={conversation.id}
                 // Per-level indent: shift the shared rail axis right by one step per
                 // depth. Root rows (depth 0) leave the var untouched so they inherit
                 // the list's `--conv-rail-axis: 0.875rem` and render exactly as
@@ -532,6 +538,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                       <ConversationStatusDot
                         status={status}
                         attention={awaiting}
+                        stopped={isStopped}
                         size="sm"
                         className="absolute -right-0.5 -bottom-0.5 ring-2 ring-sidebar"
                         title={
@@ -706,6 +713,11 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                             {tSidebar(`statusAwaiting.${awaiting}`)}
                           </span>
                         </span>
+                      ) : waitsUntil ? (
+                        <WaitsUntil
+                          until={waitsUntil}
+                          className={timeLabelClassName}
+                        />
                       ) : isRunning ? (
                         <span
                           className="relative inline-flex shrink-0 items-center justify-center"
@@ -728,14 +740,32 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                       ) : isCancelled ? (
                         <span
                           className="relative inline-flex shrink-0 items-center justify-center"
-                          title={tSidebar("statusCancelledBadge")}
+                          title={statusLabel}
                         >
                           <XCircle
-                            className="h-3.5 w-3.5 text-destructive"
+                            className={cn(
+                              "h-3.5 w-3.5",
+                              isStopped
+                                ? "text-muted-foreground"
+                                : "text-destructive"
+                            )}
+                            aria-hidden
+                          />
+                          <span className="sr-only">{statusLabel}</span>
+                        </span>
+                      ) : waitsForWork ? (
+                        // Its turn has ended and sub-agents still work: quiet,
+                        // and before unread, which comes with their end.
+                        <span
+                          className="relative inline-flex shrink-0 items-center justify-center"
+                          title={tSidebar("statusBackgroundBadge")}
+                        >
+                          <Hourglass
+                            className="h-3.5 w-3.5 text-muted-foreground"
                             aria-hidden
                           />
                           <span className="sr-only">
-                            {tSidebar("statusCancelledBadge")}
+                            {tSidebar("statusBackgroundBadge")}
                           </span>
                         </span>
                       ) : showUnread ? (

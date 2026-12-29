@@ -50,13 +50,6 @@ interface Props {
   childConnectionId: string | null
   /** Who ran the task — titles the drawer; its agent drives the transcript. */
   identity: DelegationIdentity
-  /**
-   * The parent's `delegate_to_agent` task text — the child's kickoff prompt,
-   * known synchronously in the card. Surfaced so the kickoff user turn can be
-   * shown immediately while the child's persisted transcript still lags the
-   * live stream (the agent CLI writes its JSONL asynchronously).
-   */
-  kickoffTask?: string | null
   /** Drawn at the header's end, before the close button (a way out of the
    *  drawer, such as opening the conversation as a tab). */
   headerActions?: ReactNode
@@ -68,7 +61,6 @@ export function SubAgentSessionDialog({
   childConversationId,
   childConnectionId,
   identity,
-  kickoffTask,
   headerActions,
 }: Props) {
   const t = useTranslations("Folder.chat.delegation")
@@ -106,7 +98,6 @@ export function SubAgentSessionDialog({
               conversationId={childConversationId}
               connectionId={childConnectionId}
               agentType={identity.agentType}
-              kickoffText={kickoffTask}
             />
           </div>
         ) : null}

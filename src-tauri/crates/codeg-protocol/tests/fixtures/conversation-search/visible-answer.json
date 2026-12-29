@@ -1,0 +1,265 @@
+[
+  {
+    "name": "the text after the last call, its parts as one",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Why does it fail?"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "assistant_text",
+        "text": "Let me look."
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:r1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:04Z",
+        "type": "reasoning",
+        "text": "hidden thought"
+      },
+      {
+        "id": "s0:codex:x:a2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:05Z",
+        "type": "assistant_text",
+        "text": "The loader is wrong."
+      },
+      {
+        "id": "s0:codex:x:a3",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:06Z",
+        "type": "assistant_text",
+        "text": "Fixed it."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Why does it fail?"
+      },
+      {
+        "item_id": "s0:codex:x:a2",
+        "from_user": false,
+        "body": "The loader is wrong.\n\nFixed it."
+      }
+    ]
+  },
+  {
+    "name": "a message sent while it works ends no reply before its own",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Start"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:u2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Also the docs"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:tool:c2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:04Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:05Z",
+        "type": "assistant_text",
+        "text": "Both done."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Start"
+      },
+      {
+        "item_id": "s0:codex:x:u2",
+        "from_user": true,
+        "body": "Also the docs"
+      },
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "Both done."
+      }
+    ]
+  },
+  {
+    "name": "what a sub-agent said is not the reply",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Ask it"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:n1",
+        "turn_id": "t1",
+        "parent_id": "s0:codex:x:tool:c1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "assistant_text",
+        "text": "nested"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:04Z",
+        "type": "assistant_text",
+        "text": "It says yes."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Ask it"
+      },
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "It says yes."
+      }
+    ]
+  },
+  {
+    "name": "a reply that ends on a call has no answer",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Go"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "assistant_text",
+        "text": "Starting."
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Go"
+      }
+    ]
+  }
+]

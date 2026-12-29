@@ -7,11 +7,13 @@
 //! in: what these commands return names integrations, methods and connections,
 //! never a key.
 //!
-//! A running `opencode acp` keeps the credentials it started with, so every
-//! change bumps [`credential_epoch`], which OpenCode's config fingerprint
-//! includes (`commands::acp::fingerprint_config`): sessions started before the
-//! change read as restart-required, and the count of them comes back for the
-//! settings page's "N sessions need a restart" notice.
+//! OpenCode 2.6.6 and 2.6.7 were seen to use a changed credential from the
+//! next turn on. An older `opencode acp` may keep the ones it started with, and
+//! Codeg asks for no minimum version. So every change bumps
+//! [`credential_epoch`], which OpenCode's config fingerprint includes
+//! (`commands::acp::fingerprint_config`): sessions started before the change
+//! read as restart-required, and the count of them comes back for the settings
+//! page's "N sessions need a restart" notice.
 
 use std::collections::BTreeMap;
 use std::path::Path;

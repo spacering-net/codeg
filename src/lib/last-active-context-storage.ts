@@ -1,5 +1,7 @@
 "use client"
 
+import { backendScopedKey } from "./backend-storage-key"
+
 const LAST_ACTIVE_CONTEXT_KEY = "codeg:last-active-context:v1"
 
 /** Lightweight, device-local hint describing where the user last had focus while
@@ -15,7 +17,7 @@ const LAST_ACTIVE_CONTEXT_KEY = "codeg:last-active-context:v1"
  *  sentinel) and goes unused there since `isChat` is checked first.
  *
  *  Authoritative tab state remains the synced `opened_tabs`; this hint is
- *  advisory and resolves last-writer-wins across windows. */
+ *  advisory and resolves last-writer-wins across the windows of one backend. */
 export interface LastActiveContext {
   folderId: number
   isChat: boolean
@@ -24,7 +26,7 @@ export interface LastActiveContext {
 export function loadLastActiveContext(): LastActiveContext | null {
   if (typeof window === "undefined") return null
   try {
-    const raw = localStorage.getItem(LAST_ACTIVE_CONTEXT_KEY)
+    const raw = localStorage.getItem(backendScopedKey(LAST_ACTIVE_CONTEXT_KEY))
     if (!raw) return null
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== "object") return null
@@ -43,7 +45,10 @@ export function loadLastActiveContext(): LastActiveContext | null {
 export function saveLastActiveContext(ctx: LastActiveContext): void {
   if (typeof window === "undefined") return
   try {
-    localStorage.setItem(LAST_ACTIVE_CONTEXT_KEY, JSON.stringify(ctx))
+    localStorage.setItem(
+      backendScopedKey(LAST_ACTIVE_CONTEXT_KEY),
+      JSON.stringify(ctx)
+    )
   } catch {
     /* ignore storage quota/permission failures */
   }
@@ -52,7 +57,7 @@ export function saveLastActiveContext(ctx: LastActiveContext): void {
 export function clearLastActiveContext(): void {
   if (typeof window === "undefined") return
   try {
-    localStorage.removeItem(LAST_ACTIVE_CONTEXT_KEY)
+    localStorage.removeItem(backendScopedKey(LAST_ACTIVE_CONTEXT_KEY))
   } catch {
     /* ignore */
   }

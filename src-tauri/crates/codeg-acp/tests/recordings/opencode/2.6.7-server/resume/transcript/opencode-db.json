@@ -1,0 +1,276 @@
+{
+ "session_v2": [
+  {
+   "id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "parent_id": null,
+   "fork_session_id": null,
+   "fork_boundary": null,
+   "directory": "/NDLIVE/ws/resume",
+   "title": "one",
+   "version": "2.6.7",
+   "agent": null,
+   "model": null,
+   "time_created": 1798432681122,
+   "time_updated": 1798432697453
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_2baf0ecd3001kLj5fn4V8BL01N",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "type": "user",
+   "seq": 4,
+   "time_created": 1798432681507,
+   "time_updated": 1798432681508,
+   "data": {
+    "time": {
+     "created": 1798432681507
+    },
+    "text": "SAY one"
+   }
+  },
+  {
+   "id": "msg_2baf0ee340015pevwmBkyTc3rw",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "type": "assistant",
+   "seq": 7,
+   "time_created": 1798432681528,
+   "time_updated": 1798432681605,
+   "data": {
+    "time": {
+     "created": 1798432681528,
+     "firstToken": 1798432681590,
+     "streamed": 1798432681594,
+     "completed": 1798432681604
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_2"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf0ee87001TtbQTzuSb530eL",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "type": "idle",
+   "seq": 13,
+   "time_created": 1798432681607,
+   "time_updated": 1798432681608,
+   "data": {
+    "time": {
+     "created": 1798432681607
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf0ef90001Fraz09D2vs2wWl",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "type": "user",
+   "seq": 16,
+   "time_created": 1798432682147,
+   "time_updated": 1798432682147,
+   "data": {
+    "time": {
+     "created": 1798432682147
+    },
+    "text": "SAY two"
+   }
+  },
+  {
+   "id": "msg_2baf0f0a9001OJG12e5NqwxAca",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "type": "assistant",
+   "seq": 17,
+   "time_created": 1798432682157,
+   "time_updated": 1798432682235,
+   "data": {
+    "time": {
+     "created": 1798432682157,
+     "firstToken": 1798432682190,
+     "streamed": 1798432682193,
+     "completed": 1798432682235
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_3"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf0f0fe001xO4FGuiWNXFHpK",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "type": "idle",
+   "seq": 23,
+   "time_created": 1798432682238,
+   "time_updated": 1798432682239,
+   "data": {
+    "time": {
+     "created": 1798432682238
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf0f101001xkr2FrkUkmKver",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "type": "user",
+   "seq": 26,
+   "time_created": 1798432682248,
+   "time_updated": 1798432682248,
+   "data": {
+    "time": {
+     "created": 1798432682248
+    },
+    "text": "SLOW 30"
+   }
+  },
+  {
+   "id": "msg_2baf0f10a001Lnq0fznZTz4MIr",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "type": "assistant",
+   "seq": 27,
+   "time_created": 1798432682252,
+   "time_updated": 1798432697454,
+   "data": {
+    "time": {
+     "created": 1798432682252,
+     "firstToken": 1798432682270,
+     "streamed": 1798432697442,
+     "completed": 1798432697453
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_4"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf12c70001xlaJg8tXXFY30w",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "type": "idle",
+   "seq": 33,
+   "time_created": 1798432697456,
+   "time_updated": 1798432697456,
+   "data": {
+    "time": {
+     "created": 1798432697456
+    },
+    "outcome": "succeeded"
+   }
+  }
+ ],
+ "session_part": [
+  {
+   "message_id": "msg_2baf0ee340015pevwmBkyTc3rw",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432681591,
+   "time_updated": 1798432681593,
+   "data": {
+    "type": "text",
+    "text": "one",
+    "native": {
+     "itemId": "item_2"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf0f0a9001OJG12e5NqwxAca",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432682191,
+   "time_updated": 1798432682192,
+   "data": {
+    "type": "text",
+    "text": "two",
+    "native": {
+     "itemId": "item_3"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf0f10a001Lnq0fznZTz4MIr",
+   "session_id": "ses_d450f1374ffepIc2xQuRjoGQYf",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432682270,
+   "time_updated": 1798432697440,
+   "data": {
+    "type": "text",
+    "text": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 ",
+    "native": {
+     "itemId": "item_4"
+    }
+   }
+  }
+ ]
+}

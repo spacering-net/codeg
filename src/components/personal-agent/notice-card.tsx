@@ -85,6 +85,7 @@ import { ChoiceCard } from "./choice-card"
 import { CollapsedText } from "./event-card"
 import { ExchangeSheet } from "./exchange-sheet"
 import { ForgeCard } from "./forge-card"
+import { useMatterError } from "./matter-text"
 import { MemoryCard } from "./memory-card"
 import { SkillCard } from "./skill-card"
 import { CheckCard } from "./check-card"
@@ -332,6 +333,7 @@ type Choice =
 /** Answer a card; the error to show when the answer did not go through. */
 function useAnswer(noticeId: number) {
   const botId = useBotId()
+  const errorText = useMatterError()
   const [busy, setBusy] = useState<Choice | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const answer = async (choice: Choice) => {
@@ -341,7 +343,7 @@ function useAnswer(noticeId: number) {
     try {
       await personalAgentNoticeAct(noticeId, choice, botId)
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      setFailed(errorText(e))
     } finally {
       setBusy(null)
     }

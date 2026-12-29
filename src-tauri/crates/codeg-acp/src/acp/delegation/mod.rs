@@ -26,8 +26,9 @@
 //! ```
 //!
 //! v1 is one-shot (function-call semantics): after the child's first
-//! `TurnComplete`, the broker resolves the pending call, sends `disconnect`
-//! to the child, and returns. v2 will introduce `continue_with_session` /
+//! `TurnComplete` — and the end of what that turn left running, see [`held`] —
+//! the broker resolves the pending call, sends `disconnect` to the child, and
+//! returns. v2 will introduce `continue_with_session` /
 //! `close_session` tools without protocol breakage.
 //!
 //! One deliberate exception to one-shot: `resume_delegation` revives a task
@@ -40,6 +41,8 @@ pub mod assistants;
 pub mod broker;
 pub mod depth;
 pub mod event_emitter;
+pub mod held;
+pub mod instances;
 pub use codeg_core::acp::delegation::link;
 pub mod listener;
 pub mod live_reply;
