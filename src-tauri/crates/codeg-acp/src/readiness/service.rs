@@ -1169,7 +1169,8 @@ impl ReadinessService {
 
     /// Install the recommended version, as the button does, in the place of
     /// each copy of Codeg's that an instance that is on can't start any more:
-    /// it is too old for this release, or known not to work.
+    /// it is too old for this release, or known not to work. That goes for a
+    /// version asked for by its number too, which would never start again.
     fn replace_unusable_copies(&self) {
         for cli in Cli::ALL {
             let kind = cli.agent_type();
