@@ -2764,16 +2764,21 @@ impl Inner {
 
     /// Read the configuration again as it is in `cwd`, now that the folder is
     /// known and its trust decided: a trusted project has settings of its own,
-    /// and what is said there of approvals is sent with the thread. The one read
-    /// before stays when this fails.
+    /// and what is said there of approvals is sent with the thread. When this
+    /// fails the one read before stays, but for its approvals: that the user
+    /// wants to be asked nothing elsewhere doesn't hold here.
     async fn read_config_in(&self, cwd: &Path) -> Result<(), DriverError> {
         let params = ConfigReadParams {
             cwd: Some(cwd.to_string_lossy().into_owned()),
             ..ConfigReadParams::default()
         };
         let read = self.guarded(self.read_config(params)).await;
-        if let Some(config) = read.ok_or(DriverError::Closed)? {
-            self.state().sources.config = Some(config);
+        let read = read.ok_or(DriverError::Closed)?;
+        let mut state = self.state();
+        if read.is_some() {
+            state.sources.config = read;
+        } else if let Some(before) = &mut state.sources.config {
+            before.config.remove("approval_policy");
         }
         Ok(())
     }

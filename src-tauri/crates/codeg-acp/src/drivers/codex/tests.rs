@@ -924,6 +924,27 @@ async fn a_projects_own_approval_policy_goes_with_its_threads() {
     }
 }
 
+/// That the user wants to be asked nothing elsewhere isn't taken for the
+/// project's word when that can't be read.
+#[tokio::test(start_paused = true)]
+async fn a_project_whose_settings_cant_be_read_asks_before_it_acts() {
+    let rig = rig(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "config/read" {
+            return false;
+        }
+        if frame["params"]["cwd"].is_null() {
+            let config = json!({ "approval_policy": "never" });
+            fake.respond(frame, json!({ "config": config, "origins": {} }));
+        }
+        true
+    })
+    .await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    rig.driver.new_session(FENCE, open_session()).await.expect("opened");
+    let params = params_of(&rig.fake, "thread/start").await;
+    assert_eq!(params["approvalPolicy"], "on-request", "{params}");
+}
+
 /// Codex takes any name for a model and fails at the turn. One that the user's
 /// configuration names is there, listed or not.
 #[tokio::test(start_paused = true)]
