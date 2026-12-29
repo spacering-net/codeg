@@ -1,5 +1,7 @@
 //! Install, upgrade and uninstall of the agents; install progress events.
 
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
 use super::*;
 
 pub(super) const AGENT_INSTALL_EVENT: &str = "app://agent-install";
@@ -215,6 +217,26 @@ pub(super) fn system_agent_is_user_managed(name: &str, install_url: &str) -> Acp
     ))
 }
 
+type FolderLock = Arc<tokio::sync::Mutex<()>>;
+
+/// One lock per agent, for the folder of its downloaded versions.
+static DOWNLOADED: LazyLock<Mutex<HashMap<AgentType, FolderLock>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Waits until no version of `agent_type` is being downloaded or removed: two
+/// downloads of one version write to the same place, and one that replaces the
+/// others would take a download's folder away.
+async fn downloaded_versions(agent_type: AgentType) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = Arc::clone(
+        DOWNLOADED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(agent_type)
+            .or_default(),
+    );
+    lock.lock_owned().await
+}
+
 /// Download `agent_type`'s program. The recommended version joins the ones
 /// that are there; one asked for by number takes their place, once it is
 /// there itself.
@@ -298,6 +320,7 @@ pub async fn acp_download_agent_binary_core(
                 ),
             );
 
+            let _versions = downloaded_versions(agent_type).await;
             let emitter_clone = emitter.clone();
             let task_id_clone = task_id.clone();
             let _ = binary_cache::ensure_binary_for_agent_with_progress(
@@ -944,6 +967,7 @@ pub async fn acp_uninstall_agent_core(
         let mut left = None;
         match meta.distribution {
             registry::AgentDistribution::Binary { cmd, .. } => {
+                let _versions = downloaded_versions(agent_type).await;
                 // The read-only probe, not `find_best_cached_binary_for_agent`:
                 // that one also patches Cursor's bundle, pointless right
                 // before deleting it.

@@ -999,16 +999,21 @@ export async function acpEnvDiagnostics(
   return getTransport().call("acp_env_diagnostics", { agentType, connectionId })
 }
 
+/** An agent's download of some hundred MB, or npm on a slow line. The backend
+ *  goes on without the request; waiting less only tells of a failure there is
+ *  none of, and offers the button again meanwhile. */
+const INSTALL_ANSWER_MS = 30 * 60_000
+
 export async function acpDownloadAgentBinary(
   agentType: AgentType,
   taskId: string,
   version?: string | null
 ): Promise<void> {
-  return getTransport().call("acp_download_agent_binary", {
-    agentType,
-    version: version ?? null,
-    taskId,
-  })
+  return getTransport().call(
+    "acp_download_agent_binary",
+    { agentType, version: version ?? null, taskId },
+    { timeoutMs: INSTALL_ANSWER_MS }
+  )
 }
 
 /**
@@ -1067,20 +1072,28 @@ export async function acpPrepareNpxAgent(
   cleanFirst: boolean = false,
   version?: string | null
 ): Promise<string> {
-  return getTransport().call("acp_prepare_npx_agent", {
-    agentType,
-    registryVersion: registryVersion ?? null,
-    version: version ?? null,
-    cleanFirst,
-    taskId,
-  })
+  return getTransport().call(
+    "acp_prepare_npx_agent",
+    {
+      agentType,
+      registryVersion: registryVersion ?? null,
+      version: version ?? null,
+      cleanFirst,
+      taskId,
+    },
+    { timeoutMs: INSTALL_ANSWER_MS }
+  )
 }
 
 export async function acpUninstallAgent(
   agentType: AgentType,
   taskId: string
 ): Promise<void> {
-  return getTransport().call("acp_uninstall_agent", { agentType, taskId })
+  return getTransport().call(
+    "acp_uninstall_agent",
+    { agentType, taskId },
+    { timeoutMs: INSTALL_ANSWER_MS }
+  )
 }
 
 /** Whether an agent is offered, and its own env, passed to whatever it runs

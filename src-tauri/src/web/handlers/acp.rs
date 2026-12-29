@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 
 use axum::{extract::Extension, Json};
@@ -1352,6 +1353,19 @@ pub async fn acp_cursor_trust_workspace(
     Ok(Json(result))
 }
 
+/// Answers with what `work` came to, on a task of its own: the handler of a
+/// request whose client went away is dropped, and an install, update or
+/// removal must neither end half way nor go on with nobody to record it.
+async fn to_its_end<T: Send + 'static>(
+    work: impl Future<Output = Result<T, AcpError>> + Send + 'static,
+) -> Result<Json<T>, AppCommandError> {
+    let done = tokio::spawn(work)
+        .await
+        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    done.map(Json)
+        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpDownloadAgentBinaryParams {
@@ -1365,16 +1379,16 @@ pub async fn acp_download_agent_binary(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpDownloadAgentBinaryParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    let emitter = state.emitter.clone();
-    acp_commands::acp_download_agent_binary_core(
-        params.agent_type,
-        params.version,
-        params.task_id,
-        &emitter,
-    )
+    to_its_end(async move {
+        acp_commands::acp_download_agent_binary_core(
+            params.agent_type,
+            params.version,
+            params.task_id,
+            &state.emitter,
+        )
+        .await
+    })
     .await
-    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
 }
 
 #[derive(Deserialize)]
@@ -1388,16 +1402,16 @@ pub async fn acp_update_system_agent(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpUpdateSystemAgentParams>,
 ) -> Result<Json<Option<String>>, AppCommandError> {
-    let emitter = state.emitter.clone();
-    let version = acp_commands::acp_update_system_agent_core(
-        params.agent_type,
-        params.task_id,
-        &state.db,
-        &emitter,
-    )
+    to_its_end(async move {
+        acp_commands::acp_update_system_agent_core(
+            params.agent_type,
+            params.task_id,
+            &state.db,
+            &state.emitter,
+        )
+        .await
+    })
     .await
-    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(version))
 }
 
 #[derive(Deserialize)]
@@ -1410,11 +1424,10 @@ pub async fn acp_install_uv_tool(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpInstallUvToolParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    let emitter = state.emitter.clone();
-    acp_commands::acp_install_uv_tool_core(params.task_id, &emitter)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
+    to_its_end(async move {
+        acp_commands::acp_install_uv_tool_core(params.task_id, &state.emitter).await
+    })
+    .await
 }
 
 pub async fn acp_detect_agent_local_version(
@@ -1455,20 +1468,19 @@ pub async fn acp_prepare_npx_agent(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpPrepareNpxAgentParams>,
 ) -> Result<Json<String>, AppCommandError> {
-    let db = &state.db;
-    let emitter = state.emitter.clone();
-    let result = acp_commands::acp_prepare_npx_agent_core(
-        params.agent_type,
-        params.registry_version,
-        params.version,
-        params.clean_first,
-        params.task_id,
-        db,
-        &emitter,
-    )
+    to_its_end(async move {
+        acp_commands::acp_prepare_npx_agent_core(
+            params.agent_type,
+            params.registry_version,
+            params.version,
+            params.clean_first,
+            params.task_id,
+            &state.db,
+            &state.emitter,
+        )
+        .await
+    })
     .await
-    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
 }
 
 #[derive(Deserialize)]
@@ -1482,12 +1494,16 @@ pub async fn acp_uninstall_agent(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpUninstallAgentParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    let db = &state.db;
-    let emitter = state.emitter.clone();
-    acp_commands::acp_uninstall_agent_core(params.agent_type, params.task_id, db, &emitter)
+    to_its_end(async move {
+        acp_commands::acp_uninstall_agent_core(
+            params.agent_type,
+            params.task_id,
+            &state.db,
+            &state.emitter,
+        )
         .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -1767,6 +1783,31 @@ mod tests {
     use super::*;
 
     use crate::acp::agent_mentions::append_agent_routes;
+
+    /// A phone that lost its connection, a page that was closed: axum drops
+    /// the handler, and with it nothing of the install.
+    #[tokio::test]
+    async fn an_install_goes_on_when_its_request_is_gone() {
+        let (go, waits) = tokio::sync::oneshot::channel::<()>();
+        let (over, ended) = tokio::sync::oneshot::channel::<()>();
+        let request = to_its_end(async move {
+            let _ = waits.await;
+            let _ = over.send(());
+            Ok(())
+        });
+        let gone = tokio::time::timeout(std::time::Duration::from_millis(20), request).await;
+        assert!(gone.is_err(), "it was still going on");
+        go.send(()).expect("the install is still there");
+        ended.await.expect("it came to its end");
+    }
+
+    #[tokio::test]
+    async fn an_install_that_fails_answers_why() {
+        let failed: Result<Json<()>, _> =
+            to_its_end(async { Err(AcpError::protocol("no such version")) }).await;
+        let error = failed.expect_err("it failed");
+        assert!(error.message.contains("no such version"), "{error:?}");
+    }
 
     /// The editor reopens what it just saved from this response, so the web
     /// endpoint must return the saved item as the desktop command does.

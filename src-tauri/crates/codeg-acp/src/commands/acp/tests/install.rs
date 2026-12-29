@@ -289,3 +289,30 @@ async fn a_version_asked_for_takes_the_place_of_the_others_once_it_is_there() {
     .await;
     custom_registry::hydrate(&[]);
 }
+
+// Two windows, or the same request again: a download goes on without its
+// client, and two of one agent would take each other's files away.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn downloads_of_one_agent_take_turns() {
+    let _registry = custom_registry::hydrate_test_guard();
+    let agent = register_downloaded_agent("turns-downloaded-agent", &program_server().await);
+    let home = tempfile::tempdir().expect("tempdir");
+    let vars = ["CODEG_HOME", "HOME"].map(|name| (name, Some(home.path())));
+    temp_env::async_with_vars(vars, async {
+        let (one, other) = tokio::join!(download(agent, None), download(agent, None));
+        one.expect("the first one");
+        other.expect("the same one again");
+        assert_eq!(downloaded(agent).as_deref(), Some("1.1.0"));
+
+        // Each takes the place of the others.
+        let (one, other) = tokio::join!(
+            download(agent, Some("1.0.0")),
+            download(agent, Some("1.2.0"))
+        );
+        one.expect("one version");
+        other.expect("another one");
+    })
+    .await;
+    custom_registry::hydrate(&[]);
+}

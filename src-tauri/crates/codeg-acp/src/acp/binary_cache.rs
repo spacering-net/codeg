@@ -100,7 +100,11 @@ fn uv_archive_url() -> Option<String> {
 /// Download + cache the `uv` toolchain (`uv` + `uvx`) into codeg's cache when no
 /// system `uv` is available, so Python ACP agents work with zero prerequisites.
 /// Idempotent: returns the cached `uvx` path immediately if already present.
+/// One at a time: they share a temporary folder, and the next one finds it
+/// cached.
 pub async fn ensure_uv_tool(on_progress: impl Fn(&str)) -> Result<PathBuf, AcpError> {
+    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _running = RUNNING.lock().await;
     if let Some(uvx) = find_cached_uv_tool("uvx") {
         on_progress("uv already cached, skipping download");
         return Ok(uvx);
