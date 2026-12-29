@@ -5,6 +5,12 @@ pub struct Migration;
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
+    /// A start that is cut off in it leaves nothing behind for the next one to
+    /// stumble over.
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         // The last turn ended in a failure: told apart from one the user stopped.
         manager

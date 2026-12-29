@@ -6,6 +6,12 @@ pub struct Migration;
 
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
+    /// A start that is cut off in it leaves nothing behind for the next one to
+    /// stumble over.
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         // What another agent, picked for the next message, starts with (JSON,
         // `SwitchStart`).
@@ -215,4 +221,36 @@ enum ConversationInstanceMove {
 enum TokenUsageTurn {
     Table,
     AgentType,
+}
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::{ConnectionTrait, Database};
+    use sea_orm_migration::MigratorTrait;
+
+    use crate::db::migration::Migrator;
+
+    /// The next start goes on from a migration that broke off.
+    #[tokio::test]
+    async fn runs_again_after_it_broke_off_halfway() {
+        let conn = Database::connect("sqlite::memory:").await.expect("db");
+        let before = Migrator::migrations()
+            .iter()
+            .position(|m| m.name().contains("agent_switch"))
+            .expect("migration is registered");
+        Migrator::up(&conn, Some(before as u32))
+            .await
+            .expect("legacy migrations");
+
+        // Its last step finds no table.
+        conn.execute_unprepared("ALTER TABLE token_usage_turn RENAME TO away")
+            .await
+            .expect("rename");
+        Migrator::up(&conn, None).await.expect_err("no such table");
+        conn.execute_unprepared("ALTER TABLE away RENAME TO token_usage_turn")
+            .await
+            .expect("rename back");
+
+        Migrator::up(&conn, None).await.expect("the next start");
+    }
 }
