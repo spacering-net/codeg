@@ -117,6 +117,15 @@ async function readLiveTranscript(
   }
 }
 
+/** `items`, a part of the conversation that is missing told of as `lost`. */
+function sayingWhatIsLost(items: readonly Item[], lost: string): Item[] {
+  return items.map((item) =>
+    item.type === "notice" && item.code === "history_unreadable"
+      ? { ...item, text: lost }
+      : item
+  )
+}
+
 /** `t` read back as turns, the way the thread renders it, each reply with what
  *  it cost and which models gave it. A running turn comes as far as it has
  *  got. */
@@ -148,7 +157,8 @@ function transcriptTurns(
  * transcript (a live connection's starts with the conversation's whole
  * history); any other, its saved record (a tail window is fetched in full
  * first). A read that fails fails the export: a part is never saved as the
- * whole. Each reports its outcome as a toast, the image also as a task.
+ * whole. What the agent's files no longer have is told of in it. Each reports
+ * its outcome as a toast, the image also as a task.
  * Shared by the conversation panel's context menu and the phone's
  * conversation menu.
  *
@@ -161,6 +171,7 @@ export function useConversationExport(
 ) {
   const t = useTranslations("Folder.conversation")
   const sharedT = useTranslations("Folder.chat.shared")
+  const transcriptT = useTranslations("ChatTranscript")
   const pageHandoffName = usePageHandoffName()
   const { addTask, updateTask } = useTaskContext()
   const exportLabels = useExportLabels()
@@ -172,6 +183,7 @@ export function useConversationExport(
     if (!session || !hasExportableTranscript(session)) return null
     const rowId = session.dbConversationId ?? conversationId
     const connectionId = session.transcript?.connectionId ?? null
+    const lost = transcriptT("notice.history_unreadable")
 
     if (connectionId !== null) {
       const [transcript, replies] = await Promise.all([
@@ -180,7 +192,7 @@ export function useConversationExport(
         getReplyStats(rowId, connectionId).catch(() => []),
       ])
       const turns = transcriptTurns(
-        transcript,
+        { ...transcript, items: sayingWhatIsLost(transcript.items, lost) },
         {
           attachedResources: sharedT("attachedResources"),
           toolCallFailed: sharedT("toolCallFailed"),
@@ -226,11 +238,23 @@ export function useConversationExport(
     // replaced) reads as an empty one, not as an error; an empty file is
     // never passed off as the conversation.
     if (detail.turns.length === 0) throw new Error("The transcript is empty")
+    let { turns, turn_agents: turnAgents } = detail
+    if (detail.incomplete) {
+      // The record doesn't say where the part was.
+      const missing: MessageTurn = {
+        id: "missing",
+        role: "system",
+        blocks: [{ type: "text", text: lost }],
+        timestamp: "",
+      }
+      turns = [missing, ...turns]
+      if (turnAgents?.length) turnAgents = [turnAgents[0], ...turnAgents]
+    }
     return {
       summary: detail.summary,
-      turns: detail.turns,
+      turns,
       sessionStats: detail.session_stats,
-      turnAgents: detail.turn_agents,
+      turnAgents,
       agentStats: detail.agent_stats,
       labels: exportLabels,
     }
@@ -239,6 +263,7 @@ export function useConversationExport(
     runtimeConversationId,
     exportLabels,
     sharedT,
+    transcriptT,
     pageHandoffName,
   ])
 

@@ -67,7 +67,8 @@
 //!
 //! A segment whose store is missing or whose session isn't found contributes
 //! nothing, and the others still load (logged with the store's location
-//! variables); the conversation detail says so (`incomplete`). Any other parse
+//! variables). A notice stands where one the conversation has left would be
+//! (`gap`); the conversation detail says so too (`incomplete`). Any other parse
 //! error fails the call when it is the current segment's (its fallback
 //! session's included), and skips the segment otherwise. A page asked with a
 //! cursor the transcript has outgrown fails with [`STALE_CURSOR_I18N_KEY`] (the
@@ -108,8 +109,8 @@ use codeg_history::segments::{
 };
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, AnswerOrigin, IntentAction, IntentScope, Item, ItemBody, ItemId,
-    ItemStatus, OlderCursor, OptionIntent, RequestId, ResolvedLaunch, SessionPatch, ToolApproval,
-    TranscriptPage, TranscriptSnapshot, TurnId, TRANSCRIPT_PAGE_TURNS,
+    ItemStatus, NoticeCode, NoticeSeverity, OlderCursor, OptionIntent, RequestId, ResolvedLaunch,
+    SessionPatch, ToolApproval, TranscriptPage, TranscriptSnapshot, TurnId, TRANSCRIPT_PAGE_TURNS,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
@@ -748,7 +749,8 @@ fn read_segments(
                 }
                 Vec::new()
             }),
-            (None, _) => Vec::new(),
+            (None, Some(_)) => gap(&read),
+            (None, None) => Vec::new(),
         };
         out.segments.push((read.segment, events));
     }
@@ -786,7 +788,32 @@ fn segment_events(
         }
     }
     skipped(&read.segment, &error);
-    Ok((Vec::new(), None))
+    Ok((gap(read), None))
+}
+
+/// What is shown of a segment that can't be read: that it is missing. Nothing for
+/// one that never had a session, nor for the one the conversation is in, whose
+/// session may not have been written yet.
+fn gap(read: &SegmentRead) -> Vec<AgentEvent> {
+    if read.current || read.segment.external_id.is_none() {
+        return Vec::new();
+    }
+    let item = Item {
+        id: ItemId::new(format!("{}:gap", read.segment.label)),
+        turn_id: None,
+        parent_id: None,
+        status: ItemStatus::Completed,
+        at: None,
+        body: ItemBody::Notice {
+            severity: NoticeSeverity::Warning,
+            text: "Part of this conversation can no longer be read from the agent's files."
+                .to_owned(),
+            detail: None,
+            code: Some(NoticeCode::HistoryUnreadable),
+            params: BTreeMap::new(),
+        },
+    };
+    vec![AgentEvent::ItemUpsert { item }]
 }
 
 /// The current segment's session, `read` under the id the fallback found

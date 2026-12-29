@@ -185,6 +185,14 @@ describe("useConversationExport: a conversation a connection follows", () => {
     method: "fresh_with_handoff",
     reason: "manual",
   }
+  const LOST: Item = {
+    id: "s1:gap",
+    status: "completed",
+    type: "notice",
+    severity: "warning",
+    text: "missing",
+    code: "history_unreadable",
+  }
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -317,6 +325,27 @@ describe("useConversationExport: a conversation a connection follows", () => {
     expect(new Set(data?.turnAgents)).toEqual(new Set(["claude_code"]))
   })
 
+  it("says where a part of the conversation is missing", async () => {
+    h.getTranscriptPage.mockImplementation(
+      async (_: string, at: OlderCursor): Promise<TranscriptPage> =>
+        at.before === 2
+          ? { ...PAGE_2, items: [LOST, ...(PAGE_2.items ?? [])] }
+          : PAGE_1
+    )
+    h.sessions.set(ROW_ID, followedSession())
+
+    const turns = await exportedTurnsWhole()
+    expect(turns?.map((t) => t.id)).toEqual([
+      ...WHOLE.slice(0, 2),
+      LOST.id,
+      ...WHOLE.slice(2),
+    ])
+    expect(turns?.[2]).toMatchObject({
+      role: "system",
+      blocks: [{ type: "text", text: "notice.history_unreadable" }],
+    })
+  })
+
   it("names no agents while there was only one, and reads nothing for it", async () => {
     const loaded = followedSession()
     h.sessions.set(ROW_ID, loaded)
@@ -429,6 +458,23 @@ describe("useConversationExport: a conversation no connection follows", () => {
       turnAgents: several.turn_agents,
       agentStats: several.agent_stats,
     })
+  })
+
+  it("says that a part of the record is missing", async () => {
+    h.getFolderConversation.mockResolvedValue({
+      ...detailOf("u2", "r2"),
+      turn_agents: ["codex", "codex"],
+      incomplete: true,
+    })
+    h.sessions.set(ROW_ID, sessionOf({ detail: detailOf("u2", "r2") }))
+
+    const data = await exported()
+    expect(data?.turns.map((t) => t.blocks)).toEqual([
+      [{ type: "text", text: "notice.history_unreadable" }],
+      [{ type: "text", text: "u2" }],
+      [{ type: "text", text: "r2" }],
+    ])
+    expect(data?.turnAgents).toEqual(["codex", "codex", "codex"])
   })
 
   it("fails rather than export an empty file for a part of a chat", async () => {

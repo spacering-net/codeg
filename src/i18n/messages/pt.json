@@ -15524,7 +15524,8 @@
       "folder_config_skipped": "Configuração da pasta em {path} ignorada",
       "shared_folder_repaired": "Pasta compartilhada reparada: {moved}",
       "request_declined": "{agent} pediu algo que esta versão do Codeg não suporta ({name}), então o pedido foi recusado. Atualizar o Codeg pode ajudar.",
-      "not_switched": "Não foi possível trocar para {name}; a conversa continua na conexão anterior: {error}"
+      "not_switched": "Não foi possível trocar para {name}; a conversa continua na conexão anterior: {error}",
+      "history_unreadable": "Parte desta conversa não pode mais ser lida nos arquivos do agente."
     },
     "segmentBoundary": {
       "now": "Trocou para <to>{name}</to>",

@@ -15524,7 +15524,8 @@
       "folder_config_skipped": "Skipped the folder's configuration at {path}",
       "shared_folder_repaired": "Repaired the shared folder: {moved}",
       "request_declined": "{agent} asked for something this version of Codeg doesn't support ({name}), so it was declined. Updating Codeg may help.",
-      "not_switched": "Couldn't switch to {name}, so the conversation stayed where it was: {error}"
+      "not_switched": "Couldn't switch to {name}, so the conversation stayed where it was: {error}",
+      "history_unreadable": "Part of this conversation can no longer be read from the agent's files."
     },
     "segmentBoundary": {
       "now": "Switched to <to>{name}</to>",

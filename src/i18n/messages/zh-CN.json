@@ -15524,7 +15524,8 @@
       "folder_config_skipped": "已跳过文件夹配置：{path}",
       "shared_folder_repaired": "已修复共享文件夹：{moved}",
       "request_declined": "{agent} 请求了此版本 Codeg 不支持的功能（{name}），已拒绝。更新 Codeg 也许能解决。",
-      "not_switched": "没能换到 {name}，会话留在原来的接入方式上：{error}"
+      "not_switched": "没能换到 {name}，会话留在原来的接入方式上：{error}",
+      "history_unreadable": "会话中有一部分已经无法从智能体的文件里读到。"
     },
     "segmentBoundary": {
       "now": "已换到 <to>{name}</to>",

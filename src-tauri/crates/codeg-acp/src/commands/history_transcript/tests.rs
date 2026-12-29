@@ -1138,7 +1138,7 @@ async fn a_move_inside_a_session_stays_where_it_happened() {
 }
 
 #[tokio::test]
-async fn a_segment_whose_store_is_gone_is_skipped() {
+async fn a_segment_whose_store_is_gone_is_skipped_and_said_to_be() {
     let homes = tempfile::tempdir().expect("tempdir");
     let gone = homes.path().join("gone");
     let store_b = homes.path().join("b");
@@ -1168,6 +1168,7 @@ async fn a_segment_whose_store_is_gone_is_skipped() {
     assert_eq!(
         ids,
         vec![
+            "s0:gap",
             "s1:move:1",
             "s1:claude:y:u:yu1",
             "s1:claude:y:a:ya1:0",
@@ -1175,8 +1176,30 @@ async fn a_segment_whose_store_is_gone_is_skipped() {
             "s1:claude:y:a:ya2:0",
         ]
     );
+    assert!(matches!(
+        snapshot.items[0].body,
+        ItemBody::Notice {
+            code: Some(NoticeCode::HistoryUnreadable),
+            ..
+        }
+    ));
     assert_eq!(snapshot.turns.len(), 2);
     assert!(snapshot.older.is_none());
+
+    // The search has only what was said.
+    let read = saved_transcript(&db, &homes.path().join("data"), id)
+        .await
+        .expect("the rest still loads");
+    let first = read.transcript.items().next().expect("the move");
+    assert_eq!(first.id.as_str(), "s1:move:1");
+
+    // The session it is in now may not have been written yet.
+    std::fs::remove_dir_all(&store_b).expect("drop B's folder");
+    let snapshot = conversation_history_transcript_core(&db, &homes.path().join("data"), id)
+        .await
+        .expect("nothing of it loads");
+    let ids: Vec<&str> = snapshot.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, vec!["s0:gap", "s1:move:1"]);
 }
 
 /// `A:x → Fresh B:y`: each reply's own numbers, whichever segment it is in,

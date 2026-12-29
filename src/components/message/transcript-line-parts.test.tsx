@@ -104,6 +104,17 @@ describe("NoticePart", () => {
     expect(screen.getByRole("note").textContent).not.toContain("@")
   })
 
+  it("says that a part of the conversation is missing", () => {
+    renderEn(
+      <NoticePart
+        part={notice({ text: "missing", code: "history_unreadable" })}
+      />
+    )
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "Part of this conversation can no longer be read from the agent's files."
+    )
+  })
+
   it("shows the text as sent for a code it doesn't word", () => {
     renderEn(
       <NoticePart

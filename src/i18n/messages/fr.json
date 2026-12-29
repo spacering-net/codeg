@@ -15524,7 +15524,8 @@
       "folder_config_skipped": "Configuration du dossier ignorée dans {path}",
       "shared_folder_repaired": "Dossier partagé réparé : {moved}",
       "request_declined": "{agent} a demandé quelque chose que cette version de Codeg ne prend pas en charge ({name}), la demande a donc été refusée. Mettre à jour Codeg peut aider.",
-      "not_switched": "Impossible de passer à {name} ; la conversation reste sur la connexion précédente : {error}"
+      "not_switched": "Impossible de passer à {name} ; la conversation reste sur la connexion précédente : {error}",
+      "history_unreadable": "Une partie de cette conversation ne peut plus être lue dans les fichiers de l’agent."
     },
     "segmentBoundary": {
       "now": "Passage à <to>{name}</to>",

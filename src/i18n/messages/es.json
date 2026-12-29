@@ -15524,7 +15524,8 @@
       "folder_config_skipped": "Se omitió la configuración de la carpeta en {path}",
       "shared_folder_repaired": "Carpeta compartida reparada: {moved}",
       "request_declined": "{agent} pidió algo que esta versión de Codeg no admite ({name}), así que se rechazó. Actualizar Codeg puede ayudar.",
-      "not_switched": "No se pudo cambiar a {name}, así que la conversación sigue en la conexión anterior: {error}"
+      "not_switched": "No se pudo cambiar a {name}, así que la conversación sigue en la conexión anterior: {error}",
+      "history_unreadable": "Parte de esta conversación ya no se puede leer en los archivos del agente."
     },
     "segmentBoundary": {
       "now": "Se cambió a <to>{name}</to>",

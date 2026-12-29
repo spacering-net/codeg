@@ -15524,7 +15524,8 @@
       "folder_config_skipped": "{path} のフォルダー設定をスキップしました",
       "shared_folder_repaired": "共有フォルダーを修復しました：{moved}",
       "request_declined": "{agent} がこのバージョンの Codeg では対応していない操作（{name}）を求めたため、拒否しました。Codeg を更新すると解決する場合があります。",
-      "not_switched": "{name} に切り替えられなかったため、会話は元の接続のままです: {error}"
+      "not_switched": "{name} に切り替えられなかったため、会話は元の接続のままです: {error}",
+      "history_unreadable": "この会話の一部は、エージェントのファイルから読み込めなくなっています。"
     },
     "segmentBoundary": {
       "now": "<to>{name}</to> に切り替えました",

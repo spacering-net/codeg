@@ -515,6 +515,9 @@ pub enum NoticeCode {
     /// The agent asked for something this version of Codeg doesn't know, and
     /// Codeg declined it. Params: `instance`; `name`, what the agent calls it.
     RequestDeclined,
+    /// A session the conversation has left can't be read any more: what was said
+    /// there is missing from here.
+    HistoryUnreadable,
     #[serde(other)]
     Other,
 }

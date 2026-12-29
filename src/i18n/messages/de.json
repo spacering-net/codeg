@@ -15524,7 +15524,8 @@
       "folder_config_skipped": "Ordnerkonfiguration unter {path} übersprungen",
       "shared_folder_repaired": "Gemeinsamen Ordner repariert: {moved}",
       "request_declined": "{agent} hat etwas angefragt, das diese Codeg-Version nicht unterstützt ({name}), daher wurde es abgelehnt. Ein Update von Codeg hilft vielleicht.",
-      "not_switched": "Wechsel zu {name} fehlgeschlagen, die Unterhaltung bleibt bei der bisherigen Verbindung: {error}"
+      "not_switched": "Wechsel zu {name} fehlgeschlagen, die Unterhaltung bleibt bei der bisherigen Verbindung: {error}",
+      "history_unreadable": "Ein Teil dieser Unterhaltung lässt sich nicht mehr aus den Dateien des Agenten lesen."
     },
     "segmentBoundary": {
       "now": "Gewechselt zu <to>{name}</to>",

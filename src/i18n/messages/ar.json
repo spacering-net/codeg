@@ -15524,7 +15524,8 @@
       "folder_config_skipped": "تم تخطي إعدادات المجلد في {path}",
       "shared_folder_repaired": "تم إصلاح المجلد المشترك: {moved}",
       "request_declined": "طلب {agent} شيئًا لا يدعمه هذا الإصدار من Codeg ({name})، لذلك رُفض. قد يفيد تحديث Codeg.",
-      "not_switched": "تعذّر التبديل إلى {name}، فبقيت المحادثة على الاتصال السابق: {error}"
+      "not_switched": "تعذّر التبديل إلى {name}، فبقيت المحادثة على الاتصال السابق: {error}",
+      "history_unreadable": "لم يعد بالإمكان قراءة جزء من هذه المحادثة من ملفات الوكيل."
     },
     "segmentBoundary": {
       "now": "انتقلت المحادثة إلى <to>{name}</to>",

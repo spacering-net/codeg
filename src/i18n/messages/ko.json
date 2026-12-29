@@ -15524,7 +15524,8 @@
       "folder_config_skipped": "{path}의 폴더 구성을 건너뛰었습니다",
       "shared_folder_repaired": "공유 폴더를 복구했습니다: {moved}",
       "request_declined": "{agent}이(가) 이 버전의 Codeg에서 지원하지 않는 요청({name})을 보내 거부했습니다. Codeg를 업데이트하면 해결될 수 있습니다.",
-      "not_switched": "{name}(으)로 바꾸지 못해 대화가 원래 연결에 그대로 있습니다: {error}"
+      "not_switched": "{name}(으)로 바꾸지 못해 대화가 원래 연결에 그대로 있습니다: {error}",
+      "history_unreadable": "이 대화의 일부는 에이전트의 파일에서 더 이상 읽을 수 없습니다."
     },
     "segmentBoundary": {
       "now": "<to>{name}</to>(으)로 바꿨습니다",

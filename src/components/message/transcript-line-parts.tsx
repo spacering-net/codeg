@@ -93,6 +93,8 @@ export function noticeText(part: AdaptedNoticePart, t: Translate): string {
       return t("notice.shared_folder_repaired", {
         moved: listOf(params.moved),
       })
+    case "history_unreadable":
+      return t("notice.history_unreadable")
     default:
       return part.text
   }

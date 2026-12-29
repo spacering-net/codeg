@@ -407,7 +407,7 @@ function buildHtmlDocument(data: ExportConversationData): string {
   const messages = turns
     .map((turn, index) => {
       const turnMeta: string[] = []
-      turnMeta.push(formatTimestamp(turn.timestamp))
+      if (turn.timestamp) turnMeta.push(formatTimestamp(turn.timestamp))
       if (turn.model) turnMeta.push(turn.model)
       if (turn.usage) turnMeta.push(formatTokens(turn.usage, labels))
       if (turn.duration_ms) turnMeta.push(formatDuration(turn.duration_ms))
@@ -454,7 +454,7 @@ export async function exportAsMarkdown(
   for (const [index, turn] of turns.entries()) {
     parts.push(`## ${speakerOf(turn.role, turnAgents?.[index], labels)}`)
     const meta: string[] = []
-    meta.push(formatTimestamp(turn.timestamp))
+    if (turn.timestamp) meta.push(formatTimestamp(turn.timestamp))
     if (turn.model) meta.push(`${labels.model}: ${turn.model}`)
     if (turn.usage) meta.push(formatTokens(turn.usage, labels))
     if (turn.duration_ms) meta.push(formatDuration(turn.duration_ms))
