@@ -2411,6 +2411,8 @@ impl<'a> Host<'a> {
             }
             self.live = None;
             shell.set_driver(None);
+            // The jobs it scheduled went with its process.
+            shell.published.waits_until(shell.current(), None);
             // What it didn't finish itself on its way out. Work it left
             // running in the background ended with it.
             for item_id in shell.unfinished_items() {

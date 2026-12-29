@@ -764,3 +764,32 @@ async fn a_reconnect_of_a_released_connection_opens_what_was_released() {
         vec![(StopReason::Error, Some(limit()))]
     );
 }
+
+/// The jobs a session scheduled end with its process: the one that takes over
+/// isn't kept for them.
+#[tokio::test]
+async fn what_a_released_session_scheduled_holds_nothing_up() {
+    let (h, _wire) = harness(every_capability());
+    let host = h.shell.host(h.launch());
+    let test = async {
+        opened(&h.shell).await;
+        let events = &h.shell.published;
+        events.waits_until(h.shell.current(), Some(chrono::DateTime::<Utc>::MAX_UTC));
+        told(&h).await;
+        assert!(h.state.read().await.waits_until.is_some());
+
+        release(&h).await;
+        h.shell.open_session(on_backup()).await.expect("opened");
+        told(&h).await;
+        assert_eq!(h.state.read().await.waits_until, None);
+        disconnect(&h).await;
+    };
+    let (result, ()) = tokio::join!(host, test);
+    result.expect("a clean end");
+}
+
+/// Everything published so far has reached the connection's state.
+async fn told(h: &Harness) {
+    let feed = h.shell.published.feed.get().expect("a feed");
+    feed.settled().await;
+}
