@@ -353,6 +353,21 @@ describe("the version of an agent", () => {
     expect(screen.getByText(needs)).toBeInTheDocument()
   })
 
+  it("of Codeg's own that doesn't work is installed again", () => {
+    show({
+      row: rowOf(PI, {
+        ...state({ type: "broken", why: "broken" }),
+        readiness: {
+          ...ready("pi"),
+          launch: { type: "blocked", reason: "broken" },
+          fix: "install",
+        },
+      }),
+    })
+    press(enMessages.AgentReadiness.fix.install)
+    expect(calls.onFix).toHaveBeenCalledWith("install")
+  })
+
   it("that couldn't be installed says why", () => {
     show({
       row: rowOf(PI, {

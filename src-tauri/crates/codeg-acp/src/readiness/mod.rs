@@ -32,12 +32,15 @@
 //!   one found stands when an older one takes longer.
 //! - **Upgrades.** Codeg's own copies of the native CLIs follow their
 //!   vendors' releases ([`ReadinessService::spawn_upgrade_loop`], DESIGN §4),
-//!   while an agent that is on runs one.
+//!   while an agent that is on runs one. One that can't run any more (below
+//!   this release's floor, or marked broken) is replaced by the recommended
+//!   version: after the first pass, when the manifest changes, and with every
+//!   look for upgrades.
 //! - **Onboarding.** After the first complete pass (no built-in default
 //!   instance still `checking`), onboarding's agent pass runs once.
 //! - **Old adapters.** After that pass, once per installation, an agent that is
-//!   on and only has the npm package that earlier releases ran it through is
-//!   installed by itself.
+//!   on, has the npm package that earlier releases ran it through and no CLI
+//!   that can run gets Codeg's copy by itself.
 //!
 //! The pieces it reads and drives are small traits ([`seams`]) so the tests
 //! run on fakes; [`ReadinessService::production`] fills them for the app.

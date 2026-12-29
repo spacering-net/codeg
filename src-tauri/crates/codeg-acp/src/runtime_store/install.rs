@@ -47,6 +47,7 @@ const PI_NPM_PACKAGE: &str = "@earendil-works/pi-coding-agent";
 const CLAUDE_AGENT_ACP_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp";
 const CLAUDE_AGENT_SDK_PACKAGE: &str = "@anthropic-ai/claude-agent-sdk";
 const CODEX_ACP_PACKAGE: &str = "@agentclientprotocol/codex-acp";
+const PI_ACP_PACKAGE: &str = "pi-acp";
 
 /// Which Claude release channel auto-upgrade follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -2010,14 +2011,14 @@ pub(super) async fn detect_or_adopt_from(
     }
 }
 
-/// Whether the npm package that earlier releases ran `cli` through, and that
-/// brought the CLI along, is installed under one of `npm_prefixes`. Pi's
-/// brought none, OpenCode had none.
+/// Whether the npm package that earlier releases ran `cli` through is
+/// installed under one of `npm_prefixes`. OpenCode had none.
 pub fn has_old_adapter(cli: Cli, npm_prefixes: &[PathBuf]) -> bool {
     let adapter = match cli {
         Cli::Claude => CLAUDE_AGENT_ACP_PACKAGE,
         Cli::Codex => CODEX_ACP_PACKAGE,
-        Cli::Pi | Cli::OpenCode => return false,
+        Cli::Pi => PI_ACP_PACKAGE,
+        Cli::OpenCode => return false,
     };
     !global_packages(npm_prefixes, adapter).is_empty()
 }

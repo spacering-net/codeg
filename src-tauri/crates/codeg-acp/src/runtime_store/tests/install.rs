@@ -699,6 +699,11 @@ fn an_old_adapter_is_found_where_npm_put_it() {
     assert!(has_old_adapter(Cli::Claude, &prefixes));
     assert!(!has_old_adapter(Cli::Codex, &[windows]));
     none(Cli::Pi);
+    write_package(
+        &unix.join("lib").join("node_modules").join("pi-acp"),
+        json!({"name": "pi-acp", "version": "0.0.36"}),
+    );
+    assert!(has_old_adapter(Cli::Pi, &prefixes));
 }
 
 #[cfg(unix)]

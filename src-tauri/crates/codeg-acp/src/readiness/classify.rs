@@ -138,22 +138,30 @@ fn launch_state(
         return blocked(BlockReason::NeedsRuntime, ReadinessFix::InstallRuntime);
     }
     let used_version = used.and_then(|used| used.version.as_deref());
-    let mine = used.is_none_or(|used| used.source.origin == BinaryOrigin::Mine);
+    // What can't run is Codeg's own copy, which Codeg replaces; the user's own
+    // is left to them, with Codeg's beside it where there can be one.
+    let own = match used {
+        Some(used) => used.source.origin == BinaryOrigin::Codeg,
+        None => detected.candidates.iter().any(|one| {
+            one.origin == CliOrigin::Managed
+                && matches!(one.verdict, CliVerdict::TooOld | CliVerdict::Broken)
+        }),
+    };
+    let replacement = |without_codegs: ReadinessFix| {
+        if own {
+            ReadinessFix::Install
+        } else if detected.managed_available {
+            ReadinessFix::UseManaged
+        } else {
+            without_codegs
+        }
+    };
     let too_old = match used_version {
         Some(version) => below_floor(kind, version),
         None => used.is_none() && detected.too_old.is_some(),
     };
     if too_old {
-        let first = detected.candidates.iter().find(|one| one.verdict == CliVerdict::TooOld);
-        let fix = if first.is_some_and(|one| one.origin == CliOrigin::Managed) {
-            // Codeg's own to replace: there is no other copy to choose.
-            ReadinessFix::Install
-        } else if detected.managed_available && mine {
-            ReadinessFix::UseManaged
-        } else {
-            ReadinessFix::UpdateMine
-        };
-        return blocked(BlockReason::TooOld, fix);
+        return blocked(BlockReason::TooOld, replacement(ReadinessFix::UpdateMine));
     }
     if known.shared_conflict {
         return blocked(BlockReason::Broken, ReadinessFix::RepairSharedFolder);
@@ -163,12 +171,7 @@ fn launch_state(
         None => used.is_none() && detected.broken.is_some(),
     };
     if broken {
-        let fix = if detected.managed_available && mine {
-            ReadinessFix::UseManaged
-        } else {
-            ReadinessFix::ChooseBinary
-        };
-        return blocked(BlockReason::Broken, fix);
+        return blocked(BlockReason::Broken, replacement(ReadinessFix::ChooseBinary));
     }
     // D3: a provider endpoint that doesn't match the instance's binding is
     // also `Broken`; the Codex driver detects it at startup and reports it.

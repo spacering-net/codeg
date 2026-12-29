@@ -103,6 +103,17 @@ fn installed(program: &str, version: &str, source: BinarySource) -> Detected {
     }
 }
 
+/// Codeg's copy at `version`, which can't be used: `verdict`.
+fn own_copy(version: &str, verdict: CliVerdict) -> CliCandidate {
+    CliCandidate {
+        path: "/opt/codeg/old/claude".to_owned(),
+        version: Some(version.to_owned()),
+        origin: CliOrigin::Managed,
+        verdict,
+        detail: None,
+    }
+}
+
 fn claude_installed() -> Detected {
     let mut detected = installed(
         "/opt/fake/bin/claude",
@@ -916,13 +927,26 @@ fn precedence_table() {
                 Some(Detected {
                     too_old: Some("0.0.1".to_owned()),
                     managed_available: true,
-                    candidates: vec![CliCandidate {
-                        path: "/opt/codeg/old/claude".to_owned(),
-                        version: Some("0.0.1".to_owned()),
-                        origin: CliOrigin::Managed,
-                        verdict: CliVerdict::TooOld,
-                        detail: None,
-                    }],
+                    candidates: vec![own_copy("0.0.1", CliVerdict::TooOld)],
+                    ..Detected::default()
+                }),
+            )
+        },
+        Case {
+            want: Some(BlockReason::TooOld),
+            want_fix: Some(ReadinessFix::Install),
+            ..case(
+                "a too-old copy of Codeg's behind one of the user's",
+                Some(Detected {
+                    candidates: vec![
+                        CliCandidate {
+                            origin: CliOrigin::Path,
+                            ..own_copy("0.0.2", CliVerdict::TooOld)
+                        },
+                        own_copy("0.0.1", CliVerdict::TooOld),
+                    ],
+                    too_old: Some("0.0.2".to_owned()),
+                    managed_available: true,
                     ..Detected::default()
                 }),
             )
@@ -948,10 +972,34 @@ fn precedence_table() {
         },
         Case {
             want: Some(BlockReason::Broken),
-            want_fix: Some(ReadinessFix::ChooseBinary),
+            want_fix: Some(ReadinessFix::Install),
             ..case(
                 "the manifest marks Codeg's copy broken",
                 Some(installed("/opt/fake/claude", broken_version, codegs())),
+            )
+        },
+        Case {
+            want: Some(BlockReason::Broken),
+            want_fix: Some(ReadinessFix::Install),
+            ..case(
+                "the same, looked at again",
+                Some(Detected {
+                    broken: Some(broken_version.to_owned()),
+                    managed_available: true,
+                    candidates: vec![own_copy(broken_version, CliVerdict::Broken)],
+                    ..Detected::default()
+                }),
+            )
+        },
+        Case {
+            want: Some(BlockReason::Broken),
+            want_fix: Some(ReadinessFix::ChooseBinary),
+            ..case(
+                "a broken copy, and none of Codeg's to have",
+                Some(Detected {
+                    broken: Some(broken_version.to_owned()),
+                    ..Detected::default()
+                }),
             )
         },
         Case {
@@ -1044,6 +1092,7 @@ fn every_blocked_state_has_exactly_its_fixes() {
             ],
             BlockReason::Broken => &[
                 ReadinessFix::RepairSharedFolder,
+                ReadinessFix::Install,
                 ReadinessFix::UseManaged,
                 ReadinessFix::ChooseBinary,
             ],
@@ -2157,6 +2206,85 @@ async fn what_only_had_the_old_adapter_is_installed_once() {
     h.service.replace_old_adapters().await;
     assert_eq!(now().install, InstallState::Idle);
     assert_eq!(h.natives.installs.load(Ordering::SeqCst), 1);
+}
+
+/// The adapter took a program of the user's older than this release does: that
+/// one stays as it is, and Codeg's copy comes beside it, unless the user chose
+/// what to run.
+#[tokio::test]
+async fn an_old_program_behind_the_old_adapter_gets_codeg_s_copy_beside_it() {
+    for (adapter, explicit) in [(true, false), (true, true), (false, false)] {
+        let h = harness().await;
+        if adapter {
+            h.natives.old_adapters.lock().unwrap().insert(Cli::Claude);
+        }
+        let theirs = CliCandidate {
+            origin: CliOrigin::Path,
+            ..own_copy("0.0.1", CliVerdict::TooOld)
+        };
+        let old = Detected {
+            too_old: Some("0.0.1".to_owned()),
+            managed_available: true,
+            explicit,
+            candidates: vec![theirs],
+            ..Detected::default()
+        };
+        h.natives.set(Cli::Claude, old);
+        let snapshot = h.snapshot(&claude()).await;
+        assert_eq!(snapshot.fix, Some(ReadinessFix::UseManaged));
+        h.natives.gate.close();
+        h.service.replace_old_adapters().await;
+        let install = h.service.snapshot(&claude()).unwrap().install;
+        let started = matches!(install, InstallState::Installing { .. });
+        assert_eq!(started, adapter && !explicit, "{adapter} {explicit}");
+        let settings = settings::load(&h.db.conn, &claude()).await;
+        assert_eq!(settings, BinarySettings::default());
+    }
+}
+
+/// Too old for this release at the first start after an update, or marked
+/// broken since: nobody has to press a button for it.
+#[tokio::test]
+async fn a_copy_of_codeg_s_that_can_t_run_is_replaced_by_itself() {
+    let h = harness().await;
+    let good = good_version(CLAUDE);
+    let becomes = |version: &str| {
+        *h.natives.after_install.lock().unwrap() = Some(managed_claude(version));
+    };
+    let now = || h.service.snapshot(&claude()).unwrap();
+    let ready_at = |version: &str| {
+        let snapshot = now();
+        snapshot.launch == LaunchState::Ready && snapshot.version.as_deref() == Some(version)
+    };
+    let too_old = Detected {
+        too_old: Some("0.0.1".to_owned()),
+        managed_available: true,
+        candidates: vec![own_copy("0.0.1", CliVerdict::TooOld)],
+        ..Detected::default()
+    };
+    h.natives.set(Cli::Claude, too_old);
+    becomes(&good);
+    h.service.list().await.unwrap();
+    wait_until("replaced", || ready_at(&good)).await;
+    assert_eq!(*h.natives.versions.lock().unwrap(), vec![None::<String>]);
+
+    let (changed, changes) = watch::channel(Arc::new(CompatManifest::bundled()));
+    h.service.start(Some(changes));
+    becomes("2.1.998");
+    h.compat.set(CLAUDE, &good, Compat::Broken);
+    changed.send(Arc::new(CompatManifest::bundled())).unwrap();
+    wait_until("replaced again", || ready_at("2.1.998")).await;
+
+    // What fails is tried again with the next look for upgrades.
+    h.compat.set(CLAUDE, "2.1.998", Compat::Broken);
+    *h.natives.install_result.lock().unwrap() = Some(Err("no network".to_owned()));
+    h.service.upgrade_managed().await;
+    wait_until("failed", || matches!(now().install, InstallState::Failed { .. })).await;
+    *h.natives.install_result.lock().unwrap() = None;
+    becomes("2.1.999");
+    h.service.upgrade_managed().await;
+    wait_until("replaced at last", || ready_at("2.1.999")).await;
+    assert_eq!(h.natives.installs.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]

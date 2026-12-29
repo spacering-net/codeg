@@ -270,6 +270,12 @@ fn nothing_usable(kind: AgentType, detection: &Detection) -> AcpError {
                     candidate.path
                 ));
             }
+            CliVerdict::Broken if candidate.origin == CliOrigin::Managed => {
+                return AcpError::protocol(format!(
+                    "Codeg's copy of {name}, {version}, is known not to work with Codeg. Install \
+                     it again in Agent Settings to get another version."
+                ));
+            }
             CliVerdict::Broken => {
                 return AcpError::protocol(format!(
                     "{name} {version} at {} is known not to work with Codeg. Update it, or use \

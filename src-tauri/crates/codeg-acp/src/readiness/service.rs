@@ -10,7 +10,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::Utc;
 use codeg_protocol::agent::{
-    AgentInstanceId, AuthState, BinaryOrigin, InstallState, ReadinessFix, ReadinessSnapshot,
+    AgentInstanceId, AuthState, BinaryOrigin, BlockReason, InstallState, LaunchState,
+    ReadinessFix, ReadinessSnapshot,
 };
 use futures_util::future::join_all;
 use serde::Serialize;
@@ -420,7 +421,8 @@ impl ReadinessService {
 
     /// Start the first pass (detection of every instance, once), and
     /// re-evaluate every snapshot (no probing) each time the manifest in
-    /// force changes. Call inside the tokio runtime.
+    /// force changes; a copy of Codeg's that it marks broken is replaced
+    /// ([`Self::replace_unusable_copies`]). Call inside the tokio runtime.
     pub fn start(&self, manifest_changes: Option<watch::Receiver<Arc<CompatManifest>>>) {
         let Some(service) = self.me.upgrade() else {
             return;
@@ -432,6 +434,7 @@ impl ReadinessService {
             tokio::spawn(async move {
                 while changes.changed().await.is_ok() {
                     service.reevaluate();
+                    service.replace_unusable_copies();
                 }
             });
         }
@@ -1147,10 +1150,12 @@ impl ReadinessService {
     // -----------------------------------------------------------------------
 
     /// Move Codeg's copies to the releases that are due (§4), for the CLIs an
-    /// instance that is on runs Codeg's copy of. A running session keeps its
-    /// version. Quiet when it fails: the copy in place goes on working, and
+    /// instance that is on runs Codeg's copy of; one that can't run any more
+    /// is replaced ([`Self::replace_unusable_copies`]). A running session keeps
+    /// its version. Quiet when it fails: the copy in place goes on working, and
     /// the next round asks again.
     pub(crate) async fn upgrade_managed(self: &Arc<Self>) {
+        self.replace_unusable_copies();
         for cli in Cli::ALL {
             if self.runs_managed(cli) {
                 if let Err(error) = self.upgrade_cli(cli).await {
@@ -1159,6 +1164,42 @@ impl ReadinessService {
                 }
             }
         }
+    }
+
+    /// Install the recommended version, as the button does, in the place of
+    /// each copy of Codeg's that an instance that is on can't start any more:
+    /// it is too old for this release, or known not to work.
+    fn replace_unusable_copies(&self) {
+        for cli in Cli::ALL {
+            let kind = cli.agent_type();
+            if self.has_unusable_copy(kind) {
+                tracing::info!(target: "codeg_lib::readiness::service",
+                    %cli, "Codeg's copy can't be used any more; installing another");
+                self.start_job(&AgentInstanceId::default_for(kind), Job::Agent);
+            }
+        }
+    }
+
+    /// Whether an instance of `kind` that is on is blocked by Codeg's own copy.
+    fn has_unusable_copy(&self, kind: AgentType) -> bool {
+        let state = self.lock();
+        let on = |id: &&AgentInstanceId| {
+            id.kind() == kind && state.entries.get(*id).is_some_and(|entry| entry.enabled)
+        };
+        state
+            .order
+            .iter()
+            .filter(on)
+            .filter_map(|id| self.snapshot_locked(&state, id))
+            .any(|snapshot| {
+                let unusable = matches!(
+                    snapshot.launch,
+                    LaunchState::Blocked {
+                        reason: BlockReason::TooOld | BlockReason::Broken
+                    }
+                );
+                unusable && snapshot.fix == Some(ReadinessFix::Install)
+            })
     }
 
     /// Whether an instance of `cli`'s kind that is on runs Codeg's copy.
@@ -1757,6 +1798,7 @@ impl ReadinessService {
                     }
                 }
                 // Now it is known which agents are on and what each has.
+                self.replace_unusable_copies();
                 if let Some(service) = self.me.upgrade() {
                     tokio::spawn(async move { service.replace_old_adapters().await });
                 }
@@ -1768,10 +1810,11 @@ impl ReadinessService {
         }
     }
 
-    /// Once per installation: an agent that is on and has no CLI, but the npm
-    /// package that earlier releases ran it through, is installed as by its
-    /// button. That package had brought the CLI along, so it stopped working
-    /// with the update.
+    /// Once per installation: an agent that is on and has no CLI that can run,
+    /// but the npm package that earlier releases ran it through, gets Codeg's
+    /// copy as by its button. That package brought the CLI along, or took one
+    /// older than this release does, so the agent stopped working with the
+    /// update. A copy of the user's own stays as it is.
     pub(super) async fn replace_old_adapters(&self) {
         let conn = &self.deps.db.conn;
         let done = app_metadata_service::get_value(conn, OLD_ADAPTERS_REPLACED_KEY).await;
@@ -1799,13 +1842,20 @@ impl ReadinessService {
         }
     }
 
-    /// Whether `instance` is on and all it needs is its install.
+    /// Whether `instance` is on and starts once Codeg's copy is installed:
+    /// there is none it can run, and nobody chose which it should.
     fn waits_for_install(&self, instance: &AgentInstanceId) -> bool {
         let state = self.lock();
-        let on = state.entries.get(instance).is_some_and(|entry| entry.enabled);
-        on && self
-            .snapshot_locked(&state, instance)
-            .is_some_and(|snapshot| snapshot.fix == Some(ReadinessFix::Install))
+        let Some(entry) = state.entries.get(instance).filter(|entry| entry.enabled) else {
+            return false;
+        };
+        let explicit = entry.detected.as_ref().is_some_and(|detected| detected.explicit);
+        let chosen = entry.source_chosen || explicit;
+        match self.snapshot_locked(&state, instance).and_then(|snapshot| snapshot.fix) {
+            Some(ReadinessFix::Install) => true,
+            Some(ReadinessFix::UseManaged) => !chosen,
+            _ => false,
+        }
     }
 
     /// The built-in kinds' facts, once every default instance of one has

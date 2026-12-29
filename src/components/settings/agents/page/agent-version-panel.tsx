@@ -361,6 +361,7 @@ const ACTION_ICON: Partial<Record<AgentRowAction, LucideIcon>> = {
   retry: RotateCcw,
 }
 const READINESS_ICON: Partial<Record<ReadinessFix, LucideIcon>> = {
+  install: Download,
   use_managed: PackageCheck,
   choose_binary: FolderOpen,
   use_automatic: Undo2,
@@ -418,7 +419,8 @@ function Program({
     const broken = program?.type === "broken" && program.why === "broken"
     if (
       fix &&
-      REPLACING_FIXES.includes(fix) &&
+      // One of Codeg's own that doesn't start is installed in another version.
+      (REPLACING_FIXES.includes(fix) || (broken && fix === "install")) &&
       (missing || broken || program?.type === "too_old")
     ) {
       const label = readinessFixLabel(tReadiness, fix, readiness)
