@@ -87,9 +87,10 @@
 //!
 //! - A joined turn's message until a full list binds it: `p:` ids are never
 //!   history ids. If the driver never lists the turn, it stays live-only.
-//! - An interrupted reply: streamed live, never completed, not in the rollout
-//!   (`interrupted-stream`). Live-only; it is the turn's last message, so no
-//!   later id shifts.
+//! - A reply, reasoning or a plan that a stop or a failure cut off: streamed
+//!   live, never completed, not in the rollout (`interrupted-stream`).
+//!   Live-only: it stays on the screen, and is gone once the conversation is
+//!   opened again. A reply is the turn's last message, so no later id shifts.
 //! - A turn reverted after it ran: live-only until `thread.truncate`.
 //! - A reply a `willRetry` supersedes: the driver retracts it and
 //!   [`LiveOrdinals::retract`] gives its number back, or the retried reply would

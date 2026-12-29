@@ -302,6 +302,12 @@ impl Difference {
             && matches!(items.as_slice(), [item] if item.kind() == "user_message")
     }
 
+    /// A reply that only the live side has, cut off by a stop.
+    fn stopped_reply(&self) -> bool {
+        matches!(self, Self::LiveOnly(item)
+            if item.kind() == "assistant_text" && item.status == ItemStatus::Cancelled)
+    }
+
     /// An item of this type that only the live side has.
     fn live_item(&self, kind: &str) -> bool {
         matches!(self, Self::LiveOnly(item) if item.kind() == kind)

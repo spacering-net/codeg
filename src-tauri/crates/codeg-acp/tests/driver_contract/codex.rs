@@ -391,7 +391,8 @@ impl CodexSessionUnderTest {
         state.ends.push((native.to_owned(), frame));
     }
 
-    /// A tool call left running, a reasoning draft half-streamed, a
+    /// A tool call left running, reasoning that has begun and says nothing yet
+    /// (with a text it would stay when the turn is stopped or fails), a
     /// turn-scoped approval and a question that outlives the turn.
     async fn work(&self, native: &str) {
         let thread = self.thread();
@@ -434,16 +435,6 @@ impl CodexSessionUnderTest {
         let think = format!("{native}-think");
         let reasoning = json!({ "type": "reasoning", "id": think, "summary": [], "content": [] });
         item(&self.fake, "item/started", &thread, native, reasoning);
-        self.fake.notify(
-            "item/reasoning/textDelta",
-            json!({
-                "threadId": thread,
-                "turnId": native,
-                "itemId": think,
-                "delta": "Reading the failing test",
-                "contentIndex": 0,
-            }),
-        );
         let draft = history_id(
             SEGMENT,
             &thread,

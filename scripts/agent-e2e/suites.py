@@ -88,6 +88,12 @@ def basics(r):
     time.sleep(1.5 * PACE)
     live = r.snap(c)
     saved = r.must("conversation_history_transcript", {"conversationId": conv})
+    if r.agent == "codex":
+        # Codex writes down nothing of a reply that is cut off: it stays on the
+        # screen until the conversation is opened again.
+        cut = [i for i in live["items"] if i["type"] == "assistant_text" and i.get("status") == "cancelled"]
+        r.check(len(cut) == 1 and "w2 " in cut[0]["text"], "the stopped reply is still shown", cut)
+        live["items"] = [i for i in live["items"] if i not in cut]
     same = ids(live) == ids(saved)
     if not r.check(same, f"live and history show the same items ({len(live['items'])})"):
         r.say("only live", [brief(i) for i in live["items"] if item_id(i) not in ids(saved)][:8])

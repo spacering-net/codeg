@@ -150,11 +150,19 @@ const LEFT_AT_WORK: &[Allow] = &[Allow {
     fits: |found| found.live_item("background_task"),
 }];
 
-const INTERRUPTED: &[Allow] = &[Allow {
-    why: "the prompt is all there is: Codex never completes a reply that is stopped while it \
-          streams nor writes it to the rollout, so live takes it back",
-    fits: |found| found.stopped_prompt(),
-}];
+/// Codex never completes a reply that is stopped while it streams, nor writes
+/// it to the rollout.
+const INTERRUPTED: &[Allow] = &[
+    Allow {
+        why: "the reply so far stays on the screen, and is gone once the conversation is opened \
+              again",
+        fits: |found| found.stopped_reply(),
+    },
+    Allow {
+        why: "the prompt is all there is in the rollout",
+        fits: |found| found.stopped_prompt(),
+    },
+];
 
 const COMPACTION: &[Allow] = &[
     Allow {

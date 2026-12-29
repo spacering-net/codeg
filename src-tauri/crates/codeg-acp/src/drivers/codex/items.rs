@@ -15,12 +15,15 @@
 //! thread and the turn ([`Items::native_turn_of`]).
 //!
 //! **Drafts.** Agent messages, reasoning and plans stream. One that a
-//! `willRetry` error supersedes, or that its turn ends before it completed,
-//! is closed `retracted` ([`Items::retract_drafts`], [`Items::settle_turn`]):
-//! the rollout never keeps it. Nothing is sent for a retracted item after.
-//! One that completes blank (Codex sends reasoning without a summary, and
-//! empty messages between tool calls) is no item either, in history or here;
-//! an `agentMessage` keeps its number, as the rollout counts it.
+//! `willRetry` error supersedes is closed `retracted`, as the next attempt
+//! says it again ([`Items::retract_drafts`]). One that a stop or a failure of
+//! its turn cuts off keeps what it said, which the user may be reading, and
+//! ends with the turn's status ([`Items::settle_turn`]). The rollout has
+//! neither, so the text is gone once the conversation is opened again.
+//! Nothing is sent for a retracted item after. One that completes blank
+//! (Codex sends reasoning without a summary, and empty messages between tool
+//! calls) is no item either, in history or here; an `agentMessage` keeps its
+//! number, as the rollout counts it.
 //!
 //! **Agent messages** show what history shows for them: file citations as
 //! links, no heartbeat block of an automation
@@ -1178,10 +1181,10 @@ impl Items {
     }
 
     /// The turn ended (`status` from its end): close every item of it still
-    /// open. Drafts that never completed are retracted; what the user
-    /// stopped is cancelled; a background command is done as far as a
-    /// stopped turn goes; a sub-agent at work goes on; other tools take the
-    /// turn's status.
+    /// open. A draft that says nothing yet is retracted, and so is one that a
+    /// turn which ended well never completed; what the user stopped is
+    /// cancelled; a background command is done as far as a stopped turn goes;
+    /// a sub-agent at work goes on; everything else takes the turn's status.
     pub fn settle_turn(&mut self, thread: &str, turn: &str, status: ItemStatus) -> Vec<AgentEvent> {
         let open: Vec<ItemId> = self
             .tracked
@@ -1196,7 +1199,8 @@ impl Items {
             let Some(tracked) = self.tracked.get_mut(&id) else {
                 continue;
             };
-            let closed = if tracked.is_draft() {
+            let dropped = status == ItemStatus::Completed || tracked.text.trim().is_empty();
+            let closed = if tracked.is_draft() && dropped {
                 ItemStatus::Retracted
             } else if tracked.stopped {
                 ItemStatus::Cancelled

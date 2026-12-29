@@ -3713,6 +3713,56 @@ async fn a_retry_retracts_the_draft_and_shows_progress() {
     assert_eq!(ends(&log)[0].stop_reason, StopReason::EndTurn);
 }
 
+/// Codex neither completes nor writes down what a stop or a failure cuts off:
+/// what was shown of it stays. What says nothing yet goes.
+#[tokio::test(start_paused = true)]
+async fn what_a_stopped_or_failed_turn_was_saying_stays() {
+    for (status, kept) in [
+        ("interrupted", ItemStatus::Cancelled),
+        ("failed", ItemStatus::Failed),
+        // Codex has completed all that a turn like this one keeps.
+        ("completed", ItemStatus::Retracted),
+    ] {
+        let rig = session(plain).await;
+        let native = running(&rig).await;
+        let delta = |method: &str, id: &str, text: &str| {
+            rig.fake.notify(
+                method,
+                json!({
+                    "threadId": THREAD,
+                    "turnId": native,
+                    "itemId": id,
+                    "contentIndex": 0,
+                    "delta": text,
+                }),
+            );
+        };
+        for id in ["rs-1", "rs-2"] {
+            let reasoning = json!({ "type": "reasoning", "id": id, "summary": [], "content": [] });
+            item(&rig.fake, "item/started", &native, reasoning);
+        }
+        delta("item/reasoning/textDelta", "rs-1", "The tests");
+        item(&rig.fake, "item/started", &native, agent_message("msg-1", ""));
+        delta("item/agentMessage/delta", "msg-1", "They pass, and");
+        let mut ended = turn(&native, status);
+        if status == "failed" {
+            ended["error"] = json!({ "message": "Internal server error", "codexErrorInfo": null });
+        }
+        rig.fake
+            .notify("turn/completed", json!({ "threadId": THREAD, "turn": ended }));
+        until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+        let log = rig.host.log();
+        let reply = history_id(SEGMENT, THREAD, &native, HistoryRef::Message { ordinal: 1 });
+        for (id, closed) in [
+            (reply, kept),
+            (item_id(&native, "rs-1"), kept),
+            (item_id(&native, "rs-2"), ItemStatus::Retracted),
+        ] {
+            assert_eq!(closes(&log, &id), [closed], "{status}: {id}");
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_system_error_ends_the_turn_without_a_completion() {
     let rig = session(plain).await;
@@ -5663,8 +5713,8 @@ async fn the_interrupted_stream_recording_cancels_the_turn() {
     let log = rig.host.log();
     assert_eq!(ends(&log).len(), 1);
     assert_eq!(ends(&log)[0].stop_reason, StopReason::Cancelled);
-    // The partial reply was completed or retracted, never left open.
-    let open: Vec<&ItemId> = log
+    // The reply so far stays.
+    let replies: HashSet<&ItemId> = log
         .events
         .iter()
         .filter_map(|event| match event {
@@ -5675,9 +5725,9 @@ async fn the_interrupted_stream_recording_cancels_the_turn() {
             }
             _ => None,
         })
-        .filter(|id| closes(&log, id).is_empty())
         .collect();
-    assert!(open.is_empty(), "{open:?}");
+    let closed: Vec<ItemStatus> = replies.iter().flat_map(|id| closes(&log, id)).collect();
+    assert_eq!(closed, [ItemStatus::Cancelled]);
 }
 
 /// Whether a recorded request and Codeg's define the same providers.
