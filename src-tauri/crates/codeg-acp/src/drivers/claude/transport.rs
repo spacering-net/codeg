@@ -1,8 +1,9 @@
 //! claude driver: `transport` (task D6).
 //!
 //! One `claude` process per session, spoken to in stream-json (DESIGN §3.3):
-//! JSONL both ways over its stdio ([`crate::driver::framing`], 8 MiB lines,
-//! LF only), started and ended through [`crate::driver::process`].
+//! JSONL both ways over its stdio ([`crate::driver::framing`], lines of up to
+//! [`MAX_LINE_BYTES`], LF only), started and ended through
+//! [`crate::driver::process`].
 //!
 //! - [`ClaudeSpawner`] starts the process for a [`ClaudeLaunch`] and hands
 //!   back its pipes ([`ClaudeIo`]); [`ProcessSpawner`] is the real one,
@@ -40,6 +41,11 @@ use crate::driver::process::{self, ShutdownPolicy};
 
 use super::launch::ClaudeLaunch;
 use super::lock;
+
+/// The longest line read from the CLI. A tool result's line carries what the
+/// tool read twice, in base64 (once for the model, once as the tool's own
+/// result), and the CLI reads PDFs of up to 20 MB: about 54 MB of line.
+const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 
 /// How a Claude process is ended (§3.3): close stdin, give it 2 s, `SIGTERM`
 /// the group, 5 s more, then kill it.
@@ -852,7 +858,7 @@ impl Transport {
         let closing = Arc::new(AtomicBool::new(false));
         let (exit_tx, exit) = watch::channel(None);
         let reader = tokio::spawn(read_loop(
-            JsonlReader::new(stdout),
+            JsonlReader::with_max_line(stdout, MAX_LINE_BYTES),
             router,
             child.exited(),
             Arc::clone(&closing),
@@ -1694,6 +1700,41 @@ mod tests {
                 kind: MessageKind::Result(_),
                 ..
             })
+        ));
+        transport.close().await;
+    }
+
+    /// What Claude Code writes for a large picture or PDF it read: the data
+    /// twice, on one line.
+    #[tokio::test]
+    async fn the_result_of_reading_a_large_file_arrives() {
+        let spawner = MemorySpawner::new(silent());
+        let (transport, recorder) = start(&spawner);
+        let peer = spawner.peers().pop().unwrap();
+        let data = "A".repeat(crate::driver::framing::MAX_LINE_BYTES / 2);
+
+        peer.send(json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "t1",
+                "content": [{ "type": "document", "source": {
+                    "type": "base64", "media_type": "application/pdf", "data": data,
+                }}],
+            }]},
+            "tool_use_result": { "type": "pdf", "file": { "base64": data } },
+        }));
+        for _ in 0..100_000 {
+            if !lock(&recorder.frames).is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(matches!(
+            lock(&recorder.frames).as_slice(),
+            [StdoutFrame::Message(StreamMessage {
+                kind: MessageKind::User(_),
+                ..
+            })]
         ));
         transport.close().await;
     }
