@@ -27,7 +27,9 @@
 //! turn ends or the session does, and the driver forgets it then too (and
 //! tells Pi `cancelled`, should it still wait), so a late answer is
 //! `UnknownRequest`. Pi resolves a dialog whose `timeout` passed on its own,
-//! saying nothing: the driver withdraws it then (`timed_out`).
+//! saying nothing: the driver withdraws it then (`timed_out`). A stop takes the
+//! turn's dialogs at once ([`Dialogs::stop`]), and answers one that comes after
+//! it `cancelled`: Pi ends a turn only once its dialogs are answered.
 //!
 //! Request ids are Pi's dialog ids; the shell publishes them per generation
 //! (`g<fence>:<id>`, `shell::request_id_for`).
@@ -451,6 +453,23 @@ impl Dialogs {
             self.awaiting.remove(tool);
         }
         Some(Lapsed { tool: dialog.tool })
+    }
+
+    /// `cancel` stopped the turn: its dialogs, forgotten, to be withdrawn and
+    /// answered `cancelled`. `preparing`: Pi hasn't answered a prompt yet, and
+    /// one opened outside any turn may be what holds it.
+    pub fn stop(&mut self, preparing: bool) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .open
+            .iter()
+            .filter(|(_, dialog)| preparing || dialog.turn_id.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        for id in &ids {
+            self.expire(id);
+        }
+        ids
     }
 
     /// Every open dialog, forgotten: the ids, for a process that is gone

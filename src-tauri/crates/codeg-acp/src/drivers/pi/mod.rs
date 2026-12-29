@@ -290,6 +290,8 @@ struct State {
     compact_turn: Option<CompactTurn>,
     /// Pi's extension dialogs ([`requests`]).
     dialogs: Dialogs,
+    /// The turn `cancel` stopped last: nobody is asked for it any more.
+    stopped: Option<TurnId>,
     model: Option<ModelRef>,
     context_window: Option<u64>,
     /// The last context usage reported, re-sized when the model changes.
@@ -328,6 +330,15 @@ impl State {
                 .as_ref()
                 .map(|compact| compact.turn.turn_id.clone())
         })
+    }
+
+    /// Whether a dialog that comes now, in the turn `turn_id`, is one of what
+    /// `cancel` stopped.
+    fn is_stopping(&self, turn_id: Option<&TurnId>) -> bool {
+        match turn_id {
+            Some(_) => turn_id == self.stopped.as_ref(),
+            None => self.turns.is_stopping_a_preflight(),
+        }
     }
 
     /// Take the model fields of a `get_state` read back after a setter.
@@ -880,6 +891,7 @@ impl PiDriver {
             compact_request: None,
             compact_turn: None,
             dialogs: Dialogs::new(self.fence),
+            stopped: None,
             model: opened.model.clone(),
             context_window: opened.context_window,
             context_used: None,
@@ -1901,6 +1913,12 @@ async fn handle_event(shared: &Arc<Shared>, transport: &Arc<Transport>, event: V
                 Incoming::Notice { severity, text } => {
                     effects.push(shared.notice(state, severity, text, None));
                 }
+                Incoming::Open { request, .. } if state.is_stopping(turn_id.as_ref()) => {
+                    let id = request.request_id.as_str();
+                    state.dialogs.expire(id);
+                    let frame = requests::cancelled(id);
+                    dialog = Some(Incoming::Refuse { frame });
+                }
                 Incoming::Open {
                     request,
                     timeout,
@@ -2320,8 +2338,9 @@ impl AgentDriver for PiDriver {
         // Withdraw what waits for a compaction before anything is sent. A
         // compaction Pi started during the run goes with it: `abort` ends
         // both, and without one Pi would run on after compacting.
-        let (plan, stop_compaction) = {
-            let mut state = live.shared.lock();
+        let (plan, stop_compaction, asked) = {
+            let mut guard = live.shared.lock();
+            let state = &mut *guard;
             // A `/compact` prompt's compaction is Codeg's: `abort` stops it.
             let stop_compaction = match state.compact_turn.as_mut() {
                 Some(compact) if !compact.cancelled => {
@@ -2330,9 +2349,18 @@ impl AgentDriver for PiDriver {
                 }
                 _ => false,
             };
-            (state.turns.cancel_pending(), stop_compaction)
+            let plan = state.turns.cancel_pending();
+            state.stopped = state.turn_id();
+            let asked = state.dialogs.stop(state.turns.is_stopping_a_preflight());
+            (plan, stop_compaction, asked)
         };
         live.shared.deliver([]);
+        for id in &asked {
+            let id = RequestId::new(id.as_str());
+            self.ctx
+                .requests
+                .withdraw(self.fence, &id, CancelCause::TurnEnded);
+        }
         if plan.clear_queue {
             // First, so nothing queued starts after the stop; its answer
             // reaches the actor, which cancels what it dropped.
@@ -2350,6 +2378,11 @@ impl AgentDriver for PiDriver {
             // at `agent_settled{aborted:true}` (a `/compact` turn when its
             // `compact` is answered).
             let _ = live.transport.send(json!({"type": "abort"})).await;
+        }
+        // After the abort, so that no other tool call starts: Pi waits for these
+        // before it ends the turn.
+        for id in &asked {
+            let _ = live.transport.write(&requests::cancelled(id)).await;
         }
         Ok(())
     }

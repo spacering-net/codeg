@@ -436,7 +436,7 @@ def trouble(r):
             quit_behind_a_turn,
             killed_app,
         ],
-        "pi": [frozen, deleted, refused_resume, quit_app, killed_app],
+        "pi": [frozen, stopped_while_asked, deleted, refused_resume, quit_app, killed_app],
         "open_code": [
             frozen,
             background_command,
@@ -522,6 +522,41 @@ def frozen(r):
     r.check(got and got[-1]["messages"] > before, "with the old context", got[-1:])
     r.check(until(lambda: not alive(old), 10), "the frozen process is gone", alive(old))
     r.check(len(r.notices(c, "agent_restarted")) == 2, "the transcript says so", r.items(c, "notice"))
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+# An extension of Pi's that asks before each command.
+ASKS = """
+export default function (pi) {
+  pi.on("tool_call", async (event, ctx) => {
+    if (event.toolName !== "bash") return
+    const yes = await ctx.ui.confirm("Dangerous!", "Allow it?")
+    return yes ? undefined : { block: true, reason: "Not allowed" }
+  })
+}
+"""
+
+
+def stopped_while_asked(r):
+    """Stop instead of an answer: Pi ends its turn only once it has one."""
+    extension = r.home / ".pi/agent/extensions/asks.js"
+    extension.parent.mkdir(parents=True, exist_ok=True)
+    extension.write_text(ASKS)
+    conv = r.new()
+    c, _ = r.connect(conv)
+    out = r.root / "asked.txt"
+    r.prompt(c, conv, f"RUN touch {shlex.quote(out.as_posix())}")
+    asked = until(lambda: r.snap(c)["open_requests"], 30)
+    r.check(asked, "an extension asks before a command runs", [brief(i) for i in r.snap(c)["items"][-3:]])
+    t = time.time()
+    r.must("acp_cancel", {"connectionId": c})
+    end = r.settled(c, 1, 15)
+    r.check(end and end["stop_reason"] == "cancelled", f"stop ends the turn ({time.time() - t:.1f}s)", end)
+    r.check(not r.notices(c, "agent_restarted"), "without restarting the agent")
+    r.check(not r.snap(c)["open_requests"], "nothing is asked any more")
+    r.check(not out.exists(), "and the command didn't run")
+    r.turn(c, conv, "SAY after the question", "the next message is answered")
+    extension.unlink()
     r.must("acp_disconnect", {"connectionId": c})
 
 

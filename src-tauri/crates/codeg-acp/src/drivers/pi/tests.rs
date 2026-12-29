@@ -2567,6 +2567,79 @@ async fn a_declined_dialog_is_cancelled_and_its_turn_s_end_takes_the_rest() {
     rig.close().await;
 }
 
+/// Pi ends a stopped turn only once its extension has its answer: the stop
+/// gives it, for the dialogs that are open and for those that come after it.
+#[tokio::test]
+async fn a_stop_answers_the_dialogs_pi_waits_on() {
+    let rig = Rig::scripted(|_| Script::new()).await;
+    rig.new_session().await;
+    let pi = rig.pi(0);
+    pi.send(&dialog("own", "input", json!({"title": "Between turns?"})));
+    rig.host.until_opened("own").await;
+    let t1 = turn("t1");
+    start_run(&rig, &t1, "clean up").await;
+    pi.send(&dialog("sure", "confirm", json!({"title": "Dangerous!", "message": "rm -rf"})));
+    rig.host.until_opened("sure").await;
+
+    let cancel = tokio::spawn({
+        let driver = rig.driver.clone();
+        async move { driver.cancel(FENCE).await }
+    });
+    let clear = command_of(&pi, "clear_queue", 0).await;
+    pi.respond(&clear, true, json!({"steering": [], "followUp": []}));
+    cancel.await.unwrap().unwrap();
+    until_written(&pi, &requests::cancelled("sure")).await;
+    let kinds = rig.kinds(0);
+    let at = |kind: &str| kinds.iter().position(|sent| sent == kind).expect(kind);
+    assert!(at("abort") < at("extension_ui_response"), "{kinds:?}");
+    assert_eq!(
+        rig.host.withdrawn(),
+        [(RequestId::new("sure"), CancelCause::TurnEnded)],
+        "the other isn't the turn's"
+    );
+
+    pi.send(&dialog("else", "input", json!({"title": "What then?"})));
+    until_written(&pi, &requests::cancelled("else")).await;
+    pi.send(&json!({"type": "agent_settled", "aborted": true}));
+    assert_eq!(rig.host.until_ended(&t1).await.stop_reason, StopReason::Cancelled);
+    let opened: Vec<String> = rig
+        .host
+        .opened()
+        .iter()
+        .map(|request| request.request_id.as_str().to_owned())
+        .collect();
+    assert_eq!(opened, ["own", "sure"]);
+    answer_dialog(&rig, "own", reply("yes")).await.unwrap();
+    rig.close().await;
+}
+
+/// An extension's command asks before Pi has answered the prompt: no run, and
+/// no turn the dialog says it is in.
+#[tokio::test(start_paused = true)]
+async fn a_stop_answers_the_dialog_of_a_running_command() {
+    let rig = Rig::scripted(|_| Script::new()).await;
+    rig.new_session().await;
+    let pi = rig.pi(0);
+    let t1 = turn("t1");
+    let driver = rig.driver.clone();
+    let sent = dispatch("op-1", &t1, "/deploy");
+    let prompt = tokio::spawn(async move { driver.prompt(FENCE, sent).await });
+    let command = command_of(&pi, "prompt", 0).await;
+    pi.send(&dialog("sure", "confirm", json!({"title": "Deploy?"})));
+    rig.host.until_opened("sure").await;
+    assert_eq!(prompt.await.unwrap(), DispatchOutcome::Admitted);
+
+    rig.driver.cancel(FENCE).await.unwrap();
+    until_written(&pi, &requests::cancelled("sure")).await;
+    pi.respond(&command, true, json!({"disposition": "handled"}));
+    rig.host.until_ended(&t1).await;
+    assert_eq!(
+        rig.host.withdrawn(),
+        [(RequestId::new("sure"), CancelCause::TurnEnded)]
+    );
+    rig.close().await;
+}
+
 #[tokio::test]
 async fn a_dialog_pi_stopped_waiting_for_is_withdrawn_as_timed_out() {
     let rig = Rig::scripted(|_| Script::new()).await;

@@ -34,7 +34,8 @@
 //! - A run Codeg didn't start (an extension's message, a steer Pi started a
 //!   run with) asks for an agent turn (`agent_turn_started`).
 //! - Cancel withdraws what isn't written yet, then `clear_queue`, then
-//!   `abort`, which also stops a compaction Pi started during the run.
+//!   `abort`, which also stops a compaction Pi started during the run, then
+//!   `cancelled` for the dialogs Pi waits on.
 //!
 //! [`TurnState`] is the bookkeeping, without I/O: the session calls it under
 //! its lock and delivers the [`Effect`]s after releasing it.
@@ -415,6 +416,14 @@ impl TurnState {
             clear_queue: run || queued,
             abort: run,
         }
+    }
+
+    /// Whether `cancel` came while Pi still prepares a prompt (an extension's
+    /// command or its input hook runs), which it answers only afterwards.
+    pub fn is_stopping_a_preflight(&self) -> bool {
+        self.ops
+            .iter()
+            .any(|op| op.stage == Stage::Written && op.cancel_requested)
     }
 
     /// Pi answered the command `request` (module docs). An op already
