@@ -53,8 +53,31 @@ pub struct PreflightResult {
     pub checks: Vec<CheckItem>,
 }
 
-pub fn clear_npm_env_cache() {
+/// Have the next check look for the prerequisites (Node.js, npm, uv) anew: the
+/// user may have installed or updated them since the last one.
+pub fn look_again() {
+    #[cfg(windows)]
+    crate::cli_run::command_tool::take_new_path_folders();
     *NPM_ENV_CACHE.lock().unwrap() = None;
+}
+
+/// A check found `version` of Node.js.
+#[cfg(test)]
+pub(crate) fn remember_node(version: &str) {
+    *NPM_ENV_CACHE.lock().unwrap() = Some(vec![CheckItem {
+        check_id: "node_available".into(),
+        label: "Node.js".into(),
+        status: CheckStatus::Pass,
+        message: format!("Node.js {version} available"),
+        fixes: vec![],
+    }]);
+}
+
+/// The Node.js version the next check answers with, without asking.
+#[cfg(test)]
+pub(crate) fn remembered_node() -> Option<String> {
+    let cached = NPM_ENV_CACHE.lock().unwrap();
+    extract_node_version_from_message(&cached.as_ref()?.first()?.message)
 }
 
 pub async fn run_preflight_with_env(

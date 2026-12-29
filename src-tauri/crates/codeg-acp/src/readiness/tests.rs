@@ -28,7 +28,7 @@ use super::seams::{
 use super::settings::{self, BinarySettings};
 use super::update_run::{split_command, update_terminal_id};
 use super::{ReadinessDeps, ReadinessError, ReadinessService, READINESS_CHANGED_EVENT};
-use crate::acp::preflight::{CheckItem, CheckStatus};
+use crate::acp::preflight::{self, CheckItem, CheckStatus};
 use crate::agents::catalog;
 use crate::agents::manifest::{Compat, CompatManifest};
 use crate::db::error::DbError;
@@ -1619,6 +1619,23 @@ async fn a_refused_key_holds_until_there_is_a_reason_to_try_it() {
     refused();
     assert_eq!(h.snapshot(&claude()).await.auth, AuthState::SignedIn);
     assert_eq!(h.probe.calls(), 0);
+}
+
+/// "Check again" in the install dialog and "Re-detect" come after the user has
+/// updated Node.js: the version found before says nothing any more.
+#[tokio::test]
+async fn looking_again_forgets_the_node_js_found_before() {
+    let h = harness().await;
+    let old = || Some("v0.0.1".to_owned());
+
+    preflight::remember_node("v0.0.1");
+    // The stand-in has no plan; what it would read is what counts.
+    let _ = h.service.install_plan(&gemini()).await;
+    assert_ne!(preflight::remembered_node(), old());
+
+    preflight::remember_node("v0.0.1");
+    h.service.refresh(Some(&gemini())).await.unwrap();
+    assert_ne!(preflight::remembered_node(), old());
 }
 
 /// Saved where there was none, a key can be used before it was looked at.

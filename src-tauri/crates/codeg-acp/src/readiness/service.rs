@@ -498,6 +498,7 @@ impl ReadinessService {
         let asked = instance.is_some();
         // The user may have installed something meanwhile, on a new PATH.
         crate::runtime_store::forget_login_shell_path().await;
+        crate::acp::preflight::look_again();
         {
             let mut state = self.lock();
             for id in &targets {
@@ -1368,12 +1369,14 @@ impl ReadinessService {
     // Install plan, diagnostics, choosing a binary, updating the user's copy
     // -----------------------------------------------------------------------
 
-    /// What "Install" will do, before it starts.
+    /// What "Install" will do, before it starts. Asked for again after the
+    /// user got what was missing, so it looks for it anew.
     pub async fn install_plan(
         &self,
         instance: &AgentInstanceId,
     ) -> Result<InstanceInstallPlan, ReadinessError> {
         self.known_instance(instance).await?;
+        crate::acp::preflight::look_again();
         let kind = instance.kind();
         let plan = match Cli::from_agent_type(kind) {
             Some(cli) => self.deps.natives.install_plan(cli).await?,

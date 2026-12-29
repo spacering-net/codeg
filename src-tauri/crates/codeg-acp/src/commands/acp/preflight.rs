@@ -980,7 +980,7 @@ pub async fn acp_preflight_core(
     force_refresh: Option<bool>,
 ) -> Result<PreflightResult, AcpError> {
     if force_refresh.unwrap_or(false) {
-        preflight::clear_npm_env_cache();
+        preflight::look_again();
     }
     let runtime_env = if agent_type == AgentType::ZCode {
         agent_env_overlay_from_db(db, agent_type).await?
