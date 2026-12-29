@@ -3874,7 +3874,6 @@ mod tests {
     /// to it the run's.
     #[tokio::test]
     async fn a_run_that_waits_says_so_and_goes_on_with_the_users_message() {
-        const LIMIT: &str = "You've hit your limit";
         let h = Harness::new().await;
         let started = h.start(PermissionPolicy::Deny).await;
         let (conn, id) = (&started.connection_id, started.conversation_id);
@@ -3903,11 +3902,23 @@ mod tests {
             h.svc.on_stop_changed(&run, of, &mut told).await;
         }
 
-        let mut gives_way = turn_complete("end_turn");
-        if let AcpEvent::TurnComplete { failure, .. } = &mut gives_way {
-            *failure = Some(LIMIT.into());
-        }
-        h.emit(conn, gives_way).await;
+        // The turn gives way: it ends with its failure.
+        let failed = AcpEvent::SessionFailure {
+            record: crate::acp::types::SessionFailureRecord {
+                id: "turn:1".into(),
+                revision: 1,
+                category: "limit".into(),
+                severity: "error".into(),
+                title: "You've hit your limit".into(),
+                details: None,
+                actions: Vec::new(),
+                resolved: false,
+                echoed_in_reply: false,
+                echoed_text: None,
+            },
+        };
+        h.emit(conn, failed).await;
+        h.emit(conn, turn_complete("end_turn")).await;
         h.state(conn).await.write().await.turn_in_flight = true;
         conversation_stop_service::clear(&h.db.conn, id, None)
             .await
@@ -3921,13 +3932,12 @@ mod tests {
             .filter_map(|event| match &event.body {
                 EventBody::Notice {
                     severity, message, ..
-                } => Some((severity.as_str(), message.clone())),
+                } if severity == wire::WAITING_SEVERITY => message.clone(),
                 _ => None,
             })
             .collect();
         let at = start::clock(until, Utc::now());
-        let goes_on = Some(format!("the run goes on at {at}"));
-        assert_eq!(waits, [(wire::WAITING_SEVERITY, goes_on)]);
+        assert_eq!(waits, [format!("the run goes on at {at}")]);
         let result = result_of(&events);
         assert_eq!(result.subtype, Subtype::Success);
         assert_eq!(result.result.as_deref(), Some("done"));
