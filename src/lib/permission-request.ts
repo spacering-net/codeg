@@ -32,6 +32,7 @@ import {
   countUnifiedDiffLineChanges,
   splitNormalizedLines,
 } from "@/lib/line-change-stats"
+import { toDateTimeLocalValue } from "@/lib/task-schedule"
 import type {
   PendingQuestionState,
   PermissionOptionInfo,
@@ -616,13 +617,45 @@ export type FormFieldError =
   | "tooFew"
   | "tooMany"
 
+function twoDigits(value: number): string {
+  return String(value).padStart(2, "0")
+}
+
+/** An instant as a `datetime-local` input holds it: local time without a zone,
+ *  with seconds only when there are some. Empty for anything else. */
+function localDateTime(instant: string): string {
+  const date = new Date(instant)
+  if (Number.isNaN(date.getTime())) return ""
+  const seconds = date.getSeconds()
+  return (
+    toDateTimeLocalValue(date) + (seconds > 0 ? `:${twoDigits(seconds)}` : "")
+  )
+}
+
+/** What a `datetime-local` input holds as the RFC 3339 timestamp a `date-time`
+ *  field takes, with seconds and the local offset. Empty stays empty. */
+function zonedDateTime(local: string): string {
+  const date = new Date(local)
+  if (Number.isNaN(date.getTime())) return ""
+  const east = -date.getTimezoneOffset()
+  const minutes = Math.round(Math.abs(east))
+  return (
+    `${toDateTimeLocalValue(date)}:${twoDigits(date.getSeconds())}` +
+    `${east < 0 ? "-" : "+"}${twoDigits(Math.floor(minutes / 60))}` +
+    `:${twoDigits(minutes % 60)}`
+  )
+}
+
 /** The draft a form opens with: each field's default, else empty. */
 export function formDraftOf(fields: readonly FormField[]): FormDraft {
   const draft: FormDraft = {}
   for (const field of fields) {
     switch (field.type) {
       case "text":
-        draft[field.key] = field.default ?? ""
+        draft[field.key] =
+          field.format === "date-time"
+            ? localDateTime(field.default ?? "")
+            : (field.default ?? "")
         break
       case "number":
         draft[field.key] =
@@ -648,7 +681,8 @@ function fieldValue(
 ): { value?: unknown; error?: FormFieldError } {
   switch (field.type) {
     case "text": {
-      const text = typeof raw === "string" ? raw : ""
+      const typed = typeof raw === "string" ? raw : ""
+      const text = field.format === "date-time" ? zonedDateTime(typed) : typed
       if (text.length === 0) return field.required ? { error: "required" } : {}
       if (field.min_length !== undefined && text.length < field.min_length) {
         return { error: "tooShort" }

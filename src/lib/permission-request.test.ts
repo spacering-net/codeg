@@ -610,6 +610,28 @@ describe("forms", () => {
     ).toEqual({ age: "number" })
   })
 
+  it("sends a date and time with seconds and the local offset", () => {
+    const when: FormField[] = [
+      { key: "at", type: "text", format: "date-time", required: true },
+    ]
+    const sent = (at: string) => {
+      const { answer } = formAnswer(when, { at })
+      return answer?.type === "form" ? answer.values.at : undefined
+    }
+    const at = sent("2026-12-29T14:30")
+    expect(at).toMatch(/^2026-12-29T14:30:00[+-]\d{2}:\d{2}$/)
+    expect(new Date(String(at))).toEqual(new Date(2026, 11, 29, 14, 30))
+    expect(formAnswer(when, { at: "" }).errors).toEqual({ at: "required" })
+
+    // A default is shown in local time, and is the same instant when sent.
+    const instant = "2026-12-29T14:30:15Z"
+    const draft = formDraftOf([
+      { key: "at", type: "text", format: "date-time", default: instant },
+    ])
+    expect(draft.at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:15$/)
+    expect(new Date(String(sent(String(draft.at))))).toEqual(new Date(instant))
+  })
+
   it("leaves out an optional multi-choice left empty, whatever its minimum", () => {
     const picks: FormField[] = [
       {
