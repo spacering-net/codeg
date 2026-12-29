@@ -121,7 +121,7 @@ describe("an integer of the root table", () => {
   it("is written without touching another byte", () => {
     const own = `"${KEY}" = 400_000 # mine`
     const toml = `  model = "x"  # y\r\n\r\n${own}\r\n[features]\r\nx = true \r\n`
-    expect(set(toml, 1000000)).toBe(toml.replace(own, `${KEY} = 1000000`))
+    expect(set(toml, 1000000)).toBe(toml.replace("400_000", "1000000"))
     expect(set(toml, null)).toBe(toml.replace(`${own}\r\n`, ""))
   })
 

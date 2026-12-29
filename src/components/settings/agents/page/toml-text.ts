@@ -294,8 +294,9 @@ export function updateTomlRootStringKey(
  * so switching on and back off returns the original text exactly.
  *
  * Every other byte is kept: no trimming, and the file's own line ending
- * (CRLF stays CRLF). Only the one assignment line is added, replaced or
- * dropped.
+ * (CRLF stays CRLF). Only the one assignment line is added or dropped, or
+ * the value in it replaced — the way the user wrote its key, and what they
+ * noted behind it, stay.
  */
 export function updateTomlRootPlainKey(
   configTomlText: string,
@@ -314,7 +315,12 @@ export function updateTomlRootPlainKey(
 
   const lineText = `${key} = ${value}`
   if (assignmentIndex >= 0) {
-    lines[assignmentIndex] = lineText
+    const written = lines[assignmentIndex].match(
+      /^([^=]*=\s*)(?:true|false|[+-]?\d(?:_?\d)*)(\s*(?:#[\s\S]*)?)$/
+    )
+    lines[assignmentIndex] = written
+      ? `${written[1]}${value}${written[2]}`
+      : lineText
     return lines.join(eol)
   }
   const insertAt = Math.max(0, preferredTomlRootInsertionIndex(lines, key))
