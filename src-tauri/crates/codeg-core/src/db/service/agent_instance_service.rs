@@ -23,6 +23,7 @@ use sea_orm::{
 };
 
 use crate::agents::resolver::is_routing_var;
+use crate::agents::secret_vars::is_secret_var;
 use crate::db::begin_write;
 use crate::db::entities::{agent_instance, agent_setting, model_provider};
 use crate::db::error::DbError;
@@ -1119,11 +1120,12 @@ pub async fn tombstone<C: ConnectionTrait>(
 }
 
 /// `env`, the stored one of a source of `kind`, without what says what it runs
-/// on. The rest (where its files are) is what its conversations are read by.
+/// on, and without any other key. The rest (where its files are) is what its
+/// conversations are read by.
 /// Never none: that is a source without a key.
 fn without_key(kind: AgentType, env: &str) -> String {
     let mut vars: BTreeMap<String, String> = serde_json::from_str(env).unwrap_or_default();
-    vars.retain(|name, _| !is_routing_var(kind, name, cfg!(windows)));
+    vars.retain(|name, _| !is_routing_var(kind, name, cfg!(windows)) && !is_secret_var(name));
     serde_json::json!(vars).to_string()
 }
 
@@ -1591,6 +1593,8 @@ mod tests {
         let env = [
             ("XAI_API_KEY", "xai-test-1"),
             ("GROK_XAI_API_BASE_URL", "https://gw.example/v1"),
+            // Typed under Advanced, for a tool of the user's.
+            ("SEARCH_API_KEY", "sk-search-1"),
             ("GROK_HOME", "/work/grok"),
         ]
         .map(|(name, value)| (name.to_owned(), value.to_owned()));

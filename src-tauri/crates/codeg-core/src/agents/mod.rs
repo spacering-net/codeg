@@ -6,4 +6,5 @@ pub mod history_group;
 pub mod home_view;
 pub mod manifest;
 pub mod resolver;
+pub mod secret_vars;
 pub mod shadow_home;
