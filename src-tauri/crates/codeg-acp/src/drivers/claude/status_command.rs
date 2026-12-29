@@ -192,10 +192,11 @@ fn limit_line(window: &UsageWindow, now: DateTime<Local>) -> String {
         .resets_at
         .map(|at| {
             let at = at.with_timezone(&Local);
+            // The reader may be in another time zone than the server.
             let format = if at.date_naive() == now.date_naive() {
-                " (resets %H:%M)"
+                " (resets %H:%M UTC%:z)"
             } else {
-                " (resets %H:%M on %-d %b)"
+                " (resets %H:%M UTC%:z on %-d %b)"
             };
             at.format(format).to_string()
         })
@@ -239,6 +240,10 @@ mod tests {
             model_scope: Vec::new(),
         };
         let later = now + chrono::Duration::hours(3);
+        let resets = format!(
+            "**5h limit:** 88% left (resets 12:00 UTC{})  ",
+            later.format("%:z")
+        );
         let status = Status {
             version: Some("2.1.358".to_string()),
             model: Some("claude-opus-5-5".to_string()),
@@ -270,7 +275,7 @@ mod tests {
                 "  ",
                 "**Token usage:** 2.0M total  (1.2K input + 2.0M cached input, 300 output)  ",
                 "**Context window:** 25% used (50.0K used / 200.0K)  ",
-                "**5h limit:** 88% left (resets 12:00)  ",
+                resets.as_str(),
                 "**Opus Weekly limit:** 88% left",
             ]
         );

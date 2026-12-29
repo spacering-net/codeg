@@ -298,13 +298,14 @@ fn named(source: SourceSummary, account: Option<String>) -> String {
     }
 }
 
-/// A time of day here, with the date when it isn't today.
+/// A time of day here, with the date when it isn't today. It says which zone
+/// that is in: the reader may be in another one than the server.
 pub fn clock(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let (at, now) = (at.with_timezone(&Local), now.with_timezone(&Local));
     let form = if at.date_naive() == now.date_naive() {
-        "%H:%M"
+        "%H:%M UTC%:z"
     } else {
-        "%Y-%m-%d %H:%M"
+        "%Y-%m-%d %H:%M UTC%:z"
     };
     at.format(form).to_string()
 }
@@ -489,7 +490,7 @@ mod tests {
             why_not(&db.conn, KIND, &out(Some(at))).await,
             format!(
                 "No connection of Claude Code can be used until {} (The a one).",
-                at.with_timezone(&Local).format("%Y-%m-%d %H:%M")
+                at.with_timezone(&Local).format("%Y-%m-%d %H:%M UTC%:z")
             )
         );
         assert_eq!(

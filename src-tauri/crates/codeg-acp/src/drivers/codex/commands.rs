@@ -995,10 +995,11 @@ fn one_limit(limit: &RateLimitSnapshot, now: DateTime<Local>) -> Vec<String> {
             .resets_at
             .and_then(|at| Local.timestamp_opt(at, 0).single())
             .map(|at| {
+                // The reader may be in another time zone than the server.
                 let format = if at.date_naive() == now.date_naive() {
-                    " (resets %H:%M)"
+                    " (resets %H:%M UTC%:z)"
                 } else {
-                    " (resets %H:%M on %-d %b)"
+                    " (resets %H:%M UTC%:z on %-d %b)"
                 };
                 at.format(format).to_string()
             })
@@ -1216,6 +1217,26 @@ mod tests {
         assert_eq!(
             limit_lines(None, Local::now()),
             [format!("**Limits:** {NOT_AVAILABLE}")]
+        );
+
+        let now = Local.with_ymd_and_hms(2026, 3, 2, 9, 0, 0).unwrap();
+        let later = now + chrono::Duration::hours(3);
+        let limits: GetAccountRateLimitsResponse = serde_json::from_value(json!({
+            "rateLimits": {
+                "primary": {
+                    "usedPercent": 40,
+                    "windowDurationMins": 300,
+                    "resetsAt": later.timestamp(),
+                },
+            },
+        }))
+        .unwrap();
+        assert_eq!(
+            limit_lines(Some(limits), now),
+            [format!(
+                "**5h limit:** 60% left (resets 12:00 UTC{})",
+                later.format("%:z")
+            )]
         );
     }
 }
