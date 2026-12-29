@@ -773,20 +773,25 @@ impl Options {
                 if let Err(error) = control.set_model(model).await {
                     return refusal(error);
                 }
-                lock(&self.state).set_model(value, ValueSource::Dispatched);
+                let effort_dropped = {
+                    let mut state = lock(&self.state);
+                    let dropped = state.set_model(value, ValueSource::Dispatched);
+                    dropped.then(|| state.effort_settings(DEFAULT_CHOICE))
+                };
+                // The CLI would keep the level, and work with it again on the
+                // next model that has it.
+                if let Some(settings) = effort_dropped {
+                    if let Err(error) = control.apply_flag_settings(settings).await {
+                        tracing::warn!(
+                            target: "codeg_lib::drivers::claude::options",
+                            "[claude] the effort the new model doesn't have stays set: {error}"
+                        );
+                    }
+                }
                 SetterOutcome::Accepted
             }
             EFFORT_OPTION_ID => {
-                let level = if value == DEFAULT_CHOICE {
-                    Value::Null
-                } else {
-                    Value::from(value.as_str())
-                };
-                // An effort alone turns ultracode off.
-                let mut settings = json!({ "effortLevel": level });
-                if lock(&self.state).ultracode.is(ON) {
-                    settings["ultracode"] = Value::Bool(true);
-                }
+                let settings = lock(&self.state).effort_settings(&value);
                 if let Err(error) = control.apply_flag_settings(settings).await {
                     return refusal(error);
                 }
@@ -1172,7 +1177,8 @@ impl OptionState {
         self.set_model(choice, source);
     }
 
-    fn set_model(&mut self, choice: String, source: ValueSource) {
+    /// Whether the effort went with the model before.
+    fn set_model(&mut self, choice: String, source: ValueSource) -> bool {
         if self.model_entry(&choice).is_none() {
             self.unlisted = Some(Model::unlisted(&choice));
         } else if self.unlisted.as_ref().is_some_and(|model| model.value != choice) {
@@ -1187,6 +1193,18 @@ impl OptionState {
         if !keeps {
             self.effort = Current::new(Some(DEFAULT_CHOICE.to_string()), ValueSource::Default);
         }
+        !keeps
+    }
+
+    /// What `apply_flag_settings` takes for the effort `choice`. An effort
+    /// alone turns ultracode off.
+    fn effort_settings(&self, choice: &str) -> Value {
+        let level = (choice != DEFAULT_CHOICE).then_some(choice);
+        let mut settings = json!({ "effortLevel": level });
+        if self.ultracode.is(ON) {
+            settings["ultracode"] = Value::Bool(true);
+        }
+        settings
     }
 
     /// The model choice the CLI's id `id` is: the current one when it runs
@@ -2415,6 +2433,39 @@ mod tests {
         let effort = option(&catalog, EFFORT_OPTION_ID);
         assert_eq!(value(effort), Some(DEFAULT_CHOICE));
         assert_eq!(effort.value_source, ValueSource::Dispatched);
+        rig.transport.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_effort_the_new_model_does_not_have_is_taken_back() {
+        let rig = setter_rig(cli(json!({})));
+        rig.options.on_initialize(&initialize_response(json!({ "models": [
+            { "value": "default", "supportedEffortLevels": ["low", "max"] },
+            { "value": "opus", "supportedEffortLevels": ["low", "max"] },
+            { "value": "relay", "supportsEffort": false },
+        ] })));
+        rig.set(EFFORT_OPTION_ID, "max").await.unwrap();
+        rig.set(MODEL_OPTION_ID, "opus").await.unwrap();
+        assert_eq!(rig.sent("apply_flag_settings").len(), 1, "opus has it too");
+        rig.set(MODEL_OPTION_ID, "relay").await.unwrap();
+        // Back on a model with that level, it isn't used unseen.
+        rig.set(MODEL_OPTION_ID, "opus").await.unwrap();
+        assert_eq!(
+            value(option(&rig.options.catalog(), EFFORT_OPTION_ID)),
+            Some(DEFAULT_CHOICE)
+        );
+        let settings: Vec<Value> = rig
+            .sent("apply_flag_settings")
+            .iter()
+            .map(|request| request["settings"].clone())
+            .collect();
+        assert_eq!(
+            settings,
+            [
+                json!({ "effortLevel": "max" }),
+                json!({ "effortLevel": null }),
+            ]
+        );
         rig.transport.close().await;
     }
 
