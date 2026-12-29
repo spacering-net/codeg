@@ -353,8 +353,10 @@ async fn dispatch_command(
                 )
             } else {
                 DispatchResponse::current(
-                    session_commands::handle_folder(db, args, channel_id, sender_id, lang, prefix)
-                        .await,
+                    session_commands::handle_folder(
+                        db, emitter, args, channel_id, sender_id, lang, prefix,
+                    )
+                    .await,
                     target,
                 )
             }
