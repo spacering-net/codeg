@@ -1535,6 +1535,29 @@ async fn what_was_written_outside_is_shown_once_it_can_be_read() {
     assert_eq!(on.rig.factory.created(), 2, "without another restart");
 }
 
+#[tokio::test]
+async fn a_history_the_transcript_had_to_start_without_is_shown_once_it_can_be_read() {
+    let on = OnFile::open().await;
+    let before = &on.live.connection_id;
+    on.rig.manager.disconnect(before).await.unwrap();
+    ended_connection(before).await;
+
+    on.delete_conversation(true).await;
+    let (live, reused) = on
+        .rig
+        .spawn_for(AgentType::ClaudeCode, Some(SESSION), Some(on.conversation_id))
+        .await;
+    assert!(!reused);
+    eventually("the file is watched", || lock(&live.hosted.watched).is_some()).await;
+    live.hosted.reload_if_changed().await;
+    assert!(live.shown().is_empty(), "the history can't be read");
+
+    on.delete_conversation(false).await;
+    live.hosted.reload_if_changed().await;
+    assert_eq!(live.shown(), ["hello"]);
+    assert_eq!(on.rig.factory.created(), 2, "the agent had it all along");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_changed_file_that_could_not_be_read_is_read_again() {

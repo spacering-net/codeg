@@ -10,8 +10,8 @@
 //!   on top of it. Not on a reconnect: the transcript is there already, with
 //!   what only the live stream has;
 //! - after a fork, whose items have ids of their own, before it is reported;
-//! - when someone wrote the native file outside Codeg
-//!   ([`ConnectionShell::reload_history`](super::ConnectionShell::reload_history)).
+//! - when someone wrote the native file outside Codeg, or it couldn't be read
+//!   before ([`ConnectionShell::reload_history`](super::ConnectionShell::reload_history)).
 //!
 //! What is published while the history is read may not be in it: that stays,
 //! over the history's version.

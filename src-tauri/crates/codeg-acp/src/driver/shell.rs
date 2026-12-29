@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::SystemTime;
@@ -824,6 +824,8 @@ pub struct ConnectionShell<C = ConnectionCommand> {
     dispatched: Mutex<Option<Dispatch>>,
     /// Whether the history awaited ([`Self::await_history`]) is in.
     history_is_in: Mutex<Option<watch::Receiver<bool>>>,
+    /// See [`Self::lacks_history`].
+    lacks_history: AtomicBool,
 }
 
 impl<C: LaneCommand> ConnectionShell<C> {
@@ -855,6 +857,7 @@ impl<C: LaneCommand> ConnectionShell<C> {
             acp: Mutex::new(None),
             dispatched: Mutex::new(None),
             history_is_in: Mutex::new(None),
+            lacks_history: AtomicBool::new(false),
         }
     }
 
@@ -997,6 +1000,18 @@ impl<C> ConnectionShell<C> {
                 file.seen = seen.seen;
             }
         }
+    }
+
+    /// Whether the transcript goes without the conversation's history, which
+    /// couldn't be read when it was to be shown: [`Self::reload_history`] may
+    /// find it by now.
+    pub(crate) fn lacks_history(&self) -> bool {
+        self.lacks_history.load(Ordering::SeqCst)
+    }
+
+    /// The history to be shown `is_read`, or couldn't be.
+    fn note_history(&self, is_read: bool) {
+        self.lacks_history.store(!is_read, Ordering::SeqCst);
     }
 
     /// The native session file the connection watches.

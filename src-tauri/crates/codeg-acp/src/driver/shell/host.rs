@@ -2084,6 +2084,7 @@ impl<'a> Host<'a> {
                     }
                     Err(error) => Err(ReloadHistoryError::Unreadable(error)),
                 };
+                shell.note_history(result.is_ok());
                 if result.is_ok() {
                     if let Some(file) = file {
                         shell.saw_native_file(file);
@@ -2687,8 +2688,9 @@ async fn history_at(
 }
 
 /// The history `read` gave, or an empty one: a history that can't be read
-/// never fails the session.
+/// never fails the session, which `lacks_history` until it can be.
 fn readable(shell: &ConnectionShell, read: Result<Transcript, AppCommandError>) -> Transcript {
+    shell.note_history(read.is_ok());
     read.unwrap_or_else(|error| {
         tracing::warn!(target: "codeg_lib::driver::shell::host",
             "[shell][{}] the conversation's history can't be read, its transcript starts \

@@ -482,7 +482,8 @@ impl Hosted {
         };
         let unchanged =
             watching && self.shell.check_native_file() == Some(NativeFileCheck::Unchanged);
-        let owed = *lock(&self.owed);
+        // A history the transcript had to start without is owed as well.
+        let owed = (*lock(&self.owed)).or(self.shell.lacks_history().then_some(Owed::Show));
         if (unchanged && owed.is_none()) || self.is_busy().await {
             return;
         }
