@@ -1,4 +1,4 @@
-//! The work a conversation nobody watches belongs to.
+//! The work a conversation belongs to.
 
 use codeg_protocol::agent::StopOwner;
 use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder};

@@ -669,6 +669,8 @@ pub(super) struct FakeOwners {
     /// The runs are over.
     pub(super) over: Mutex<bool>,
     pub(super) went_on: Mutex<Vec<(i32, AgentInstanceId, String)>>,
+    /// Where the user wrote into their conversations.
+    pub(super) written: Mutex<Vec<(i32, String)>>,
     pub(super) gave_up: Mutex<Vec<(i32, String)>>,
 }
 
@@ -692,6 +694,11 @@ impl StopOwners for FakeOwners {
         self.went_on.lock().unwrap().push(went_on);
         self.runtime.send(conversation_id, on, text(message)).await?;
         Ok(true)
+    }
+
+    async fn user_writes(&self, _owner: &StopOwner, conversation_id: i32, connection_id: &str) {
+        let written = (conversation_id, connection_id.to_owned());
+        self.written.lock().unwrap().push(written);
     }
 
     async fn gave_up(&self, _owner: &StopOwner, conversation_id: i32, failure: &str) {
@@ -736,6 +743,7 @@ impl Stage {
             runtime: Arc::clone(&runtime),
             over: Mutex::default(),
             went_on: Mutex::default(),
+            written: Mutex::default(),
             gave_up: Mutex::default(),
         });
         let stops = stops_of(&db, &dir, &emitter, &runtime, &owners);

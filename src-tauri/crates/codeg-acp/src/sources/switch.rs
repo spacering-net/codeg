@@ -165,8 +165,8 @@ pub(crate) fn changes_agent(
     on.kind() != to.kind() || row.agent_type != to.kind().as_wire()
 }
 
-/// Change a conversation's source. Never ends a stop itself: who moves the
-/// conversation on calls [`super::stops::moved_on`] before.
+/// Change a conversation's source. Never ends a stop itself: who sends the
+/// conversation a message calls [`super::stops::give_way`] before.
 #[codeg_macros::boxed_async]
 pub async fn switch(
     manager: &ConnectionManager,

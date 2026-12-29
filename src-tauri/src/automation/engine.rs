@@ -40,9 +40,9 @@ use crate::commands::folders::{
     git_worktree_add_at, open_worktree_folder_core, resolve_worktree_folder_core,
 };
 use crate::db::entities::conversation::{self, ConversationStatus};
-use crate::db::service::conversation_stop_service::{self, StopState};
 use crate::db::service::{
     automation_service, conversation_service, conversation_source_service,
+    conversation_stop_service,
 };
 use crate::db::AppDatabase;
 use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
@@ -452,12 +452,11 @@ impl AutomationEngine {
         let Ok(Some(run)) = automation_service::active_run(conn, automation_id).await else {
             return;
         };
-        let stop = match run.conversation_id {
-            Some(id) => conversation_stop_service::get(conn, id).await.ok().flatten(),
-            None => None,
+        // One that is acted on is going on right now.
+        let stopped = match run.conversation_id {
+            Some(id) => conversation_stop_service::rests(conn, id).await.unwrap_or(false),
+            None => false,
         };
-        // One that is taken is going on right now.
-        let stopped = stop.is_some_and(|stop| stop.state != StopState::Taken);
         if run.waits_until.is_none() && !stopped {
             return;
         }
@@ -992,7 +991,7 @@ impl AutomationEngine {
         }
         let conn_id = env.connection_id.clone();
         let entry = { self.index.lock().await.get(&conn_id).copied() };
-        let Some((run_id, automation_id)) = entry else {
+        let Some(entry) = entry else {
             return; // not an automation run
         };
         // A later turn on a connection already held for its agent's background
@@ -1017,7 +1016,7 @@ impl AutomationEngine {
             {
                 self.hold_run(
                     conn_id,
-                    (run_id, automation_id),
+                    entry,
                     stop_reason.clone(),
                     summary,
                     timing,
@@ -1027,8 +1026,38 @@ impl AutomationEngine {
                 return;
             }
         }
-        self.settle_turn(&conn_id, run_id, automation_id, stop_reason, summary)
-            .await;
+        self.settle_turn(&conn_id, entry, env.seq, stop_reason, summary).await;
+    }
+
+    /// Whether the run goes on though its turn on `conn_id` failed, as the event
+    /// `seq` told: its conversation waits for its source, and the turn only went
+    /// with its connection or gave way to the user's message; or that message has
+    /// begun the next turn by now.
+    async fn goes_on_after(&self, run_id: i32, conn_id: &str, seq: u64) -> bool {
+        // In this order: the stop is over only once the message went.
+        if let Some(id) = self.conversation_of(run_id).await {
+            let rests = conversation_stop_service::rests(&self.db.conn, id).await;
+            if rests.unwrap_or(false) {
+                return true;
+            }
+        }
+        let Some(state) = self.manager.get_state(conn_id).await else {
+            return false;
+        };
+        let state = state.read().await;
+        state.turn_in_flight || state.last_prompt_end.as_ref().is_some_and(|end| end.seq > seq)
+    }
+
+    /// The run goes on on the connection `conn_id`, and on none it had before.
+    async fn goes_on_at(&self, run_id: i32, automation_id: i32, conn_id: &str) {
+        {
+            let mut index = self.index.lock().await;
+            index.retain(|_, (run, _)| *run != run_id);
+            index.insert(conn_id.to_owned(), (run_id, automation_id));
+        }
+        let connection = Some(conn_id.to_owned());
+        let conn = &self.db.conn;
+        let _ = automation_service::attach_run_runtime(conn, run_id, None, connection, None).await;
     }
 
     /// Keep what a run's turn failed on, until the agent moves on from it.
@@ -1113,25 +1142,28 @@ impl AutomationEngine {
                     Some(reply) => Some(reply),
                     None => engine.capture_summary(&conn_id).await.or(summary),
                 };
-                engine
-                    .settle_turn(&conn_id, run_id, automation_id, &stop_reason, summary)
-                    .await;
+                let entry = (run_id, automation_id);
+                engine.settle_turn(&conn_id, entry, u64::MAX, &stop_reason, summary).await;
             } // else canceled meanwhile: the cancel settled the run
             engine.held.lock().await.remove(&conn_id);
         });
     }
 
-    /// Settle a run from how its turn ended, and let its connection go.
+    /// Settle a run from how its turn ended, and let its connection go. `seq`:
+    /// the event that told of the end.
     async fn settle_turn(
         &self,
         conn_id: &str,
-        run_id: i32,
-        automation_id: i32,
+        (run_id, automation_id): (i32, i32),
+        seq: u64,
         stop_reason: &str,
         summary: Option<String>,
     ) {
         let failure = self.failures.lock().await.remove(conn_id);
         let (status, status_str, error) = outcome_of(stop_reason, failure);
+        if status == AutomationRunStatus::Failed && self.goes_on_after(run_id, conn_id, seq).await {
+            return;
+        }
 
         let settled = automation_service::settle_run(
             &self.db.conn,
@@ -1521,18 +1553,7 @@ impl StopOwners for AutomationEngine {
         )
         .await?;
         // Before the message, as in `launch`: its turn can end at once.
-        self.index
-            .lock()
-            .await
-            .insert(conn_id.clone(), (run_id, automation_id));
-        let _ = automation_service::attach_run_runtime(
-            &self.db.conn,
-            run_id,
-            None,
-            Some(conn_id.clone()),
-            None,
-        )
-        .await;
+        self.goes_on_at(run_id, automation_id, &conn_id).await;
         // The last look before the message, as in `launch`: opening it took
         // a while, and a cancel then found no connection to stop.
         if run_no_longer_running(&self.db.conn, run_id).await {
@@ -1563,6 +1584,19 @@ impl StopOwners for AutomationEngine {
             return Err(e.to_string());
         }
         Ok(true)
+    }
+
+    async fn user_writes(&self, owner: &StopOwner, conversation_id: i32, connection_id: &str) {
+        let StopOwner::AutomationRun { run_id, .. } = owner else {
+            return;
+        };
+        let Ok(Some(run)) = run_by_id(&self.db.conn, *run_id).await else {
+            return;
+        };
+        let runs = run.status == AutomationRunStatus::Running;
+        if runs && run.conversation_id == Some(conversation_id) {
+            self.goes_on_at(run.id, run.automation_id, connection_id).await;
+        }
     }
 
     async fn gave_up(&self, owner: &StopOwner, conversation_id: i32, failure: &str) {
@@ -1957,6 +1991,151 @@ mod tests {
             Some("still waiting for its connection when the next run was due")
         );
         assert_eq!(last_run(&engine, id).await.id, second);
+    }
+
+    fn told(conn_id: &str, seq: u64, payload: AcpEvent) -> EventEnvelope {
+        EventEnvelope {
+            seq,
+            connection_id: conn_id.to_owned(),
+            payload,
+        }
+    }
+
+    /// The turn on `conn_id` ends with the event `seq`, on `failure` where it
+    /// failed.
+    async fn turn_ends(
+        engine: &Arc<AutomationEngine>,
+        conn_id: &str,
+        seq: u64,
+        failure: Option<&str>,
+    ) {
+        if let Some(failure) = failure {
+            let record = crate::acp::types::SessionFailureRecord {
+                id: format!("failure-{seq}"),
+                revision: 1,
+                category: "usage_limit".into(),
+                severity: "error".into(),
+                title: failure.into(),
+                details: None,
+                actions: Vec::new(),
+                resolved: false,
+                echoed_in_reply: false,
+                echoed_text: None,
+            };
+            let failed = AcpEvent::SessionFailure { record };
+            engine.on_event(&told(conn_id, seq, failed)).await;
+        }
+        let over = AcpEvent::TurnComplete {
+            session_id: "session".into(),
+            stop_reason: "end_turn".into(),
+            agent_type: KIND.to_string(),
+            origin: TurnCompletionOrigin::Prompt,
+            agents_at_work: false,
+            failure: failure.map(str::to_owned),
+        };
+        engine.on_event(&told(conn_id, seq + 1, over)).await;
+    }
+
+    const LIMIT: &str = "You've hit your limit";
+
+    /// A run whose turn is on the connection `run`, and stopped at its limit.
+    /// Returns the run and its conversation.
+    async fn waiting_run(engine: &AutomationEngine, automation: i32) -> (i32, i32) {
+        let conn = &engine.db.conn;
+        let run = automation_service::start_run(conn, automation, "manual", None).await.unwrap();
+        let folder = crate::db::test_helpers::seed_folder(&engine.db, "/work/run").await;
+        let conversation =
+            crate::db::test_helpers::seed_conversation(&engine.db, folder, KIND).await;
+        let linked = Some(conversation);
+        automation_service::attach_run_runtime(conn, run.id, linked, None, None).await.unwrap();
+        engine.goes_on_at(run.id, automation, "run").await;
+        let stop = conversation_stop_service::NewStop {
+            conversation_id: conversation,
+            attempt_id: "turn/1".into(),
+            instance: "claude_code@work".parse().unwrap(),
+            reason: codeg_protocol::agent::OutReason::UsageLimit,
+            until: Some(Utc::now() + chrono::Duration::hours(2)),
+            state: conversation_stop_service::StopState::Waiting,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: Some(StopOwner::AutomationRun {
+                run_id: run.id,
+                next_at: None,
+            }),
+            unattended: true,
+        };
+        conversation_stop_service::put(conn, stop).await.unwrap();
+        (run.id, conversation)
+    }
+
+    /// Codeg is quit, or the agent's process goes, while a run waits for its
+    /// limit: the turn ends with its failure, and the run goes on later. A turn
+    /// that fails without a wait fails it.
+    #[tokio::test]
+    async fn a_run_that_waits_outlives_its_turn() {
+        for waits in [true, false] {
+            let (_dir, engine, id) = engine_with(None, None).await;
+            let engine = Arc::new(engine);
+            let (run, conversation) = waiting_run(&engine, id).await;
+            let conn = &engine.db.conn;
+            if !waits {
+                conversation_stop_service::clear(conn, conversation, None).await.unwrap();
+            }
+            turn_ends(&engine, "run", 1, Some(LIMIT)).await;
+            engine.reconcile_once().await;
+            let after = automation_service::get_run(conn, run).await.unwrap().unwrap();
+            assert!(engine.index.lock().await.is_empty(), "its connection is gone");
+            assert!(engine.failures.lock().await.is_empty());
+            if waits {
+                assert_eq!(after.status, AutomationRunStatus::Running);
+                automation_service::boot_reconcile_interrupted(conn).await.unwrap();
+                let after = automation_service::get_run(conn, run).await.unwrap().unwrap();
+                assert_eq!(after.status, AutomationRunStatus::Running, "after a restart");
+            } else {
+                assert_eq!(after.status, AutomationRunStatus::Failed);
+                assert_eq!(after.error.as_deref(), Some(LIMIT));
+            }
+        }
+    }
+
+    /// The user writes into a run that waits, on its connection or on another
+    /// one: that is its next turn, and what it ends with is the run's end. The
+    /// end of the one that stopped may be heard only then.
+    #[tokio::test]
+    async fn the_users_message_is_the_next_turn_of_a_run_that_waits() {
+        for (on, late) in [("run", false), ("run", true), ("window", false)] {
+            let (_dir, engine, id) = engine_with(None, None).await;
+            let engine = Arc::new(engine);
+            let (run, conversation) = waiting_run(&engine, id).await;
+            let (db, manager) = (&engine.db.conn, &engine.manager);
+            let _live = manager
+                .insert_test_connection_live(on, KIND, None, EventEmitter::Noop)
+                .await;
+            if !late {
+                turn_ends(&engine, "run", 1, Some(LIMIT)).await;
+            }
+            let owner = StopOwner::AutomationRun {
+                run_id: run,
+                next_at: None,
+            };
+            engine.user_writes(&owner, conversation, on).await;
+            let state = manager.get_state(on).await.expect("the connection");
+            state.write().await.turn_in_flight = true;
+            conversation_stop_service::clear(db, conversation, None).await.unwrap();
+            if late {
+                turn_ends(&engine, "run", 1, Some(LIMIT)).await;
+            }
+            let now = run_by_id(db, run).await.unwrap().unwrap();
+            assert_eq!(now.status, AutomationRunStatus::Running, "{on} {late}");
+            assert_eq!(now.connection_id.as_deref(), Some(on));
+            assert!(manager.get_state(on).await.is_some(), "the message is on its way there");
+
+            state.write().await.turn_in_flight = false;
+            turn_ends(&engine, on, 3, None).await;
+            let after = automation_service::get_run(db, run).await.unwrap().unwrap();
+            assert_eq!(after.status, AutomationRunStatus::Succeeded, "{on} {late}");
+        }
     }
 
     #[test]

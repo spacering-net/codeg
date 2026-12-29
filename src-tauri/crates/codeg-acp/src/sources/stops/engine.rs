@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use codeg_extension::hooks::Origin;
 use codeg_protocol::agent::{
     AgentInstanceId, CredentialBinding, Failure, FailureClass, LastRoute, LimitHit, LimitKind,
     LimitScope, OutReason, StopAction, StopAnswered, StopOwner, StopReason, StopRef, SwitchStart,
@@ -16,6 +16,7 @@ use futures::future::{BoxFuture, FutureExt};
 use sea_orm::{DatabaseConnection, EntityTrait};
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, Notify, OwnedMutexGuard};
+use tokio::time::Instant;
 
 use super::acting::{warn, Acting, Answer, Reply, Work};
 use super::continuation::{delivery, AttemptFacts};
@@ -25,6 +26,7 @@ use super::row::{attempt_id, Memo, Stop};
 use super::runtime::{LiveConversation, StopRuntime};
 use super::StopOwners;
 use crate::acp::account_moves::evidence_provider;
+use crate::acp::prompt_admission::PromptSource;
 use crate::agents::resolver::LaunchCommand;
 use crate::app_error::AppCommandError;
 use crate::commands::acp::resolve_launch_for_instance;
@@ -55,8 +57,7 @@ const PAUSE_LOOK: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 30
 /// that still waits. One that waits longer has no next run.
 const NEXT_RUN_COMES: chrono::Duration = chrono::Duration::minutes(2);
 /// Conversations go on with one source this far apart.
-pub(super) const SPACING: chrono::Duration =
-    chrono::Duration::milliseconds(if cfg!(test) { 5 } else { 5_000 });
+pub(super) const SPACING: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 5_000 });
 /// A connection that drops takes its turn with it a moment later; only what is
 /// still open then is worth a stop.
 const DROP_SETTLES: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 1_000 });
@@ -72,8 +73,9 @@ pub struct Stops {
     pub(super) runtime: Arc<dyn StopRuntime>,
     owners: Mutex<Vec<Arc<dyn StopOwners>>>,
     conversations: Mutex<HashMap<i32, Current>>,
-    /// When the last conversation went on with a source ([`SPACING`]).
-    went_on: Mutex<HashMap<AgentInstanceId, DateTime<Utc>>>,
+    /// When the last conversation went on with a source ([`SPACING`]). Not by the
+    /// wall clock, which may be set back.
+    went_on: Mutex<HashMap<AgentInstanceId, Instant>>,
     /// A wait was added.
     pub(super) waits: Notify,
 }
@@ -97,6 +99,45 @@ pub(super) struct Alone {
 impl Drop for Alone {
     fn drop(&mut self) {
         self.stops.current(self.conversation_id, |current| current.work = None);
+    }
+}
+
+/// A stop that gives way to a message of the user's ([`super::give_way`]).
+/// Nobody else acts on it until this is dropped; dropped before the message went,
+/// it is stopped as before.
+pub(crate) struct GivesWay {
+    alone: Alone,
+    row: rows::Model,
+}
+
+impl GivesWay {
+    /// The message goes out on `connection_id` next: the run or the task that
+    /// waits goes on with it. Not with a message of its own (`source`), which it
+    /// knows of.
+    pub(crate) async fn goes_out_on(&self, connection_id: &str, source: &PromptSource) {
+        let its_own = matches!(source.origin(), Some(Origin::Task | Origin::Automation));
+        if its_own || self.row.state == StopState::Taken {
+            return;
+        }
+        let Some(owner) = rows::owner_of(&self.row) else {
+            return;
+        };
+        if let Some(owners) = self.alone.stops.owners_of(&owner) {
+            owners.user_writes(&owner, self.row.conversation_id, connection_id).await;
+        }
+    }
+
+    /// The message is with the agent: the stop is over. On a task of its own:
+    /// whoever sent it may be gone.
+    pub(crate) fn went(self) {
+        tokio::spawn(async move {
+            let Self { alone, row } = self;
+            let (stops, id) = (&alone.stops, row.conversation_id);
+            stops.clear(id, Some(&row.attempt_id)).await;
+            if let Some(instance) = asked_on(&row) {
+                stops.announce_others(id, &instance).await;
+            }
+        });
     }
 }
 
@@ -287,13 +328,10 @@ impl Stops {
         if !tried.contains(&instance) {
             tried.push(instance.clone());
         }
-        let owner = match live.unattended {
-            true => owner_of(self.conn(), &row).await.unwrap_or_else(|error| {
-                warn(id, &error);
-                None
-            }),
-            false => None,
-        };
+        let owner = owner_of(self.conn(), &row).await.unwrap_or_else(|error| {
+            warn(id, &error);
+            None
+        });
         let now = self.runtime.now();
         let until = failure
             .reset_at
@@ -493,14 +531,11 @@ impl Stops {
 
     /// Wait until the next conversation may go on with `instance`.
     pub(crate) async fn take_turn_on(&self, instance: &AgentInstanceId) {
-        let wait = self.slot(instance) - self.runtime.now();
-        if let Ok(wait) = wait.to_std() {
-            tokio::time::sleep(wait).await;
-        }
+        tokio::time::sleep_until(self.slot(instance)).await;
     }
 
-    pub(super) fn slot(&self, instance: &AgentInstanceId) -> DateTime<Utc> {
-        let now = self.runtime.now();
+    pub(super) fn slot(&self, instance: &AgentInstanceId) -> Instant {
+        let now = Instant::now();
         let mut went_on = self.went_on.lock().unwrap_or_else(PoisonError::into_inner);
         went_on.retain(|_, last| *last + SPACING > now);
         let slot = went_on.get(instance).map_or(now, |last| *last + SPACING);
@@ -513,7 +548,10 @@ impl Stops {
     /// Wait to be the only one who acts on the conversation's stop.
     async fn enter(self: &Arc<Self>, conversation_id: i32) -> Alone {
         let gate = self.current(conversation_id, |current| Arc::clone(&current.gate));
-        let gate = gate.lock_owned().await;
+        self.alone(conversation_id, gate.lock_owned().await)
+    }
+
+    fn alone(self: &Arc<Self>, conversation_id: i32, gate: OwnedMutexGuard<()>) -> Alone {
         let work = Arc::new(Work::default());
         self.current(conversation_id, |current| current.work = Some(Arc::clone(&work)));
         Alone {
@@ -584,7 +622,7 @@ impl Stops {
     /// Until the turn that goes on gives output its stop stays: should it be
     /// cut off, there is something left to answer.
     async fn watch(self: &Arc<Self>, id: i32, attempt: &str) {
-        let begins_by = tokio::time::Instant::now() + BEGINS_WITHIN;
+        let begins_by = Instant::now() + BEGINS_WITHIN;
         let mut began = false;
         loop {
             tokio::time::sleep(WATCH_LOOK).await;
@@ -609,7 +647,7 @@ impl Stops {
                 }
                 // What it ended with is looked at ([`Self::on_settled`]).
                 None if began => return,
-                None if tokio::time::Instant::now() < begins_by => {}
+                None if Instant::now() < begins_by => {}
                 None => {
                     let error = "the conversation didn't go on".to_owned();
                     return self.act(stop, Task::AskAgain(Some(error))).await;
@@ -696,6 +734,22 @@ impl Stops {
         self.over(id).await;
     }
 
+    pub(super) async fn give_way(self: &Arc<Self>, id: i32) -> Option<GivesWay> {
+        let gate = self.current(id, |current| Arc::clone(&current.gate));
+        let Ok(gate) = gate.try_lock_owned() else {
+            // Whoever acts on it stops, and leaves nothing to come back to.
+            self.over(id).await;
+            return None;
+        };
+        let alone = self.alone(id, gate);
+        self.end_held(id).await;
+        let row = rows::get(self.conn(), id).await.unwrap_or_else(|error| {
+            warn(id, &error);
+            None
+        });
+        row.map(|row| GivesWay { alone, row })
+    }
+
     /// Whatever stopped the conversation no longer matters. A turn held open
     /// for it ends with its failure.
     async fn over(&self, id: i32) {
@@ -703,20 +757,26 @@ impl Stops {
         if let Some(work) = work {
             work.end();
         }
-        if let Some(live) = self.runtime.live(id).await {
-            let open = live.turns.status().open;
-            if let Some(open) = open.filter(|open| open.deferred.is_some()) {
-                live.turns.release_deferred(&open.turn);
-            }
-        }
         let row = rows::get(self.conn(), id).await.unwrap_or_else(|error| {
             warn(id, &error);
             None
         });
+        // Before the turn ends: whoever hears that asks whether it still waits.
         self.clear(id, None).await;
-        let asked = row.filter(|row| row.state == StopState::Asking);
-        if let Some(stop) = asked.as_ref().and_then(Stop::of) {
-            self.announce_others(id, &stop.instance).await;
+        self.end_held(id).await;
+        if let Some(instance) = row.as_ref().and_then(asked_on) {
+            self.announce_others(id, &instance).await;
+        }
+    }
+
+    /// A turn held open for the conversation's stop ends with its failure.
+    async fn end_held(&self, id: i32) {
+        let Some(live) = self.runtime.live(id).await else {
+            return;
+        };
+        let open = live.turns.status().open;
+        if let Some(open) = open.filter(|open| open.deferred.is_some()) {
+            live.turns.release_deferred(&open.turn);
         }
     }
 
@@ -1043,6 +1103,7 @@ impl Stops {
     }
 
     pub(super) fn announce(&self, id: i32) {
+        super::change(id);
         sources::announce_conversation_stop(&self.emitter, id);
     }
 
@@ -1075,6 +1136,11 @@ impl Stops {
             .unwrap_or_else(PoisonError::into_inner);
         look(conversations.entry(id).or_default())
     }
+}
+
+/// The source the stop of `row` asks about.
+fn asked_on(row: &rows::Model) -> Option<AgentInstanceId> {
+    (row.state == StopState::Asking).then(|| rows::instance_of(row)).flatten()
 }
 
 /// `turn`, held and looked at by nobody yet.

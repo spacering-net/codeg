@@ -55,8 +55,8 @@ use tokio::sync::broadcast;
 pub(crate) use self::continuation::{after_restart, asks_to_go_on, last_text, own_text};
 pub use self::continuation::{CONTINUATION_MESSAGE, RESET_MESSAGE};
 pub(crate) use self::delivery::delivered;
-pub(crate) use self::engine::MenuPick;
 pub use self::engine::Stops;
+pub(crate) use self::engine::{GivesWay, MenuPick};
 pub(crate) use self::live::LiveStops;
 
 use crate::app_error::AppCommandError;
@@ -65,6 +65,7 @@ use crate::driver::turn::TurnController;
 
 static STOPS: OnceLock<Arc<Stops>> = OnceLock::new();
 static ASKS: LazyLock<broadcast::Sender<i32>> = LazyLock::new(|| broadcast::channel(64).0);
+static CHANGES: LazyLock<broadcast::Sender<i32>> = LazyLock::new(|| broadcast::channel(256).0);
 
 /// Install the process's stops, at startup, before any connection opens and
 /// before their owners. The first call wins.
@@ -100,6 +101,11 @@ pub trait StopOwners: Send + Sync {
         message: &str,
     ) -> Result<bool, String>;
 
+    /// The user writes into the conversation, on `connection_id`: the turn that
+    /// begins there is the work's next one. Called before the message goes out,
+    /// while the stop is still there.
+    async fn user_writes(&self, owner: &StopOwner, conversation_id: i32, connection_id: &str);
+
     /// The stop ended without going on while no turn was open: settle the work
     /// with this failure. An open turn ends with it instead.
     async fn gave_up(&self, owner: &StopOwner, conversation_id: i32, failure: &str);
@@ -121,15 +127,24 @@ pub async fn start() {
     }
 }
 
-/// The user moved on: a new message goes out, the conversation is rewound,
-/// archived or deleted, or the work it belongs to ends. Its stop is over, and a
-/// turn held open for it ends with its original failure before this returns.
-/// Never tells [`StopOwners`]: the caller knows.
+/// The user moved on: the conversation is archived or deleted, or the work it
+/// belongs to ends. Its stop is over, and a turn held open for it ends with its
+/// original failure before this returns. Never tells [`StopOwners`]: the caller
+/// knows.
 #[codeg_macros::boxed_async]
 pub async fn moved_on(conversation_id: i32) {
     if let Some(stops) = installed() {
         stops.moved_on(conversation_id).await;
     }
+}
+
+/// A new or an edited message of the user's is about to go out: a turn held open
+/// for the conversation's stop ends with its original failure before this
+/// returns. The stop is over once the message went ([`GivesWay::went`]): one that
+/// is refused takes no wait and no card along. `None`: there is none, or none any
+/// more.
+pub(crate) async fn give_way(conversation_id: i32) -> Option<GivesWay> {
+    installed()?.give_way(conversation_id).await
 }
 
 /// The conversations that begin to ask, by id, as they do: for the push to the
@@ -141,6 +156,17 @@ pub fn asks() -> broadcast::Receiver<i32> {
 fn ask(conversation_id: i32) {
     // Nobody may be listening.
     let _ = ASKS.send(conversation_id);
+}
+
+/// The conversations whose stop began, changed or is over, by id, as that
+/// happens: for who tells of a turn that waits. What it is now says its row
+/// (`conversation_stop_service::get`).
+pub fn changes() -> broadcast::Receiver<i32> {
+    CHANGES.subscribe()
+}
+
+fn change(conversation_id: i32) {
+    let _ = CHANGES.send(conversation_id);
 }
 
 /// The conversation's stop with what it can go on with, for its card.

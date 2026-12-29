@@ -53,7 +53,7 @@ use crate::commands::folders::{
 use crate::db::entities::conversation::{self, ConversationStatus};
 use crate::db::entities::work_task::WorkTaskStatus;
 use crate::db::entities::{folder, folder_command};
-use crate::db::service::conversation_stop_service::StopState;
+use crate::db::error::DbError;
 use crate::db::service::personal_agent_service::stored_instance;
 use crate::db::service::work_task_service::DeliveryRecord;
 use crate::db::service::{
@@ -947,6 +947,16 @@ fn turn_added_no_diff(signal: Option<&TurnSignal>, after: Option<(i32, i32, i32)
     };
     match (signal.baseline, after) {
         (Some(before), Some(now)) => before == now,
+        _ => true,
+    }
+}
+
+/// Whether a turn that ended so failed. `failure`: what its end says it failed
+/// on.
+fn ended_failed(stop_reason: &str, failure: Option<&str>) -> bool {
+    match stop_reason {
+        "end_turn" => failure.is_some(),
+        "cancelled" => false,
         _ => true,
     }
 }
@@ -2280,62 +2290,28 @@ impl TaskEngine {
             // is theirs — tearing the connection down would kill it. Let go of
             // the connection and fail this launch only; the turn's end is an
             // ordinary turn outside the task again. A merge launcher puts the
-            // task back in review itself. Every other mode has already marked
-            // the row `running` on this connection — a state the launcher's
-            // own failure write (queued/preparing only) cannot reach — so it
-            // is failed here, by this generation.
+            // task back in review itself. Every other mode is failed here, by
+            // this generation ([`Self::fail_unsent`]).
             Err(crate::acp::error::AcpError::TurnInProgress) if resumed => {
                 // Retired, not just forgotten: while this generation was
                 // indexed, a permission request from the tab's turn may have
                 // been tracked as the task's — a key nothing could resolve
                 // once the connection is unmapped.
                 self.retire_connection(&conn_id, task_id).await;
-                if !matches!(mode, LaunchMode::Merge { .. }) {
-                    let failed = work_task_service::fail(
-                        &self.db.conn,
-                        task_id,
-                        &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
-                        Some(run_seq),
-                        "setup_error",
-                        Some(
-                            "the task's session is busy with a turn in its conversation — \
-                             let that turn finish (or stop it), then retry"
-                                .to_string(),
-                        ),
-                    )
-                    .await
-                    .unwrap_or(false);
-                    if failed {
-                        self.emit_upsert(task_id);
-                    }
-                }
+                let why = "the task's session is busy with a turn in its conversation — \
+                           let that turn finish (or stop it), then retry";
+                self.fail_unsent(task_id, run_seq, &mode, why).await;
                 Err(crate::acp::error::AcpError::TurnInProgress.to_string())
             }
             // An extension refused the prompt of a fresh run before anything
-            // changed (plan §7.3). The row is `running` on this generation
-            // already, which the launcher's own failure write (queued /
-            // preparing only) cannot reach: it is failed here first, with the
+            // changed (plan §7.3). The row is failed first, with the
             // extension's reason, as a busy session is above — so no
             // reconcile pass reads the generation while it is unwound. Then
             // the fresh row made for it, which holds nothing, goes rather
             // than staying behind empty, and the task names what it named
             // before.
             Err(e @ crate::acp::error::AcpError::PromptDenied(_)) if !resumed => {
-                if !matches!(mode, LaunchMode::Merge { .. }) {
-                    let failed = work_task_service::fail(
-                        &self.db.conn,
-                        task_id,
-                        &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
-                        Some(run_seq),
-                        "setup_error",
-                        Some(e.to_string()),
-                    )
-                    .await
-                    .unwrap_or(false);
-                    if failed {
-                        self.emit_upsert(task_id);
-                    }
-                }
+                self.fail_unsent(task_id, run_seq, &mode, &e.to_string()).await;
                 self.forget_connection(&conn_id).await;
                 let _ = self.manager.disconnect(&conn_id).await;
                 if discard_refused_conversation(&self.emitter, &self.db.conn, conversation_id, None)
@@ -2353,7 +2329,10 @@ impl TaskEngine {
                 }
                 Err(e.to_string())
             }
+            // Anything else, its connection turned off or used up since the
+            // launch began, say.
             Err(e) => {
+                self.fail_unsent(task_id, run_seq, &mode, &e.to_string()).await;
                 self.forget_connection(&conn_id).await;
                 if !resumed {
                     self.fail_conversation(conversation_id).await;
@@ -2361,6 +2340,29 @@ impl TaskEngine {
                 let _ = self.manager.disconnect(&conn_id).await;
                 Err(e.to_string())
             }
+        }
+    }
+
+    /// The first message of a launch did not go out. Its row is `running` on
+    /// this generation already, which the launcher's own failure write (queued /
+    /// preparing only) cannot reach: it is failed here. A merge launcher puts the
+    /// task back in review itself.
+    async fn fail_unsent(&self, task_id: i32, run_seq: i32, mode: &LaunchMode, why: &str) {
+        if matches!(mode, LaunchMode::Merge { .. }) {
+            return;
+        }
+        let failed = work_task_service::fail(
+            &self.db.conn,
+            task_id,
+            &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+            Some(run_seq),
+            "setup_error",
+            Some(why.to_string()),
+        )
+        .await
+        .unwrap_or(false);
+        if failed {
+            self.emit_upsert(task_id);
         }
     }
 
@@ -4032,6 +4034,12 @@ impl TaskEngine {
                 .await;
             return;
         }
+        // It failed, and the run goes on later: the turn only went with its
+        // connection, or gave way to the user's message, which is on its way on
+        // this one. Whatever comes next is the run's (`StopOwners`).
+        if self.goes_on_after(task_id, run_seq, stop_reason, failure).await {
+            return;
+        }
         // Guidance waiting for this turn's end — or the reason it was stopped
         // — goes out as the next prompt on this same session, and the
         // generation runs on instead of settling (see `guide`).
@@ -4472,12 +4480,7 @@ impl TaskEngine {
         // Without one, a turn that failed fails the task, whatever it left
         // behind: half the work is nothing to review, or to merge by itself.
         let failure = failure.filter(|_| verdict.is_none());
-        let failed = match stop_reason {
-            "end_turn" => failure.is_some(),
-            "cancelled" => false,
-            _ => true,
-        };
-        if failed && self.stop_rests(task.as_ref()).await {
+        if ended_failed(stop_reason, failure) && self.stop_rests(task.as_ref()).await {
             return;
         }
 
@@ -4600,8 +4603,60 @@ impl TaskEngine {
         let Some(id) = task.and_then(|task| task.conversation_id) else {
             return false;
         };
-        let stop = conversation_stop_service::get(&self.db.conn, id).await;
-        matches!(stop, Ok(Some(stop)) if stop.state != StopState::Taken)
+        let rests = conversation_stop_service::rests(&self.db.conn, id).await;
+        rests.unwrap_or(false)
+    }
+
+    /// Whether the generation goes on after a turn that ended so: it failed on
+    /// what its conversation waits for ([`Self::stop_rests`]). Not a merge, which
+    /// settles from git, and not one the agent has closed already.
+    async fn goes_on_after(
+        &self,
+        task_id: i32,
+        run_seq: i32,
+        stop_reason: &str,
+        failure: Option<&str>,
+    ) -> bool {
+        if !ended_failed(stop_reason, failure) {
+            return false;
+        }
+        let Ok(task) = work_task_service::get_model(&self.db.conn, task_id).await else {
+            return false;
+        };
+        task.run_seq == run_seq
+            && task.status != WorkTaskStatus::Merging
+            && task.verdict.is_none()
+            && self.stop_rests(Some(&task)).await
+    }
+
+    /// The run goes on on the connection `conn_id`, and on none it had before:
+    /// what comes next there is its next turn. `false`: it is over. Under the task
+    /// lock.
+    async fn goes_on_at(
+        &self,
+        task_id: i32,
+        run_seq: i32,
+        conversation_id: i32,
+        conn_id: &str,
+    ) -> Result<bool, DbError> {
+        // Before the message, as in `launch`: its turn can end at once. What
+        // the run started from is not known any more, so its diff is judged by
+        // the worktree as it is (`TurnSignal`).
+        self.fence_completed_turns(conn_id).await;
+        if let Some(signal) = self.turn_signals.lock().await.get_mut(conn_id) {
+            signal.error = None;
+        }
+        let before: Vec<String> = {
+            let mut index = self.index.lock().await;
+            index.insert(conn_id.to_string(), (task_id, run_seq));
+            let of_task = index.iter().filter(|(_, (task, _))| *task == task_id);
+            of_task.map(|(id, _)| id.clone()).filter(|id| id != conn_id).collect()
+        };
+        for gone in before {
+            self.retire_connection(&gone, task_id).await;
+        }
+        let conn = &self.db.conn;
+        work_task_service::go_on_live(conn, task_id, run_seq, conversation_id, conn_id).await
     }
 
     /// Track an outstanding blocking request and flip running ⇄ awaiting_input
@@ -10517,22 +10572,7 @@ impl StopOwners for TaskEngine {
             cfg.config_values,
         )
         .await?;
-        // Before the message, as in `launch`: its turn can end at once. What
-        // the run started from is not known any more, so its diff is judged by
-        // the worktree as it is (`TurnSignal`).
-        self.fence_completed_turns(&conn_id).await;
-        self.index
-            .lock()
-            .await
-            .insert(conn_id.clone(), (task_id, run_seq));
-        let live = work_task_service::go_on_live(
-            &self.db.conn,
-            task_id,
-            run_seq,
-            conversation_id,
-            &conn_id,
-        )
-        .await;
+        let live = self.goes_on_at(task_id, run_seq, conversation_id, &conn_id).await;
         let sent = match live {
             Ok(true) => self
                 .manager
@@ -10561,6 +10601,35 @@ impl StopOwners for TaskEngine {
         }
         self.emit_upsert(task_id);
         sent
+    }
+
+    async fn user_writes(&self, owner: &StopOwner, conversation_id: i32, connection_id: &str) {
+        let StopOwner::WorkTask { task_id } = owner else {
+            return;
+        };
+        let task_id = *task_id;
+        let lock = self.task_lock(task_id).await;
+        let _guard = lock.lock().await;
+        let Ok(task) = work_task_service::get_model(&self.db.conn, task_id).await else {
+            return;
+        };
+        let runs = task.deleted_at.is_none()
+            && task.conversation_id == Some(conversation_id)
+            && matches!(
+                task.status,
+                WorkTaskStatus::Running | WorkTaskStatus::AwaitingInput
+            );
+        if !runs {
+            return;
+        }
+        let live = self
+            .goes_on_at(task_id, task.run_seq, conversation_id, connection_id)
+            .await;
+        if matches!(live, Ok(true)) {
+            self.emit_upsert(task_id);
+        } else {
+            self.forget_connection(connection_id).await;
+        }
     }
 
     async fn gave_up(&self, owner: &StopOwner, conversation_id: i32, failure: &str) {
@@ -10625,6 +10694,7 @@ impl WorkTaskToolAccess for EngineWorkTaskTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::service::conversation_stop_service::StopState;
 
     /// Windows has no absolute path without a drive, and the resolver branches
     /// on `is_absolute` — so the fixtures need a prefix that makes them count
@@ -13494,6 +13564,114 @@ mod tests {
             assert_eq!(task.status, WorkTaskStatus::Failed, "{how}");
             assert_eq!(task.last_error.as_deref(), Some("overloaded"));
         }
+    }
+
+    /// The user writes into a run that waits, on its connection or on another
+    /// one: that is its next turn, and what it ends with is the run's end. The
+    /// end of the one that stopped may be heard only then.
+    #[tokio::test]
+    async fn the_users_message_is_the_next_turn_of_a_run_that_waits() {
+        const WINDOW: &str = "conn-window";
+        const LIMIT: &str = "usage limit reached";
+        for (on, late) in [(PARENT_CONN, false), (PARENT_CONN, true), (WINDOW, false)] {
+            let (engine, task_id, _commands) = running_task_mid_turn().await;
+            let (manager, conn) = (&engine.manager, &engine.db.conn);
+            let _window = manager
+                .insert_test_connection_live(
+                    WINDOW,
+                    AgentType::ClaudeCode,
+                    None,
+                    EventEmitter::Noop,
+                )
+                .await;
+            let conversation = waits(&engine, task_id, chrono::Utc::now()).await;
+            let stopped = manager.get_state(PARENT_CONN).await.expect("state");
+            stopped.write().await.event_seq = 1;
+            let failed = failed_turn_envelope(PARENT_CONN, 1, Some(LIMIT));
+            if !late {
+                engine.on_event(&failed).await;
+            }
+
+            let mine = StopOwner::WorkTask { task_id };
+            engine.user_writes(&mine, conversation, on).await;
+            let state = manager.get_state(on).await.expect("the message is on its way there");
+            state.write().await.turn_in_flight = true;
+            conversation_stop_service::clear(conn, conversation, None)
+                .await
+                .unwrap();
+            if late {
+                engine.on_event(&failed).await;
+            }
+            engine.reconcile_once().await;
+            let task = work_task_service::get_model(conn, task_id).await.unwrap();
+            assert_eq!(task.status, WorkTaskStatus::Running, "{on} {late}");
+            assert_eq!(task.connection_id.as_deref(), Some(on));
+            let runs_on: Vec<String> = engine.index.lock().await.keys().cloned().collect();
+            assert_eq!(runs_on, [on]);
+            assert!(manager.get_state(on).await.is_some());
+
+            state.write().await.turn_in_flight = false;
+            engine
+                .on_event(&failed_turn_envelope(on, 2, Some("overloaded")))
+                .await;
+            let task = work_task_service::get_model(conn, task_id).await.unwrap();
+            assert_eq!(task.status, WorkTaskStatus::Failed, "{on} {late}");
+            assert_eq!(task.last_error.as_deref(), Some("overloaded"));
+        }
+    }
+
+    /// The first message of a run can't go out any more: the task fails at once,
+    /// and says why.
+    #[tokio::test]
+    async fn a_run_whose_first_message_is_refused_says_why() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let task = queued_task(&db).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().to_str().expect("utf8");
+        let worktree = crate::db::test_helpers::seed_folder(&db, path).await;
+        let conversation =
+            crate::db::test_helpers::seed_conversation(&db, worktree, AgentType::Codex).await;
+        let config = serde_json::json!({
+            "display_text": "fix login",
+            "prompt_blocks": [{ "type": "text", "text": "fix login" }],
+            "agent_type": "codex",
+            "agent_config_frozen": true,
+        });
+        let mut update: crate::db::entities::work_task::ActiveModel = task.clone().into();
+        update.worktree_folder_id = sea_orm::Set(Some(worktree));
+        update.conversation_id = sea_orm::Set(Some(conversation));
+        update.config = sea_orm::Set(config.to_string());
+        sea_orm::ActiveModelTrait::update(update, &db.conn)
+            .await
+            .expect("it ran before");
+        // It goes on where the conversation is open, on an agent that is gone
+        // by the time the message comes.
+        let work = "codex@work".parse().unwrap();
+        let next = conversation_source_service::NextSource::new(work, None);
+        conversation_source_service::set_next(&db.conn, conversation, Some(&next))
+            .await
+            .unwrap();
+        let engine = test_engine(db);
+        let commands = engine
+            .manager
+            .insert_test_connection_live(
+                "open",
+                AgentType::Codex,
+                Some(dir.path().to_path_buf()),
+                EventEmitter::Noop,
+            )
+            .await;
+        drop(commands);
+        let state = engine.manager.get_state("open").await.expect("open");
+        state.write().await.conversation_id = Some(conversation);
+
+        let seq = LaunchSeq::default();
+        let launched = engine.launch(task.id, LaunchMode::Retry, &seq, None).await;
+        let why = launched.expect_err("nobody takes it");
+        let task = work_task_service::get_model(&engine.db.conn, task.id).await.unwrap();
+        assert_eq!(task.status, WorkTaskStatus::Failed, "{why}");
+        assert_eq!(task.failure_reason.as_deref(), Some("setup_error"));
+        assert_eq!(task.last_error, Some(why));
     }
 
     /// A queued task and what it is started with.
@@ -21499,6 +21677,25 @@ mod tests {
         end_live_turn(&engine, 2, "end_turn").await;
         assert_eq!(sent_prompt(&mut rx), None);
         assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Review);
+    }
+
+    /// A turn that waits for its connection takes nothing before that is back:
+    /// guidance ends it, though the agent could take it on the way.
+    #[tokio::test]
+    async fn guidance_ends_a_turn_that_waits_for_its_limit() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+        state.write().await.native_steering =
+            Some(crate::acp::feedback::NativeSteering::SessionSteering);
+        waits(&engine, task_id, chrono::Utc::now()).await;
+
+        let guide = spawn_guide(&engine, task_id, "use the v2 API");
+        assert!(saw_cancel(&mut rx).await, "it isn't steered into the wait");
+        end_live_turn(&engine, 1, "cancelled").await;
+        let delivery = guide.await.expect("join").expect("guide");
+        assert_eq!(delivery, GuideDelivery::NewTurn);
+        let prompt = sent_prompt(&mut rx).expect("the guidance is the next turn");
+        assert!(prompt.contains("use the v2 API"), "{prompt}");
     }
 
     /// A turn that ends on its own before the stop lands carries the guidance

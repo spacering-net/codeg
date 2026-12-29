@@ -15,6 +15,7 @@ use codeg_protocol::agent::{
 use sea_orm::DatabaseConnection;
 
 use super::picker::{self, GoOnRequest, PickFor, PickRequest};
+use super::stops::GivesWay;
 use super::switch::{self, SwitchError, SwitchRequest};
 use super::{announce, announce_conversation_source, start, stops};
 use crate::acp::account_moves::{tell_stays, wait_until_open, AccountMoves};
@@ -178,10 +179,22 @@ pub(crate) enum Finds {
     Turn,
 }
 
+/// The stop of the conversation a message, new or edited, goes to on
+/// `connection_id` ([`stops::give_way`]). Before the two below, which find its
+/// turn over.
+#[codeg_macros::boxed_async]
+pub(crate) async fn stop_of(
+    manager: &ConnectionManager,
+    connection_id: &str,
+    conversation_id: Option<i32>,
+) -> Option<GivesWay> {
+    let ahead = Ahead::of(manager, connection_id).await?;
+    stops::give_way(ahead.live.conversation_id.or(conversation_id)?).await
+}
+
 /// Look at the source of the conversation a message goes to on
-/// `connection_id`, and change it where one of the rules says so. A stop of the
-/// conversation is over with it. Called before the connection's prompt lock,
-/// which a change takes.
+/// `connection_id`, and change it where one of the rules says so. Called before
+/// the connection's prompt lock, which a change takes.
 #[codeg_macros::boxed_async]
 pub(crate) async fn before_message(
     manager: &ConnectionManager,
@@ -225,7 +238,6 @@ async fn look_ahead(
         ahead.begins(None, folder_id).await?;
         return Ok(finds(0));
     };
-    stops::moved_on(id).await;
     ahead.host.end_told().await;
     let lock = moves::decision_lock(id);
     let _deciding = lock.lock().await;
@@ -261,7 +273,6 @@ pub(crate) async fn before_rewind(
     let Some(id) = ahead.live.conversation_id.or(conversation_id) else {
         return Ok(());
     };
-    stops::moved_on(id).await;
     ahead.host.end_told().await;
     let Ok(row) = ahead.moves.row(id).await else {
         return Ok(());

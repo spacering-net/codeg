@@ -55,6 +55,7 @@ use crate::moves::{self, MoveOpts, OnModel};
 use crate::sources::another_agent::Draft;
 use crate::sources::announce_conversation_source;
 use crate::sources::before::has_session;
+use crate::sources::stops::GivesWay;
 use crate::sources::switch::SwitchError;
 
 /// The mode's option in a conversation's saved selection.
@@ -112,6 +113,8 @@ pub(crate) struct Handed {
     /// Told once the other agent works on it, when its word on the message is
     /// still to come: nobody is given it back from then on.
     pub works: Option<oneshot::Sender<()>>,
+    /// What stopped the conversation, which is over by then.
+    pub stop: Option<GivesWay>,
     /// That word. The agent's turn doesn't end before this is let go of.
     pub word: Option<watch::Receiver<Word>>,
 }
@@ -173,9 +176,13 @@ impl AccountMoves {
 
     /// The other agent works on the message that was handed over.
     pub(super) fn is_at_work(&self, conversation_id: i32) {
-        let works = lock(&self.handed)
-            .get_mut(&conversation_id)
-            .and_then(|handed| handed.works.take());
+        let (works, stop) = match lock(&self.handed).get_mut(&conversation_id) {
+            Some(handed) => (handed.works.take(), handed.stop.take()),
+            None => (None, None),
+        };
+        if let Some(stop) = stop {
+            stop.went();
+        }
         if let Some(works) = works {
             let _ = works.send(());
         }

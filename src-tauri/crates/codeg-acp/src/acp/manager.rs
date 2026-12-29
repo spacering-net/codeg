@@ -56,7 +56,7 @@ use crate::moves::{copy_moves_for_fork, ForkedSession};
 use crate::native_cutover::to_native;
 use crate::sources::another_agent::{self, Draft};
 use crate::sources::before::{self, Finds};
-use crate::sources::stops::{asks_to_go_on, own_text};
+use crate::sources::stops::{asks_to_go_on, own_text, GivesWay};
 use crate::acp::emit::{emit_with_state, emit_with_state_gated};
 use crate::acp::feedback::FeedbackSubmitOutcome;
 use crate::acp::fork_moves::CameBack;
@@ -155,6 +155,8 @@ type AdmittedLock = Result<tokio::sync::OwnedMutexGuard<()>, crate::acp::types::
 struct PromptGuard {
     lock: Option<tokio::sync::OwnedMutexGuard<()>>,
     cut_off: Option<CutOffMark>,
+    /// The conversation's stop, which is over once the prompt went.
+    stop: Option<GivesWay>,
 }
 
 /// A mark taken off a conversation, and what putting it back needs.
@@ -166,10 +168,11 @@ struct CutOffMark {
 }
 
 impl PromptGuard {
-    fn new(lock: tokio::sync::OwnedMutexGuard<()>) -> Self {
+    fn new(lock: tokio::sync::OwnedMutexGuard<()>, stop: Option<GivesWay>) -> Self {
         Self {
             lock: Some(lock),
             cut_off: None,
+            stop,
         }
     }
 
@@ -203,9 +206,13 @@ impl PromptGuard {
         self.cut_off.as_ref().map(|mark| mark.cut_off.clone())
     }
 
-    /// The prompt is with the connection: the mark stays off.
+    /// The prompt is with the connection: the mark stays off, and what stopped
+    /// the conversation is over.
     fn sent(&mut self) {
         self.cut_off = None;
+        if let Some(stop) = self.stop.take() {
+            stop.went();
+        }
     }
 }
 
@@ -2300,16 +2307,21 @@ impl ConnectionManager {
                 AdmissionDecision::Deny(denial) => return Ok(PromptSendOutcome::Denied(denial)),
             }
         }
+        let mut stop = None;
         let finds = if source.goes_on() {
             Finds::Conversation
         } else {
+            stop = before::stop_of(self, conn_id, None).await;
             before::before_message(self, conn_id, None, None).await?
         };
+        if let Some(stop) = stop.as_ref().filter(|_| finds != Finds::Turn) {
+            stop.goes_out_on(conn_id, &source).await;
+        }
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
         // With an admission: re-checked under the lock, admitted again when
         // an activation it depended on changed meanwhile (plan §7.3 "准入阶段"
         // 3). Without one: the lock, exactly as before.
-        let mut guard = PromptGuard::new(if admission.is_some() {
+        let lock = if admission.is_some() {
             match self
                 .lock_admitted(conn_id, &prompt_lock, &mut admission)
                 .await?
@@ -2319,7 +2331,8 @@ impl ConnectionManager {
             }
         } else {
             prompt_lock.lock_owned().await
-        });
+        };
+        let mut guard = PromptGuard::new(lock, stop);
         let mut extension_frames = Vec::new();
         if let Some(admitted) = admission.as_ref() {
             blocks = admitted.visible.clone();
@@ -3070,7 +3083,12 @@ impl ConnectionManager {
 
         // The source the conversation goes on with comes first, before the
         // lock a change of it takes itself.
-        let finds = if there || source.goes_on() {
+        let looks = !there && !source.goes_on();
+        let stop = match looks {
+            true => before::stop_of(self, conn_id, conversation_id).await,
+            false => None,
+        };
+        let finds = if !looks {
             Finds::Conversation
         } else if rewind.is_some() {
             before::before_rewind(self, conn_id, conversation_id).await?;
@@ -3078,6 +3096,10 @@ impl ConnectionManager {
         } else {
             before::before_message(self, conn_id, conversation_id, folder_id).await?
         };
+        // Before the prompt lock: the work it belongs to has locks of its own.
+        if let Some(stop) = stop.as_ref().filter(|_| finds != Finds::Turn) {
+            stop.goes_out_on(conn_id, &source).await;
+        }
 
         // Acquire the per-connection prompt lock for the entire link-check
         // + DB write + emit + cmd_tx.send sequence. Two concurrent prompts
@@ -3090,7 +3112,7 @@ impl ConnectionManager {
         // 3): an activation that changed while the chain ran voids its result,
         // and the prompt is admitted again before anything below happens.
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
-        let mut prompt_guard = PromptGuard::new(if admission.is_some() {
+        let lock = if admission.is_some() {
             match self
                 .lock_admitted(conn_id, &prompt_lock, &mut admission)
                 .await?
@@ -3114,7 +3136,8 @@ impl ConnectionManager {
             }
         } else {
             prompt_lock.lock_owned().await
-        });
+        };
+        let mut prompt_guard = PromptGuard::new(lock, stop);
         let mut extension_frames = Vec::new();
         if let Some(admitted) = admission.as_ref() {
             blocks = admitted.visible.clone();

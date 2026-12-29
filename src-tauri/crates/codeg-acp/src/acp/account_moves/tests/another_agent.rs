@@ -713,6 +713,7 @@ async fn a_message_an_extension_changed_comes_back_as_it_was_written() {
         draft: Some(draft),
         sent: None,
         works: None,
+        stop: None,
         word: None,
     };
     rig.moves.hand(id, handed);

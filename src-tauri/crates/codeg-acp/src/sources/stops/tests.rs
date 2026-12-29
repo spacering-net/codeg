@@ -21,6 +21,7 @@ use super::testing::{
     TWO,
 };
 use super::{MenuPick, CONTINUATION_MESSAGE, RESET_MESSAGE};
+use crate::acp::prompt_admission::PromptSource;
 use crate::db::service::agent_instance_service::{self, InstancePatch, NewInstance};
 use crate::db::service::agent_setting_service::{self, ProviderBindingColumns};
 use crate::db::service::conversation_source_service::{self, NextSource};
@@ -1210,6 +1211,18 @@ async fn conversations_go_on_with_one_account_one_after_the_other() {
     }
 }
 
+/// The computer's clock was hours ahead, and is put right.
+#[tokio::test]
+async fn a_clock_that_is_set_back_holds_no_conversation_up() {
+    let stage = Stage::new(&[ONE]).await;
+    let one = id(ONE);
+    stage.stops.take_turn_on(&one).await;
+    stage.later(-Duration::hours(8));
+    let soon = std::time::Duration::from_secs(5);
+    let next = tokio::time::timeout(soon, stage.stops.take_turn_on(&one)).await;
+    assert!(next.is_ok(), "it waits for the clock to get there again");
+}
+
 // ── Background work ─────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -1469,6 +1482,72 @@ async fn moving_on_ends_the_turn_with_its_failure_at_once() {
         assert_eq!(live.sent().len(), 1);
     }
     assert!(stage.script().switches.is_empty());
+}
+
+/// The user writes, and the message is refused: the held turn is over, and it
+/// asks or waits on.
+#[tokio::test]
+async fn a_message_that_is_refused_leaves_the_stop() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    let failure = limit(Some(in_hours(2)));
+    let asks = stage.open(ONE).await;
+    let waits = stage.open_as(ONE, true).await;
+    for live in [&asks, &waits] {
+        live.plays([Play::Fails(failure.clone())]);
+        live.say("fix it");
+    }
+    let asked = stage.asks(&asks).await;
+    let waited = stage.waits(&waits).await;
+    for live in [&asks, &waits] {
+        let stop = stage.stops.give_way(live.conversation_id).await;
+        assert_eq!(live.completed().len(), 1, "before the message goes");
+        drop(stop.expect("its stop"));
+        live.ends_with(&failure).await;
+    }
+    assert_eq!(stage.asks(&asks).await.attempt_id, asked.attempt_id);
+    assert_eq!(stage.waits(&waits).await.attempt_id, waited.attempt_id);
+    stage.later(Duration::hours(3));
+    stage.stops.resume_due().await;
+    stage.is_over(&waits).await;
+    let went_on = (waits.conversation_id, id(ONE), RESET_MESSAGE.to_owned());
+    assert_eq!(stage.script().sent, [went_on]);
+}
+
+/// The message went: nothing goes on by itself any more, though its time came
+/// while the message was on its way.
+#[tokio::test]
+async fn a_message_that_went_ends_the_stop() {
+    let mut stage = Stage::new(&[ONE, TWO]).await;
+    let waits = stage.open_as(ONE, true).await;
+    waits.plays([Play::Fails(limit(Some(in_hours(2))))]);
+    waits.say("fix it");
+    stage.waits(&waits).await;
+    let stop = stage.stops.give_way(waits.conversation_id).await;
+    stage.later(Duration::hours(3));
+    stage.stops.resume_due().await;
+    calm().await;
+    assert!(stage.script().sent.is_empty());
+    stop.expect("its stop").went();
+    stage.is_over(&waits).await;
+    calm().await;
+    assert!(stage.script().sent.is_empty());
+    assert!(stage.stops.give_way(waits.conversation_id).await.is_none());
+
+    // The card of another one there listed it.
+    let asks = [stage.open(ONE).await, stage.open(ONE).await];
+    for live in &asks {
+        live.plays([Play::Fails(limit(None))]);
+        live.say("fix it");
+        stage.asks(live).await;
+    }
+    calm().await;
+    stage.told();
+    let stop = stage.stops.give_way(asks[0].conversation_id).await;
+    stop.expect("its stop").went();
+    stage.is_over(&asks[0]).await;
+    calm().await;
+    let told = stage.told();
+    assert!(told.contains(&i64::from(asks[1].conversation_id)), "{told:?}");
 }
 
 #[tokio::test]
@@ -1783,6 +1862,33 @@ async fn a_run_that_is_over_is_not_gone_on_with() {
     stage.is_over(&live).await;
     assert!(stage.script().sent.is_empty());
     assert!(stage.owners.gave_up.lock().unwrap().is_empty());
+}
+
+/// The user writes into a run that waits, in a window of theirs or where it
+/// runs: that is the run's next turn. What it sends itself it knows of.
+#[tokio::test]
+async fn a_run_hears_of_the_users_message() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    for unattended in [true, false] {
+        let live = stage.open_as(ONE, unattended).await;
+        let run_id = stage.automate(&live, None).await;
+        live.plays([Play::Fails(limit(Some(in_hours(2))))]);
+        live.say("fix it");
+        let phase = match unattended {
+            true => StopPhase::Waiting,
+            false => StopPhase::Asking,
+        };
+        let stop = stage.stop_that(&live, |stop| stop.phase == phase).await;
+        let next_at = None;
+        assert_eq!(stop.owner, Some(StopOwner::AutomationRun { run_id, next_at }));
+
+        let stop = stage.stops.give_way(live.conversation_id).await.expect("its stop");
+        stop.goes_out_on("a-window", &PromptSource::automation()).await;
+        assert!(stage.owners.written.lock().unwrap().is_empty());
+        stop.goes_out_on("a-window", &PromptSource::user()).await;
+        let written = std::mem::take(&mut *stage.owners.written.lock().unwrap());
+        assert_eq!(written, [(live.conversation_id, "a-window".to_owned())]);
+    }
 }
 
 /// Its parent went with the last Codeg: it finishes what it was told by itself.

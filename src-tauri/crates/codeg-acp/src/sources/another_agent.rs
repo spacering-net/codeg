@@ -21,7 +21,7 @@ use tokio::sync::oneshot;
 use super::announce_conversation_source;
 use super::before::{not_switched, SourceError};
 use super::picker::Standing;
-use super::stops;
+use super::stops::{self, GivesWay};
 use super::switch::{self, SwitchError, SwitchRequest};
 use crate::acp::account_moves::{source_of, tell_stays, wait_until_open, AccountMoves, Handed};
 use crate::acp::connection::session_host::SessionHost;
@@ -221,6 +221,7 @@ pub(crate) async fn send(
         reservation,
         admitted: None,
         works: Some(works),
+        stop: None,
     };
     // On a task of its own: a client that goes away in the middle of the change
     // leaves none half done.
@@ -254,6 +255,8 @@ struct Sending {
     admitted: Option<(AgentType, PromptAdmission)>,
     /// [`Handed::works`].
     works: Option<oneshot::Sender<()>>,
+    /// The conversation's stop, which is over once the message went.
+    stop: Option<GivesWay>,
 }
 
 impl Sending {
@@ -262,6 +265,11 @@ impl Sending {
         // A failure puts the handle back: the queued message can still be sent.
         if let (Ok(_), Some(reservation)) = (&outcome, self.reservation.as_mut()) {
             reservation.consume();
+        }
+        if matches!(outcome, Ok(PromptSendOutcome::Admitted { .. })) {
+            if let Some(stop) = self.stop.take() {
+                stop.went();
+            }
         }
         outcome
     }
@@ -336,6 +344,8 @@ impl Sending {
         };
         // One that was only just opened for it.
         wait_until_open(&host).await;
+        // The send below sees to it.
+        self.stop = None;
         let draft = Draft {
             admission: self.admitted_for(host.launch().instance.kind()),
             ..self.draft.clone()
@@ -408,8 +418,8 @@ impl Sending {
             if let Some(open) = held {
                 turns.release_deferred(&open.turn);
             }
-        } else {
-            stops::moved_on(self.id).await;
+        } else if self.stop.is_none() {
+            self.stop = stops::give_way(self.id).await;
         }
         host.end_told().await;
         if self.is_busy().await {
@@ -515,6 +525,7 @@ impl Sending {
             draft: Some(draft),
             sent: None,
             works: self.works.take(),
+            stop: self.stop.take(),
             word: None,
         };
         self.moves.hand(self.id, handed);
@@ -523,6 +534,7 @@ impl Sending {
         let (unsent, sent) = match handed {
             Some(handed) => {
                 self.works = handed.works;
+                self.stop = handed.stop;
                 (handed.draft.is_some(), handed.sent)
             }
             None => (true, None),

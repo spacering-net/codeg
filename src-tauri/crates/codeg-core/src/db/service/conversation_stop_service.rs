@@ -148,6 +148,14 @@ pub async fn get<C: ConnectionTrait>(
     Ok(Entity::find_by_id(conversation_id).one(conn).await?)
 }
 
+/// Whether the conversation waits for its source, or asks: its work goes on
+/// later, whatever becomes of the turn that stopped. Not while someone acts on
+/// it.
+pub async fn rests<C: ConnectionTrait>(conn: &C, conversation_id: i32) -> Result<bool, DbError> {
+    let stop = get(conn, conversation_id).await?;
+    Ok(stop.is_some_and(|stop| stop.state != StopState::Taken))
+}
+
 /// Every stop, the oldest first.
 pub async fn list<C: ConnectionTrait>(conn: &C) -> Result<Vec<Model>, DbError> {
     Ok(Entity::find()
