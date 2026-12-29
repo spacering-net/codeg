@@ -2287,11 +2287,8 @@ fn offer_for_on_ask(tools: &mut Value) {
 /// [`render_feedback_result`]). `isError` is always `false` — a declined
 /// question is a valid result, not an error.
 ///
-/// The declined hint does not say the user dismissed anything: the listener
-/// also answers `declined` when no card was ever shown (a second ask while one
-/// is pending, a gone connection, an invalid token). The text keeps its
-/// historical "The user dismissed the question(s)" opening, which the
-/// frontend's text fallback (`parseAskQuestionOutcome`) matches on.
+/// A declined outcome can also mean no card was shown (e.g. another ask
+/// is pending). Keep the text and structured hint neutral in both cases.
 pub fn render_ask_result(outcome: &Value) -> Value {
     const DECLINED_GUIDANCE: &str = "Proceed using your best judgment and reasonable \
                                      defaults. Do not call ask_user_question again to \
@@ -2306,13 +2303,8 @@ pub fn render_ask_result(outcome: &Value) -> Value {
         .cloned()
         .unwrap_or_default();
     let (text, hint) = if declined || answers.is_empty() {
-        (
-            format!(
-                "The user dismissed the question(s) without choosing an answer. \
-                 {DECLINED_GUIDANCE}"
-            ),
-            format!("No answer was chosen for the question(s). {DECLINED_GUIDANCE}"),
-        )
+        let instruction = format!("No answer was chosen for the question(s). {DECLINED_GUIDANCE}");
+        (instruction.clone(), instruction)
     } else {
         let mut s = String::from("The user answered your question(s):\n");
         for (i, a) in answers.iter().enumerate() {
@@ -2381,16 +2373,27 @@ fn optional_string(arguments: &Value, field: &str) -> Option<String> {
 /// can reach the DB, without touching how already-stored schedules are read.
 const CRON_FIELDS: usize = 5;
 
-/// Validate `create_automation` arguments into a [`NewAutomationSpec`]. Length
-/// caps are applied here (truncating, never rejecting) so an over-long
-/// generation still produces the automation the user asked for. Cron *syntax*
-/// is NOT parsed here — the main process owns the one authoritative evaluator,
-/// and its error comes back as a soft outcome the LLM can correct; only the
-/// field count is checked, because that is the one shape that would be accepted
-/// and then mean something other than what was asked (see [`CRON_FIELDS`]).
+/// Reject oversized briefings before saving a task with missing instructions.
+fn authoring_text(
+    arguments: &Value,
+    field: &str,
+    tool: &str,
+    limit: usize,
+) -> Result<String, String> {
+    let value = required_string(arguments, field, tool)?;
+    if value.chars().count() > limit {
+        return Err(format!(
+            "{tool} `{field}` must be at most {limit} characters. Nothing was saved: shorten it \
+             and call again."
+        ));
+    }
+    Ok(value)
+}
+
+/// Check cron field count here. The main process validates the syntax.
 fn parse_automation_spec(arguments: &Value) -> Result<NewAutomationSpec, String> {
-    let name = required_string(arguments, "name", "create_automation")?;
-    let prompt = required_string(arguments, "prompt", "create_automation")?;
+    let name = authoring_text(arguments, "name", "create_automation", MAX_TITLE_CHARS)?;
+    let prompt = authoring_text(arguments, "prompt", "create_automation", MAX_PROMPT_CHARS)?;
     let action = match optional_string(arguments, "action").as_deref() {
         None | Some("launch_session") => AutomationAction::LaunchSession,
         Some("enqueue_task") => AutomationAction::EnqueueTask,
@@ -2412,8 +2415,8 @@ fn parse_automation_spec(arguments: &Value) -> Result<NewAutomationSpec, String>
         }
     }
     Ok(NewAutomationSpec {
-        name: truncate_chars(&name, MAX_TITLE_CHARS),
-        prompt: truncate_chars(&prompt, MAX_PROMPT_CHARS),
+        name,
+        prompt,
         cron,
         timezone: optional_string(arguments, "timezone"),
         action,
@@ -2430,11 +2433,11 @@ fn parse_automation_spec(arguments: &Value) -> Result<NewAutomationSpec, String>
 
 /// Validate `create_work_task` arguments into a [`NewWorkTaskSpec`].
 fn parse_work_task_spec(arguments: &Value) -> Result<NewWorkTaskSpec, String> {
-    let title = required_string(arguments, "title", "create_work_task")?;
-    let prompt = required_string(arguments, "prompt", "create_work_task")?;
+    let title = authoring_text(arguments, "title", "create_work_task", MAX_TITLE_CHARS)?;
+    let prompt = authoring_text(arguments, "prompt", "create_work_task", MAX_PROMPT_CHARS)?;
     Ok(NewWorkTaskSpec {
-        title: truncate_chars(&title, MAX_TITLE_CHARS),
-        prompt: truncate_chars(&prompt, MAX_PROMPT_CHARS),
+        title,
+        prompt,
         agent_type: optional_string(arguments, "agent_type"),
         folder_path: optional_string(arguments, "folder_path"),
         attachments: parse_attachment_paths(arguments)?,
@@ -2469,11 +2472,6 @@ fn parse_attachment_paths(arguments: &Value) -> Result<Vec<String>, String> {
         ));
     }
     Ok(paths)
-}
-
-/// Character-safe truncation shared by both spec parsers.
-fn truncate_chars(s: &str, cap: usize) -> String {
-    codeg_protocol::acp::chat_authoring::truncate_chars(s, cap)
 }
 
 /// Extract the `session_id` integer from the `get_session_info` arguments,
@@ -4142,6 +4140,11 @@ fn computer_text(arguments: &Value, tool: &str, key: &str) -> Result<String, Str
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{tool} requires `{key}`, a string"))?;
     if text.chars().count() > MAX_ACTION_TEXT_CHARS {
+        if tool == "computer_set_value" {
+            return Err(format!(
+                "{tool}: the full replacement value must fit within {MAX_ACTION_TEXT_CHARS} characters"
+            ));
+        }
         return Err(format!(
             "{tool}: `{key}` may be at most {MAX_ACTION_TEXT_CHARS} characters; send it in pieces"
         ));
@@ -5889,7 +5892,7 @@ mod tests {
             "description must forbid a follow-up confirm call, got {desc}"
         );
         assert!(
-            desc.contains("execute") || desc.contains("proceed"),
+            desc.contains("proceed once answered"),
             "description must tell the model to act after an answer, got {desc}"
         );
     }
@@ -5906,6 +5909,24 @@ mod tests {
                 ]
             }]
         })
+    }
+
+    #[test]
+    fn question_fields_are_bounded_and_labels_unique_after_trimming() {
+        for path in [
+            "/questions/0/question",
+            "/questions/0/options/0/label",
+            "/questions/0/options/0/description",
+        ] {
+            let mut args = ask_args();
+            *args.pointer_mut(path).unwrap() = json!(format!(" {} ", "界".repeat(4096)));
+            parse_questions(&args).unwrap();
+            *args.pointer_mut(path).unwrap() = json!("界".repeat(4097));
+            assert!(parse_questions(&args).is_err(), "{path}");
+        }
+        let mut args = ask_args();
+        args["questions"][0]["options"][1]["label"] = json!(" Incremental ");
+        assert!(parse_questions(&args).is_err());
     }
 
     #[tokio::test]
@@ -5968,7 +5989,7 @@ mod tests {
         let rendered = render_ask_result(&json!({ "declined": true, "answers": [] }));
         assert_eq!(rendered["isError"], false);
         let text = rendered["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("dismissed"));
+        assert!(text.starts_with("No answer was chosen"));
     }
 
     /// Issue #861: after the user answers (or dismisses), the result itself
@@ -6039,9 +6060,7 @@ mod tests {
             "开始执行 (Recommended)"
         );
 
-        // The listener also answers `declined` when no card was shown, so the
-        // hint must not claim the user dismissed it. The text keeps the
-        // "dismissed the question" phrase the frontend's text fallback needs.
+        // A card may never have been shown. Both formats must stay neutral.
         let declined = render_ask_result(&json!({ "declined": true, "answers": [] }));
         let hint = declined["structuredContent"]["hint"].as_str().unwrap();
         assert!(
@@ -6054,15 +6073,7 @@ mod tests {
             "declined hint must forbid the confirm re-ask, got {hint}"
         );
         let text = declined["content"][0]["text"].as_str().unwrap();
-        assert!(
-            text.starts_with("The user dismissed the question(s)"),
-            "got {text}"
-        );
-        let guidance = hint.trim_start_matches("No answer was chosen for the question(s). ");
-        assert!(
-            text.ends_with(guidance),
-            "text and hint must carry the same guidance, got {text}"
-        );
+        assert_eq!(text, hint);
         assert_eq!(declined["structuredContent"]["declined"], true);
         assert_eq!(declined["structuredContent"]["answers"], json!([]));
     }
@@ -6551,22 +6562,56 @@ mod tests {
     }
 
     #[test]
-    fn parse_specs_truncate_over_long_input() {
-        let long_title = "x".repeat(MAX_TITLE_CHARS + 50);
-        let long_prompt = "y".repeat(MAX_PROMPT_CHARS + 50);
-        let spec = parse_automation_spec(&json!({
-            "name": long_title, "prompt": long_prompt
-        }))
-        .unwrap();
-        assert_eq!(spec.name.chars().count(), MAX_TITLE_CHARS);
-        assert_eq!(spec.prompt.chars().count(), MAX_PROMPT_CHARS);
+    fn authoring_rejects_oversized_input_without_losing_the_end_of_a_prompt() {
+        let title = "名".repeat(MAX_TITLE_CHARS);
+        let prompt = "文".repeat(MAX_PROMPT_CHARS);
+        let automation = parse_automation_spec(&json!({"name": title, "prompt": prompt})).unwrap();
+        let task = parse_work_task_spec(&json!({"title": title, "prompt": prompt})).unwrap();
+        assert_eq!(automation.prompt, prompt);
+        assert_eq!(task.prompt, prompt);
+        assert!(task.agent_type.is_none() && task.folder_path.is_none());
 
-        let spec = parse_work_task_spec(&json!({
-            "title": "t", "prompt": "p", "agent_type": "codex"
-        }))
-        .unwrap();
-        assert_eq!(spec.agent_type.as_deref(), Some("codex"));
-        assert!(spec.folder_path.is_none());
+        let long_prompt = format!("{prompt}!");
+        let long_title = format!("{title}!");
+        let automation = |name: &str, prompt: &str| {
+            parse_automation_spec(&json!({"name": name, "prompt": prompt})).unwrap_err()
+        };
+        let task = |title: &str, prompt: &str| {
+            parse_work_task_spec(&json!({"title": title, "prompt": prompt})).unwrap_err()
+        };
+        for (error, field, limit) in [
+            (
+                automation(&title, &long_prompt),
+                "`prompt`",
+                MAX_PROMPT_CHARS,
+            ),
+            (task(&title, &long_prompt), "`prompt`", MAX_PROMPT_CHARS),
+            (automation(&long_title, &prompt), "`name`", MAX_TITLE_CHARS),
+            (task(&long_title, &prompt), "`title`", MAX_TITLE_CHARS),
+        ] {
+            assert!(error.contains(field), "{error}");
+            assert!(error.contains(&limit.to_string()), "{error}");
+        }
+    }
+
+    /// The limits a caller reads in the schema are the ones the parsers hold
+    /// it to.
+    #[test]
+    fn authoring_schema_limits_match_the_parsers() {
+        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        for (tool, field, limit) in [
+            ("create_automation", "name", MAX_TITLE_CHARS),
+            ("create_automation", "prompt", MAX_PROMPT_CHARS),
+            ("create_work_task", "title", MAX_TITLE_CHARS),
+            ("create_work_task", "prompt", MAX_PROMPT_CHARS),
+        ] {
+            let schema = tools.iter().find(|t| t["name"] == tool).unwrap();
+            assert_eq!(
+                schema["inputSchema"]["properties"][field]["maxLength"],
+                json!(limit),
+                "{tool}.{field}"
+            );
+        }
     }
 
     #[test]
@@ -8105,6 +8150,11 @@ mod tests {
             computer_clipboard_op("computer_clipboard_write", &json!({ "text": "hi" })),
             Ok(ClipboardOp::Write { text: "hi".into() })
         );
+        computer_clipboard_op(
+            "computer_clipboard_write",
+            &json!({ "text": "界".repeat(100_000) }),
+        )
+        .unwrap();
         for (tool, bad, says) in [
             (
                 "computer_clipboard_read",
@@ -8245,18 +8295,33 @@ mod tests {
     /// Every tool here together has to stay well inside it, with room for what
     /// `tools/list` adds at runtime (the assistant roster, `submit_result`).
     /// Over the cap: say less in the descriptions, don't raise it.
-    #[test]
-    fn the_tool_list_fits_antigravitys_eager_budget() {
+    #[tokio::test]
+    async fn the_tool_list_fits_antigravitys_eager_budget() {
         const CAP_BYTES: usize = 56_000;
-        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
-        let total: usize = tools
-            .iter()
-            .map(|t| serde_json::to_string(t).unwrap().len())
-            .sum();
-        assert!(
-            total <= CAP_BYTES,
-            "the codeg-mcp tool list is {total} bytes, over {CAP_BYTES}"
-        );
+        let features = CompanionFeatures::parse(Some(concat!(
+            "delegation,feedback,ask,sessions,automations,taskboard,tasks,personal_agent,",
+            "browser,browser_eval,computer,computer_launch,computer_clipboard"
+        )));
+        // The disconnected test companion offers bot arguments without a live roster.
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let result = unwrap_respond(dispatch_with_features(features, line).await)
+            .result
+            .unwrap();
+        let listed = result["tools"].as_array().unwrap();
+        let embedded: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        assert_eq!(listed.len(), embedded.len());
+        for (name, key) in [("delegate_to_agent", "bot"), ("ask_user_question", "for")] {
+            let tool = listed.iter().find(|t| t["name"] == name).unwrap();
+            assert!(tool["inputSchema"]["properties"][key].is_object());
+        }
+        for (source, tools) in [("embedded", &embedded), ("tools/list", listed)] {
+            let total: usize = tools
+                .iter()
+                .map(|t| serde_json::to_vec(t).unwrap().len())
+                .sum();
+            eprintln!("{source}: {} tools, {total} bytes", tools.len());
+            assert!(total <= CAP_BYTES, "{source}: {total} bytes, over {CAP_BYTES}");
+        }
     }
 
     /// Every `enum` in the embedded tool schema must hold non-empty strings so
@@ -8462,6 +8527,52 @@ mod tests {
         ] {
             let e = computer_act_request("computer_invoke_menu", &bad).unwrap_err();
             assert!(e.contains(says), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn computer_text_limits_preserve_typing_and_replacement_semantics() {
+        use codeg_protocol::computer::types::MAX_ACTION_TEXT_CHARS;
+        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        let set = tools.iter().find(|t| t["name"] == "computer_set_value").unwrap();
+        assert_eq!(
+            set["inputSchema"]["properties"]["value"]["maxLength"],
+            MAX_ACTION_TEXT_CHARS
+        );
+        assert_eq!(MAX_ACTION_TEXT_CHARS, 10_000);
+        for (tool, key) in [("computer_set_value", "value"), ("computer_type", "text")] {
+            let mut args = json!({ "targetId": "w1", "ref": 3, "generation": "1.1" });
+            args[key] = json!("");
+            assert_eq!(
+                computer_act_request(tool, &args).is_ok(),
+                tool == "computer_set_value"
+            );
+            args[key] = json!("界".repeat(10_000));
+            computer_act_request(tool, &args).unwrap();
+            args[key] = json!("界".repeat(10_001));
+            let error = computer_act_request(tool, &args).unwrap_err();
+            assert!(error.contains(key) && error.contains("10000"), "{error}");
+            assert_eq!(error.contains("pieces"), tool == "computer_type");
+            assert_eq!(
+                error.contains("full replacement"),
+                tool == "computer_set_value"
+            );
+        }
+    }
+
+    #[test]
+    fn scroll_generation_is_required_only_for_a_target() {
+        for (key, target) in [("ref", json!(2)), ("coordinate", json!([10, 20]))] {
+            let mut args = json!({ "targetId": "w1", "direction": "down" });
+            computer_act_request("computer_scroll", &args).unwrap();
+            args[key] = target;
+            let error = computer_act_request("computer_scroll", &args).unwrap_err();
+            assert!(error.contains("generation"));
+            args["generation"] = json!("1.1");
+            computer_act_request("computer_scroll", &args).unwrap();
+            args["ref"] = json!(2);
+            args["coordinate"] = json!([10, 20]);
+            assert!(computer_act_request("computer_scroll", &args).is_err());
         }
     }
 

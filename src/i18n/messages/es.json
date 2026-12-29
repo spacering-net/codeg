@@ -4455,7 +4455,7 @@
         "title": "Pregunta",
         "answeredLabel": "Pregunta y respuesta:",
         "awaiting": "Esperando tu respuesta…",
-        "declined": "Descartaste esto: el agente usó su propio criterio.",
+        "declined": "No se eligió ninguna respuesta: el agente usó su propio criterio.",
         "noSelection": "Sin selección"
       },
       "configStale": {

@@ -4455,7 +4455,7 @@
         "title": "Frage",
         "answeredLabel": "Frage & Antwort:",
         "awaiting": "Warten auf deine Antwort…",
-        "declined": "Du hast dies verworfen – der Agent hat nach eigenem Ermessen entschieden.",
+        "declined": "Es wurde keine Antwort ausgewählt – der Agent hat nach eigenem Ermessen entschieden.",
         "noSelection": "Keine Auswahl"
       },
       "configStale": {
