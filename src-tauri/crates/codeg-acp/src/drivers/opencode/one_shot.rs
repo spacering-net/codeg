@@ -5,10 +5,10 @@
 //! keeps nothing. Its answer is the turn's one message.
 //!
 //! OpenCode answers it for the folder of its global configuration, so the model
-//! can't be one that only a project's configuration has. A server that has just
-//! started may say that it has no model, or not that one, though it has: both
-//! are asked again for a few seconds before they are believed. It can't be
-//! stopped: what is stopped is waiting for it.
+//! can't be one that only a project's configuration has. That folder's plugins
+//! may still be loading, though those of the folder the model was chosen in are
+//! there: until then it has no model, or not that one, and is asked again. It
+//! can't be stopped: what is stopped is waiting for it.
 //!
 //! [`OpenSession::one_shot`]: crate::driver::OpenSession::one_shot
 
@@ -18,11 +18,12 @@ use tokio::time::Instant;
 
 use super::client::{ApiError, ApiResult, ErrorTag, OpenCodeApi};
 use super::types::ModelRef;
+use super::PLUGINS_WAIT;
 use crate::driver::OneShot;
 
-/// How long a server isn't believed that it has no such model, and the pause
-/// before it is asked again.
-const STARTING: Duration = Duration::from_secs(5);
+/// How long a server isn't believed that it has no such model, which it offered a
+/// moment ago, and the pause before it is asked again.
+const STARTING: Duration = PLUGINS_WAIT;
 const PAUSE: Duration = Duration::from_millis(200);
 
 /// What `model`, or the default one, answers to `prompt`.
@@ -87,11 +88,14 @@ mod tests {
     async fn a_server_that_has_just_started_is_asked_again_for_its_models() {
         let api = ScriptedApi::new();
         api.fail("generate_text", refusal(503, "ServiceUnavailableError"));
-        api.fail("generate_text", refusal(404, "ModelNotFoundError"));
+        // Some 20 s, as a busy computer takes.
+        for _ in 0..100 {
+            api.fail("generate_text", refusal(404, "ModelNotFoundError"));
+        }
         api.answer("generate_text", json!("A title"));
         let text = write(&api, &title(), "hello", None).await;
         assert_eq!(text.as_deref(), Ok("A title"));
-        assert_eq!(api.names().len(), 3);
+        assert_eq!(api.names().len(), 102);
     }
 
     #[tokio::test(start_paused = true)]
