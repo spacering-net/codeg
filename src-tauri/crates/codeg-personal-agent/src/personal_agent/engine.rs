@@ -5489,7 +5489,8 @@ impl PersonalAgentEngine {
     /// as having given way and its events ride behind the message. A
     /// compaction is never cut into. A turn carrying their earlier message
     /// takes this one in while it runs, when the agent folds steered input
-    /// into the turn in flight; otherwise the message waits its turn.
+    /// into the turn in flight; otherwise — and while that turn waits for a
+    /// usage limit to reset — the message waits its turn.
     async fn give_way_to(&self, row: TimelineRow, blocks: &[PromptInputBlock]) -> TimelineRow {
         // The turn chosen, and — read while it is still the engine's turn —
         // which of its connection's turns it is: what a steer is aimed at,
@@ -5549,6 +5550,11 @@ impl PersonalAgentEngine {
         let Some(turns_completed) = running else {
             return row;
         };
+        // Nobody reads what is folded into a turn that waits: the message
+        // goes out after it, and gets an answer of its own.
+        if waits_at_limit(&conn_id) {
+            return row;
+        }
         // Claimed for the turn BEFORE it is handed over: should the turn end
         // while the hand-over is under way, its settlement finds the row
         // among its own (answered with it), and no pump finds it queued and
@@ -6698,6 +6704,13 @@ pub fn change_payload(bot_id: i32, change: &PersonalAgentChange) -> serde_json::
         map.insert("bot_id".into(), bot_id.into());
     }
     v
+}
+
+/// Whether the turn in flight on `conn_id` waits for a usage limit to reset:
+/// the agent does nothing until then, and takes nothing in.
+pub(super) fn waits_at_limit(conn_id: &str) -> bool {
+    codeg_acp::driver::shell::shell_of(conn_id)
+        .is_some_and(|shell| shell.turn_status().waiting_on_limit())
 }
 
 /// A fingerprint of a text.

@@ -35,7 +35,7 @@ use std::time::Duration;
 use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
 
 use super::dispatch::{RoundOf, NO_TURN};
-use super::engine::{enum_str, PersonalAgentEngine};
+use super::engine::{enum_str, waits_at_limit, PersonalAgentEngine};
 use super::ledger::{self, FollowupDelivery, OpOutcome, SendTarget};
 use crate::acp::error::AcpError;
 use crate::acp::feedback::{FeedbackStatus, FeedbackSubmitOutcome, MAX_FEEDBACK_CHARS};
@@ -403,13 +403,15 @@ impl PersonalAgentEngine {
         };
 
         // Into the running turn, where the agent takes what is folded in and
-        // answers it.
+        // answers it — not while the turn waits for a usage limit to reset.
         let native = state
             .read()
             .await
             .native_steering
             .is_some_and(crate::acp::feedback::NativeSteering::confirms_on_send);
-        let steer = native && text.trim().chars().count() <= MAX_FEEDBACK_CHARS;
+        let steer = native
+            && !waits_at_limit(&conn_id)
+            && text.trim().chars().count() <= MAX_FEEDBACK_CHARS;
         // The steer's admission handle when it was rerouted: the next turn
         // below supersedes it (plan §7.3).
         let mut rerouted_handle = None;

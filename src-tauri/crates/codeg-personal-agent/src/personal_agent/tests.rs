@@ -27054,6 +27054,10 @@ fn an_id_is_read_with_its_own_mark_only() {
 #[path = "tests_guide.rs"]
 mod guide_tests;
 
+/// A turn that waits for a usage limit to reset.
+#[path = "tests_limit.rs"]
+mod limit_tests;
+
 /// The state of the brain's own permission request `id`.
 async fn own_request_state(engine: &PersonalAgentEngine, id: &str) -> String {
     let row = svc::row_by_ref(&engine.db.conn, engine.bot().await, TimelineKind::Permission, id)

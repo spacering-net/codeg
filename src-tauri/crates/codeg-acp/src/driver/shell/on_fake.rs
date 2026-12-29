@@ -107,6 +107,13 @@ impl HostedOnFake {
         }
     }
 
+    /// Have its shell found by the connection's id, as a real connection's
+    /// is ([`super::shell_of`]). The ids are the whole process's: one no
+    /// other test uses.
+    pub fn register(&self) {
+        self.shell.register();
+    }
+
     /// The turn of the prompt sent last, once the agent has it.
     pub async fn turn(&self) -> TurnRef {
         let prompts = || -> Vec<TurnRef> {

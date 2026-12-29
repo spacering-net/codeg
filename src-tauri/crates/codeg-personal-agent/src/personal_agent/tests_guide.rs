@@ -13,7 +13,7 @@ use crate::personal_agent::ledger::{self, FollowupDelivery, SendTarget};
 /// follow-up (its prompt under its operation's id), confirmed, its turn
 /// running. Its id, the connection's channel and state, and the round's
 /// operation.
-async fn running_round(
+pub(super) async fn running_round(
     engine: &Arc<PersonalAgentEngine>,
     tmp: &tempfile::TempDir,
     conn: &str,
@@ -40,7 +40,9 @@ async fn running_round(
 }
 
 /// The turn count the engine's stop was aimed at.
-async fn cancel_aimed_at(rx: &mut tokio::sync::mpsc::Receiver<ConnectionCommand>) -> u64 {
+pub(super) async fn cancel_aimed_at(
+    rx: &mut tokio::sync::mpsc::Receiver<ConnectionCommand>,
+) -> u64 {
     for _ in 0..300 {
         match rx.try_recv() {
             Ok(ConnectionCommand::CancelTurn { expect_turns_completed }) => return expect_turns_completed,
@@ -54,7 +56,7 @@ async fn cancel_aimed_at(rx: &mut tokio::sync::mpsc::Receiver<ConnectionCommand>
 
 /// `dispatch_followup` on its own task, as the brain's call is: it waits for
 /// the turn it stops.
-fn spawn_followup(
+pub(super) fn spawn_followup(
     engine: &Arc<PersonalAgentEngine>,
     id: i32,
     message: &str,
