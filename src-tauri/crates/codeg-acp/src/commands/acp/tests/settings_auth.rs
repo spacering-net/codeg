@@ -1,6 +1,7 @@
 //! Tests of the `settings_auth` area.
 
 use super::*;
+use crate::db::service::agent_instance_service::{self, NewInstance};
 use crate::sources::mask::mask;
 
 #[tokio::test]
@@ -94,6 +95,34 @@ async fn cursor_probe_env_materializes_key_and_scrubs_base_url() {
     for env in [&env, &cleared, &none] {
         assert_eq!(env.get("GROK_BUILD_API_KEY").map(String::as_str), Some(""));
     }
+}
+
+/// The key is the source's, not the settings': without it the list would be
+/// that of whoever `cursor-agent login` was for.
+#[tokio::test]
+async fn cursor_s_models_are_read_with_the_key_a_session_runs_on() {
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    let dir = tempfile::tempdir().unwrap();
+    let defaults = [agent_setting_service::AgentDefaultInput {
+        agent_type: AgentType::Cursor,
+        registry_id: AgentType::Cursor.as_wire().into_owned(),
+        default_sort_order: 0,
+    }];
+    agent_setting_service::ensure_defaults(&db.conn, &defaults)
+        .await
+        .expect("defaults");
+    let none = cursor_session_env(&db, dir.path()).await.unwrap_err();
+    assert!(none.to_string().contains("has no connection yet"), "{none}");
+
+    let key = BTreeMap::from([("CURSOR_API_KEY".to_string(), "key-test-1".to_string())]);
+    let new = NewInstance::key(AgentType::Cursor, "key", key);
+    agent_instance_service::create(&db.conn, new).await.expect("a source");
+    let env = cursor_session_env(&db, dir.path()).await.expect("its environment");
+    assert_eq!(env["CURSOR_API_KEY"], "key-test-1");
+    assert_eq!(env["GROK_BUILD_API_KEY"], "");
+    // The settings say something else.
+    let env = cursor_probe_env(&db, None).await;
+    assert_eq!(env["CURSOR_API_KEY"], "");
 }
 
 #[test]

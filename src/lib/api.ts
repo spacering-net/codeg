@@ -1189,11 +1189,10 @@ export async function acpCursorAuthStatus(
   return getTransport().call("acp_cursor_auth_status", { apiKey })
 }
 
-/** List models via `cursor-agent models` for the Cursor model picker. */
-export async function acpCursorListModels(
-  apiKey?: string
-): Promise<CursorModelsResult> {
-  return getTransport().call("acp_cursor_list_models", { apiKey })
+/** The models of what a new Cursor session would run on, by `cursor-agent
+ *  models`. */
+export async function acpCursorListModels(): Promise<CursorModelsResult> {
+  return getTransport().call("acp_cursor_list_models")
 }
 
 /**

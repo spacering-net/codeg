@@ -1,7 +1,11 @@
 //! Sign-in and auth status for the settings page: Antigravity, Cursor, Qoder.
 
 use super::*;
+use crate::acp::connection::CURSOR_GROK_API_KEY_ENV;
+use crate::agents::resolver::LaunchCommand;
 use crate::sources::mask::unmask;
+use crate::usage_limits::ownership::EffectiveEnv;
+use crate::usage_limits::sources::cursor;
 
 /// The environment a real Antigravity launch would compose from the STORED row.
 ///
@@ -265,8 +269,8 @@ pub(super) fn resolve_cursor_binary() -> Option<PathBuf> {
 }
 
 /// The Cursor agent's effective probe env: the saved env (env_json) with the
-/// settings form's live API key applied on top, so `status` / `models` test
-/// exactly the credential on screen rather than a stale saved value.
+/// settings form's live API key applied on top, so `status` tests exactly the
+/// credential on screen rather than a stale saved value.
 ///
 /// `api_key` is the form value — `Some(key)` in API-key mode (the saved one's
 /// mask for the saved one), `Some("")` in subscription mode to force (and
@@ -296,8 +300,7 @@ pub(super) async fn cursor_probe_env(db: &AppDatabase, api_key: Option<&str>) ->
     // cursor-agent reads this ahead of `CURSOR_API_KEY` (see
     // `apply_cursor_env_policy`); unless the agent's own env sets it, an
     // inherited one is removed.
-    env.entry(crate::acp::connection::CURSOR_GROK_API_KEY_ENV.to_string())
-        .or_default();
+    env.entry(CURSOR_GROK_API_KEY_ENV.to_string()).or_default();
     // Scrub any stale base URL (legacy env_json row or inherited dev-shell
     // export): empty ⇒ removed by run_cursor_probe.
     env.insert("CURSOR_API_BASE_URL".to_string(), String::new());
@@ -460,12 +463,36 @@ pub async fn acp_cursor_auth_status_core(
     }
 }
 
+/// The environment a new Cursor session would start with, on the source it
+/// would run on.
+pub(super) async fn cursor_session_env(
+    db: &AppDatabase,
+    data_dir: &Path,
+) -> Result<BTreeMap<String, String>, AcpError> {
+    let source = probed_instance(db, data_dir, AgentType::Cursor, None, None, true).await?;
+    let command = LaunchCommand::default();
+    let launch = resolve_launch_for_instance(db, &source, command, None, data_dir, true).await?;
+    let mut env = launch_env_map(&launch);
+    // The credential policy of a start (`acp::dialect::cursor`).
+    let started = EffectiveEnv::new(env.clone());
+    for name in ["CURSOR_API_KEY", "CURSOR_API_BASE_URL", CURSOR_GROK_API_KEY_ENV] {
+        let value = cursor::launch_value(&started, name).unwrap_or_default();
+        env.insert(name.to_string(), value.to_string());
+    }
+    Ok(env)
+}
+
+/// The models of the account or the key a new session would run on.
+#[codeg_macros::boxed_async]
 pub async fn acp_cursor_list_models_core(
     db: &AppDatabase,
-    api_key: Option<String>,
+    data_dir: &Path,
 ) -> crate::acp::types::CursorModelsResult {
-    let extra_env = cursor_probe_env(db, api_key.as_deref()).await;
-    match run_cursor_probe(&["models"], 30, &extra_env).await {
+    let listed = match cursor_session_env(db, data_dir).await {
+        Ok(env) => run_cursor_probe(&["models"], 30, &env).await,
+        Err(err) => Err(err.to_string()),
+    };
+    match listed {
         Ok(stdout) => {
             let (models, default_model) = parse_cursor_models(&stdout);
             crate::acp::types::CursorModelsResult {
@@ -578,9 +605,14 @@ pub async fn acp_qoder_auth_status(
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn acp_cursor_list_models(
     db: State<'_, AppDatabase>,
-    api_key: Option<String>,
+    app: tauri::AppHandle,
 ) -> Result<crate::acp::types::CursorModelsResult, AcpError> {
-    Ok(acp_cursor_list_models_core(&db, api_key).await)
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map(|p| crate::paths::resolve_effective_data_dir(&p))
+        .unwrap_or_else(|_| PathBuf::from("."));
+    Ok(acp_cursor_list_models_core(&db, &data_dir).await)
 }
 
 /// Start a browser-free Antigravity sign-in for a machine with no desktop.
