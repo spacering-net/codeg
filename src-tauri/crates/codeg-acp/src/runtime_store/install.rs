@@ -246,6 +246,8 @@ pub enum HeldBackReason {
     OutsideRange,
     /// Its first start failed before, or installing it did.
     FailedBefore,
+    /// The user asked for the version in place by its number.
+    AskedFor,
     /// Another version became active (an activation, a rollback) while it
     /// downloaded; nothing was committed.
     ActiveChanged,
@@ -260,6 +262,7 @@ impl std::fmt::Display for HeldBackReason {
             HeldBackReason::Broken => "marked broken",
             HeldBackReason::OutsideRange => "outside the auto-upgrade range",
             HeldBackReason::FailedBefore => "it failed or was left before",
+            HeldBackReason::AskedFor => "the version in place was asked for",
             HeldBackReason::ActiveChanged => "another version became active meanwhile",
             HeldBackReason::Removed => "it was removed meanwhile",
         })
@@ -288,11 +291,19 @@ pub(crate) struct UpgradeFacts<'a> {
     pub now: DateTime<Utc>,
     /// Versions that failed before.
     pub failed: &'a [String],
+    /// The version the user asked for by its number.
+    pub asked_for: Option<&'a str>,
 }
 
-/// §4's policy: never a first install or a downgrade; a newer release only
-/// when not broken, not failed before, inside the range, and out for 24 h
-/// (since its publication, else since Codeg first saw it).
+/// Whether version `a` is newer than `b`; never when one isn't a version.
+fn is_newer(a: &str, b: &str) -> bool {
+    matches!((Version::parse(a), Version::parse(b)), (Some(a), Some(b)) if a > b)
+}
+
+/// §4's policy: never a first install or a downgrade, never away from a
+/// version the user asked for; a newer release only when not broken, not
+/// failed before, inside the range, and out for 24 h (since its publication,
+/// else since Codeg first saw it).
 pub(crate) fn decide_upgrade(
     cli: Cli,
     facts: &UpgradeFacts<'_>,
@@ -301,11 +312,7 @@ pub(crate) fn decide_upgrade(
     let Some(current) = facts.current else {
         return UpgradeDecision::NotInstalled;
     };
-    let newer = match (Version::parse(facts.latest), Version::parse(current)) {
-        (Some(latest), Some(current)) => latest > current,
-        _ => false,
-    };
-    if !newer {
+    if !is_newer(facts.latest, current) {
         return UpgradeDecision::UpToDate {
             version: current.to_owned(),
         };
@@ -315,6 +322,9 @@ pub(crate) fn decide_upgrade(
         version: latest.clone(),
         reason,
     };
+    if facts.asked_for == Some(current) {
+        return held_back(HeldBackReason::AskedFor);
+    }
     if compat.is_broken(cli, &latest) {
         return held_back(HeldBackReason::Broken);
     }
@@ -382,9 +392,10 @@ impl RuntimeStore {
     /// version) and makes it active. A version already installed is only
     /// activated. On failure nothing changes but the kept log.
     ///
-    /// Asking for a version older than the active one is going back: the one
-    /// left is held back from auto-upgrade, which would undo it. The release
-    /// after it is taken again.
+    /// A version asked for by its number stays: auto-upgrade leaves it until
+    /// the recommended (tested) or the newest one is installed. Asking for one
+    /// older than the active one is going back: auto-upgrade doesn't offer the
+    /// one left again.
     pub async fn install(
         &self,
         cli: Cli,
@@ -395,19 +406,18 @@ impl RuntimeStore {
         let installed = self
             .install_logged(cli, version, ctx, &Activation::Always)
             .await?;
-        let left = before.filter(|before| {
-            let versions = (Version::parse(before), Version::parse(&installed.version));
-            version.is_some() && matches!(versions, (Some(left), Some(now)) if left > now)
-        });
-        if let Some(left) = left {
-            if let Err(err) = self.record_failed(cli, &left) {
-                tracing::warn!(
-                    target: "codeg_lib::runtime_store::install",
-                    cli = cli.name(),
-                    version = left.as_str(),
-                    "the version left isn't held back: {err}"
-                );
-            }
+        let chosen = installed.version.as_str();
+        let left = before.filter(|before| version.is_some() && is_newer(before, chosen));
+        let stays = version.is_some()
+            && ctx.compat.tested_version(cli).as_deref() != Some(chosen)
+            && self.newest_seen(cli).as_deref() != Some(chosen);
+        if let Err(err) = self.record_choice(cli, left.as_deref(), stays.then_some(chosen)) {
+            tracing::warn!(
+                target: "codeg_lib::runtime_store::install",
+                cli = cli.name(),
+                version = chosen,
+                "auto-upgrade isn't told which version was asked for: {err}"
+            );
         }
         Ok(installed)
     }
@@ -471,7 +481,9 @@ impl RuntimeStore {
     }
 
     /// Whether Codeg's copy should move to the vendor's newest release
-    /// (§4 policy, see [`UpgradeDecision`]). Reads the vendor's channel
+    /// (§4 policy, see [`UpgradeDecision`]). While that one can't be taken,
+    /// the manifest's tested version is weighed by the same rules: the vendors
+    /// release faster than versions are tested. Reads the vendor's channel
     /// through `fetch`; never installs.
     pub async fn check_auto_upgrade(
         &self,
@@ -484,16 +496,49 @@ impl RuntimeStore {
             return Ok(UpgradeDecision::NotInstalled);
         };
         let latest = latest_release(cli, fetch, channel).await?;
+        let decision = self.weigh(cli, &current, &latest, compat)?;
+        if !matches!(
+            decision,
+            UpgradeDecision::HeldBack { .. } | UpgradeDecision::Soaking { .. }
+        ) {
+            return Ok(decision);
+        }
+        let tested = compat
+            .tested_version(cli)
+            .filter(|tested| is_newer(&latest.version, tested) && is_newer(tested, &current));
+        let Some(version) = tested else {
+            return Ok(decision);
+        };
+        let tested = Latest {
+            version,
+            released_at: None,
+        };
+        Ok(match self.weigh(cli, &current, &tested, compat)? {
+            upgrade @ UpgradeDecision::Upgrade { .. } => upgrade,
+            _ => decision,
+        })
+    }
+
+    /// Whether Codeg's copy, at `current`, should move to `release`.
+    fn weigh(
+        &self,
+        cli: Cli,
+        current: &str,
+        release: &Latest,
+        compat: &dyn CompatPolicy,
+    ) -> Result<UpgradeDecision, StoreError> {
         let now = Utc::now();
-        let first_seen = self.first_seen(cli, &latest.version, now)?;
+        let first_seen = self.first_seen(cli, &release.version, now)?;
         let failed = self.failed_versions(cli);
+        let asked_for = self.asked_for(cli);
         let facts = UpgradeFacts {
-            current: Some(&current),
-            latest: &latest.version,
-            released_at: latest.released_at,
+            current: Some(current),
+            latest: &release.version,
+            released_at: release.released_at,
             first_seen,
             now,
             failed: &failed,
+            asked_for: asked_for.as_deref(),
         };
         Ok(decide_upgrade(cli, &facts, compat))
     }
@@ -561,8 +606,10 @@ impl RuntimeStore {
             released_at: latest.released_at,
             first_seen,
             now,
-            // Failed starts are about Codeg's copies, not the user's.
+            // Failed starts are about Codeg's copies, not the user's; so is
+            // what was asked for.
             failed: &[],
+            asked_for: None,
         };
         Ok(match decide_upgrade(cli, &facts, compat) {
             UpgradeDecision::Upgrade { to, .. } => Some(to),
@@ -582,6 +629,8 @@ impl RuntimeStore {
         channel: ClaudeChannel,
     ) -> Result<Option<String>, StoreError> {
         let latest = latest_release(cli, fetch, channel).await?.version;
+        // For [`RuntimeStore::install`]: this number is the newest one's.
+        self.first_seen(cli, &latest, Utc::now())?;
         let takes = !is_prerelease(&latest)
             && cli.meets_floor(&latest)
             && !compat.is_broken(cli, &latest);

@@ -62,7 +62,7 @@
 //! agent-runtimes/<cli>/<version>/                          one folder per version, never overwritten
 //! agent-runtimes/<cli>/<version>/.install-complete.json    its receipt
 //! agent-runtimes/<cli>/active.json                         {version, previous}
-//! agent-runtimes/<cli>/state.json                          started / failed versions, last rollback, first-seen and inactive-since times
+//! agent-runtimes/<cli>/state.json                          started / failed / asked-for versions, last rollback, first-seen and inactive-since times
 //! agent-runtimes/<cli>/last-install.log                    the last failed install's log
 //! agent-runtimes/<cli>/.staging-<id>/                      an install in progress
 //! agent-runtimes/<cli>/.aside-<version>-<id>/              a copy being replaced
@@ -127,8 +127,11 @@
 //!   the managed copy follows the vendor's newest release once it has been
 //!   out 24 h, within the §4 range (Claude 2.1.x, Pi 1.x, Codex and OpenCode
 //!   only versions the compatibility manifest marks supported), never into a
-//!   broken version or one that failed before. Never a first install, never a
-//!   downgrade. The caller decides when to ask: readiness does, shortly after
+//!   broken version or one that failed before. While that release can't be
+//!   taken, the manifest's tested version is weighed by the same rules. Never a
+//!   first install, never a downgrade, and never away from a version the user
+//!   asked for by its number, until they install the recommended or the newest
+//!   one. The caller decides when to ask: readiness does, shortly after
 //!   startup and then every six hours (`ReadinessService::spawn_upgrade_loop`).
 //!   Right before switching, under the store's lock, the upgrade checks that
 //!   the version it started from is still active and the target hasn't

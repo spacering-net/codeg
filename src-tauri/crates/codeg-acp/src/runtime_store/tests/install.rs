@@ -776,16 +776,18 @@ async fn an_opencode_downloaded_earlier_becomes_codeg_s_copy_without_the_network
     assert_eq!(store.active(cli).unwrap().version, "2.6.7");
 }
 
-/// Going back to an older version isn't undone by the next check.
+/// Going back to an older version isn't undone, neither by the version left
+/// nor by the releases after it, until the user moves on.
 #[cfg(unix)]
 #[tokio::test]
 async fn auto_upgrade_leaves_a_version_the_user_went_back_to() {
     let (_dir, store) = new_store();
     let cli = Cli::Claude;
-    fake_install(&store, cli, "2.1.300");
-    fake_install(&store, cli, "2.1.400");
+    for version in ["2.1.300", "2.1.350", "2.1.400", "2.1.402"] {
+        fake_install(&store, cli, version);
+    }
     store.activate(cli, "2.1.400").unwrap();
-    let compat = TestCompat::default();
+    let compat = TestCompat::tested("2.1.350");
     let progress = no_progress();
     let binary = claude_binary("2.1.400");
     let fetch = claude_fetch("2.1.400", &binary, &binary)
@@ -806,9 +808,89 @@ async fn auto_upgrade_leaves_a_version_the_user_went_back_to() {
         Ok(UpgradeDecision::HeldBack { version, .. }) if version == "2.1.400"
     ));
 
-    // Chosen again, it is the active one as before.
-    store.install(cli, Some("2.1.400"), &ctx).await.unwrap();
-    assert_eq!(store.active(cli).unwrap().version, "2.1.400");
+    let next = |version: &str| {
+        let binary = claude_binary(version);
+        claude_fetch(version, &binary, &binary)
+            .with(format!("{CLAUDE_BASE}/latest"), format!("{version}\n"))
+    };
+    let later = next("2.1.402");
+    let decide = || store.check_auto_upgrade(cli, &later, &compat, ClaudeChannel::Latest);
+    let stays = UpgradeDecision::HeldBack {
+        version: "2.1.402".to_owned(),
+        reason: HeldBackReason::AskedFor,
+    };
+    let taken = |from: &str| UpgradeDecision::Upgrade {
+        from: from.to_owned(),
+        to: "2.1.402".to_owned(),
+    };
+    assert_eq!(decide().await.unwrap(), stays);
+
+    // The recommended version, by its number or not.
+    for recommended in [None, Some("2.1.350")] {
+        store.install(cli, Some("2.1.300"), &ctx).await.unwrap();
+        assert_eq!(decide().await.unwrap(), stays);
+        store.install(cli, recommended, &ctx).await.unwrap();
+        assert_eq!(decide().await.unwrap(), taken("2.1.350"), "{recommended:?}");
+    }
+
+    // The newest one: the release after it is taken.
+    store.install(cli, Some("2.1.402"), &ctx).await.unwrap();
+    assert_eq!(store.active(cli).unwrap().version, "2.1.402");
+    let after = store
+        .check_auto_upgrade(cli, &next("2.1.404"), &compat, ClaudeChannel::Latest)
+        .await
+        .unwrap();
+    assert!(matches!(after, UpgradeDecision::Upgrade { .. }), "{after:?}");
+}
+
+/// The vendors release faster than versions are tested: the newest release is
+/// often one auto-upgrade doesn't take.
+#[cfg(unix)]
+#[tokio::test]
+async fn while_the_newest_release_is_held_back_the_tested_one_is_taken() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.300");
+    store.activate(cli, "2.1.300").unwrap();
+    let fetch = FakeFetch::new()
+        .with(format!("{CLAUDE_BASE}/latest"), "2.2.0\n")
+        .with(
+            format!("{CLAUDE_BASE}/2.2.0/manifest.json"),
+            claude_manifest("2.2.0", b"build", OLD_RELEASE),
+        );
+    let held_back = UpgradeDecision::HeldBack {
+        version: "2.2.0".to_owned(),
+        reason: HeldBackReason::OutsideRange,
+    };
+    let two_days_ago = Utc::now() - chrono::Duration::hours(48);
+    for seen in ["2.1.290", "2.1.350", "2.1.351"] {
+        store.first_seen(cli, seen, two_days_ago).unwrap();
+    }
+    for (tested, taken) in [
+        ("2.1.350", true),
+        // Older than the copy in place, marked broken, seen just now.
+        ("2.1.290", false),
+        ("2.1.351", false),
+        ("2.1.352", false),
+    ] {
+        let compat = TestCompat {
+            broken: vec![(cli, "2.1.351".to_owned())],
+            ..TestCompat::tested(tested)
+        };
+        let decision = store
+            .check_auto_upgrade(cli, &fetch, &compat, ClaudeChannel::Latest)
+            .await
+            .unwrap();
+        let expected = if taken {
+            UpgradeDecision::Upgrade {
+                from: "2.1.300".to_owned(),
+                to: tested.to_owned(),
+            }
+        } else {
+            held_back.clone()
+        };
+        assert_eq!(decision, expected, "{tested}");
+    }
 }
 
 #[cfg(unix)]

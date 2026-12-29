@@ -454,6 +454,7 @@ fn facts<'a>(
         first_seen: now,
         now,
         failed,
+        asked_for: None,
     }
 }
 
@@ -535,6 +536,26 @@ fn auto_upgrade_follows_the_policy() {
             reason: HeldBackReason::FailedBefore
         }
     );
+    // A version asked for by its number stays, unless it isn't the one in
+    // place any more.
+    for (asked_for, stays) in [("2.1.300", true), ("2.1.200", false)] {
+        let given = UpgradeFacts {
+            asked_for: Some(asked_for),
+            ..facts(Some("2.1.300"), "2.1.400", Some(48), none)
+        };
+        let expected = if stays {
+            UpgradeDecision::HeldBack {
+                version: "2.1.400".to_owned(),
+                reason: HeldBackReason::AskedFor,
+            }
+        } else {
+            UpgradeDecision::Upgrade {
+                from: "2.1.300".to_owned(),
+                to: "2.1.400".to_owned(),
+            }
+        };
+        assert_eq!(decide(Cli::Claude, &given), expected, "{asked_for}");
+    }
     // Codex moves only into a version the manifest marks supported.
     let supported = TestCompat {
         supported: vec![(Cli::Codex, "0.180.0".to_owned())],

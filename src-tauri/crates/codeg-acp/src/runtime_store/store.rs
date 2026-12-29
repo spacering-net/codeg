@@ -136,6 +136,10 @@ struct StoreState {
     /// without being active.
     #[serde(default)]
     inactive_since: BTreeMap<String, DateTime<Utc>>,
+    /// The version the user last asked for by its number: auto-upgrade leaves
+    /// it while it is the active one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked_for: Option<String>,
 }
 
 impl StoreState {
@@ -613,8 +617,43 @@ impl RuntimeStore {
         })
     }
 
+    /// The user installed a version. `left`: the newer one they went back
+    /// from, not offered by auto-upgrade again. `asked_for`: the version, when
+    /// they asked for it by its number.
+    pub(crate) fn record_choice(
+        &self,
+        cli: Cli,
+        left: Option<&str>,
+        asked_for: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let _guard = self.guard();
+        let mut state = self.state(cli)?;
+        if left.is_none() && state.asked_for.as_deref() == asked_for {
+            return Ok(());
+        }
+        if let Some(left) = left {
+            state.push_failed(left, Utc::now());
+        }
+        state.asked_for = asked_for.map(str::to_owned);
+        self.save_state(cli, &state)
+    }
+
+    /// The version the user last asked for by its number.
+    pub(crate) fn asked_for(&self, cli: Cli) -> Option<String> {
+        self.state(cli).ok()?.asked_for
+    }
+
+    /// The newest release Codeg has seen offered.
+    pub(crate) fn newest_seen(&self, cli: Cli) -> Option<String> {
+        let seen = self.state(cli).ok()?.first_seen;
+        seen.into_keys()
+            .filter_map(|version| Some((Version::parse(&version)?, version)))
+            .max_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, version)| version)
+    }
+
     /// Marks `version` failed without a start: installing it failed during
-    /// auto-upgrade, or the user went back from it.
+    /// auto-upgrade.
     pub(crate) fn record_failed(&self, cli: Cli, version: &str) -> Result<(), StoreError> {
         let _guard = self.guard();
         let mut state = self.state(cli)?;
