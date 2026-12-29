@@ -54,8 +54,8 @@
 //!   nothing of it any more: the driver settles its own turns and items. The same
 //!   when the process is gone ([`Inbound::Exited`]). When ZCode doesn't say that
 //!   the session is closed, the process has to go, which it does with its last
-//!   lease. While others have one, closing fails: the session may still be written
-//!   to.
+//!   lease. While others have one, ZCode gets more time, and then closing fails: the
+//!   session may still be written to.
 //!
 //! ZCode asks nobody whether a folder is to be trusted when Codeg opens a session
 //! there, so there is nothing to answer for the user either.
@@ -124,8 +124,13 @@ use crate::driver::{
     SessionOpened, Steering, StopVerdict, TaskControl,
 };
 
-/// How long ZCode may take to end what goes on in a session that closes.
+/// How long ZCode may take to end what goes on in a session that closes, before its
+/// process has to go.
 const CLOSE_WAIT: Duration = Duration::from_secs(4);
+/// How much longer when it can't go, as others are on it: a computer that is busy
+/// takes its time, and a close that fails ends the connection. In all it stays below
+/// the 15 s that opening the conversation again waits for this one.
+const SHARED_CLOSE_WAIT: Duration = Duration::from_secs(8);
 /// How long a text that is written may take to be given up then.
 const STOP_WAIT: Duration = Duration::from_secs(1);
 
@@ -261,8 +266,12 @@ impl Live {
             // Whoever writes the text gives it up now.
             shared.wait_until(STOP_WAIT, |state| !state.turns.is_busy()).await;
         }
-        let closed = shared.api.close_session(&shared.session);
-        let why = match tokio::time::timeout(CLOSE_WAIT, closed).await {
+        let mut closed = shared.api.close_session(&shared.session);
+        let mut answer = tokio::time::timeout(CLOSE_WAIT, &mut closed).await;
+        if answer.is_err() && !self.hold.reserve() {
+            answer = tokio::time::timeout(SHARED_CLOSE_WAIT, closed).await;
+        }
+        let why = match answer {
             Ok(Ok(()) | Err(ApiError::NotSent(_))) => None,
             Ok(Err(error)) => Some(error.to_string()),
             Err(_) => Some("it did not answer in time".to_owned()),

@@ -2033,6 +2033,30 @@ async fn a_session_that_isnt_closed_is_an_error_until_its_server_goes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_server_that_others_are_on_has_more_time_to_close_a_session() {
+    let (one, other) = two().await;
+    let held = one.server().hold("close_session");
+    let answering = async {
+        sleep(CLOSE_WAIT * 2).await;
+        drop(held);
+    };
+    let ((), closed) = tokio::join!(answering, one.driver.close(FENCE));
+    closed.unwrap();
+    assert_eq!((one.server().leases(), one.server().followed()), (1, vec!["sess_b".to_owned()]));
+
+    // Not for ever.
+    let third = Play::on(&other.zcode, launch(), "sess_c").await;
+    other.zcode.has("sess_c", Vec::new());
+    third.resume(opening()).await.unwrap();
+    let _held = other.server().hold("close_session");
+    let began = Instant::now();
+    let error = failure(other.driver.close(FENCE).await.unwrap_err());
+    assert!(error.message.contains("may still work on it"), "{error}");
+    let taken = began.elapsed();
+    assert!(taken < CLOSE_WAIT + SHARED_CLOSE_WAIT + STOP_WAIT, "{taken:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_server_that_dies_ends_all_its_conversations() {
     let (one, other) = two().await;
     let report = ExitReport {
