@@ -322,7 +322,9 @@ pub async fn pending_move<C: ConnectionTrait>(
 }
 
 /// The source of a pending move whose message went out and wasn't heard of
-/// again. While it is on its way that says nothing yet.
+/// again. While it is on its way that says nothing yet. A move names its message
+/// only once that is on record (`sent_prompt`), so one that isn't any more is
+/// too old: nobody can say of it either.
 pub async fn unsettled<C: ConnectionTrait>(
     conn: &C,
     conversation_id: i32,
@@ -342,7 +344,7 @@ pub async fn unsettled_by<C: ConnectionTrait>(
         return Ok(None);
     };
     let sent = sent_prompt_service::get(conn, message).await?;
-    let unknown = sent.is_some_and(|sent| sent.confirmed_at.is_none());
+    let unknown = sent.is_none_or(|sent| sent.confirmed_at.is_none());
     Ok(pending.to_instance.parse().ok().filter(|_| unknown))
 }
 
@@ -584,14 +586,19 @@ mod tests {
         let pair = ("codex", "claude_code");
         let pending = add_move(conn, (id, 1), pair, MoveStatus::Pending).await;
         assert_eq!(unsettled(conn, id).await.unwrap(), None, "it waits");
+        sent_prompt_service::note_sent(conn, "m-1", id).await.unwrap();
         let mut goes_out = pending.into_active_model();
         goes_out.first_message_id = Set(Some("m-1".into()));
         goes_out.update(conn).await.unwrap();
-        assert_eq!(unsettled(conn, id).await.unwrap(), None, "not sent");
-
-        sent_prompt_service::note_sent(conn, "m-1", id).await.unwrap();
         let there = Some(AgentInstanceId::default_for(AgentType::ClaudeCode));
         assert_eq!(unsettled(conn, id).await.unwrap(), there);
+
+        // What is on record is forgotten after a month; the move waits still.
+        let later = Utc::now() + chrono::Duration::days(1);
+        assert_eq!(sent_prompt_service::forget_before(conn, later).await.unwrap(), 1);
+        assert_eq!(unsettled(conn, id).await.unwrap(), there);
+
+        sent_prompt_service::note_sent(conn, "m-1", id).await.unwrap();
         sent_prompt_service::note_confirmed(conn, "m-1").await.unwrap();
         assert_eq!(unsettled(conn, id).await.unwrap(), None, "it arrived");
     }
