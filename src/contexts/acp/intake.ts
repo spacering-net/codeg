@@ -109,7 +109,8 @@ export interface AgentEventIntakeDeps {
   currentTranscript(conversationId: number): ClientTranscript | null
   /**
    * A request opened that this client had not seen yet — on any connection
-   * the stream carries, shown or not (a delegated sub-agent nobody opened).
+   * the stream carries, shown or not (a delegated sub-agent nobody opened, or
+   * one this window has nothing to do with, which the host has to tell apart).
    * `conversationId` is the first conversation showing the connection, null
    * when none does.
    */

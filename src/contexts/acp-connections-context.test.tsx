@@ -8198,6 +8198,76 @@ describe("open requests off agent://event mark and announce", () => {
     expect(vi.mocked(notifyRequestOpened)).toHaveBeenCalledTimes(1)
     expect(vi.mocked(notifyRequestOpened).mock.calls[0][0]).toBe(42)
   })
+
+  const elsewhere = (id: string) => ({
+    seq: 1,
+    connection_id: "spawned-conn",
+    type: "request.open",
+    request: toolApproval(id),
+  })
+
+  it("says nothing of what a connection it doesn't hold asks", async () => {
+    h.acpFollowConversation.mockResolvedValue(null)
+    await mountProvider()
+    // A task, a session an assistant leads, a conversation led from the phone.
+    feed(elsewhere("req-1"))
+    expect(notifyRequestOpened).not.toHaveBeenCalled()
+    expect(index().size).toBe(0)
+
+    // Opened here to look on: its card is on screen, and was asked long ago.
+    h.acpFollowConversation.mockResolvedValue({
+      connection_id: "spawned-conn",
+      event_seq: 0,
+      agent_type: "claude_code",
+      agent_instance: "claude_code",
+    })
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    expect(h.store!.getConnection(TAB)?.isViewer).toBe(true)
+    expect(notifyRequestOpened).not.toHaveBeenCalled()
+
+    // From now on it is this window's to tell of, too.
+    feed({ ...elsewhere("req-2"), seq: 2 })
+    expect(notifyRequestOpened).toHaveBeenCalledExactlyOnceWith(
+      42,
+      toolApproval("req-2"),
+      expect.anything()
+    )
+  })
+
+  it("announces what its own agent asks before the connect is answered", async () => {
+    h.acpFollowConversation.mockResolvedValue(null)
+    await mountProvider()
+    let answer: () => void = () => {}
+    h.acpConnect.mockReturnValue(
+      new Promise((resolve) => {
+        answer = () => resolve(opened("spawned-conn"))
+      })
+    )
+    let connecting: Promise<void> | undefined
+    await act(async () => {
+      connecting = h.actions!.connect(
+        TAB,
+        "claude_code",
+        "/tmp/x",
+        "sess-1",
+        42
+      )
+    })
+    feed(elsewhere("req-1"))
+    expect(notifyRequestOpened).not.toHaveBeenCalled()
+
+    await act(async () => {
+      answer()
+      await connecting
+    })
+    expect(notifyRequestOpened).toHaveBeenCalledExactlyOnceWith(
+      42,
+      toolApproval("req-1"),
+      expect.anything()
+    )
+  })
 })
 
 describe("the transcript intake's wiring", () => {

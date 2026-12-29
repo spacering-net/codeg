@@ -54,9 +54,11 @@ fn hidden_from(channel: RequestChannel, device: bool, event: &str) -> bool {
     hidden.iter().any(|prefix| event.starts_with(prefix))
 }
 
-/// The transcript events a client reads of conversations it does not show:
-/// a request marks the conversation's row and is announced, wherever it was
-/// asked. Everything else goes to the sockets attached to the connection.
+/// The transcript events a client reads of connections it is not attached to:
+/// a request of a sub-agent nobody opened marks its conversation's row and is
+/// announced, and an agent may ask something as it starts, before the client
+/// that started it is attached. What other clients' connections ask, a client
+/// leaves alone. Everything else goes to the sockets attached to the connection.
 const UNATTACHED_AGENT_EVENTS: &[&str] =
     &["request.open", "request.resolved", "request.withdrawn"];
 

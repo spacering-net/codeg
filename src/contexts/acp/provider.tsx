@@ -1019,7 +1019,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // dispatching assistant answers it, the OS notification — titled like the
   // session's other notifications. A sub-agent nobody opened is announced
   // under the conversation that answers for it (its root parent's), as its
-  // prompt marks that row.
+  // prompt marks that row. Of a connection this window doesn't hold (another
+  // window's, a task's, a session an assistant leads) it says nothing: whoever
+  // leads that one tells of it.
   const announceRequest = useCallback(
     (
       connectionId: string,
@@ -1029,10 +1031,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       const connections = storeRef.current.connections
       const keyByConnectionId = keysByConnectionId(connections)
       const key = keyByConnectionId.get(connectionId)
-      const answeringKey =
-        key === undefined
-          ? undefined
-          : answeringKeyOf(connections, keyByConnectionId, key)
+      if (key === undefined) return
+      const answeringKey = answeringKeyOf(connections, keyByConnectionId, key)
       const session =
         conversationId === null
           ? undefined
@@ -1048,13 +1048,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           ? undefined
           : lastConnectParamsRef.current.get(answeringKey)?.conversationId) ??
         0
-      const titleKey = answeringKey ?? key
       notifyRequestOpened(rowId, request, {
         visible: requestDelegatedOn(connectionId, request),
-        title:
-          titleKey === undefined
-            ? ""
-            : sessionNotification(titleKey, { body: "" }).title,
+        title: sessionNotification(answeringKey ?? key, { body: "" }).title,
       })
     },
     [requestDelegatedOn, sessionNotification]
@@ -1082,7 +1078,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // key holds any more is released.
       const liveIds = new Set<string>()
       for (const conn of next.values()) liveIds.add(conn.connectionId)
+      const heldIds = new Set<string>()
       for (const conn of prev.values()) {
+        heldIds.add(conn.connectionId)
         if (!liveIds.has(conn.connectionId)) {
           agentIntake.release(conn.connectionId)
         }
@@ -1090,6 +1088,19 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       for (const [key, conn] of next) {
         const before = prev.get(key)
         if (before?.connectionId !== conn.connectionId) {
+          // What this window's own agent asked as it started, before the
+          // connection was known here, is told now. What one that another
+          // window leads asked before this one joined isn't news.
+          if (
+            !conn.isViewer &&
+            !conn.isDelegationChild &&
+            !heldIds.has(conn.connectionId)
+          ) {
+            const asked = agentIntake.openRequestsOf(conn.connectionId)
+            for (const request of asked) {
+              announceRequest(conn.connectionId, request, null)
+            }
+          }
           void agentIntake.bind(conn.connectionId)
         }
         // Its session ended: nothing it asked can be answered any more.
@@ -1136,7 +1147,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [agentIntake, notifyKeyListeners, notifyAllKeyListeners, refreshAttention]
+    [
+      agentIntake,
+      announceRequest,
+      notifyKeyListeners,
+      notifyAllKeyListeners,
+      refreshAttention,
+    ]
   )
 
   // ── setActiveKey ──
