@@ -103,6 +103,12 @@ describe("SegmentBoundaryPart", () => {
     )
   })
 
+  it("doesn't say what goes along while that isn't known", () => {
+    expect(
+      show({ reason: "manual", because: null, method: null })
+    ).toHaveTextContent(/^Switched to Home$/)
+  })
+
   it("says that it went back", () => {
     expect(show({ reason: "went_back", because: null })).toHaveTextContent(
       "Home can be used again, switched back"

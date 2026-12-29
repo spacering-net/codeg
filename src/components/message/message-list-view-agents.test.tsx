@@ -405,4 +405,56 @@ describe("MessageListView: a transcript with several agents", () => {
     expect(screen.getByRole("button", { name: "unfolded" })).toBeInTheDocument()
     expect(texts("output")).toEqual(["Opus"])
   })
+
+  it("shows the switch with the message that makes it, in the same place as after it", () => {
+    const before = seed(turn("s0", 1))
+    before.session = { instance: "claude_code@work" }
+    const sent = {
+      id: "op-2",
+      role: "user" as const,
+      blocks: [{ type: "text" as const, text: ASK }],
+      timestamp: "",
+      coming: {
+        from: "claude_code@work",
+        to: "grok@home",
+        method: "fresh_with_handoff" as const,
+        model: null,
+      },
+    }
+    seedRuntimeSessions(
+      runtimeSession(CID, { transcript: before, optimisticTurns: [sent] })
+    )
+    const { rerender } = render(view("claude_code"))
+    const rows = () =>
+      [...document.querySelectorAll("[data-row]")].map((row) => [
+        row.getAttribute("data-row"),
+        row.querySelector("hr") !== null,
+      ])
+    expect(rows()).toEqual([
+      ["s0:u1", false],
+      ["s0:call1", false],
+      ["optimistic:op-2:switch", true],
+      ["optimistic:op-2", false],
+    ])
+    // Its command is one of the agent it is for.
+    expect(texts("[data-reference-badge]")).toEqual(["review", "imagine"])
+
+    const after = fixtureTranscript(before.turns, [
+      ...before.items,
+      move("m1", "claude_code@work", "grok@home", "fresh_with_handoff"),
+    ])
+    after.session = { instance: "grok@home" }
+    act(() =>
+      seedRuntimeSessions(
+        runtimeSession(CID, { transcript: after, optimisticTurns: [sent] })
+      )
+    )
+    rerender(view("grok"))
+    expect(rows()).toEqual([
+      ["s0:u1", false],
+      ["s0:call1", false],
+      ["m1", true],
+      ["optimistic:op-2", false],
+    ])
+  })
 })

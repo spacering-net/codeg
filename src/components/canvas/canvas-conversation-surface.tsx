@@ -94,10 +94,12 @@ import { cn, randomUUID } from "@/lib/utils"
 import type { SentBefore } from "@/lib/waiting-prompts"
 import { userPromptHistory } from "@/lib/composer-history"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { switchOfNextMessage } from "@/stores/conversation-source-store"
 import { useConversationStop } from "@/stores/conversation-stops-store"
 import {
   useConversationRuntimeActions,
   useConversationRuntimeStore,
+  type OptimisticTurn,
 } from "@/stores/conversation-runtime-store"
 import { selectTimelineView } from "@/stores/conversation-runtime/selectors"
 import { settleSourceRefusal } from "@/stores/source-refusals-store"
@@ -849,9 +851,13 @@ export function CanvasConversationSurface({
         draft,
         sharedT("attachedResources")
       )
-      const optimisticTurn = opts?.sent
+      const optimisticTurn: OptimisticTurn = opts?.sent
         ? { ...builtTurn, id: opts.sent.opId }
         : builtTurn
+      // One that goes on with a turn stays with the agent it was for.
+      if (boundId != null && !opts?.continuesCutOff) {
+        optimisticTurn.coming = switchOfNextMessage(boundId)
+      }
       appendOptimisticTurn(
         effectiveConversationId,
         optimisticTurn,

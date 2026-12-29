@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react"
 import {
+  OPTIMISTIC_KEY_PREFIX,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
@@ -60,7 +61,11 @@ import {
 } from "@/lib/adapters/ai-elements-adapter"
 import { legacyTurnOfMessage } from "@/lib/adapters/timeline-turns"
 import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
-import type { ItemId, TurnId } from "@/lib/agent-contract"
+import {
+  parseAgentInstanceId,
+  type ItemId,
+  type TurnId,
+} from "@/lib/agent-contract"
 import { TurnStats } from "./turn-stats"
 import { LiveTurnStats } from "./live-turn-stats"
 import { LiveRunsChip, type LiveRunsList } from "./live-runs-chip"
@@ -2321,6 +2326,10 @@ export function MessageListView({
       },
     [sessionStarts, sessionIndex, sessionInstance]
   )
+  // The agent a message on its way takes the conversation to: that message is
+  // for it, and so is what the divider above it names.
+  const coming = session?.optimisticTurns.find((turn) => turn.coming)?.coming
+  const goesTo = coming ? parseAgentInstanceId(coming.to)?.kind : undefined
   // Gone while a message is on its way. A stopped one goes on from its card.
   const continueCutOff = awaitingSend || stopped ? null : cutOffOffer
   // What the virtualized thread draws: the thread, then the offer to go on
@@ -2430,6 +2439,7 @@ export function MessageListView({
           // A message on its way has no place yet: it comes behind them all.
           const place = sessions?.index.get(item.group.id) ?? Infinity
           const reachable = place > outOfReach
+          const onItsWay = item.group.id.startsWith(OPTIMISTIC_KEY_PREFIX)
           return (
             <div style={pt > 0 ? { paddingTop: pt } : undefined}>
               {phaseLabel ? (
@@ -2443,7 +2453,9 @@ export function MessageListView({
               ) : null}
               <RowAgent
                 agentType={
-                  (sessions && agentOf(sessions, item.group.id)) ?? agentType
+                  (onItsWay ? goesTo : undefined) ??
+                  (sessions && agentOf(sessions, item.group.id)) ??
+                  agentType
                 }
                 workspacePath={resolvedImageRoot}
               >
@@ -2521,6 +2533,7 @@ export function MessageListView({
       firstUserTurnId,
       handleExpandItems,
       jumper,
+      goesTo,
       sessions,
       outOfReach,
       agentType,

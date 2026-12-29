@@ -53,6 +53,7 @@ import {
   transcriptFromSnapshot,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
+import type { ComingSwitch } from "@/stores/conversation-runtime/shape"
 import { knowsSeveralAgents } from "@/stores/conversation-runtime/transcript"
 
 const CID = 42
@@ -1031,6 +1032,74 @@ describe("optimistic prompts", () => {
       status: "pending",
     })
     expect(view[3].live).toBe(true)
+  })
+
+  describe("that take the conversation to another agent", () => {
+    const coming: ComingSwitch = {
+      from: "codex",
+      to: "claude_code",
+      method: "fresh_with_handoff",
+      model: null,
+    }
+    const boundary = (to = "claude_code@work", seq = 1): Item => ({
+      id: `s1:move:${seq}`,
+      status: "completed",
+      type: "segment_boundary",
+      from_instance: "codex",
+      to_instance: to,
+      method: "fresh_with_handoff",
+      reason: "manual",
+    })
+    const send = () =>
+      actions().appendOptimisticTurn(
+        CID,
+        { ...prompt("msg-1"), coming },
+        "token-1"
+      )
+    const lastView = () => selectTimelineView(store(), CID).slice(-1)[0]
+
+    it("say so at once, until the transcript does", () => {
+      showLive()
+      send()
+      expect(lastView()).toMatchObject({
+        key: `${OPTIMISTIC_KEY_PREFIX}msg-1`,
+        coming,
+      })
+      // The agent before goes on being read: nothing changes.
+      apply(11, { type: "session.patch", patch: { title: "Fixed" } })
+      expect(lastView().coming).toBe(coming)
+
+      // The transcript it goes on with, which has the switch.
+      showLive(tail({ items: [...(tail().items ?? []), boundary()] }))
+      expect(session()!.optimisticTurns).toHaveLength(1)
+      expect(lastView().key).toBe(`${OPTIMISTIC_KEY_PREFIX}msg-1`)
+      expect(lastView().coming).toBeUndefined()
+
+      apply(11, { type: "item.upsert", item: user("u121", "t120", "msg-1") })
+      expect(session()!.optimisticTurns).toEqual([])
+    })
+
+    it("aren't taken for a switch made before", () => {
+      showLive(
+        tail({
+          items: [boundary(), ...(tail().items ?? []), boundary("codex", 2)],
+        })
+      )
+      send()
+      expect(lastView().coming).toBe(coming)
+      showLive(tail({ items: [boundary(), ...(tail().items ?? [])] }))
+      expect(lastView().coming).toBe(coming)
+    })
+
+    it("take it with them when they didn't go", () => {
+      showLive()
+      send()
+      actions().removeOptimisticTurn(CID, "msg-1")
+      expect(selectTimelineView(store(), CID).map(({ key }) => key)).toEqual([
+        "t119",
+        "t120",
+      ])
+    })
   })
 })
 

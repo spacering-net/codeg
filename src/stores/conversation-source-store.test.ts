@@ -43,6 +43,7 @@ import {
   resetConversationSourcesForTest,
   settleConversationAgent,
   switchConversationSource,
+  switchOfNextMessage,
   takeAgentPickBack,
   useConversationSource,
   useConversationSourceStore,
@@ -686,6 +687,49 @@ describe("picking another agent", () => {
         code: "source_not_switched",
         params: { to: "gemini" },
       })
+    })
+
+    it("is told as the switch it will be, before the pick is through too", async () => {
+      await shown()
+      await readAgentOptions(5)
+      expect(switchOfNextMessage(5)).toBeUndefined()
+      const answers = heldBack()
+      const done = pickAgent(5, { agent: "claude_code" })
+      const coming = {
+        from: "codex",
+        to: "claude_code@work",
+        method: "fresh_with_handoff",
+        model: null,
+      }
+      expect(switchOfNextMessage(5)).toEqual(coming)
+      await waitFor(() => expect(answers).toHaveLength(1))
+      answers[0]()
+      await done
+      expect(switchOfNextMessage(5)).toEqual(coming)
+    })
+
+    it("isn't told what goes along to a source nobody asked about", async () => {
+      await shown()
+      const instance = "claude_code@home"
+      await pickAgent(5, { agent: "claude_code", instance })
+      await changeAgentPick(5, { model: "opus" })
+      expect(switchOfNextMessage(5)).toEqual({
+        from: "codex",
+        to: instance,
+        method: null,
+        model: "opus",
+      })
+    })
+
+    it("makes no switch to show within its agent, or where nothing was said", async () => {
+      vi.mocked(getAgentSwitchOptions).mockResolvedValue({
+        agents: [{ agent: "pi", instance: "pi", carried: "native" }],
+      })
+      await shown()
+      await pickAgent(5, { agent: "codex", instance: "codex@work" })
+      expect(switchOfNextMessage(5)).toBeUndefined()
+      await pickAgent(5, { agent: "pi" })
+      expect(switchOfNextMessage(5)).toBeUndefined()
     })
   })
 })

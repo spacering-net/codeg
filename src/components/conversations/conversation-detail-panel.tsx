@@ -32,6 +32,7 @@ import {
 } from "@/components/message/selection-ask-composer"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
+import { switchOfNextMessage } from "@/stores/conversation-source-store"
 import { useConversationStop } from "@/stores/conversation-stops-store"
 import { settleSourceRefusal } from "@/stores/source-refusals-store"
 import {
@@ -190,6 +191,7 @@ import {
   useConversationRuntimeStore,
   userTurnExtensionFieldsOf,
   type LoadOutcome,
+  type OptimisticTurn,
 } from "@/stores/conversation-runtime-store"
 import { currentGoalStep } from "@/stores/conversation-runtime/transcript"
 import { useShallow } from "zustand/react/shallow"
@@ -1713,7 +1715,14 @@ export const ConversationTabView = memo(function ConversationTabView({
         sharedT("attachedResources")
       )
       const opId = opts?.clientMessageId ?? opts?.sent?.opId
-      const optimisticTurn = opId ? { ...builtTurn, id: opId } : builtTurn
+      const optimisticTurn: OptimisticTurn = opId
+        ? { ...builtTurn, id: opId }
+        : builtTurn
+      // As the send does: an edited message and one that goes on with a turn
+      // stay with the agent they were for.
+      if (boundId !== null && !opts?.fromEdit && !opts?.continuesCutOff) {
+        optimisticTurn.coming = switchOfNextMessage(boundId)
+      }
       appendOptimisticTurn(
         effectiveConversationId,
         optimisticTurn,

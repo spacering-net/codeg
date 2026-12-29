@@ -2,10 +2,17 @@
 // with the prompts this client sent and the transcript doesn't hold.
 // Reference-stable (see `timelineViewOf`).
 
-import type { Item, TurnSummary, UserBlock } from "@/lib/agent-contract"
+import {
+  parseAgentInstanceId,
+  type Item,
+  type TurnSummary,
+  type UserBlock,
+} from "@/lib/agent-contract"
 import type { MessageTurn } from "@/lib/types"
 import type {
+  ComingSwitch,
   ConversationRuntimeSession,
+  OptimisticTurn,
   TimelineTurnView,
 } from "@/stores/conversation-runtime/shape"
 import {
@@ -21,7 +28,7 @@ export const OPTIMISTIC_KEY_PREFIX = "optimistic:"
 
 interface ViewCache {
   transcript: ClientTranscript | null
-  optimisticTurns: MessageTurn[]
+  optimisticTurns: OptimisticTurn[]
   leftOutPrompts: ConversationRuntimeSession["leftOutPrompts"]
   views: TimelineTurnView[]
   byKey: Map<string, TimelineTurnView>
@@ -38,8 +45,9 @@ export function clearTimelineViews(conversationId: number | null): void {
 /**
  * The turns `session` shows, oldest first: one view per transcript turn
  * (items before the first turn, when there is none to take them, under
- * `pre:<first item id>`), then the prompts still on their way. A prompt its
- * turn ended without goes above that turn.
+ * `pre:<first item id>`), then the prompts still on their way, each with the
+ * switch it makes until the transcript shows that. A prompt its turn ended
+ * without goes above that turn.
  *
  * Reference-stable: the same array while the transcript and those prompts are
  * the same objects, and the same view object for a turn whose summary, items
@@ -69,6 +77,7 @@ export function timelineViewOf(
       known &&
       known.turn === draft.turn &&
       known.live === draft.live &&
+      known.coming === draft.coming &&
       sameItems(known.items, draft.items)
         ? known
         : draft
@@ -84,9 +93,12 @@ export function timelineViewOf(
     }
   }
   if (optimisticTurns.length > 0) {
-    const pending = optimisticTurns.map((turn) =>
-      keep(promptViewOf(optimisticItemOf(turn)))
-    )
+    const pending = optimisticTurns.map((turn) => {
+      const view = promptViewOf(optimisticItemOf(turn))
+      const { coming } = turn
+      if (coming && !hasSwitch(t, coming)) view.coming = coming
+      return keep(view)
+    })
     // A turn that started for the prompt before its message arrived: the
     // prompt goes above it.
     const last = views[views.length - 1]
@@ -196,6 +208,24 @@ export function optimisticItemOf(turn: MessageTurn): Item {
 /** A prompt the transcript doesn't hold: in no turn of its own. */
 function promptViewOf(item: Item): TimelineTurnView {
   return { key: item.id, turn: null, items: [item], live: false }
+}
+
+/** Whether `t` ends in the switch, with no message after it yet. By agent: the
+ *  backend may have gone to another source of it than was said here. */
+function hasSwitch(t: ClientTranscript | null, coming: ComingSwitch): boolean {
+  const items = t?.items ?? []
+  for (let at = items.length - 1; at >= 0; at--) {
+    const item = items[at]
+    if (item.type === "segment_boundary") {
+      return agentIn(item.to_instance) === agentIn(coming.to)
+    }
+    if (item.type === "user_message" && !item.parent_id) return false
+  }
+  return false
+}
+
+function agentIn(source: string): string | null {
+  return parseAgentInstanceId(source)?.kind ?? null
 }
 
 function hasPrompt(view: TimelineTurnView): boolean {

@@ -24,6 +24,7 @@ export type {
   ConversationRuntimeSession,
   ConversationRuntimeState,
   LoadOutcome,
+  OptimisticTurn,
   PromptRewriteRecord,
   ViewerUserTurnMarks,
   PromptExtensionMark,

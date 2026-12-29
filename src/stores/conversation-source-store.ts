@@ -14,8 +14,10 @@ import {
   parseAgentInstanceId,
   type AgentInstanceId,
   type AgentSwitchOptions,
+  type Carried,
   type ConversationSettings,
   type ConversationSource,
+  type MoveMethod,
   type SettledMessage,
   type SwitchStart,
 } from "@/lib/agent-contract"
@@ -42,6 +44,7 @@ import type { UnsubscribeFn } from "@/lib/transport/types"
 import type { AgentType } from "@/lib/types"
 
 import { registerBackendScopedStoreReset } from "./backend-scoped-store-reset"
+import type { ComingSwitch } from "./conversation-runtime/shape"
 import { settleSourceRefusal } from "./source-refusals-store"
 
 /** Another agent asked for, for the conversation's next message. */
@@ -595,6 +598,40 @@ export function composerAgentOf(conversationId: number): AgentType | null {
 function otherAgentPicked(id: number): AgentType | null {
   const agent = standingPick(id)?.agent ?? null
   return agent === agentOn(id) ? null : agent
+}
+
+/** How the conversation goes on with another agent. `native`: nothing was said
+ *  yet, and nothing marks the change. */
+const METHOD_OF = {
+  native: null,
+  recent: "fresh_with_handoff",
+  since_then: "resume_with_handoff",
+} as const satisfies Record<Carried, MoveMethod | null>
+
+/** The switch to another agent the next message makes, to be shown as soon as
+ *  that is sent; `undefined`: there is none to show, or where it goes isn't
+ *  known. */
+export function switchOfNextMessage(
+  conversationId: number
+): ComingSwitch | undefined {
+  const { sources, agentOptions } = useConversationSourceStore.getState()
+  const from = sources[conversationId]?.instance
+  const agent = otherAgentPicked(conversationId)
+  if (from === undefined || agent === null) return undefined
+  const pick = standingPick(conversationId)
+  const option = agentOptions[conversationId]?.agents?.find(
+    (one) => one.agent === agent
+  )
+  const to = pick?.instance ?? option?.instance
+  if (to === undefined || option?.carried === "native") return undefined
+  // What goes along to one source needn't to another.
+  const carried = to === option?.instance ? option.carried : undefined
+  return {
+    from,
+    to,
+    method: carried ? METHOD_OF[carried] : null,
+    model: pick?.model ?? option?.model ?? null,
+  }
 }
 
 /**

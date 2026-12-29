@@ -39,7 +39,10 @@ import {
   type ToolLocation,
 } from "@/lib/agent-contract"
 import type { ReplyStats } from "@/lib/api/reply-stats"
-import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
+import type {
+  ComingSwitch,
+  TimelineTurnView,
+} from "@/stores/conversation-runtime/shape"
 import {
   normalizeToolName,
   toolCallFamily,
@@ -275,7 +278,8 @@ export interface AdaptedSegmentBoundaryPart {
   type: "segment-boundary"
   fromInstance: string
   toInstance: string
-  method: MoveMethod
+  /** `null`: it is about to, and what goes along isn't known yet. */
+  method: MoveMethod | null
   reason: MoveReason
   /** What was the matter with the one before; `null`: nothing, or untold. */
   because: OutReason | null
@@ -2460,14 +2464,29 @@ function adaptSystemItem(item: Item): AdaptedMessage | null {
   return { id: item.id, role: "system", content, timestamp: item.at ?? "" }
 }
 
+/** The switch a message on its way makes, as its boundary will say it. */
+function adaptComingSwitch(id: string, coming: ComingSwitch): AdaptedMessage {
+  const part: AdaptedSegmentBoundaryPart = {
+    type: "segment-boundary",
+    fromInstance: coming.from,
+    toInstance: coming.to,
+    method: coming.method,
+    reason: "manual",
+    because: null,
+    window: null,
+    model: coming.model,
+  }
+  return { id, role: "system", content: [part], timestamp: "" }
+}
+
 /** Messages that were built for an earlier copy of an item. */
 type MessageCache = WeakMap<
-  Item,
+  Item | ComingSwitch,
   { text: AdapterMessageText; message: AdaptedMessage }
 >
 
 function cachedMessage(
-  item: Item,
+  item: Item | ComingSwitch,
   text: AdapterMessageText,
   cache: MessageCache | null,
   build: () => AdaptedMessage | null
@@ -2673,6 +2692,14 @@ function adaptTurnItems(
     first = null
     trimmedIds = []
     stats = null
+  }
+
+  const { coming } = view
+  if (coming) {
+    const message = cachedMessage(coming, ctx.text, messageCache, () =>
+      adaptComingSwitch(`${view.key}:switch`, coming)
+    )
+    if (message) slots.push({ message })
   }
 
   for (const item of layout.top) {

@@ -137,13 +137,13 @@ export function SegmentBoundaryPart({
   }
 
   const model = part.model && (modelLabel(part.model) ?? part.model)
-  const along = [tMenu(CARRIED[part.method])]
+  const along = part.method ? [tMenu(CARRIED[part.method])] : []
   // Another agent has models of its own: it isn't changed there, only named.
   if (model) along.push(otherAgent ? model : tMenu("switchModel", { model }))
   return (
     <Divider testId="segment-boundary">
       {sentence()}
-      {` · ${along.join(" · ")}`}
+      {along.map((what) => ` · ${what}`).join("")}
     </Divider>
   )
 }

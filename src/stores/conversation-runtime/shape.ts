@@ -2,8 +2,10 @@
 
 import type {
   AgentEvent,
+  AgentInstanceId,
   Item,
   ItemId,
+  MoveMethod,
   TurnId,
   TurnSummary,
 } from "@/lib/agent-contract"
@@ -38,6 +40,23 @@ export type LoadOutcome = TranscriptFailure | "cancelled" | null
  * 1..=500.
  */
 export const TAIL_TURNS_DEFAULT = 120
+
+/** Another agent the conversation goes on with from a message that is on its
+ *  way, as far as that is known before it does. */
+export interface ComingSwitch {
+  from: AgentInstanceId
+  to: AgentInstanceId
+  /** How much goes along; `null`: not known yet. */
+  method: MoveMethod | null
+  /** The model it goes on with; `null`: not known yet. */
+  model: string | null
+}
+
+/** A prompt this client sent. */
+export interface OptimisticTurn extends MessageTurn {
+  /** It takes the conversation to another agent. */
+  coming?: ComingSwitch
+}
 
 export interface ConversationRuntimeSession {
   conversationId: number
@@ -90,7 +109,7 @@ export interface ConversationRuntimeSession {
    * `user_message` they became: matched by its `op_id`, which is the id the
    * composer sent the prompt under (`MessageTurn.id`, the `clientMessageId`).
    */
-  optimisticTurns: MessageTurn[]
+  optimisticTurns: OptimisticTurn[]
   /** The prompts that went out, but whose turns ended without them in the
    *  transcript, by turn: shown above it until it has one. On their way no
    *  more, they hold nothing up. */
@@ -164,6 +183,9 @@ export interface TimelineTurnView {
   items: Item[]
   /** The turn is the session's running turn. */
   live: boolean
+  /** The switch the prompt on its way makes, shown above it; absent once the
+   *  transcript has its `segment_boundary`. */
+  coming?: ComingSwitch
 }
 
 export interface ConversationRuntimeState {
@@ -235,7 +257,7 @@ export interface RuntimeActions {
   ) => Promise<void>
   appendOptimisticTurn: (
     conversationId: number,
-    turn: MessageTurn,
+    turn: OptimisticTurn,
     turnToken: string
   ) => void
   /** Roll back an optimistic prompt (its send failed). `opts.alsoPromoted`
