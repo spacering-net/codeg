@@ -64,6 +64,7 @@ use crate::extensions::HostServices;
 use crate::models::folder::FolderDetail;
 use crate::models::message::{ContentBlock, ImageData, MessageTurn, TurnRole};
 use crate::models::{AgentType, ConversationSelection, DbConversationSummary};
+use crate::moves::without_handoff;
 
 /// Page size when the call gives none (K0a-2 assumption 4).
 const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -734,7 +735,9 @@ fn image_block(image: &ImageData) -> MessageBlock {
 }
 
 /// One history turn as a message: text joined, tool input and output cut,
-/// images without their bytes. The text of its blocks shares one
+/// images without their bytes. What Codeg told a new session of the
+/// conversation ahead of the user's message is left out: the messages it
+/// retells are there themselves. The text of its blocks shares one
 /// [`MAX_MESSAGE_TEXT_BYTES`] budget, its joined `text` another; a message cut
 /// to either says `truncated`.
 fn to_message(turn: &MessageTurn) -> ConversationMessage {
@@ -744,11 +747,18 @@ fn to_message(turn: &MessageTurn) -> ConversationMessage {
     for block in &turn.blocks {
         match block {
             ContentBlock::Text { text } => {
-                if !text.is_empty() {
-                    texts.push(text.as_str());
+                let said = match turn.role {
+                    TurnRole::User => without_handoff(text),
+                    _ => text.as_str(),
+                };
+                if said.is_empty() && !text.is_empty() {
+                    continue;
+                }
+                if !said.is_empty() {
+                    texts.push(said);
                 }
                 blocks.push(MessageBlock::Text {
-                    text: budget.take(text),
+                    text: budget.take(said),
                 });
             }
             ContentBlock::Thinking { text } => {
@@ -2024,6 +2034,23 @@ mod tests {
         let wire = serde_json::to_vec(&message).expect("serialize");
         assert!(wire.len() < MAX_MESSAGE_BYTES);
         assert!(!to_message(&text_turn(3)).truncated);
+
+        // What a new session was told ahead of a message isn't the user's, be it
+        // a text of its own or the beginning of the message's.
+        let told = "This conversation continues from an earlier session (with Codex). …\n\n\
+                    User: fix the build\n\n[end of the earlier conversation]";
+        let own = |text: &str| ContentBlock::Text { text: text.into() };
+        for blocks in [
+            vec![own(told), own("and the tests")],
+            vec![own(&format!("{told}\n\nand the tests"))],
+        ] {
+            let message = to_message(&turn(0, TurnRole::User, blocks));
+            assert_eq!(message.text, "and the tests");
+            let text = "and the tests".to_owned();
+            assert_eq!(message.blocks, vec![MessageBlock::Text { text }]);
+        }
+        let quoted = to_message(&turn(1, TurnRole::Assistant, vec![own(told)]));
+        assert_eq!(quoted.text, told, "the agent's own words stay");
 
         // The budget counts JSON-escaped bytes: ANSI escapes take six each.
         let ansi = "\u{1b}".repeat(MAX_MESSAGE_TEXT_BYTES);

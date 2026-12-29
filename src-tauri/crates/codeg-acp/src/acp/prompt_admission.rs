@@ -101,6 +101,7 @@ use crate::acp::types::{
 };
 use crate::models::agent::AgentType;
 use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
+use crate::moves::without_handoff;
 
 pub use codeg_extension::hooks::{Origin, PromptKind};
 
@@ -2389,8 +2390,9 @@ pub async fn load_prompt_rewrite(
 /// A reloaded conversation's user turns against its rewrites (plan §7.3): a
 /// turn keeps the `send_id` its parser read off its `send-ref v1` frame only
 /// when that id has a row here AND the row's hash matches the turn's visible
-/// text (its text blocks joined with a blank line); otherwise the id is
-/// cleared and the turn shows no rewrite marker. Never pairs by text alone.
+/// text (its text blocks joined with a blank line, without what a new session
+/// was told ahead of them); otherwise the id is cleared and the turn shows no
+/// rewrite marker. Never pairs by text alone.
 pub fn pair_prompt_rewrites_with(turns: &mut [MessageTurn], records: &[PromptRewriteRecord]) {
     for turn in turns.iter_mut() {
         let Some(send_id) = turn.send_id.as_deref() else {
@@ -2434,11 +2436,15 @@ pub async fn pair_prompt_rewrites(
     pair_prompt_rewrites_with(turns, &records);
 }
 
+/// The texts of a user's turn, as the user sent them.
 fn turn_texts(turn: &MessageTurn) -> Vec<&str> {
     turn.blocks
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text { text } => {
+                let own = without_handoff(text);
+                (!own.is_empty() || text.is_empty()).then_some(own)
+            }
             _ => None,
         })
         .collect()
@@ -3075,6 +3081,21 @@ mod tests {
         pair_prompt_rewrites_with(&mut turns, std::slice::from_ref(&record));
         let ids: Vec<Option<&str>> = turns.iter().map(|t| t.send_id.as_deref()).collect();
         assert_eq!(ids, vec![Some("sr-1"), None, None, None]);
+
+        // The message began a new session, which was told the conversation first.
+        let told = "This conversation continues from an earlier session (with Codex). …\n\n\
+                    [end of the earlier conversation]";
+        let mut joined = user_turn(
+            &format!("{told}\n\nfix PROJ-1 (Login fails)"),
+            Some("sr-1"),
+        );
+        let mut apart = user_turn("fix PROJ-1 (Login fails)", Some("sr-1"));
+        let handoff = ContentBlock::Text { text: told.into() };
+        apart.blocks.insert(0, handoff);
+        for turn in [&mut joined, &mut apart] {
+            pair_prompt_rewrites_with(std::slice::from_mut(turn), std::slice::from_ref(&record));
+            assert_eq!(turn.send_id.as_deref(), Some("sr-1"));
+        }
     }
 
     #[test]
