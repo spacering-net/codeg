@@ -9,13 +9,16 @@
 //!    sources mirrored from the tested pi-ai) make it a usage limit, with a
 //!    [`LimitHit`] scoped to the model when the pattern is model-scoped
 //!    ("is not available on the Google AI Ultra plan" is `not_entitled`);
-//! 2. otherwise the HTTP status in `API error (<status>)` and a few phrases
-//!    pick the class.
+//! 2. otherwise the HTTP status (`gs API error (402): …`, `402 …`, `402: …`)
+//!    and a few phrases pick the class; a 402 is an account without credit
+//!    left, a usage limit too.
 //!
 //! `aborted` is never a failure, even with an `errorMessage` (§16.9); the
 //! caller doesn't ask.
 
-use codeg_protocol::agent::{CredentialBinding, Failure, FailureClass, LimitHit, LimitScope};
+use codeg_protocol::agent::{
+    CredentialBinding, Failure, FailureClass, LimitHit, LimitKind, LimitScope,
+};
 use codeg_protocol::models::agent::AgentType;
 
 use crate::agents::catalog;
@@ -39,17 +42,19 @@ pub fn classify(message: &str, cx: &FailureContext<'_>) -> Failure {
     let mut failure = Failure::new(FailureClass::Other, message);
     failure.native_code = status.map(|status| status.to_string());
 
-    if let Some(pattern) = catalog::record(AgentType::Pi).and_then(|r| r.limit_pattern_for(message))
-    {
-        let scope = match (pattern.model_scoped, cx.model) {
-            (true, Some(model)) => LimitScope::Model {
-                model_id: model.to_owned(),
-            },
-            _ => LimitScope::Account,
-        };
+    let pattern = catalog::record(AgentType::Pi).and_then(|r| r.limit_pattern_for(message));
+    let limit = match (pattern, cx.model) {
+        (Some(pattern), Some(model)) if pattern.model_scoped => {
+            let model_id = model.to_owned();
+            Some((pattern.kind, LimitScope::Model { model_id }))
+        }
+        (Some(pattern), _) => Some((pattern.kind, LimitScope::Account)),
+        (None, _) => (status == Some(402)).then_some((LimitKind::Credits, LimitScope::Account)),
+    };
+    if let Some((kind, scope)) = limit {
         failure.class = FailureClass::UsageLimit;
         failure.limit = Some(LimitHit {
-            kind: pattern.kind,
+            kind,
             scope,
             window_id: None,
             credential_binding: cx.binding.clone(),
@@ -122,12 +127,17 @@ pub fn transport_failure(message: impl Into<String>) -> Failure {
     failure
 }
 
-/// The `<status>` of `… API error (<status>): …`.
+/// The status of `… API error (<status>): …`, or the one the message begins
+/// with: Pi puts no provider before the errors of some APIs (chat completions,
+/// Anthropic).
 fn http_status(message: &str) -> Option<u16> {
-    let start = message.find("API error (")? + "API error (".len();
-    let rest = &message[start..];
-    let end = rest.find(')')?;
-    rest[..end].trim().parse().ok()
+    const MARK: &str = "API error (";
+    let status = match message.find(MARK) {
+        Some(at) => message[at + MARK.len()..].split(')').next()?,
+        None => message.split([' ', ':']).next()?,
+    };
+    let status: u16 = status.trim().parse().ok()?;
+    (400..600).contains(&status).then_some(status)
 }
 
 #[cfg(test)]
@@ -176,7 +186,7 @@ mod tests {
         let failure = classify(message, &cx(&binding, Some("gemini-3-deep-think")));
         assert_eq!(failure.class, FailureClass::UsageLimit);
         let limit = failure.limit.expect("a limit");
-        assert_eq!(limit.kind, codeg_protocol::agent::LimitKind::NotEntitled);
+        assert_eq!(limit.kind, LimitKind::NotEntitled);
         assert_eq!(
             limit.scope,
             LimitScope::Model {
@@ -196,8 +206,33 @@ mod tests {
         );
         assert_eq!(failure.class, FailureClass::UsageLimit);
         let limit = failure.limit.expect("a limit");
-        assert_eq!(limit.kind, codeg_protocol::agent::LimitKind::Credits);
+        assert_eq!(limit.kind, LimitKind::Credits);
         assert_eq!(limit.scope, LimitScope::Account);
+    }
+
+    #[test]
+    fn an_account_without_credit_is_a_usage_limit() {
+        let binding = binding();
+        for message in [
+            r#"402: {"message":"Insufficient Balance","type":"unknown_error"}"#,
+            "402 Insufficient credits",
+            r#"gs API error (402): {"message":"Payment required"}"#,
+        ] {
+            let failure = classify(message, &cx(&binding, Some("deepseek-chat")));
+            assert_eq!(failure.class, FailureClass::UsageLimit, "{message}");
+            assert_eq!(failure.native_code.as_deref(), Some("402"), "{message}");
+            let limit = failure.limit.expect("a limit");
+            assert_eq!(limit.kind, LimitKind::Credits, "{message}");
+            assert_eq!(limit.scope, LimitScope::Account, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_status_is_read_where_pi_writes_it() {
+        assert_eq!(http_status("429 status code (no body)"), Some(429));
+        assert_eq!(http_status("gs API error (503): 402 Down"), Some(503));
+        assert_eq!(http_status("The model says 402 is a number"), None);
+        assert_eq!(http_status("5 hour limit"), None);
     }
 
     #[test]
