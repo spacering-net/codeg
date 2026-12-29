@@ -422,7 +422,8 @@ impl<R: PermissionResponder> PermissionQueue<R> {
     }
 
     /// The agent took `request_id` back (`$/cancel_request`) before the user
-    /// chose: answer it `Cancelled` and retire its card, wherever it stood.
+    /// chose, or offers no option for the user's "no": answer it `Cancelled`
+    /// and retire its card, wherever it stood.
     /// `None` when the id is no longer ours — answered or drained first, which
     /// is the common outcome of a withdrawal racing the user's click.
     pub(super) fn withdraw(&mut self, request_id: &str) -> Option<Departure> {
@@ -1102,7 +1103,8 @@ pub(super) async fn resolve_permission(
 /// own options offer for `decision`, and settles it through
 /// [`resolve_permission_locked`] — all in one critical section. `NotFound`
 /// for a request no longer open; `InvalidState` when no single option
-/// matches, or when the settle-time checks refuse an extension's answer.
+/// matches, or when the settle-time checks refuse an extension's answer. A
+/// person's rejection needs no option: [`decline_permission_locked`].
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_permission_decision<R: PermissionResponder>(
     perms: &tokio::sync::Mutex<PermissionQueue<R>>,
@@ -1127,6 +1129,18 @@ pub(super) async fn resolve_permission_decision<R: PermissionResponder>(
     };
     let option_id = match crate::acp::ext_permission::decision_option(decision, &offered) {
         Ok(option_id) => option_id,
+        Err(_)
+            if origin == PermissionAnswerOrigin::User
+                && matches!(
+                    decision,
+                    codeg_extension::hooks::PermissionDecision::RejectOnce
+                        | codeg_extension::hooks::PermissionDecision::RejectAlways
+                ) =>
+        {
+            let declined =
+                decline_permission_locked(&mut queue, state, emitter, request_id, origin).await;
+            return (declined, None);
+        }
         Err(reason) => {
             return (
                 crate::acp::ext_permission::PermissionSettlement::InvalidState { reason },
@@ -1165,6 +1179,50 @@ pub(super) async fn resolve_permission_decision<R: PermissionResponder>(
         .await;
     }
     (settlement, Some(option_id))
+}
+
+/// The person's "no" to a request whose options have none: the agent is
+/// answered `Cancelled`, and the card goes as an answered one does
+/// ([`resolve_permission`]), naming who declined and no option.
+async fn decline_permission_locked<R: PermissionResponder>(
+    queue: &mut PermissionQueue<R>,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    request_id: String,
+    origin: PermissionAnswerOrigin,
+) -> crate::acp::ext_permission::PermissionSettlement {
+    // One the agent took back is its watcher's to retire (`resolve`).
+    let withdrawn = queue
+        .responders
+        .get(&request_id)
+        .is_some_and(|parked| parked.responder.is_withdrawn());
+    if withdrawn {
+        return crate::acp::ext_permission::PermissionSettlement::NotFound;
+    }
+    let Some(departure) = queue.withdraw(&request_id) else {
+        return crate::acp::ext_permission::PermissionSettlement::NotFound;
+    };
+    let next = match departure {
+        Departure::Shown { next } | Departure::Held { next } => next,
+        Departure::Queued => None,
+    };
+    let scope = permission_log_scope(state).await;
+    tracing::info!(target: "codeg_lib::acp::connection",
+        "[ACP] permission {request_id} declined {scope}"
+    );
+    publish_promoted(queue, state, emitter, &scope, &request_id, next).await;
+    emit_with_state(
+        state,
+        emitter,
+        AcpEvent::PermissionResolved {
+            request_id,
+            option_id: None,
+            origin: Some(origin),
+        },
+    )
+    .await;
+    publish_waiting(queue, state).await;
+    crate::acp::ext_permission::PermissionSettlement::Settled
 }
 
 /// [`resolve_permission`] with the queue already locked: the one settle path

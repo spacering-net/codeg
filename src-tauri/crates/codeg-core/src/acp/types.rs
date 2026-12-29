@@ -461,14 +461,15 @@ pub enum AcpEvent {
         request_id: String,
         /// The option that took effect, when the request was ANSWERED. `None`
         /// when the agent withdrew it or the connection drained it — then no
-        /// option took effect. Omitted from the wire when absent.
+        /// option took effect — and when it was declined without one of the
+        /// agent's options. Omitted from the wire when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         option_id: Option<String>,
         /// Who gave that answer. The first answer wins (a later one to the same
         /// request is a no-op), so this is the only place that can say whose
         /// answer it was: comparing options cannot tell a person's pick from a
-        /// policy that submitted the same one a moment later. `None` exactly
-        /// when `option_id` is.
+        /// policy that submitted the same one a moment later. `None` when it
+        /// was withdrawn or drained.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<PermissionAnswerOrigin>,
     },

@@ -93,7 +93,7 @@ describe("ConversationTabView agent picker", () => {
     expect(again).toMatch(/\} else \{[^}]*requeue\(draft, promptHandle\)/)
   })
 
-  // That it goes in whole, after what the composer holds: `message-input.test.tsx`.
+  // That it goes in whole is `message-input.test.tsx`'s.
   it("gives the message back when its conversation can't be created", () => {
     const start = panel.indexOf('"[ConversationTabView] create conversation:"')
     const failed = panel.slice(start, panel.indexOf("} finally {", start))

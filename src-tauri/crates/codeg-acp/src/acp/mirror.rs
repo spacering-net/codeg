@@ -264,10 +264,15 @@ impl Mirror {
                 option_id,
                 origin,
             } => {
-                let answer = option_id.clone().map(|option_id| RequestAnswer::Option {
-                    option_id,
-                    feedback: None,
-                });
+                let answer = match option_id.clone() {
+                    Some(option_id) => Some(RequestAnswer::Option {
+                        option_id,
+                        feedback: None,
+                    }),
+                    // Declined, where the agent offers no option for it.
+                    None if origin.is_some() => Some(RequestAnswer::Decline { feedback: None }),
+                    None => None,
+                };
                 let origin = origin.as_ref().map(contract_permission_origin);
                 self.settle(request_id, answer, origin);
             }

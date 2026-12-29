@@ -19,6 +19,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use codeg_extension::hooks::PermissionDecision;
 use codeg_protocol::agent::{
     AnswerOrigin, ApprovalSubject, IntentAction, Item, ItemId, OlderCursor, RequestAnswer,
     RequestId, RequestPayload, RespondOutcome, SnapshotSince, TranscriptPage, TranscriptSnapshot,
@@ -29,7 +30,7 @@ use crate::acp::ext_permission::PermissionSettlement;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::mirror::plan_decision;
 use crate::acp::session_state::RequestResolution;
-use crate::acp::types::{AnswerOrigin as RecordedOrigin, AnswerOutcome};
+use crate::acp::types::{AnswerOrigin as RecordedOrigin, AnswerOutcome, PermissionAnswerOrigin};
 use crate::app_error::AppCommandError;
 use crate::driver::shell::{question_answer, ConnectionShell, RespondError, TranscriptError};
 
@@ -184,7 +185,8 @@ async fn respond_over_acp(
                 .await
         }
         RequestPayload::Approval { options, .. } => {
-            // Declining a permission is taking the agent's own "no".
+            // Declining a permission is taking the agent's own "no", or, where
+            // it offers none, cancelling the request.
             let option = match &answer {
                 RequestAnswer::Option { option_id, .. } => {
                     options.iter().find(|option| option.option_id == *option_id)
@@ -196,10 +198,25 @@ async fn respond_over_acp(
                 }),
                 _ => None,
             };
-            let option_id = &option.ok_or_else(refused)?.option_id;
-            let settled = manager
-                .respond_permission(connection_id, id, option_id)
-                .await
+            let settled = match (option, &answer) {
+                (Some(option), _) => {
+                    manager
+                        .respond_permission(connection_id, id, &option.option_id)
+                        .await
+                }
+                (None, RequestAnswer::Decline { .. }) => manager
+                    .respond_permission_decision(
+                        connection_id,
+                        id,
+                        PermissionDecision::RejectOnce,
+                        None,
+                        PermissionAnswerOrigin::User,
+                    )
+                    .await
+                    .map(|(settled, _)| settled),
+                (None, _) => return Err(refused()),
+            };
+            let settled = settled
                 .map_err(|error| AppCommandError::task_execution_failed(error.to_string()))?;
             return match settled {
                 PermissionSettlement::Settled => Ok(RespondOutcome::Applied),
@@ -581,6 +598,53 @@ mod tests {
         // The loop is not asked again.
         let late = conversation_request_respond_core(&manager, id, request, decline).await;
         assert_eq!(late.expect("answered"), RespondOutcome::AlreadyResolved);
+    }
+
+    /// Every card has a "no": where the agent offers none to pick, the loop is
+    /// asked to reject the request without one.
+    #[tokio::test]
+    async fn an_acp_permission_without_a_refusal_is_declined() {
+        let manager = ConnectionManager::new();
+        let id = "transcript-cmd-acp-no-refusal";
+        let (shell, state) = acp_connection(&manager, id).await;
+        let ask = AcpEvent::PermissionRequest {
+            request_id: "p1".to_string(),
+            tool_call: serde_json::json!({"toolCallId": "c1", "title": "Write"}),
+            options: vec![PermissionOptionInfo {
+                option_id: "allow".to_string(),
+                name: "Allow".to_string(),
+                kind: "allow_once".to_string(),
+                meta: None,
+            }],
+            queued: 0,
+        };
+        let prompting = AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        };
+        emit_with_state(&state, &EventEmitter::Noop, prompting).await;
+        emit_with_state(&state, &EventEmitter::Noop, ask).await;
+
+        let decline = RequestAnswer::Decline { feedback: None };
+        let answered =
+            conversation_request_respond_core(&manager, id, RequestId::new("p1"), decline);
+        let settle = async {
+            let Some(ConnectionCommand::RespondPermissionDecision {
+                request_id,
+                decision,
+                origin,
+                reply,
+                ..
+            }) = shell.next_command(Take::Next).await
+            else {
+                panic!("a rejection for the loop");
+            };
+            assert_eq!(request_id, "p1");
+            assert_eq!(decision, PermissionDecision::RejectOnce);
+            assert_eq!(origin, PermissionAnswerOrigin::User);
+            let _ = reply.send((PermissionSettlement::Settled, None));
+        };
+        let (answered, ()) = tokio::join!(answered, settle);
+        assert_eq!(answered.expect("answered"), RespondOutcome::Applied);
     }
 
     #[tokio::test]

@@ -306,7 +306,8 @@ pub enum ConnectionCommand {
         reply: tokio::sync::oneshot::Sender<crate::acp::ext_permission::PermissionSettlement>,
     },
     /// Answer `request_id` with the option of that request `decision` picks
-    /// (an extension's `permissions/respond`; CCR M1-1). The request is found
+    /// (an extension's `permissions/respond`; CCR M1-1), or a person's
+    /// rejection where no option is one. The request is found
     /// anywhere in the permission queue — on screen, waiting behind the card,
     /// or still being decided by an extension chain — and the option is
     /// picked under the queue lock with the hooks' rule

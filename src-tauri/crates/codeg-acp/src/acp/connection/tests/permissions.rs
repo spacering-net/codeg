@@ -233,6 +233,84 @@ async fn the_transcript_has_the_requests_that_wait() {
     assert!(open().is_empty());
 }
 
+/// A person's "no" to a request that offers none: the agent is answered
+/// `Cancelled`, the next card comes up, and the transcript says it was
+/// declined, not that the agent took it back. An extension's leaves the card.
+#[tokio::test]
+async fn a_request_without_a_refusal_can_be_declined() {
+    use codeg_protocol::agent::request::{AnswerOrigin, RequestAnswer, RespondOutcome};
+
+    let state = x1_state();
+    let (_commands, rx) = mpsc::channel::<ConnectionCommand>(1);
+    let shell = ConnectionShell::new("conn", rx);
+    state.write().await.mirror = Some(Mirror::new(
+        shell.publisher(&EventEmitter::Noop),
+        crate::driver::shell::testing::launch(),
+        "s0",
+        None,
+    ));
+    let (mut queue, log) = stub_queue();
+    let shown = admit_stub(&mut queue, &log, "a").expect("the screen was free");
+    let event = AcpEvent::PermissionRequest {
+        request_id: shown.request_id,
+        tool_call: shown.tool_call,
+        options: shown.options,
+        queued: 0,
+    };
+    emit_with_state(&state, &EventEmitter::Noop, event).await;
+    admit_stub(&mut queue, &log, "b");
+    publish_waiting(&mut queue, &state).await;
+
+    let perms = tokio::sync::Mutex::new(queue);
+    let reject = async |origin: PermissionAnswerOrigin| {
+        resolve_permission_decision(
+            &perms,
+            &state,
+            &EventEmitter::Noop,
+            None,
+            "a".to_string(),
+            codeg_extension::hooks::PermissionDecision::RejectOnce,
+            None,
+            origin,
+        )
+        .await
+        .0
+    };
+    let extension = PermissionAnswerOrigin::Extension {
+        instance: codeg_extension::testing::instance("acme.guard"),
+    };
+    assert!(matches!(
+        reject(extension).await,
+        crate::acp::ext_permission::PermissionSettlement::InvalidState { .. }
+    ));
+    assert!(log.lock().unwrap().is_empty());
+
+    assert!(reject(PermissionAnswerOrigin::User).await.is_settled());
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        [("a".to_string(), StubSettled::Cancelled)]
+    );
+    assert_eq!(x1_shown(&x1_events(&state).await), ["a", "b"]);
+    let open: Vec<String> = shell.read_transcript(|transcript| {
+        let requests = transcript.open_requests().iter();
+        requests.map(|request| request.request_id.to_string()).collect()
+    });
+    assert_eq!(open, ["b"]);
+    let publisher = shell.publisher(&EventEmitter::Noop);
+    let late = publisher
+        .requests
+        .answer(
+            publisher.fence,
+            &codeg_protocol::agent::ids::RequestId::new("a"),
+            RequestAnswer::Decline { feedback: None },
+            AnswerOrigin::Other,
+        )
+        .expect_err("it is over");
+    assert_eq!(late.outcome(), Some(RespondOutcome::AlreadyResolved));
+    // Twice declined is once.
+    assert!(!reject(PermissionAnswerOrigin::User).await.is_settled());
+}
+
 /// What background work asks is not the turn's: the end of a turn leaves it
 /// parked, and its cards open. A Stop takes everything down, and so does the
 /// end of a turn of any other agent.
