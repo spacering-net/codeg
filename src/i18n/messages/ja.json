@@ -5866,7 +5866,7 @@
     "scopeExcludedTitle": "含まれないもの",
     "scopeIncluded": {
       "providers": "モデルプロバイダー（API キーを含む）",
-      "agentSettings": "エージェント設定（モデルプロバイダーへの接続と、その順番・ルールを含む）",
+      "agentSettings": "エージェント設定（モデルプロバイダーまたは API キーを使う接続と、その順番・ルールを含む）",
       "customAgents": "カスタムエージェント",
       "quickMessages": "クイックメッセージ",
       "taskTemplates": "タスクテンプレート",

@@ -20,8 +20,9 @@
 //!    renumber autoincrement ids and break `agent_instance.model_provider_id`,
 //!    and would turn "bring my config over" into "make this machine a clone".
 //!
-//! Of an agent's sources, those on a model provider travel, with how they are
-//! picked. A login never does: it belongs to the computer it was made on.
+//! Of an agent's sources, those on a model provider or on a key of the agent's
+//! own vendor travel, with how they are picked. A login never does: it belongs
+//! to the computer it was made on.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,8 @@ use crate::acp::codex_catalog_commit::without_list_url;
 use crate::acp::codex_model_catalog::parse_model_config;
 use crate::acp::codex_source_catalog::leave_old_host;
 use crate::acp::delegation::types::AgentDelegationDefaults;
+use crate::agents::catalog;
+use crate::agents::resolver::is_routing_var;
 use crate::app_error::AppCommandError;
 use crate::commands::delegation::{
     agent_defaults_on_local_accounts, agent_defaults_without_accounts,
@@ -686,18 +689,23 @@ pub struct ProviderRefDto {
     pub agent_type: String,
 }
 
-/// A source that runs on a model provider. The provider's address and key are
-/// in its own entry, never here; neither is the source's env, which may hold
-/// keys and name what only one computer has (`xApiKey` is all of it that
-/// travels).
+/// A source that runs on a model provider, or on a key of its agent's own
+/// vendor. The provider's address and key are in its own entry, never here;
+/// neither is the rest of the source's env, which may name what only one
+/// computer has (`key` and `xApiKey` are all of it that travels).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderSourceDto {
+pub struct SourceDto {
     /// Its id where the snapshot was taken: what the policy calls it, and the
     /// one it gets here when that is free.
     pub id: String,
-    /// The `uid` of its provider.
+    /// The `uid` of its provider; empty for one on a key of the vendor's.
+    #[serde(default)]
     pub provider: String,
+    /// The variables of a key of the vendor's ([`vendors_key`]); none for one
+    /// on a provider.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key: BTreeMap<String, String>,
     #[serde(default)]
     pub protocol: Option<ProviderProtocol>,
     /// The agent's own model value for the provider.
@@ -736,7 +744,7 @@ pub struct AgentSettingDto {
     #[serde(default)]
     pub env_json: Option<String>,
     #[serde(default)]
-    pub sources: Vec<ProviderSourceDto>,
+    pub sources: Vec<SourceDto>,
     /// How its sources are picked, a `SourcePolicy`: a question answered in a
     /// way this build doesn't know reads as its default. Absent from a
     /// snapshot from before sources.
@@ -804,7 +812,7 @@ fn collect_agent_settings(
                     .map_err(AppCommandError::db)?
                     .into_iter()
                     .enumerate()
-                    .filter_map(|(order, source)| provider_source(source, order, &uids))
+                    .filter_map(|(order, source)| source_dto(source, order, &uids))
                     .collect();
             }
             dtos.push(dto);
@@ -840,19 +848,51 @@ fn sends_x_api_key(source: &agent_instance::Model) -> bool {
             .is_some_and(|value| value.trim().is_empty())
 }
 
+/// Of `env`, a key of `kind`'s vendor and what says where that key is sent, as
+/// one set: a key never ends up beside another's address. Empty without a key.
+fn vendors_key(kind: AgentType, env: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let set: BTreeMap<String, String> = env
+        .into_iter()
+        .filter(|(name, _)| is_routing_var(kind, name, false))
+        .map(|(name, value)| (name, value.trim().to_owned()))
+        .filter(|(_, value)| !value.is_empty())
+        .collect();
+    match catalog::own_key(kind) {
+        Some(form) if set.contains_key(&form.env) => set,
+        _ => BTreeMap::new(),
+    }
+}
+
+/// The [`vendors_key`] `source` runs on; empty for one that runs on something
+/// else.
+fn vendors_key_of(source: &agent_instance::Model) -> BTreeMap<String, String> {
+    match AgentType::from_wire(&source.agent_type) {
+        Some(kind) if agent_instance_service::source_type_of(source) == SourceType::Login => {
+            vendors_key(kind, env_of(source))
+        }
+        _ => BTreeMap::new(),
+    }
+}
+
 /// `source`, in place `order` of its agent's list, as a snapshot carries it;
 /// `None` for one that doesn't travel. `uids`: the providers', by local id.
-fn provider_source(
+fn source_dto(
     source: agent_instance::Model,
     order: usize,
     uids: &HashMap<i32, String>,
-) -> Option<ProviderSourceDto> {
-    if agent_instance_service::source_type_of(&source) != SourceType::Provider {
+) -> Option<SourceDto> {
+    let key = vendors_key_of(&source);
+    let provider = if agent_instance_service::source_type_of(&source) == SourceType::Provider {
+        uids.get(&source.model_provider_id?)?.clone()
+    } else if key.is_empty() {
         return None;
-    }
-    Some(ProviderSourceDto {
+    } else {
+        String::new()
+    };
+    Some(SourceDto {
         x_api_key: sends_x_api_key(&source),
-        provider: uids.get(&source.model_provider_id?)?.clone(),
+        provider,
+        key,
         id: source.id,
         protocol: source
             .model_provider_protocol
@@ -876,29 +916,40 @@ pub(super) fn data_dir() -> PathBuf {
 }
 
 /// Add `kind`'s sources of the snapshot, or change the ones on the same
-/// provider here, and put them in their places among what else is here. The
-/// ids they have here, by the snapshot's.
+/// provider, or the same key at the same address, here, and put them in their
+/// places among what else is here. The ids they have here, by the snapshot's.
 async fn apply_sources(
     tx: &DatabaseTransaction,
     data_dir: &Path,
     kind: AgentType,
-    sources: &[ProviderSourceDto],
+    sources: &[SourceDto],
 ) -> Result<HashMap<String, AgentInstanceId>, AppCommandError> {
     let mut landed = HashMap::new();
     let mut places: Vec<(usize, AgentInstanceId)> = Vec::new();
     for dto in sources {
-        // Its provider isn't in the snapshot, nor here: nothing to run on.
-        let Some(provider) = provider_by_uid(tx, &dto.provider).await? else {
-            continue;
+        let key = vendors_key(kind, dto.key.clone());
+        let (here, binding) = if key.is_empty() {
+            // Its provider isn't in the snapshot, nor here: nothing to run on.
+            let Some(provider) = provider_by_uid(tx, &dto.provider).await? else {
+                continue;
+            };
+            let binding = ProviderBindingColumns {
+                provider_id: Some(provider.id),
+                protocol: dto.protocol.map(|protocol| protocol.to_string()),
+                model: dto.model.clone(),
+            };
+            let here = agent_instance_service::of_provider(tx, kind, provider.id)
+                .await
+                .map_err(AppCommandError::db)?;
+            (here, Some(binding))
+        } else {
+            let here = agent_instance_service::list_rows(tx, Some(kind), false)
+                .await
+                .map_err(AppCommandError::db)?
+                .into_iter()
+                .find(|row| vendors_key_of(row) == key);
+            (here, None)
         };
-        let binding = ProviderBindingColumns {
-            provider_id: Some(provider.id),
-            protocol: dto.protocol.map(|protocol| protocol.to_string()),
-            model: dto.model.clone(),
-        };
-        let here = agent_instance_service::of_provider(tx, kind, provider.id)
-            .await
-            .map_err(AppCommandError::db)?;
         let row = match here {
             Some(row) => row,
             None => {
@@ -907,7 +958,10 @@ async fn apply_sources(
                     .await
                     .map_err(AppCommandError::db)?;
                 let slug = id.slug().unwrap_or_default();
-                let new = NewInstance::provider(kind, slug, binding.clone());
+                let new = match &binding {
+                    Some(binding) => NewInstance::provider(kind, slug, binding.clone()),
+                    None => NewInstance::key(kind, slug, key),
+                };
                 agent_instance_service::create_in(tx, new)
                     .await
                     .map_err(AppCommandError::db)?
@@ -930,7 +984,7 @@ async fn apply_sources(
             enabled: Some(dto.enabled),
             auto_use: Some(dto.auto_use),
             env,
-            provider_binding: Some(binding),
+            provider_binding: binding,
             default_model: Some(dto.default_model.clone()),
             fallback_model: Some(dto.fallback_model.clone()),
             ..Default::default()
@@ -1807,7 +1861,7 @@ mod tests {
         std::fs::create_dir_all(&left).unwrap();
         std::fs::write(left.join(".credentials.json"), "{}").unwrap();
 
-        let dto: ProviderSourceDto =
+        let dto: SourceDto =
             serde_json::from_value(serde_json::json!({ "id": there, "provider": gw.uid })).unwrap();
         for round in 0..2 {
             let tx = db.conn.begin().await.unwrap();

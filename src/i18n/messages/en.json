@@ -5866,7 +5866,7 @@
     "scopeExcludedTitle": "Not included",
     "scopeIncluded": {
       "providers": "Model providers (with API keys)",
-      "agentSettings": "Agent settings, including connections to model providers, their order and rules",
+      "agentSettings": "Agent settings, including connections that use a model provider or an API key, their order and rules",
       "customAgents": "Custom agents",
       "quickMessages": "Quick messages",
       "taskTemplates": "Task templates",

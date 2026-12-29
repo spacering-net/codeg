@@ -5866,7 +5866,7 @@
     "scopeExcludedTitle": "不包含",
     "scopeIncluded": {
       "providers": "模型供应商（含 API 密钥）",
-      "agentSettings": "智能体设置，包括使用模型供应商的接入方式，以及顺序和规则",
+      "agentSettings": "智能体设置，包括使用模型供应商或 API 密钥的接入方式，以及顺序和规则",
       "customAgents": "自定义智能体",
       "quickMessages": "快捷消息",
       "taskTemplates": "任务模板",

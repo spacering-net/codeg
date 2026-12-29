@@ -5866,7 +5866,7 @@
     "scopeExcludedTitle": "Nicht enthalten",
     "scopeIncluded": {
       "providers": "Modellanbieter (inkl. API-Schlüssel)",
-      "agentSettings": "Agent-Einstellungen, einschließlich der Verbindungen zu Modellanbietern, ihrer Reihenfolge und Regeln",
+      "agentSettings": "Agent-Einstellungen, einschließlich der Verbindungen über einen Modellanbieter oder einen API-Schlüssel, ihrer Reihenfolge und Regeln",
       "customAgents": "Eigene Agenten",
       "quickMessages": "Schnellnachrichten",
       "taskTemplates": "Aufgabenvorlagen",

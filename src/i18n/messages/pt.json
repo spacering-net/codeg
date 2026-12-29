@@ -5866,7 +5866,7 @@
     "scopeExcludedTitle": "Não incluído",
     "scopeIncluded": {
       "providers": "Provedores de modelos (com chaves de API)",
-      "agentSettings": "Configurações de agentes, incluindo as conexões com provedores de modelos, a ordem e as regras delas",
+      "agentSettings": "Configurações de agentes, incluindo as conexões que usam um provedor de modelos ou uma chave de API, a ordem e as regras delas",
       "customAgents": "Agentes personalizados",
       "quickMessages": "Mensagens rápidas",
       "taskTemplates": "Modelos de tarefa",

@@ -990,6 +990,92 @@ mod tests {
         }
     }
 
+    /// A source on a key of the agent's own vendor travels as one on a provider
+    /// does: with the address the key is for, its place and the policy, and
+    /// without the rest of its env. One here of the same id, or on the same key
+    /// at another address, stays what it is.
+    #[tokio::test]
+    async fn a_key_of_the_vendor_s_travels_with_its_address() {
+        let kind = AgentType::Grok;
+        let at = |key: &str, url: &str| {
+            BTreeMap::from([
+                ("GROK_XAI_API_BASE_URL".to_string(), url.to_string()),
+                ("XAI_API_KEY".to_string(), key.to_string()),
+            ])
+        };
+        let source = fresh_in_memory_db().await;
+        ensure_setting(&source.conn, kind).await;
+        let mut env = at("xai-1", "https://eu/v1");
+        env.insert("HTTPS_PROXY".into(), "http://only-there:1".into());
+        let new = NewInstance {
+            name: "Work".into(),
+            auto_use: false,
+            ..NewInstance::key(kind, "key", env)
+        };
+        let keyed = agent_instance_service::create(&source.conn, new)
+            .await
+            .expect("key")
+            .id;
+        agent_instance_service::create(&source.conn, NewInstance::login(kind, "work"))
+            .await
+            .expect("login");
+        let policy = SourcePolicy {
+            background: BackgroundRule::Fixed { instance: keyed },
+            ..Default::default()
+        };
+        agent_instance_service::set_policy(&source.conn, kind, &policy)
+            .await
+            .unwrap();
+        let snapshot = collect_snapshot_core(&source.conn).await.expect("collect");
+        let settings = &snapshot.domains["agentSettings"];
+        assert_eq!(settings[0]["sources"].as_array().unwrap().len(), 1);
+        assert!(!settings.to_string().contains("only-there"), "{settings}");
+
+        let target = fresh_in_memory_db().await;
+        ensure_setting(&target.conn, kind).await;
+        for (slug, key, url) in [
+            ("key", "xai-2", "https://eu/v1"),
+            ("us", "xai-1", "https://us/v1"),
+        ] {
+            agent_instance_service::create(&target.conn, NewInstance::key(kind, slug, at(key, url)))
+                .await
+                .expect("key");
+        }
+        for round in 0..2 {
+            apply(&target.conn, &snapshot).await;
+            let rows = sources_in(&target.conn, kind).await;
+            let on: Vec<(&str, BTreeMap<String, String>)> = rows
+                .iter()
+                .map(|row| {
+                    let env = row.env_json.as_deref().expect("an env");
+                    (row.id.as_str(), serde_json::from_str(env).expect("a map"))
+                })
+                .collect();
+            assert_eq!(
+                on,
+                [
+                    ("grok@key-2", at("xai-1", "https://eu/v1")),
+                    ("grok@key", at("xai-2", "https://eu/v1")),
+                    ("grok@us", at("xai-1", "https://us/v1")),
+                ],
+                "round {round}"
+            );
+            assert_eq!(rows[0].name, "Work");
+            assert_eq!(rows[0].source_type, "login");
+            assert_eq!(rows[0].account_mode.as_deref(), Some("same_folder"));
+            assert!(!rows[0].auto_use && rows[1].auto_use);
+            let here = agent_instance_service::policy_of(&target.conn, kind)
+                .await
+                .unwrap();
+            assert_eq!(
+                here.background,
+                BackgroundRule::Fixed {
+                    instance: "grok@key-2".parse().unwrap()
+                }
+            );
+        }
+    }
+
     /// A login is on one computer only, also when the other has one of the same
     /// id: background work fixed to it stays there, and what this computer runs
     /// its own on stays as it is. The rest of the policy comes along.

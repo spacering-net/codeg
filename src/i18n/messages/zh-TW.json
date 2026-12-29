@@ -5866,7 +5866,7 @@
     "scopeExcludedTitle": "不包含",
     "scopeIncluded": {
       "providers": "模型供應商（含 API 金鑰）",
-      "agentSettings": "智慧體設定，包括使用模型供應商的接入方式，以及順序和規則",
+      "agentSettings": "智慧體設定，包括使用模型供應商或 API 金鑰的接入方式，以及順序和規則",
       "customAgents": "自訂智慧體",
       "quickMessages": "快捷訊息",
       "taskTemplates": "任務範本",
@@ -5879,7 +5879,7 @@
       "uploads": "上傳的檔案與圖片",
       "workspaces": "工作區專案與路徑",
       "mcp": "MCP 伺服器（由各 CLI 自行管理）",
-      "credentials": "登入憑證與金鑰",
+      "credentials": "登入憑證與權杖",
       "backgroundImage": "背景圖片檔案本身（各機器各自保留）"
     },
     "fileTitle": "設定檔",
