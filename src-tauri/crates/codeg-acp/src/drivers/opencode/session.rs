@@ -1124,6 +1124,20 @@ impl Shared {
                     self.ctx.events.emit(self.fence, notice);
                 }
             }
+            Out::Unattended { session, what } => {
+                let shared = Arc::clone(self);
+                tokio::spawn(async move {
+                    let info = shared.api.session(&session).await.ok();
+                    let title = info.and_then(|info| info.title).unwrap_or(session);
+                    let text = format!(
+                        "Another OpenCode conversation, \"{title}\", ran here in the \
+                         background, as automations do, and asked for something ({what}). \
+                         Nobody could be asked, so it was declined, and so is anything else it \
+                         asks for."
+                    );
+                    shared.update(|state| vec![state.notice(NoticeSeverity::Warning, text)]);
+                });
+            }
         }
     }
 

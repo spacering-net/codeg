@@ -39,6 +39,10 @@
 //! - **After Codeg was cut off** ([`elsewhere`]) the user's own OpenCode may have
 //!   gone on with the session.
 //! - **Messages written outside Codeg** are noticed without a server ([`store`]).
+//! - **An automation** runs in one of the user's servers, whichever that is, so
+//!   its turn may be one of another conversation's session. That one shows it as
+//!   it does what was written outside Codeg; what it asks is declined
+//!   ([`items`]).
 
 pub mod background;
 pub mod client;
@@ -367,8 +371,9 @@ impl Live {
             if running.is_empty() {
                 break;
             }
-            // The sub-agents' sessions, too. The first interrupt may have failed,
-            // and one that is stopping isn't stopped twice.
+            // The sub-agents' sessions, too, and those whose automations run
+            // here: any of them would stay claimed. The first interrupt may have
+            // failed, and one that is stopping isn't stopped twice.
             for id in &running {
                 let _ = api.interrupt(id).await;
             }

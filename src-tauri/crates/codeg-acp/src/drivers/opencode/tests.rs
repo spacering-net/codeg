@@ -1964,6 +1964,43 @@ async fn an_answer_to_a_request_nobody_waits_for_is_refused() {
     assert!(matches!(late, Err(DriverError::Closed)));
 }
 
+/// OpenCode runs an automation of any session in one of its servers.
+#[tokio::test(start_paused = true)]
+async fn what_another_conversation_asks_here_is_declined_and_told_of_once() {
+    let play = Play::opened().await;
+    let hears = |id: &str, kind: &str, data: Value| {
+        let frame = json!({ "id": id, "created": 1, "type": kind, "data": data });
+        assert!(play.server.event(frame));
+    };
+    let place = json!({ "directory": "/project" });
+    let theirs = json!({ "id": "ses_b", "title": "Checks", "location": place });
+    play.api().answer("session", theirs);
+    for id in ["per_1", "per_2"] {
+        let asked = json!({
+            "id": id, "sessionID": "ses_b", "action": "bash", "resources": ["make"],
+        });
+        hears(id, "permission.asked", asked);
+    }
+    let fields = json!([{ "key": "ok", "type": "boolean" }]);
+    let form = json!({ "id": "frm_1", "sessionID": "ses_b", "title": "Go on?", "fields": fields });
+    hears("frm_1", "form.created", json!({ "form": form }));
+    play.read().await;
+
+    let replies = play.api().calls_of("reply_permission");
+    let declined: Vec<_> = replies.iter().map(|it| (&it["request"], &it["reply"])).collect();
+    let reject = json!("reject");
+    assert_eq!(declined, [(&json!("per_1"), &reject), (&json!("per_2"), &reject)]);
+    let cancelled = play.api().calls_of("cancel_form");
+    assert_eq!(cancelled.len(), 1);
+    // With a note the agent goes on.
+    assert!(replies.iter().chain(&cancelled).all(|reply| reply["message"].is_string()));
+    let told = play.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("Checks") && told[0].contains("bash: make"), "{told:?}");
+    let asks = |event: &AgentEvent| matches!(event, AgentEvent::RequestOpen { .. });
+    assert!(!play.events().iter().any(asks));
+}
+
 #[tokio::test(start_paused = true)]
 async fn one_background_job_is_stopped_and_the_others_run_on() {
     let play = Play::opened().await;

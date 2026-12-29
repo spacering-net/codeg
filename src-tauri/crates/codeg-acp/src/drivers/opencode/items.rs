@@ -38,7 +38,9 @@
 //!
 //! The events of sub-agents' sessions go through the same projector, which
 //! knows them by their `session.created`, the call that launched them, or their
-//! job; so do those of sessions it doesn't know, and it makes nothing of them.
+//! job; so do those of sessions it doesn't know, and it makes nothing of them but
+//! declines what they ask: another conversation's automation may run in this
+//! server, and would wait for good.
 //! A sub-agent's calls are shown under the call that launched it, as history has
 //! them; what it says is in its own session, which the launch's `subagent` item
 //! names. Its requests belong to the call that asks, and outlive the turn that
@@ -74,7 +76,9 @@ use super::background::{ended_as, is_same_run, Background, JobCx};
 use super::client::ApiError;
 use super::events::Standing;
 use super::limits::{classify, FailureCx};
-use super::requests::{NotTaken, Reply, RequestCx, Requests};
+use super::requests::{
+    title_of, unattended_form, unattended_permission, NotTaken, Reply, RequestCx, Requests,
+};
 use super::types::{
     row_id_of, Event, EventBody, FormInfo, InboxItem, InboxKind, JobInfo, JobKind, JobStatus,
     LocationRef, Millis, ModelRef, PermissionRequest, SessionError, SessionMessage, ShellOutput,
@@ -102,6 +106,10 @@ pub enum Out {
     /// Codeg couldn't ask the user what OpenCode calls `name`, and the
     /// [`Self::Reply`] next to this declines it: say so in the conversation.
     Declined { name: String },
+    /// The first time `session`, which isn't shown here, asked for something,
+    /// `what`. The [`Self::Reply`] next to this declines it: say so in the
+    /// conversation.
+    Unattended { session: String, what: String },
 }
 
 /// What a [`Projector`] is for.
@@ -150,6 +158,8 @@ pub struct Projector {
     /// Those of them that may have made calls nobody told of. The calls they
     /// make are kept until they have their places.
     uncounted: HashSet<String>,
+    /// The sessions that aren't shown here and asked for something.
+    strangers: HashSet<String>,
     /// The places of the sub-agents' calls among all that their sub-agent made
     /// ([`V2RowNotes::child_calls`]), by message id and call id. A call keeps its
     /// place, however often it is told of or read.
@@ -176,6 +186,7 @@ impl Projector {
             calls: Vec::new(),
             children: HashMap::new(),
             uncounted: HashSet::new(),
+            strangers: HashSet::new(),
             places: HashMap::new(),
             notes: V2RowNotes::default(),
             open: Vec::new(),
@@ -215,7 +226,17 @@ impl Projector {
                 let folder = self.cx.directory.to_string_lossy();
                 let at = event.location.clone();
                 let at = at.unwrap_or_else(|| LocationRef::new(folder));
-                self.ask_form(&at, &created.form, &mut outs);
+                let form = &created.form;
+                if self.shows_forms_of(&form.session_id) {
+                    self.ask_form(&at, form, &mut outs);
+                } else {
+                    let reply = unattended_form(&at, form);
+                    self.decline(&form.session_id, form.title.clone(), reply, &mut outs);
+                }
+            }
+            EventBody::PermissionAsked(asked) if !self.follows(&asked.session_id) => {
+                let reply = unattended_permission(asked);
+                self.decline(&asked.session_id, title_of(asked), reply, &mut outs);
             }
             EventBody::PermissionAsked(asked) => self.ask_permission(asked, &mut outs),
             EventBody::ShellCreated(created) => self.background.shell(&created.info),
@@ -1365,10 +1386,24 @@ impl Projector {
     }
 
     fn ask_form(&mut self, at: &LocationRef, form: &FormInfo, outs: &mut Vec<Out>) {
-        if form.session_id == GLOBAL_SESSION || self.follows(&form.session_id) {
+        if self.shows_forms_of(&form.session_id) {
             let tool = |key: &str| form.metadata.get("tool")?.get(key)?.as_str();
             let cx = self.request_cx(&form.session_id, tool("messageID").zip(tool("id")));
             outs.extend(self.requests.form(at, form, &cx));
+        }
+    }
+
+    fn shows_forms_of(&self, session: &str) -> bool {
+        session == GLOBAL_SESSION || self.follows(session)
+    }
+
+    /// `session`, which isn't shown here, asks for `what`, and `reply` declines
+    /// it. Told of once: an automation asks each time it runs.
+    fn decline(&mut self, session: &str, what: String, reply: Reply, outs: &mut Vec<Out>) {
+        outs.push(Out::Reply(reply));
+        if self.strangers.insert(session.to_owned()) {
+            let session = session.to_owned();
+            outs.push(Out::Unattended { session, what });
         }
     }
 

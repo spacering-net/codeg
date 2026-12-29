@@ -15,6 +15,8 @@
 //! - A request that is answered elsewhere, or whose call is stopped, is
 //!   withdrawn. No event says that a stopped call's permission is: the end of
 //!   its session's execution does.
+//! - What a session asks that isn't shown here is declined, with a note
+//!   ([`unattended_permission`], [`unattended_form`]).
 //!
 //! A request's id is OpenCode's, `per_…` or `frm_…`: the same after a
 //! reconnect, so the broker knows one it holds. The next part of a form, and a
@@ -100,6 +102,9 @@ impl Reply {
 const ONCE: &str = "once";
 const ALWAYS: &str = "always";
 const REJECT: &str = "reject";
+
+/// What the agent is told of a request nobody can be asked.
+const UNATTENDED: &str = "Nobody is there to answer this. Go on without it, or say what you need.";
 
 /// An answer that isn't taken. The broker has to hear of the `error`: it takes
 /// any other for delivered, and publishes and keeps what it said.
@@ -387,17 +392,46 @@ fn approval(asked: &PermissionRequest) -> RequestPayload {
         IntentAction::Reject,
         IntentScope::Once,
     ));
-    let (title, entries) = match asked.resources.as_slice() {
-        [one] => (format!("{}: {one}", asked.action), Vec::new()),
-        several => (asked.action.clone(), several.to_vec()),
+    let entries = match asked.resources.as_slice() {
+        [_] => Vec::new(),
+        several => several.to_vec(),
     };
     RequestPayload::Approval {
         subject: ApprovalSubject::Tool,
-        title,
+        title: title_of(asked),
         detail: asked.message.clone().and_then(some_text),
         path: None,
         entries,
         options,
+    }
+}
+
+/// What `asked` is for, in short.
+pub fn title_of(asked: &PermissionRequest) -> String {
+    match asked.resources.as_slice() {
+        [one] => format!("{}: {one}", asked.action),
+        _ => asked.action.clone(),
+    }
+}
+
+/// The reply to `asked` when there is nobody to ask. The agent goes on, as with
+/// any note.
+pub fn unattended_permission(asked: &PermissionRequest) -> Reply {
+    Reply::Permission {
+        session: asked.session_id.clone(),
+        request: asked.id.clone(),
+        reply: PermissionReply::Reject,
+        message: Some(UNATTENDED.to_owned()),
+    }
+}
+
+/// The same for `form`, which waits in the folder `at`.
+pub fn unattended_form(at: &LocationRef, form: &FormInfo) -> Reply {
+    Reply::CancelForm {
+        at: at.clone(),
+        session: form.session_id.clone(),
+        form: form.id.clone(),
+        message: Some(UNATTENDED.to_owned()),
     }
 }
 
