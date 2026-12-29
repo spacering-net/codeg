@@ -1896,12 +1896,17 @@ fn a_cut_call_keeps_what_the_navigator_lists_of_it() {
             "runs",
             json!({ "canonical": "shell", "input": { "cmd": "ls" } }),
         )),
+        // A sub-agent's, which it lists nothing of.
+        upsert(edited(
+            "nested",
+            json!({ "canonical": "write", "parent_id": "runs", "input": { "path": "c.rs" } }),
+        )),
         upsert(spend("big-0")),
         upsert(spend("big-1")),
         completed("t1", StopReason::EndTurn),
     ]);
     let window = transcript.snapshot();
-    let cut = ["changes", "arguments", "printed", "delegates", "runs"];
+    let cut = ["changes", "arguments", "printed", "delegates", "runs", "nested"];
     assert_eq!(window.trimmed, cut.map(ItemId::new));
 
     apply_all(&mut transcript, &[started("t2")]);
@@ -1923,8 +1928,11 @@ fn a_cut_call_keeps_what_the_navigator_lists_of_it() {
         assert!(kept.is_some(), "{item_id}");
         assert_eq!(kept, read(&outline.items, item_id), "{item_id}");
     }
-    assert_eq!(read(&outline.items, "runs"), None);
-    assert_eq!(read(&window.items, "runs"), Some((None, None, Vec::new())));
+    for item_id in &cut[4..] {
+        assert_eq!(read(&outline.items, item_id), None, "{item_id}");
+        let kept = read(&window.items, item_id);
+        assert_eq!(kept, Some((None, None, Vec::new())), "{item_id}");
+    }
 }
 
 #[test]
@@ -1988,7 +1996,10 @@ fn copied_then_trimmed(mut items: Vec<Item>) -> (Vec<Item>, Vec<ItemId>) {
             call.input = None;
             call.input_streaming = None;
             call.output = None;
-            // Its changes stay, in the one form they have: the navigator's.
+            // Its changes stay, in the one form they have, for the navigator.
+            if item.parent_id.is_some() {
+                call.changes.clear();
+            }
             call.locations.clear();
             call.extra = None;
             cut.push(index);

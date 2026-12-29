@@ -2494,6 +2494,26 @@ describe("adaptTimelineTurn — trimmed calls", () => {
     expect(part.input).toBeNull()
     expect(part.output).toBeNull()
   })
+
+  it("shows what a trimmed call still has", () => {
+    const changes = [
+      { op: "update" as const, path: "a.rs", unified: "@@ -1 +1 @@\n-1\n+2" },
+    ]
+    const part = onlyTool(
+      adaptTimelineTurn(
+        view([
+          call("c1", "Edit", "edit", {
+            input: undefined,
+            output: undefined,
+            changes,
+          }),
+        ]),
+        { ...CTX, trimmed: new Set(["c1"]) }
+      )
+    )
+    expect(part.trimmed).toBe(true)
+    expect(part.changes).toEqual(changes)
+  })
 })
 
 describe("adaptTimelineTurn — user messages", () => {

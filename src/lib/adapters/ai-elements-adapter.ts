@@ -2084,7 +2084,9 @@ function adaptToolCallCard(
   trimmed: boolean
 ): AdaptedContentPart[] {
   const renderName = toolRenderName(call)
-  const input = trimmed ? null : toolInputText(call)
+  // A trimmed call has its input, output and changes only as far as the message
+  // navigator lists them.
+  const input = toolInputText(call)
 
   // A to-do call draws as the plan row — unless the turn has the `todo` item
   // itself, which is then where the plan renders from.
@@ -2107,7 +2109,7 @@ function adaptToolCallCard(
   const noMatch = isNoMatchFailure(call, input)
   const failed =
     (call.status === "failed" && !noMatch) || call.status === "cancelled"
-  const output = trimmed ? null : (call.output ?? null)
+  const output = call.output ?? null
   const work = nestedWorkOf(call, layout, ctx)
   const part: AdaptedToolCallPart = {
     type: "tool-call",
@@ -2134,8 +2136,8 @@ function adaptToolCallCard(
   if (work.agentProgress) part.agentProgress = work.agentProgress
   if (call.kind !== undefined) part.kind = call.kind
   if (call.exit_code !== undefined) part.exitCode = call.exit_code
-  if (call.changes && !trimmed) part.changes = call.changes
-  if (call.locations && !trimmed) part.locations = call.locations
+  if (call.changes) part.changes = call.changes
+  if (call.locations) part.locations = call.locations
   if (call.approval) part.approval = call.approval
   if (work.backgroundTaskId) part.backgroundTaskId = work.backgroundTaskId
   if (trimmed) part.trimmed = true

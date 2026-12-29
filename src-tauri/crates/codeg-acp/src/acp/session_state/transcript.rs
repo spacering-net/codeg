@@ -1514,18 +1514,22 @@ fn within_budget(items: Vec<&Item>) -> (Vec<Item>, Vec<ItemId>) {
         .into_iter()
         .enumerate()
         .map(|(index, item)| match &item.body {
-            ItemBody::ToolCall(call) if cut.next_if_eq(&index).is_some() => Item {
-                id: item.id.clone(),
-                turn_id: item.turn_id.clone(),
-                parent_id: item.parent_id.clone(),
-                status: item.status,
-                at: item.at,
-                body: ItemBody::ToolCall(Box::new(without_payload(
-                    call,
-                    item.status,
-                    delegating.contains(&item.id),
-                ))),
-            },
+            ItemBody::ToolCall(call) if cut.next_if_eq(&index).is_some() => {
+                let delegates = delegating.contains(&item.id);
+                // Of a sub-agent's work the navigator lists nothing.
+                let listed = match item.parent_id {
+                    None => outline::outline_call(call, item.status, delegates),
+                    Some(_) => None,
+                };
+                Item {
+                    id: item.id.clone(),
+                    turn_id: item.turn_id.clone(),
+                    parent_id: item.parent_id.clone(),
+                    status: item.status,
+                    at: item.at,
+                    body: ItemBody::ToolCall(Box::new(without_payload(call, listed))),
+                }
+            }
             _ => item.clone(),
         })
         .collect();
@@ -1573,12 +1577,12 @@ fn over_budget(items: &[&Item]) -> Vec<usize> {
     cut
 }
 
-/// A copy of a tool call without its bulky payload, but for what the message
-/// navigator reads of one that changes files or `delegates`: it lists the
-/// window's messages from these copies, and must find there what the outline
-/// has of those above. Destructured so a field added to `ToolCall` later has to
-/// be classified here as identity or as payload.
-fn without_payload(call: &ToolCall, status: ItemStatus, delegates: bool) -> ToolCall {
+/// A copy of a tool call without its bulky payload, but for `listed`, what the
+/// message navigator reads of it: it lists the window's messages from these
+/// copies, and must find there what the outline has of those above.
+/// Destructured so a field added to `ToolCall` later has to be classified here
+/// as identity or as payload.
+fn without_payload(call: &ToolCall, listed: Option<ToolCall>) -> ToolCall {
     let ToolCall {
         name,
         canonical,
@@ -1596,7 +1600,7 @@ fn without_payload(call: &ToolCall, status: ItemStatus, delegates: bool) -> Tool
         subagent_ref,
         extra: _,
     } = call;
-    let (input, input_streaming, output, changes) = outline::outline_call(call, status, delegates)
+    let (input, input_streaming, output, changes) = listed
         .map(|kept| (kept.input, kept.input_streaming, kept.output, kept.changes))
         .unwrap_or_default();
     ToolCall {

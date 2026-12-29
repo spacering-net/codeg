@@ -3,8 +3,18 @@ import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
 import { buildMessageNavEntries } from "@/components/message/message-nav-entries"
-import { parseTranscriptPage, type TranscriptPage } from "@/lib/agent-contract"
-import { earlierTurnsOf, type EarlierTurns } from "./timeline-turns"
+import {
+  parseTranscriptPage,
+  type Item,
+  type TranscriptPage,
+} from "@/lib/agent-contract"
+import { adaptTimelineTurn } from "./ai-elements-adapter"
+import {
+  earlierTurnsOf,
+  legacyTurnOfMessage,
+  type EarlierTurns,
+} from "./timeline-turns"
+import { timelineViewsOf } from "./timeline-views"
 
 const TEXT = {
   attachedResources: "Attached",
@@ -60,6 +70,41 @@ describe("earlierTurnsOf", () => {
       }))
     expect(bare(outline)).toEqual(bare(full))
     expect(outline).toHaveLength(vector.user_messages)
+  })
+
+  it("lists a loaded message whose calls were cut like the whole", () => {
+    // Of a call that was cut, the window keeps what the outline does (the Rust
+    // tests check that side).
+    const outlined = page({ seq: 1, items: vector.outline }).items ?? []
+    const items = page(vector.full).items ?? []
+    const cut = items.map((item): Item => {
+      if (item.type !== "tool_call") return item
+      const kept = outlined.find((other) => other.id === item.id)
+      const { input, input_streaming, output, changes } =
+        kept?.type === "tool_call" ? kept : ({} as Partial<typeof item>)
+      return { ...item, input, input_streaming, output, changes }
+    })
+    const calls = items.filter((item) => item.type === "tool_call")
+    const filesOf = (items: Item[], trimmed?: ReadonlySet<string>) => {
+      const views = timelineViewsOf(items, page(vector.full).turns ?? [], false)
+      const loadedTurns = views.flatMap((view) =>
+        adaptTimelineTurn(view, { text: TEXT, trimmed }).map((message) =>
+          legacyTurnOfMessage(message, view.turn?.turn_id ?? null)
+        )
+      )
+      const threadIndexByTurnId = new Map(
+        loadedTurns.map((turn, index) => [turn.id, index])
+      )
+      return buildMessageNavEntries({
+        earlier: null,
+        earlierUserCount: 0,
+        loadedTurns,
+        threadIndexByTurnId,
+      }).map((entry) => entry.files)
+    }
+    const whole = filesOf(items)
+    expect(whole[0]).toHaveLength(6)
+    expect(filesOf(cut, new Set(calls.map((item) => item.id)))).toEqual(whole)
   })
 
   it("exercises what the outline has to keep", () => {
