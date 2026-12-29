@@ -5,8 +5,8 @@
 //! [`list`](TrustStore::list) reads that file and starts nothing. The cards
 //! and every write are `drivers::codex::trust`'s, through an app-server: Codex
 //! is the only writer of its file. ConnectionShell's launch names the binary
-//! to run; the settings page's doesn't, so there the installed one is looked
-//! up first ([`CodexLocator`]).
+//! to run; the settings page's doesn't, so there the one that the instance's
+//! sessions run is looked up first ([`InstalledLocator`]).
 //!
 //! **Temporary chat folders** (`<data dir>/chat-sessions/…`) get no folder
 //! card: each chat has a new, empty one, made by Codeg. Its thread is started
@@ -19,68 +19,21 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use codeg_protocol::agent::{
-    AgentInstanceId, ApprovalSubject, Failure, FailureClass, Request, ResolvedLaunch, TrustRecord,
+    ApprovalSubject, Failure, FailureClass, Request, ResolvedLaunch, TrustRecord,
 };
 use serde_json::{Map, Value};
 
+use crate::agent_auth::hooks::{ExecutableLocator, InstalledLocator};
 use crate::driver::{DriverError, TrustAnswer, TrustStore};
 use crate::drivers::codex::pool::{CodexPool, CODEX_HOME_ENV};
 use crate::drivers::codex::trust;
-use crate::runtime_store::{
-    detect, login_shell_path, CatalogCompat, Cli, DetectRequest, HostEnv, RuntimeStore,
-    SourceSetting,
-};
 
 const CONFIG_FILE: &str = "config.toml";
 
-/// The `codex` to run, and the variables it needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodexProgram {
-    pub program: PathBuf,
-    pub env: Vec<(String, String)>,
-}
-
-/// Finds the `codex` binary for a launch resolved without one.
-#[async_trait]
-pub trait CodexLocator: Send + Sync {
-    /// `None` when none usable is installed.
-    async fn locate(&self, instance: &AgentInstanceId) -> Option<CodexProgram>;
-}
-
-/// The runtime store's detection: the user's own install, else Codeg's copy.
-/// Which copy runs makes no difference to the entry it clears.
-struct InstalledCodex;
-
-#[async_trait]
-impl CodexLocator for InstalledCodex {
-    async fn locate(&self, _instance: &AgentInstanceId) -> Option<CodexProgram> {
-        let host = HostEnv::from_process(login_shell_path().await)?;
-        let store = RuntimeStore::new(RuntimeStore::default_root().ok()?);
-        let detection = detect(&DetectRequest {
-            cli: Cli::Codex,
-            source: SourceSetting::default(),
-            explicit_path: None,
-            host: &host,
-            store: &store,
-            compat: &CatalogCompat,
-            cwd: None,
-        })
-        .await;
-        let chosen = detection.chosen?;
-        let launch_env = Cli::Codex
-            .launch_env()
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
-        Some(CodexProgram {
-            program: chosen.program,
-            env: launch_env.chain(chosen.env).collect(),
-        })
-    }
-}
-
 pub struct CodexTrustStore {
     pool: CodexPool,
-    locator: Arc<dyn CodexLocator>,
+    /// Finds the `codex` for a launch resolved without one.
+    locator: Arc<dyn ExecutableLocator>,
     /// `<data dir>/chat-sessions`.
     chat_sessions_dir: Option<PathBuf>,
 }
@@ -88,10 +41,10 @@ pub struct CodexTrustStore {
 impl CodexTrustStore {
     /// The store over `pool`'s app-servers.
     pub fn new(pool: CodexPool) -> Self {
-        Self::with_locator(pool, Arc::new(InstalledCodex))
+        Self::with_locator(pool, Arc::new(InstalledLocator))
     }
 
-    pub fn with_locator(pool: CodexPool, locator: Arc<dyn CodexLocator>) -> Self {
+    pub fn with_locator(pool: CodexPool, locator: Arc<dyn ExecutableLocator>) -> Self {
         Self {
             pool,
             locator,
@@ -114,11 +67,9 @@ impl CodexTrustStore {
     async fn runnable(&self, launch: &ResolvedLaunch) -> Result<ResolvedLaunch, DriverError> {
         let mut launch = launch.clone();
         if launch.program.as_os_str().is_empty() {
-            let found = self.locator.locate(&launch.instance).await.ok_or_else(|| {
+            launch.program = self.locator.locate(&launch.instance).await.ok_or_else(|| {
                 failed("Codex changes its own trust settings, and no usable codex was found")
             })?;
-            launch.program = found.program;
-            launch.env_set.extend(found.env);
         }
         Ok(launch)
     }
@@ -262,6 +213,7 @@ pub(crate) mod testing {
     use std::sync::Mutex;
     use std::time::SystemTime;
 
+    use codeg_protocol::agent::AgentInstanceId;
     use serde_json::json;
 
     use super::*;
@@ -270,7 +222,8 @@ pub(crate) mod testing {
     use crate::drivers::codex::transport::testing::FakeServer;
     use crate::drivers::codex::transport::{CodexTransport, TransportConfig};
 
-    pub(crate) const LOCATED: &str = "/fixture/bin/codex";
+    /// Where the locator finds the program of each instance, by its id.
+    pub(crate) const LOCATED: &str = "/fixture/bin";
 
     /// Every start and every request after its handshake.
     #[derive(Default)]
@@ -280,7 +233,8 @@ pub(crate) mod testing {
     }
 
     impl FakeCodex {
-        /// A store over it, whose locator finds [`LOCATED`] when `installed`.
+        /// A store over it, whose locator finds a program ([`LOCATED`]) when
+        /// `installed`.
         pub(crate) fn store(self: &Arc<Self>, installed: bool) -> CodexTrustStore {
             CodexTrustStore::with_locator(
                 CodexPool::with_spawner(PoolConfig::default(), self.clone()),
@@ -338,12 +292,10 @@ pub(crate) mod testing {
     }
 
     #[async_trait]
-    impl CodexLocator for FixedLocator {
-        async fn locate(&self, _instance: &AgentInstanceId) -> Option<CodexProgram> {
-            self.installed.then(|| CodexProgram {
-                program: PathBuf::from(LOCATED),
-                env: vec![("FIXTURE_SHIM".to_owned(), "1".to_owned())],
-            })
+    impl ExecutableLocator for FixedLocator {
+        async fn locate(&self, instance: &AgentInstanceId) -> Option<PathBuf> {
+            self.installed
+                .then(|| Path::new(LOCATED).join(instance.to_string()))
         }
     }
 }
@@ -353,7 +305,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
-    use codeg_protocol::agent::CredentialBinding;
+    use codeg_protocol::agent::{AgentInstanceId, CredentialBinding};
     use codeg_protocol::models::agent::AgentType;
     use serde_json::json;
 
@@ -451,11 +403,12 @@ enabled = false
     }
 
     #[tokio::test]
-    async fn revoking_runs_the_installed_codex_and_clears_one_key() {
+    async fn revoking_runs_the_instances_codex_and_clears_one_key() {
         let home = tempfile::tempdir().unwrap();
         let codex = Arc::new(FakeCodex::default());
         let store = codex.store(true);
-        let launch = launch(home.path());
+        let mut launch = launch(home.path());
+        launch.instance = "codex@house".parse().unwrap();
 
         let folder = record("/fixture/a.b", ApprovalSubject::WorkspaceTrust, "trusted");
         store.revoke(&launch, &folder).await.unwrap();
@@ -478,10 +431,8 @@ enabled = false
             ]
         );
         let specs = codex.specs();
-        assert_eq!(specs[0].program, Path::new(LOCATED));
+        assert_eq!(specs[0].program, Path::new(LOCATED).join("codex@house"));
         assert_eq!(specs[0].current_dir.as_deref(), Some(home.path()));
-        let shim = ("FIXTURE_SHIM".to_owned(), "1".to_owned());
-        assert!(specs[0].env.contains(&shim));
         // Codex writes the file, not Codeg.
         assert!(!home.path().join(CONFIG_FILE).exists());
     }
