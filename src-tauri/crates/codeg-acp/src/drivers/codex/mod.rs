@@ -3224,7 +3224,7 @@ impl AgentDriver for CodexDriver {
     async fn new_session(
         &self,
         fence: Fence,
-        open: OpenSession,
+        mut open: OpenSession,
     ) -> Result<SessionOpened, DriverError> {
         let inner = &self.inner;
         inner.check(fence)?;
