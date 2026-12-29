@@ -1,9 +1,7 @@
 //! Balances and coding-plan windows of the model providers an agent is bound
-//! to, read with the key codeg already holds for the binding. Only endpoints
-//! a peer reads and parses are here (plan §6.3): DeepSeek (orca
-//! `deepseek-fetcher.ts`), Zhipu / Z.ai (orca `zcode-usage-fetcher.ts`),
-//! MiniMax (paseo `minimax-usage-source`) and OpenRouter spend (paseo
-//! `openrouter-host-usage-source`). MiniMax has documented another one since
+//! to, read with the key codeg already holds for the binding (plan §6.3):
+//! DeepSeek, Zhipu / Z.ai, MiniMax and OpenRouter spend. MiniMax has
+//! documented another endpoint since
 //! (`platform.minimax.io/docs/m-plan/usage-rules`), which is asked first.
 
 use std::future::Future;
@@ -260,7 +258,7 @@ pub fn parse_zhipu(
         };
         let mut resets_at = number(limit.get("nextResetTime")).and_then(super::epoch);
         // A five-hour window whose reset is more than five hours out is a
-        // stale marker, not this window's (orca).
+        // stale marker, not this window's.
         if mins == 300.0 && resets_at.is_some_and(|at| at > now + chrono::Duration::minutes(301)) {
             resets_at = None;
         }

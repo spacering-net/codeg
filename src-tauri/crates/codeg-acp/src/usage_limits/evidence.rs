@@ -34,7 +34,7 @@ use crate::driver::AccountIdentity;
 
 use super::model::{UsageFigures, UsageSource, UsageWindow, WindowKind};
 
-/// A hit without a reset time stays latched this long (orca's cooldown).
+/// A hit without a reset time stays latched this long.
 pub const DEFAULT_LATCH_HOURS: i64 = 5;
 /// How long a confirmation read may take (§5C).
 pub const CONFIRM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -584,7 +584,7 @@ fn window_covers(window: &UsageWindow, model: Option<&str>) -> bool {
         })
 }
 
-/// Kettu's rule: a reading that rounds to 100 is full.
+/// A reading that rounds to 100 is full.
 fn is_full(used_percent: f64) -> bool {
     used_percent.round() >= 100.0
 }

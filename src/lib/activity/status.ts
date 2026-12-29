@@ -1,7 +1,7 @@
 /**
- * One status vocabulary for every activity step, after Zed's seven tool-call
- * states. Visually `pending` draws like `running` and `rejected` like `failed`
- * (with its own wording); `cancelled` is the "interrupted" state.
+ * One status vocabulary for every activity step. Visually `pending` draws like
+ * `running` and `rejected` like `failed` (with its own wording); `cancelled` is
+ * the "interrupted" state.
  */
 
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"

@@ -69,8 +69,7 @@ pub const ONE_SHOT_ARGS: &[&str] = &[
 pub const SESSION_SETTING_SOURCES: &str = "user,project,local";
 
 /// The setting sources of the pre-session catalog probe: the user's only, so
-/// no folder's own settings take part (Kettu `claude/connection.ts`, the
-/// `sources` of a hidden session).
+/// no folder's own settings take part.
 pub const PROBE_SETTING_SOURCES: &str = "user";
 
 /// The variable Claude Code reads to tell who started it (§16.8).
@@ -642,10 +641,9 @@ impl ClaudeLaunch {
 
     /// The pre-session catalog probe (§3.3): `initialize` only, run in
     /// `neutral_dir` (an empty directory of Codeg's) with the user's settings
-    /// only, so no folder's settings, MCP servers or instructions take part
-    /// (Kettu `claude/connection.ts`, hidden sessions). No session flags; a
-    /// `--settings` file, in `neutral_dir`, only for what every session of the
-    /// launch is given too ([`launch_settings`]).
+    /// only, so no folder's settings, MCP servers or instructions take part. No
+    /// session flags; a `--settings` file, in `neutral_dir`, only for what
+    /// every session of the launch is given too ([`launch_settings`]).
     pub fn probe(
         launch: &ResolvedLaunch,
         neutral_dir: &Path,

@@ -339,7 +339,7 @@ def x_plan():
     """not kept: which form of the plan's account message the program takes"""
     s = S("x-plan"); s.c.call("runtime/capabilities", {})
     ov = {"account:zai-individual-coding-plan": {"access": {"type": "zhipu-account", "accountType": "zai", "mode": "individual-coding-plan", "entitled": True}}}
-    print("orca's form", short(s.c.call("provider/updateAccountConfig", {"revision": "r1", "providers": ov}), 900))
+    print("the short form", short(s.c.call("provider/updateAccountConfig", {"revision": "r1", "providers": ov}), 900))
     print("the source's form", short(s.c.call("provider/updateAccountConfig", {"revision": "r1", "basedOnZCodeBuiltinRevision": "b1", "providers": ov, "states": {"account:zai-individual-coding-plan": {"availability": "available", "entitled": True, "current": True}}}), 900)); s.done()
 
 

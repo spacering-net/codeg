@@ -6,8 +6,8 @@
 //! reads [`ClaudeTrustStore::mcpjson_servers_to_disable`] for its `--settings`
 //! file.
 //!
-//! The rules, from Claude Code 2.1.352's string table (its JavaScript ships as
-//! bytecode, so only its strings can be read) and the peers that track it:
+//! The rules of Claude Code 2.1.x; the quotes are from 2.1.352's string table
+//! (its JavaScript ships as bytecode, so only its strings can be read):
 //!
 //! - **The file.** An instance's global config is `.claude.json` in
 //!   `CLAUDE_CONFIG_DIR` when the child has that variable, else in the home
@@ -17,25 +17,23 @@
 //!   `<config dir>/.config.json` (`~/.claude` when the variable is unset) wins
 //!   when it is a regular file that is not empty, or empty and writable while
 //!   the primary file is missing; a non-empty legacy file beside a non-empty
-//!   primary one must be spelled exactly so (orca
-//!   `claude-folder-trust-file-async.ts`, which tracks 2.1.x). `locate` is the
-//!   one resolver reading, writing and revoking go through.
+//!   primary one must be spelled exactly so. `locate` is the one resolver
+//!   reading, writing and revoking go through.
 //! - **The key.** `projects[<root>].hasTrustDialogAccepted`, where `<root>` is
 //!   the git root of the folder, a linked worktree's main checkout, or the
 //!   folder itself outside git, as an NFC string with `/` separators on Windows.
-//!   A worktree counts as linked only when its pointers check out the way orca's
-//!   `claude-git-trust-root.ts` checks them (a real common git dir, the private
-//!   dir under its `worktrees`, a `gitdir` backlink to this very folder); a
-//!   copied one is keyed on itself. A folder counts as trusted when its root or
-//!   a folder above it inside the same repository is (the bundle: "no trust
-//!   dialog will appear there because a folder above it is already trusted");
-//!   trust never crosses a `.git` into a nested repository or submodule. The
-//!   home folder's trust is never recorded ("the home folder's trust is never
-//!   recorded (its trust dialog's answer holds for one session only)"), nor is
-//!   that of a home folder that is itself the checkout a folder belongs to, so
-//!   it is asked at every start. Declining writes nothing: the CLI exits ("No,
-//!   exit"). Revoking sets the key back to `false`, the value of a project entry
-//!   nobody answered.
+//!   A worktree counts as linked only when its pointers check out (a real
+//!   common git dir, the private dir under its `worktrees`, a `gitdir` backlink
+//!   to this very folder); a copied one is keyed on itself. A folder counts as
+//!   trusted when its root or a folder above it inside the same repository is
+//!   (the bundle: "no trust dialog will appear there because a folder above it
+//!   is already trusted"); trust never crosses a `.git` into a nested
+//!   repository or submodule. The home folder's trust is never recorded ("the
+//!   home folder's trust is never recorded (its trust dialog's answer holds for
+//!   one session only)"), nor is that of a home folder that is itself the
+//!   checkout a folder belongs to, so it is asked at every start. Declining
+//!   writes nothing: the CLI exits ("No, exit"). Revoking sets the key back to
+//!   `false`, the value of a project entry nobody answered.
 //! - **`.mcp.json` servers** (from every folder between the filesystem root
 //!   and the working folder, the closer one winning) are asked one at a time
 //!   ("New MCP server found in this project"; `yes_all`, `yes`, `no`), skipping
@@ -72,11 +70,11 @@
 //!   writes (L7).
 //! - **Writing `.claude.json`.** The CLI saves it under a lock
 //!   (`saveConfigWithLock`, proper-lockfile's `ECOMPROMISED`): a directory at
-//!   `<file>.lock` (the literal path, as orca takes it). Codeg takes the same
-//!   lock, re-reads the file under it, changes one path and replaces the file
-//!   in one step ([`fsio::write_atomic`]). A lock someone else holds is waited
-//!   for, and one that is [`LOCK_STALE`] taken over, as the CLI does: whoever
-//!   made it was killed. Every other key stays where it was (serde_json's
+//!   `<file>.lock` (the literal path). Codeg takes the same lock, re-reads the
+//!   file under it, changes one path and replaces the file in one step
+//!   ([`fsio::write_atomic`]). A lock someone else holds is waited for, and one
+//!   that is [`LOCK_STALE`] taken over, as the CLI does: whoever made it was
+//!   killed. Every other key stays where it was (serde_json's
 //!   `preserve_order`), and the trailing newline is kept.
 //! - **Temporary chat folders** (`<data dir>/chat-sessions/…`) get no card and
 //!   nothing is written for them.
@@ -659,11 +657,11 @@ fn is_git_directory(dir: &Path) -> bool {
 }
 
 /// The main checkout (or bare repository) a linked worktree at `dir` belongs
-/// to, as the CLI checks it (orca `claude-git-trust-root.ts`): its `gitdir`
-/// pointer leads to `<common>/worktrees/<name>` of a real common git dir, and
-/// that folder's `gitdir` backlink leads back to `dir/.git`. `None` for a
-/// submodule or any pointer that doesn't check out (a copied worktree), which
-/// is then keyed on itself.
+/// to, as the CLI checks it: its `gitdir` pointer leads to
+/// `<common>/worktrees/<name>` of a real common git dir, and that folder's
+/// `gitdir` backlink leads back to `dir/.git`. `None` for a submodule or any
+/// pointer that doesn't check out (a copied worktree), which is then keyed on
+/// itself.
 fn linked_worktree_main(dir: &Path, dot_git: &Path) -> Option<PathBuf> {
     let pointer = fs::read_to_string(dot_git).ok()?;
     let marker = pointer.lines().next()?.strip_prefix("gitdir:")?;

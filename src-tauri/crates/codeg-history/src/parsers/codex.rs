@@ -20380,8 +20380,8 @@ mod tests {
 
     /// The reported rollout shape: `session_meta` + `turn_context` + nothing but
     /// `response_item`s. Every text bubble here is the ONLY copy in the file.
-    const ORCA_ONLY: &str = concat!(
-        "{\"timestamp\":\"2026-03-01T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"orca-1\",\"cwd\":\"/tmp/demo\"}}\n",
+    const ITEMS_ONLY: &str = concat!(
+        "{\"timestamp\":\"2026-03-01T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"items-1\",\"cwd\":\"/tmp/demo\"}}\n",
         "{\"timestamp\":\"2026-03-01T10:00:01Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5.1-codex\"}}\n",
         "{\"timestamp\":\"2026-03-01T10:00:02Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"<permissions instructions>be careful</permissions instructions>\"}]}}\n",
         "{\"timestamp\":\"2026-03-01T10:00:03Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<environment_context>\\n  <cwd>/tmp/demo</cwd>\\n</environment_context>\"}]}}\n",
@@ -20394,7 +20394,7 @@ mod tests {
 
     #[test]
     fn event_msg_less_rollout_recovers_user_and_assistant_text() {
-        let detail = parse_rollout("orca-only", ORCA_ONLY, "orca-1");
+        let detail = parse_rollout("items-only", ITEMS_ONLY, "items-1");
 
         assert_eq!(
             turn_texts(&detail),
@@ -20420,7 +20420,7 @@ mod tests {
     fn event_msg_less_rollout_summary_matches_the_detail() {
         // Summary/detail parity is what keeps the sidebar entry, the import
         // picker row and the opened conversation telling the same story.
-        let summary = summary_of("orca-only-sum", ORCA_ONLY);
+        let summary = summary_of("items-only-sum", ITEMS_ONLY);
 
         assert_eq!(summary.title.as_deref(), Some("summarize the build script"));
         assert_eq!(

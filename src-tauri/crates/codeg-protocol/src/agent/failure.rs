@@ -68,8 +68,8 @@ impl fmt::Display for Failure {
     }
 }
 
-/// The failure classes (naming follows t3code). Open: an unknown class, and an
-/// unknown native `terminal_reason`, read as [`FailureClass::Other`].
+/// The failure classes. Open: an unknown class, and an unknown native
+/// `terminal_reason`, read as [`FailureClass::Other`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]

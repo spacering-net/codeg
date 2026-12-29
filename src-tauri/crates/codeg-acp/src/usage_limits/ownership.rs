@@ -229,7 +229,6 @@ fn api_key(var: &str) -> Ownership {
     })
 }
 
-/// paseo `claude-usage-source` `shouldSuppressLocalClaudeAuth`.
 fn claude_ownership(env: &EffectiveEnv) -> Ownership {
     for &var in CLAUDE_KEY_VARS {
         if env.non_blank(var) {
@@ -250,8 +249,7 @@ fn claude_ownership(env: &EffectiveEnv) -> Ownership {
     Ownership::Subscription(UsageSource::Claude)
 }
 
-/// paseo `codex-usage-source` 187-225 and t3code `CodexProvider.ts:132-137`;
-/// the provider is chosen the way codex-acp chooses it at launch: env
+/// The provider is chosen the way codex-acp chooses it at launch: env
 /// `MODEL_PROVIDER`, then `CODEX_CONFIG`'s `model_provider`, then the
 /// config file's. A lone `OPENAI_API_KEY` does not count (codex ignores it for
 /// a ChatGPT login).

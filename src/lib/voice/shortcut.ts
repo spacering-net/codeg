@@ -1,7 +1,6 @@
 // The `voice_input` shortcut: one listener for the page, whichever of the
-// mounted composers it is for. The hold/tap rules follow t3code's
-// `useDictationShortcut.ts` (https://github.com/pingdotgg/t3code, MIT,
-// Copyright (c) 2026 T3 Tools Inc.).
+// mounted composers it is for. Adapted code (the hold/tap rules): see
+// src-tauri/apps/codeg-speech/NOTICE.md.
 
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react"
 

@@ -1,14 +1,13 @@
 //! Codex's limits through its own app-server — `account/read`, then
 //! `account/rateLimits/read` — run from the codex the account's sessions use,
 //! started as they are (its home, env and provider arguments), which reads
-//! (and itself refreshes) its login wherever it keeps it (t3code
-//! `codexUsageLimits.ts`, orca `codex-rpc-rate-limit-probe.ts`).
+//! (and itself refreshes) its login wherever it keeps it.
 //!
 //! When the app-server cannot even be asked — it does not start, or fails
 //! before the rate-limit request goes out — the ChatGPT backend's `wham/usage`
-//! is read with the token in `auth.json` instead (paseo `codex-usage-source`).
-//! Once the request has gone out, nothing else is tried: a second read would
-//! only spend the same budget twice.
+//! is read with the token in `auth.json` instead. Once the request has gone
+//! out, nothing else is tried: a second read would only spend the same budget
+//! twice.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -44,8 +43,7 @@ const WHAM_MIN_WAIT_SECS: u64 = 60;
 const SESSION_MINS: f64 = 300.0;
 const WEEK_MINS: f64 = 10_080.0;
 const MONTH_MINS: f64 = 43_200.0;
-/// Older Codex window lengths drift by a minute (orca
-/// `codex-rate-limit-window-classification.ts`).
+/// Older Codex window lengths drift by a minute.
 const DURATION_TOLERANCE_MINS: f64 = 1.0;
 
 /// One `CODEX_HOME`, and how to start the codex that reads it.
@@ -451,7 +449,7 @@ fn classify(mins: f64) -> Period {
 
 /// `primary` / `secondary` are positions, not periods: the length says which
 /// window each is. Without one, paid plans have a five-hour primary and a
-/// weekly secondary, and Free / Go a monthly primary (t3code).
+/// weekly secondary, and Free / Go a monthly primary.
 fn window_from_slot(
     slot: &str,
     used: f64,

@@ -5519,10 +5519,10 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             name: "Google Antigravity",
             description: "Google's AI coding agent (native ACP via agy acp)",
             // `agy acp` is the Antigravity CLI's OWN ACP server — the entry
-            // point Google documents for Zed/JetBrains/Xcode, and one the CLI
-            // has shipped since 1.5.0 (`agy --help` lists `acp`). codeg
-            // launches that subcommand rather than the standalone
-            // `agy_acp_server` archive it used before:
+            // point Google documents for editors, and one the CLI has shipped
+            // since 1.5.0 (`agy --help` lists `acp`). codeg launches that
+            // subcommand rather than the standalone `agy_acp_server` archive it
+            // used before:
             //
             //   * one install, one login. The CLI stores its credential in
             //     the system keyring and reuses it for `agy acp`; the

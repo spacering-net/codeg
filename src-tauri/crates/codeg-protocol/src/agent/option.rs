@@ -1,5 +1,5 @@
-//! Session options (DESIGN §2.5, Kettu's `ConfigOption` as the base) and the
-//! answers to setting them (§2.1 `set_option`, §16.1 `initial_options`).
+//! Session options (DESIGN §2.5) and the answers to setting them (§2.1
+//! `set_option`, §16.1 `initial_options`).
 
 use std::collections::BTreeMap;
 

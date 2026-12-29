@@ -15,8 +15,8 @@ Codeg's voice input is built with, or downloads, the following works.
 
 | Work | License | Copyright |
 |---|---|---|
-| [Orca](https://github.com/stablyai/orca): parts of recording and of the clean-up of recognised text are adapted from it; the files say so | MIT | Copyright (c) 2026 Lovecast Inc. |
-| [T3 Code](https://github.com/pingdotgg/t3code): likewise | MIT | Copyright (c) 2026 T3 Tools Inc. |
+| [Orca](https://github.com/stablyai/orca): parts of these files are adapted from it: `src/lib/voice/capture/devices.ts` (`matchMicrophone`), `src/lib/voice/capture/microphone.ts` (recovering a lost microphone), `src/lib/voice/capture/resampler.ts` (`Resampler`), `src/lib/voice/text/common-words.ts`, `src/lib/voice/text/fillers.ts`, `src/lib/voice/text/near-miss.ts`, `src/lib/voice/text/terms.ts`, `src/lib/voice/text/word-filter.ts`, `src-tauri/crates/codeg-core/src/voice/cloud/mod.rs` (the request's fields and its second try), `src-tauri/crates/codeg-work/src/voice_polish/prompt.rs` (the rules in the prompt) | MIT | Copyright (c) 2026 Lovecast Inc. |
+| [T3 Code](https://github.com/pingdotgg/t3code): parts of these files are adapted from it: `src/components/chat/composer/voice/waveform.tsx`, `src/lib/voice/shortcut.ts` (the hold and tap rules), `src/lib/voice/text/terms.ts` (a term's own spelling beats another's "heard as"), `src/lib/voice/text/fillers.test.ts` and `src/lib/voice/text/terms.test.ts` (test cases), `src-tauri/crates/codeg-work/src/voice_polish/prompt.rs` (the rules in the prompt) | MIT | Copyright (c) 2026 T3 Tools Inc. |
 | [opencc-js](https://github.com/nk2028/opencc-js): Simplified and Traditional Chinese | MIT | Copyright (c) 2020-2021 The nk2028 Project |
 | Dictionaries of [OpenCC](https://github.com/BYVoid/OpenCC), in opencc-js | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | Copyright (c) Carbo Kuo and contributors |
 

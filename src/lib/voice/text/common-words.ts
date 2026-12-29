@@ -253,8 +253,8 @@
  *   OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  *   SUCH DAMAGE.
  */
-// Copied from orca's `dictation-english-words.ts` (MIT, Copyright (c) 2026
-// Lovecast Inc.); regenerate it with orca's script. Loaded on demand only.
+// Adapted code: see src-tauri/apps/codeg-speech/NOTICE.md; regenerate it with
+// the script named at the top. Loaded on demand only.
 
 import type { WordFilter } from "./word-filter"
 

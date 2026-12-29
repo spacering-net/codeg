@@ -1,10 +1,7 @@
 //! OpenCode Go's limits: `GET https://opencode.ai/zen/go/v1/usage` with a key
-//! OpenCode itself would serve Go with (t3code
-//! `provider-opencode/src/server/usageLimits.ts`; the same request and answer
-//! in orca `opencode-go-usage-api.ts` / `opencode-go-status-parsing.ts` and
-//! paseo `opencode-go-usage-source/server/usage.ts`).
+//! OpenCode itself would serve Go with.
 //!
-//! The keys come from where OpenCode keeps them, in t3code's order: the
+//! The keys come from where OpenCode keeps them, in this order: the
 //! credential database's selected `opencode` (Console) and `opencode-go`
 //! keys, then the `opencode-go` API entry of `auth.json` — or, without one,
 //! `OPENCODE_API_KEY`. A 401 or 403 moves on to the next key; a 403 on the
@@ -30,16 +27,15 @@ use super::{clamp_percent, digest, number, report_id, time, Attempt, Failure, Fe
 const USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 const HOSTS: &[&str] = &["opencode.ai"];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// t3code opens the database read-only with `PRAGMA busy_timeout = 100`.
 const DB_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 const DB_FILE: &str = "opencode.db";
 const GO_INTEGRATION: &str = "opencode-go";
-/// The Console a stored key must belong to (t3code), and the retired host
-/// OpenCode maps onto it (paseo `opencode.ts` `consoleServer`).
+/// The Console a stored key must belong to, and the retired host OpenCode maps
+/// onto it.
 const CONSOLE_SERVER: &str = "https://opencode.ai/console";
 const RETIRED_CONSOLE_SERVER: &str = "https://console.opencode.ai";
 /// The selected credential of an integration: rows without the `active` flag
-/// predate it (t3code `readStoredApiKey`).
+/// predate it.
 const SELECTED_CREDENTIAL: &str = "SELECT value FROM credential \
      WHERE integration_id = ?1 AND active IS NOT 0 \
      ORDER BY active DESC, time_created DESC, id DESC LIMIT 1";
@@ -55,7 +51,7 @@ pub struct OpenCodeLocation {
     /// `opencode.db` there; `None` for `:memory:`.
     pub database: Option<PathBuf>,
     /// `OPENCODE_AUTH_CONTENT`: replaces `auth.json` and keeps the database's
-    /// keys out (t3code), when it is JSON.
+    /// keys out, when it is JSON.
     inline_auth: Option<String>,
     /// `OPENCODE_API_KEY`: the Go key when `auth.json` holds none.
     env_key: Option<String>,
@@ -125,11 +121,10 @@ impl OpenCodeLocation {
     }
 }
 
-/// Whether an OpenCode launched with `env` cannot be measured. No peer has a
-/// rule that tells an OpenCode Go login apart from another route by its env:
-/// the Go key is itself an API key, and which provider a session uses is its
-/// model's choice. A bound codeg model provider is decided before this
-/// (`ownership::decide`).
+/// Whether an OpenCode launched with `env` cannot be measured. Its env doesn't
+/// tell an OpenCode Go login apart from another route: the Go key is itself an
+/// API key, and which provider a session uses is its model's choice. A bound
+/// codeg model provider is decided before this (`ownership::decide`).
 pub fn not_subscription(_env: &EffectiveEnv) -> Option<NotApplicable> {
     None
 }
@@ -367,10 +362,9 @@ async fn ask(key: &str, now: DateTime<Utc>) -> (bool, Result<Fetched, Failure>) 
     (false, result)
 }
 
-/// What a 401 / 403 means. The error's type is the vendor's own verdict
-/// (orca `classifyFailure`); without one a 403 is a key with no Go
-/// subscription (t3code: "a valid Zen key can exist without a Go
-/// subscription").
+/// What a 401 / 403 means. The error's type is the vendor's own verdict;
+/// without one a 403 is a key with no Go subscription (a valid Zen key can
+/// exist without one).
 pub fn refusal(status: u16, body: &str) -> UsageProblem {
     let kind = serde_json::from_str::<Value>(body).ok().and_then(|body| {
         body.get("error")
@@ -387,9 +381,9 @@ pub fn refusal(status: u16, body: &str) -> UsageProblem {
 }
 
 /// The figures in a `zen/go/v1/usage` answer: `usage.{rolling, weekly,
-/// monthly}` each `{percent, resetsAt}`. The rolling window is five hours
-/// (t3code, orca); the monthly one has no fixed length. A window that does
-/// not parse is left out, not fatal.
+/// monthly}` each `{percent, resetsAt}`. The rolling window is five hours;
+/// the monthly one has no fixed length. A window that does not parse is left
+/// out, not fatal.
 pub fn parse_usage(body: &Value) -> Result<UsageFigures, Failure> {
     let usage = body
         .get("usage")

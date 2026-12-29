@@ -24,10 +24,10 @@
 //! - **Messages** (`userMessage` / `agentMessage`; `UserMessage` /
 //!   `AgentMessage` in the rollout) are numbered by their position among the
 //!   turn's messages. Nothing else counts, so an item kind one side lacks never
-//!   shifts a message (orca `codex-thread-item-identity.ts`). Their native ids
-//!   are stable on 0.179.0 paginated threads, but Codex's own history builder
-//!   gives `legacy` threads positional `item-N` ids (`thread_history.rs`
-//!   `next_item_id`) and message text can repeat, so neither is the key.
+//!   shifts a message. Their native ids are stable on 0.179.0 paginated
+//!   threads, but Codex's own history builder gives `legacy` threads positional
+//!   `item-N` ids (`thread_history.rs` `next_item_id`) and message text can
+//!   repeat, so neither is the key.
 //! - **Other items** use their native id: `item.id` live, `item_completed.item.id`
 //!   in the rollout. For a tool that is the Responses `call_id`, for reasoning
 //!   the `rs_…` id: the rollout's `function_call.call_id` / `reasoning.id` carry

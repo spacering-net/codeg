@@ -395,8 +395,8 @@ async fn variables_that_were_never_read_stay_as_they_are() {
 
 // ── none was picked ─────────────────────────────────────────────────────────
 
-/// What a terminal is set up with (by cc-switch, say) is the agent's own
-/// settings; the copies v0.60.0 saved of it would hide the next change there.
+/// What a terminal is set up with is the agent's own settings; the copies
+/// v0.60.0 saved of it would hide the next change there.
 #[tokio::test]
 async fn what_the_terminal_has_too_stays_the_terminals() {
     let computer = Computer::before().await;

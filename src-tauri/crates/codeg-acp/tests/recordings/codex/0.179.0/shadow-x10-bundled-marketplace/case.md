@@ -8,7 +8,7 @@
 ## Steps
 
 1. Fresh base with a **synthetic** local marketplace at `<base>/.tmp/bundled-marketplaces/openai-bundled` (one plugin `codeg-probe`; Codex Desktop, which normally seeds it, is not installed) named in the shared config.toml.
-2. `plugin/list` on B0; on S without override; on S with t3code's P4 override pointing at S's private `.tmp` (empty); on S with the override and `S/.tmp/bundled-marketplaces` linked to the base.
+2. `plugin/list` on B0; on S without override; on S with the P4 override (`marketplaces.openai-bundled.source`) pointing at S's private `.tmp` (empty); on S with the override and `S/.tmp/bundled-marketplaces` linked to the base.
 
 ## What to look at
 

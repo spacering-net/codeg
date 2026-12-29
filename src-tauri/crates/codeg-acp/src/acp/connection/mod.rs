@@ -1960,12 +1960,11 @@ async fn run_connection(
                 // Load existing session via session/load.
                 //
                 // ACP is explicit that a client MUST NOT send `session/load` to
-                // an agent that has not advertised `loadSession` (Zed enforces
-                // the same gate). Skipping the RPC lands on exactly the
-                // recovery its wire error would have taken — `session/new` plus
-                // a `continues_from` link, so a custom agent's conversation
-                // still reads as one history — without putting an unsupported
-                // method on the wire.
+                // an agent that has not advertised `loadSession`. Skipping the
+                // RPC lands on exactly the recovery its wire error would have
+                // taken — `session/new` plus a `continues_from` link, so a
+                // custom agent's conversation still reads as one history —
+                // without putting an unsupported method on the wire.
                 //
                 // Only a declared **false** is trusted. A declared true is not:
                 // agents that advertise `loadSession: true` and then answer

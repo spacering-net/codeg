@@ -6,8 +6,7 @@
 use chrono::{DateTime, Duration, Utc};
 
 /// Claude's OAuth usage endpoint answers 429 readily and often with
-/// `Retry-After: 0` or nothing: each 429 in a row waits longer (paseo
-/// `rate-limit.ts`).
+/// `Retry-After: 0` or nothing: each 429 in a row waits longer.
 const CLAUDE_429_FLOOR_MINS: [i64; 4] = [5, 15, 30, 60];
 const CLAUDE_429_MAX_MINS: i64 = 60;
 const FIRST_FAILURE_WAIT_SECS: i64 = 30;

@@ -29,7 +29,6 @@ describe("spellTerms", () => {
   })
 
   it("takes the longest term", async () => {
-    // From t3code.
     const actions = [term("GitHub"), term("GitHub Actions")]
     expect(await spell("git hub actions", actions)).toBe("GitHub Actions")
     const t3 = [term("T3"), term("T3 Code")]

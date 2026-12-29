@@ -3,8 +3,8 @@
 //! What services take differs, and some refuse a request over one field they
 //! do not know. So only the model and the audio always go; the language and
 //! the terms go where the model is known to take them, and are left out of a
-//! second try when the first is refused. The fields and that second try follow
-//! orca's `openai-transcription-client.ts` (MIT).
+//! second try when the first is refused. Adapted code (the fields and that
+//! second try): see `src-tauri/apps/codeg-speech/NOTICE.md`.
 
 use std::collections::HashSet;
 use std::error::Error as _;

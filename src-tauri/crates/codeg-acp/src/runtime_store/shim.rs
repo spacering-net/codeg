@@ -2,9 +2,6 @@
 //! program they run, npm's `codex.js` replaced by the native binary it would
 //! start, and the files whose answer depends on the folder or that belong to
 //! a desktop app.
-//!
-//! The shim reading follows kettu's `installed-cli.ts` (`shimTarget`,
-//! `startable`), the per-cwd and desktop-app patterns orca's launch probes.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

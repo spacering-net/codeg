@@ -75,7 +75,7 @@ pub enum RequestPayload {
     Question {
         questions: Vec<QuestionSpec>,
     },
-    /// An elicitation form (field types after Kettu's).
+    /// An elicitation form.
     Form {
         /// The MCP server asking, when it is one.
         #[serde(default, skip_serializing_if = "Option::is_none")]

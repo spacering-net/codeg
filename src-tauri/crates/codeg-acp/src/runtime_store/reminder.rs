@@ -2,10 +2,10 @@
 //! updates it. Codeg never runs it by itself and never changes that copy
 //! (§4); readiness shows it, and "Run in terminal" runs it when asked.
 //!
-//! After orca's `agent-cli-update-agents.ts`: each CLI's own `update`
-//! follows how it was installed, except where it only prints a package
-//! manager's command (Claude under Homebrew or WinGet, Codex before 0.126).
-//! Pi is always `pi update`, or Nix's command for a Nix install (§16.4).
+//! Each CLI's own `update` follows how it was installed, except where it only
+//! prints a package manager's command (Claude under Homebrew or WinGet, Codex
+//! before 0.126). Pi is always `pi update`, or Nix's command for a Nix install
+//! (§16.4).
 
 use std::path::Path;
 use std::sync::OnceLock;

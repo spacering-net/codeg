@@ -1,6 +1,5 @@
-// Finding the chosen microphone again, and opening it. `matchMicrophone`
-// follows orca's `microphone-devices.ts` (MIT, Copyright (c) 2026 Lovecast
-// Inc.).
+// Finding the chosen microphone again, and opening it. Adapted code
+// (`matchMicrophone`): see src-tauri/apps/codeg-speech/NOTICE.md.
 
 import { readVoiceDevicePrefs } from "../device-prefs"
 import { endedEarly, isMissingDevice, toMicError } from "./errors"
