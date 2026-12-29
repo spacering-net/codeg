@@ -570,8 +570,9 @@ async fn a_session_running_in_the_background_keeps_its_conversation() {
     );
 }
 
-/// The reasons a new sign-in fixes come as `authRequired` and keep the
-/// ladder's own handling of that code: no banner, no `session/new`.
+/// The reasons a new sign-in fixes come as `authRequired`: no banner and no
+/// `session/new`, which would be refused as well. The connection ends saying
+/// that the agent needs a sign-in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_startup_refusal_a_sign_in_fixes_keeps_the_auth_path() {
     let (ended, emitted, requests) = reopen_failing_with(serde_json::json!({
@@ -581,7 +582,12 @@ async fn a_startup_refusal_a_sign_in_fixes_keeps_the_auth_path() {
     }))
     .await;
     assert_eq!(requests, ["initialize", "session/load"]);
-    assert!(ended.is_ok(), "{ended:?}");
+    let failed = ended.expect_err("it says why it ended");
+    assert_eq!(failed.code(), Some("agent_auth_required"));
+    let says = failed.to_string();
+    assert!(says.contains("Your Claude apps gateway sign-in ended."), "{says}");
+    assert!(!says.contains(AUTH_REQUIRED_SENTINEL), "{says}");
+    // The connection's end tells it, once.
     assert!(
         !emitted.iter().any(|e| matches!(
             e,

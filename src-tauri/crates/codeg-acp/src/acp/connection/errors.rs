@@ -12,7 +12,7 @@ use crate::acp::provider_binding::LaunchProvider;
 /// to `agent_client_protocol::Error`, which has nowhere to carry a codeg error kind.
 pub(super) const MCP_SUSPECT_SENTINEL: &str = "__codeg_mcp_suspect__";
 
-/// Sentinel appended to a `session/new` failure the agent answered with ACP's
+/// Sentinel appended to a failure to open a session the agent answered with ACP's
 /// `authRequired`, so the outer `.map_err(...)` can raise
 /// `AcpError::AgentAuthRequired`. Same trick as [`INIT_TIMEOUT_SENTINEL`]: the
 /// typed error code does not survive the `agent_client_protocol::Error` the inner future is
@@ -99,7 +99,8 @@ pub(super) fn cursor_untrusted_path(err: &agent_client_protocol::Error) -> Optio
         .strip_prefix(CURSOR_UNTRUSTED_SENTINEL)
 }
 
-/// Classify a `session/new` failure while its typed code is still readable.
+/// Classify a `session/new` failure, or a `session/load` one that needs a
+/// sign-in, while its typed code is still readable.
 ///
 /// `authRequired` and an untrusted Cursor folder are checked first and return
 /// on their own: each is a diagnosis, where the MCP tag below is only a hint,
@@ -121,7 +122,7 @@ pub(super) fn tag_new_session_failure(
         if on_provider {
             return err;
         }
-        tracing::warn!(target: "codeg_lib::acp::connection", "[ACP][{agent_type}] session/new refused with authRequired: {err}");
+        tracing::warn!(target: "codeg_lib::acp::connection", "[ACP][{agent_type}] no session opened, authRequired: {err}");
         return agent_client_protocol::util::internal_error(format!("{err}{AUTH_REQUIRED_SENTINEL}"));
     }
     tag_mcp_suspect(err, agent_type, mcp_servers)
@@ -252,8 +253,9 @@ pub(super) fn connection_failure(err: agent_client_protocol::Error) -> AcpError 
 ///
 /// Returns `None` for failures that must keep the existing behavior:
 /// "Method not found" (agent lacks resume → silent `session/new` fallback),
-/// "Authentication required" (silent stop), and any other error (emit
-/// "starting new" then fall through to `session/new`).
+/// "Authentication required" (the connection ends with it, as after a refused
+/// `session/new`), and any other error (emit "starting new" then fall through
+/// to `session/new`).
 pub(super) fn classify_session_load_failure(
     code: agent_client_protocol::schema::v1::ErrorCode,
     message: &str,

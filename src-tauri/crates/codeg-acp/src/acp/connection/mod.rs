@@ -2385,9 +2385,14 @@ async fn run_connection(
                         // support session resume (e.g. Cline).
                         // "Authentication required" is expected for agents whose
                         // credentials have expired (e.g. Gemini CLI) — skip
-                        // session/new too since it will also fail.
+                        // session/new too since it will also fail, and say what
+                        // it would have said.
                         if err_str.contains("Authentication required") {
-                            return if swapped_in { Err(e) } else { Ok(()) };
+                            return Err(if swapped_in {
+                                e
+                            } else {
+                                tag_new_session_failure(e, agent_type, &mcp_servers, on_provider)
+                            });
                         }
                         // An agent that simply forgot a session codeg recorded
                         // itself is the expected steady state after a restart,
