@@ -131,8 +131,7 @@ export function useContinueCutOff({
     return { blocks: [{ type: "text", text }], displayText: text }
   }, [lost, t, turnCutOff])
 
-  const offered =
-    row !== null && !held && !conn.isViewer && Boolean(sessionId)
+  const offered = row !== null && !held && !conn.isViewer && Boolean(sessionId)
   const down =
     conn.status === null ||
     conn.status === "disconnected" ||

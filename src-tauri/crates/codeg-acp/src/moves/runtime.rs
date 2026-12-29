@@ -7,15 +7,18 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use codeg_history::acp::types::PromptInputBlock;
+use codeg_history::segments::SegmentStore;
 use codeg_protocol::agent::{
     AgentInstanceId, DispatchOutcome, Item, ItemId, LastRoute, MoveError, ResolvedLaunch,
     SwitchStart,
 };
 
+use super::files;
 use super::store::NativeStore;
 use crate::agents::history_group::{self, StoreKey};
 use crate::driver::shell::NativeFileCheck;
 use crate::driver::TurnRef;
+use crate::models::agent::AgentType;
 
 /// What the engine needs to know about one instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,6 +207,20 @@ pub trait MoveRuntime: Send + Sync {
         None
     }
 
+    /// Whether the conversation can go on in the session `session_id` of `kind` in
+    /// `store`, which it left after the item `end`, from there
+    /// ([`files::is_as_left`]). Reads the session.
+    async fn is_as_left(
+        &self,
+        kind: AgentType,
+        store: SegmentStore,
+        session_id: String,
+        end: String,
+    ) -> bool {
+        let look = move || files::is_as_left(kind, &store, &session_id, &end);
+        tokio::task::spawn_blocking(look).await.unwrap_or(false)
+    }
+
     /// Open the conversation under `target`, on `model`. On an error nothing of
     /// the target's is left running, and a new session is tried when that says so
     /// ([`NotOpened::session`]): not once somebody closed the conversation, nor
@@ -317,6 +334,8 @@ pub struct FakeState {
     pub dispatch: DispatchOutcome,
     pub items: Vec<Item>,
     pub saved_end: Option<ItemId>,
+    /// Whether a session it goes back to is as it was left; `None`: its files say.
+    pub as_left: Option<bool>,
     pub context_window: Option<u64>,
     pub looks_up: bool,
     pub calls: Vec<FakeMoveCall>,
@@ -335,6 +354,7 @@ impl Default for FakeState {
             dispatch: DispatchOutcome::Accepted,
             items: Vec::new(),
             saved_end: None,
+            as_left: Some(true),
             context_window: None,
             looks_up: false,
             calls: Vec::new(),
@@ -416,6 +436,17 @@ impl MoveRuntime for FakeMoveRuntime {
 
     async fn saved_end(&self, _conversation_id: i32) -> Option<ItemId> {
         self.lock().saved_end.clone()
+    }
+
+    async fn is_as_left(
+        &self,
+        kind: AgentType,
+        store: SegmentStore,
+        session_id: String,
+        end: String,
+    ) -> bool {
+        let said = self.lock().as_left;
+        said.unwrap_or_else(|| files::is_as_left(kind, &store, &session_id, &end))
     }
 
     async fn resume_under(

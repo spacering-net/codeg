@@ -160,6 +160,11 @@ async fn session(script: impl Fn(&FakeCodex, &Value) -> bool + Send + Sync + 'st
     opened(rig(script).await).await
 }
 
+/// How often Codeg wrote a request with `method`.
+fn count(fake: &FakeCodex, method: &str) -> usize {
+    fake.requests(method).len()
+}
+
 async fn opened(rig: Rig) -> Rig {
     opened_with(rig, open_session()).await
 }

@@ -468,8 +468,8 @@ impl AccountMoves {
             || self.went_elsewhere(conversation_id, on, &now).await
     }
 
-    /// Whether a Codex session's own files say that it ran on something else
-    /// than `on` is now.
+    /// Whether a Codex session doesn't open on what `on` is now: by its own files
+    /// it ran on something else, or was compacted for another login or key.
     pub(crate) async fn wrote_elsewhere(
         &self,
         conversation_id: i32,
@@ -479,7 +479,7 @@ impl AccountMoves {
         matches!(
             plan,
             Ok(MovePlan::FreshWithHandoff { why } | MovePlan::ResumeWithHandoff { why })
-                if why == HandoffReason::ProviderMismatch
+                if matches!(why, HandoffReason::ProviderMismatch | HandoffReason::Compacted)
         )
     }
 

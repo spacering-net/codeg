@@ -131,7 +131,8 @@ struct Earlier {
 
 /// The session of those the conversation left that it goes back to on the target:
 /// the latest that goes on there ([`goes_on`]), of which is known where it is and
-/// where it ended, and that no other conversation has.
+/// where it ended, that is as it was left ([`MoveRuntime::is_as_left`]), and that no
+/// other conversation has.
 async fn earlier_session(
     conn: &DatabaseConnection,
     runtime: &dyn MoveRuntime,
@@ -154,6 +155,7 @@ async fn earlier_session(
         };
         // It ended where it was left last. What was refused once isn't tried again.
         let refused = record::reason_of(&row) == Some(MoveReason::HistoryRefused);
+        let last_route = record::left_route(&row);
         if !seen.insert(id.clone()) || refused {
             continue;
         }
@@ -178,13 +180,17 @@ async fn earlier_session(
         let session = NativeSession {
             id: id.clone(),
             view,
-            store,
-            last_route: None,
+            store: store.clone(),
+            last_route,
         };
         let target = target.clone();
         let looked = blocking(move || session.look(&target)).await?;
-        if goes_on(&looked.facts(held)).is_ok() {
-            let current = looked.current;
+        let (Ok(()), Some(store)) = (goes_on(&looked.facts(held)), store) else {
+            continue;
+        };
+        let current = looked.current;
+        let left = runtime.is_as_left(kind, store.segment, id.clone(), end.clone());
+        if left.await {
             return Ok(Some(Earlier { id, current, end }));
         }
     }
@@ -406,8 +412,7 @@ async fn gather(
     let mut earlier = None;
     if begun && goes_on(&facts).is_err() {
         // It only goes along as what can be read of it.
-        let items = runtime.transcript_items(conversation_id).await;
-        let nothing = blocking(move || history::carried(&items, None).is_empty()).await?;
+        let nothing = nothing_to_tell(runtime, conversation_id).await?;
         begun = !other_agent || !nothing || subject.messages > 0;
         facts.nothing_saved = nothing && begun;
         if !nothing {
@@ -424,6 +429,16 @@ async fn gather(
         begun,
         earlier,
     })
+}
+
+/// Whether nothing can be read of the conversation that a new session could be
+/// told.
+async fn nothing_to_tell(
+    runtime: &dyn MoveRuntime,
+    conversation_id: i32,
+) -> Result<bool, MoveError> {
+    let items = runtime.transcript_items(conversation_id).await;
+    blocking(move || history::carried(&items, None).is_empty()).await
 }
 
 /// How moving `conversation_id` to `target` would go on, eligibility aside,
@@ -460,6 +475,8 @@ struct Run<'a> {
     target: AgentInstanceId,
     /// Of a held turn, which goes on there and stays open meanwhile.
     goes_on: bool,
+    /// Something was said in the conversation.
+    said: bool,
     /// The model it is opened with.
     model: OnModel,
     /// What another agent starts with ([`MoveOpts::start`]).
@@ -552,6 +569,7 @@ impl<'a> Run<'a> {
             from: from.map_or(target.kind(), |from| from.kind()),
             target,
             goes_on: false,
+            said: true,
             model: OnModel::AsItWas,
             start: SwitchStart::default(),
             pick: Pick::Found,
@@ -786,6 +804,10 @@ impl<'a> Run<'a> {
             .reopen(ResumePlan::Existing { session_id, store })
             .await?
         else {
+            if let Err(error) = self.can_tell().await {
+                self.abandon("no_history").await;
+                return Err(error);
+            }
             self.note_end().await;
             return self.open_fresh(first, base).await;
         };
@@ -795,6 +817,15 @@ impl<'a> Run<'a> {
             return Err(error);
         }
         Ok(base)
+    }
+
+    /// A new session may take the place of one that didn't open: not of one that is
+    /// all there is of what was said, which would be gone without a word.
+    async fn can_tell(&self) -> Result<(), MoveError> {
+        if self.said && nothing_to_tell(self.runtime, self.conversation_id).await? {
+            return Err(refused(RefuseReason::NoHistory));
+        }
+        Ok(())
     }
 
     /// Step 3 for `ResumeWithHandoff`: the conversation goes back to a session it
@@ -1193,6 +1224,7 @@ async fn execute(
             to: target,
             from_external_id: session_id.clone(),
             from_store: gathered.source_store.as_ref().map(|store| &store.segment),
+            from_route: subject.last_route.as_ref(),
             to_store: gathered.target_store.as_ref().map(|store| &store.segment),
             method,
             opts: &opts,
@@ -1216,6 +1248,7 @@ async fn execute(
         from: subject.source.kind(),
         target: target.clone(),
         goes_on: opts.expected_turn.is_some() && !other_agent,
+        said: subject.messages > 0,
         model: opts.model.clone(),
         start: opts.start.clone(),
         pick,
@@ -1419,6 +1452,9 @@ pub async fn start_over(
             .map_err(db_failed)?;
         if last.and_then(|row| record::method_of(&row)) == Some(MoveMethod::FreshWithHandoff) {
             return Ok((Ok(None), Parked::Nothing));
+        }
+        if subject.messages > 0 && nothing_to_tell(runtime, conversation_id).await? {
+            return Err(refused(RefuseReason::NoHistory));
         }
         // Cancelling one releases its session, whatever becomes of this move.
         let mut before = Parked::Nothing;

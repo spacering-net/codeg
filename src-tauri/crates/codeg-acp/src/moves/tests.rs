@@ -548,6 +548,42 @@ async fn a_session_that_doesnt_open_after_all_gives_way_to_a_new_one() {
     assert_eq!(h.rows(conv).await[0].reason, "history_refused");
 }
 
+/// A session that doesn't open, or isn't taken, may be all there is of what was
+/// said: a new one that knows nothing doesn't take its place.
+#[tokio::test]
+async fn no_new_session_begins_with_nothing_to_be_told() {
+    let nothing = MoveError::Refused {
+        reason: RefuseReason::NoHistory,
+    };
+    let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
+    for (messages, lost) in [(2, true), (0, false)] {
+        let h = Harness::new().await;
+        let (conv, _) = h.claude_shared().await;
+        let mut row = h.conv(conv).await.into_active_model();
+        row.message_count = Set(messages);
+        row.update(&h.db.conn).await.unwrap();
+        h.runtime.set(|state| {
+            state.reopen_error = Some(doesnt_open());
+            state.items.clear();
+        });
+        let reopen = MoveOpts::new(MoveReason::Reopened);
+        let done = h.move_to(conv, &home, reopen).await;
+        if !lost {
+            assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, true));
+            continue;
+        }
+        assert_eq!(done, Err(nothing.clone()));
+        assert_eq!(h.last_move(conv).await.1, MoveStatus::RolledBack);
+        assert_eq!(h.opened().len(), 1, "no new one was opened");
+        let row = h.conv(conv).await;
+        assert_eq!(row.external_id.as_deref(), Some(CLAUDE_ID));
+
+        let over = start_over(&h.db.conn, &h.runtime, conv, refused()).await;
+        assert_eq!(over, Err(nothing.clone()));
+        assert_eq!(h.rows(conv).await.len(), 1);
+    }
+}
+
 #[tokio::test]
 async fn when_no_session_opens_the_conversation_stays_where_it_was() {
     let refused = MoveError::Refused {
@@ -855,6 +891,64 @@ async fn codex_goes_back_when_its_own_settings_do() {
         assert_eq!(row.external_id.as_deref(), Some(session), "{provider:?}");
         let saved = serde_json::json!({"id": thread, "model_provider": "mirror"});
         write(&rollout(&dir, "10-00-00", thread), &meta(saved));
+    }
+}
+
+/// A tool that swaps the agent's own settings keeps the provider's id, and they say
+/// where it is now: where the session's last turn went is on the row that left it.
+#[tokio::test]
+async fn codex_goes_back_only_where_the_threads_last_turn_went() {
+    let thread = "019a0000-0000-7000-8000-0000000000c1";
+    let own = AgentInstanceId::default_for(AgentType::Codex);
+    let at = |address: &str| LastRoute {
+        base_url: Some(format!("https://{address}.example/v1")),
+        credential: Some("key".to_owned()),
+        ..LastRoute::default()
+    };
+    let h = Harness::new().await;
+    let (conv, dir) = h.codex_shared(None).await;
+    let of_custom = |id: &str| meta(serde_json::json!({"id": id, "model_provider": "custom"}));
+    write(&rollout(&dir, "09-00-00", ROOT), &of_custom(ROOT));
+    let leads_to = |route: LastRoute| {
+        h.runtime.set(|state| {
+            let view = state.views.get_mut(&own).unwrap();
+            view.provider = Some("custom".to_owned());
+            view.route = Some(route);
+        });
+    };
+    let last_turn = |route: LastRoute| {
+        let conn = h.db.conn.clone();
+        async move {
+            conversation_source_service::set_last_route(&conn, conv, Some(&route))
+                .await
+                .unwrap();
+        }
+    };
+    h.runtime.set(|state| {
+        state.saved_end = Some(ItemId::new("a1"));
+        state.new_session_id = thread.to_owned();
+    });
+    last_turn(at("one")).await;
+    leads_to(at("two"));
+    let changed = MoveOpts {
+        reason: MoveReason::SourceChanged,
+        ..by_the_rules(Some("go on"))
+    };
+    let done = h.move_to(conv, &own, changed).await;
+    assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, false));
+    let row = h.rows(conv).await.remove(0);
+    assert_eq!(record::left_route(&row), Some(at("one")));
+    write(&rollout(&dir, "10-00-00", thread), &of_custom(thread));
+    last_turn(at("two")).await;
+
+    let why = HandoffReason::ProviderMismatch;
+    for (address, plan) in [
+        ("two", MovePlan::ResumeInGroup),
+        ("three", MovePlan::FreshWithHandoff { why }),
+        ("one", MovePlan::ResumeWithHandoff { why }),
+    ] {
+        leads_to(at(address));
+        assert_eq!(h.plan(conv, &own).await, plan, "{address}");
     }
 }
 

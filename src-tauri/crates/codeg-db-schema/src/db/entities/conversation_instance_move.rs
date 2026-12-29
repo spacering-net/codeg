@@ -47,6 +47,10 @@ pub struct Model {
     pub from_store: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub to_store: Option<String>,
+    /// JSON `LastRoute`: where the last turn on that session went, when that is
+    /// known. The source it leaves may lead somewhere else later.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub from_route: Option<String>,
     /// `MoveMethod`'s wire form (`resume_in_group`, `fresh_with_handoff`,
     /// `resume_with_handoff`).
     #[sea_orm(column_type = "Text")]

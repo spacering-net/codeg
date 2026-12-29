@@ -87,7 +87,11 @@ fn as_opened() -> Option<ConversationSelection> {
 /// `kind`'s own settings keep their sessions in a folder of theirs, which holds
 /// one: its id.
 fn agent(h: &Harness, kind: AgentType) -> &'static str {
-    let dir = h.dir(&kind.as_wire());
+    let dir = match kind {
+        // Its folder has the program's name.
+        AgentType::OpenCode => h.dir("open_code/opencode"),
+        _ => h.dir(&kind.as_wire()),
+    };
     let (var, session) = match kind {
         AgentType::ClaudeCode => {
             let said = claude_line(CLAUDE_ID, "hello there");
@@ -108,6 +112,7 @@ fn agent(h: &Harness, kind: AgentType) -> &'static str {
             );
             (PI_AGENT_DIR, PI_ID)
         }
+        AgentType::OpenCode => ("XDG_DATA_HOME", "s-1"),
         _ => ("OWN_HOME", "s-1"),
     };
     h.instance(&own(kind), var, &dir);
@@ -1588,6 +1593,7 @@ async fn the_agents_own_session_tells_whether_it_has_the_message() {
 /// One that would be given the conversation by another account of it too.
 #[tokio::test]
 async fn codex_has_the_message_behind_the_handoff_too() {
+    const THREAD: &str = "019a0000-0000-7000-8000-0000000000c2";
     let h = Harness::new().await;
     let session = agent(&h, CLAUDE);
     agent(&h, AgentType::Codex);
@@ -1642,18 +1648,8 @@ async fn in_an_earlier_session_only_what_came_after_it_was_left_counts() {
     ];
     write(&file, &lines.concat());
     let store = store_of(&own(CLAUDE), CLAUDE_CONFIG_DIR, &h.dir("claude_code"));
-    let end = ClaudeParser::for_env(&store.to_agent_env())
-        .read_events(CLAUDE_ID, "s0")
-        .unwrap()
-        .into_iter()
-        .rev()
-        .find_map(|event| match event {
-            AgentEvent::ItemUpsert { item } => Some(item.id),
-            _ => None,
-        })
-        .unwrap();
     let conv = h.conversation(CLAUDE, Some(CLAUDE_ID)).await;
-    h.runtime.set(|state| state.saved_end = Some(end));
+    h.runtime.set(|state| state.saved_end = last_item(&store));
     let there = MoveOpts {
         first_message_id: None,
         ..with_message("look at it")
@@ -1676,6 +1672,67 @@ async fn in_an_earlier_session_only_what_came_after_it_was_left_counts() {
     append(&file, &line("u4", Some("u3"), "user", &text));
     assert_eq!(h.starts_again().await, 1);
     assert_eq!(h.with(conv).await, claude(CLAUDE_ID));
+}
+
+/// It has to end where the conversation left it: not before, as one that was wound
+/// back in a terminal does, nor after a handoff of Codeg's, which is there when a
+/// move couldn't be written down. That one was told already what happened since.
+#[tokio::test]
+async fn only_a_session_that_is_as_it_was_left_is_gone_back_to() {
+    let line = |uuid: &str, after: Option<&str>, role: &str, text: &str| {
+        said(CLAUDE_ID, uuid, after, role, text, Some(Utc::now()))
+    };
+    let begins = [
+        line("u1", None, "user", "fix it"),
+        line("a1", Some("u1"), "assistant", "Fixed"),
+    ];
+    let end = [
+        line("u2", Some("a1"), "user", "ship it"),
+        line("a2", Some("u2"), "assistant", "Shipped"),
+    ];
+    let told = handoff(&went(), Told::default(), 16_000);
+    let why = HandoffReason::OtherAgent;
+    let (goes_back, new) = (
+        MovePlan::ResumeWithHandoff { why },
+        MovePlan::FreshWithHandoff { why },
+    );
+    for (since, plan) in [
+        (None, &goes_back),
+        (Some(line("u3", Some("a2"), "user", "and tag it")), &goes_back),
+        // Wound back to before "ship it".
+        (Some(line("u3", Some("a1"), "user", "wait")), &new),
+        (Some(line("u3", Some("a2"), "user", &format!("{told}\n\ntag it"))), &new),
+    ] {
+        let h = Harness::new().await;
+        agent(&h, CLAUDE);
+        agent(&h, AgentType::Gemini);
+        let file = claude_file(&h.dir("claude_code"), CLAUDE_ID);
+        write(&file, &[begins.concat(), end.concat()].concat());
+        let store = store_of(&own(CLAUDE), CLAUDE_CONFIG_DIR, &h.dir("claude_code"));
+        let conv = h.conversation(CLAUDE, Some(CLAUDE_ID)).await;
+        h.runtime.set(|state| {
+            state.saved_end = last_item(&store);
+            state.as_left = None;
+        });
+        h.move_to(conv, &own(AgentType::Gemini), with_message("look at it"))
+            .await
+            .unwrap();
+        if let Some(since) = &since {
+            append(&file, since);
+        }
+        assert_eq!(&h.plan(conv, &own(CLAUDE)).await, plan, "{since:?}");
+    }
+}
+
+/// The last item of the Claude session in `store`.
+fn last_item(store: &SegmentStore) -> Option<ItemId> {
+    let events = ClaudeParser::for_env(&store.to_agent_env())
+        .read_events(CLAUDE_ID, "s0")
+        .unwrap();
+    events.into_iter().rev().find_map(|event| match event {
+        AgentEvent::ItemUpsert { item } => Some(item.id),
+        _ => None,
+    })
 }
 
 // ---------------------------------------------------------------------------

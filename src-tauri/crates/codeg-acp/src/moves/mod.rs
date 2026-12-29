@@ -29,8 +29,10 @@
 //! 2. Else the latest session it left of which the same is certain, with what
 //!    happened since as text ahead of the first message (`ResumeWithHandoff`). It has
 //!    to be known where that ended (`from_end` of the move that left it, the next
-//!    one's `to_start`), and no other conversation may have it.
-//! 3. Else a new session, with the conversation as text (`FreshWithHandoff`).
+//!    one's `to_start`), it has to be as it was left there
+//!    ([`MoveRuntime::is_as_left`]), and no other conversation may have it.
+//! 3. Else a new session, with the conversation as text (`FreshWithHandoff`): not
+//!    where nothing can be read of what was said.
 //!
 //! No session is copied, and none is tried on the chance that it opens. What a
 //! source turns out not to read of a session it was to go on with (it says so to

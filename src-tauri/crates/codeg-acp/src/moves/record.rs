@@ -4,7 +4,7 @@
 use chrono::{DateTime, Utc};
 use codeg_history::segments::{boundary_of, Boundary, SegmentStore};
 use codeg_protocol::agent::{
-    AgentInstanceId, Carried, MoveMethod, MoveReason, OutReason, PickReason,
+    AgentInstanceId, Carried, LastRoute, MoveMethod, MoveReason, OutReason, PickReason,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -68,6 +68,11 @@ pub(super) fn reason_of(row: &MoveRow) -> Option<MoveReason> {
     from_wire(&row.reason)
 }
 
+/// Where the last turn on the session it leaves went.
+pub(super) fn left_route(row: &MoveRow) -> Option<LastRoute> {
+    serde_json::from_str(row.from_route.as_deref()?).ok()
+}
+
 /// Why the conversation is on the source the row took it to; `None`: for the
 /// reason it was on it before.
 fn picked_by(row: &MoveRow) -> Option<PickReason> {
@@ -118,6 +123,7 @@ pub(super) struct NewMove<'a> {
     pub from_external_id: Option<String>,
     /// `None` when the launch locates no store.
     pub from_store: Option<&'a SegmentStore>,
+    pub from_route: Option<&'a LastRoute>,
     pub to_store: Option<&'a SegmentStore>,
     pub method: MoveMethod,
     pub opts: &'a MoveOpts,
@@ -220,6 +226,7 @@ pub(super) async fn insert_pending(
         to_external_id: Set(None),
         from_store: Set(new.from_store.map(SegmentStore::to_json)),
         to_store: Set(new.to_store.map(SegmentStore::to_json)),
+        from_route: Set(new.from_route.and_then(|route| serde_json::to_string(route).ok())),
         method: Set(wire(&new.method)),
         reason: Set(wire(&new.opts.reason)),
         actor: Set(wire(&new.opts.actor)),
