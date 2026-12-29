@@ -758,6 +758,46 @@ async fn what_is_retracted_is_taken_back() {
 }
 
 #[tokio::test]
+async fn an_output_is_told_by_what_is_new_of_it() {
+    let (mut fed, turn) = Fed::in_turn().await;
+    let replaces = AgentEvent::ItemAppendOutput {
+        item_id: ItemId::new("call"),
+        text: "c".to_owned(),
+        replace: true,
+    };
+    let told = fed
+        .hears(vec![
+            runs_ls("call", &turn),
+            outputs("call", "a"),
+            outputs("call", ""),
+            outputs("call", "b"),
+            replaces.clone(),
+            // Nothing new.
+            replaces,
+            outputs("call", "d"),
+            closes("call", ItemStatus::Completed),
+        ])
+        .await;
+    let told: Vec<_> = told[1..]
+        .iter()
+        .map(|event| {
+            let appended = event["raw_output_append"] == true;
+            (event["raw_output"].as_str(), appended)
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (Some("a"), false),
+            (Some("b"), true),
+            (Some("c"), false),
+            (Some("d"), true),
+            (Some("cd"), false),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_background_task_outlives_its_turn() {
     let (mut fed, turn) = Fed::in_turn().await;
     let task = |status| {

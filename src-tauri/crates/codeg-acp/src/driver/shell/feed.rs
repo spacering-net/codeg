@@ -280,7 +280,11 @@ impl Teller {
                 ..
             } => Vec::new(),
             AgentEvent::ItemAppendText { item_id, .. } => self.item_events(item_id),
-            AgentEvent::ItemAppendOutput { item_id, .. } => self.output_events(item_id),
+            AgentEvent::ItemAppendOutput {
+                item_id,
+                text,
+                replace,
+            } => self.output_events(item_id, (!*replace).then_some(text.as_str())),
             AgentEvent::ItemClose {
                 status: ItemStatus::Retracted,
                 ..
@@ -715,18 +719,32 @@ impl Teller {
         }
     }
 
-    /// The output of the call `id` grew or was replaced.
-    fn output_events(&mut self, id: &ItemId) -> Vec<AcpEvent> {
+    /// The output of the call `id` grew by `added`, or was replaced.
+    fn output_events(&mut self, id: &ItemId, added: Option<&str>) -> Vec<AcpEvent> {
         let Some(told) = self.told.get_mut(id).filter(|told| told.call.is_some()) else {
             return self.item_events(id);
         };
         let Some(output) = self.items.item(id).and_then(output_of) else {
             return Vec::new();
         };
-        let Some((raw_output, append)) = new_output(&told.output, output) else {
+        // A command may print a lot, a little at a time: where all there was
+        // before is told, only what came with this is looked at.
+        let next = added.filter(|added| told.output.len() + added.len() == output.len());
+        let news = match next {
+            Some(added) => {
+                let append = !told.output.is_empty();
+                told.output.push_str(added);
+                (!added.is_empty()).then(|| (added.to_owned(), append))
+            }
+            None => {
+                let news = new_output(&told.output, output);
+                told.output = output.to_owned();
+                news
+            }
+        };
+        let Some((raw_output, append)) = news else {
             return Vec::new();
         };
-        told.output = output.to_owned();
         vec![AcpEvent::ToolCallUpdate {
             tool_call_id: call_id(&self.items, &mut self.calls, id),
             title: None,
