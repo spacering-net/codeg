@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Instant;
 
+use chrono::{DateTime, Utc};
+
 use crate::acp::types::PermissionOptionInfo;
 use crate::chat_channel::types::{ChannelMessageTarget, SentMessageId};
 use crate::models::agent::AgentType;
@@ -34,6 +36,9 @@ pub struct ActiveSession {
     pub delegation_rendered: HashSet<String>,
     pub last_flushed: Instant,
     pub pending_prompt: Option<String>,
+    /// What the chat was told of the conversation's stop, while that waits or
+    /// asks: the attempt that stopped, and until when it waits.
+    pub told_stop: Option<(String, Option<DateTime<Utc>>)>,
     pub permission_pending: Option<PendingPermission>,
 }
 
@@ -60,6 +65,7 @@ impl ActiveSession {
             delegation_rendered: HashSet::new(),
             last_flushed: Instant::now(),
             pending_prompt: None,
+            told_stop: None,
             permission_pending: None,
         }
     }
@@ -263,6 +269,12 @@ impl SessionBridge {
 
     pub fn get_mut(&mut self, connection_id: &str) -> Option<&mut ActiveSession> {
         self.sessions.get_mut(connection_id)
+    }
+
+    pub fn in_conversation_mut(&mut self, conversation_id: i32) -> Option<&mut ActiveSession> {
+        self.sessions
+            .values_mut()
+            .find(|s| s.conversation_id == conversation_id)
     }
 
     pub fn find_by_target(&self, target: &ChannelMessageTarget) -> Option<&ActiveSession> {

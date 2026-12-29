@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use codeg_acp::sources::before::before_open;
 use codeg_acp::sources::picker::{PickFor, PickRequest};
-use codeg_acp::sources::start;
+use codeg_acp::sources::{start, stops};
 use codeg_protocol::agent::{AgentInstanceId, NoSource, PickOutcome, ResolvedLaunch};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use tokio::sync::Mutex;
@@ -1085,6 +1085,10 @@ pub async fn handle_cancel(
         let stopped = conn_mgr
             .cancel_with_delegated_children(db, connection_id)
             .await;
+        if stopped.is_err() {
+            // It waits without a connection: nothing is to go on with it.
+            stops::moved_on(conversation_id).await;
+        }
 
         // Remove from bridge
         let mut bridge = bridge.lock().await;
@@ -2170,6 +2174,7 @@ mod tests {
                 delegation_rendered: std::collections::HashSet::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
+                told_stop: None,
                 permission_pending: None,
             },
         );
@@ -2452,6 +2457,7 @@ mod tests {
                 delegation_rendered: std::collections::HashSet::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
+                told_stop: None,
                 permission_pending: None,
             },
         );
@@ -2953,6 +2959,7 @@ mod tests {
                 delegation_rendered: std::collections::HashSet::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
+                told_stop: None,
                 permission_pending: Some(PendingPermission {
                     request_id: "req-1".to_string(),
                     tool_description: "Bash: rm -rf build".to_string(),

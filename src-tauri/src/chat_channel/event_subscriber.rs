@@ -895,6 +895,7 @@ mod permission_push_tests {
             delegation_rendered: HashSet::new(),
             last_flushed: Instant::now(),
             pending_prompt: None,
+            told_stop: None,
             permission_pending: None,
         }
     }

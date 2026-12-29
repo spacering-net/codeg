@@ -1906,6 +1906,84 @@ pub fn agent_responding(lang: Lang, agent_label: &str) -> String {
     }
 }
 
+// ── A conversation that waits ──
+
+pub fn agent_paused_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "已暂停",
+        Lang::ZhTw => "已暫停",
+        Lang::Ja => "一時停止中",
+        Lang::Ko => "일시 중지됨",
+        Lang::Es => "En pausa",
+        Lang::De => "Pausiert",
+        Lang::Fr => "En pause",
+        Lang::Pt => "Em pausa",
+        Lang::Ar => "متوقف مؤقتًا",
+        Lang::En => "Paused",
+    }
+}
+
+/// A conversation that stopped at its limit goes on by itself at `time`.
+pub fn waits_for_the_limit(lang: Lang, time: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!("等待额度，{time} 继续。发一条消息可以现在就继续。"),
+        Lang::ZhTw => format!("等待額度，{time} 繼續。傳一則訊息可以現在就繼續。"),
+        Lang::Ja => format!(
+            "使用量の上限のリセット待ちです。{time} に続行します。\
+             メッセージを送ると、今すぐ続けます。"
+        ),
+        Lang::Ko => format!(
+            "사용 한도 초기화 대기 중이며 {time}에 계속합니다. \
+             메시지를 보내면 바로 계속합니다."
+        ),
+        Lang::Es => format!(
+            "Esperando el límite de uso, continúa: {time}. \
+             Envía un mensaje para continuar ahora."
+        ),
+        Lang::De => format!(
+            "Wartet auf das Nutzungslimit, weiter: {time}. \
+             Mit einer Nachricht geht es sofort weiter."
+        ),
+        Lang::Fr => format!(
+            "En attente de la limite d’utilisation, reprise : {time}. \
+             Envoyez un message pour continuer maintenant."
+        ),
+        Lang::Pt => format!(
+            "Aguardando o limite de uso, continua: {time}. \
+             Envie uma mensagem para continuar agora."
+        ),
+        Lang::Ar => format!(
+            "في انتظار حد الاستخدام، المتابعة {time}. \
+             أرسل رسالة للمتابعة الآن."
+        ),
+        Lang::En => format!(
+            "Waiting for the usage limit, continues {time}. \
+             Send a message to continue now."
+        ),
+    }
+}
+
+/// A conversation that stopped asks on its card in the app.
+pub fn asks_how_to_go_on(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "请在 Codeg 里选择怎么继续，或者发一条消息现在就继续。",
+        Lang::ZhTw => "請在 Codeg 裡選擇怎麼繼續，或者傳一則訊息現在就繼續。",
+        Lang::Ja => "Codeg で続け方を選んでください。メッセージを送ると、今すぐ続けます。",
+        Lang::Ko => "Codeg에서 계속할 방법을 선택하거나, 메시지를 보내 바로 계속하세요.",
+        Lang::Es => "Elige en Codeg cómo continuar, o envía un mensaje para continuar ahora.",
+        Lang::De => {
+            "Wähle in Codeg, wie es weitergeht. Mit einer Nachricht geht es sofort weiter."
+        }
+        Lang::Fr => {
+            "Choisissez dans Codeg comment continuer, ou envoyez un message pour continuer \
+             maintenant."
+        }
+        Lang::Pt => "Escolha no Codeg como continuar, ou envie uma mensagem para continuar agora.",
+        Lang::Ar => "اختر في Codeg كيفية المتابعة، أو أرسل رسالة للمتابعة الآن.",
+        Lang::En => "Choose in Codeg how to continue, or send a message to continue now.",
+    }
+}
+
 // ── No connection to start on ──
 
 /// The interface's words for a session that finds no connection
