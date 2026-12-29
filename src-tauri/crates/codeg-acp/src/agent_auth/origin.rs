@@ -1,6 +1,7 @@
 //! Whether the client asking for a sign-in is on this computer (DESIGN §8A
-//! v3.3): decided per request, never by desktop vs. server mode. A remote
-//! client is never given a sign-in that opens a browser here.
+//! v3.3): decided per request. `codeg-server` never says so, whatever the
+//! peer's address: a tunnel ends there too. A remote client is never given a
+//! sign-in that opens a browser here.
 
 use std::net::IpAddr;
 
@@ -12,7 +13,8 @@ pub enum ClientOrigin {
     /// Direct access: the desktop's web service or codeg-server, on its own
     /// listener.
     Direct {
-        /// The peer address, when the listener knows it.
+        /// The peer address, when the listener knows it and it says where the
+        /// client is (the desktop's web service only).
         peer: Option<IpAddr>,
         /// A proxy in front of the listener passed the request on (forwarding
         /// headers, or proxy authentication): the peer is the proxy, not the

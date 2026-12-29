@@ -7,9 +7,11 @@
 //! Local vs. remote (§8A v3.3): a request that came through a relay tunnel
 //! (`RequestChannel::Relay`, or the relay bridge's token) is remote; a direct
 //! one is local only when its peer address is loopback and no proxy passed it
-//! on (forwarding headers, or `CODEG_AUTH=proxy-jwt`). The Codeg app reaches
-//! the computer from the phone, through its own loopback proxy there: over
-//! direct access the peer is the phone's address, otherwise it is a relay
+//! on (forwarding headers, or `CODEG_AUTH=proxy-jwt`), and only on the
+//! desktop: `codeg-server` is reached through SSH tunnels and port forwards,
+//! where a browser on another computer has a loopback peer too. The Codeg app
+//! reaches the computer from the phone, through its own loopback proxy there:
+//! over direct access the peer is the phone's address, otherwise it is a relay
 //! request, so it is always remote.
 
 use std::net::{IpAddr, SocketAddr};
@@ -43,7 +45,9 @@ pub fn routes() -> Router {
 const FORWARDING_HEADERS: &[&str] = &["forwarded", "x-forwarded-for", "x-real-ip"];
 
 /// Where a request came from, for the sign-in's local-vs-remote decision.
+/// `desktop`: the desktop app's web service answers it, not `codeg-server`.
 fn client_origin(
+    desktop: bool,
     channel: Option<RequestChannel>,
     auth: Option<AuthKind>,
     peer: Option<IpAddr>,
@@ -56,6 +60,8 @@ fn client_origin(
         || FORWARDING_HEADERS
             .iter()
             .any(|name| headers.contains_key(*name));
+    // On a server the peer's address says nothing: it may be a tunnel's end.
+    let peer = if desktop { peer } else { None };
     ClientOrigin::Direct { peer, forwarded }
 }
 
@@ -66,6 +72,7 @@ fn request_origin(
     headers: &HeaderMap,
 ) -> ClientOrigin {
     client_origin(
+        cfg!(feature = "tauri-runtime"),
         channel.map(|Extension(channel)| channel),
         auth.map(|Extension(kind)| kind),
         connect.map(|Extension(ConnectInfo(addr))| addr.ip()),
@@ -161,7 +168,24 @@ mod tests {
         peer: Option<IpAddr>,
         headers: &HeaderMap,
     ) -> bool {
-        client_origin(channel, auth, peer, headers).is_local()
+        client_origin(true, channel, auth, peer, headers).is_local()
+    }
+
+    /// Through `ssh -L` the browser is on another computer, and so would be
+    /// the page a sign-in sends it back to.
+    #[test]
+    fn a_server_takes_no_browser_for_one_on_its_own_computer() {
+        let none = HeaderMap::new();
+        for peer in ["127.0.0.1", "::1", "192.168.1.20"] {
+            let origin = client_origin(
+                false,
+                Some(RequestChannel::Direct),
+                Some(AuthKind::SharedToken),
+                ip(peer),
+                &none,
+            );
+            assert!(!origin.is_local(), "{peer}");
+        }
     }
 
     #[test]
