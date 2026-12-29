@@ -65,15 +65,31 @@ impl SignInCommand {
     /// the catalog's login arguments (no provider: the agent asks for
     /// it; `remote_args` for a remote client, e.g. Pi's `--no-browser`), then
     /// the instance's own arguments the login needs ([`login_instance_args`]:
-    /// a Codex shadow home's credential store), with the launch's env. `None`
-    /// when the kind has no terminal sign-in.
+    /// a Codex shadow home's credential store), with the launch's env. A command
+    /// that doesn't read the home variable is given an added source's folder in
+    /// its arguments, and not the variable. `None` when the kind has no terminal
+    /// sign-in.
     pub fn for_launch(
         record: &AgentRecord,
         launch: &ResolvedLaunch,
         remote: bool,
         cwd: PathBuf,
     ) -> Option<Self> {
-        let mut args = record.login_args(None, remote)?;
+        let folder = record
+            .instance_home_var()
+            .filter(|_| !launch.instance.is_default())
+            .and_then(|var| launch.env_set.get_key_value(var))
+            .and_then(|(var, dir)| Some((var, record.folder_login_args(dir)?)));
+        let mut env_set = launch.env_set.clone();
+        let mut env_remove = launch.env_remove.clone();
+        let mut args = match folder {
+            Some((var, args)) => {
+                env_set.remove(var);
+                env_remove.push(var.clone());
+                args
+            }
+            None => record.login_args(None, remote)?,
+        };
         let overrides = login_instance_args(record, &launch.args);
         let mut shown_args = args.clone();
         shown_args.extend(overrides.iter().map(|arg| match arg.split_once('=') {
@@ -84,15 +100,15 @@ impl SignInCommand {
         let shown_env = launch
             .home
             .keys()
-            .filter(|name| launch.env_set.contains_key(*name))
+            .filter(|name| env_set.contains_key(*name))
             .cloned()
             .collect();
         Some(Self {
             terminal_id: terminal_id(&launch.instance),
             program: launch.program.clone(),
             args,
-            env_set: launch.env_set.clone(),
-            env_remove: launch.env_remove.clone(),
+            env_set,
+            env_remove,
             cwd,
             shown_env,
             shown_args,

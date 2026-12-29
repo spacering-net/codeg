@@ -190,11 +190,13 @@ fn home_vars_are_variable_names() {
             );
         }
         // Where one leads in a folder: down into it, for a kind that has such.
-        for (var, path) in &record.folder_stores {
+        for (var, value) in &record.folder_stores {
             assert!(record.store_vars.contains(var), "{:?}: {var}", record.kind);
+            let path = value.strip_prefix(FOLDER_PLACEHOLDER);
+            let path = path.map_or(value.as_str(), |path| path.trim_start_matches('/'));
             assert!(
                 path.split('/').all(|part| !matches!(part, "" | "." | "..")),
-                "{:?}: {path:?}",
+                "{:?}: {value:?}",
                 record.kind
             );
             assert!(
@@ -238,9 +240,10 @@ fn account_modes_follow_the_home_vars() {
             );
         }
     }
-    // Machine-wide sign-in (CodeBuddy) and a variable every subprocess
-    // inherits (OpenCode's XDG_DATA_HOME) don't make a separate account.
-    for kind in [AgentType::CodeBuddy, AgentType::OpenCode] {
+    // A sign-in kept once for the computer, which no variable moves (CodeBuddy,
+    // Cursor), and a variable every subprocess inherits (OpenCode's
+    // XDG_DATA_HOME) don't make a separate account.
+    for kind in [AgentType::CodeBuddy, AgentType::Cursor, AgentType::OpenCode] {
         assert!(kind_record(kind).account_modes.is_empty(), "{kind:?}");
     }
     for kind in [AgentType::Codex, AgentType::Pi] {
@@ -425,6 +428,28 @@ fn sign_in_offers_remote_clients_no_browser() {
         kind_record(AgentType::Gemini).login_args(None, false),
         Some(Vec::new())
     );
+}
+
+/// `agy login` signs in to the folder the user's own login is in, whatever
+/// `GEMINI_HOME` says; `agy acp` takes a folder.
+#[test]
+fn a_sign_in_that_reads_no_home_variable_is_given_its_folder() {
+    let agy = kind_record(AgentType::Antigravity);
+    assert_eq!(
+        agy.folder_login_args("/work/agy"),
+        Some(strings(&["acp", "--login", "--gemini-dir", "/work/agy"]))
+    );
+    assert_eq!(kind_record(AgentType::Kiro).folder_login_args("/work/kiro"), None);
+    for record in all() {
+        let Some(args) = record.login.as_ref().map(|login| &login.folder_args) else {
+            continue;
+        };
+        assert!(
+            args.is_empty() || args.iter().any(|arg| arg == FOLDER_PLACEHOLDER),
+            "{:?}: {args:?}",
+            record.kind
+        );
+    }
 }
 
 #[test]

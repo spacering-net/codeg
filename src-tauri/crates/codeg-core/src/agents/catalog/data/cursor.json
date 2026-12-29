@@ -7,7 +7,7 @@
   ],
   "tested_version": "2026.12.15-99da7c2",
   "home_vars": [["CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME"]],
-  "account_modes": ["separate_folder"],
+  "account_modes": [],
   "sign_in": ["terminal"],
   "login": { "args": ["login"] },
   "own_key": { "env": "CURSOR_API_KEY" },

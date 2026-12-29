@@ -11,7 +11,7 @@
   "update_command": "kiro-cli update --non-interactive",
   "home_vars": [["KIRO_HOME"]],
   "store_vars": ["KIRO_TEST_DB_PATH"],
-  "folder_stores": { "KIRO_TEST_DB_PATH": "data/data.sqlite3" },
+  "folder_stores": { "KIRO_TEST_DB_PATH": "{folder}/data/data.sqlite3" },
   "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
   "login": { "args": ["login"] },

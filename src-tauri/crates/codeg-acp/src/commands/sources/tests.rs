@@ -754,9 +754,9 @@ async fn a_vendors_key_is_kept_and_never_shown() {
 /// else.
 #[tokio::test]
 async fn only_a_login_is_used_automatically_beside_others() {
-    let f = Fixture::new(&[AgentType::Cursor]).await;
+    let f = Fixture::new(&[AgentType::Kiro]).await;
     let key = |value: &str| {
-        let input = json!({ "kind": "cursor", "env": { "CURSOR_API_KEY": value } });
+        let input = json!({ "kind": "kiro", "env": { "KIRO_API_KEY": value } });
         source_add_key_core(&f.db, &f.emitter, &f.data_dir, sent(input))
     };
     let first = key("key-first-a1b2").await.unwrap();
@@ -764,7 +764,7 @@ async fn only_a_login_is_used_automatically_beside_others() {
     let second = key("key-second-c3d4").await.unwrap();
     assert!(!second.auto_use);
     let login = f
-        .add_login(json!({ "kind": "cursor", "accountMode": "separate_folder" }))
+        .add_login(json!({ "kind": "kiro", "accountMode": "separate_folder" }))
         .await
         .unwrap();
     signed_in(&f.db, &f.emitter, &login).await.unwrap();

@@ -1240,6 +1240,32 @@ fn command_with(args: &[&str], env_remove: &[&str]) -> SignInCommand {
     }
 }
 
+/// `agy login` signs in to the user's own folder whatever `GEMINI_HOME` says.
+#[test]
+fn an_added_antigravity_login_signs_in_to_its_own_folder() {
+    let sign_in = |instance: &str| {
+        let mut launch = launch(instance, "antigravity");
+        launch.program = PathBuf::from("/fixture/bin/agy");
+        let folder = ("GEMINI_HOME".to_owned(), "/fixture/homes/agy".to_owned());
+        launch.home = BTreeMap::from([(folder.0.clone(), PathBuf::from(&folder.1))]);
+        launch.env_set = BTreeMap::from([folder]);
+        let record = catalog::record(AgentType::Antigravity).expect("antigravity's record");
+        SignInCommand::for_launch(record, &launch, true, PathBuf::from("/fixture/data"))
+            .expect("antigravity signs in")
+    };
+    let added = sign_in("antigravity@work");
+    assert_eq!(
+        added.display(),
+        "/fixture/bin/agy acp --login --gemini-dir /fixture/homes/agy"
+    );
+    assert!(added.env_set.is_empty());
+    assert_eq!(added.env_remove, ["FIXTURE_API_KEY", "GEMINI_HOME"]);
+    // The user's own folder, wherever it is: as in a terminal of theirs.
+    let own = sign_in("antigravity");
+    assert_eq!(own.args, ["login", "--no-browser"]);
+    assert!(own.env_set.contains_key("GEMINI_HOME"));
+}
+
 /// An agent that is a script of its app (ZCode).
 #[test]
 fn a_command_line_that_another_program_runs_comes_before_the_sign_in() {

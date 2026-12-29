@@ -69,7 +69,7 @@ use codeg_protocol::agent::{
     AccountMode, AgentInstanceId, CredentialBinding, ProviderBinding, ResolvedLaunch, SourceType,
 };
 
-use crate::agents::catalog::{self, Protocol};
+use crate::agents::catalog::{self, Protocol, FOLDER_PLACEHOLDER};
 use crate::db::entities::{agent_instance, agent_setting};
 use crate::db::service::agent_instance_service::{parse_account_mode, source_type_of};
 use crate::models::agent::AgentType;
@@ -103,8 +103,8 @@ pub const CLAUDE_PROVIDER_SWITCH_VARS: &[&str] = &[
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
-/// Claude Code's other credential and routing variables (orca's private-key
-/// inventory). `ANTHROPIC_CUSTOM_HEADERS` can carry a credential.
+/// Claude Code's other credential and routing variables.
+/// `ANTHROPIC_CUSTOM_HEADERS` can carry a credential.
 pub const CLAUDE_ROUTE_VARS: &[&str] = &[
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_CUSTOM_HEADERS",
@@ -289,9 +289,9 @@ pub const CURSOR_CREDENTIAL_VARS: &[&str] = &[
 /// CodeBuddy's: its key, and the token an enterprise's own sign-in hands over.
 pub const CODE_BUDDY_CREDENTIAL_VARS: &[&str] = &["CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN"];
 
-/// GitHub Copilot's: a model provider of the user's own, and the file that
-/// goes before it (`copilot help providers-env`, 1.0.129). They go before its
-/// sign-in.
+/// GitHub Copilot's: a model provider of the user's own, the file that goes
+/// before it (`copilot help providers-env`, 1.0.129) and the tokens of a GitHub
+/// account. They go before its sign-in, the tokens in the order here.
 const COPILOT_CREDENTIAL_VARS: &[&str] = &[
     "COPILOT_PROVIDERS_CONFIG",
     "COPILOT_PROVIDER_BASE_URL",
@@ -307,6 +307,9 @@ const COPILOT_CREDENTIAL_VARS: &[&str] = &[
     "COPILOT_PROVIDER_MAX_PROMPT_TOKENS",
     "COPILOT_PROVIDER_MAX_OUTPUT_TOKENS",
     "COPILOT_PROVIDER_VISION",
+    "COPILOT_GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
 ];
 
 /// The provider credentials Pi reads from the environment when its
@@ -1056,14 +1059,19 @@ impl Ctx<'_> {
         Ok((var.to_owned(), dir))
     }
 
-    /// The stores the kind keeps elsewhere, moved into the folder `dir`.
+    /// What keeps the kind's stores in the folder `dir`, where its home
+    /// variable alone doesn't.
     fn stores_in(&self, dir: &str) -> BTreeMap<String, String> {
         let stores = self.record().map(|record| &record.folder_stores);
         stores
             .into_iter()
             .flatten()
-            .map(|(var, path)| {
-                let at = path.split('/').fold(PathBuf::from(dir), |at, part| at.join(part));
+            .map(|(var, value)| {
+                let Some(path) = value.strip_prefix(FOLDER_PLACEHOLDER) else {
+                    return (var.clone(), value.clone());
+                };
+                let parts = path.split('/').filter(|part| !part.is_empty());
+                let at = parts.fold(PathBuf::from(dir), |at, part| at.join(part));
                 (var.clone(), at.to_string_lossy().into_owned())
             })
             .collect()
@@ -2078,6 +2086,28 @@ mod tests {
         }
     }
 
+    /// Antigravity keeps its sign-in in one entry of the computer's keyring,
+    /// unless told to keep it in a file of its folder (agy 1.6.4).
+    #[test]
+    fn a_login_of_the_keyring_becomes_a_file_in_a_folder_of_its_own() {
+        const IN_A_FILE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+        let fixture = Fixture::new();
+        let agy = kind_row(AgentType::Antigravity, &[]);
+        let added = [
+            row("antigravity@work", "separate_folder", Some("/work/agy"), None),
+            row("antigravity@key", "same_folder", None, None),
+        ];
+        let work = plan_of("antigravity@work", &agy, &added, &fixture).unwrap();
+        let expected = [("GEMINI_HOME", "/work/agy"), (IN_A_FILE, "1")];
+        assert_eq!(work.home_set, map(&expected));
+        let env = split_env(&work, env_of(&work), &fixture);
+        assert_eq!(env.env_set.get(IN_A_FILE).map(String::as_str), Some("1"));
+        for id in ["antigravity", "antigravity@key"] {
+            let plan = plan_of(id, &agy, &added, &fixture).unwrap();
+            assert!(!env_of(&plan).contains_key(IN_A_FILE), "{id}");
+        }
+    }
+
     #[test]
     fn a_separate_home_never_falls_back_to_the_default_directories() {
         let fixture = Fixture::new();
@@ -2286,7 +2316,7 @@ mod tests {
             ),
             (
                 AgentType::Copilot,
-                &["COPILOT_PROVIDER_API_KEY", "COPILOT_PROVIDERS_CONFIG"],
+                &["COPILOT_PROVIDER_API_KEY", "COPILOT_PROVIDERS_CONFIG", "GH_TOKEN"],
             ),
         ];
         for (kind, names) in cases {
@@ -2303,8 +2333,8 @@ mod tests {
 
     #[test]
     fn a_source_of_any_kind_inherits_no_credential() {
-        // OpenCode keeps one home, so its sources run in it.
-        let cases: [(AgentType, &str, &str, &[&str]); 8] = [
+        // Cursor and OpenCode keep one home, so their sources run in it.
+        let cases: [(AgentType, &str, &str, &[&str]); 9] = [
             (
                 AgentType::Gemini,
                 "gemini@work",
@@ -2329,7 +2359,13 @@ mod tests {
                     "KIMI_CODE_CUSTOM_HEADERS",
                 ],
             ),
-            (AgentType::Cursor, "cursor@work", "separate_folder", &["CURSOR_API_KEY"]),
+            (AgentType::Cursor, "cursor@work", "same_folder", &["CURSOR_API_KEY"]),
+            (
+                AgentType::Copilot,
+                "copilot@work",
+                "separate_folder",
+                &["GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"],
+            ),
             (
                 AgentType::Antigravity,
                 "antigravity@work",

@@ -7,7 +7,7 @@
   ],
   "tested_version": "1.0.129",
   "home_vars": [["COPILOT_HOME"]],
-  "account_modes": [],
+  "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
   "login": { "args": ["login"] },
   "static_caps": {

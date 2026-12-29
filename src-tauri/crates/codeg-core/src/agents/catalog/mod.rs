@@ -102,6 +102,8 @@ pub const GENERIC_ACP_CAPS: SessionCapabilities = SessionCapabilities {
 
 /// Stands for the chosen provider id in [`LoginCommand::args`] (Pi).
 const PROVIDER_PLACEHOLDER: &str = "{provider}";
+/// Stands for a source's own folder in `folder_stores` and `folder_args`.
+pub const FOLDER_PLACEHOLDER: &str = "{folder}";
 
 /// The static facts about one built-in agent kind.
 #[derive(Debug, Serialize, Deserialize)]
@@ -141,10 +143,11 @@ pub struct AgentRecord {
     /// resolver sets them for a source with a folder of its own.
     #[serde(default)]
     pub store_vars: Vec<String>,
-    /// The `store_vars` a folder of its own comes with, each with the path in
-    /// that folder: a store the agent keeps in one place for the whole computer,
-    /// whatever its home variable says. Kiro's holds the sign-in, so without it
-    /// a second login would take the place of the first.
+    /// The `store_vars` a folder of its own comes with, each with its value,
+    /// where `{folder}` stands for that folder: for a store the agent keeps in
+    /// one place for the whole computer, whatever its home variable says. In
+    /// Kiro's database and in Antigravity's keyring entry is the sign-in, so
+    /// without it a second login would take the place of the first.
     #[serde(default)]
     pub folder_stores: BTreeMap<String, String>,
     /// How a login of this kind can be kept beside the one in the kind's own
@@ -308,6 +311,11 @@ pub struct LoginCommand {
     /// runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub logout_args: Vec<String>,
+    /// All the arguments instead for a source with a folder of its own, where
+    /// the command doesn't read the home variable; `{folder}` stands for that
+    /// folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder_args: Vec<String>,
 }
 
 /// The settings page's sections, declared in page order.
@@ -412,6 +420,14 @@ impl AgentRecord {
             })
             .collect();
         Some(args)
+    }
+
+    /// The terminal sign-in's arguments for a source whose own folder is
+    /// `folder`, where they aren't [`Self::login_args`].
+    pub fn folder_login_args(&self, folder: &str) -> Option<Vec<String>> {
+        let args = &self.login.as_ref()?.folder_args;
+        let named = |arg: &String| arg.replace(FOLDER_PLACEHOLDER, folder);
+        (!args.is_empty()).then(|| args.iter().map(named).collect())
     }
 
     /// Whether `version` meets the floor; `None` when the kind has no floor

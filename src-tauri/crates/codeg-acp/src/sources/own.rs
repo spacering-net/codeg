@@ -604,6 +604,7 @@ fn look_at(kind: AgentType, env: &EffectiveEnv, keychain: bool) -> Look {
         AgentType::KimiCode => kimi_code(env),
         AgentType::Grok => grok_build(env),
         AgentType::Cursor => cursor_agent(env),
+        AgentType::Copilot => copilot(env),
         AgentType::Pi => match pi::PiLocation::from_env(env) {
             Ok(place) => Uses::Ask {
                 place: place.agent_dir.display().to_string(),
@@ -649,6 +650,7 @@ fn login_account(kind: AgentType, env: &EffectiveEnv) -> Option<String> {
             let place = cursor::CursorLocation::from_env(env)?;
             cursor::parse_cli_email(&text_of(&place.cli_config?)?)
         }
+        AgentType::Copilot => copilot_account(&agent_home_dir(kind, env.overrides())?),
         _ => None,
     }
 }
@@ -1772,6 +1774,64 @@ fn cursor_agent(env: &EffectiveEnv) -> Look {
     }
 }
 
+/// A model provider before a GitHub account, and a token of the environment
+/// before the sign-in (`copilot help environment`, 1.0.129). Without any of
+/// them Copilot asks `gh`, which its files don't tell.
+fn copilot(env: &EffectiveEnv) -> Look {
+    let Some(home) = agent_home_dir(AgentType::Copilot, env.overrides()) else {
+        return Look::unknown();
+    };
+    // Which of the file's providers is used is its model's choice.
+    if var(env, "COPILOT_PROVIDERS_CONFIG").is_some() || home.join("providers.json").exists() {
+        return Look::unknown();
+    }
+    let first = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| Some((var(env, name)?, in_variable(name))))
+    };
+    let base_url = var(env, "COPILOT_PROVIDER_BASE_URL");
+    let key = match base_url {
+        Some(_) => first(&["COPILOT_PROVIDER_BEARER_TOKEN", "COPILOT_PROVIDER_API_KEY"]),
+        None => first(&["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]),
+    };
+    let account = copilot_account(&home);
+    if key.is_none() && base_url.is_none() {
+        return match account {
+            Some(_) => Uses::Login {
+                provider: None,
+                account,
+            }
+            .into(),
+            None => Look::unknown(),
+        };
+    }
+    let (key, found_in) = match key {
+        Some((key, found_in)) => (Some(key), found_in),
+        None => (None, in_variable("COPILOT_PROVIDER_BASE_URL")),
+    };
+    Look {
+        login_beside: account.map(Some),
+        uses: Uses::Endpoint(Endpoint {
+            provider: None,
+            protocol: None,
+            host: base_url.as_deref().and_then(host_of),
+            base_url,
+            key,
+            login: None,
+            found_in,
+        }),
+    }
+}
+
+/// The GitHub account the sign-in kept in `home` is of.
+fn copilot_account(home: &Path) -> Option<String> {
+    let text = text_of(&home.join("config.json"))?;
+    // It begins with comments.
+    let config: Value = jsonc_parser::parse_to_serde_value(&text, &Default::default()).ok()?;
+    json_text(&config, "/lastLoggedInUser/login")
+}
+
 /// The vendor's key, where the CLI takes one from the environment. Whether it
 /// has a login beside or without it, its files don't tell.
 fn vendors_key(kind: AgentType, env: &EffectiveEnv) -> Look {
@@ -2535,6 +2595,36 @@ pub(super) mod tests {
         let look = look_at(AgentType::Cursor, &env(&[("CURSOR_API_KEY", "key")]), false);
         assert_eq!(endpoint_of(&look).key.as_deref(), Some("key"));
         assert_eq!(look.login_beside, Some(Some("me@example.com".to_owned())));
+    }
+
+    /// As Copilot 1.0.129 writes its file.
+    #[test]
+    fn copilot_takes_a_provider_then_a_token_then_its_login() {
+        let home = Home::with(&[]);
+        let look = |shell: &[(&str, &str)]| {
+            look_at(AgentType::Copilot, &home.env("COPILOT_HOME", shell), false)
+        };
+        assert_eq!(look(&[]).uses, Uses::Unknown, "`gh` may be signed in");
+        home.put(
+            "config.json",
+            "// User settings belong in settings.json.\n\
+             // This file is managed automatically.\n\
+             {\"loggedInUsers\": [{\"host\": \"https://github.com\", \"login\": \"octo\"}],\n\
+             \"lastLoggedInUser\": {\"host\": \"https://github.com\", \"login\": \"octo\"}}",
+        );
+        assert_eq!(look(&[]).uses, login(None, Some("octo")));
+
+        let token = look(&[("GITHUB_TOKEN", "last"), ("GH_TOKEN", "first")]);
+        assert_eq!(endpoint_of(&token).key.as_deref(), Some("first"));
+        assert_eq!(endpoint_of(&token).found_in, in_variable("GH_TOKEN"));
+        assert_eq!(token.login_beside, Some(Some("octo".to_owned())));
+
+        let url = ("COPILOT_PROVIDER_BASE_URL", "https://gw.example/v1");
+        let provider = look(&[url, ("GH_TOKEN", "token")]);
+        assert_eq!(endpoint_of(&provider).key, None);
+        assert_eq!(endpoint_of(&provider).host.as_deref(), Some("gw.example"));
+        home.put("providers.json", "{}");
+        assert_eq!(look(&[]).uses, Uses::Unknown);
     }
 
     #[test]
