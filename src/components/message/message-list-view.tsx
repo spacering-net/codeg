@@ -2328,7 +2328,7 @@ export function MessageListView({
   )
   // The agent a message on its way takes the conversation to: that message is
   // for it, and so is what the divider above it names.
-  const coming = session?.optimisticTurns.find((turn) => turn.coming)?.coming
+  const coming = timeline.find((turn) => turn.coming)?.coming
   const goesTo = coming ? parseAgentInstanceId(coming.to)?.kind : undefined
   // Gone while a message is on its way. A stopped one goes on from its card.
   const continueCutOff = awaitingSend || stopped ? null : cutOffOffer

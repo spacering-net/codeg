@@ -210,14 +210,15 @@ function promptViewOf(item: Item): TimelineTurnView {
   return { key: item.id, turn: null, items: [item], live: false }
 }
 
-/** Whether `t` ends in the switch, with no message after it yet. By agent: the
- *  backend may have gone to another source of it than was said here. */
+/** Whether `t` ends in the switch, with no message after it yet. That is any
+ *  away from the agent before: the backend may have gone to another source than
+ *  was said here, or to another agent, picked while that one was starting. */
 function hasSwitch(t: ClientTranscript | null, coming: ComingSwitch): boolean {
   const items = t?.items ?? []
   for (let at = items.length - 1; at >= 0; at--) {
     const item = items[at]
     if (item.type === "segment_boundary") {
-      return agentIn(item.to_instance) === agentIn(coming.to)
+      return agentIn(item.to_instance) !== agentIn(coming.from)
     }
     if (item.type === "user_message" && !item.parent_id) return false
   }

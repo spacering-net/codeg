@@ -1079,6 +1079,14 @@ describe("optimistic prompts", () => {
       expect(session()!.optimisticTurns).toEqual([])
     })
 
+    it("give way to one to an agent picked meanwhile", () => {
+      showLive()
+      send()
+      showLive(tail({ items: [...(tail().items ?? []), boundary("pi")] }))
+      expect(lastView().key).toBe(`${OPTIMISTIC_KEY_PREFIX}msg-1`)
+      expect(lastView().coming).toBeUndefined()
+    })
+
     it("aren't taken for a switch made before", () => {
       showLive(
         tail({
