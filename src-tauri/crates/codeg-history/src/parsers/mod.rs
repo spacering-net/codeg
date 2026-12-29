@@ -1979,6 +1979,9 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
     let mut output = String::with_capacity(patch.len() + 256);
     let mut current_file_path: Option<String> = None;
     let mut file_lines: Option<Vec<String>> = None;
+    // Lines the file's earlier hunks added (or, below zero, removed): what
+    // separates a hunk's old start from its new one.
+    let mut delta: isize = 0;
     let mut any_resolved = false;
 
     let lines: Vec<&str> = patch.lines().collect();
@@ -1997,6 +2000,7 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
             let path = line[marker_end..].trim();
             current_file_path = Some(path.to_string());
             file_lines = load_file_lines(path, cwd);
+            delta = 0;
             output.push_str(line);
             output.push('\n');
             i += 1;
@@ -2008,9 +2012,15 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
             if let (Some(ref fl), true) = (&file_lines, current_file_path.is_some()) {
                 // Collect context lines from this hunk to find match position
                 let hunk_lines = collect_hunk_lines(&lines, i + 1);
-                if let Some((old_start, old_count, new_count)) = find_hunk_position(fl, &hunk_lines)
-                {
-                    let new_start = old_start; // same start for context-based patches
+                let (old_count, new_count) = hunk_line_counts(&hunk_lines);
+                let position = find_hunk_position(fl, &hunk_lines);
+                let shift = delta;
+                delta += new_count as isize - old_count as isize;
+                if let Some((start, side)) = position {
+                    let (old_start, new_start) = match side {
+                        HunkSide::Old => (start, start.saturating_add_signed(shift)),
+                        HunkSide::New => (start.saturating_add_signed(-shift).max(1), start),
+                    };
                     output.push_str(&format!(
                         "@@ -{},{} +{},{} @@\n",
                         old_start, old_count, new_start, new_count
@@ -2071,15 +2081,8 @@ fn collect_hunk_lines<'a>(lines: &'a [&'a str], start: usize) -> Vec<&'a str> {
     result
 }
 
-/// Find where a hunk's context lines match in the file, returning (start_line, old_count, new_count).
-/// `start_line` is 1-based.
-///
-/// The file on disk may be in either pre-patch or post-patch state, and may
-/// have been further modified. We try three strategies in order:
-/// 1. Contiguous match of context+added lines (post-patch file, no further edits)
-/// 2. Contiguous match of context+deleted lines (pre-patch file)
-/// 3. Subsequence match of context-only lines (file has been further modified)
-fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usize, usize, usize)> {
+/// `(old_count, new_count)` of a hunk: the lines it spans before and after.
+fn hunk_line_counts(hunk_lines: &[&str]) -> (usize, usize) {
     let mut old_count = 0usize;
     let mut new_count = 0usize;
     for hl in hunk_lines {
@@ -2092,7 +2095,26 @@ fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usi
             new_count += 1;
         }
     }
+    (old_count, new_count)
+}
 
+/// Which version of the file a hunk's position was found in.
+enum HunkSide {
+    /// The file before the patch: the position is the hunk's old start.
+    Old,
+    /// The file after the patch: the position is the hunk's new start.
+    New,
+}
+
+/// Find where a hunk's context lines match in the file, returning the 1-based
+/// line and which side of the hunk that line numbers.
+///
+/// The file on disk may be in either pre-patch or post-patch state, and may
+/// have been further modified. We try three strategies in order:
+/// 1. Contiguous match of context+added lines (post-patch file, no further edits)
+/// 2. Contiguous match of context+deleted lines (pre-patch file)
+/// 3. Subsequence match of context-only lines (file has been further modified)
+fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usize, HunkSide)> {
     // Strategy 1: contiguous match of context+added (post-patch)
     let new_view: Vec<&str> = hunk_lines
         .iter()
@@ -2100,7 +2122,7 @@ fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usi
         .map(|l| &l[1..])
         .collect();
     if let Some(pos) = find_contiguous(file_lines, &new_view) {
-        return Some((pos + 1, old_count, new_count));
+        return Some((pos + 1, HunkSide::New));
     }
 
     // Strategy 2: contiguous match of context+deleted (pre-patch)
@@ -2110,7 +2132,7 @@ fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usi
         .map(|l| &l[1..])
         .collect();
     if let Some(pos) = find_contiguous(file_lines, &old_view) {
-        return Some((pos + 1, old_count, new_count));
+        return Some((pos + 1, HunkSide::Old));
     }
 
     // Strategy 3: subsequence match of context-only lines (file further modified)
@@ -2120,7 +2142,7 @@ fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usi
         .map(|l| &l[1..])
         .collect();
     if let Some(pos) = find_subsequence(file_lines, &ctx_only) {
-        return Some((pos + 1, old_count, new_count));
+        return Some((pos + 1, HunkSide::New));
     }
 
     None
@@ -2849,6 +2871,28 @@ mod tests {
         path_eq_for_matching, subagent_transcript_paths, title_from_user_text,
     };
     use crate::models::{MessageTurn, SessionStats, TurnRole, TurnUsage};
+
+    #[test]
+    fn bare_hunks_after_one_that_adds_lines_keep_old_and_new_starts_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        // The file as it is after the patch: the first hunk added two lines.
+        std::fs::write(
+            dir.path().join("notes.txt"),
+            "a\nb\nc\nnew 1\nnew 2\nd\ne\nf\ng\nh\ni\nj\nx 2\nk\n",
+        )
+        .unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: notes.txt\n\
+                     @@\n b\n c\n+new 1\n+new 2\n d\n\
+                     @@\n i\n j\n-x\n+x 2\n k\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        assert!(resolved.contains("@@ -2,3 +2,5 @@\n"), "{resolved}");
+        // Line 11 of the new file was line 9 before the two added lines.
+        assert!(resolved.contains("@@ -9,4 +11,4 @@\n"), "{resolved}");
+    }
 
     #[test]
     fn folded_spend_rides_the_turn_speaking_then_matched_by_time_not_order() {
