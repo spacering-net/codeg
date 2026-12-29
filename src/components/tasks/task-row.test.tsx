@@ -315,6 +315,26 @@ describe("TaskRowStacked", () => {
     expect(screen.queryByRole("button", { name: "Merge" })).toBeNull()
   })
 
+  it("shows no status its section is named after, but reads it out", () => {
+    const { statusTodo, statusQueued, statusDone, statusDeferred } =
+      enMessages.Tasks
+    const { unmount } = renderRow(task({ status: "todo" }), {}, TaskRowStacked)
+    expect(screen.getByText(statusTodo)).toHaveClass("sr-only")
+    expect(screen.getByText("repo")).toBeInTheDocument()
+    unmount()
+    const queued = renderRow(task({ status: "queued" }), {}, TaskRowStacked)
+    expect(screen.getByText(statusQueued)).not.toHaveClass("sr-only")
+    queued.unmount()
+    // Put aside, it stands under Done without being it.
+    renderRow(
+      task({ status: "review", deferred_at: "2026-12-20T00:00:00Z" }),
+      {},
+      TaskRowStacked
+    )
+    expect(screen.getByText(statusDeferred)).toBeInTheDocument()
+    expect(screen.queryByText(statusDone)).toBeNull()
+  })
+
   it("lists every action under more, and neither opens the sheet", async () => {
     const user = userEvent.setup()
     const onOpen = vi.fn()

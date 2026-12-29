@@ -16,7 +16,14 @@ import {
   type CustomItemComponentProps,
   type VirtualizerHandle,
 } from "virtua"
-import { ListFilter } from "lucide-react"
+import {
+  Circle,
+  CircleAlert,
+  CircleCheck,
+  CircleDot,
+  ListFilter,
+  type LucideIcon,
+} from "lucide-react"
 import {
   MOBILE_SECTION_COUNT,
   MOBILE_SECTION_HEADING,
@@ -351,7 +358,16 @@ function TaskListRows({
   )
 }
 
-/** A section's heading, as the phone's conversations have them. */
+const SECTION_MARKS: Record<BoardColumnId, { icon: LucideIcon; tone: string }> =
+  {
+    attention: { icon: CircleAlert, tone: "text-amber-500" },
+    inProgress: { icon: CircleDot, tone: "text-primary" },
+    todo: { icon: Circle, tone: "" },
+    done: { icon: CircleCheck, tone: "text-emerald-500" },
+  }
+
+/** A section's heading, as the phone's conversations have them, with a mark:
+ *  over the agents' of its rows, as its name is over their titles. */
 const ListHeading = memo(function ListHeading({
   column,
   count,
@@ -360,8 +376,11 @@ const ListHeading = memo(function ListHeading({
   count: number
 }) {
   const t = useTranslations("Tasks")
+  const { icon: Icon, tone } = SECTION_MARKS[column]
   return (
     <h2 className={MOBILE_SECTION_HEADING}>
+      {/* With the heading's gap, as far from the name as a row's is. */}
+      <Icon className={cn("me-0.5 mb-0.5 size-4 shrink-0", tone)} aria-hidden />
       {t(COLUMN_LABEL_KEYS[column])}
       <span className={MOBILE_SECTION_COUNT}>{count}</span>
     </h2>

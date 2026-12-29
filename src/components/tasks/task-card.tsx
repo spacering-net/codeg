@@ -69,6 +69,62 @@ export function statusLabelKey(status: WorkTask["status"]): StatusLabelKey {
   }
 }
 
+/** What the task's status is called. `status` is that of one put aside to
+ *  handle later, whatever `label` says of it. */
+function useStatusLabel(task: WorkTask): {
+  label: string
+  status: string
+  deferred: boolean
+} {
+  const t = useTranslations("Tasks")
+  // An interrupted failure (restart) reads differently from an agent failure.
+  const status =
+    task.status === "failed" && task.failure_reason === "interrupted"
+      ? t("statusInterrupted")
+      : t(statusLabelKey(task.status))
+  const deferred = isDeferred(task)
+  return { label: deferred ? t("statusDeferred") : status, status, deferred }
+}
+
+/** The status as a word of the row's text, in the chip's color: for the
+ *  phone's list, where every line starts on one edge. */
+export function StatusText({
+  task,
+  className,
+}: {
+  task: WorkTask
+  className?: string
+}) {
+  const { label, status, deferred } = useStatusLabel(task)
+  let tone: string | null = null
+  switch (deferred ? "deferred" : task.status) {
+    case "queued":
+    case "preparing":
+    case "running":
+    case "merging":
+      tone = "text-primary"
+      break
+    case "awaiting_input":
+    case "review":
+      tone = "text-amber-600 dark:text-amber-400"
+      break
+    case "done":
+      tone = "text-emerald-600 dark:text-emerald-400"
+      break
+    case "failed":
+      tone = "text-destructive"
+      break
+  }
+  return (
+    <span
+      className={cn("shrink-0 font-medium", tone, className)}
+      title={deferred ? `${label} · ${status}` : undefined}
+    >
+      {label}
+    </span>
+  )
+}
+
 /**
  * Per-status presentation, so the board reads by shape rather than nine
  * same-looking chips: live statuses are primary-colored spinner text,
@@ -92,14 +148,7 @@ export function StatusChip({
   task: WorkTask
   className?: string
 }) {
-  const t = useTranslations("Tasks")
-  // An interrupted failure (restart) reads differently from an agent failure.
-  const statusLabel =
-    task.status === "failed" && task.failure_reason === "interrupted"
-      ? t("statusInterrupted")
-      : t(statusLabelKey(task.status))
-  const deferred = isDeferred(task)
-  const label = deferred ? t("statusDeferred") : statusLabel
+  const { label, status, deferred } = useStatusLabel(task)
 
   let tone: string
   let icon: React.ReactNode = null
@@ -151,7 +200,7 @@ export function StatusChip({
         className
       )}
       // A deferred chip keeps what it is deferring in its tooltip.
-      title={deferred ? `${label} · ${statusLabel}` : label}
+      title={deferred ? `${label} · ${status}` : label}
     >
       {icon}
       <span className="truncate">{label}</span>

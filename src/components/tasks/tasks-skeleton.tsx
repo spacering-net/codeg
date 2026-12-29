@@ -61,7 +61,7 @@ export function TasksSkeleton({
         // Below where the first heading comes.
         <div className="pt-10">
           {GHOST_ROWS.map((width, i) => (
-            <div key={i} className="flex gap-2.5 px-4 py-3">
+            <div key={i} className="flex gap-2.5 px-4 py-2.5">
               <Skeleton className="size-4 shrink-0 rounded" />
               <div className="flex min-w-0 flex-1 flex-col gap-2">
                 <Skeleton className={cn("h-4 rounded", width)} />

@@ -95,6 +95,16 @@ export function columnForTask(task: WorkTask): BoardColumnId {
   return isDeferred(task) ? "done" : columnForStatus(task.status)
 }
 
+/** Whether the name of the task's column says all that its status does, so that
+ *  a row under that name needn't. */
+export function columnSaysStatus(task: WorkTask): boolean {
+  return (
+    task.status === "todo" ||
+    task.status === "running" ||
+    task.status === "done"
+  )
+}
+
 /**
  * Bucket tasks into the four columns. Canceled tasks are dropped unless
  * `showCanceled`, archived ones unless `showArchived` (archived is always
