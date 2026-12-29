@@ -1094,6 +1094,8 @@ struct Script {
     refuses: Option<&'static str>,
     /// What `get_commands` lists.
     commands: Vec<Value>,
+    /// `get_entries` is answered; else what it answers can't be read.
+    tells_entries: bool,
 }
 
 impl Script {
@@ -1107,6 +1109,7 @@ impl Script {
             fork_onto: None,
             refuses: None,
             commands: Vec::new(),
+            tells_entries: true,
         }
     }
 }
@@ -1146,6 +1149,7 @@ fn scripted(script: Script) -> Arc<ScriptedSpawner> {
         let fork_onto = script.fork_onto.clone();
         let lists = script.lists.clone();
         let listed = script.commands.clone();
+        let tells_entries = script.tells_entries;
         let mut commands = pi.commands();
         let mut state = json!({
             "sessionId": pi.arg("--session-id"),
@@ -1190,6 +1194,7 @@ fn scripted(script: Script) -> Arc<ScriptedSpawner> {
                     "get_available_thinking_levels" => {
                         pi.respond(&command, true, json!({ "levels": LEVELS }))
                     }
+                    "get_entries" if !tells_entries => {}
                     "get_entries" => pi.respond(&command, true, json!({ "entries": [] })),
                     "get_commands" => pi.respond(&command, true, json!({ "commands": listed })),
                     "set_model" => {
@@ -1830,6 +1835,41 @@ async fn prompt_reaches(rig: &Rig, at: usize, text: &str) {
 async fn assert_not_exited(rig: &Rig) {
     let exited = tokio::time::timeout(Duration::from_millis(300), rig.driver.exited(FENCE)).await;
     assert!(exited.is_err(), "exited fired: {exited:?}");
+}
+
+/// More than a line may hold is never read: the items are bound from the
+/// file, and Pi is asked for what comes after them the next time.
+#[tokio::test(start_paused = true)]
+async fn entries_that_can_t_be_read_come_from_the_file() {
+    let script = Script {
+        tells_entries: false,
+        ..Script::new()
+    };
+    let (rig, file, _) = resumed_rw(|_| script).await;
+    let entries = [
+        message_entry("u3", Some("a2"), user_message("look", 1)),
+        message_entry("a3", Some("u3"), assistant_message("m1", "seen", 6)),
+    ];
+    let mut text = fs::read_to_string(&file).unwrap();
+    text.extend(entries.iter().map(|entry| format!("{entry}\n")));
+    fs::write(&file, text).unwrap();
+
+    let t1 = turn("t1");
+    let pi = start_run(&rig, &t1, "look").await;
+    let reply = &entries[1]["message"];
+    pi.send(&json!({"type": "message_start", "message": reply}));
+    pi.send(&json!({"type": "message_end", "message": reply}));
+    assert_eq!(command_of(&pi, "get_entries", 0).await["since"], "a2");
+    assert_eq!(command_of(&pi, "get_entries", 1).await["since"], "u3");
+    let bound = |host: &Host, entry: &str| {
+        host.events().iter().any(|event| {
+            matches!(event, AgentEvent::ItemRebind { to, .. }
+                if to.as_str().starts_with(&format!("{SEG}:pi:rw-0001:{entry}")))
+        })
+    };
+    assert!(bound(&rig.host, "u3"));
+    rig.host.until("the reply's entry", |host| bound(host, "a3")).await;
+    rig.close().await;
 }
 
 /// A fork at the tip is the session from then on: the `--fork` copy opened

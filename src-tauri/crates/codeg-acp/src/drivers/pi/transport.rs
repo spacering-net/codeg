@@ -42,6 +42,10 @@ use crate::acp::stderr_tail::{sanitize_diagnostic, StderrTail};
 use crate::driver::framing::{JsonlReader, JsonlWriter};
 use crate::driver::process::{self, ChildProcess, LaunchSpec, LineHook, ShutdownPolicy};
 
+/// The longest line that is read. A message is on one with all its pictures,
+/// each up to some 5 MB, and the answer to `get_entries` has several messages.
+const MAX_LINE: usize = 64 * 1024 * 1024;
+
 /// How long Pi gets to exit once its stdin is closed (§16.4: 10–15 s).
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(12);
 
@@ -328,7 +332,7 @@ impl Transport {
             Arc::clone(&stderr),
         ));
         tokio::spawn(read_loop(
-            JsonlReader::new(stdout),
+            JsonlReader::with_max_line(stdout, MAX_LINE),
             pending.clone(),
             inbound_tx,
             notices,
@@ -849,6 +853,16 @@ mod tests {
             panic!("expected an event");
         };
         assert_eq!(frame["text"], "a\u{2028}b");
+    }
+
+    #[tokio::test]
+    async fn a_message_with_several_pictures_is_read() {
+        let mut wire = wire();
+        let picture = "A".repeat(5 << 20);
+        let content = vec![json!({"type": "image", "data": picture}); 3];
+        let frame = json!({"type": "message_start", "message": {"content": content}});
+        write(&mut wire.stdout, &format!("{frame}\n")).await;
+        assert!(wire.inbound.recv().await == Some(Inbound::Event(frame)));
     }
 
     #[tokio::test(start_paused = true)]

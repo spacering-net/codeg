@@ -2034,14 +2034,17 @@ async fn open_dialog(
     });
 }
 
-/// Bind live items to the entries Pi has persisted (`get_entries`).
+/// Bind live items to the entries Pi has persisted (`get_entries`). When it
+/// doesn't answer, or more than a line may hold, they are read from its file:
+/// the next answer starts behind what is bound now.
 async fn bind_entries(shared: &Shared, transport: &Transport) {
-    let since = {
+    let (since, file) = {
         let state = shared.lock();
         if !state.projector.has_unbound() {
             return;
         }
-        state.projector.cursor().map(str::to_owned)
+        let since = state.projector.cursor().map(str::to_owned);
+        (since, state.session_file.clone())
     };
     let mut command = json!({"type": "get_entries"});
     if let Some(since) = &since {
@@ -2060,7 +2063,10 @@ async fn bind_entries(shared: &Shared, transport: &Transport) {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default(),
-        _ => return,
+        _ => match file {
+            Some(file) => read_records(file).await,
+            None => return,
+        },
     };
     let bound = shared.lock().projector.bind(&entries);
     shared.deliver(events(bound));
