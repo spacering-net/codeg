@@ -89,6 +89,9 @@ pub trait CurrentTurn: Send + Sync {
 
     /// Whether the agent `agent_id` works in the background now.
     fn runs_in_background(&self, agent_id: &str) -> bool;
+
+    /// Whether anything runs in the background now.
+    fn background_running(&self) -> bool;
 }
 
 /// The session's [`TurnState`] as a [`CurrentTurn`].
@@ -105,6 +108,10 @@ impl CurrentTurn for SessionTurns {
 
     fn runs_in_background(&self, agent_id: &str) -> bool {
         self.0.runs_in_background(agent_id)
+    }
+
+    fn background_running(&self) -> bool {
+        self.0.background_running()
     }
 }
 
@@ -356,7 +363,9 @@ impl Requests {
             turn_id: self.turn.current_turn(),
             item_id: None,
             response_route: ResponseRoute::Live,
-            outlives_turn: false,
+            // It doesn't say whose call the server asks for: with work in the
+            // background it may be that.
+            outlives_turn: self.turn.background_running(),
             payload,
         };
         self.open(&request.request_id, pending, opened).await
@@ -1134,6 +1143,7 @@ fn choices(schema: &Value) -> Vec<FormChoice> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use codeg_protocol::agent::{AgentEvent, Item, ItemBody, NoticeCode};
 
@@ -1153,6 +1163,8 @@ mod tests {
         /// `None` once the session closed.
         sender: Mutex<Option<watch::Sender<Option<TurnId>>>>,
         receiver: watch::Receiver<Option<TurnId>>,
+        /// Something runs in the background.
+        background: AtomicBool,
     }
 
     impl Turns {
@@ -1161,6 +1173,7 @@ mod tests {
             Arc::new(Self {
                 sender: Mutex::new(Some(sender)),
                 receiver,
+                background: AtomicBool::new(false),
             })
         }
 
@@ -1195,6 +1208,10 @@ mod tests {
 
         fn runs_in_background(&self, agent_id: &str) -> bool {
             agent_id == BACKGROUND_AGENT
+        }
+
+        fn background_running(&self) -> bool {
+            self.background.load(Ordering::SeqCst)
         }
     }
 
@@ -1668,6 +1685,35 @@ mod tests {
             settle().await;
             // The foreground agent's went with its turn, denied.
             assert_eq!(rig.answers("r1").is_empty(), outlives);
+            rig.transport.close().await;
+        }
+    }
+
+    /// A form names nobody: one asked for while something runs in the
+    /// background may be its, and stays.
+    #[tokio::test]
+    async fn a_form_stays_after_the_turn_while_something_runs_in_the_background() {
+        for background in [true, false] {
+            let rig = rig();
+            rig.turns.background.store(background, Ordering::SeqCst);
+            let opened = rig
+                .ask(control_request(
+                    "r1",
+                    json!({
+                        "subtype": "elicitation",
+                        "mcp_server_name": "db",
+                        "message": "Which database?",
+                        "requested_schema": {
+                            "type": "object",
+                            "properties": { "name": { "type": "string" } },
+                        },
+                    }),
+                ))
+                .await;
+            assert_eq!(opened.outlives_turn, background);
+            rig.turns.end();
+            settle().await;
+            assert_eq!(rig.answers("r1").is_empty(), background);
             rig.transport.close().await;
         }
     }

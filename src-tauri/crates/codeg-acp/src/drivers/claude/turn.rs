@@ -1367,10 +1367,15 @@ impl TurnState {
         }
     }
 
-    /// Whether the background task `task_id` runs now (an agent's task id is
-    /// its agent id).
-    pub fn runs_in_background(&self, task_id: &str) -> bool {
-        lock(&self.inner).items.runs_in_background(task_id)
+    /// Whether the agent `agent_id` works on when the open turn ends (an
+    /// agent's task id is its agent id).
+    pub fn runs_in_background(&self, agent_id: &str) -> bool {
+        lock(&self.inner).items.runs_in_background(agent_id)
+    }
+
+    /// Whether anything runs in the background now.
+    pub fn background_running(&self) -> bool {
+        lock(&self.inner).items.background_running()
     }
 
     /// Whether the message `uuid` is a steer this process was sent.

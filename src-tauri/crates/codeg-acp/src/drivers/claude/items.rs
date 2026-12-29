@@ -248,9 +248,24 @@ impl Items {
         !self.tasks.is_empty()
     }
 
-    /// Whether the background task `task_id` is still running.
-    pub fn runs_in_background(&self, task_id: &str) -> bool {
-        self.tasks.contains_key(task_id)
+    /// Whether the agent `agent_id` works on when the open turn ends: it is a
+    /// background task, or at work for one, at any depth. An agent without a
+    /// task is one of a workflow, which runs in the background.
+    pub fn runs_in_background(&self, agent_id: &str) -> bool {
+        if !self.tasks.contains_key(agent_id) && !self.foreground.contains_key(agent_id) {
+            return self.background_running();
+        }
+        let mut agent = agent_id;
+        for _ in 0..=self.foreground.len() {
+            if self.tasks.contains_key(agent) {
+                return true;
+            }
+            let Some((started, _)) = self.foreground.get(agent) else {
+                break;
+            };
+            agent = text_field(started, "parent_task_id");
+        }
+        false
     }
 
     /// The turn a subagent's frame belongs to: its call's.
@@ -2698,7 +2713,6 @@ mod tests {
             }
             assert!(items.background_running());
             assert!(items.runs_in_background("k1"));
-            assert!(!items.runs_in_background("k2"));
             out.extend(feed(
                 &mut items,
                 json!({"type": "user", "uuid": "u1", "session_id": "sess",
@@ -2910,6 +2924,39 @@ mod tests {
         let told = json!({"task_id": "k1", "status": "completed", "summary": "Over"});
         items.task_notification(&told, &mut out);
         assert_eq!(states(&out), [ItemStatus::Completed; 3]);
+    }
+
+    /// The agent a background agent waits for works on with it, however deep;
+    /// one the turn itself waits for doesn't.
+    #[test]
+    fn an_agent_at_work_for_a_background_one_is_in_the_background_too() {
+        let turn = TurnId::new("t1");
+        let mut items = Items::new("s0", "sess");
+        let mut out = Vec::new();
+        assert!(!items.runs_in_background("of-a-workflow"));
+        let mut start = |items: &mut Items, id: &str, parent: Option<&str>, backgrounded: bool| {
+            let started = json!({"task_id": id, "parent_task_id": parent,
+                "task_type": "local_agent", "is_backgrounded": backgrounded});
+            items.task_started(&started, Some(&turn), &mut out);
+        };
+        start(&mut items, "front", None, false);
+        start(&mut items, "under-front", Some("front"), false);
+        assert!(!items.runs_in_background("front"));
+        start(&mut items, "back", None, true);
+        start(&mut items, "under", Some("back"), false);
+        start(&mut items, "deeper", Some("under"), false);
+        start(&mut items, "orphan", Some("gone"), false);
+        for (agent, background) in [
+            ("back", true),
+            ("under", true),
+            ("deeper", true),
+            ("of-a-workflow", true),
+            ("front", false),
+            ("under-front", false),
+            ("orphan", false),
+        ] {
+            assert_eq!(items.runs_in_background(agent), background, "{agent}");
+        }
     }
 
     /// The file a background command prints to is named by its result alone,
