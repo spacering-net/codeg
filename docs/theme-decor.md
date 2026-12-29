@@ -175,7 +175,7 @@ readable without its scene.
 
 | Codeg | |
 |---|---|
-| the first release after 0.60.0 | `decor` with everything on this page |
+| 0.61.0 | `decor` with everything on this page |
 
 0.60.0 and older refuse a manifest with `decor`: name the first release that
 has it in `codeg`.

@@ -16,25 +16,13 @@ looks at the pointer. The first message shakes the snow off.
 
 新会话页是一处山谷，有冰宫和亮着灯的小木屋，浅色是晨雾，深色有极光。雪落在地面、输入框沿和标题的笔画上，一分钟左右慢慢积厚；雪人先滚雪球，再戴上围巾和帽子、提起灯笼，会眨眼、呼气，也会看向指针。发出第一条消息时，积雪抖落。
 
-## Try it · 试用
+## Use it · 使用
 
-It needs a Codeg that knows `themes[].decor` (built from this repository; the
-published 0.60.0 refuses the manifest).
+It needs Codeg 0.61.0 or later. Install it, then choose "Winter Fairytale"
+under "From extensions" in Settings → Appearance; the terminal colors are
+chosen there too.
 
-需要认识 `themes[].decor` 的 Codeg（用本仓库的代码构建；已发布的 0.60.0 会拒绝这份清单）。
-
-1. Extensions are on by default (Settings → General → Experimental).
-   扩展默认是开着的（设置 → 常规 → 实验性 → 扩展）。
-2. Harness → Extensions → Install → Load a local folder, pick this one, then
-   Continue → Trust and load.
-   驾驭工程 → 扩展 → 安装扩展 → 加载本地文件夹（开发），选这个目录，再点「继续」→「信任并加载」。
-   A folder loaded this way is gone when Codeg restarts; load it again, or keep
-   it with `codeg-cli extension install <this folder>`.
-   这样加载的文件夹在 Codeg 重启后要重新加载；想一直留着，用
-   `codeg-cli extension install <这个目录>` 安装。
-3. Settings → Appearance: choose "Winter Fairytale" under "From extensions";
-   the terminal colors are chosen there too.
-   设置 → 外观：在「来自扩展」里选「冰雪奇境」，终端配色也在这一页选。
+需要 Codeg 0.61.0 或更高版本。安装后，在「设置 → 外观」的「来自扩展」里选「冰雪奇境」，终端配色也在这一页选。
 
 Another theme, or the extension switched off, puts everything back. Your own
 background image takes the place of the scene. With "reduce motion" on in the
@@ -43,6 +31,13 @@ system, the snow stands still and the snowman is there from the start.
 换主题或停用扩展就全部还原。开着自己的背景图时不显示雪景，组件外观仍在。系统开了「减弱动态效果」时雪是静止的，雪人一开始就堆好了。
 
 ## Change it · 修改
+
+This part is about Codeg's repository, where the theme is made
+(`extensions/theme-winter`). To see a change, load that folder in Harness →
+Extensions → Install → Load a local folder. A folder loaded this way is gone
+when Codeg restarts.
+
+主题在 Codeg 仓库的 `extensions/theme-winter` 里制作。要看改动的效果，在「驾驭工程 → 扩展 → 安装扩展 → 加载本地文件夹（开发）」里选这个目录；这样加载的文件夹在 Codeg 重启后要重新加载。
 
 `codeg-extension.json` and `drawings/` are generated. Edit
 `../scripts/theme-winter.mjs` (the new conversation page:

@@ -4587,7 +4587,7 @@ mod tests {
     /// The themes in this repository, with nothing to warn about.
     #[test]
     fn load_the_themes_of_this_repository() {
-        let host = HostCompat::new(semver::Version::new(0, 60, 0));
+        let host = HostCompat::new(semver::Version::new(0, 61, 0));
         for name in ["theme-winter", "theme-sample"] {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../../extensions")

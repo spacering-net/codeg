@@ -1159,7 +1159,7 @@ const manifest = {
   format: 1,
   id: "codeg.theme-winter",
   version: "0.1.0",
-  codeg: ">=0.60.0",
+  codeg: ">=0.61.0",
   api: 1,
   title: { en: "Winter Fairytale", "zh-CN": "冰雪奇境" },
   description: {
