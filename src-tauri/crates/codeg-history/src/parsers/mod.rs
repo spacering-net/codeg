@@ -2003,6 +2003,18 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
             continue;
         }
 
+        // A renamed file is only at its new path once the patch has been
+        // applied, so read it there when the old path is gone.
+        if let Some(path) = line.strip_prefix("*** Move to: ") {
+            if current_file_path.is_some() && file_lines.is_none() {
+                file_lines = load_file_lines(path.trim(), cwd);
+            }
+            output.push_str(line);
+            output.push('\n');
+            i += 1;
+            continue;
+        }
+
         // Detect bare @@ hunk header (no line numbers)
         if line == "@@" {
             if let (Some(ref fl), true) = (&file_lines, current_file_path.is_some()) {
@@ -2849,6 +2861,25 @@ mod tests {
         path_eq_for_matching, subagent_transcript_paths, title_from_user_text,
     };
     use crate::models::{MessageTurn, SessionStats, TurnRole, TurnUsage};
+
+    #[test]
+    fn bare_hunks_of_a_moved_file_are_numbered_from_where_it_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        // After the patch only the new path exists.
+        std::fs::write(dir.path().join("new.txt"), "a\nb\nc 2\nd\n").unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: old.txt\n\
+                     *** Move to: new.txt\n\
+                     @@\n b\n-c\n+c 2\n d\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        assert!(
+            resolved.contains("*** Move to: new.txt\n@@ -2,3 +2,3 @@\n"),
+            "{resolved}"
+        );
+    }
 
     #[test]
     fn folded_spend_rides_the_turn_speaking_then_matched_by_time_not_order() {
