@@ -1019,6 +1019,30 @@ describe("MessageInput injectContent", () => {
     ])
   })
 
+  // The first message of a conversation that couldn't be created: the composer
+  // it was sent from is gone, and the draft's own opens with it.
+  it("opens with a hand-back after the draft stored since", async () => {
+    const draftKey = "draft:tab-create-failed"
+    saveMessageInputDraftV2(draftKey, {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "and then" }] },
+      ],
+    })
+    try {
+      const { editor } = await mount({
+        draftStorageKey: draftKey,
+        injectContent: { handBack: [{ type: "text", text: "12" }, imageHi] },
+      })
+      await waitFor(() =>
+        expect(serializeDocToText(editor.state.doc)).toBe("and then\n\n12")
+      )
+      expect(await screen.findByAltText("image.png")).toBeInTheDocument()
+    } finally {
+      clearMessageInputDraftV2(draftKey)
+    }
+  })
+
   it("adds a handed-back image beside what was written since", async () => {
     const onInjectConsumed = vi.fn()
     const { view, editor } = await mount({ onInjectConsumed })

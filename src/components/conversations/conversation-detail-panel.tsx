@@ -234,7 +234,6 @@ import {
   buildConversationDraftStorageKey,
   buildNewConversationDraftStorageKey,
   clearMessageInputDraft,
-  saveMessageInputDraft,
 } from "@/lib/message-input-draft"
 import {
   ContextMenu,
@@ -2105,26 +2104,28 @@ export const ConversationTabView = memo(function ConversationTabView({
           //   2. return syncState to idle,
           //   3. setHasSentMessage(false) → re-enters welcome mode (otherwise the
           //      welcome screen never returns and the list is empty),
-          //   4. re-seed the draft text — message-input clears it synchronously on
-          //      send, so without this the user's prompt is lost on failure,
+          //   4. hand the whole message back to the composer, after what was
+          //      typed there since,
           //   5. notify, so the failure isn't silent.
           removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
-          waiting.settled()
           setSyncState(effectiveConversationId, "idle")
           setHasSentMessage(false)
-          const draftText = draft.displayText.trim()
-          if (draftText) {
-            saveMessageInputDraft(
-              buildNewConversationDraftStorageKey(tabId),
-              draftText
-            )
-          }
           if (mountedRef.current) {
+            waiting.settled()
+            handBackToComposer(draft.blocks)
             notify({
               level: "error",
               key: `create-conversation:${tabId}`,
               title: tWelcome("createConversationFailed"),
             })
+          } else if (
+            useTabStore.getState().rawTabs.some((tab) => tab.id === tabId)
+          ) {
+            // No composer to give it back to, but the draft is still open:
+            // it waits there as "Not sent", with the reason.
+            waiting.failed(e)
+          } else {
+            waiting.settled()
           }
         } finally {
           createConversationPendingRef.current = false

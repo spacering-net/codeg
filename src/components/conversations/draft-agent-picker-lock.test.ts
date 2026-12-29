@@ -93,6 +93,19 @@ describe("ConversationTabView agent picker", () => {
     expect(again).toMatch(/\} else \{[^}]*requeue\(draft, promptHandle\)/)
   })
 
+  // That it goes in whole, after what the composer holds: `message-input.test.tsx`.
+  it("gives the message back when its conversation can't be created", () => {
+    const start = panel.indexOf('"[ConversationTabView] create conversation:"')
+    const failed = panel.slice(start, panel.indexOf("} finally {", start))
+    expect(failed).toMatch(
+      /if \(mountedRef\.current\) \{\s+waiting\.settled\(\)\s+handBackToComposer\(draft\.blocks\)/
+    )
+    // Its draft is open, but not on screen.
+    expect(failed).toMatch(
+      /rawTabs\.some\(\(tab\) => tab\.id === tabId\)\s+\) \{[^}]*waiting\.failed\(e\)/
+    )
+  })
+
   it("ignores a pick once the tab is bound, whatever the picker shows", () => {
     expect(panel).toMatch(
       /const handleAgentSelect = useCallback\(\s+\(nextAgentType: AgentType\) => \{\s+if \(dbConvIdRef\.current\) return\s+if \(nextAgentType === selectedAgentRef\.current\) \{/
