@@ -11,7 +11,7 @@ use crate::driver::broker::{AnswerError, AnswerRoute, Delivery, RequestBroker};
 use crate::driver::fake::FakeHost;
 use crate::driver::{BrokerHandle, Fence};
 use crate::drivers::opencode::events::PlacedForm;
-use crate::drivers::opencode::types::{ExecutionInterrupted, InterruptReason};
+use crate::drivers::opencode::types::{ExecutionInterrupted, InterruptReason, PermissionReply};
 
 const FENCE: Fence = Fence(1);
 const SESSION: &str = "ses_a";
@@ -1030,8 +1030,18 @@ fn other_conversations_are_not_told_of() {
     shown.step("ses_z", "msg_1");
     let call: At = ("ses_z", "msg_1", "call_1");
     shown.calls(call, "shell", json!({ "command": "ls" }));
-    shown.asks("per_1", call);
-    assert!(shown.items.is_empty() && shown.waiting().is_empty());
+    assert!(shown.items.is_empty());
+
+    // Nobody would see what it asks: that is declined.
+    let mut data = permission("per_1", call.1, call.2);
+    data["sessionID"] = json!(call.0);
+    let frame = json!({ "id": "evt_1", "created": 1, "type": "permission.asked", "data": data });
+    let outs = shown.projector.apply(&Event::read(frame).unwrap());
+    let [Out::Reply(Reply::Permission { reply, .. }), Out::Unattended { session, .. }] = &outs[..]
+    else {
+        panic!("{outs:?}");
+    };
+    assert_eq!((*reply, session.as_str()), (PermissionReply::Reject, "ses_z"));
 }
 
 #[test]
