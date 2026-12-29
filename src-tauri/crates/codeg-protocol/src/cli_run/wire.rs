@@ -53,6 +53,10 @@ pub mod capability {
 /// same request says how it stands.
 pub const WAITING_FOR_CONNECTION: &str = "waiting_for_connection";
 
+/// The severity of the notice that a run's turn waits for its connection to be
+/// usable again.
+pub const WAITING_SEVERITY: &str = "waiting";
+
 /// The exit code of `codeg-cli result` for a run that has not settled within
 /// its `--wait`. Not a result's: the run was not cancelled, it goes on.
 pub const STILL_RUNNING_EXIT_CODE: i32 = 6;

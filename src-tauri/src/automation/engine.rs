@@ -1029,25 +1029,6 @@ impl AutomationEngine {
         self.settle_turn(&conn_id, entry, env.seq, stop_reason, summary).await;
     }
 
-    /// Whether the run goes on though its turn on `conn_id` failed, as the event
-    /// `seq` told: its conversation waits for its source, and the turn only went
-    /// with its connection or gave way to the user's message; or that message has
-    /// begun the next turn by now.
-    async fn goes_on_after(&self, run_id: i32, conn_id: &str, seq: u64) -> bool {
-        // In this order: the stop is over only once the message went.
-        if let Some(id) = self.conversation_of(run_id).await {
-            let rests = conversation_stop_service::rests(&self.db.conn, id).await;
-            if rests.unwrap_or(false) {
-                return true;
-            }
-        }
-        let Some(state) = self.manager.get_state(conn_id).await else {
-            return false;
-        };
-        let state = state.read().await;
-        state.turn_in_flight || state.last_prompt_end.as_ref().is_some_and(|end| end.seq > seq)
-    }
-
     /// The run goes on on the connection `conn_id`, and on none it had before.
     async fn goes_on_at(&self, run_id: i32, automation_id: i32, conn_id: &str) {
         {
@@ -1161,8 +1142,11 @@ impl AutomationEngine {
     ) {
         let failure = self.failures.lock().await.remove(conn_id);
         let (status, status_str, error) = outcome_of(stop_reason, failure);
-        if status == AutomationRunStatus::Failed && self.goes_on_after(run_id, conn_id, seq).await {
-            return;
+        if status == AutomationRunStatus::Failed {
+            let id = self.conversation_of(run_id).await;
+            if stops::goes_on_after(&self.manager, &self.db.conn, id, conn_id, seq).await {
+                return;
+            }
         }
 
         let settled = automation_service::settle_run(

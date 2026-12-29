@@ -24,9 +24,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use codeg_acp::sources::picker::{PickFor, PickRequest};
 use codeg_acp::sources::start::{self, Start};
+use codeg_acp::sources::stops;
 use codeg_protocol::agent::{AgentInstanceId, Picked, ResolvedLaunch};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch, Mutex, Notify, RwLock};
@@ -43,6 +44,7 @@ use crate::acp::types::{
 };
 use crate::acp::{InternalEventBus, SessionState};
 use crate::db::entities::conversation::{self, ConversationStatus};
+use crate::db::service::conversation_stop_service::{self, StopState};
 use crate::db::service::{
     assistant_service, conversation_service, conversation_source_service, folder_service,
 };
@@ -1723,8 +1725,17 @@ impl CliRunService {
         mut rx: broadcast::Receiver<Arc<EventEnvelope>>,
     ) {
         let mut last_seq = 0u64;
+        let mut stopped = stops::changes();
+        let mut told = None;
         loop {
-            let (envelopes, lost) = match rx.recv().await {
+            let heard = tokio::select! {
+                heard = rx.recv() => heard,
+                Ok(conversation_id) = stopped.recv() => {
+                    self.on_stop_changed(&run, conversation_id, &mut told).await;
+                    continue;
+                }
+            };
+            let (envelopes, lost) = match heard {
                 Ok(env) => (vec![env], false),
                 // Fell behind: what was skipped is still in the connection's
                 // ring buffer (`in_process_events_after`), so a TurnComplete is
@@ -1774,6 +1785,40 @@ impl CliRunService {
         }
     }
 
+    /// The stop of a conversation began, changed or is over: a run whose
+    /// conversation waits says so, and until when. `told`: the attempt that
+    /// stopped, and the time, it said that of last.
+    async fn on_stop_changed(
+        &self,
+        run: &Run,
+        conversation_id: i32,
+        told: &mut Option<(String, DateTime<Utc>)>,
+    ) {
+        if run.inner.lock().await.conversation_id != Some(conversation_id) {
+            return;
+        }
+        let stop = conversation_stop_service::get(&self.db.conn, conversation_id).await;
+        let waits = stop.ok().flatten().filter(|stop| stop.state == StopState::Waiting);
+        let Some((stop, until)) = waits.and_then(|stop| stop.until.map(|until| (stop, until)))
+        else {
+            return;
+        };
+        let now = Some((stop.attempt_id.clone(), until));
+        if *told == now {
+            return;
+        }
+        *told = now;
+        let why = conversation_stop_service::failure_of(&stop).map(|failure| failure.message);
+        let at = start::clock(until, Utc::now());
+        let waiting = EventBody::Notice {
+            severity: wire::WAITING_SEVERITY.into(),
+            title: why.unwrap_or_else(|| "usage limit reached".into()),
+            message: Some(format!("the run goes on at {at}")),
+        };
+        let mut inner = run.inner.lock().await;
+        run.push(&mut inner, waiting);
+    }
+
     /// Handle one root-connection event. `Some` when the turn is over.
     async fn on_root_event(
         &self,
@@ -1788,6 +1833,10 @@ impl CliRunService {
                 failure,
                 ..
             } => {
+                // It gave way to a message of the user's: that turn is the run's.
+                if failure.is_some() && self.goes_on_after(run, conn, env.seq).await {
+                    return None;
+                }
                 let turn = TurnEnd {
                     seq: env.seq,
                     stop_reason: stop_reason.clone(),
@@ -1825,6 +1874,11 @@ impl CliRunService {
             }
         }
         None
+    }
+
+    async fn goes_on_after(&self, run: &Run, conn: &str, seq: u64) -> bool {
+        let id = run.inner.lock().await.conversation_id;
+        stops::goes_on_after(&self.manager, &self.db.conn, id, conn, seq).await
     }
 
     /// The connection ended before its turn did.
@@ -3813,6 +3867,70 @@ mod tests {
             h.row_status(started.conversation_id).await,
             ConversationStatus::PendingReview
         );
+    }
+
+    /// The run's turn waits for its limit: that is said once, with the time. A
+    /// message of the user's in its conversation is its next turn, and the reply
+    /// to it the run's.
+    #[tokio::test]
+    async fn a_run_that_waits_says_so_and_goes_on_with_the_users_message() {
+        const LIMIT: &str = "You've hit your limit";
+        let h = Harness::new().await;
+        let started = h.start(PermissionPolicy::Deny).await;
+        let (conn, id) = (&started.connection_id, started.conversation_id);
+        h.until_command(conn, "prompt:review it").await;
+
+        let until = Utc::now() + chrono::Duration::hours(2);
+        let stop = conversation_stop_service::NewStop {
+            conversation_id: id,
+            attempt_id: "turn/1".into(),
+            instance: AgentInstanceId::default_for(AgentType::ClaudeCode),
+            reason: codeg_protocol::agent::OutReason::UsageLimit,
+            until: Some(until),
+            state: StopState::Waiting,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: None,
+            unattended: true,
+        };
+        conversation_stop_service::put(&h.db.conn, stop)
+            .await
+            .expect("stop");
+        let run = h.svc.run(&started.run_id).expect("the run");
+        let mut told = None;
+        for of in [id, id, id + 1] {
+            h.svc.on_stop_changed(&run, of, &mut told).await;
+        }
+
+        let mut gives_way = turn_complete("end_turn");
+        if let AcpEvent::TurnComplete { failure, .. } = &mut gives_way {
+            *failure = Some(LIMIT.into());
+        }
+        h.emit(conn, gives_way).await;
+        h.state(conn).await.write().await.turn_in_flight = true;
+        conversation_stop_service::clear(&h.db.conn, id, None)
+            .await
+            .expect("cleared");
+        h.emit(conn, reply("done")).await;
+        h.emit(conn, turn_complete("end_turn")).await;
+
+        let events = h.drain(&started.run_id).await;
+        let waits: Vec<_> = events
+            .iter()
+            .filter_map(|event| match &event.body {
+                EventBody::Notice {
+                    severity, message, ..
+                } => Some((severity.as_str(), message.clone())),
+                _ => None,
+            })
+            .collect();
+        let at = start::clock(until, Utc::now());
+        let goes_on = Some(format!("the run goes on at {at}"));
+        assert_eq!(waits, [(wire::WAITING_SEVERITY, goes_on)]);
+        let result = result_of(&events);
+        assert_eq!(result.subtype, Subtype::Success);
+        assert_eq!(result.result.as_deref(), Some("done"));
     }
 
     fn review_schema() -> serde_json::Value {

@@ -50,6 +50,7 @@ use async_trait::async_trait;
 use codeg_protocol::agent::{
     AgentInstanceId, ConversationStop, StopAction, StopAnswered, StopOwner, StopRef,
 };
+use sea_orm::DatabaseConnection;
 use tokio::sync::broadcast;
 
 pub(crate) use self::continuation::{after_restart, asks_to_go_on, last_text, own_text};
@@ -59,7 +60,9 @@ pub use self::engine::Stops;
 pub(crate) use self::engine::{GivesWay, MenuPick};
 pub(crate) use self::live::LiveStops;
 
+use crate::acp::manager::ConnectionManager;
 use crate::app_error::AppCommandError;
+use crate::db::service::conversation_stop_service;
 use crate::db::AppDatabase;
 use crate::driver::turn::TurnController;
 
@@ -167,6 +170,31 @@ pub fn changes() -> broadcast::Receiver<i32> {
 
 fn change(conversation_id: i32) {
     let _ = CHANGES.send(conversation_id);
+}
+
+/// Whether the work that runs in `conversation_id` goes on though its turn on
+/// `connection_id` failed, as the event `seq` told: the conversation waits for
+/// its source, and the turn only went with its connection or gave way to the
+/// user's message; or that message has begun the next turn by now.
+#[codeg_macros::boxed_async]
+pub async fn goes_on_after(
+    manager: &ConnectionManager,
+    db: &DatabaseConnection,
+    conversation_id: Option<i32>,
+    connection_id: &str,
+    seq: u64,
+) -> bool {
+    // In this order: the stop is over only once the message went.
+    if let Some(id) = conversation_id {
+        if conversation_stop_service::rests(db, id).await.unwrap_or(false) {
+            return true;
+        }
+    }
+    let Some(state) = manager.get_state(connection_id).await else {
+        return false;
+    };
+    let state = state.read().await;
+    state.turn_in_flight || state.last_prompt_end.as_ref().is_some_and(|end| end.seq > seq)
 }
 
 /// The conversation's stop with what it can go on with, for its card.

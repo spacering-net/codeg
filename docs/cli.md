@@ -275,7 +275,11 @@ goes after `=`: `--worktree review` is an unnamed worktree, and the prompt
 the rules you set there, or on the one you name. When all of them are used up
 and Codeg knows when the first one is back, the run waits for it and says so on
 stderr; `--timeout` and Ctrl-C end the wait. With no connection to use and
-nothing to wait for, the run fails with `no_connection`.
+nothing to wait for, the run fails with `no_connection`. A run whose limit is
+used up in the middle of its turn goes on by itself at the reset, too: a line on
+stderr and a `notice` event say until when it waits. A message you send in its
+conversation in Codeg goes on at once, and the reply to it is the run's. When
+Codeg doesn't know when the limit resets, the run fails with `turn_failed`.
 
 **Interrupting.** Ctrl-C (SIGINT) or SIGTERM cancels the run in Codeg and
 waits up to 10 seconds for it to wind up. A second one quits within two
@@ -436,9 +440,9 @@ already went through your agent's own permission check.
 
 | `--output-format` | stdout | stderr |
 | --- | --- | --- |
-| `text` (default) | The final reply, nothing else. With `--output-schema`, the result's JSON on one line | Progress — tool calls, permission decisions — when stderr is a terminal or with `-v`; errors |
-| `json` | One [result object](#the-result-object), at the end; with several `-a` and `-A`, an array of them | Errors and hints |
-| `stream-json` | One [event](#events) per line: `init` first, the result object last | Errors and hints |
+| `text` (default) | The final reply, nothing else. With `--output-schema`, the result's JSON on one line | Progress — tool calls, permission decisions — when stderr is a terminal or with `-v`; waits for a usage limit; errors |
+| `json` | One [result object](#the-result-object), at the end; with several `-a` and `-A`, an array of them | Waits for a usage limit, errors and hints |
+| `stream-json` | One [event](#events) per line: `init` first, the result object last | Waits for a usage limit, errors and hints |
 
 In both JSON formats stdout carries JSON only. Every exit after the arguments
 were read prints a result object — a Codeg that could not be reached, a
@@ -604,7 +608,7 @@ change. `next_steps` are commands or actions to try, when there are any.
 | `cancelled` | `error_during_execution` | The run was cancelled in Codeg |
 | `run_stopped`, `run_lost` | `error_during_execution` | The run stopped before its prompt was sent |
 | `stop_<reason>` | `error_during_execution` | The turn ended for another reason than finishing: `stop_max_tokens`, `stop_refusal`, `stop_max_turn_requests`, … |
-| `turn_failed` | `error_during_execution` | The turn failed, whatever the agent had done by then: its limit was used up, the model was overloaded, its service refused the request, …: `message` says why. What it replied before that is still in the result |
+| `turn_failed` | `error_during_execution` | The turn failed, whatever the agent had done by then: its limit was used up and nobody knows until when, the model was overloaded, its service refused the request, …: `message` says why. What it replied before that is still in the result |
 | `too_many_reservations` | `error_during_execution` | Too many runs are being set up on that Codeg at once. Try again shortly |
 | `agents_unavailable`, `assistants_unavailable` | `error_during_execution` | Codeg could not list them |
 | `http_error` | `error_during_execution` | An unexpected HTTP answer |
@@ -647,7 +651,7 @@ Each carries:
 | `plan` | `entries` (`[{content, status}]`) | The agent's plan |
 | `permission` | `request_id`, `conversation_id`, `tool`, `tool_kind?`, `decision`, `decided_by?`, `option_name?` | A permission request. `decision`: `allowed`, `denied`, `waiting`, `failed`, `withdrawn`. `decided_by`: `policy`, `user`, `withdrawn` |
 | `question` | `question_id`, `conversation_id`, `decision` | A question the agent asked. `decision`: `declined`, `waiting` |
-| `notice` | `severity`, `title`, `message?` | Something worth knowing, e.g. a policy that was narrowed, or a result `submit_result` refused |
+| `notice` | `severity`, `title`, `message?` | Something worth knowing, e.g. a policy that was narrowed, or a result `submit_result` refused. `severity` `waiting`: the usage limit is used up, and `message` says when the run goes on |
 | `error` | `message`, `code?` | An error during the run. The result says how the run ended |
 | `gap` | — | Some events were lost: they were older than what Codeg keeps |
 | `result` | See [below](#the-result-object) | The last event |
