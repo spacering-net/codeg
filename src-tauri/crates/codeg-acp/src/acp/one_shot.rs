@@ -532,6 +532,13 @@ async fn on_event(
 ) -> Step {
     match event {
         AcpEvent::TurnComplete { stop_reason, .. } => Step::TurnEnded(stop_reason.clone()),
+        // Says why, should the connection end before the turn does.
+        AcpEvent::SessionFailure { record }
+            if record.severity == "error" && !record.title.is_empty() =>
+        {
+            *last_error = Some(record.title.clone());
+            Step::Continue
+        }
         AcpEvent::PermissionRequest {
             request_id,
             tool_call,
@@ -674,14 +681,23 @@ async fn check_state(
     None
 }
 
-/// The answer of an ACP connection's turn.
+/// The answer of an ACP connection's turn. As in [`outcome_answer`], a turn
+/// that failed is not one, also when it ended as if well (`end_turn`).
 async fn answer(
     state: &Arc<RwLock<SessionState>>,
     stop_reason: &str,
     last_error: Option<String>,
 ) -> Result<String, OneShotError> {
-    let text = state.read().await.last_assistant_text.clone();
-    conclude(stop_reason, text, last_error)
+    let (text, failure) = {
+        let s = state.read().await;
+        let end = s.last_prompt_end.as_ref();
+        let failure = end.and_then(|end| end.failure.clone());
+        (s.last_assistant_text.clone(), failure)
+    };
+    match failure {
+        Some(failure) => Err(OneShotError::Failed(failure)),
+        None => conclude(stop_reason, text, last_error),
+    }
 }
 
 /// A turn's answer. A refusal, or a turn the agent cancelled on its own,
@@ -1149,6 +1165,57 @@ mod tests {
         );
         assert!(ended, "the session ends with its answer");
         gone(&manager, "conn").await;
+    }
+
+    /// An agent that speaks ACP tells a failure in a record, and may end the
+    /// turn as if well: what it wrote before is no answer.
+    #[tokio::test]
+    async fn half_an_answer_before_a_failure_is_none() {
+        let failure = serde_json::json!({ "type": "session_failure", "record": {
+            "id": "f1", "revision": 1, "category": "service",
+            "severity": "error", "title": "The model is overloaded",
+        }});
+        let failure: AcpEvent = serde_json::from_value(failure).expect("a failure");
+        let ends = |stop_reason: &str| AcpEvent::TurnComplete {
+            origin: TurnCompletionOrigin::Prompt,
+            agents_at_work: false,
+            failure: None,
+            session_id: "s".to_string(),
+            stop_reason: stop_reason.to_string(),
+            agent_type: "gemini".to_string(),
+        };
+        let leaves = AcpEvent::StatusChanged {
+            status: ConnectionStatus::Disconnected,
+        };
+        for end in [ends("end_turn"), ends("rejected"), leaves] {
+            let manager = ConnectionManager::new();
+            let mut commands = manager
+                .insert_test_connection_live("conn", AgentType::Gemini, None, EventEmitter::Noop)
+                .await;
+            let state = manager.get_state("conn").await.expect("connected");
+            let session = OneShotSession::on_test_connection(&manager, "conn")
+                .await
+                .expect("opens");
+            let half = AcpEvent::ContentDelta {
+                text: "fix: half a mess".to_string(),
+                parent_tool_use_id: None,
+                message_id: None,
+            };
+            let told = [half, failure.clone(), end];
+            let agent = tokio::spawn(async move {
+                commands.recv().await.expect("the prompt");
+                for event in told {
+                    emit_with_state(&state, &EventEmitter::Noop, event).await;
+                }
+            });
+            assert_eq!(
+                session
+                    .prompt("write it".to_string(), &CancellationToken::new())
+                    .await,
+                Err(OneShotError::Failed("The model is overloaded".to_string()))
+            );
+            agent.await.expect("the agent ran");
+        }
     }
 
     #[tokio::test]

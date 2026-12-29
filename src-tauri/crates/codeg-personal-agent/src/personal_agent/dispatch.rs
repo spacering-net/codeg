@@ -457,7 +457,7 @@ fn hold_timing() -> Option<crate::acp::turn_end_hold::HoldTiming> {
 
 /// The failure a dispatched conversation's open round told as its reply
 /// (`SessionFailureRecord::echoed_in_reply` — Antigravity's dead executor),
-/// by `connection_id`: codeg took those words out of the reply, so the
+/// or that its end names (`TurnComplete::failure`), by `connection_id`: the
 /// round's `end_turn` is no success with an empty result. Process-wide, as
 /// connection ids are, so it holds whichever engine routes the round (a
 /// hand-over moves the route, not this); every way of seeing the round end
@@ -494,19 +494,23 @@ enum RoundEnd {
     /// The connection is gone and the conversation reads finished, or
     /// cancelled.
     Gone { canceled: bool },
-    /// It ended `end_turn` on a failure the agent told as its reply, which
-    /// codeg took out of that reply: the failure, in the agent's words.
+    /// It ended on a failure ([`ROUND_FAILURES`]), as if well or refused:
+    /// the failure, in the agent's words.
     Told(String),
 }
 
 impl RoundEnd {
-    /// The end, given the failure the round told as its reply: one that
-    /// ended as if well (`end_turn`, or found over by the backstop or with
-    /// its connection gone) failed in those words; a cancel or another stop
+    /// The end, given the failure the round told: one that ended as if well
+    /// (`end_turn`, or found over by the backstop or with its connection
+    /// gone) or was refused failed in those words; a cancel or another stop
     /// stays what it was.
     fn told(self, failure: Option<String>) -> RoundEnd {
         match (failure, self) {
-            (Some(failure), RoundEnd::Stop(reason)) if reason == "end_turn" => RoundEnd::Told(failure),
+            (Some(failure), RoundEnd::Stop(reason))
+                if reason == "end_turn" || reason == "rejected" =>
+            {
+                RoundEnd::Told(failure)
+            }
             (Some(failure), RoundEnd::Missed { .. } | RoundEnd::Gone { canceled: false }) => {
                 RoundEnd::Told(failure)
             }
@@ -2114,6 +2118,7 @@ impl PersonalAgentEngine {
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::Prompt,
                 stop_reason,
+                failure,
                 ..
             } => {
                 let conn_id = env.connection_id.as_str();
@@ -2126,6 +2131,8 @@ impl PersonalAgentEngine {
                     super::guide::release_slot(conn_id, &slot, &held).await;
                     return;
                 }
+                // Before a guidance opens the next round, which clears it.
+                set_round_failure(conn_id, round_failure(conn_id).or_else(|| failure.clone()));
                 match self
                     .guide_at_turn_end(id, conn_id, stop_reason, &round, &mut held)
                     .await
@@ -2161,10 +2168,12 @@ impl PersonalAgentEngine {
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::AgentInitiated,
                 stop_reason,
+                failure,
                 ..
             } => {
                 // On the heap: this match's future is awaited deep in others.
-                Box::pin(self.held_turn_ended(&env.connection_id, stop_reason)).await;
+                let failure = failure.clone();
+                Box::pin(self.held_turn_ended(&env.connection_id, stop_reason, failure)).await;
             }
             AcpEvent::SessionFailure { record } if record.echoed_in_reply => {
                 // Only the open round's: `session/load` replays a resumed
@@ -2294,7 +2303,7 @@ impl PersonalAgentEngine {
         reply: Option<String>,
     ) {
         // Whichever way the end was seen — its completion, the backstop, the
-        // connection gone — a round that told a failure as its reply failed.
+        // connection gone — a round that told a failure failed.
         let end = end.told(round_failure(conn_id));
         let Some(round_op) = self.round_op_of(id, conn_id, round).await else {
             return;
@@ -2463,10 +2472,11 @@ impl PersonalAgentEngine {
     /// A turn the agent ran on its own ended (`stop_reason`) on `conn_id`:
     /// noted on the hold of its round, if held — ending the wait when it did
     /// not end normally.
-    async fn held_turn_ended(&self, conn_id: &str, stop_reason: &str) {
+    async fn held_turn_ended(&self, conn_id: &str, stop_reason: &str, failure: Option<String>) {
         let reply = crate::acp::turn_end_hold::last_turn_reply(&self.manager, conn_id).await;
         let st = self.state.lock().await;
         if let Some(hold) = st.dispatch_conns.get(conn_id).and_then(|c| c.hold.as_ref()) {
+            set_round_failure(conn_id, round_failure(conn_id).or(failure));
             if hold.later.lock().unwrap_or_else(|e| e.into_inner()).record(stop_reason, reply) {
                 hold.stop.cancel();
             }
@@ -4747,14 +4757,15 @@ mod tests {
         );
     }
 
-    /// A round that told a failure as its reply failed however its end was
-    /// seen to be a normal one — its completion, the backstop, the
-    /// connection gone; a cancel or another stop keeps its own reading.
+    /// A round that told a failure failed however its end was seen to be a
+    /// normal one — its completion, the backstop, the connection gone — and
+    /// when it was refused; a cancel or another stop keeps its own reading.
     #[test]
     fn a_told_failure_fails_every_normal_end() {
         let told = |end: RoundEnd| end.told(Some("Quota exhausted.".into())).outcome();
         let failed = (DispatchState::Failed, Some("Quota exhausted.".to_string()));
         assert_eq!(told(RoundEnd::Stop("end_turn".into())), failed);
+        assert_eq!(told(RoundEnd::Stop("rejected".into())), failed);
         assert_eq!(told(RoundEnd::Missed { abnormal: false }), failed);
         assert_eq!(told(RoundEnd::Missed { abnormal: true }), failed);
         assert_eq!(told(RoundEnd::Gone { canceled: false }), failed);

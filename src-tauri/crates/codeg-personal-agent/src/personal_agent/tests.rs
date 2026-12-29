@@ -7948,8 +7948,8 @@ async fn a_hand_over_and_a_round_opening_take_turns_on_the_route() {
 /// Antigravity tells a dead executor (a spent quota, a refused location) as
 /// its whole reply and ends `end_turn`; codeg takes those words out of the
 /// reply and marks the record `echoed_in_reply`. The dispatch's round failed,
-/// in those words — not a success with an empty excerpt. A record the reply
-/// did not carry leaves a round that ended well a success.
+/// in those words — not a success with an empty excerpt. So did one whose end
+/// names a failure; a record alone leaves a round that ended well a success.
 #[tokio::test]
 async fn a_round_the_agent_told_failed_as_its_reply_fails_the_dispatch() {
     let (engine, _tmp) = ready().await;
@@ -7988,6 +7988,19 @@ async fn a_round_the_agent_told_failed_as_its_reply_fails_the_dispatch() {
     engine.on_event(&event("c-fine", 1, failure(false))).await;
     engine.on_event(&event("c-fine", 2, turn_complete("end_turn"))).await;
     assert_eq!(dispatch_state(&engine, fine).await.state, DispatchState::Completed);
+
+    let named = session_dispatch(&engine, DispatchState::Running, "c-named").await;
+    engine.track_conn("c-named", named).await;
+    engine.open_round("c-named", named).await;
+    engine.on_event(&event("c-named", 1, failure(false))).await;
+    let mut end = turn_complete("end_turn");
+    if let AcpEvent::TurnComplete { failure, .. } = &mut end {
+        *failure = Some("You have exhausted your quota.".into());
+    }
+    engine.on_event(&event("c-named", 2, end)).await;
+    let d = dispatch_state(&engine, named).await;
+    assert_eq!(d.state, DispatchState::Failed);
+    assert_eq!(d.error.as_deref(), Some("You have exhausted your quota."));
 
     // A failure a round told that nothing settled is not the next round's.
     let again = session_dispatch(&engine, DispatchState::Running, "c-again").await;
