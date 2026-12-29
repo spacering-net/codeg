@@ -222,7 +222,7 @@ import {
   type UserMessageBlock,
 } from "@/lib/types"
 import {
-  lastUserPromptText,
+  lastUserPrompt,
   type SessionFailureAction,
 } from "@/lib/session-failures"
 import { userPromptHistory } from "@/lib/composer-history"
@@ -3069,24 +3069,30 @@ export const ConversationTabView = memo(function ConversationTabView({
     (action: SessionFailureAction) => {
       switch (action) {
         case "retry": {
-          // Prompt text source: the runtime TIMELINE first — it is what the
+          // Prompt source: the runtime TIMELINE first — it is what the
           // user sees, and a failed turn's prompt lives there as an
           // optimistic/promoted turn even when the persisted detail is stale
           // (field report 2026-08-16: after a network-drop terminal failure
           // the detail had no user turn yet, so retry read null and silently
           // did nothing). Persisted detail is the fallback for a conversation
           // whose runtime session was evicted.
-          const text =
-            lastUserPromptText(loadedUserTurns(effectiveConversationId)) ??
-            lastUserPromptText(detailTurns)
-          if (!text) {
+          const prompt =
+            lastUserPrompt(loadedUserTurns(effectiveConversationId)) ??
+            lastUserPrompt(detailTurns)
+          if (!prompt) {
             // Nothing resendable is a dead end for this action — say so
             // instead of swallowing the click.
             toast.warning(tSessionFailure("retryUnavailable"))
             return
           }
           mqEnqueue(
-            { blocks: [{ type: "text", text }], displayText: text },
+            {
+              blocks: prompt.blocks,
+              displayText: getPromptDraftDisplayText(
+                prompt,
+                sharedT("attachedResources")
+              ),
+            },
             selectedModeId
           )
           break
@@ -3107,6 +3113,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       openSettingsOf,
       selectedAgent,
       handleOpenNewSession,
+      sharedT,
       tSessionFailure,
     ]
   )
