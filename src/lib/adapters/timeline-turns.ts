@@ -200,6 +200,24 @@ export function userTurnsOfTimeline(
   return out
 }
 
+/**
+ * The id the last of those messages was sent under (`clientMessageId`), by
+ * which whoever sent it knows it again; `undefined` for one typed elsewhere.
+ */
+export function lastPromptIdOf(
+  views: readonly TimelineTurnView[]
+): string | undefined {
+  let last: UserMessageItem | undefined
+  for (const view of views) {
+    const turnId = view.turn?.turn_id ?? null
+    for (const item of view.items) {
+      if (item.type !== "user_message" || item.status === "retracted") continue
+      if (!item.parent_id && userTurnOfItem(item, turnId)) last = item
+    }
+  }
+  return last?.op_id
+}
+
 /** The history above a loaded window, as the message navigator reads it. */
 export interface EarlierTurns {
   /** Its messages as turns, in order. */

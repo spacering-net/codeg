@@ -11,6 +11,7 @@ import {
 import { adaptTimelineTurn } from "./ai-elements-adapter"
 import {
   earlierTurnsOf,
+  lastPromptIdOf,
   legacyTurnOfMessage,
   type EarlierTurns,
 } from "./timeline-turns"
@@ -37,6 +38,35 @@ function page(value: unknown): TranscriptPage {
   if (!parsed) throw new Error("not a page")
   return parsed
 }
+
+describe("lastPromptIdOf", () => {
+  const message = (id: string, more: object): Item => ({
+    id,
+    turn_id: "t1",
+    status: "completed",
+    type: "user_message",
+    source: "prompt",
+    content: [{ type: "text", text: id }],
+    ...more,
+  })
+  const idOf = (...items: Item[]) =>
+    lastPromptIdOf(timelineViewsOf(items, [], false))
+
+  it("is what the last message was sent under", () => {
+    const first = message("u1", { op_id: "op-1" })
+    const second = message("u2", { op_id: "op-2" })
+    expect(idOf(first, second)).toBe("op-2")
+    // Taken back, or a sub-agent's, it isn't the conversation's last.
+    expect(idOf(first, { ...second, status: "retracted" })).toBe("op-1")
+    expect(idOf(first, { ...second, parent_id: "task" })).toBe("op-1")
+  })
+
+  it("is none for a message typed elsewhere, or without one", () => {
+    const sent = message("u1", { op_id: "op-1" })
+    expect(idOf(sent, message("u2", {}))).toBeUndefined()
+    expect(idOf()).toBeUndefined()
+  })
+})
 
 describe("earlierTurnsOf", () => {
   // `full` is a page of a transcript and `outline` the items the backend's

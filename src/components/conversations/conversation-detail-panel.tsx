@@ -268,7 +268,10 @@ import {
   selectTimelineView,
   selectTranscriptItem,
 } from "@/stores/conversation-runtime/selectors"
-import { userTurnsOfTimeline } from "@/lib/adapters/timeline-turns"
+import {
+  lastPromptIdOf,
+  userTurnsOfTimeline,
+} from "@/lib/adapters/timeline-turns"
 
 /** The user messages the conversation's loaded transcript holds, as sent. */
 function loadedUserTurns(conversationId: number): MessageTurn[] {
@@ -618,6 +621,9 @@ export const ConversationTabView = memo(function ConversationTabView({
   // Message ids of held prompts this tab sent by handle: their echo is what
   // actually went out, and takes the place of the display copy shown.
   const heldSendIdsRef = useRef<Set<string>>(new Set())
+  // The message this view sent last, whole: the transcript names what was
+  // attached to it, and doesn't have the content.
+  const lastSentRef = useRef<{ id: string; draft: PromptDraft } | null>(null)
   const handBackToComposer = useCallback((blocks: PromptInputBlock[]) => {
     const pending = handBackRef.current
     const last = pending[pending.length - 1]
@@ -1728,6 +1734,7 @@ export const ConversationTabView = memo(function ConversationTabView({
         optimisticTurn,
         optimisticTurn.id
       )
+      lastSentRef.current = { id: optimisticTurn.id, draft }
       if (!opts?.noScroll) setSendSignal((prev) => prev + 1)
       setSyncState(effectiveConversationId, "awaiting_persist")
       setHasSentMessage(true)
@@ -3085,9 +3092,18 @@ export const ConversationTabView = memo(function ConversationTabView({
           // the detail had no user turn yet, so retry read null and silently
           // did nothing). Persisted detail is the fallback for a conversation
           // whose runtime session was evicted.
+          const sent = lastSentRef.current
+          const lastId = lastPromptIdOf(
+            selectTimelineView(
+              useConversationRuntimeStore.getState(),
+              effectiveConversationId
+            )
+          )
           const prompt =
-            lastUserPrompt(loadedUserTurns(effectiveConversationId)) ??
-            lastUserPrompt(detailTurns)
+            sent && sent.id === lastId
+              ? sent.draft
+              : (lastUserPrompt(loadedUserTurns(effectiveConversationId)) ??
+                lastUserPrompt(detailTurns))
           if (!prompt) {
             // Nothing resendable is a dead end for this action — say so
             // instead of swallowing the click.
