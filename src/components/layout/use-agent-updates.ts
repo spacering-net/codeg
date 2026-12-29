@@ -6,6 +6,8 @@ import { create } from "zustand"
 import {
   agentState,
   canUpgrade,
+  isInUse,
+  isPackage,
   isUpgrading,
   newerVersion,
   type ProgramState,
@@ -47,14 +49,13 @@ const wasLookedAt = (
 let looking = false
 
 /**
- * Looks at the installs a newer version is on offer for, before they are
- * shown: the list knows a package by the version Codeg put there, and the user
- * may have put another one in its place since. One after another, as each of
- * them asks the package manager.
+ * Looks at what is really installed: the list knows a package by the version
+ * Codeg put there, and the user may have put another one in its place since.
+ * One after another, as each of them asks the package manager.
  */
-async function lookAt(offered: readonly AcpAgentInfo[]): Promise<void> {
+async function lookAt(installed: readonly AcpAgentInfo[]): Promise<void> {
   const { looked } = useLooks.getState()
-  const agents = offered.filter((agent) => !wasLookedAt(looked, agent))
+  const agents = installed.filter((agent) => !wasLookedAt(looked, agent))
   if (looking || (looked && agents.length === 0)) return
   looking = true
   const found: string[] = []
@@ -164,7 +165,14 @@ export function useAgentUpdates(): AgentUpdates {
 
   useEffect(() => {
     if (!started || !fresh) return
-    void lookAt(rows.filter(canUpgrade).map(({ agent }) => agent))
+    // Every install once, and later on one before it is offered.
+    const isDue = (row: (typeof rows)[number]) =>
+      looked === null
+        ? isPackage(row.agent) &&
+          isInUse(row) &&
+          row.agent.installed_version !== null
+        : canUpgrade(row)
+    void lookAt(rows.filter(isDue).map(({ agent }) => agent))
   }, [fresh, looked, rows, started])
 
   const update = useCallback(

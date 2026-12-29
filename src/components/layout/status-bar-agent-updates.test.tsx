@@ -212,6 +212,13 @@ describe("which agents are offered", () => {
     expect(api.detect).toHaveBeenCalledTimes(2)
   })
 
+  it("offers one whose install is older than what Codeg put there", async () => {
+    api.installed = { gemini: "1.0.0" }
+    await show({ ...GEMINI, installed_version: "2.0.0" })
+    expect(isOpen()).toBe(true)
+    expect(rowOf("Gemini CLI").getByText("1.0.0 → 2.0.0")).toBeVisible()
+  })
+
   it("goes by the list where the version can't be read", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     api.detect.mockRejectedValue(new Error("no npm"))
@@ -284,9 +291,11 @@ describe("opening by itself", () => {
   })
 
   it("gives way to the app's update, and opens again once that is put off", async () => {
-    const { tellApp } = await show(GEMINI)
+    const shown = show(GEMINI)
+    // Before it opens: going there afterwards closes it.
     const composer = screen.getByRole("textbox", { name: "composer" })
     composer.focus()
+    const { tellApp } = await shown
     expect(isOpen()).toBe(true)
 
     await tellApp({ available: RELEASE })
