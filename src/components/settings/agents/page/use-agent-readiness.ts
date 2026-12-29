@@ -21,6 +21,14 @@ import {
 } from "@/lib/api/agent-readiness"
 import { toErrorMessage } from "@/lib/app-error"
 import { onTransportReconnect } from "@/lib/platform"
+import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
+
+/** What this window knew last. Whoever looks next starts from it: without,
+ *  every agent would read "checking" until the same list has come again. */
+let known: ReadinessSnapshot[] = []
+registerBackendScopedStoreReset(() => {
+  known = []
+})
 
 /** The snapshots with their open tags normalized; anything else dropped. */
 function normalize(list: readonly unknown[]): ReadinessSnapshot[] {
@@ -33,7 +41,7 @@ function normalize(list: readonly unknown[]): ReadinessSnapshot[] {
 }
 
 export interface AgentReadinessState {
-  /** Every instance's latest snapshot. */
+  /** Every instance's latest snapshot; until `loaded`, the last known. */
   snapshots: ReadinessSnapshot[]
   /** The first list came back (or failed): an instance without a snapshot
    *  now has none, rather than one still on its way. */
@@ -62,7 +70,7 @@ export interface AgentReadinessState {
  * error on the instance.
  */
 export function useAgentReadiness(): AgentReadinessState {
-  const [snapshots, setSnapshots] = useState<ReadinessSnapshot[]>([])
+  const [snapshots, setSnapshots] = useState(known)
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState<AgentReadinessState["busy"]>({})
   const [refreshing, setRefreshing] = useState<
@@ -116,6 +124,10 @@ export function useAgentReadiness(): AgentReadinessState {
       if (typeof unsubscribe === "function") unsubscribe()
     }
   }, [])
+
+  useEffect(() => {
+    if (loaded) known = snapshots
+  }, [loaded, snapshots])
 
   const setInstanceError = useCallback(
     (instance: AgentInstanceId, message: string | null) => {

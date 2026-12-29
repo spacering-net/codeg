@@ -189,10 +189,11 @@ export function SourceListRow({
           <AutoUseSwitch item={item} parts={parts} named={details === null} />
         ) : null}
         {details === null ? null : (
+          // Turned, it would lie over the row's button and take its clicks.
           <ChevronRight
             aria-hidden
             className={cn(
-              "size-4 shrink-0 text-muted-foreground transition-transform rtl:rotate-180",
+              "pointer-events-none size-4 shrink-0 text-muted-foreground transition-transform rtl:rotate-180",
               open && "rotate-90 rtl:rotate-90"
             )}
           />

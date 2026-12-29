@@ -603,6 +603,20 @@ describe("without any", () => {
 })
 
 describe("the details", () => {
+  it("close with the row, wherever on it that is pressed", async () => {
+    show()
+    await open("Work")
+    const row = screen.getByRole("button", { name: /^Work/ })
+    expect(row).toHaveAttribute("aria-expanded", "true")
+    // The arrow is drawn over the row's button: the press has to go through.
+    const arrow = row
+      .closest("[data-source]")
+      ?.querySelector(".lucide-chevron-right")
+    expect(arrow).toHaveClass("pointer-events-none")
+    fireEvent.click(row)
+    expect(row).toHaveAttribute("aria-expanded", "false")
+  })
+
   it("renames it, and goes by what it is without a name", async () => {
     serve(claude([{ ...WORK, account: "me@example.com" }, HOME]))
     show()
