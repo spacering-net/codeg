@@ -5208,7 +5208,12 @@
     "choosePlaceholder": "Escolha um",
     "chooseExisting": "Já adicionados",
     "apiKeyAgain": "Você mudou o serviço ou o endereço dele. Digite a chave deste.",
-    "deleteLast": "Esta é a última conexão de {agents}. Sem conexão, um agente não pode iniciar conversas, e as automações que o usam param e avisam você."
+    "deleteLast": "Esta é a última conexão de {agents}. Sem conexão, um agente não pode iniciar conversas, e as automações que o usam param e avisam você.",
+    "errors": {
+      "addressScheme": "A URL base precisa começar com http:// ou https://.",
+      "addressInvalid": "A URL base não é um endereço válido.",
+      "addressPlain": "A URL base não pode conter ?, # nem usuário e senha."
+    }
   },
   "SkillMatrix": {
     "loading": "Carregando…",
@@ -15263,7 +15268,11 @@
     },
     "failed": {
       "title": "O login não foi concluído",
-      "noDetail": "O agente não informou o motivo. Tente novamente."
+      "noDetail": "O agente não informou o motivo. Tente novamente.",
+      "still_signed_out": "{agent} ainda aparece sem login. Tente novamente.",
+      "command_failed": "O comando de login terminou com um erro. Tente novamente.",
+      "no_sign_in": "O Codeg não consegue fazer login no {agent}. Use as ferramentas do próprio agente.",
+      "needs_local_browser": "Este login precisa de um navegador no computador em que o Codeg está em execução. Faça login no {agent} por lá."
     },
     "cancelled": {
       "title": "Login cancelado",
@@ -15273,7 +15282,11 @@
     "close": "Fechar",
     "cancel": "Cancelar",
     "tryAgain": "Tentar novamente",
-    "useCode": "Usar um código"
+    "useCode": "Usar um código",
+    "errors": {
+      "codeRefused": "O código não foi aceito: {reason}",
+      "notRunning": "Este login não está mais em andamento. Comece de novo."
+    }
   },
   "WorkspaceTrust": {
     "card": {
@@ -15459,7 +15472,8 @@
       "tooOld": "Esta versão é antiga demais para o Codeg.",
       "broken": "Sabe-se que esta versão não funciona com o Codeg. Escolha outra.",
       "notFound": "O Codeg não conseguiu executar {agent} deste caminho.",
-      "refused": "O Codeg não aceitou este caminho."
+      "refused": "O Codeg não aceitou este caminho.",
+      "notExecutable": "{path} não é um programa que possa ser executado."
     },
     "diagnostics": {
       "title": "Binários de {agent} encontrados",
@@ -16087,6 +16101,10 @@
       "cancel": "Cancelar",
       "retry": "Tentar novamente",
       "done": "O terminal agora também usa “{name}”"
+    },
+    "errors": {
+      "loginShared": "Outra conexão também usa este login, então não é possível sair por aqui.",
+      "noOwnLogin": "Esta conexão não tem um login próprio do qual sair."
     }
   },
   "SourceMenu": {

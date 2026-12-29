@@ -1106,16 +1106,18 @@ pub(crate) async fn check_sign_out(
 ) -> Result<(), AppCommandError> {
     let row = listed(&db.conn, id).await?;
     if !has_own_login(&rows_of(&db.conn, id.kind()).await?, &row, id) {
-        return Err(AppCommandError::invalid_input(format!(
-            "{id} has no login of its own to sign out"
-        )));
+        let message = format!("{id} has no login of its own to sign out");
+        return Err(AppCommandError::invalid_input(message)
+            .with_i18n("SourceSettings.errors.noOwnLogin", BTreeMap::new()));
     }
     let launch = homes::resolve_for_files(db, id, data_dir).await?;
     match homes::other_in_folder_of(db, data_dir, &launch).await? {
         None => Ok(()),
-        Some(other) => Err(AppCommandError::invalid_input(format!(
-            "{other} is signed in with the login of {id}"
-        ))),
+        Some(other) => {
+            let message = format!("{other} is signed in with the login of {id}");
+            Err(AppCommandError::invalid_input(message)
+                .with_i18n("SourceSettings.errors.loginShared", BTreeMap::new()))
+        }
     }
 }
 

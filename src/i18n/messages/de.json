@@ -5208,7 +5208,12 @@
     "choosePlaceholder": "Bitte wählen",
     "chooseExisting": "Bereits hinzugefügt",
     "apiKeyAgain": "Der Dienst oder seine Adresse wurde geändert. Gib den Schlüssel dafür ein.",
-    "deleteLast": "Das ist die letzte Verbindung von {agents}. Ohne Verbindung kann ein Agent keine Unterhaltungen beginnen, und Automatisierungen mit ihm halten an und melden sich."
+    "deleteLast": "Das ist die letzte Verbindung von {agents}. Ohne Verbindung kann ein Agent keine Unterhaltungen beginnen, und Automatisierungen mit ihm halten an und melden sich.",
+    "errors": {
+      "addressScheme": "Die Basis-URL muss mit http:// oder https:// beginnen.",
+      "addressInvalid": "Die Basis-URL ist keine gültige Adresse.",
+      "addressPlain": "Die Basis-URL darf weder ? oder # noch Benutzername und Passwort enthalten."
+    }
   },
   "SkillMatrix": {
     "loading": "Wird geladen…",
@@ -15263,7 +15268,11 @@
     },
     "failed": {
       "title": "Anmeldung nicht abgeschlossen",
-      "noDetail": "Der Agent hat keinen Grund genannt. Versuche es erneut."
+      "noDetail": "Der Agent hat keinen Grund genannt. Versuche es erneut.",
+      "still_signed_out": "{agent} meldet weiterhin, nicht angemeldet zu sein. Versuche es erneut.",
+      "command_failed": "Der Anmeldebefehl wurde mit einem Fehler beendet. Versuche es erneut.",
+      "no_sign_in": "Codeg kann {agent} nicht anmelden. Melde dich mit dessen eigenen Werkzeugen an.",
+      "needs_local_browser": "Diese Anmeldung braucht einen Browser auf dem Computer, auf dem Codeg läuft. Melde dich dort bei {agent} an."
     },
     "cancelled": {
       "title": "Anmeldung abgebrochen",
@@ -15273,7 +15282,11 @@
     "close": "Schließen",
     "cancel": "Abbrechen",
     "tryAgain": "Erneut versuchen",
-    "useCode": "Stattdessen einen Code verwenden"
+    "useCode": "Stattdessen einen Code verwenden",
+    "errors": {
+      "codeRefused": "Der Code wurde nicht akzeptiert: {reason}",
+      "notRunning": "Diese Anmeldung läuft nicht mehr. Starte sie erneut."
+    }
   },
   "WorkspaceTrust": {
     "card": {
@@ -15459,7 +15472,8 @@
       "tooOld": "Diese Version ist zu alt für Codeg.",
       "broken": "Diese Version funktioniert bekanntermaßen nicht mit Codeg. Wähle eine andere.",
       "notFound": "Codeg konnte {agent} unter diesem Pfad nicht ausführen.",
-      "refused": "Codeg hat diesen Pfad nicht akzeptiert."
+      "refused": "Codeg hat diesen Pfad nicht akzeptiert.",
+      "notExecutable": "{path} ist kein ausführbares Programm."
     },
     "diagnostics": {
       "title": "Gefundene Installationen von {agent}",
@@ -16087,6 +16101,10 @@
       "cancel": "Abbrechen",
       "retry": "Erneut versuchen",
       "done": "Das Terminal verwendet jetzt auch „{name}“"
+    },
+    "errors": {
+      "loginShared": "Eine andere Verbindung verwendet diese Anmeldung ebenfalls, deshalb kannst du dich hier nicht abmelden.",
+      "noOwnLogin": "Diese Verbindung hat keine eigene Anmeldung, von der du dich abmelden könntest."
     }
   },
   "SourceMenu": {

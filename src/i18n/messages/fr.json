@@ -5208,7 +5208,12 @@
     "choosePlaceholder": "Choisissez-en un",
     "chooseExisting": "Déjà ajoutés",
     "apiKeyAgain": "Le service ou son adresse a changé. Saisissez la clé correspondante.",
-    "deleteLast": "C’est la dernière connexion de {agents}. Sans connexion, un agent ne peut plus commencer de conversation, et les automatisations qui l’utilisent s’arrêtent et vous préviennent."
+    "deleteLast": "C’est la dernière connexion de {agents}. Sans connexion, un agent ne peut plus commencer de conversation, et les automatisations qui l’utilisent s’arrêtent et vous préviennent.",
+    "errors": {
+      "addressScheme": "L’URL de base doit commencer par http:// ou https://.",
+      "addressInvalid": "L’URL de base n’est pas une adresse valide.",
+      "addressPlain": "L’URL de base ne peut contenir ni ?, ni #, ni nom d’utilisateur et mot de passe."
+    }
   },
   "SkillMatrix": {
     "loading": "Chargement…",
@@ -15263,7 +15268,11 @@
     },
     "failed": {
       "title": "La connexion n’a pas abouti",
-      "noDetail": "L’agent n’a pas indiqué pourquoi. Réessayez."
+      "noDetail": "L’agent n’a pas indiqué pourquoi. Réessayez.",
+      "still_signed_out": "{agent} indique toujours ne pas être connecté. Réessayez.",
+      "command_failed": "La commande de connexion s’est terminée par une erreur. Réessayez.",
+      "no_sign_in": "Codeg ne peut pas connecter {agent}. Connectez-vous avec ses propres outils.",
+      "needs_local_browser": "Cette connexion nécessite un navigateur sur l’ordinateur où Codeg s’exécute. Connectez-vous à {agent} depuis celui-ci."
     },
     "cancelled": {
       "title": "Connexion annulée",
@@ -15273,7 +15282,11 @@
     "close": "Fermer",
     "cancel": "Annuler",
     "tryAgain": "Réessayer",
-    "useCode": "Utiliser plutôt un code"
+    "useCode": "Utiliser plutôt un code",
+    "errors": {
+      "codeRefused": "Le code n’a pas été accepté : {reason}",
+      "notRunning": "Cette connexion n’est plus en cours. Recommencez-la."
+    }
   },
   "WorkspaceTrust": {
     "card": {
@@ -15459,7 +15472,8 @@
       "tooOld": "Cette version est trop ancienne pour Codeg.",
       "broken": "Cette version est connue pour ne pas fonctionner avec Codeg. Choisissez-en une autre.",
       "notFound": "Codeg n’a pas pu exécuter {agent} depuis ce chemin.",
-      "refused": "Codeg n’a pas accepté ce chemin."
+      "refused": "Codeg n’a pas accepté ce chemin.",
+      "notExecutable": "{path} n’est pas un programme exécutable."
     },
     "diagnostics": {
       "title": "Installations de {agent} trouvées",
@@ -16087,6 +16101,10 @@
       "cancel": "Annuler",
       "retry": "Réessayer",
       "done": "Le terminal utilise désormais aussi « {name} »"
+    },
+    "errors": {
+      "loginShared": "Une autre connexion utilise aussi ce compte : impossible de se déconnecter ici.",
+      "noOwnLogin": "Cette connexion n’a pas de compte à elle à déconnecter."
     }
   },
   "SourceMenu": {

@@ -120,6 +120,12 @@ fn validate_api_key(key: &str) -> Result<(), AppCommandError> {
     Ok(())
 }
 
+/// An address that can't be a provider's: `why` is the form's words for it.
+fn bad_address(message: impl Into<String>, why: &str) -> AppCommandError {
+    let key = format!("ModelProviderSettings.errors.{why}");
+    AppCommandError::invalid_input(message).with_i18n(key, BTreeMap::new())
+}
+
 /// Trimmed endpoints, each format at most once, every URL http(s); at least
 /// one.
 fn normalize_endpoints(
@@ -135,15 +141,19 @@ fn normalize_endpoints(
             ));
         }
         if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
-            return Err(AppCommandError::invalid_input(
+            return Err(bad_address(
                 "API URL must start with http:// or https://",
+                "addressScheme",
             ));
         }
         // Agents join their own paths onto a base URL as text, so a query or
         // fragment would end up in the middle of every request; a URL with
         // credentials is one `fetch` refuses outright.
         let parsed = url::Url::parse(&base_url).map_err(|_| {
-            AppCommandError::invalid_input(format!("API URL is not a valid URL: {base_url}"))
+            bad_address(
+                format!("API URL is not a valid URL: {base_url}"),
+                "addressInvalid",
+            )
         })?;
         if parsed.host().is_none()
             || base_url.contains('?')
@@ -151,9 +161,12 @@ fn normalize_endpoints(
             || !parsed.username().is_empty()
             || parsed.password().is_some()
         {
-            return Err(AppCommandError::invalid_input(format!(
-                "API URL must be a plain base URL, without a query, fragment or credentials: {base_url}"
-            )));
+            return Err(bad_address(
+                format!(
+                    "API URL must be a plain base URL, without a query, fragment or credentials: {base_url}"
+                ),
+                "addressPlain",
+            ));
         }
         if !seen.insert(endpoint.protocol) {
             return Err(AppCommandError::invalid_input(format!(
@@ -1401,6 +1414,27 @@ mod tests {
             let stored: serde_json::Value =
                 serde_json::from_str(row.model_provider_model.as_deref().unwrap()).unwrap();
             assert_eq!(stored, settings(stays.then_some(list)), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_bad_address_is_said_in_the_forms_words() {
+        for (address, why) in [
+            ("gw.example/v1", "addressScheme"),
+            ("https://gw example/v1", "addressInvalid"),
+            ("https://gw/v1?api-version=1", "addressPlain"),
+            ("https://u:p@gw/v1", "addressPlain"),
+        ] {
+            let endpoint = ProviderEndpoint {
+                protocol: ProviderProtocol::OpenaiChat,
+                base_url: address.to_owned(),
+            };
+            let error = normalize_endpoints(vec![endpoint]).unwrap_err();
+            assert_eq!(
+                error.i18n_key,
+                Some(format!("ModelProviderSettings.errors.{why}")),
+                "{address}"
+            );
         }
     }
 

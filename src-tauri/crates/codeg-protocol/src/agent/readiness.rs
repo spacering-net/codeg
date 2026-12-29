@@ -219,6 +219,27 @@ pub struct SignInFlow {
     pub interaction: Option<SignInInteraction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What `error` says, where Codeg has words for it in every language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<SignInFailure>,
+}
+
+/// Why a sign-in failed, where Codeg itself found out. Open: unknown reads as
+/// [`SignInFailure::Unknown`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SignInFailure {
+    /// It ended well, and the agent still says that it is signed out.
+    StillSignedOut,
+    /// The command in the terminal ended with an error.
+    CommandFailed,
+    /// Codeg can't run a sign-in of this agent's.
+    NoSignIn,
+    /// The agent only offers a browser on the computer Codeg runs on.
+    NeedsLocalBrowser,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

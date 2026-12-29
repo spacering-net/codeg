@@ -5208,7 +5208,12 @@
     "choosePlaceholder": "Elige uno",
     "chooseExisting": "Ya añadidos",
     "apiKeyAgain": "Has cambiado el servicio o su dirección. Introduce la clave de este.",
-    "deleteLast": "Es la última conexión de {agents}. Sin conexión, un agente no puede empezar conversaciones, y las automatizaciones que lo usan se detienen y te avisan."
+    "deleteLast": "Es la última conexión de {agents}. Sin conexión, un agente no puede empezar conversaciones, y las automatizaciones que lo usan se detienen y te avisan.",
+    "errors": {
+      "addressScheme": "La URL base debe empezar por http:// o https://.",
+      "addressInvalid": "La URL base no es una dirección válida.",
+      "addressPlain": "La URL base no puede contener ?, # ni usuario y contraseña."
+    }
   },
   "SkillMatrix": {
     "loading": "Cargando…",
@@ -15263,7 +15268,11 @@
     },
     "failed": {
       "title": "El inicio de sesión no se completó",
-      "noDetail": "El agente no indicó el motivo. Inténtalo de nuevo."
+      "noDetail": "El agente no indicó el motivo. Inténtalo de nuevo.",
+      "still_signed_out": "{agent} sigue sin tener la sesión iniciada. Inténtalo de nuevo.",
+      "command_failed": "El comando de inicio de sesión terminó con un error. Inténtalo de nuevo.",
+      "no_sign_in": "Codeg no puede iniciar sesión en {agent}. Hazlo con sus propias herramientas.",
+      "needs_local_browser": "Este inicio de sesión necesita un navegador en el equipo donde se ejecuta Codeg. Inicia sesión en {agent} allí."
     },
     "cancelled": {
       "title": "Inicio de sesión cancelado",
@@ -15273,7 +15282,11 @@
     "close": "Cerrar",
     "cancel": "Cancelar",
     "tryAgain": "Reintentar",
-    "useCode": "Usar un código"
+    "useCode": "Usar un código",
+    "errors": {
+      "codeRefused": "No se aceptó el código: {reason}",
+      "notRunning": "Este inicio de sesión ya no está en curso. Empiézalo de nuevo."
+    }
   },
   "WorkspaceTrust": {
     "card": {
@@ -15459,7 +15472,8 @@
       "tooOld": "Esta versión es demasiado antigua para Codeg.",
       "broken": "Se sabe que esta versión no funciona con Codeg. Elige otra.",
       "notFound": "Codeg no pudo ejecutar {agent} desde esta ruta.",
-      "refused": "Codeg no aceptó esta ruta."
+      "refused": "Codeg no aceptó esta ruta.",
+      "notExecutable": "{path} no es un programa que se pueda ejecutar."
     },
     "diagnostics": {
       "title": "Binarios de {agent} encontrados",
@@ -16087,6 +16101,10 @@
       "cancel": "Cancelar",
       "retry": "Reintentar",
       "done": "El terminal ya usa también «{name}»"
+    },
+    "errors": {
+      "loginShared": "Otra conexión también usa este inicio de sesión, así que no se puede cerrar aquí.",
+      "noOwnLogin": "Esta conexión no tiene un inicio de sesión propio que cerrar."
     }
   },
   "SourceMenu": {

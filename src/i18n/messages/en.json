@@ -5228,7 +5228,12 @@
     "choosePlaceholder": "Choose one",
     "chooseExisting": "Already added",
     "apiKeyAgain": "You changed the service or its address. Enter the key for this one.",
-    "deleteLast": "This is the last connection of {agents}. Without one, an agent can't start conversations, and automations that use it stop and tell you."
+    "deleteLast": "This is the last connection of {agents}. Without one, an agent can't start conversations, and automations that use it stop and tell you.",
+    "errors": {
+      "addressScheme": "The base URL has to start with http:// or https://.",
+      "addressInvalid": "The base URL isn't a valid address.",
+      "addressPlain": "The base URL can't contain ?, # or a user name and password."
+    }
   },
   "SkillMatrix": {
     "loading": "Loading…",
@@ -15263,7 +15268,11 @@
     },
     "failed": {
       "title": "Sign-in didn't finish",
-      "noDetail": "The agent didn't say why. Try again."
+      "noDetail": "The agent didn't say why. Try again.",
+      "still_signed_out": "{agent} still says it isn't signed in. Try again.",
+      "command_failed": "The sign-in command ended with an error. Try again.",
+      "no_sign_in": "Codeg can't sign {agent} in. Sign in with its own tools instead.",
+      "needs_local_browser": "This sign-in needs a browser on the computer Codeg runs on. Sign in to {agent} there."
     },
     "cancelled": {
       "title": "Sign-in cancelled",
@@ -15273,7 +15282,11 @@
     "close": "Close",
     "cancel": "Cancel",
     "tryAgain": "Try again",
-    "useCode": "Use a code instead"
+    "useCode": "Use a code instead",
+    "errors": {
+      "codeRefused": "The code wasn't accepted: {reason}",
+      "notRunning": "This sign-in is no longer running. Start it again."
+    }
   },
   "WorkspaceTrust": {
     "card": {
@@ -15459,7 +15472,8 @@
       "tooOld": "This version is too old for Codeg.",
       "broken": "This version is known not to work with Codeg. Choose another one.",
       "notFound": "Codeg couldn't run {agent} from this path.",
-      "refused": "Codeg didn't accept this path."
+      "refused": "Codeg didn't accept this path.",
+      "notExecutable": "{path} isn't a program that can be run."
     },
     "diagnostics": {
       "title": "{agent} binaries found",
@@ -16087,6 +16101,10 @@
       "cancel": "Cancel",
       "retry": "Try again",
       "done": "The terminal uses “{name}” too now"
+    },
+    "errors": {
+      "loginShared": "Another connection uses this login too, so it can't be signed out here.",
+      "noOwnLogin": "This connection has no login of its own to sign out of."
     }
   },
   "SourceMenu": {

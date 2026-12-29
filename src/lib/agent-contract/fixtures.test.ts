@@ -148,6 +148,12 @@ const UNKNOWN_CASES: Record<string, (value: unknown) => void> = {
       fix: "unknown",
     })
   },
+  "sign_in.unknown_failure": (value) => {
+    expect(parseSignInFlow(value)).toMatchObject({
+      error: "the moon was in the way",
+      failure: "unknown",
+    })
+  },
   "pick.unknown": (value) => {
     expect(parsePickOutcome(value)).toEqual({ type: "unknown" })
   },

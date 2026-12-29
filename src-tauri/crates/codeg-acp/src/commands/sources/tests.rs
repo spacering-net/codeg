@@ -1503,6 +1503,7 @@ async fn a_login_another_source_runs_on_is_not_signed_out() {
         assert!(!f.impact("codex@work").await.can_sign_out, "{linked}");
         let error = check_sign_out(&f.db, &f.data_dir, &work).await.unwrap_err();
         assert!(refused_as(&error, AppErrorCode::InvalidInput), "{error:?}");
+        assert!(error.i18n_key.is_some(), "{error:?}");
         let rest = f.start_removing("codex@work", true).await.expect("removed");
         rest.expect("something is left to do").await.unwrap();
         assert!(f.is_removed("codex@work").await);

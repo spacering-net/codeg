@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use codeg_protocol::agent::{
-    AgentInstanceId, AuthState, CredentialBinding, ResolvedLaunch, SignInFlow, SignInInteraction,
-    SignInPhase,
+    AgentInstanceId, AuthState, CredentialBinding, ResolvedLaunch, SignInFailure, SignInFlow,
+    SignInInteraction, SignInPhase,
 };
 use codeg_protocol::models::agent::AgentType;
 use tokio::sync::OwnedMutexGuard;
@@ -244,6 +244,8 @@ type Turns = (Option<OwnedMutexGuard<()>>, OwnedMutexGuard<()>);
 enum Outcome {
     Succeeded,
     Failed(String),
+    /// [`Self::Failed`] with what the dialog says it by.
+    Known(SignInFailure, String),
     Cancelled,
 }
 
@@ -352,6 +354,7 @@ impl SignInService {
             phase: SignInPhase::Starting,
             interaction: None,
             error: None,
+            failure: None,
         };
         {
             let mut flows = self.inner.flows();
@@ -569,13 +572,17 @@ impl Inner {
         };
         let updated = self.update(&instance, generation, |entry| {
             entry.attempt = None;
-            let (phase, error) = match outcome {
-                Outcome::Succeeded => (SignInPhase::Succeeded, None),
-                Outcome::Failed(message) => (SignInPhase::Failed, Some(message)),
-                Outcome::Cancelled => (SignInPhase::Cancelled, None),
+            let (phase, error, failure) = match outcome {
+                Outcome::Succeeded => (SignInPhase::Succeeded, None, None),
+                Outcome::Failed(message) => (SignInPhase::Failed, Some(message), None),
+                Outcome::Known(failure, message) => {
+                    (SignInPhase::Failed, Some(message), Some(failure))
+                }
+                Outcome::Cancelled => (SignInPhase::Cancelled, None, None),
             };
             entry.flow.phase = phase;
             entry.flow.error = error;
+            entry.flow.failure = failure;
         });
         // Whatever the ending, readiness looks again (once: the terminal
         // sign-in already asked while verifying). A flow another one replaced
@@ -640,7 +647,8 @@ impl Inner {
             }
         }
         if IN_APP_ONLY.contains(&kind) {
-            return (Outcome::Failed(no_sign_in(kind)), false);
+            let failed = Outcome::Known(SignInFailure::NoSignIn, no_sign_in(kind));
+            return (failed, false);
         }
         self.in_terminal(generation, launch, remote, cancel).await
     }
@@ -665,7 +673,10 @@ impl Inner {
         };
         if remote && matches!(start.interaction, SignInInteraction::Browser { .. }) {
             start.attempt.cancel().await;
-            return InApp::Done(Outcome::Failed(REMOTE_BROWSER.to_owned()));
+            return InApp::Done(Outcome::Known(
+                SignInFailure::NeedsLocalBrowser,
+                REMOTE_BROWSER.to_owned(),
+            ));
         }
         let attempt = start.attempt;
         let interaction = start.interaction;
@@ -691,7 +702,7 @@ impl Inner {
                 }
             }
             Some(Ok(report)) if report.state == AuthState::SignedOut => {
-                Outcome::Failed(STILL_SIGNED_OUT.to_owned())
+                Outcome::Known(SignInFailure::StillSignedOut, STILL_SIGNED_OUT.to_owned())
             }
             Some(Ok(_)) => Outcome::Succeeded,
             Some(Err(err)) => Outcome::Failed(err.to_string()),
@@ -710,7 +721,8 @@ impl Inner {
             SignInCommand::for_launch(record, launch, remote, self.parts.terminal_cwd.clone())
         });
         let Some(command) = command else {
-            return (Outcome::Failed(no_sign_in(kind)), false);
+            let failed = Outcome::Known(SignInFailure::NoSignIn, no_sign_in(kind));
+            return (failed, false);
         };
         let line = match driver::registry::factory_for(kind) {
             Some(factory) => factory.command_line(launch).await,
@@ -754,11 +766,14 @@ impl Inner {
         let state = self.parts.readiness.refresh(&launch.instance).await;
         let outcome = match code {
             Some(0) if state == AuthState::SignedOut => {
-                Outcome::Failed(STILL_SIGNED_OUT.to_owned())
+                Outcome::Known(SignInFailure::StillSignedOut, STILL_SIGNED_OUT.to_owned())
             }
             Some(0) => Outcome::Succeeded,
-            Some(code) => Outcome::Failed(format!("the sign-in command exited with code {code}")),
-            None => Outcome::Failed(NO_EXIT_CODE.to_owned()),
+            Some(code) => Outcome::Known(
+                SignInFailure::CommandFailed,
+                format!("the sign-in command exited with code {code}"),
+            ),
+            None => Outcome::Known(SignInFailure::CommandFailed, NO_EXIT_CODE.to_owned()),
         };
         (outcome, true)
     }

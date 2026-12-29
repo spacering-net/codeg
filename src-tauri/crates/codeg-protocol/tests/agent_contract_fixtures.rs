@@ -164,6 +164,11 @@ fn unknown_variants_read_into_the_catch_all() {
                 assert_eq!(snapshot.advisories, vec![Advisory::Unknown]);
                 assert_eq!(snapshot.fix, Some(ReadinessFix::Unknown));
             }
+            "sign_in.unknown_failure" => {
+                let flow: SignInFlow = read(&name, &value);
+                assert_eq!(flow.failure, Some(SignInFailure::Unknown));
+                assert_eq!(flow.error.as_deref(), Some("the moon was in the way"));
+            }
             "move_plan.unknown" => {
                 assert_eq!(read::<MovePlan>(&name, &value), MovePlan::Unknown);
             }

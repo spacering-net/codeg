@@ -22,7 +22,10 @@ import {
   type ReadinessSnapshot,
 } from "@/lib/agent-contract"
 import { chooseAgentBinary } from "@/lib/api/agent-readiness"
-import { toErrorMessage } from "@/lib/app-error"
+import {
+  toLocalizedErrorMessage,
+  type AppErrorTranslator,
+} from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 
 import { BinaryPathInput } from "./binary-path-input"
@@ -96,6 +99,7 @@ interface ChooseBodyProps {
 
 function ChooseBody({ instance, agent, onClose, onSnapshot }: ChooseBodyProps) {
   const t = useTranslations("AgentInstall")
+  const tRoot = useTranslations()
   const fieldId = useId()
   const [path, setPath] = useState("")
   const [submitting, setSubmitting] = useState(false)
@@ -120,7 +124,13 @@ function ChooseBody({ instance, agent, onClose, onSnapshot }: ChooseBodyProps) {
       },
       (err: unknown) => {
         setSubmitting(false)
-        setOutcome({ type: "refused", message: toErrorMessage(err) })
+        setOutcome({
+          type: "refused",
+          message: toLocalizedErrorMessage(
+            err,
+            tRoot as unknown as AppErrorTranslator
+          ),
+        })
       }
     )
   }

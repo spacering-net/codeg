@@ -31,7 +31,11 @@ import {
   updateSource,
   type SourcePatch,
 } from "@/lib/api/sources"
-import { toErrorMessage } from "@/lib/app-error"
+import {
+  toErrorMessage,
+  toLocalizedErrorMessage,
+  type AppErrorTranslator,
+} from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { findSource, sourceLabel } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
@@ -137,6 +141,7 @@ function SourcesHolder({
 }: AgentSourcesProps) {
   const t = useTranslations("SourceSettings")
   const tLabel = useTranslations("Sources.label")
+  const tRoot = useTranslations()
   const agent = getAgentLabel(kind)
   const { kinds, current: read, error: readError } = useSources(kind)
   const { snapshots, receive } = useAgentReadiness()
@@ -237,7 +242,12 @@ function SourcesHolder({
         await request()
         return true
       } catch (failure) {
-        toast.error(failed, { description: toErrorMessage(failure) })
+        toast.error(failed, {
+          description: toLocalizedErrorMessage(
+            failure,
+            tRoot as unknown as AppErrorTranslator
+          ),
+        })
         return false
       } finally {
         await refreshSources(kind)
@@ -248,7 +258,7 @@ function SourcesHolder({
         })
       }
     },
-    [kind]
+    [kind, tRoot]
   )
 
   const update = useCallback(

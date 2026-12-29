@@ -129,12 +129,24 @@ export const SIGN_IN_INTERACTION_TYPES = [
   "unknown",
 ] as const satisfies readonly SignInInteraction["type"][]
 
+/** Why a sign-in failed, where Codeg itself found out. */
+export const SIGN_IN_FAILURES = [
+  "still_signed_out",
+  "command_failed",
+  "no_sign_in",
+  "needs_local_browser",
+  "unknown",
+] as const
+export type SignInFailure = (typeof SIGN_IN_FAILURES)[number]
+
 /** A sign-in in progress, as the sign-in dialog shows it. */
 export interface SignInFlow {
   instance: AgentInstanceId
   phase: SignInPhase
   interaction?: SignInInteraction
   error?: string
+  /** What `error` says, where Codeg has words for it in every language. */
+  failure?: SignInFailure
 }
 
 export type SignInPhase =
@@ -186,10 +198,16 @@ export function parseReadinessSnapshot(
   return next
 }
 
-/** A sign-in flow with its interaction normalized; `null` when it isn't one. */
+/** A sign-in flow with its open tags normalized; `null` when it isn't one. */
 export function parseSignInFlow(value: unknown): SignInFlow | null {
   if (!isRecord(value) || typeof value.instance !== "string") return null
   const flow = value as unknown as SignInFlow
-  if (flow.interaction === undefined) return flow
-  return { ...flow, interaction: parseSignInInteraction(flow.interaction) }
+  const next = { ...flow }
+  if (flow.interaction !== undefined) {
+    next.interaction = parseSignInInteraction(flow.interaction)
+  }
+  if (flow.failure !== undefined) {
+    next.failure = oneOf(flow.failure, SIGN_IN_FAILURES, "unknown")
+  }
+  return next
 }

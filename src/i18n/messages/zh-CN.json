@@ -5228,7 +5228,12 @@
     "choosePlaceholder": "选一个",
     "chooseExisting": "已有的",
     "apiKeyAgain": "服务或地址换了，请填这一个的密钥。",
-    "deleteLast": "这是 {agents} 的最后一个接入方式。删除后不能开始新会话，用到的自动化会停下并通知你。"
+    "deleteLast": "这是 {agents} 的最后一个接入方式。删除后不能开始新会话，用到的自动化会停下并通知你。",
+    "errors": {
+      "addressScheme": "Base URL 必须以 http:// 或 https:// 开头。",
+      "addressInvalid": "Base URL 不是有效的地址。",
+      "addressPlain": "Base URL 不能带 ?、# 或用户名和密码。"
+    }
   },
   "SkillMatrix": {
     "loading": "加载中…",
@@ -15263,7 +15268,11 @@
     },
     "failed": {
       "title": "登录未完成",
-      "noDetail": "智能体没有说明原因，请重试。"
+      "noDetail": "智能体没有说明原因，请重试。",
+      "still_signed_out": "{agent} 仍显示未登录，请重试。",
+      "command_failed": "登录命令出错退出，请重试。",
+      "no_sign_in": "Codeg 无法为 {agent} 登录，请用它自己的工具登录。",
+      "needs_local_browser": "此登录需要用运行 Codeg 的那台电脑上的浏览器，请在那台电脑上登录 {agent}。"
     },
     "cancelled": {
       "title": "登录已取消",
@@ -15273,7 +15282,11 @@
     "close": "关闭",
     "cancel": "取消",
     "tryAgain": "重试",
-    "useCode": "改用代码登录"
+    "useCode": "改用代码登录",
+    "errors": {
+      "codeRefused": "登录代码未被接受：{reason}",
+      "notRunning": "这次登录已经结束，请重新开始。"
+    }
   },
   "WorkspaceTrust": {
     "card": {
@@ -15459,7 +15472,8 @@
       "tooOld": "此版本对 Codeg 来说过旧。",
       "broken": "此版本已知无法与 Codeg 配合使用，请选择其他版本。",
       "notFound": "Codeg 无法从此路径运行 {agent}。",
-      "refused": "Codeg 未接受此路径。"
+      "refused": "Codeg 未接受此路径。",
+      "notExecutable": "{path} 不是可以运行的程序。"
     },
     "diagnostics": {
       "title": "找到的 {agent} 程序",
@@ -16087,6 +16101,10 @@
       "cancel": "取消",
       "retry": "重试",
       "done": "终端里也改用「{name}」了"
+    },
+    "errors": {
+      "loginShared": "还有别的接入方式在用这个登录，所以不能在这里退出。",
+      "noOwnLogin": "这个接入方式没有自己的登录，无需退出。"
     }
   },
   "SourceMenu": {

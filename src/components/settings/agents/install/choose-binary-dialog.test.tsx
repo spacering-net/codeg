@@ -183,6 +183,21 @@ describe("ChooseBinaryDialog", () => {
     expect(alert).toHaveTextContent("not a file: /opt/codex/bin")
     expect(onSnapshot).not.toHaveBeenCalled()
   })
+
+  it("says in the user's language that it is no program", async () => {
+    api.chooseAgentBinary.mockRejectedValue({
+      code: "invalid_input",
+      message: "/opt/codex/bin is not an executable file",
+      i18n_key: "AgentInstall.choose.notExecutable",
+      i18n_params: { path: "/opt/codex/bin" },
+    })
+    renderDialog()
+    const dialog = await choose("/opt/codex/bin")
+    const alert = await within(dialog).findByRole("alert")
+    expect(alert).toHaveTextContent(
+      "/opt/codex/bin isn't a program that can be run."
+    )
+  })
 })
 
 // The phone UI (`/mobile`) shows the same dialog.

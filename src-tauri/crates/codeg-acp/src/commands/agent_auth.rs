@@ -5,6 +5,7 @@
 //! request); the frontend calls them through `src/lib/api/agent-auth.ts` and
 //! follows the `agent-sign-in-flow` event.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use codeg_protocol::agent::{AgentInstanceId, SignInFlow, SignInInteraction};
@@ -20,9 +21,14 @@ use crate::web::event_bridge::EventEmitter;
 fn command_error(err: SignInError) -> AppCommandError {
     match err {
         SignInError::Resolve(message) => AppCommandError::configuration_invalid(message),
-        SignInError::NotRunning(_) => AppCommandError::not_found(err.to_string()),
+        SignInError::NotRunning(_) => AppCommandError::not_found(err.to_string())
+            .with_i18n("AgentAuth.errors.notRunning", BTreeMap::new()),
         SignInError::NoCode(_) => AppCommandError::invalid_input(err.to_string()),
-        SignInError::Code(_) => AppCommandError::authentication_failed(err.to_string()),
+        SignInError::Code(ref reason) => {
+            let params = BTreeMap::from([("reason".to_owned(), reason.clone())]);
+            AppCommandError::authentication_failed(err.to_string())
+                .with_i18n("AgentAuth.errors.codeRefused", params)
+        }
         SignInError::CodeInFlight(_) => AppCommandError::invalid_input(err.to_string()),
         SignInError::SignOut(message) => AppCommandError::task_execution_failed(message),
     }
@@ -154,6 +160,11 @@ mod tests {
         assert!(matches!(in_flight.code, AppErrorCode::InvalidInput));
         let refused = command_error(SignInError::Code("expired".into()));
         assert!(matches!(refused.code, AppErrorCode::AuthenticationFailed));
+        assert_eq!(
+            refused.i18n_key.as_deref(),
+            Some("AgentAuth.errors.codeRefused")
+        );
+        assert_eq!(refused.i18n_params.unwrap()["reason"], "expired");
         let signed_out = command_error(SignInError::SignOut("codex could not sign out".into()));
         assert!(matches!(signed_out.code, AppErrorCode::TaskExecutionFailed));
     }

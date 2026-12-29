@@ -644,6 +644,23 @@ describe("the details", () => {
     expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull()
   })
 
+  it("says in the page's language why a login stays signed in", async () => {
+    vi.mocked(signOutSource).mockRejectedValue({
+      code: "invalid_input",
+      message: "claude_code@b is signed in with the login of claude_code@a",
+      i18n_key: "SourceSettings.errors.loginShared",
+    })
+    show()
+    await open("Home")
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }))
+    const description = enMessages.SourceSettings.errors.loginShared
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.any(String), {
+        description,
+      })
+    )
+  })
+
   it("shows where the agent's own settings are, and keeps their key as a provider", async () => {
     const path = "/home/me/.claude/settings.json"
     const own = source("claude_code", {

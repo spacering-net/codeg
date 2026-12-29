@@ -5208,7 +5208,12 @@
     "choosePlaceholder": "選一個",
     "chooseExisting": "已有的",
     "apiKeyAgain": "服務或位址換了，請填這一個的金鑰。",
-    "deleteLast": "這是 {agents} 的最後一個接入方式。刪除後不能開始新的工作階段，用到的自動化會停下並通知你。"
+    "deleteLast": "這是 {agents} 的最後一個接入方式。刪除後不能開始新的工作階段，用到的自動化會停下並通知你。",
+    "errors": {
+      "addressScheme": "Base URL 必須以 http:// 或 https:// 開頭。",
+      "addressInvalid": "Base URL 不是有效的網址。",
+      "addressPlain": "Base URL 不能帶有 ?、# 或使用者名稱和密碼。"
+    }
   },
   "SkillMatrix": {
     "loading": "載入中…",
@@ -15263,7 +15268,11 @@
     },
     "failed": {
       "title": "登入未完成",
-      "noDetail": "智能體沒有說明原因，請再試一次。"
+      "noDetail": "智能體沒有說明原因，請再試一次。",
+      "still_signed_out": "{agent} 仍顯示未登入，請再試一次。",
+      "command_failed": "登入命令發生錯誤而結束，請再試一次。",
+      "no_sign_in": "Codeg 無法替 {agent} 登入，請用它自己的工具登入。",
+      "needs_local_browser": "此登入需要使用執行 Codeg 的那台電腦上的瀏覽器，請在那台電腦上登入 {agent}。"
     },
     "cancelled": {
       "title": "已取消登入",
@@ -15273,7 +15282,11 @@
     "close": "關閉",
     "cancel": "取消",
     "tryAgain": "再試一次",
-    "useCode": "改用代碼登入"
+    "useCode": "改用代碼登入",
+    "errors": {
+      "codeRefused": "登入代碼未被接受：{reason}",
+      "notRunning": "這次登入已經結束，請重新開始。"
+    }
   },
   "WorkspaceTrust": {
     "card": {
@@ -15459,7 +15472,8 @@
       "tooOld": "此版本對 Codeg 來說過舊。",
       "broken": "已知此版本無法與 Codeg 搭配使用，請選擇其他版本。",
       "notFound": "Codeg 無法從此路徑執行 {agent}。",
-      "refused": "Codeg 不接受此路徑。"
+      "refused": "Codeg 不接受此路徑。",
+      "notExecutable": "{path} 不是可以執行的程式。"
     },
     "diagnostics": {
       "title": "找到的 {agent} 執行檔",
@@ -16087,6 +16101,10 @@
       "cancel": "取消",
       "retry": "重試",
       "done": "終端機裡也改用「{name}」了"
+    },
+    "errors": {
+      "loginShared": "還有別的接入方式在用這個登入，所以不能在這裡登出。",
+      "noOwnLogin": "這個接入方式沒有自己的登入，無需登出。"
     }
   },
   "SourceMenu": {

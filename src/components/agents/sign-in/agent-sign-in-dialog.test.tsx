@@ -458,6 +458,17 @@ describe("AgentSignInDialog", () => {
     expect(screen.getByText("starting")).toBeInTheDocument()
   })
 
+  it("error: says in the user's language what Codeg has words for", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(DEVICE))
+    render(<Harness />)
+    await screen.findByText("ABCD-1234")
+    const error = "the agent still reports being signed out"
+    const flow = { instance: "codex", phase: "failed", error } as const
+    push({ ...flow, failure: "still_signed_out" })
+    expect(screen.getByText(/^failed\.still_signed_out /)).toBeInTheDocument()
+    expect(screen.queryByText(error)).toBeNull()
+  })
+
   it("error: a start request that fails shows its message", async () => {
     vi.mocked(startAgentSignIn).mockRejectedValueOnce(
       new Error("agent not installed")

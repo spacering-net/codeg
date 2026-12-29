@@ -217,14 +217,20 @@ function FlowStatus({ flow, agent }: { flow: SignInFlow; agent: string }) {
           body={t("succeeded.body", { agent })}
         />
       )
-    case "failed":
+    case "failed": {
+      const { failure } = flow
       return (
         <Outcome
           icon={<XCircle className="size-5 text-destructive" />}
           title={t("failed.title")}
-          body={flow.error || t("failed.noDetail")}
+          body={
+            failure && failure !== "unknown"
+              ? t(`failed.${failure}`, { agent })
+              : flow.error || t("failed.noDetail")
+          }
         />
       )
+    }
     case "cancelled":
       return (
         <Outcome

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use codeg_protocol::agent::{
-    AgentInstanceId, AuthState, CredentialBinding, ResolvedLaunch, SignInFlow, SignInInteraction,
-    SignInPhase,
+    AgentInstanceId, AuthState, CredentialBinding, ResolvedLaunch, SignInFailure, SignInFlow,
+    SignInInteraction, SignInPhase,
 };
 use codeg_protocol::models::agent::AgentType;
 use tokio::sync::Notify;
@@ -907,6 +907,8 @@ async fn a_browser_offered_to_a_remote_client_is_refused() {
 
     h.service.start(instance.clone(), None, REMOTE).await.unwrap();
     until_phase(&h, &instance, SignInPhase::Failed).await;
+    let flow = h.service.flow(&instance).unwrap();
+    assert_eq!(flow.failure, Some(SignInFailure::NeedsLocalBrowser));
     assert!(login.attempt(0).cancelled.load(Ordering::SeqCst));
     assert!(h
         .recorder
@@ -1108,7 +1110,9 @@ async fn codex_never_signs_in_through_the_terminal() {
                 .await
                 .unwrap();
             until_phase(&h, &instance, SignInPhase::Failed).await;
-            assert!(h.service.flow(&instance).unwrap().error.is_some());
+            let flow = h.service.flow(&instance).unwrap();
+            assert!(flow.error.is_some());
+            assert_eq!(flow.failure, Some(SignInFailure::NoSignIn));
             assert!(h.terminal.spawned().is_empty());
         }
     }
@@ -1139,6 +1143,7 @@ async fn a_failing_exit_or_a_signed_out_probe_fails_the_flow() {
     h.terminal.exit_with(TerminalExit::Exited(Some(1)));
     until_phase(&h, &instance, SignInPhase::Failed).await;
     let flow = h.service.flow(&instance).unwrap();
+    assert_eq!(flow.failure, Some(SignInFailure::CommandFailed));
     assert!(flow.error.unwrap().contains("code 1"));
     settle().await;
     assert_eq!(h.readiness.calls().len(), 1);
@@ -1150,6 +1155,8 @@ async fn a_failing_exit_or_a_signed_out_probe_fails_the_flow() {
     until_phase(&h, &instance, SignInPhase::Waiting).await;
     h.terminal.exit_with(TerminalExit::Exited(Some(0)));
     until_phase(&h, &instance, SignInPhase::Failed).await;
+    let flow = h.service.flow(&instance).unwrap();
+    assert_eq!(flow.failure, Some(SignInFailure::StillSignedOut));
     settle().await;
     assert!(h.credentials.changed().is_empty());
 }

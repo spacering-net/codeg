@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import { useTranslations } from "next-intl"
 
 import {
   parseSignInFlow,
@@ -15,7 +16,11 @@ import {
   subscribeAgentSignIn,
 } from "@/lib/api/agent-auth"
 import { refreshAgentReadiness } from "@/lib/api/agent-readiness"
-import { toErrorMessage } from "@/lib/app-error"
+import {
+  toErrorMessage,
+  toLocalizedErrorMessage,
+  type AppErrorTranslator,
+} from "@/lib/app-error"
 
 import { acceptFlow, isFinished, type FlowSource } from "./sign-in-flow"
 
@@ -52,6 +57,7 @@ export interface AgentSignIn {
  * Nothing is started again without the user asking.
  */
 export function useAgentSignIn(instance: AgentInstanceId): AgentSignIn {
+  const tRoot = useTranslations()
   const [flow, setFlow] = useState<SignInFlow>(() => ({
     instance,
     phase: "starting",
@@ -148,11 +154,16 @@ export function useAgentSignIn(instance: AgentInstanceId): AgentSignIn {
         (error: unknown) => {
           if (token !== attempt.current) return
           setSubmitting(false)
-          setSubmitError(toErrorMessage(error))
+          setSubmitError(
+            toLocalizedErrorMessage(
+              error,
+              tRoot as unknown as AppErrorTranslator
+            )
+          )
         }
       )
     },
-    [instance, receive]
+    [instance, receive, tRoot]
   )
 
   const recheckSignIn = useCallback(() => {

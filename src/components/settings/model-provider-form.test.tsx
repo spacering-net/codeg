@@ -882,6 +882,24 @@ describe("a format in use", () => {
   })
 })
 
+describe("an address the backend refuses", () => {
+  it("is explained in the page's language", async () => {
+    h.update.mockRejectedValue({
+      code: "invalid_input",
+      message: "API URL must start with http:// or https://",
+      i18n_key: "ModelProviderSettings.errors.addressScheme",
+    })
+    const { onSaved, user } = renderForm({ provider: provider() })
+    await save(user)
+    expect(
+      await screen.findByText(
+        enMessages.ModelProviderSettings.errors.addressScheme
+      )
+    ).toBeVisible()
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+})
+
 describe("endpointsOf", () => {
   it("trims the addresses and leaves the empty ones out", () => {
     expect(

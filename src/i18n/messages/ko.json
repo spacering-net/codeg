@@ -5208,7 +5208,12 @@
     "choosePlaceholder": "하나를 고르세요",
     "chooseExisting": "이미 추가됨",
     "apiKeyAgain": "서비스 또는 주소가 바뀌었습니다. 이곳의 키를 입력하세요.",
-    "deleteLast": "{agents}의 마지막 연결입니다. 삭제하면 새 대화를 시작할 수 없고, 이를 사용하는 자동화는 중지되며 알림을 보냅니다."
+    "deleteLast": "{agents}의 마지막 연결입니다. 삭제하면 새 대화를 시작할 수 없고, 이를 사용하는 자동화는 중지되며 알림을 보냅니다.",
+    "errors": {
+      "addressScheme": "기본 URL은 http:// 또는 https://로 시작해야 합니다.",
+      "addressInvalid": "기본 URL이 올바른 주소가 아닙니다.",
+      "addressPlain": "기본 URL에는 ?, #, 사용자 이름과 비밀번호를 넣을 수 없습니다."
+    }
   },
   "SkillMatrix": {
     "loading": "불러오는 중…",
@@ -15263,7 +15268,11 @@
     },
     "failed": {
       "title": "로그인이 완료되지 않았습니다",
-      "noDetail": "에이전트가 이유를 알려 주지 않았습니다. 다시 시도하세요."
+      "noDetail": "에이전트가 이유를 알려 주지 않았습니다. 다시 시도하세요.",
+      "still_signed_out": "{agent}은(는) 아직 로그인되지 않은 상태입니다. 다시 시도하세요.",
+      "command_failed": "로그인 명령이 오류로 끝났습니다. 다시 시도하세요.",
+      "no_sign_in": "Codeg에서는 {agent}에 로그인할 수 없습니다. 해당 도구에서 직접 로그인하세요.",
+      "needs_local_browser": "이 로그인에는 Codeg가 실행 중인 컴퓨터의 브라우저가 필요합니다. 그 컴퓨터에서 {agent}에 로그인하세요."
     },
     "cancelled": {
       "title": "로그인이 취소되었습니다",
@@ -15273,7 +15282,11 @@
     "close": "닫기",
     "cancel": "취소",
     "tryAgain": "다시 시도",
-    "useCode": "대신 코드 사용"
+    "useCode": "대신 코드 사용",
+    "errors": {
+      "codeRefused": "코드가 받아들여지지 않았습니다: {reason}",
+      "notRunning": "이 로그인은 이미 끝났습니다. 다시 시작하세요."
+    }
   },
   "WorkspaceTrust": {
     "card": {
@@ -15459,7 +15472,8 @@
       "tooOld": "이 버전은 Codeg에서 쓰기에 너무 오래되었습니다.",
       "broken": "이 버전은 Codeg에서 작동하지 않는 것으로 확인되었습니다. 다른 것을 선택하세요.",
       "notFound": "이 경로에서 {agent}을(를) 실행하지 못했습니다.",
-      "refused": "Codeg가 이 경로를 받아들이지 않았습니다."
+      "refused": "Codeg가 이 경로를 받아들이지 않았습니다.",
+      "notExecutable": "{path}은(는) 실행할 수 있는 프로그램이 아닙니다."
     },
     "diagnostics": {
       "title": "발견된 {agent} 실행 파일",
@@ -16087,6 +16101,10 @@
       "cancel": "취소",
       "retry": "다시 시도",
       "done": "이제 터미널에서도 “{name}”을(를) 사용합니다"
+    },
+    "errors": {
+      "loginShared": "다른 연결도 이 로그인을 사용하고 있어 여기서 로그아웃할 수 없습니다.",
+      "noOwnLogin": "이 연결에는 로그아웃할 자체 로그인이 없습니다."
     }
   },
   "SourceMenu": {

@@ -61,7 +61,11 @@ import {
   type ModelProviderInput,
   type ModelProviderPatch,
 } from "@/lib/api/model-providers"
-import { toErrorMessage } from "@/lib/app-error"
+import {
+  toErrorMessage,
+  toLocalizedErrorMessage,
+  type AppErrorTranslator,
+} from "@/lib/app-error"
 import { openUrl } from "@/lib/platform"
 import { modelsProtocolOf } from "@/lib/provider-binding"
 import { findPreset } from "@/lib/provider-presets"
@@ -223,6 +227,7 @@ export function ModelProviderForm({
   saveLabel,
 }: ModelProviderFormProps) {
   const t = useTranslations("ModelProviderSettings")
+  const tRoot = useTranslations()
   const presetLabel = usePresetLabel()
   const agentNames = useAgentNames()
   const agents = useProviderAgents()
@@ -486,7 +491,10 @@ export function ModelProviderForm({
       if (key || noKey) setRevealed(key || null)
       await onSaved(now, named)
     } catch (e) {
-      const message = toErrorMessage(e)
+      const message = toLocalizedErrorMessage(
+        e,
+        tRoot as unknown as AppErrorTranslator
+      )
       const inUse = /PROVIDER_ENDPOINT_IN_USE:(.+)/.exec(message)
       setError(inUse ? t("endpointInUse", { agents: inUse[1] }) : message)
     } finally {

@@ -7,6 +7,8 @@
 //! frontend calls them through `src/lib/api/agent-readiness.ts` and listens
 //! to `agent-readiness-changed`.
 
+use std::collections::BTreeMap;
+
 use codeg_protocol::agent::{AgentInstanceId, AuthState, ReadinessFix, ReadinessSnapshot};
 use serde::Serialize;
 
@@ -37,8 +39,11 @@ impl From<ReadinessError> for AppCommandError {
             ReadinessError::RuntimeInstallUnsupported { ref url, .. } => {
                 AppCommandError::dependency_missing(err.to_string()).with_detail(url)
             }
-            ReadinessError::Unsupported(_) | ReadinessError::NotExecutable(_) => {
+            ReadinessError::Unsupported(_) => AppCommandError::invalid_input(err.to_string()),
+            ReadinessError::NotExecutable(ref path) => {
+                let params = BTreeMap::from([("path".to_owned(), path.display().to_string())]);
                 AppCommandError::invalid_input(err.to_string())
+                    .with_i18n("AgentInstall.choose.notExecutable", params)
             }
             ReadinessError::Cancelled => {
                 AppCommandError::task_execution_failed(err.to_string())
@@ -337,6 +342,11 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error.code, AppErrorCode::InvalidInput));
         assert_eq!(error.message, "relative/claude is not an executable file");
+        assert_eq!(
+            error.i18n_key.as_deref(),
+            Some("AgentInstall.choose.notExecutable")
+        );
+        assert_eq!(error.i18n_params.unwrap()["path"], "relative/claude");
     }
 
     #[test]
