@@ -628,6 +628,10 @@
       "cycle_assistant": {
         "title": "Alterner entre les assistants",
         "description": "Sur la page des assistants : passer d’un assistant récemment ouvert à l’autre"
+      },
+      "find_in_conversation": {
+        "title": "Rechercher dans la conversation",
+        "description": "Recherche dans les messages de la conversation active et passe de l’un à l’autre"
       }
     }
   },
@@ -5756,7 +5760,7 @@
       "restore": "Restauration"
     },
     "export": {
-      "description": "Empaquette les données codeg de cette machine (base de données et fichiers importés) dans une seule archive.",
+      "description": "Empaquette les données codeg de cette machine (base de données et fichiers importés) dans une seule archive. La base de données contient le texte des messages conservé pour la recherche.",
       "includeExternal": "Inclure le contenu des conversations",
       "includeExternalHint": "Archive aussi les transcriptions des CLI (Claude, Codex, Gemini, …). Les connexions avec un dossier séparé ne sont pas incluses. Augmente la taille.",
       "passphrase": "Phrase secrète (facultatif)",
@@ -11491,7 +11495,7 @@
         },
         "history_sessions": {
           "title": "Rechercher dans toutes les conversations",
-          "hint": "Chaque conversation de codeg est aussi recherchée : vos demandes et la dernière réponse de chaque tour. Désactivé, elles quittent l'index.",
+          "hint": "Les conversations de codeg sont aussi recherchées : leurs titres, ce que vous avez dit et les réponses finales des agents. Pas celles des sous-agents. Désactivé, les assistants n'y cherchent plus ; rien n'est supprimé.",
           "on": "Activé",
           "off": "Désactivé"
         },
@@ -11595,9 +11599,10 @@
           "hint": "Ce qui a été dit et fait avant est consultable : par vous (la recherche à côté du nom de l'assistant) et par les assistants. Leurs conversations et messages entre eux sont toujours recherchés.",
           "rebuild": "Reconstruire",
           "rebuilt": "Reconstruction de l'index…",
-          "reading": "Lecture des conversations : {done} sur {total} pour l'instant ({documents} entrées).",
-          "ready": "À jour : {total} conversations, {documents} entrées.",
-          "readyNoSessions": "{documents} entrées."
+          "reading": "Lecture des conversations : {done} sur {total} pour l'instant (et {documents} autres entrées).",
+          "ready": "À jour : {total} conversations et {documents} autres entrées.",
+          "readyNoSessions": "{documents} entrées.",
+          "contentsOff": "{documents} entrées. Pour les conversations, seuls les titres sont recherchés : la recherche dans leur contenu est désactivée dans Paramètres → Général."
         },
         "setByYou": "fixé par vous",
         "change": "Modifier",
@@ -13519,12 +13524,12 @@
     "history": {
       "open": "Rechercher dans l'historique",
       "title": "Machine à remonter le temps",
-      "description": "Recherchez ce qui a été dit et fait : les conversations des assistants, leurs messages, toutes les conversations et les tâches du tableau.",
+      "description": "Recherchez ce qui a été dit et fait : les conversations des assistants, leurs messages, les conversations de Codeg et les tâches du tableau.",
       "placeholder": "Pourquoi avons-nous changé X en Y…",
       "hint": "Chaque mot doit y figurer. Un ou deux caractères ne cherchent que dans les 90 derniers jours.",
       "none": "Rien trouvé.",
       "short": "Un ou deux caractères : seuls les 90 derniers jours ont été parcourus.",
-      "sessionsOff": "Toutes les conversations sont exclues (À propos de vous).",
+      "sessionsOff": "Le contenu des conversations est exclu (désactivé dans À propos de vous ou dans Paramètres → Général).",
       "tasksOff": "Les tâches du tableau sont exclues (À propos de vous).",
       "reading": "Lecture des conversations en cours ({done} sur {total}) : les plus anciennes peuvent ne pas encore apparaître.",
       "untitled": "Conversation n° {id}",
@@ -16267,6 +16272,65 @@
     "dontSend": "Ne pas l’envoyer",
     "changeKeyOf": "Changer la clé de {name}",
     "noKeyWorks": "{agent} n’a aucune clé qui fonctionne"
+  },
+  "ConversationSearch": {
+    "list": {
+      "scope": "Dossiers où rechercher",
+      "allFolders": "Tous les dossiers",
+      "owner": "Vous :",
+      "agent": "Agent :",
+      "prompt": "Consigne de la tâche :",
+      "places": "{count, plural, one {# occurrence} other {# occurrences}}",
+      "building": "Création de l’index du contenu : {done} / {total}. Les résultats peuvent être incomplets.",
+      "titlesOnly": "Seuls les titres ont été recherchés",
+      "more": "Il y en a d’autres. Essayez des mots plus précis.",
+      "failed": "La recherche a échoué. Réessayez dans un instant."
+    },
+    "jump": {
+      "gone": "Ce message n’est plus dans cette conversation.",
+      "failed": "Impossible de charger la conversation jusqu’à ce message.",
+      "retry": "Réessayer"
+    },
+    "phone": {
+      "title": "Rechercher des conversations",
+      "placeholder": "Titres et messages",
+      "clear": "Effacer",
+      "hint": "Cherche dans les titres, dans vos messages et dans les réponses des agents.",
+      "searching": "Recherche…",
+      "results": "Résultats de la recherche",
+      "none": "Aucune conversation trouvée",
+      "searchAll": "Rechercher dans toutes les conversations",
+      "failed": "La recherche a échoué",
+      "more": "D'autres conversations correspondent. Ajoutez un mot pour préciser.",
+      "building": "Création de l'index du contenu : {done} / {total}. Des résultats peuvent manquer.",
+      "titlesOnly": "Seuls les titres ont été parcourus, pas le contenu.",
+      "agent": "Agent",
+      "allAgents": "Tous les agents"
+    },
+    "settings": {
+      "title": "Rechercher dans le contenu des conversations",
+      "description": "Recherche aussi dans vos messages et les réponses des agents, pas seulement dans les titres. Si vous désactivez cette option, seuls les titres sont pris en compte et les assistants ne peuvent plus non plus chercher dans le contenu.",
+      "progress": "Index du contenu : {done} / {total}",
+      "loadFailed": "Échec du chargement : {message}",
+      "saveFailed": "Échec de l'enregistrement du réglage de recherche : {message}",
+      "confirm": {
+        "title": "Désactiver la recherche dans le contenu ?",
+        "description": "L'index du contenu créé jusqu'ici sera effacé. Le contenu des anciennes conversations dont la CLI a déjà supprimé la transcription d'origine ne pourra plus être retrouvé, même si vous réactivez la recherche.",
+        "turnOff": "Désactiver et effacer",
+        "cancel": "Annuler"
+      }
+    },
+    "find": {
+      "placeholder": "Rechercher dans la conversation",
+      "previous": "Précédent",
+      "next": "Suivant",
+      "close": "Fermer",
+      "position": "{current} / {total}",
+      "places": "{count, plural, one {# occurrence} other {# occurrences}}",
+      "none": "Introuvable",
+      "failed": "Échec de la recherche",
+      "retry": "Appuyez sur Entrée pour réessayer"
+    }
   },
   "AfterRestartSettings": {
     "title": "Continuer les conversations après un redémarrage",

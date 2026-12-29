@@ -7,11 +7,13 @@ import {
   useState,
   type ReactNode,
 } from "react"
+import { flushSync } from "react-dom"
 import {
   ChevronDown,
   ChevronsUp,
   CircleCheckBig,
   ListFilter,
+  Search,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -132,9 +134,10 @@ function RowsSkeleton() {
 export function ConversationsScreen() {
   const t = useTranslations("Mobile")
   const tSidebar = useTranslations("Folder.sidebar")
+  const tSearch = useTranslations("ConversationSearch.phone")
   // The moves alone, and the one thing of the place it marks (below): kept
   // behind another tab, it does not render again on every navigation.
-  const { push } = useMobileNavActions()
+  const { push, openSearch } = useMobileNavActions()
   const summary = useInboxStore((s) => s.summary)
   const failed = useInboxStore((s) => s.failed)
   const readThrough = useInboxStore((s) => s.readThrough)
@@ -445,20 +448,32 @@ export function ConversationsScreen() {
       <MobileTabHeader
         title={t("tabs.conversations")}
         actions={
-          <button
-            type="button"
-            aria-label={t("filter.title")}
-            onClick={() => setFilterOpen(true)}
-            className={MOBILE_HEADER_BUTTON}
-          >
-            <ListFilter className={MOBILE_ICON} aria-hidden />
-            {filtered ? (
-              <span
-                aria-hidden
-                className="absolute end-2.5 top-2.5 size-[0.4375rem] rounded-full bg-primary"
-              />
-            ) : null}
-          </button>
+          <>
+            <button
+              type="button"
+              aria-label={tSearch("title")}
+              // Its box is there, with the focus, before the tap is over:
+              // iOS brings up the keyboard only for a focus given within it.
+              onClick={() => flushSync(openSearch)}
+              className={MOBILE_HEADER_BUTTON}
+            >
+              <Search className={MOBILE_ICON} aria-hidden />
+            </button>
+            <button
+              type="button"
+              aria-label={t("filter.title")}
+              onClick={() => setFilterOpen(true)}
+              className={MOBILE_HEADER_BUTTON}
+            >
+              <ListFilter className={MOBILE_ICON} aria-hidden />
+              {filtered ? (
+                <span
+                  aria-hidden
+                  className="absolute end-2.5 top-2.5 size-[0.4375rem] rounded-full bg-primary"
+                />
+              ) : null}
+            </button>
+          </>
         }
       />
       <ScrollArea className="min-h-0 flex-1">

@@ -155,7 +155,7 @@ fn an_inner_boundary_follows_the_turn_holding_its_anchor() {
             "item:s0:move:3@-",
         ]
     );
-    let transcript = replay(&stitched);
+    let transcript = replay(stitched);
     let boundary = transcript
         .item(&ItemId::from("s0:move:1"))
         .expect("the boundary item");
@@ -203,7 +203,7 @@ fn a_fresh_segment_opens_with_its_boundary_and_keeps_its_turns_apart() {
             "done:s4:t1",
         ]
     );
-    let transcript = replay(&stitched);
+    let transcript = replay(stitched);
     let turns: Vec<&str> = transcript.turns().map(|t| t.turn_id.as_str()).collect();
     assert_eq!(turns, vec!["t0", "t1", "s4:t0", "s4:t1"]);
 }
@@ -260,7 +260,7 @@ fn a_message_said_again_in_the_next_segment_shows_there_only() {
             (segment("s0", None, Vec::new()), first),
             (segment("s1", Some(fresh), Vec::new()), second),
         ]);
-        replay(&stitched)
+        replay(stitched)
             .items()
             .filter(|item| item.status != ItemStatus::Retracted)
             .filter(|item| matches!(item.body, ItemBody::UserMessage { .. }))
@@ -623,7 +623,7 @@ fn tool_result(
 
 /// `turns` prompt-and-answer turns of `session`: `<session>u<n>` answered
 /// by `<session>a<n>`, from 1.
-fn plain_turns(session: &str, turns: usize) -> Vec<Value> {
+pub(crate) fn plain_turns(session: &str, turns: usize) -> Vec<Value> {
     (1..=turns)
         .flat_map(|n| {
             let second = (n * 10) as i64;
@@ -652,7 +652,7 @@ fn counted_turns(session: &str, turns: usize, output: u64) -> Vec<Value> {
 }
 
 /// A Claude config dir holding `session`'s transcript.
-fn write_session(config_dir: &Path, session: &str, records: &[Value]) {
+pub(crate) fn write_session(config_dir: &Path, session: &str, records: &[Value]) {
     let project = config_dir.join("projects").join("-Users-test-proj");
     std::fs::create_dir_all(&project).expect("project dir");
     let lines: Vec<String> = records.iter().map(Value::to_string).collect();
@@ -750,6 +750,31 @@ async fn record_move(db: &AppDatabase, conversation_id: i32, m: Move<'_>) {
     .insert(&db.conn)
     .await
     .expect("record the move");
+}
+
+/// A Claude conversation on session `external_id`, whose recorded store is
+/// `config_dir`: read from there, never from a real home.
+pub(crate) async fn conversation_in(
+    db: &AppDatabase,
+    config_dir: &Path,
+    external_id: &str,
+) -> i32 {
+    let (id, _) = moved_conversation(db, external_id, "claude_code@b").await;
+    record_move(
+        db,
+        id,
+        Move {
+            seq: 1,
+            method: "resume_in_group",
+            instances: ("claude_code", "claude_code@b"),
+            external_ids: (external_id, external_id),
+            stores: (config_dir, config_dir),
+            anchor: None,
+            status: MoveStatus::Committed,
+        },
+    )
+    .await;
+    id
 }
 
 fn item<'s>(items: &'s [Item], id: &str) -> &'s Item {
@@ -2036,7 +2061,7 @@ fn a_native_session_is_read_as_segment_s0() {
     )]);
     let events = read_session(AgentType::ClaudeCode, &env, "sub", instance("claude_code"))
         .expect("the session");
-    let snapshot = replay(&events).snapshot();
+    let snapshot = replay(events).snapshot();
     let ids: Vec<&str> = snapshot.items.iter().map(|item| item.id.as_str()).collect();
     assert_eq!(
         ids,
@@ -2069,6 +2094,179 @@ async fn a_native_session_of_another_kinds_instance_is_refused() {
     .await
     .expect_err("a Codex instance can't read a Claude session");
     assert!(matches!(refused.code, AppErrorCode::InvalidInput), "{refused:?}");
+}
+
+// ── What the search reads ───────────────────────────────────────────────
+
+/// `A:x → Fresh B:y`: every item of both segments under the view's id.
+#[tokio::test]
+async fn the_search_reads_the_items_the_view_shows() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let store_a = homes.path().join("a");
+    let store_b = homes.path().join("b");
+    write_session(&store_a, "x", &plain_turns("x", 3));
+    write_session(&store_b, "y", &plain_turns("y", 2));
+    let db = fresh_in_memory_db().await;
+    let (id, _) = moved_conversation(&db, "y", "claude_code@b").await;
+    record_move(
+        &db,
+        id,
+        Move {
+            seq: 1,
+            method: "fresh_with_handoff",
+            instances: ("claude_code", "claude_code@b"),
+            external_ids: ("x", "y"),
+            stores: (&store_a, &store_b),
+            anchor: None,
+            status: MoveStatus::Committed,
+        },
+    )
+    .await;
+    let data_dir = homes.path().join("data");
+    let items = |transcript: &Transcript| -> Vec<Item> { transcript.items().cloned().collect() };
+
+    let read = saved_transcript(&db, &data_dir, id).await.expect("the search's").transcript;
+    let view = conversation_transcript(&db, &data_dir, id).await.expect("the view's");
+    // Two items a turn, and the move between the segments.
+    assert_eq!(items(&read).len(), 11);
+    assert_eq!(items(&read), items(&view));
+}
+
+/// An agent's CLI deleted the session: nothing was said, and nothing failed.
+#[tokio::test]
+async fn a_session_that_is_gone_reads_as_empty() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let db = fresh_in_memory_db().await;
+    let id = conversation_in(&db, home.path(), "y").await;
+    let read = saved_transcript(&db, &home.path().join("data"), id)
+        .await
+        .expect("no error");
+    assert!(!read.in_part);
+    let messages = read
+        .transcript
+        .items()
+        .filter(|item| !matches!(item.body, ItemBody::SegmentBoundary { .. }))
+        .count();
+    assert_eq!(messages, 0);
+}
+
+/// A segment that can't be read now is told of, the last one too, and what the
+/// other says is there. So is a message that was sent again after it.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_search_hears_of_what_was_left_out_and_of_what_was_said_again() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let homes = tempfile::tempdir().expect("tempdir");
+    let stores = ["a", "b"].map(|name| homes.path().join(name));
+    let unanswered = prompt("x", "xu2", 20);
+    let mut again = prompt("y", "yu0", 30);
+    again["message"] = unanswered["message"].clone();
+    let mut first = plain_turns("x", 1);
+    first.push(unanswered);
+    write_session(&stores[0], "x", &first);
+    let mut second = vec![again];
+    second.push(reply("y", "ya0", 31, json!([{"type": "text", "text": "answer 2"}])));
+    write_session(&stores[1], "y", &second);
+    let db = fresh_in_memory_db().await;
+    let (id, _) = moved_conversation(&db, "y", "claude_code@b").await;
+    record_move(
+        &db,
+        id,
+        Move {
+            seq: 1,
+            method: "fresh_with_handoff",
+            instances: ("claude_code", "claude_code@b"),
+            external_ids: ("x", "y"),
+            stores: (&stores[0], &stores[1]),
+            anchor: None,
+            status: MoveStatus::Committed,
+        },
+    )
+    .await;
+    let data_dir = homes.path().join("data");
+    let read = || saved_transcript(&db, &data_dir, id);
+
+    let whole = read().await.expect("both");
+    assert!(!whole.in_part);
+    let taken_back: Vec<&str> = whole.taken_back.iter().map(ItemId::as_str).collect();
+    assert_eq!(taken_back, ["s0:claude:x:u:xu2"]);
+
+    for (store, session, left) in [(&stores[0], "x", 2), (&stores[1], "y", 3)] {
+        let file = store
+            .join("projects")
+            .join("-Users-test-proj")
+            .join(format!("{session}.jsonl"));
+        let mode = |mode| {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+        mode(0o000);
+        if std::fs::read(&file).is_ok() {
+            // Root reads it all the same.
+            return;
+        }
+        let part = read().await.expect("the other");
+        mode(0o644);
+        assert!(part.in_part, "{session}");
+        let said = part.transcript.items().filter(|item| {
+            let body = &item.body;
+            matches!(body, ItemBody::UserMessage { .. } | ItemBody::AssistantText { .. })
+        });
+        assert_eq!(said.count(), left, "{session}");
+    }
+}
+
+/// The view takes the session that ran in the folder when the conversation
+/// began for the row's own. That may be another conversation's.
+#[tokio::test]
+async fn the_search_does_not_guess_a_session() {
+    let folder = "/tmp/codeg-search-guess";
+    let home = tempfile::tempdir().expect("tempdir");
+    let chats = home.path().join(".gemini").join("tmp").join("guess").join("chats");
+    std::fs::create_dir_all(&chats).expect("chats dir");
+    std::fs::write(chats.with_file_name(".project_root"), folder).expect("project root");
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let session = json!({
+        "sessionId": "found-by-time",
+        "projectHash": "abc",
+        "startTime": now,
+        "lastUpdated": now,
+        "messages": [
+            {"id": "u1", "timestamp": now, "type": "user", "content": [{"text": "hello"}]},
+            {"id": "a1", "timestamp": now, "type": "gemini", "content": "hi",
+             "model": "gemini-3.1-pro-preview"},
+        ],
+    });
+    std::fs::write(chats.join("session-guess.json"), session.to_string()).expect("the chat");
+
+    let db = fresh_in_memory_db().await;
+    let folder_id = seed_folder(&db, folder).await;
+    let row = conversation_service::create(&db.conn, folder_id, AgentType::Gemini, None, None)
+        .await
+        .expect("create conversation");
+    let (summary, _) = conversation_service::get_with_moves(&db.conn, row.id)
+        .await
+        .expect("the row");
+    let fallback = SessionFallback::for_summary(&db.conn, &summary).await;
+    let home = home.path().to_str().expect("a UTF-8 temp dir");
+    let reads = || {
+        vec![SegmentRead {
+            segment: Segment {
+                kind: AgentType::Gemini,
+                external_id: Some("the-rows-own".to_owned()),
+                ..segment("s0", None, Vec::new())
+            },
+            env: Some(AgentEnv::with_overrides(&[("GEMINI_CLI_HOME", home)])),
+            current: true,
+        }]
+    };
+
+    let view = read_segments(reads(), Some(&fallback)).expect("the view's");
+    assert_eq!(view.resolved_external_id.as_deref(), Some("found-by-time"));
+    assert!(!view.segments[0].1.is_empty());
+    let search = read_segments(reads(), None).expect("the search's");
+    assert_eq!(search.resolved_external_id, None);
+    assert!(search.segments[0].1.is_empty());
 }
 
 #[test]

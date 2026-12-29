@@ -325,7 +325,8 @@ impl ConnectionManager {
 
     /// Write `session_id`, which `conn_id` starts, to `conversation_id`, unless
     /// it isn't for whoever hears of it to write: the row holds the session of
-    /// the agent it names; one that an account move opened afresh is the move's
+    /// the agent it names, and not one a rewind has since put another in the
+    /// place of; one that an account move opened afresh is the move's
     /// to write, once it commits, and a fork's that may not be kept, the fork's.
     /// Whether it was written, and the row that keeps the session from before
     /// ([`conversation_service::bind_external_id`]).
@@ -342,7 +343,10 @@ impl ConnectionManager {
             Some(state) => state.read().await.fork_writes_session,
             None => self.gave_up_fork(conn_id, session_id),
         };
-        if forking || session_host::moves_write(conn_id, session_id) {
+        // Heard of late: the conversation has gone on in another session.
+        let left = session_host::rewound_sessions(conn_id);
+        let left = left.iter().any(|session| session == session_id);
+        if forking || left || session_host::moves_write(conn_id, session_id) {
             return Ok((false, None));
         }
         let (standing, _held) = self
@@ -351,7 +355,7 @@ impl ConnectionManager {
         if standing != Standing::Current {
             return Ok((false, None));
         }
-        let continues = crate::acp::continued_session_ids(kind, session_id);
+        let continues = crate::acp::continued_session_ids(conn_id, kind, session_id);
         let preserved =
             conversation_service::bind_external_id(db, conversation_id, session_id, &continues)
                 .await?;

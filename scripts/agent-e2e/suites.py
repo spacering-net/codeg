@@ -1450,4 +1450,121 @@ def one_shot(r):
     only(r, mark, r.second, "by the source it was asked of")
 
 
-SUITES = {"basics": basics, "accounts": accounts, "sources": sources, "trouble": trouble}
+# --- search: what conversations say is found -------------------------------
+
+
+def search(r):
+    """Found as the conversation goes on and after a restart, not once it was
+    rewound, and still when the agent's own record of it is gone."""
+    r.setup()
+    conv = r.new()
+    c, _ = r.connect(conv)
+    # The first message is the title as well.
+    r.turn(c, conv, "SAY quokka one", "a first turn")
+    r.turn(c, conv, "SAY wombat two", "a second one")
+    r.turn(c, conv, "RUN printf 'plat%s' ypus", "a command runs", answering=True)
+    n = len(r.snap(c)["turns"])
+    r.turn(c, conv, "SAY numbat three", "and a last one")
+
+    t = time.time()
+    hit = found(r, "numbat", conv)
+    r.check(hit, f"what was said is found ({time.time() - t:.1f}s after)", hit)
+    hit = found(r, "wombat", conv)
+    r.check(hit and hit["matches"] == 2, "in the message and in the reply", hit)
+    r.check(hit and hit["best"]["role"] == "owner", "the message ahead of the reply", hit)
+    r.check(found(r, '"ran it"', conv), "a reply after a command is found")
+    r.check(not hits(r, "platypus"), "what the command printed is not", hits(r, "platypus"))
+    r.check(located(r, conv, hit, c, "wombat"), "a match is found again on the connection")
+
+    if r.snap(c)["session"]["capabilities"]["rewind"] != "none":
+        edited = next(i for i in r.items(c, "user_message") if "numbat" in json.dumps(i))
+        target = {"itemId": item_id(edited), "text": "SAY numbat three"}
+        r.prompt(c, conv, "SAY bilby four", rewind=target)
+        r.check(not hits(r, "numbat"), "what was rewound is not found any more", hits(r, "numbat"))
+        end = r.settled(c, n + 1)
+        r.check(end and end["stop_reason"] == "end_turn", "the edited message is answered", end)
+        r.check(found(r, "bilby", conv), "and found")
+        r.check(not hits(r, "numbat"), "what was rewound stays away", hits(r, "numbat"))
+        kept = found(r, "wombat", conv)
+        r.check(kept and kept["matches"] == 2, "what was said before it stays, once", kept)
+        rows = [row["id"] for row in r.must("list_all_conversations", {})]
+        r.check(rows == [conv], "it is one conversation still", rows)
+
+    r.must("acp_disconnect", {"connectionId": c})
+    hit = found(r, "wombat", conv)
+    r.check(located(r, conv, hit, None, "wombat"), "a match is found again in the history")
+
+    r.must("conversation_search_set_enabled", {"enabled": False})
+    r.check(not hits(r, "wombat"), "turned off, nothing that was said is found", hits(r, "wombat"))
+    # An agent may have named the conversation itself.
+    by_title = hits(r, r.row(conv)["title"])
+    r.check(len(by_title) == 1 and not by_title[0]["best"], "a title is", by_title)
+    r.must("conversation_search_set_enabled", {"enabled": True})
+    r.check(found(r, "wombat", conv), "turned on again, it is read again")
+
+    r.server.send_signal(signal.SIGTERM)
+    r.server.wait(30)
+    records = [r.home / folder for folder in RECORDS[r.agent]]
+    there = [folder for folder in records if folder.exists()]
+    r.check(there, "the agent has a record of its own", records)
+    for folder in there:
+        shutil.rmtree(folder)
+    r.start_server()
+    hit = found(r, "wombat", conv)
+    r.check(hit, "with that gone, it is still found")
+    gone = r.must("conversation_search_locate", located_by(conv, hit, None))
+    r.check(gone is None, "but not in the conversation", gone)
+    # It is read again now, and nothing is there to read.
+    r.check(not all_read(r), "and it is due to be read again", all_read(r))
+    r.restart()
+    r.check(until(lambda: all_read(r), 20), "which it is after a restart")
+    kept = found(r, "wombat", conv)
+    r.check(kept and kept["matches"] == 2, "and stays found", kept)
+
+
+# Where each agent keeps its conversations, in its home.
+RECORDS = {
+    "claude_code": [".claude/projects"],
+    "codex": [".codex/sessions"],
+    "pi": [".pi/agent/sessions"],
+    "open_code": [".local/share/opencode"],
+    "zcode": [".zcode/cli/db"],
+}
+
+
+def all_read(r):
+    status = r.must("conversation_search_status", {})
+    return status["done"] == status["total"]
+
+
+def hits(r, words):
+    return r.must("conversation_search", {"query": {"query": words}})["hits"]
+
+
+def found(r, words, conv, secs=15):
+    """The search's row for the conversation, once what it says matches."""
+
+    def there():
+        return next((h for h in hits(r, words) if h["conversation"]["id"] == conv and h["best"]), None)
+
+    return until(there, secs)
+
+
+def located_by(conv, hit, c):
+    return {"conversationId": conv, "matchId": hit["best"]["match_id"], "connectionId": c}
+
+
+def located(r, conv, hit, c, word):
+    """Whether the match is an item with `word`, of the transcript shown."""
+    place = r.must("conversation_search_locate", located_by(conv, hit, c))
+    if not place:
+        return False
+    if c:
+        shown = r.snap(c)
+    else:
+        shown = r.must("conversation_history_transcript", {"conversationId": conv})
+    item = next((i for i in shown["items"] if (i.get("item_id") or i.get("id")) == place["item_id"]), None)
+    return item is not None and word in json.dumps(item)
+
+
+SUITES = {"basics": basics, "accounts": accounts, "sources": sources, "search": search, "trouble": trouble}

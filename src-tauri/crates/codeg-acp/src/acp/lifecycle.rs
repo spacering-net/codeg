@@ -412,7 +412,8 @@ pub async fn handle_event(
                 // Guarded bind: the row may already be bound to a DIFFERENT
                 // session. That is legitimate for a fork (which has already
                 // inserted the sibling holding the outgoing id, so this is a
-                // plain re-point) and for a custom agent continuing its
+                // plain re-point), for a rewind that put a new session in the
+                // place of the old one, and for a custom agent continuing its
                 // conversation under a new session (`continues`), and
                 // destructive otherwise — a session re-minted under a live
                 // binding would otherwise overwrite the id the row's whole

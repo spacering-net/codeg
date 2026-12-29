@@ -55,7 +55,7 @@ use crate::parsers::{
     add_unplaced_usage_to_total, add_usage_to_turn_current_at, compute_session_stats,
     folder_name_from_path, infer_context_window_max_tokens, is_safe_subagent_id,
     merge_context_window_stats, message_turn_count, structurize_read_tool_output, sum_usage,
-    title_from_user_text, truncate_str,
+    title_from_user_text, truncate_str, ParseError,
 };
 
 /// What the prompt id of a sub-agent's session starts with.
@@ -177,13 +177,14 @@ impl HostSession {
     /// The conversation, and how its prompts ended, as `GrokParser::build_detail`
     /// gives them for a 1.x session. `legacy` is what that gave for the session
     /// this one continues, if it does: its turns come first, in place of the
-    /// copy kept here.
+    /// copy kept here. A turn that is there and can't be read is an error, as
+    /// Cursor's is: the turns go by their numbers.
     pub(super) fn detail(
         mut self,
         home: &Path,
         id: &str,
         legacy: Option<(ConversationDetail, GrokPrompts)>,
-    ) -> (ConversationDetail, GrokPrompts) {
+    ) -> Result<(ConversationDetail, GrokPrompts), ParseError> {
         let mut summary = self.summary(id);
         let legacy = legacy.filter(|(detail, _)| !detail.turns.is_empty());
         let (mut turns, mut prompts) = match legacy {
@@ -290,7 +291,8 @@ impl HostSession {
             session_stats,
             transcript_watermark: None,
         };
-        (detail, prompts)
+        self.store.all_read()?;
+        Ok((detail, prompts))
     }
 
     /// The turns, their tool calls named and filled in as the live session
@@ -910,6 +912,36 @@ mod tests {
             }
         }
         (name, input, output, stats)
+    }
+
+    /// Its turns go by their numbers: one left out would give the ones after it
+    /// the ids of others.
+    #[test]
+    fn a_session_is_not_read_without_a_turn_it_has() {
+        let home = tempfile::tempdir().unwrap();
+        let mut session = Fixture::new(home.path(), "s1");
+        for text in ["first", "second"] {
+            session.turn(&[(1, S(text)), (25, N(T0))], &[says("done")], &[]);
+        }
+        session.save();
+        let parser = parser(home.path());
+        assert_eq!(parser.get_conversation("s1").unwrap().turns.len(), 4);
+
+        // The first turn fails to read (`abs` of the smallest integer
+        // overflows).
+        session
+            .db
+            .execute_batch(&format!(
+                "ALTER TABLE cursorDiskKV RENAME TO kept;
+                 CREATE VIEW cursorDiskKV AS SELECT key,
+                     CASE WHEN key = 'agentKv:blob:{:02x}'
+                     THEN abs(-9223372036854775807 - length(key) / length(key))
+                     ELSE value END AS value FROM kept;",
+                session.turns[0][0]
+            ))
+            .unwrap();
+        let read = parser.get_conversation("s1").map(|_| ());
+        assert!(matches!(read, Err(ParseError::Db(_))), "{read:?}");
     }
 
     #[test]

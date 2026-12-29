@@ -1188,9 +1188,9 @@ pub struct Prefs {
     /// only).
     #[serde(default, deserialize_with = "lenient")]
     pub dock_badge: OnOff,
-    /// The time machine searches every conversation in codeg, not only the
-    /// assistants' timelines and messages (8.2, 13.5 About you). Off, the
-    /// conversations leave the index.
+    /// The time machine searches the conversations in codeg (not those of
+    /// sub-agents), not only the assistants' timelines and messages (8.2,
+    /// 13.5 About you).
     #[serde(default, deserialize_with = "lenient")]
     pub history_sessions: OnOff,
     /// The time machine searches the board's tasks.
@@ -1893,7 +1893,7 @@ pub const PREFS: &[PrefSpec] = &[
     PrefSpec {
         key: "history_sessions",
         kind: PrefKind::Choice(&["on", "off"]),
-        label: "history_search looking through every conversation in codeg",
+        label: "history_search looking through the conversations in codeg",
     },
     PrefSpec {
         key: "history_tasks",

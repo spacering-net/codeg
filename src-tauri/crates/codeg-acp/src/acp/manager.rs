@@ -3549,7 +3549,8 @@ impl ConnectionManager {
                         // nothing to do with the row's history.
                         // `bind_external_id` splits that history onto its own row
                         // instead of overwriting it.
-                        let continues = crate::acp::continued_session_ids(agent_type, &eid);
+                        let continues =
+                            crate::acp::continued_session_ids(&task_conn_id, agent_type, &eid);
                         match conversation_service::bind_external_id(
                             &db_conn,
                             linked_conversation_id,
@@ -4386,8 +4387,9 @@ impl ConnectionManager {
     /// The message is named by its item id and checked by its text against the
     /// connection's transcript. An ACP agent is asked with an id of its own,
     /// read off a fresh parse of its history.
-    /// Protocol only: the transcript is the agent's, and the conversation row
-    /// does not change (it still names the same session). The hold named
+    /// Protocol only: the transcript is the agent's, and so is the session. An
+    /// agent that puts another in its place (Pi) reports that one, and it is
+    /// bound to the same conversation (`SessionHost::rewinding`). The hold named
     /// `hold_token` is set before the rewind goes out and stays only when it
     /// cut the session; the edited prompt's admission releases it.
     #[allow(clippy::too_many_arguments)]
@@ -4435,6 +4437,7 @@ impl ConnectionManager {
             return Err(AcpError::RewindRefused(reason.to_string()));
         }
         let item_cursor = shell.rewind_cursor(&item_id, &target.text)?;
+        let shown = crate::conversation_search::Shown::of(&shell);
         let cursor_id = if hosted.is_some() {
             Some(item_cursor)
         } else {
@@ -4467,6 +4470,7 @@ impl ConnectionManager {
             .map_err(|_| AcpError::ProcessExited)?;
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         let rewinds = cursor_id.is_some();
+        let mut session_id = None;
         {
             let mut s = state_arc.write().await;
             // The edit's stop boundary (plan §7.1, §7.3): stopped since its
@@ -4479,6 +4483,7 @@ impl ConnectionManager {
             }
             s.rewind_hold = Some(crate::acp::rewind::RewindHold::new(hold_token.to_string()));
             if let Some(cursor_id) = cursor_id {
+                session_id = hosted.as_ref().and_then(|hosted| hosted.rewinding());
                 permit.send(ConnectionCommand::Rewind {
                     cursor_id,
                     restore_files: target.restore_files,
@@ -4499,11 +4504,30 @@ impl ConnectionManager {
                 reason: None,
             })
         };
+        let goes_on_in = hosted.as_ref().and_then(|hosted| hosted.rewound(session_id));
         if matches!(outcome, Ok(ref o) if o.rewound) {
             // An ACP agent's session was cut: so is its transcript.
             let mirror = state_arc.read().await.mirror.clone();
             if let Some(mirror) = mirror {
                 mirror.truncate(item_id);
+            }
+            if let Some(conversation_id) = conversation_id {
+                if let Some(session_id) = goes_on_in {
+                    // Before its text goes: whoever reads the conversation in
+                    // between, another process too, would read what the old
+                    // session still says.
+                    let kind = instance.kind();
+                    let bound = self
+                        .bind_session(&db.conn, conversation_id, conn_id, kind, &session_id)
+                        .await;
+                    if let Err(error) = bound {
+                        tracing::warn!(target: "codeg_lib::acp::manager",
+                            conversation_id,
+                            "the session a rewind opened isn't its conversation's yet: {error}"
+                        );
+                    }
+                }
+                shown.forget_what_went(&shell, db, conversation_id).await;
             }
         } else {
             state_arc.write().await.rewind_hold = None;
@@ -5477,6 +5501,13 @@ impl ConnectionManager {
                     // without them the user's tagging would appear to have
                     // fallen off the conversation they forked FROM.
                     crate::db::service::conversation_tag_service::copy_conversation_tags(
+                        txn,
+                        conversation_id,
+                        inserted.id,
+                    )
+                    .await?;
+                    // Its text is found where its history now is.
+                    crate::db::service::conversation_search_service::move_text(
                         txn,
                         conversation_id,
                         inserted.id,

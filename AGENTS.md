@@ -102,6 +102,7 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 - **`driver/`、`drivers/`** — 智能体连接的公共运行时，以及 Claude Code、Codex、Pi、OpenCode、ZCode 的原生驱动（见下文「智能体连接」）
 - **`acp/`** — 走 Agent Client Protocol 的其他智能体（含自定义智能体），以及所有智能体共用的连接管理（`acp/manager.rs`）、委派、会话状态
 - **`db/`** — SeaORM + SQLite（entities 与 migration 在 `crates/codeg-db-schema`）
+- **会话搜索**（⌘K、⌘F、手机搜索页、助手的历史搜索）— 正文存在 `conversation_search_doc`，所有写入只在 `codeg-core` 的 `conversation_search_service.rs`；读会话和定位在 `codeg-acp/src/conversation_search/`。CLI 会清理自己的会话文件，**这份正文可能是唯一副本**：不能先清空再重建，拿不准就留着。取正文的规则变了就升 `READER_VERSION`；把底层会话交给另一行会话时要调 `move_text`；取法与界面折叠后看得见的一致，两边共用 `codeg-protocol/tests/fixtures/conversation-search` 的样例
 
 ### 智能体连接（`crates/codeg-acp/src/`）
 

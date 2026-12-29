@@ -83,6 +83,7 @@ mod m20261227_000001_conversation_background_work;
 mod m20261229_000001_agent_switch;
 mod m20261229_000002_turn_failed;
 mod m20261229_000003_sent_prompt;
+mod m20261230_000001_conversation_search;
 
 /// What some migrations froze of the app's code as it was when they were
 /// written, so what they convert never changes with it. Public so the root
@@ -182,6 +183,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261229_000001_agent_switch::Migration),
             Box::new(m20261229_000002_turn_failed::Migration),
             Box::new(m20261229_000003_sent_prompt::Migration),
+            Box::new(m20261230_000001_conversation_search::Migration),
         ]
     }
 }
@@ -306,6 +308,7 @@ mod tests {
             "m20261229_000001_agent_switch",
             "m20261229_000002_turn_failed",
             "m20261229_000003_sent_prompt",
+            "m20261230_000001_conversation_search",
         ];
         assert_eq!(names, released);
     }

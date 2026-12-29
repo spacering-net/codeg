@@ -204,6 +204,8 @@ interface CanvasConversationSurfaceProps {
    *  in that drawer too (`MessageListView.checksOpenInDrawer`). A canvas card
    *  has no drawer beside it and opens a tab. */
   checksOpenInDrawer?: boolean
+  /** See `MessageListView.takesJumps`. */
+  takesJumps?: boolean
   /** Focus/priority hint for the connection lifecycle and the transcript. */
   isActive?: boolean
   className?: string
@@ -264,6 +266,7 @@ export function CanvasConversationSurface({
   onSaveSelectionAsNote,
   folderPickerOverride,
   checksOpenInDrawer = false,
+  takesJumps = false,
   isActive = true,
   className,
 }: CanvasConversationSurfaceProps) {
@@ -1545,6 +1548,7 @@ export function CanvasConversationSurface({
               hideEmptyState={isDraft}
               onSaveNoteSelection={onSaveSelectionAsNote}
               checksOpenInDrawer={checksOpenInDrawer}
+              takesJumps={takesJumps}
               liveRuns={liveRuns}
               stopped={stopped}
               continueCutOff={continueCutOff}

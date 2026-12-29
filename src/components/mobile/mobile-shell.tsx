@@ -54,6 +54,7 @@ import {
 } from "./mobile-navigator"
 import { MOBILE_TAB_BAR_INSET, MobileTabBar } from "./mobile-tab-bar"
 import { MobileTabRail } from "./mobile-tab-rail"
+import { MobileSearchScreen } from "./search/mobile-search-screen"
 import { sourceSub } from "./settings/agents/agent-levels"
 import { MobileSettingsScreen } from "./settings/mobile-settings-screen"
 import { MobileSettingsSectionScreen } from "./settings/mobile-settings-section-screen"
@@ -76,6 +77,9 @@ import { MobileWorkbenchScreen } from "./workbench/mobile-workbench-screen"
  * assistant, the page — with the bar at the list's foot, or the tabs on a
  * rail along the start edge. The tasks have no list: their page takes the
  * width, its settings over it.
+ *
+ * The search takes the place of the conversations' list, tab bar and all, on
+ * a phone and in the list's column alike.
  *
  * On a phone whose status bar runs down one side (`useSideStrip`), the tabs
  * stand in that strip instead, in every layout and over a pushed screen too:
@@ -188,6 +192,11 @@ function MobileShellLayout() {
     () => new Set([shownTab])
   )
   if (!visited.has(shownTab)) setVisited(new Set(visited).add(shownTab))
+  // Mounted for as long as the address has it, under what is opened from it:
+  // its words, its results and where they were scrolled to are there on the
+  // way back.
+  const searchOpen = nav.location.search === true
+  const searchShown = searchOpen && shownTab === "conversations"
   const onConversation = view?.v === "conv" || view?.v === "new"
   const onExtension = view?.v === "page" && view.route === "extension"
   // A file opened from the screen on top covers it — a conversation under
@@ -310,11 +319,22 @@ function MobileShellLayout() {
           }
         >
           {MOBILE_TABS.filter((root) => visited.has(root)).map((root) => (
-            <Layer key={root} shown={rootsShown && root === shownTab}>
+            <Layer
+              key={root}
+              shown={rootsShown && root === shownTab && !searchShown}
+            >
               <MobileTabRoot tab={root} />
             </Layer>
           ))}
-          {tabsOverList && rootsShown ? (
+          {searchOpen ? (
+            <Layer
+              shown={rootsShown && searchShown}
+              className="pb-[max(var(--safe-bottom),var(--kb-inset,0px))]"
+            >
+              <MobileSearchScreen />
+            </Layer>
+          ) : null}
+          {tabsOverList && rootsShown && !searchShown ? (
             <MobileTabBar
               active={shownTab}
               onSelect={nav.switchTab}

@@ -628,6 +628,10 @@
       "cycle_assistant": {
         "title": "Alternar assistentes",
         "description": "Na página de assistentes: alternar entre os assistentes abertos mais recentemente"
+      },
+      "find_in_conversation": {
+        "title": "Localizar na conversa",
+        "description": "Procura nas mensagens da conversa atual e passa de uma a outra"
       }
     }
   },
@@ -5756,7 +5760,7 @@
       "restore": "Restauração"
     },
     "export": {
-      "description": "Empacota os dados do codeg desta máquina — banco de dados e arquivos enviados — em um único arquivo.",
+      "description": "Empacota os dados do codeg desta máquina — banco de dados e arquivos enviados — em um único arquivo. O banco de dados inclui o texto das mensagens guardado para a busca.",
       "includeExternal": "Incluir o conteúdo das conversas",
       "includeExternalHint": "Também arquiva as transcrições das CLIs (Claude, Codex, Gemini, …). Conexões com pasta separada não são incluídas. Aumenta o tamanho.",
       "passphrase": "Senha (opcional)",
@@ -11491,7 +11495,7 @@
         },
         "history_sessions": {
           "title": "Pesquisar em todas as conversas",
-          "hint": "Cada conversa no codeg também é pesquisada: o que você pediu e a última resposta de cada turno. Desligado, elas saem do índice.",
+          "hint": "As conversas no codeg também são pesquisadas: os títulos, o que você disse e as respostas finais dos agentes. Não as dos subagentes. Desligado, os assistentes não pesquisam nelas; nada é apagado.",
           "on": "Ligado",
           "off": "Desligado"
         },
@@ -11595,9 +11599,10 @@
           "hint": "O que foi dito e feito antes pode ser pesquisado: por você (a busca ao lado do nome do assistente) e pelos próprios assistentes. As conversas deles e as mensagens entre eles são sempre pesquisadas.",
           "rebuild": "Reconstruir",
           "rebuilt": "Reconstruindo o índice…",
-          "reading": "Lendo conversas: {done} de {total} até agora ({documents} entradas).",
-          "ready": "Atualizado: {total} conversas, {documents} entradas.",
-          "readyNoSessions": "{documents} entradas."
+          "reading": "Lendo conversas: {done} de {total} até agora (e {documents} outras entradas).",
+          "ready": "Atualizado: {total} conversas e {documents} outras entradas.",
+          "readyNoSessions": "{documents} entradas.",
+          "contentsOff": "{documents} entradas. Das conversas, só os títulos são pesquisados: a busca no conteúdo está desativada em Configurações → Geral."
         },
         "setByYou": "definido por você",
         "change": "Alterar",
@@ -13519,12 +13524,12 @@
     "history": {
       "open": "Pesquisar histórico",
       "title": "Máquina do tempo",
-      "description": "Pesquise o que foi dito e feito: as conversas dos assistentes, as mensagens entre eles, todas as conversas e as tarefas do quadro.",
+      "description": "Pesquise o que foi dito e feito: as conversas dos assistentes, as mensagens entre eles, as conversas do Codeg e as tarefas do quadro.",
       "placeholder": "Por que mudamos X para Y…",
       "hint": "Todas as palavras devem aparecer. Um ou dois caracteres pesquisam só os últimos 90 dias.",
       "none": "Nada encontrado.",
       "short": "Um ou dois caracteres: só os últimos 90 dias foram pesquisados.",
-      "sessionsOff": "Todas as conversas ficam de fora (Sobre você).",
+      "sessionsOff": "O conteúdo das conversas fica de fora (desligado em Sobre você ou em Configurações → Geral).",
       "tasksOff": "As tarefas do quadro ficam de fora (Sobre você).",
       "reading": "Ainda lendo conversas ({done} de {total}): as mais antigas podem não aparecer ainda.",
       "untitled": "Conversa #{id}",
@@ -16267,6 +16272,65 @@
     "dontSend": "Não enviar",
     "changeKeyOf": "Trocar a chave de {name}",
     "noKeyWorks": "{agent} não tem nenhuma chave que funcione"
+  },
+  "ConversationSearch": {
+    "list": {
+      "scope": "Pastas em que buscar",
+      "allFolders": "Todas as pastas",
+      "owner": "Você:",
+      "agent": "Agente:",
+      "prompt": "Instruções da tarefa:",
+      "places": "{count, plural, one {# ocorrência} other {# ocorrências}}",
+      "building": "Criando o índice de conteúdo: {done} / {total}. Os resultados podem estar incompletos.",
+      "titlesOnly": "A busca foi feita apenas nos títulos",
+      "more": "Há mais resultados. Tente palavras mais específicas.",
+      "failed": "Não foi possível buscar. Tente de novo daqui a pouco."
+    },
+    "jump": {
+      "gone": "Essa mensagem não está mais nesta conversa.",
+      "failed": "Não foi possível carregar a conversa até essa mensagem.",
+      "retry": "Tentar novamente"
+    },
+    "phone": {
+      "title": "Buscar conversas",
+      "placeholder": "Buscar títulos e mensagens",
+      "clear": "Limpar",
+      "hint": "Busca nos títulos, no que você escreveu e nas respostas dos agentes.",
+      "searching": "Buscando…",
+      "results": "Resultados da busca",
+      "none": "Nenhuma conversa encontrada",
+      "searchAll": "Buscar em todas as conversas",
+      "failed": "Não foi possível buscar",
+      "more": "Há mais conversas que correspondem. Adicione uma palavra para refinar.",
+      "building": "Criando o índice do conteúdo: {done} / {total}. Podem faltar resultados.",
+      "titlesOnly": "A busca viu só os títulos, não o conteúdo.",
+      "agent": "Agente",
+      "allAgents": "Todos os agentes"
+    },
+    "settings": {
+      "title": "Buscar no conteúdo das conversas",
+      "description": "Além dos títulos, busca nas suas mensagens e nas respostas dos agentes. Se desativar, a busca vê só os títulos, e os assistentes também não podem buscar no conteúdo.",
+      "progress": "Índice do conteúdo: {done} / {total}",
+      "loadFailed": "Falha ao carregar: {message}",
+      "saveFailed": "Falha ao salvar a configuração de busca: {message}",
+      "confirm": {
+        "title": "Desativar a busca no conteúdo?",
+        "description": "O índice do conteúdo criado até agora será apagado. O conteúdo de conversas antigas cuja transcrição original a CLI já removeu não poderá mais ser encontrado, mesmo que você reative a busca.",
+        "turnOff": "Desativar e apagar",
+        "cancel": "Cancelar"
+      }
+    },
+    "find": {
+      "placeholder": "Localizar na conversa",
+      "previous": "Anterior",
+      "next": "Próxima",
+      "close": "Fechar",
+      "position": "{current} / {total}",
+      "places": "{count, plural, one {# ocorrência} other {# ocorrências}}",
+      "none": "Não encontrado",
+      "failed": "Falha na busca",
+      "retry": "Pressione Enter para tentar de novo"
+    }
   },
   "AfterRestartSettings": {
     "title": "Continuar as conversas após uma reinicialização",

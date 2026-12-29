@@ -3,6 +3,7 @@ pub use codeg_acp::commands::agent_auth;
 pub use codeg_acp::commands::agent_readiness;
 pub use codeg_acp::commands::agent_trust;
 pub use codeg_acp::commands::conversation_source;
+pub use codeg_acp::commands::conversation_search;
 #[cfg(feature = "tauri-runtime")]
 pub use codeg_acp::commands::conversation_stop;
 pub use codeg_acp::commands::history_transcript;

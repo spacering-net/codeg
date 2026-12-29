@@ -501,6 +501,14 @@ impl Transcript {
             .filter(|summary| summary.is_running())
     }
 
+    /// Where the turn item `id` counts with stands, counted from the first as
+    /// [`OlderCursor::before`] counts: a window shows the item once its
+    /// `older` names no more turns than this.
+    pub fn turn_index_of(&self, id: &ItemId) -> Option<u32> {
+        let pos = *self.index.get(id)?;
+        u32::try_from(self.membership(&self.items[pos])).ok()
+    }
+
     pub fn session(&self) -> &SessionView {
         &self.session
     }

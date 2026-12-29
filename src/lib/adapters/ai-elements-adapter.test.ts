@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
 import {
@@ -11,6 +13,7 @@ import {
   mergeAdjacentBackgroundTaskGroups,
   mergeAdjacentDelegationStatusGroups,
   mergeRunParts,
+  splitTrailingAnswerParts,
   type AdaptContext,
   type AdaptedContentPart,
   type AdaptedMessage,
@@ -20,6 +23,7 @@ import {
 import { adaptLegacyTurn, viewOfLegacyTurns } from "./__fixtures__/legacy-turn"
 import {
   TOOL_CANONICALS,
+  parseItem,
   type Item,
   type ItemStatus,
   type ToolCanonical,
@@ -2844,5 +2848,45 @@ describe("parity with the MessageTurn fixtures", () => {
     expect(
       adaptLegacyTurn(turn, MOCKUP_ADAPTER_TEXT).content.map((p) => p.type)
     ).toEqual(legacyPartKinds(turn))
+  })
+})
+
+// What the search keeps of a conversation is what stays in sight once a
+// finished turn folds; the Rust test
+// (`conversation_search/messages.rs`) holds the other side to these.
+describe("what stays in sight is what the search keeps", () => {
+  const cases: {
+    name: string
+    items: unknown[]
+    kept: { from_user: boolean; body: string }[]
+  }[] = JSON.parse(
+    readFileSync(
+      join(
+        process.cwd(),
+        "src-tauri/crates/codeg-protocol/tests/fixtures/conversation-search",
+        "visible-answer.json"
+      ),
+      "utf8"
+    )
+  )
+
+  it.each(cases)("$name", ({ items, kept }) => {
+    const parsed = items.map((item) => parseItem(item))
+    expect(parsed).not.toContain(null)
+    const inSight = adaptTimelineTurn(view(parsed as Item[]), CTX)
+      .map((message) => {
+        const fromUser = message.role === "user"
+        const parts = fromUser
+          ? message.content
+          : splitTrailingAnswerParts(message.content).trailing
+        const body = parts
+          .flatMap((part) => (part.type === "text" ? [part.text] : []))
+          .join("\n\n")
+        return { from_user: fromUser, body }
+      })
+      .filter(({ body }) => body !== "")
+    expect(inSight).toEqual(
+      kept.map(({ from_user, body }) => ({ from_user, body }))
+    )
   })
 })

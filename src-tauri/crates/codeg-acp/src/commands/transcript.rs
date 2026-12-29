@@ -38,7 +38,7 @@ pub const STALE_CURSOR_I18N_KEY: &str = "transcript.staleCursor";
 
 /// The shell of the live connection `connection_id`, taken out of the
 /// manager's map (its lock is not held while the transcript is read).
-pub(super) async fn shell(
+pub(crate) async fn shell(
     manager: &ConnectionManager,
     connection_id: &str,
 ) -> Result<Arc<ConnectionShell>, AppCommandError> {

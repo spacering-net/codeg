@@ -6,6 +6,7 @@ pub mod background;
 pub mod canvas;
 pub mod chat_channel;
 pub mod conversation;
+pub mod conversation_search;
 pub mod folder;
 pub use codeg_history::models::message;
 pub mod inbox;

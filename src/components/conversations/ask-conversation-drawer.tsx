@@ -298,6 +298,7 @@ function AskDrawerBody({ target }: { target: AskConversationDrawerTarget }) {
         onCreatingChange={handleCreatingChange}
         folderPickerOverride={folderPickerOverride}
         checksOpenInDrawer
+        takesJumps
         isActive
         className="min-h-0 flex-1"
       />

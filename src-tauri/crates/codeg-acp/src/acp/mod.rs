@@ -130,11 +130,16 @@ pub use types::{
 /// sidebar on every restart. The second is codeg#500, where the split is the
 /// whole point.
 ///
-/// Empty for agents with native history stores. Custom agents use Codeg
-/// transcripts and can carry continuation ancestors forward.
-pub fn continued_session_ids(agent_type: crate::models::AgentType, session_id: &str) -> Vec<String> {
+/// Custom agents and ZCode use Codeg transcripts and can carry continuation
+/// ancestors forward. For agents with native history stores these are the
+/// sessions that a rewind on `connection_id` put another in the place of.
+pub fn continued_session_ids(
+    connection_id: &str,
+    agent_type: crate::models::AgentType,
+    session_id: &str,
+) -> Vec<String> {
     if !agent_type.uses_acp_transcript() {
-        return Vec::new();
+        return connection::hosted::rewound_sessions(connection_id);
     }
     crate::acp_transcript::continuation_ancestors(registry::registry_id_for(agent_type), session_id)
 }

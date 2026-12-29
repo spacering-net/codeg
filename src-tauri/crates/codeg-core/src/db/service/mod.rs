@@ -6,6 +6,8 @@ pub mod automation_service;
 pub mod canvas_service;
 pub mod chat_channel_message_log_service;
 pub mod chat_channel_service;
+pub mod conversation_makers;
+pub mod conversation_search_service;
 pub mod conversation_service;
 pub mod conversation_source_service;
 pub mod conversation_stop_service;

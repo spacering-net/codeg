@@ -164,6 +164,10 @@ import {
   type LoadedMessageSubAgents,
 } from "@/components/message/message-nav-entries"
 import { useMessageNavJump } from "@/components/message/use-message-nav-jump"
+import { ConversationFind } from "@/components/message/conversation-find-bar"
+import { ConversationJumper } from "@/components/message/conversation-jumper"
+import { JumpHighlight } from "@/components/message/jump-highlight"
+import { useConversationJump } from "@/components/message/use-conversation-jump"
 import { useConversationOutline } from "@/hooks/use-conversation-outline"
 import {
   publishTranscriptInsights,
@@ -241,6 +245,9 @@ interface MessageListViewProps {
    * corner, with no navigator.
    */
   insightsInSidebar?: boolean
+  /** Goes to the message a search found in the conversation. The conversation
+   *  page does, and the ask drawer: not what shows it beside them. */
+  takesJumps?: boolean
   /**
    * Optional phase label for a user turn (work-task transcripts label each
    * engine-dispatched round: work / retry / return / merge). Called at render
@@ -1923,6 +1930,7 @@ export function MessageListView({
   onReload,
   onNewSession,
   insightsInSidebar = false,
+  takesJumps = insightsInSidebar,
   userTurnHeader = null,
   userTurnFooter = null,
   onQuoteSelection,
@@ -2109,6 +2117,10 @@ export function MessageListView({
   const [mergedRunCache] = useState<MergedAssistantRunCache>(
     () => new WeakMap()
   )
+
+  // Where the thread is taken to (`useConversationJump`); the row it lands on
+  // draws the highlight.
+  const [jumper] = useState(() => new ConversationJumper())
 
   const threadState = useMemo(() => {
     const ctx: AdaptContext = {
@@ -2477,6 +2489,7 @@ export function MessageListView({
               {item.group.role === "user" && userTurnFooter
                 ? userTurnFooter(item.group)
                 : null}
+              <JumpHighlight jumper={jumper} rowKey={item.key} />
             </div>
           )
         }
@@ -2520,6 +2533,7 @@ export function MessageListView({
       editRestoresFiles,
       firstUserTurnId,
       handleExpandItems,
+      jumper,
       sessions,
       outOfReach,
       agentType,
@@ -2753,6 +2767,20 @@ export function MessageListView({
     smooth: chatAnimations,
     loadOlderTurnsThrough,
     held: !runtimeLive,
+  })
+  const findBarRef = useRef<HTMLDivElement | null>(null)
+  const conversationJump = useConversationJump(jumper, {
+    conversationId,
+    dbConversationId: turnAgent.conversationId,
+    takesRequests: takesJumps,
+    active: isActive,
+    shown: isVisible && !hostHidden,
+    held: !runtimeLive,
+    loaded: session?.transcript?.loaded ?? null,
+    timeline,
+    rows: threadItems,
+    scrollApiRef,
+    coverRef: findBarRef,
   })
 
   // --- Session Details side panel ---------------------------------------------
@@ -3074,6 +3102,7 @@ export function MessageListView({
         {/* A query container: the rows' `chat-row-w` sizes the column
             against this, the transcript's full width. */}
         <MessageThread
+          contextRef={conversationJump.threadRef}
           className="@container flex-1 min-h-0"
           resize={
             !chatAnimations || snapOnReveal
@@ -3129,6 +3158,16 @@ export function MessageListView({
               overlayKey={subAgentOverlayKey}
             />
           </div>
+        )}
+        {insightsInSidebar && (
+          <ConversationFind
+            conversationId={conversationId}
+            rowId={turnAgent.conversationId}
+            active={isActive}
+            shown={isVisible && !hostHidden}
+            goTo={conversationJump.goTo}
+            barRef={findBarRef}
+          />
         )}
         <CheckableSelectionBubble
           containerRef={selectionBoxRef}

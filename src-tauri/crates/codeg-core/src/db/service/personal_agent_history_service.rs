@@ -1,21 +1,23 @@
 //! The time machine's store (8.2): the documents, the full-text index kept
 //! in step with them by triggers, and how far each source has been read.
-//! What goes in a document, and how hits are ranked, is the engine's
-//! (`personal_agent::history`).
-
-use std::collections::HashMap;
+//! What the conversations say is not here but in
+//! `conversation_search_service`; only their titles are looked through
+//! ([`search_titles`]). What goes in a document, and how hits are ranked, is
+//! the engine's (`personal_agent::history`).
 
 use chrono::{DateTime, Utc};
 use sea_orm::{
+    ActiveEnum,
     ActiveValue::{NotSet, Set},
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, FromQueryResult,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait, Value,
+    PaginatorTrait, QueryFilter, Statement, TransactionTrait, Value,
 };
 
-use crate::db::entities::conversation::{self, ConversationKind};
+use crate::db::entities::conversation::ConversationKind;
 use crate::db::entities::personal_agent_history_cursor as cursor;
 use crate::db::entities::personal_agent_history_doc as doc;
 use crate::db::error::DbError;
+use crate::db::service::conversation_search_service::KINDS;
 
 pub const TIMELINE: &str = "timeline";
 pub const MESSAGE: &str = "message";
@@ -105,67 +107,6 @@ pub async fn replace(
     Ok(())
 }
 
-/// A conversation as read when it was as of `updated_at`: its documents and
-/// the stamp that says so, together.
-pub async fn replace_session(
-    conn: &DatabaseConnection,
-    conversation_id: i32,
-    updated_at: DateTime<Utc>,
-    docs: Vec<NewDoc>,
-) -> Result<(), DbError> {
-    let txn = conn.begin().await?;
-    put(&txn, SESSION, conversation_id, docs).await?;
-    stamp(&txn, SESSION, conversation_id, Some(updated_at), None).await?;
-    txn.commit().await?;
-    Ok(())
-}
-
-async fn stamp<C: ConnectionTrait>(
-    conn: &C,
-    source: &str,
-    ref_id: i32,
-    at: Option<DateTime<Utc>>,
-    mark: Option<i32>,
-) -> Result<(), DbError> {
-    cursor::Entity::insert(cursor::ActiveModel {
-        source: Set(source.to_string()),
-        ref_id: Set(ref_id),
-        at: Set(at),
-        mark: Set(mark),
-    })
-    .on_conflict(
-        sea_orm::sea_query::OnConflict::columns([cursor::Column::Source, cursor::Column::RefId])
-            .update_columns([cursor::Column::At, cursor::Column::Mark])
-            .to_owned(),
-    )
-    .exec(conn)
-    .await?;
-    Ok(())
-}
-
-/// The conversation read as of `updated_at`, its documents as they were.
-pub async fn stamp_session(
-    conn: &DatabaseConnection,
-    conversation_id: i32,
-    updated_at: DateTime<Utc>,
-) -> Result<(), DbError> {
-    stamp(conn, SESSION, conversation_id, Some(updated_at), None).await
-}
-
-/// Whether `source`'s `ref_id` has documents.
-pub async fn has_docs(
-    conn: &DatabaseConnection,
-    source: &str,
-    ref_id: i32,
-) -> Result<bool, DbError> {
-    Ok(doc::Entity::find()
-        .filter(doc::Column::Source.eq(source))
-        .filter(doc::Column::RefId.eq(ref_id))
-        .count(conn)
-        .await?
-        > 0)
-}
-
 /// How far `source` (timeline, messages, tasks) has been read: the last
 /// change, by its time and id.
 pub async fn cursor_of(
@@ -184,7 +125,20 @@ pub async fn set_cursor(
     at: DateTime<Utc>,
     id: i32,
 ) -> Result<(), DbError> {
-    stamp(conn, source, 0, Some(at), Some(id)).await
+    cursor::Entity::insert(cursor::ActiveModel {
+        source: Set(source.to_string()),
+        ref_id: Set(0),
+        at: Set(Some(at)),
+        mark: Set(Some(id)),
+    })
+    .on_conflict(
+        sea_orm::sea_query::OnConflict::columns([cursor::Column::Source, cursor::Column::RefId])
+            .update_columns([cursor::Column::At, cursor::Column::Mark])
+            .to_owned(),
+    )
+    .exec(conn)
+    .await?;
+    Ok(())
 }
 
 /// Forget `source`: its documents and how far it was read.
@@ -225,7 +179,7 @@ pub async fn clear_all(conn: &DatabaseConnection) -> Result<(), DbError> {
 }
 
 /// What is no longer there leaves the index: rows and messages gone (or
-/// their assistant deleted), tasks and conversations deleted.
+/// their assistant deleted), tasks deleted.
 pub async fn prune(conn: &DatabaseConnection) -> Result<u64, DbError> {
     let mut gone = 0;
     for sql in [
@@ -237,67 +191,10 @@ pub async fn prune(conn: &DatabaseConnection) -> Result<u64, DbError> {
             OR bot_id IN (SELECT id FROM personal_agent WHERE deleted_at IS NOT NULL))",
         "DELETE FROM personal_agent_history_doc WHERE source = 'task' AND \
             ref_id NOT IN (SELECT id FROM work_task WHERE deleted_at IS NULL)",
-        "DELETE FROM personal_agent_history_doc WHERE source = 'session' AND \
-            ref_id NOT IN (SELECT id FROM conversation WHERE deleted_at IS NULL \
-            AND kind != 'personal')",
-        "DELETE FROM personal_agent_history_cursor WHERE source = 'session' AND \
-            ref_id NOT IN (SELECT id FROM conversation WHERE deleted_at IS NULL \
-            AND kind != 'personal')",
     ] {
         gone += conn.execute_unprepared(sql).await?.rows_affected();
     }
     Ok(gone)
-}
-
-/// The conversations searched (not deleted; the assistants' own sessions
-/// are their timelines), newest first, with when each last changed.
-async fn sessions(conn: &DatabaseConnection) -> Result<Vec<(i32, DateTime<Utc>)>, DbError> {
-    Ok(conversation::Entity::find()
-        .select_only()
-        .column(conversation::Column::Id)
-        .column(conversation::Column::UpdatedAt)
-        .filter(conversation::Column::DeletedAt.is_null())
-        .filter(conversation::Column::Kind.ne(ConversationKind::Personal))
-        .order_by_desc(conversation::Column::UpdatedAt)
-        .order_by_desc(conversation::Column::Id)
-        .into_tuple()
-        .all(conn)
-        .await?)
-}
-
-async fn session_stamps(conn: &DatabaseConnection) -> Result<HashMap<i32, DateTime<Utc>>, DbError> {
-    Ok(cursor::Entity::find()
-        .filter(cursor::Column::Source.eq(SESSION))
-        .all(conn)
-        .await?
-        .into_iter()
-        .filter_map(|c| Some((c.ref_id, c.at?)))
-        .collect())
-}
-
-/// The conversations changed since they were last read (or never read),
-/// newest first, with when each last changed.
-pub async fn stale_sessions(
-    conn: &DatabaseConnection,
-) -> Result<Vec<(i32, DateTime<Utc>)>, DbError> {
-    let stamps = session_stamps(conn).await?;
-    Ok(sessions(conn)
-        .await?
-        .into_iter()
-        .filter(|(id, at)| stamps.get(id) != Some(at))
-        .collect())
-}
-
-/// How many of the conversations searched are read as they are now, and
-/// how many there are.
-pub async fn session_counts(conn: &DatabaseConnection) -> Result<(u32, u32), DbError> {
-    let stamps = session_stamps(conn).await?;
-    let all = sessions(conn).await?;
-    let done = all
-        .iter()
-        .filter(|(id, at)| stamps.get(id) == Some(at))
-        .count();
-    Ok((done as u32, all.len() as u32))
 }
 
 pub async fn doc_count(conn: &DatabaseConnection) -> Result<u64, DbError> {
@@ -335,8 +232,21 @@ pub struct Found {
     /// The index's excerpt, the match between `\u{2}` and `\u{3}`; none
     /// from a scan.
     pub excerpt: Option<String>,
-    /// The index's rank (lower is better); 0 from a scan.
+    /// Always 0: what one index says of how well a document matched does not
+    /// compare with what another does.
     pub rank: f64,
+}
+
+/// A conversation whose title a search found.
+#[derive(Debug, Clone, FromQueryResult)]
+pub struct FoundTitle {
+    pub id: i32,
+    pub kind: ConversationKind,
+    pub folder_id: i32,
+    pub agent_type: String,
+    pub title: String,
+    /// When the conversation was made.
+    pub at: DateTime<Utc>,
 }
 
 /// `%`, `_` and the escape itself, escaped for `LIKE … ESCAPE '\'`.
@@ -397,7 +307,7 @@ const COLUMNS: &str = "d.id, d.source, d.ref_id, d.part, d.role, d.bot_id, d.pee
     d.folder_id, d.agent_type, d.title, d.weight, d.at, d.row_id, d.conversation_id";
 
 /// Through the index: documents matching every one of `terms` (each three
-/// characters or more), and containing each of `contains`, best first.
+/// characters or more), and containing each of `contains`, newest first.
 pub async fn search_index(
     conn: &DatabaseConnection,
     terms: &[String],
@@ -416,12 +326,11 @@ pub async fn search_index(
     let sql = format!(
         "SELECT {COLUMNS}, '' AS body, \
          snippet(personal_agent_history_fts, 0, char(2), char(3), '…', 40) AS excerpt, \
-         bm25(personal_agent_history_fts) AS rank \
+         0.0 AS rank \
          FROM personal_agent_history_fts \
          JOIN personal_agent_history_doc d ON d.id = personal_agent_history_fts.rowid \
          WHERE personal_agent_history_fts MATCH ?{more} \
-         ORDER BY rank * (CASE WHEN d.weight >= 3 THEN 1.5 WHEN d.weight = 2 THEN 1.0 \
-         ELSE 0.5 END) LIMIT ?"
+         ORDER BY d.at DESC, d.id DESC LIMIT ?"
     );
     Ok(Found::find_by_statement(Statement::from_sql_and_values(
         DbBackend::Sqlite,
@@ -455,6 +364,48 @@ pub async fn search_scan(
     ))
     .all(conn)
     .await?)
+}
+
+/// The conversations whose title contains every one of `terms`, newest
+/// first: of those `conversation_search_service` searches, within `filter`'s
+/// time and folders.
+pub async fn search_titles(
+    conn: &DatabaseConnection,
+    terms: &[String],
+    filter: &Filter,
+    limit: u64,
+) -> Result<Vec<FoundTitle>, DbError> {
+    let kinds = KINDS
+        .iter()
+        .map(|k| format!("'{}'", k.to_value()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut values: Vec<Value> = Vec::new();
+    let within = Filter {
+        sources: Vec::new(),
+        ..filter.clone()
+    };
+    let more = conditions(&within, terms, &mut values);
+    values.push((limit as i64).into());
+    let sql = format!(
+        "SELECT d.id, d.kind, d.folder_id, d.agent_type, d.body AS title, d.at FROM (\
+         SELECT c.id, c.kind, c.folder_id, c.agent_type, c.title AS body, c.created_at AS at \
+         FROM conversation c \
+         JOIN folder f ON f.id = c.folder_id AND f.deleted_at IS NULL \
+         WHERE c.deleted_at IS NULL AND c.kind IN ({kinds}) \
+         AND (c.kind != 'ask' OR EXISTS (SELECT 1 FROM conversation p \
+         WHERE p.id = c.parent_id AND p.deleted_at IS NULL))) d \
+         WHERE 1{more} ORDER BY d.at DESC, d.id DESC LIMIT ?"
+    );
+    Ok(
+        FoundTitle::find_by_statement(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            sql,
+            values,
+        ))
+        .all(conn)
+        .await?,
+    )
 }
 
 #[cfg(test)]
@@ -663,45 +614,136 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_conversation_is_read_again_only_once_it_changed() {
+    async fn what_matches_comes_newest_first_however_well_it_does() {
         let db = fresh_in_memory_db().await;
         let conn = &db.conn;
-        let folder = crate::db::service::folder_service::add_folder(conn, "/tmp/p")
+        let now = Utc::now();
+        // The oldest says it twice, in fewer words.
+        for (id, body) in [
+            (1, "PowerShell, PowerShell"),
+            (2, "a longer text about the PowerShell build"),
+            (3, "one more text about the PowerShell build"),
+        ] {
+            let at = now - chrono::Duration::days(3 - i64::from(id));
+            let doc = new_doc(TASK, id, "", body, at);
+            replace(conn, TASK, id, vec![doc]).await.unwrap();
+        }
+        let found = search_index(conn, &["PowerShell".into()], &[], &Filter::default(), 2)
             .await
             .unwrap();
-        let c = crate::db::service::conversation_service::create(
+        assert_eq!(found.iter().map(|f| f.ref_id).collect::<Vec<_>>(), [3, 2]);
+    }
+
+    #[tokio::test]
+    async fn what_is_gone_leaves_the_index() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        // No such row, message or task.
+        for source in [TIMELINE, MESSAGE, TASK] {
+            let doc = new_doc(source, 5, "", "hello world", now);
+            replace(conn, source, 5, vec![doc]).await.unwrap();
+            set_cursor(conn, source, now, 5).await.unwrap();
+        }
+        assert_eq!(prune(conn).await.unwrap(), 3);
+        assert_eq!(doc_count(conn).await.unwrap(), 0);
+        // How far each was read is kept, and moves on.
+        set_cursor(conn, TASK, now, 6).await.unwrap();
+        for (source, id) in [(TIMELINE, 5), (MESSAGE, 5), (TASK, 6)] {
+            assert_eq!(cursor_of(conn, source).await.unwrap(), Some((now, id)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_title_is_found_while_its_conversation_is_searched() {
+        use crate::acp::delegation::link::DelegationLink;
+        use crate::db::service::{conversation_service, folder_service};
+        use crate::db::test_helpers::seed_folder;
+        use crate::models::AgentType;
+
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let here = seed_folder(&db, "/tmp/titles-here").await;
+        let there = seed_folder(&db, "/tmp/titles-there").await;
+        let agent = AgentType::ClaudeCode;
+        let create = |folder: i32, title: &str| {
+            conversation_service::create(conn, folder, agent, Some(title.into()), None)
+        };
+        let main = create(here, "Windows 打包 50% done").await.unwrap().id;
+        let other = create(there, "windows signing").await.unwrap().id;
+        let asked = conversation_service::create_ask(
             conn,
-            folder.id,
-            crate::models::AgentType::ClaudeCode,
-            Some("t".into()),
+            main,
+            here,
+            agent,
+            Some("Why Windows?".into()),
             None,
         )
         .await
-        .unwrap();
-        assert_eq!(stale_sessions(conn).await.unwrap().len(), 1);
-        assert_eq!(session_counts(conn).await.unwrap(), (0, 1));
-        let at = stale_sessions(conn).await.unwrap()[0].1;
-        replace_session(
+        .unwrap()
+        .id;
+        // What a sub-agent ran in is not searched, nor what has no title.
+        let link = DelegationLink {
+            parent_conversation_id: main,
+            parent_tool_use_id: "tu-1".into(),
+            delegation_call_id: "call-1".into(),
+            assistant: None,
+            agent_instance: None,
+        };
+        conversation_service::create_with_delegation(
             conn,
-            c.id,
-            at,
-            vec![new_doc(SESSION, c.id, "turn-0", "hello world", at)],
+            here,
+            agent,
+            Some("Windows sub-agent".into()),
+            None,
+            Some(link),
         )
         .await
         .unwrap();
-        assert!(stale_sessions(conn).await.unwrap().is_empty());
-        assert_eq!(session_counts(conn).await.unwrap(), (1, 1));
-        // Deleted, it leaves the index.
-        conversation::Entity::update_many()
-            .col_expr(
-                conversation::Column::DeletedAt,
-                sea_orm::sea_query::Expr::value(Utc::now()),
-            )
-            .exec(conn)
+        conversation_service::create(conn, here, agent, None, None)
             .await
             .unwrap();
-        assert!(prune(conn).await.unwrap() >= 2);
-        assert_eq!(doc_count(conn).await.unwrap(), 0);
-        assert_eq!(session_counts(conn).await.unwrap(), (0, 0));
+
+        async fn found(conn: &DatabaseConnection, terms: &[&str], filter: &Filter) -> Vec<i32> {
+            let terms: Vec<String> = terms.iter().map(|t| t.to_string()).collect();
+            let titles = search_titles(conn, &terms, filter, 10).await.unwrap();
+            titles.into_iter().map(|t| t.id).collect()
+        }
+        let all = Filter::default();
+        assert_eq!(found(conn, &["WINDOWS"], &all).await, [asked, other, main]);
+        // Every word, `%` as itself.
+        assert_eq!(found(conn, &["windows", "打包"], &all).await, [main]);
+        assert_eq!(found(conn, &["0%"], &all).await, [main]);
+        assert!(found(conn, &["w%s"], &all).await.is_empty());
+        // The filter: folders (none of them is none), time; the sources say
+        // nothing of a title.
+        let of = |folders: Vec<i32>| Filter {
+            sources: vec![TIMELINE, SESSION],
+            since: None,
+            folders: Some(folders),
+        };
+        assert_eq!(found(conn, &["windows"], &of(vec![there])).await, [other]);
+        assert!(found(conn, &["windows"], &of(Vec::new())).await.is_empty());
+        let later = Filter {
+            since: Some(Utc::now() + chrono::Duration::minutes(1)),
+            ..Default::default()
+        };
+        assert!(found(conn, &["windows"], &later).await.is_empty());
+        // Its title as it is now, and what it belongs to.
+        let title = &search_titles(conn, &["signing".into()], &all, 10)
+            .await
+            .unwrap()[0];
+        assert_eq!(
+            (title.title.as_str(), title.folder_id, &title.kind),
+            ("windows signing", there, &ConversationKind::Regular)
+        );
+        assert_eq!(title.agent_type, "claude_code");
+        // Gone with its folder, itself, or the conversation it was asked on.
+        folder_service::soft_delete_folder(conn, there)
+            .await
+            .unwrap();
+        assert_eq!(found(conn, &["windows"], &all).await, [asked, main]);
+        conversation_service::soft_delete(conn, main).await.unwrap();
+        assert!(found(conn, &["windows"], &all).await.is_empty());
     }
 }

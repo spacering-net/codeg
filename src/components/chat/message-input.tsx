@@ -1064,6 +1064,11 @@ export function MessageInput({
     if (!isActive || !composerReady || isPrompting) return
     if (isPrimaryPointerCoarse()) return
     const raf = requestAnimationFrame(() => {
+      // A turn that ends doesn't take the caret out of this tile's find bar.
+      const finding = document.activeElement
+        ?.closest("[data-conversation-find]")
+        ?.closest("[data-tile-scroll-item]")
+      if (finding?.contains(containerRef.current)) return
       editorRef.current?.focus()
     })
     // Dropped if the tab goes inactive or a turn starts before the frame runs.

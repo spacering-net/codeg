@@ -1010,7 +1010,11 @@ describe("activity timeline: where the rail ends", () => {
     })
     renderTurn(
       <MessageScrollProvider
-        value={{ scrollToIndex: vi.fn(), revealFromAbove }}
+        value={{
+          scrollToIndex: vi.fn(),
+          alignRow: () => true,
+          revealFromAbove,
+        }}
       >
         <CurrentRound
           parts={partsOf(MOCKUP_ASSISTANT_TURN)}

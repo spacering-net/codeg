@@ -19686,62 +19686,82 @@ async fn the_menu_bar_shows_who_works_and_who_has_unread_and_its_switches_put_it
 
 // ── 2.10: the time machine ──────────────────────────────────────────────────
 
-/// A conversation in `folder` as parsed: the owner asks, the agent answers.
-async fn parsed_session(
-    engine: &PersonalAgentEngine,
-    folder: i32,
-    title: &str,
-    asked: &str,
-    answered: &str,
-) -> (i32, crate::models::DbConversationDetail) {
-    let conn = &engine.db.conn;
-    let c = crate::db::service::conversation_service::create(
-        conn,
+/// Conversation `id` as the search over conversations keeps it once it is
+/// read: each message the owner's (`true`) or the agent's, its words and its
+/// time. No agent has a transcript of it.
+async fn keep_said(
+    conn: &sea_orm::DatabaseConnection,
+    id: i32,
+    said: &[(bool, &str, chrono::DateTime<chrono::Utc>)],
+) {
+    use crate::db::service::conversation_search_service::{
+        self as search, NewMessage, Said, Stored,
+    };
+    let messages = said
+        .iter()
+        .enumerate()
+        .map(|(i, (from_user, body, at))| NewMessage {
+            item_id: format!("s0:{i}"),
+            from_user: *from_user,
+            body: body.to_string(),
+            at: *at,
+            turn_at: *at,
+        })
+        .collect();
+    let said = Said {
+        messages,
+        ..Default::default()
+    };
+    let ticket = search::begin_read(conn, id)
+        .await
+        .unwrap()
+        .expect("a conversation that is searched");
+    assert_eq!(
+        search::store(conn, &ticket, &said).await.unwrap(),
+        Stored::Kept
+    );
+}
+
+/// A conversation in `folder`.
+async fn titled(engine: &PersonalAgentEngine, folder: i32, title: &str) -> i32 {
+    crate::db::service::conversation_service::create(
+        &engine.db.conn,
         folder,
         AgentType::ClaudeCode,
         Some(title.into()),
         None,
     )
     .await
-    .unwrap();
-    let summary = crate::db::service::conversation_service::get_by_id(conn, c.id)
-        .await
-        .unwrap();
-    let turn =
-        |id: &str, role: &str, blocks: serde_json::Value| -> crate::models::message::MessageTurn {
-            serde_json::from_value(
-            json!({ "id": id, "role": role, "blocks": blocks, "timestamp": chrono::Utc::now() }),
-        )
-        .unwrap()
-        };
-    let detail = crate::models::DbConversationDetail {
-        summary,
-        turns: vec![
-            turn("turn-0", "user", json!([{ "type": "text", "text": asked }])),
-            turn(
-                "turn-1",
-                "assistant",
-                json!([
-                    { "type": "text", "text": "Let me look." },
-                    { "type": "tool_use", "tool_name": "Bash", "tool_use_id": null, "input_preview": null },
-                    { "type": "text", "text": answered }
-                ]),
-            ),
-        ],
-        session_stats: None,
-        agent_stats: Vec::new(),
-        turn_agents: Vec::new(),
-        transcript_watermark: None,
-        in_flight_user_turn_id: None,
-        turns_offset: None,
-        turns_total: None,
-        assistant_turns_before_offset: None,
-        user_turns_before_offset: None,
-        prefix_hash: None,
-        uncovered_prefix_max_ts: None,
-        incomplete: false,
+    .unwrap()
+    .id
+}
+
+/// A conversation in `folder` that was read: the owner asks, the agent
+/// answers.
+async fn kept_session(
+    engine: &PersonalAgentEngine,
+    folder: i32,
+    title: &str,
+    asked: &str,
+    answered: &str,
+) -> i32 {
+    let id = titled(engine, folder, title).await;
+    let now = chrono::Utc::now();
+    keep_said(
+        &engine.db.conn,
+        id,
+        &[(true, asked, now), (false, answered, now)],
+    )
+    .await;
+    id
+}
+
+async fn hits_for(db: &crate::db::AppDatabase, text: &str) -> Vec<super::history::Hit> {
+    let q = super::history::Query {
+        text: text.into(),
+        ..Default::default()
     };
-    (c.id, detail)
+    super::history::search(db, None, &q).await.unwrap().hits
 }
 
 #[test]
@@ -19763,7 +19783,8 @@ fn the_time_machine_finds_what_was_said_and_done_and_leaves_out_what_the_owner_t
 }
 
 async fn time_machine_steps() {
-    use super::history::{self, Makers};
+    use super::history;
+    use crate::db::service::conversation_search_service as search;
     use crate::db::service::personal_agent_history_service as store;
     let (host, w, _tmp) = hosted().await;
     let engine = host.primary();
@@ -19806,7 +19827,7 @@ async fn time_machine_steps() {
     )
     .await;
     // Two conversations: the owner's own, and one a dispatch made.
-    let (own, own_detail) = parsed_session(
+    let own = kept_session(
         &engine,
         folder,
         "Windows packaging",
@@ -19814,7 +19835,7 @@ async fn time_machine_steps() {
         "Fixed: quote the path.",
     )
     .await;
-    let (made, made_detail) = parsed_session(
+    let made = kept_session(
         &engine,
         folder,
         "Dispatched packaging",
@@ -19848,18 +19869,6 @@ async fn time_machine_steps() {
         let mut am: crate::db::entities::personal_agent_dispatch::ActiveModel = d.into();
         am.conversation_id = Set(Some(made));
         am.update(conn).await.unwrap();
-    }
-    let makers = Makers::load(&host.db).await;
-    for (id, detail) in [(own, &own_detail), (made, &made_detail)] {
-        history::index_session(
-            &host.db,
-            &host.history,
-            &makers,
-            id,
-            detail.summary.updated_at,
-            detail,
-        )
-        .await;
     }
 
     // Found everywhere, the owner's own conversation once, above the
@@ -19969,7 +19978,7 @@ async fn time_machine_steps() {
     let out = call_tool(&engine, "history_search", json!({ "query": "写完了" })).await;
     assert_eq!(out.data["hits"][0]["row_id"], writing.id, "{}", out.text);
 
-    // The owner turns the conversations and the tasks off: they leave.
+    // The owner turns the conversations and the tasks off: they are left out.
     engine
         .apply_settings(&[
             change("prefs.history_sessions", json!("off")),
@@ -19978,14 +19987,11 @@ async fn time_machine_steps() {
         .await
         .unwrap();
     for _ in 0..100 {
-        if !store::has_source(conn, "session").await.unwrap()
-            && !store::has_source(conn, "task").await.unwrap()
-        {
+        if !store::has_source(conn, "task").await.unwrap() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert!(!store::has_source(conn, "session").await.unwrap());
     assert!(!store::has_source(conn, "task").await.unwrap());
     let out = call_tool(&engine, "history_search", json!({ "query": "PowerShell" })).await;
     let sources: Vec<&str> = out.data["hits"]
@@ -19999,28 +20005,24 @@ async fn time_machine_steps() {
         "{sources:?}"
     );
     assert!(
-        out.text.contains("all conversations left out"),
+        out.text.contains("What conversations say is left out"),
         "{}",
         out.text
     );
-    // A conversation parsed meanwhile — before the switch, written after
-    // the clearing — is not taken in, nor its stamp.
-    history::index_session(
-        &host.db,
-        &host.history,
-        &makers,
-        own,
-        own_detail.summary.updated_at,
-        &own_detail,
-    )
-    .await;
-    assert!(!store::has_source(conn, "session").await.unwrap());
-    assert!(!history::read_sessions(&host.db, &host.history, None).await);
-    assert!(!store::has_source(conn, "session").await.unwrap());
     let st = history::status(&host.db, Some(&host.history)).await;
-    assert!(!st.sessions_on && !st.tasks_on);
+    assert!(!st.sessions_on && !st.tasks_on && !st.reading);
+    // What the conversations say is not the assistants' to drop.
+    let kept = search::candidates(conn, &Default::default(), &["PowerShell".into()], 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.iter()
+            .filter(|m| m.conversation_id == own || m.conversation_id == made)
+            .count(),
+        3
+    );
 
-    // On again: read anew.
+    // On again: the tasks are read anew, the conversations are there.
     engine
         .apply_settings(&[
             change("prefs.history_sessions", json!("on")),
@@ -20042,24 +20044,9 @@ async fn time_machine_steps() {
         out.text
     );
     let st = history::status(&host.db, Some(&host.history)).await;
+    assert!(st.sessions_on);
     assert_eq!(st.sessions_total, 2);
-    // A deleted conversation leaves the index.
-    history::index_session(
-        &host.db,
-        &host.history,
-        &makers,
-        made,
-        made_detail.summary.updated_at,
-        &made_detail,
-    )
-    .await;
-    async fn hits_for(db: &crate::db::AppDatabase, text: &str) -> Vec<super::history::Hit> {
-        let q = super::history::Query {
-            text: text.into(),
-            ..Default::default()
-        };
-        super::history::search(db, None, &q).await.unwrap().hits
-    }
+    // A deleted conversation is not found from then on.
     assert!(hits_for(&host.db, "green")
         .await
         .iter()
@@ -20067,7 +20054,6 @@ async fn time_machine_steps() {
     crate::db::service::conversation_service::soft_delete(conn, made)
         .await
         .unwrap();
-    history::tidy(&host.db, &host.history).await;
     assert!(!hits_for(&host.db, "green")
         .await
         .iter()
@@ -20134,14 +20120,219 @@ async fn time_machine_steps() {
         hits_for(&host.db, "narwhal").await.is_empty(),
         "not before the tidying either"
     );
-    store::clear_all(conn).await.unwrap();
-    history::read_rows(&host.db, &host.history).await;
-    assert!(!store::has_docs(conn, "timeline", said.id).await.unwrap());
+    history::rebuild(&host.db, &host.history).await;
+    {
+        use crate::db::entities::personal_agent_history_doc as doc;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let of_theirs = doc::Entity::find()
+            .filter(doc::Column::Source.eq("timeline"))
+            .filter(doc::Column::RefId.eq(said.id))
+            .one(conn)
+            .await
+            .unwrap();
+        assert_eq!(of_theirs, None);
+    }
     assert!(hits_for(&host.db, "narwhal").await.is_empty());
     assert!(
         !hits_for(&host.db, "zebrafish").await.is_empty(),
         "the rest read again"
     );
+}
+
+/// What an assistant was told, what assistants wrote each other, a task and
+/// the conversations are one list: whose words they are and how old, equals
+/// by the clock.
+#[tokio::test]
+async fn the_four_sources_of_the_time_machine_come_in_one_order() {
+    use super::history;
+    use sea_orm::Set;
+    let (host, w, _tmp) = hosted().await;
+    let engine = host.primary();
+    let conn = &host.db.conn;
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-order").await;
+    let now = chrono::Utc::now();
+
+    let old = titled(&engine, folder, "Last spring").await;
+    let then = now - chrono::Duration::days(90);
+    keep_said(conn, old, &[(true, "where did the walrus go?", then)]).await;
+    let told = svc::insert_row(
+        conn,
+        engine.bot().await,
+        NewRow::new(TimelineKind::Owner, "remember the walrus"),
+    )
+    .await
+    .unwrap();
+    let sent = sent_id(
+        &say(
+            &engine,
+            json!({ "to": w.to_string(), "text": "Look after the walrus." }),
+        )
+        .await,
+    );
+    let made = titled(&engine, folder, "Chores").await;
+    let prompt = [(true, "feed the walrus", chrono::Utc::now())];
+    keep_said(conn, made, &prompt).await;
+    let task = board_task(&engine, folder, "Walrus chores", WorkTaskStatus::Done, |am| {
+        am.conversation_id = Set(Some(made));
+    })
+    .await;
+    let own = titled(&engine, folder, "Today").await;
+    // Times of what is said are kept to the millisecond only.
+    let last = chrono::Utc::now() + chrono::Duration::seconds(1);
+    keep_said(conn, own, &[(false, "The walrus is fine.", last)]).await;
+
+    history::read_rows(&host.db, &host.history).await;
+    let hits = hits_for(&host.db, "walrus").await;
+    assert_eq!(
+        hits.iter()
+            .map(|h| (h.source.as_str(), h.ref_id, h.role.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("timeline", told.id, "owner"),
+            ("session", own, "agent"),
+            ("task", task.id, "task"),
+            ("message", sent, "message"),
+            ("session", made, "prompt"),
+            ("session", old, "owner"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_conversation_is_one_hit_its_title_counted_with_what_it_says() {
+    let (host, _w, _tmp) = hosted().await;
+    let engine = host.primary();
+    let conn = &host.db.conn;
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-titles").await;
+    let both = titled(&engine, folder, "Walrus plan").await;
+    let now = chrono::Utc::now();
+    let later = now + chrono::Duration::seconds(1);
+    keep_said(
+        conn,
+        both,
+        &[
+            (true, "where is the walrus?", now),
+            (false, "The walrus is in the tank.", later),
+            (true, "thanks", later),
+        ],
+    )
+    .await;
+    // Not read yet: found by its title.
+    let only_title = titled(&engine, folder, "Octopus plan").await;
+
+    let hits = hits_for(&host.db, "walrus").await;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let hit = &hits[0];
+    assert_eq!((hit.source.as_str(), hit.ref_id), ("session", both));
+    assert_eq!(
+        (hit.role.as_str(), hit.excerpt.as_str(), hit.matches),
+        ("agent", "The \u{2}walrus\u{3} is in the tank.", 3)
+    );
+    assert_eq!(hit.title.as_deref(), Some("Walrus plan"));
+    assert_eq!(
+        (hit.project_id, hit.agent_type.as_deref()),
+        (Some(folder), Some("claude_code"))
+    );
+    assert_eq!(hit.conversation_id, Some(both));
+
+    let hits = hits_for(&host.db, "octopus").await;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let hit = &hits[0];
+    assert_eq!((hit.source.as_str(), hit.ref_id), ("session", only_title));
+    assert_eq!(
+        (hit.role.as_str(), hit.excerpt.as_str(), hit.matches),
+        ("title", "\u{2}Octopus\u{3} plan", 1)
+    );
+}
+
+/// An agent's CLI deletes its transcripts after a while: what a rebuild
+/// dropped of a conversation could not be read again.
+#[tokio::test]
+async fn a_rebuild_reads_the_rest_anew_and_keeps_what_conversations_said() {
+    use super::history;
+    use crate::db::entities::personal_agent_history_doc as doc;
+    use sea_orm::sea_query::Expr;
+    use sea_orm::EntityTrait;
+    let (host, _w, _tmp) = hosted().await;
+    let engine = host.primary();
+    let conn = &host.db.conn;
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-rebuild").await;
+    let gone = kept_session(
+        &engine,
+        folder,
+        "Old work",
+        "why the walrus?",
+        "It was asked for.",
+    )
+    .await;
+    let told = svc::insert_row(
+        conn,
+        engine.bot().await,
+        NewRow::new(TimelineKind::Owner, "remember the walrus"),
+    )
+    .await
+    .unwrap();
+    history::read_rows(&host.db, &host.history).await;
+    let st = history::status(&host.db, Some(&host.history)).await;
+    assert_eq!((st.sessions_done, st.sessions_total), (1, 1));
+    assert!(!st.reading);
+    // An index that no longer says what the timeline does.
+    doc::Entity::update_many()
+        .col_expr(doc::Column::Body, Expr::value("something else"))
+        .exec(conn)
+        .await
+        .unwrap();
+    let found = |hits: Vec<history::Hit>| -> Vec<(String, i32)> {
+        hits.into_iter().map(|h| (h.source, h.ref_id)).collect()
+    };
+    let session = ("session".to_string(), gone);
+    assert_eq!(
+        found(hits_for(&host.db, "walrus").await),
+        std::slice::from_ref(&session)
+    );
+
+    history::rebuild(&host.db, &host.history).await;
+    assert_eq!(
+        found(hits_for(&host.db, "walrus").await),
+        [("timeline".to_string(), told.id), session]
+    );
+    // The conversation is due to be read again.
+    let st = history::status(&host.db, Some(&host.history)).await;
+    assert_eq!((st.sessions_done, st.sessions_total), (0, 1));
+}
+
+#[tokio::test]
+async fn with_what_conversations_say_turned_off_their_titles_are_found_and_it_is_told() {
+    use super::history;
+    let (host, _w, _tmp) = hosted().await;
+    let engine = host.primary();
+    let conn = &host.db.conn;
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-off").await;
+    let c = kept_session(
+        &engine,
+        folder,
+        "Walrus plan",
+        "where is the otter?",
+        "In the tank.",
+    )
+    .await;
+    assert_eq!(hits_for(&host.db, "otter").await.len(), 1);
+    crate::db::service::conversation_search_service::set_enabled(conn, false)
+        .await
+        .unwrap();
+    assert!(hits_for(&host.db, "otter").await.is_empty());
+    let out = call_tool(&engine, "history_search", json!({ "query": "walrus" })).await;
+    assert_eq!(out.data["hits"][0]["ref_id"], c, "{}", out.text);
+    assert_eq!(out.data["hits"][0]["role"], "title");
+    assert!(
+        out.text.contains("What conversations say is left out"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains("still being read"), "{}", out.text);
+    let st = history::status(&host.db, Some(&host.history)).await;
+    assert!(!st.sessions_on && !st.reading);
+    assert!(st.tasks_on);
 }
 
 #[test]
@@ -20161,7 +20352,7 @@ fn unconfigured_personal_agent_skips_history_indexing_until_assistant_is_set_up(
 }
 
 async fn unconfigured_history_steps() {
-    use super::history::{self, Makers};
+    use super::history;
     use crate::db::service::personal_agent_history_service as store;
 
     let db = crate::db::test_helpers::fresh_in_memory_db().await;
@@ -20173,12 +20364,12 @@ async fn unconfigured_history_steps() {
     assert_eq!(engine.bot().await, 0);
 
     let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-unconfigured").await;
-    let (cid, detail) = parsed_session(
+    let cid = kept_session(
         &engine,
         folder,
         "Unconfigured session",
         "search for dormant trigram index",
-        "Nothing should be indexed yet.",
+        "Nothing of the assistants' is indexed yet.",
     )
     .await;
     board_task(
@@ -20190,18 +20381,7 @@ async fn unconfigured_history_steps() {
     )
     .await;
 
-    let makers = Makers::load(&host.db).await;
     history::read_rows(&host.db, &host.history).await;
-    history::index_session(
-        &host.db,
-        &host.history,
-        &makers,
-        cid,
-        detail.summary.updated_at,
-        &detail,
-    )
-    .await;
-    assert!(!history::read_sessions(&host.db, &host.history, None).await);
     {
         // The usage sync is process-wide: not alongside the usage page's tests.
         let _serial = crate::commands::token_usage::SYNC_TESTS_SERIAL.lock().await;
@@ -20213,7 +20393,6 @@ async fn unconfigured_history_steps() {
         0,
         "no FTS docs should be written before a primary assistant is set up"
     );
-    assert!(!store::has_docs(conn, "session", cid).await.unwrap());
     assert!(!store::has_source(conn, "task").await.unwrap());
 
     // Once the owner sets up a primary assistant, indexing activates immediately.
@@ -20229,32 +20408,13 @@ async fn unconfigured_history_steps() {
     assert!(engine.bot().await > 0);
 
     history::read_rows(&host.db, &host.history).await;
-    history::index_session(
-        &host.db,
-        &host.history,
-        &makers,
-        cid,
-        detail.summary.updated_at,
-        &detail,
-    )
-    .await;
-    assert!(store::has_docs(conn, "session", cid).await.unwrap());
     assert!(store::has_source(conn, "task").await.unwrap());
 
-    let found = history::search(
-        &host.db,
-        None,
-        &history::Query {
-            text: "dormant trigram".into(),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert!(found.hits.iter().any(|h| h.source == "session" && h.ref_id == cid));
+    let said = hits_for(&host.db, "dormant trigram").await;
+    assert!(said.iter().any(|h| h.source == "session" && h.ref_id == cid));
 
-    // Deleting the primary assistant clears the session/task index on tidy
-    // and returns background indexing to dormant.
+    // Deleting the primary assistant clears the task index on tidy and
+    // returns background indexing to dormant.
     let primary_id = engine.bot().await;
     engine
         .delete_bot(primary_id, &BotDeleteOptions::default(), None)
@@ -20264,8 +20424,9 @@ async fn unconfigured_history_steps() {
     assert_eq!(engine.bot().await, 0);
     history::tidy(&host.db, &host.history).await;
     assert_eq!(store::doc_count(conn).await.unwrap(), 0);
-    assert!(!store::has_source(conn, "session").await.unwrap());
     assert!(!store::has_source(conn, "task").await.unwrap());
+    // What the conversation says is not the assistants' to drop.
+    assert_eq!(hits_for(&host.db, "dormant trigram").await, said);
 }
 
 // ── 2.11 the profile and the weekly review ──────────────────────────────────

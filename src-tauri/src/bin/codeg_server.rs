@@ -793,6 +793,19 @@ async fn async_main(
     // its own socket (below), so a server that fails to start publishes none.
     state.cli_runs.spawn_background();
 
+    // The search over conversations (mirrors lib.rs setup).
+    tokio::spawn(codeg_lib::conversation_search::run(
+        codeg_lib::conversation_search::Indexer {
+            db: codeg_lib::db::AppDatabase {
+                conn: state.db.conn.clone(),
+            },
+            manager: state.connection_manager.clone_ref(),
+            emitter: state.emitter.clone(),
+            bus: state.acp_event_bus.clone(),
+            data_dir: state.data_dir.clone(),
+        },
+    ));
+
     // Work-task engine (mirrors lib.rs setup): manual pipeline, event-bus
     // settlement, merging git-truth recovery. One per process.
     let tasks = codeg_lib::work_task::build_task_engine(

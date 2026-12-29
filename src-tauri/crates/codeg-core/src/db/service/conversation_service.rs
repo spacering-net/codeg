@@ -11,7 +11,7 @@ use crate::db::entities::conversation::ConversationKind;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::entities::{automation_run, conversation, conversation_stop, folder, work_task};
 use crate::db::error::DbError;
-use crate::db::service::conversation_tag_service;
+use crate::db::service::{conversation_search_service, conversation_tag_service};
 use crate::db::service::import_service::ImportRules;
 use crate::models::inbox::UnreadFinishedCounts;
 use crate::models::{
@@ -1760,6 +1760,8 @@ pub async fn bind_external_id(
                 // can tell, so it keeps the tags they put on it.
                 conversation_tag_service::copy_conversation_tags(txn, conversation_id, preserved.id)
                     .await?;
+                // Its text is found where its history now is.
+                conversation_search_service::move_text(txn, conversation_id, preserved.id).await?;
                 // The one signal that this happened at all. Deliberately WARN:
                 // every occurrence means a connection bound to a row while
                 // holding a session unrelated to that row's history, which is
@@ -2593,7 +2595,7 @@ async fn fill_child_counts(
 /// this module for the UI goes through here — the sidebar replaces a row
 /// wholesale on each `conversation://changed` upsert, so a path that skipped the
 /// tags would wipe them from the sidebar until the next full refresh.
-async fn fill_summary_extras(
+pub(crate) async fn fill_summary_extras(
     conn: &DatabaseConnection,
     summaries: &mut [DbConversationSummary],
 ) -> Result<(), DbError> {
@@ -3034,9 +3036,8 @@ pub async fn list_page_by_activity(
 /// Soft-deleted children are filtered out so a removed sub-session stays hidden
 /// in the parent's tool-call view too.
 /// The live (not deleted) conversations among `ids`, in no particular order;
-/// an id with no such row is left out. For the inbox only: `child_count` and
-/// `tag_ids` are left empty (no [`fill_summary_extras`]), so these summaries
-/// must not reach the sidebar.
+/// an id with no such row is left out. `child_count` and `tag_ids` are left
+/// empty: what shows them calls [`fill_summary_extras`].
 pub async fn list_by_ids(
     conn: &DatabaseConnection,
     ids: &[i32],

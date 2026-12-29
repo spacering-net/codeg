@@ -336,6 +336,7 @@ mod tests {
         "agent_readiness",
         "agent_auth",
         "agent_trust",
+        "conversation_search",
         "conversation_source",
         "conversation_stop",
         "history_transcript",

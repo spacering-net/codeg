@@ -628,6 +628,10 @@
       "cycle_assistant": {
         "title": "循環切換助手",
         "description": "在助手頁：依最近開啟的順序切換助手"
+      },
+      "find_in_conversation": {
+        "title": "在會話中尋找",
+        "description": "在目前會話的訊息中尋找，逐則跳轉"
       }
     }
   },
@@ -5756,7 +5760,7 @@
       "restore": "還原"
     },
     "export": {
-      "description": "把這台裝置的 codeg 資料（資料庫與上傳檔案）打包成一個封存檔。",
+      "description": "把這台裝置的 codeg 資料（資料庫與上傳檔案）打包成一個封存檔。資料庫裡含用於搜尋的訊息內文。",
       "includeExternal": "包含對話內容",
       "includeExternalHint": "一併打包各 CLI 的對話記錄（Claude、Codex、Gemini 等），體積更大。不包含使用獨立資料夾的接入方式。",
       "passphrase": "通行碼（選填）",
@@ -11491,7 +11495,7 @@
         },
         "history_sessions": {
           "title": "檢索全部對話",
-          "hint": "codeg 裡的每個對話也能搜到：你的輸入和每回合最後的回答。關掉後從索引裡刪除。",
+          "hint": "codeg 裡的對話也能搜到：標題、你說的話和智能體的最終答覆。不含子智能體的對話。關掉後助手不再搜對話，已有的內容不會刪除。",
           "on": "開",
           "off": "關"
         },
@@ -11595,9 +11599,10 @@
           "hint": "之前說過、做過的事都能搜：你在助手名字旁的搜尋裡搜，助手也會自己搜。各助手的對話和它們之間的訊息總能搜到。",
           "rebuild": "重建索引",
           "rebuilt": "正在重建索引…",
-          "reading": "正在讀取對話：已讀 {done}/{total} 個（共 {documents} 筆）。",
-          "ready": "已是最新：{total} 個對話，共 {documents} 筆。",
-          "readyNoSessions": "共 {documents} 筆。"
+          "reading": "正在讀取對話：已讀 {done}/{total} 個（另有 {documents} 筆其他記錄）。",
+          "ready": "已是最新：{total} 個對話，另有 {documents} 筆其他記錄。",
+          "readyNoSessions": "共 {documents} 筆。",
+          "contentsOff": "共 {documents} 筆。對話只能搜到標題：「設定 → 一般」裡關掉了搜尋會話內容。"
         },
         "setByYou": "你設的",
         "change": "修改",
@@ -13519,12 +13524,12 @@
     "history": {
       "open": "搜尋歷史",
       "title": "時光機",
-      "description": "搜之前說過、做過的：各助手的對話、助手之間的訊息、全部對話和看板任務。",
+      "description": "搜之前說過、做過的：各助手的對話、助手之間的訊息、Codeg 裡的對話和看板任務。",
       "placeholder": "例如：為什麼把 X 改成 Y",
       "hint": "每個詞都要出現。一兩個字只搜最近 90 天。",
       "none": "沒有找到。",
       "short": "一兩個字：只搜了最近 90 天。",
-      "sessionsOff": "未檢索全部對話（在「了解你」裡設定）。",
+      "sessionsOff": "未檢索對話內容（在「了解你」或「設定 → 一般」裡關掉了）。",
       "tasksOff": "未檢索看板任務（在「了解你」裡設定）。",
       "reading": "還在讀取對話（{done}/{total}）：較早的可能暫時搜不到。",
       "untitled": "對話 #{id}",
@@ -16267,6 +16272,65 @@
     "dontSend": "先不傳送",
     "changeKeyOf": "修改 {name} 的金鑰",
     "noKeyWorks": "{agent} 沒有可用的金鑰"
+  },
+  "ConversationSearch": {
+    "list": {
+      "scope": "搜尋的資料夾",
+      "allFolders": "全部資料夾",
+      "owner": "你：",
+      "agent": "智慧體：",
+      "prompt": "任務說明：",
+      "places": "{count} 處",
+      "building": "正在建立內容索引 {done} / {total}，結果可能不完整",
+      "titlesOnly": "只搜尋了標題",
+      "more": "還有更多，請改用更具體的詞",
+      "failed": "搜尋失敗，請稍後再試"
+    },
+    "jump": {
+      "gone": "原訊息已不在這個對話中。",
+      "failed": "無法載入到那則訊息。",
+      "retry": "重試"
+    },
+    "phone": {
+      "title": "搜尋對話",
+      "placeholder": "搜尋標題和內容",
+      "clear": "清除",
+      "hint": "可以搜尋標題、你傳送的訊息和智能體的答覆。",
+      "searching": "正在搜尋…",
+      "results": "搜尋結果",
+      "none": "找不到對話",
+      "searchAll": "搜尋全部對話",
+      "failed": "搜尋失敗",
+      "more": "還有更多對話符合，多加一個詞可以縮小範圍。",
+      "building": "正在建立內容索引 {done} / {total}，結果可能不完整。",
+      "titlesOnly": "只搜尋了標題，沒有搜尋內容。",
+      "agent": "智能體",
+      "allAgents": "全部智能體"
+    },
+    "settings": {
+      "title": "搜尋會話內容",
+      "description": "除了標題，也搜尋你傳送的訊息和智能體的答覆。關掉後只搜尋標題，個人助手也搜不到會話內容。",
+      "progress": "內容索引已建立 {done} / {total}",
+      "loadFailed": "載入失敗：{message}",
+      "saveFailed": "儲存搜尋設定失敗：{message}",
+      "confirm": {
+        "title": "關掉會話內容搜尋？",
+        "description": "已建立的內容索引會被清空。有些舊會話的原始記錄已被 CLI 清理，清空後它們的內容再也搜不到，再打開開關也補不回來。",
+        "turnOff": "關掉並清空",
+        "cancel": "取消"
+      }
+    },
+    "find": {
+      "placeholder": "在會話中尋找",
+      "previous": "上一處",
+      "next": "下一處",
+      "close": "關閉",
+      "position": "{current} / {total}",
+      "places": "{count} 處",
+      "none": "沒有找到",
+      "failed": "尋找失敗",
+      "retry": "按 Enter 重試"
+    }
   },
   "AfterRestartSettings": {
     "title": "重新啟動後接著做",

@@ -42,6 +42,7 @@ on:
       - "src-tauri/crates/codeg-acp/src/acp/opencode_*"
       - "src-tauri/crates/codeg-acp/src/acp/zcode.rs"
       - "src-tauri/crates/codeg-acp/src/commands/conversation_source.rs"
+      - "src-tauri/crates/codeg-acp/src/conversation_search/**"
       - "src-tauri/crates/codeg-acp/src/driver/**"
       - "src-tauri/crates/codeg-acp/src/drivers/**"
       - "src-tauri/crates/codeg-acp/src/moves/**"

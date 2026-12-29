@@ -42,6 +42,7 @@ import {
   personalAgentProfile,
   personalAgentProfileUpdate,
 } from "@/lib/api"
+import { getConversationSearchStatus } from "@/lib/api/conversation-search"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import type {
@@ -327,8 +328,10 @@ const ABOUT_KEYS: readonly AboutKey[] = [
 const STATUS_EVERY_MS = 2_000
 
 /** What the time machine searches (8.2): the assistants' timelines and
- *  messages always; every conversation and the board's tasks as the owner
- *  chooses — off, they leave the index. How far it is, and [Rebuild]. */
+ *  messages always; the conversations and the board's tasks as the owner
+ *  chooses. What conversations say is kept for all of codeg, and may be
+ *  turned off there (Settings → General): then it says so. How far it is,
+ *  and [Rebuild]. */
 function TimeMachineCard({
   sessions,
   tasks,
@@ -343,13 +346,24 @@ function TimeMachineCard({
   const t = useTranslations("PersonalAgent.settings.about.history")
   const tp = useTranslations("PersonalAgent.settings.prefs")
   const [status, setStatus] = useState<PersonalAgentHistoryStatus | null>(null)
+  // Whether codeg searches what conversations say at all.
+  const [contents, setContents] = useState(true)
   const [rebuilding, setRebuilding] = useState(false)
   const seq = useRef(0)
   const read = useCallback(() => {
     const id = ++seq.current
-    personalAgentHistoryStatus()
-      .then((s) => {
-        if (id === seq.current) setStatus(s)
+    Promise.all([
+      personalAgentHistoryStatus(),
+      // An older server has no such switch.
+      getConversationSearchStatus().then(
+        (s) => s.enabled,
+        () => true
+      ),
+    ])
+      .then(([s, enabled]) => {
+        if (id !== seq.current) return
+        setStatus(s)
+        setContents(enabled)
       })
       .catch(() => {})
   }, [])
@@ -410,7 +424,9 @@ function TimeMachineCard({
                   total: status.sessions_total,
                   documents: status.documents,
                 })
-              : t("readyNoSessions", { documents: status.documents })}
+              : t(sessions && !contents ? "contentsOff" : "readyNoSessions", {
+                  documents: status.documents,
+                })}
           </p>
         ) : null}
       </SettingRow>

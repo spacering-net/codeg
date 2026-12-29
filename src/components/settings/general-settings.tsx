@@ -44,6 +44,7 @@ import { relaunchApp } from "@/lib/updater"
 import { toErrorMessage } from "@/lib/app-error"
 import { AfterRestartSettingsSection } from "@/components/settings/after-restart-settings"
 import { CloseBehaviorSettingsSection } from "@/components/settings/close-behavior-settings"
+import { ConversationSearchSetting } from "@/components/settings/conversation-search-setting"
 import { DesktopNotificationSettingsSection } from "@/components/settings/desktop-notification-settings"
 import { MentionPanelSettingsSection } from "@/components/settings/mention-panel-settings"
 import { NotificationSoundSettingsSection } from "@/components/settings/notification-sound-settings"
@@ -519,6 +520,8 @@ export function GeneralSettings() {
         )}
 
         <MentionPanelSettingsSection />
+
+        <ConversationSearchSetting />
 
         <CloseBehaviorSettingsSection />
 

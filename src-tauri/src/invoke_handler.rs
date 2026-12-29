@@ -92,7 +92,7 @@ groups![
     group_10, group_11, group_12, group_13, group_14, group_15, group_16, group_17, group_18,
     group_19, group_20, group_21, group_22, group_23, group_24, extensions, relay, direct,
     sources, agent_readiness, agent_auth, agent_trust, conversation_source, conversation_stop,
-    onboarding, transcript, history_transcript,
+    onboarding, transcript, history_transcript, conversation_search,
     voice,
 ];
 
@@ -1196,6 +1196,17 @@ mod conversation_stop {
         crate::commands::conversation_stop::conversation_stop_get,
         crate::commands::conversation_stop::conversation_stops_list,
         crate::commands::conversation_stop::source_stop_answer,
+    }
+}
+
+/// `crate::commands::conversation_search`
+mod conversation_search {
+    command_group! {
+        crate::commands::conversation_search::conversation_search,
+        crate::commands::conversation_search::conversation_search_locate,
+        crate::commands::conversation_search::conversation_search_status,
+        crate::commands::conversation_search::conversation_search_set_enabled,
+        crate::commands::conversation_search::conversation_find,
     }
 }
 

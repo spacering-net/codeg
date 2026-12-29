@@ -449,7 +449,7 @@ impl GrokParser {
             .find_session_dir(conversation_id)
             .map(|dir| self.build_detail(&dir, conversation_id));
         match agent_host::HostSession::open(&home, conversation_id) {
-            Some(session) => Ok(session.detail(&home, conversation_id, legacy)),
+            Some(session) => session.detail(&home, conversation_id, legacy),
             None => {
                 legacy.ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))
             }

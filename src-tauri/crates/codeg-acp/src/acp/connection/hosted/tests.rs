@@ -6,8 +6,8 @@ use codeg_protocol::agent::{
     GoalAction, MoveMethod, MoveReason, OptionApply, RequestAnswer, RequestId, StopReason, TurnId,
     UserBlock, ValueSource,
 };
-use sea_orm::ActiveModelTrait;
 use sea_orm::ActiveValue::Set;
+use sea_orm::{ActiveModelTrait, EntityTrait};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -914,6 +914,85 @@ async fn an_edited_message_and_a_fork_go_by_the_transcripts_ids() {
         .commands()
         .iter()
         .any(|command| matches!(command, FakeCommand::Fork { at: Some(_) })));
+}
+
+/// Pi rewinds by going on in a new session: that is the same conversation. One
+/// that comes later and has nothing to do with the rewind is not.
+#[tokio::test]
+async fn a_session_a_rewind_opened_stays_on_its_conversation() {
+    use crate::acp::lifecycle;
+
+    let renamed = |session_id: &str| {
+        FakeStep::Emit(AgentEvent::SessionPatch {
+            patch: Box::new(codeg_protocol::agent::SessionPatch {
+                session_id: Some(session_id.to_string()),
+                ..Default::default()
+            }),
+        })
+    };
+    for (rewound, later, sessions) in [
+        (Some("after"), None, vec!["after"]),
+        (None, None, vec!["fake-session"]),
+        (None, Some("other"), vec!["fake-session", "other"]),
+        (Some("after"), Some("other"), vec!["after", "other"]),
+    ] {
+        let rig = Rig::new();
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, &rig.folder()).await;
+        let (live, driver) = rig.codex().await;
+        let id = live.connection_id.as_str();
+        rig.manager
+            .send_prompt_linked(&db, id, blocks("first"), Some(folder), None, None)
+            .await
+            .expect("sent");
+        let turn = turn_of(&driver, 1).await;
+        let said = user_item("u1", &turn.turn_id, "first");
+        driver.play(vec![FakeStep::Emit(said)]).await;
+        end(&driver, turn).await;
+        settled(&live, 1).await;
+
+        let mut steps = vec![FakeStep::Emit(AgentEvent::ThreadTruncate {
+            item_id: ItemId::new("u1"),
+        })];
+        steps.extend(rewound.map(renamed));
+        driver.script(FakeCall::Rewind, steps);
+        let edit = RewindTarget {
+            item_id: "u1".to_string(),
+            text: "first".to_string(),
+            restore_files: false,
+        };
+        rig.manager
+            .send_prompt_linked_rewinding(&db, id, blocks("again"), None, None, None, edit)
+            .await
+            .expect("cut and sent");
+        let turn = turn_of(&driver, 2).await;
+        end(&driver, turn).await;
+        settled(&live, 2).await;
+        driver.play(later.map(renamed).into_iter().collect()).await;
+        let last = *sessions.last().unwrap();
+        for _ in 0..100 {
+            if live.state.read().await.external_id.as_deref() == Some(last) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let told = live.state.read().await.in_process_events_retained_after(0);
+        for event in &told {
+            lifecycle::handle_event(&db.conn, &rig.manager, event, None, None)
+                .await
+                .unwrap();
+        }
+        let mut rows: Vec<String> = conversation::Entity::find()
+            .all(&db.conn)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|row| row.external_id)
+            .collect();
+        rows.sort();
+        assert_eq!(rows, sessions, "{rewound:?}, {later:?}");
+    }
 }
 
 /// What another agent or account did since would be gone.

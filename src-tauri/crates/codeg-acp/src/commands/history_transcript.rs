@@ -84,6 +84,15 @@
 //! the conversation's next message: for the connection it opened it counts
 //! already. It writes nothing: which session the row names is the connection's
 //! own events' and this view's to say.
+//!
+//! # The search
+//!
+//! [`saved_transcript`] is what `conversation_search` reads: the same items
+//! under the same ids, but only from the session the row names. A session the
+//! fallback takes for it is a guess, which would put another conversation's
+//! words under this one; once this view has written an id down, it is the
+//! row's. A segment that can't be read, the current one too, is left out and
+//! told of. Children and approvals are left out: they say nothing.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -198,7 +207,7 @@ pub async fn conversation_history_session_transcript_core(
         )));
     };
     let events = blocking(move || read_session(agent_type, &env, &session_id, instance)).await??;
-    Ok(replay(&events).snapshot())
+    Ok(replay(events).snapshot())
 }
 
 /// What each finished reply of a conversation cost and which models gave it,
@@ -249,18 +258,19 @@ async fn blocking<T: Send + 'static>(
     })
 }
 
-/// A fresh reducer over `events`, in order.
-fn replay(events: &[AgentEvent]) -> Transcript {
+/// A fresh reducer over `events`, in order. Each event goes once it is applied:
+/// a long conversation's are hundreds of megabytes, which the reducer copies.
+fn replay(events: Vec<AgentEvent>) -> Transcript {
     let now = Utc::now();
     let mut transcript = Transcript::new();
     for (seq, event) in (1u64..).zip(events) {
-        transcript.apply_event(seq, event, now);
+        transcript.apply_event(seq, &event, now);
     }
     transcript
 }
 
 /// The whole history of `conversation_id` in one reducer (module docs).
-async fn conversation_transcript(
+pub(crate) async fn conversation_transcript(
     db: &AppDatabase,
     data_dir: &Path,
     conversation_id: i32,
@@ -277,7 +287,50 @@ async fn conversation_transcript(
     }
     let mut events = read.events;
     events.push(session_patch(summary.external_id.clone(), instance));
-    Ok(replay(&events))
+    Ok(replay(events))
+}
+
+/// The history of a conversation as the search reads it.
+pub(crate) struct Saved {
+    pub transcript: Transcript,
+    /// The items a later segment has again.
+    pub taken_back: Vec<ItemId>,
+    /// A segment is there, and couldn't be read.
+    pub in_part: bool,
+}
+
+/// The history of `conversation_id` as the search reads it (module docs, "The
+/// search"): empty when nothing of it can be found.
+pub(crate) async fn saved_transcript(
+    db: &AppDatabase,
+    data_dir: &Path,
+    conversation_id: i32,
+) -> Result<Saved, AppCommandError> {
+    let (summary, moves) = conversation_service::get_with_moves(&db.conn, conversation_id)
+        .await
+        .map_err(AppCommandError::from)?;
+    let reads = segment_reads(db, data_dir, &moves, CurrentSegment::of_row(&summary)).await;
+    let read = blocking(move || read_segments(reads, None)).await??;
+    let in_part = read.unreadable;
+    blocking(move || {
+        let events = stitch(read.segments);
+        let taken_back = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemClose {
+                    item_id,
+                    status: ItemStatus::Retracted,
+                } => Some(item_id.clone()),
+                _ => None,
+            })
+            .collect();
+        Saved {
+            transcript: replay(events),
+            taken_back,
+            in_part,
+        }
+    })
+    .await
 }
 
 /// The history a hosted connection's transcript starts with (module docs,
@@ -323,7 +376,7 @@ impl HistorySource for ConversationHistory {
             None => CurrentSegment::of_row(&summary),
         };
         let read = conversation_events(&self.db, &self.data_dir, &summary, &moves, current).await?;
-        blocking(move || replay(&read.events)).await
+        blocking(move || replay(read.events)).await
     }
 
     async fn current_stretch(
@@ -445,7 +498,7 @@ async fn conversation_events(
     let conversation_id = summary.id;
     let reads = segment_reads(db, data_dir, moves, current).await;
     let fallback = SessionFallback::for_summary(conn, summary).await;
-    let read = blocking(move || read_segments(reads, &fallback)).await??;
+    let read = blocking(move || read_segments(reads, Some(&fallback))).await??;
     let current = read
         .segments
         .last()
@@ -662,26 +715,39 @@ struct SegmentsRead {
     /// The id the current segment's session was found under, when it isn't
     /// the row's.
     resolved_external_id: Option<String>,
+    /// A segment was left out that is there.
+    unreadable: bool,
 }
 
-/// Every segment's events (module docs, "Errors"). Blocking.
+/// Every segment's events (module docs, "Errors"). Without a `fallback`, only
+/// what the segments name is read, and no other id is looked for. Blocking.
 fn read_segments(
     reads: Vec<SegmentRead>,
-    fallback: &SessionFallback,
+    fallback: Option<&SessionFallback>,
 ) -> Result<SegmentsRead, AppCommandError> {
     let mut reader = SegmentReader::default();
     let mut out = SegmentsRead {
         segments: Vec::with_capacity(reads.len()),
         resolved_external_id: None,
+        unreadable: false,
     };
     for read in reads {
-        let events = match read.at() {
-            Some(at) => {
+        let events = match (read.at(), fallback) {
+            (Some(at), Some(fallback)) => {
                 let (events, resolved) = segment_events(&mut reader, &read, at, fallback)?;
                 out.resolved_external_id = resolved;
                 events
             }
-            None => Vec::new(),
+            (Some(at), None) => reader.events(at).unwrap_or_else(|error| {
+                // The search reads every conversation, and an agent's CLI
+                // deletes old sessions.
+                if !is_missing(&error) {
+                    skipped(&read.segment, &error);
+                    out.unreadable = true;
+                }
+                Vec::new()
+            }),
+            (None, _) => Vec::new(),
         };
         out.segments.push((read.segment, events));
     }
@@ -1175,4 +1241,4 @@ pub async fn conversation_reply_stats(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

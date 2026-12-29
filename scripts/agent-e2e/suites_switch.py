@@ -20,7 +20,7 @@ from itertools import zip_longest
 
 from harness import PROGRAM, alive, processes, until
 from host_os import KILL, runs
-from suites import play, running_task
+from suites import found, located, play, running_task
 from suites_delivery import known, unheard
 from suites_provider import OWN
 
@@ -454,6 +454,11 @@ def there_and_back(r):
         written = [words(i) for i in items if i["type"] == "user_message"]
         whole = written == [f"SAY {word}" for word in ("alpha", "beta", "gamma", "delta")]
         r.check(whole, f"{where} shows each message once, in the order they were sent", written)
+    for word in ("alpha", "beta", "gamma", "delta"):
+        hit = found(r, word, t.conv)
+        r.check(hit and hit["matches"] == 2, f"the search finds {word} where it was said, and in no record", hit)
+        places = [hit and located(r, t.conv, hit, c, word) for c in (t.where()[0], None)]
+        r.check(all(places), "  and where it stands, open and in the history", places)
 
     r.must("token_usage_sync", {"mode": "full"})
     used = r.must("token_usage_report", {"filter": {"folderIds": [t.folder]}})["by_agent"]
@@ -477,7 +482,9 @@ def to_one_without_modes(r, agent):
     t.say(f"SAY towards {name}", r.agent, "a conversation begins")
     row = t.pick(agent)
     r.check(row.get("asks_mode"), "the menu says that it has to be agreed to", row)
-    said = t.refused(f"SAY no word on {name}", "source_not_switched", "without that the message isn't sent")
+    # It may ask first whether the folder is trusted.
+    with t.answering():
+        said = t.refused(f"SAY no word on {name}", "source_not_switched", "without that the message isn't sent")
     r.check(said.get("why") == "mode", "  for that reason", said)
     t.is_with(r.agent, "the conversation is where it was", next=agent)
     t.pick(agent, start=ANY_MODE)
@@ -785,6 +792,8 @@ def gone_meanwhile(r):
         end = t.ended(text)
     r.check(end and end["stop_reason"] == "end_turn", "the message of a client that is gone is answered", end)
     t.asked_once(text, second)
+    # Nobody waits for the message's answer, which comes after this.
+    until(lambda: r.row(t.conv)["agent_type"] == second, 10)
     t.is_with(second, "and the conversation is with that agent")
 
 

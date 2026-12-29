@@ -19,6 +19,7 @@ pub use codeg_core::chat_channel;
 pub mod cli_run;
 pub mod commands;
 pub mod computer;
+pub mod conversation_search;
 pub mod driver;
 pub mod drivers;
 pub use codeg_core::db;

@@ -18,6 +18,7 @@ pub use codeg_history::acp_transcript;
 pub use codeg_acp::agent_turn_files;
 pub use codeg_acp::agent_auth;
 pub use codeg_acp::agents;
+pub use codeg_acp::conversation_search;
 pub use codeg_acp::driver;
 pub use codeg_acp::drivers;
 pub use codeg_acp::moves;
@@ -1727,6 +1728,24 @@ mod tauri_app {
                         engine.clone(),
                     ));
                 }
+
+                // Keeps the search over conversations in step with what they
+                // say. In every process, unlike the engines below: each reads
+                // the turns that end in it. Mirrored in `bin/codeg_server.rs`.
+                tauri::async_runtime::spawn(crate::conversation_search::run(
+                    crate::conversation_search::Indexer {
+                        db: crate::db::AppDatabase {
+                            conn: app.state::<crate::db::AppDatabase>().conn.clone(),
+                        },
+                        manager: app.state::<ConnectionManager>().clone_ref(),
+                        emitter: crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                        bus: app
+                            .state::<std::sync::Arc<crate::acp::InternalEventBus>>()
+                            .inner()
+                            .clone(),
+                        data_dir: effective_data_dir.clone(),
+                    },
+                ));
 
                 // Work-task engine: drives the todo→…→done pipeline, settles
                 // runs off the event bus, recovers merges from git truth on

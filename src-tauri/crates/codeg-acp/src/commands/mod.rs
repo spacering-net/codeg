@@ -9,6 +9,7 @@ pub mod codex_catalog;
 pub use codeg_core::commands::config_sync;
 pub use codeg_core::commands::conversation_ops;
 pub mod conversation_source;
+pub mod conversation_search;
 #[cfg(feature = "tauri-runtime")]
 pub mod conversation_stop;
 pub use codeg_core::commands::folders;

@@ -118,6 +118,14 @@ pub(crate) fn moves_write(connection_id: &str, session_id: &str) -> bool {
     of(connection_id).is_some_and(|host| host.is_moving() || host.opened_by_move(session_id))
 }
 
+/// The sessions of `connection_id` whose conversation goes on in another one
+/// since a rewind.
+pub(crate) fn rewound_sessions(connection_id: &str) -> Vec<String> {
+    of(connection_id).map_or_else(Vec::new, |host| {
+        lock(&host.rewound).iter().cloned().collect()
+    })
+}
+
 /// Whether a turn runs on the connection of `state`, or one was admitted and
 /// is about to, or one waits to go on under another account.
 pub(crate) fn turn_in_flight(state: &SessionState) -> bool {
@@ -173,6 +181,9 @@ pub(crate) struct SessionHost {
     /// Nobody watches it (`hosted::trust_policy`).
     pub(super) unattended: bool,
     pub(super) moving: Mutex<Moving>,
+    /// The sessions a rewind put another in the place of
+    /// ([`Self::rewinding`]).
+    pub(super) rewound: Mutex<HashSet<String>>,
     pub(super) state: Arc<RwLock<SessionState>>,
     pub(super) emitter: EventEmitter,
     /// The connection's own ([`AgentConnection::prompt_lock`]): a prompt is
@@ -308,6 +319,32 @@ impl SessionHost {
     /// The session, as one of those open on its source.
     pub(crate) fn open_session(&self) -> Arc<OpenSession> {
         Arc::clone(&lock(&self.open))
+    }
+
+    /// The agent is about to be told to rewind, and may put another session in
+    /// the place of this one: Pi does. Whoever sees that one start is to know
+    /// that it is the same conversation. Returns the session it is on, for
+    /// [`Self::rewound`].
+    pub(crate) fn rewinding(&self) -> Option<String> {
+        let session_id = self.session_id()?;
+        lock(&self.rewound).insert(session_id.clone());
+        Some(session_id)
+    }
+
+    /// The agent is done with a rewind that began on `session_id`, or refused
+    /// it. Returns the session it goes on in when that is another one.
+    pub(crate) fn rewound(&self, session_id: Option<String>) -> Option<String> {
+        let (from, now) = (session_id?, self.session_id()?);
+        if from != now {
+            return Some(now);
+        }
+        lock(&self.rewound).remove(&from);
+        None
+    }
+
+    fn session_id(&self) -> Option<String> {
+        self.shell
+            .read_transcript(|transcript| transcript.session().session_id.clone())
     }
 
     /// Publish `event` on the connection.

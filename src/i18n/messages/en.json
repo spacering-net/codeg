@@ -628,6 +628,10 @@
       "cycle_assistant": {
         "title": "Cycle Assistants",
         "description": "On the assistants page: switch between the assistants opened most recently"
+      },
+      "find_in_conversation": {
+        "title": "Find in Conversation",
+        "description": "Search the messages of the conversation in use and move between matches"
       }
     }
   },
@@ -5756,7 +5760,7 @@
       "restore": "Restore"
     },
     "export": {
-      "description": "Packs this machine's codeg data — the database and uploaded files — into one archive.",
+      "description": "Packs this machine's codeg data — the database and uploaded files — into one archive. The database includes the message text kept for search.",
       "includeExternal": "Include conversation content",
       "includeExternalHint": "Also archive agent CLI transcripts (Claude, Codex, Gemini, …). Connections with a separate folder aren't included. Increases size.",
       "passphrase": "Passphrase (optional)",
@@ -11490,7 +11494,7 @@
         },
         "history_sessions": {
           "title": "Search all conversations",
-          "hint": "Every conversation in codeg is searched too: what you asked and each turn's last answer. Off, they leave the index.",
+          "hint": "The conversations in codeg are searched too: their titles, what you said and the agents' final answers. Not the ones sub-agents ran in. Off, the assistants don't search them; nothing is deleted.",
           "on": "On",
           "off": "Off"
         },
@@ -11595,9 +11599,10 @@
           "hint": "What was said and done before, searchable by you (the search by the assistant's name) and by the assistants. Their conversations and messages to each other are always searched.",
           "rebuild": "Rebuild",
           "rebuilt": "Rebuilding the index…",
-          "reading": "Reading conversations: {done} of {total} so far ({documents} entries).",
-          "ready": "Up to date: {total} conversations, {documents} entries.",
-          "readyNoSessions": "{documents} entries."
+          "reading": "Reading conversations: {done} of {total} so far (and {documents} other entries).",
+          "ready": "Up to date: {total} conversations and {documents} other entries.",
+          "readyNoSessions": "{documents} entries.",
+          "contentsOff": "{documents} entries. Of the conversations only the titles are searched: searching their content is turned off in Settings → General."
         },
         "setByYou": "set by you",
         "change": "Change",
@@ -13519,12 +13524,12 @@
     "history": {
       "open": "Search history",
       "title": "Time machine",
-      "description": "Search what was said and done: the assistants' conversations, their messages, every conversation and the board's tasks.",
+      "description": "Search what was said and done: the assistants' conversations, their messages, the conversations in Codeg and the board's tasks.",
       "placeholder": "Why did we change X to Y…",
       "hint": "Every word must be there. One or two characters look through the last 90 days.",
       "none": "Nothing found.",
       "short": "One or two characters: only the last 90 days were looked through.",
-      "sessionsOff": "All conversations are left out (About you).",
+      "sessionsOff": "What conversations say is left out (turned off in About you, or in Settings → General).",
       "tasksOff": "The board's tasks are left out (About you).",
       "reading": "Still reading conversations ({done} of {total}): older ones may not be found yet.",
       "untitled": "Conversation #{id}",
@@ -16267,6 +16272,65 @@
     "dontSend": "Don’t send it",
     "changeKeyOf": "Change the key of {name}",
     "noKeyWorks": "{agent} has no key that works"
+  },
+  "ConversationSearch": {
+    "list": {
+      "scope": "Folders to search",
+      "allFolders": "All folders",
+      "owner": "You:",
+      "agent": "Agent:",
+      "prompt": "Task brief:",
+      "places": "{count, plural, one {# match} other {# matches}}",
+      "building": "Building the content index: {done} / {total}. Results may be incomplete.",
+      "titlesOnly": "Only titles were searched",
+      "more": "There are more. Try more specific words.",
+      "failed": "Couldn't search. Try again in a moment."
+    },
+    "jump": {
+      "gone": "That message is no longer in this conversation.",
+      "failed": "Couldn't load the conversation back to that message.",
+      "retry": "Retry"
+    },
+    "phone": {
+      "title": "Search conversations",
+      "placeholder": "Search titles and messages",
+      "clear": "Clear",
+      "hint": "Finds words in titles, in what you wrote and in the agents' answers.",
+      "searching": "Searching…",
+      "results": "Search results",
+      "none": "No conversations found",
+      "searchAll": "Search all conversations",
+      "failed": "Couldn't search the conversations",
+      "more": "More conversations match. Add a word to narrow it down.",
+      "building": "Building the content index: {done} / {total}. Some results may be missing.",
+      "titlesOnly": "Only titles were searched, not what was said.",
+      "agent": "Agent",
+      "allAgents": "All agents"
+    },
+    "settings": {
+      "title": "Search conversation content",
+      "description": "Searches your messages and the agents' replies, not just titles. When off, only titles are searched, and your assistants can't search conversation content either.",
+      "progress": "Content index: {done} / {total}",
+      "loadFailed": "Load failed: {message}",
+      "saveFailed": "Failed to save the search setting: {message}",
+      "confirm": {
+        "title": "Turn off conversation content search?",
+        "description": "This clears the content index built so far. For older conversations whose original transcript the agent's CLI has already deleted, the content can no longer be found by search, and turning this back on won't bring it back.",
+        "turnOff": "Turn off and clear",
+        "cancel": "Cancel"
+      }
+    },
+    "find": {
+      "placeholder": "Find in conversation",
+      "previous": "Previous match",
+      "next": "Next match",
+      "close": "Close",
+      "position": "{current} / {total}",
+      "places": "{count, plural, one {# place} other {# places}}",
+      "none": "Not found",
+      "failed": "Search failed",
+      "retry": "Press Enter to try again"
+    }
   },
   "AfterRestartSettings": {
     "title": "Continue conversations after a restart",

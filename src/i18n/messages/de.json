@@ -628,6 +628,10 @@
       "cycle_assistant": {
         "title": "Assistenten durchschalten",
         "description": "Auf der Assistentenseite: zwischen den zuletzt geöffneten Assistenten wechseln"
+      },
+      "find_in_conversation": {
+        "title": "In Konversation suchen",
+        "description": "Durchsucht die Nachrichten der aktuellen Konversation und springt von Treffer zu Treffer"
       }
     }
   },
@@ -5756,7 +5760,7 @@
       "restore": "Wiederherstellung"
     },
     "export": {
-      "description": "Packt die codeg-Daten dieses Geräts – Datenbank und hochgeladene Dateien – in ein Archiv.",
+      "description": "Packt die codeg-Daten dieses Geräts – Datenbank und hochgeladene Dateien – in ein Archiv. Die Datenbank enthält auch den für die Suche gespeicherten Nachrichtentext.",
       "includeExternal": "Gesprächsinhalte einschließen",
       "includeExternalHint": "Archiviert auch die CLI-Transkripte (Claude, Codex, Gemini, …). Verbindungen mit separatem Ordner sind nicht enthalten. Erhöht die Größe.",
       "passphrase": "Passphrase (optional)",
@@ -11491,7 +11495,7 @@
         },
         "history_sessions": {
           "title": "Alle Unterhaltungen durchsuchen",
-          "hint": "Auch jede Unterhaltung in codeg wird durchsucht: deine Eingaben und die letzte Antwort jeder Runde. Aus: Sie werden aus dem Index entfernt.",
+          "hint": "Auch die Unterhaltungen in codeg werden durchsucht: ihre Titel, was du gesagt hast und die abschließenden Antworten der Agenten. Nicht die der Subagenten. Aus: Die Assistenten durchsuchen sie nicht; gelöscht wird nichts.",
           "on": "An",
           "off": "Aus"
         },
@@ -11595,9 +11599,10 @@
           "hint": "Was früher gesagt und getan wurde, ist durchsuchbar: von dir (Suche neben dem Namen des Assistenten) und von den Assistenten selbst. Ihre Unterhaltungen und Nachrichten untereinander werden immer durchsucht.",
           "rebuild": "Neu aufbauen",
           "rebuilt": "Index wird neu aufgebaut …",
-          "reading": "Unterhaltungen werden gelesen: {done} von {total} bisher ({documents} Einträge).",
-          "ready": "Aktuell: {total} Unterhaltungen, {documents} Einträge.",
-          "readyNoSessions": "{documents} Einträge."
+          "reading": "Unterhaltungen werden gelesen: {done} von {total} bisher (und {documents} weitere Einträge).",
+          "ready": "Aktuell: {total} Unterhaltungen und {documents} weitere Einträge.",
+          "readyNoSessions": "{documents} Einträge.",
+          "contentsOff": "{documents} Einträge. Von den Unterhaltungen werden nur die Titel durchsucht: Die Suche in ihren Inhalten ist unter Einstellungen → Allgemein ausgeschaltet."
         },
         "setByYou": "von dir festgelegt",
         "change": "Ändern",
@@ -13519,12 +13524,12 @@
     "history": {
       "open": "Verlauf durchsuchen",
       "title": "Zeitmaschine",
-      "description": "Durchsuche, was gesagt und getan wurde: die Unterhaltungen der Assistenten, ihre Nachrichten, alle Unterhaltungen und die Board-Aufgaben.",
+      "description": "Durchsuche, was gesagt und getan wurde: die Unterhaltungen der Assistenten, ihre Nachrichten, die Unterhaltungen in Codeg und die Board-Aufgaben.",
       "placeholder": "Warum haben wir X zu Y geändert …",
       "hint": "Jedes Wort muss vorkommen. Ein oder zwei Zeichen durchsuchen die letzten 90 Tage.",
       "none": "Nichts gefunden.",
       "short": "Ein oder zwei Zeichen: Nur die letzten 90 Tage wurden durchsucht.",
-      "sessionsOff": "Alle Unterhaltungen sind ausgenommen (Über dich).",
+      "sessionsOff": "Die Inhalte der Unterhaltungen sind ausgenommen (ausgeschaltet unter Über dich oder unter Einstellungen → Allgemein).",
       "tasksOff": "Board-Aufgaben sind ausgenommen (Über dich).",
       "reading": "Unterhaltungen werden noch gelesen ({done} von {total}): ältere werden vielleicht noch nicht gefunden.",
       "untitled": "Unterhaltung #{id}",
@@ -16267,6 +16272,65 @@
     "dontSend": "Nicht senden",
     "changeKeyOf": "Schlüssel von {name} ändern",
     "noKeyWorks": "{agent} hat keinen Schlüssel, der funktioniert"
+  },
+  "ConversationSearch": {
+    "list": {
+      "scope": "Zu durchsuchende Ordner",
+      "allFolders": "Alle Ordner",
+      "owner": "Du:",
+      "agent": "Agent:",
+      "prompt": "Aufgabenbeschreibung:",
+      "places": "{count} Treffer",
+      "building": "Inhaltsindex wird erstellt: {done} / {total}. Die Ergebnisse sind möglicherweise unvollständig.",
+      "titlesOnly": "Nur Titel wurden durchsucht",
+      "more": "Es gibt noch mehr. Versuche es mit genaueren Wörtern.",
+      "failed": "Die Suche ist fehlgeschlagen. Versuche es gleich noch einmal."
+    },
+    "jump": {
+      "gone": "Diese Nachricht ist nicht mehr in der Unterhaltung.",
+      "failed": "Die Unterhaltung konnte nicht bis zu dieser Nachricht geladen werden.",
+      "retry": "Erneut versuchen"
+    },
+    "phone": {
+      "title": "Unterhaltungen durchsuchen",
+      "placeholder": "Titel und Nachrichten",
+      "clear": "Leeren",
+      "hint": "Findet Wörter in Titeln, in deinen Nachrichten und in den Antworten der Agenten.",
+      "searching": "Suche läuft…",
+      "results": "Suchergebnisse",
+      "none": "Keine Unterhaltungen gefunden",
+      "searchAll": "Alle Unterhaltungen durchsuchen",
+      "failed": "Die Suche ist fehlgeschlagen",
+      "more": "Es gibt weitere Treffer. Ein zusätzliches Wort grenzt die Suche ein.",
+      "building": "Inhaltsindex wird erstellt: {done} / {total}. Es können Ergebnisse fehlen.",
+      "titlesOnly": "Es wurden nur Titel durchsucht, nicht der Inhalt.",
+      "agent": "Agent",
+      "allAgents": "Alle Agenten"
+    },
+    "settings": {
+      "title": "Konversationsinhalte durchsuchen",
+      "description": "Durchsucht neben den Titeln auch deine Nachrichten und die Antworten der Agenten. Ausgeschaltet werden nur die Titel durchsucht, und auch die Assistenten können die Inhalte nicht mehr durchsuchen.",
+      "progress": "Inhaltsindex: {done} / {total}",
+      "loadFailed": "Laden fehlgeschlagen: {message}",
+      "saveFailed": "Sucheinstellung konnte nicht gespeichert werden: {message}",
+      "confirm": {
+        "title": "Suche in Konversationsinhalten ausschalten?",
+        "description": "Der bisher erstellte Inhaltsindex wird gelöscht. Bei älteren Konversationen, deren ursprüngliches Transkript die CLI bereits gelöscht hat, lässt sich der Inhalt danach nicht mehr finden, auch wenn du die Suche wieder einschaltest.",
+        "turnOff": "Ausschalten und löschen",
+        "cancel": "Abbrechen"
+      }
+    },
+    "find": {
+      "placeholder": "In Konversation suchen",
+      "previous": "Vorheriger Treffer",
+      "next": "Nächster Treffer",
+      "close": "Schließen",
+      "position": "{current} / {total}",
+      "places": "{count, plural, one {# Stelle} other {# Stellen}}",
+      "none": "Nicht gefunden",
+      "failed": "Suche fehlgeschlagen",
+      "retry": "Zum Wiederholen Enter drücken"
+    }
   },
   "AfterRestartSettings": {
     "title": "Unterhaltungen nach einem Neustart fortsetzen",

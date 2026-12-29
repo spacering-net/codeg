@@ -677,6 +677,7 @@ pub async fn spawn_agent_connection(
         extension_env,
         unattended,
         moving: Default::default(),
+        rewound: Default::default(),
         state: Arc::clone(&session_state),
         emitter: emitter.clone(),
         prompt_lock: Arc::clone(&prompt_lock),

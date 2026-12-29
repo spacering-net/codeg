@@ -3,9 +3,9 @@
 /**
  * The time machine on the assistants' page (8.2): a search button by the
  * title, and the search it opens — type, and what was said and done before
- * comes up: the assistants' timelines, the messages between them, every
- * conversation and the board's tasks, each with its project, agent and
- * time. A hit opens where it is: the row in its assistant's conversation,
+ * comes up: the assistants' timelines, the messages between them, the
+ * conversations (not those of sub-agents) and the board's tasks, each with
+ * its project, agent and time. A hit opens where it is: the row in its assistant's conversation,
  * the conversation, the task. The same search the assistants' own
  * `history_search` makes; no model is asked.
  */

@@ -35,7 +35,9 @@ use codeg_protocol::agent::{
     UserMessageSource,
 };
 
-pub(crate) use super::session_host::{holds_session, moves_write, turn_in_flight};
+pub(crate) use super::session_host::{
+    holds_session, moves_write, rewound_sessions, turn_in_flight,
+};
 use super::session_host::{self, remember_models, Registration, Session, SessionHost};
 use super::*;
 use crate::acp::ext_launch::{with_extension_env, LaunchExtensions};
@@ -1099,6 +1101,7 @@ pub(crate) async fn spawn_hosted_connection(
             },
             unattended: trust == TrustPolicy::Unattended,
             moving: Mutex::default(),
+            rewound: Mutex::default(),
             state: Arc::clone(&state),
             emitter: emitter.clone(),
             prompt_lock: Arc::clone(&prompt_lock),

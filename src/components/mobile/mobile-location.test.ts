@@ -38,6 +38,17 @@ describe("parseMobileLocation", () => {
       "?tab=assistant&v=bot&id=5",
       { tab: "assistant", view: { v: "bot", id: 5 } },
     ],
+    [
+      "?tab=conversations&search=1",
+      { tab: "conversations", view: null, search: true },
+    ],
+    [
+      "?search=1&v=conv&id=4",
+      { tab: "conversations", view: { v: "conv", id: 4 }, search: true },
+    ],
+    // Only the conversations have one.
+    ["?tab=tasks&search=1", { tab: "tasks", view: null }],
+    ["?search=loader", { tab: "conversations", view: null }],
     // "Files & changes" is a drawer over the conversation now.
     [
       "?v=files&id=4&t=changes",
@@ -141,6 +152,8 @@ describe("mobileHref", () => {
     "?tab=settings&v=settings&s=system",
     "?tab=settings&v=settings&s=agents&sub=claude_code",
     "?tab=conversations&v=settings&s=agents&sub=a%2Fb",
+    "?tab=conversations&search=1",
+    "?tab=conversations&search=1&v=conv&id=12",
   ])("writes back what it read: %s", (search) => {
     expect(mobileHref(parseMobileLocation(search))).toBe(`/mobile${search}`)
   })
@@ -182,6 +195,7 @@ describe("entry parameters", () => {
   it("leaves an address that already says where it is", () => {
     expect(explicitEntrySearch("?tab=settings&v=conv&id=2")).toBeNull()
     expect(explicitEntrySearch("?tab=assistant&pa=x")).toBeNull()
+    expect(explicitEntrySearch("?tab=conversations&search=1")).toBeNull()
     expect(
       explicitEntrySearch("?tab=settings&v=settings&s=agents&sub=codex")
     ).toBeNull()

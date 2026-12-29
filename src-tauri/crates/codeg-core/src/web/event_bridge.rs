@@ -251,6 +251,10 @@ pub const QUESTION_SETTINGS_CHANGED_EVENT: &str = "question-settings://changed";
 /// backend broadcast. Payload: `SessionInfoSettings` (`{ "enabled": bool }`).
 pub const SESSION_INFO_SETTINGS_CHANGED_EVENT: &str = "session-info-settings://changed";
 
+/// How far the search over conversations has read them, and whether it is on;
+/// at most once a second. Payload: `ConversationSearchStatus`.
+pub const CONVERSATION_SEARCH_STATUS_EVENT: &str = "conversation-search://status";
+
 /// Global side-channel announcing a browser-tools enable/disable
 /// (`browser_list_tabs` / `browser_snapshot`). Same cross-window rationale as
 /// [`SESSION_INFO_SETTINGS_CHANGED_EVENT`]. Payload: `BrowserToolsSettings`

@@ -330,6 +330,17 @@ describe("ConversationsScreen", () => {
     expect(window.location.search).toBe("?tab=conversations&v=conv&id=4")
   })
 
+  it("opens the search from its header", () => {
+    renderConversations()
+    publish([])
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: enMessages.ConversationSearch.phone.title,
+      })
+    )
+    expect(window.location.search).toBe("?tab=conversations&search=1")
+  })
+
   it("marks the unseen ends read, all at once", async () => {
     h.markConversationRead.mockResolvedValue(undefined)
     renderConversations()

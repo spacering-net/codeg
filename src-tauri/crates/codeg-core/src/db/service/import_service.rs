@@ -679,6 +679,17 @@ async fn import_one_with(
                 "import: failed to invalidate the token-usage stamp"
             );
         }
+        // The search reads it again too, for the same reason.
+        if let Err(e) =
+            crate::db::service::conversation_search_service::mark_stale(conn, Some(existing.id))
+                .await
+        {
+            tracing::warn!(target: "codeg_lib::db::service::import_service",
+                conversation_id = existing.id,
+                error = %e,
+                "import: the search keeps the conversation as it last read it"
+            );
+        }
         let wrote = refresh_existing(conn, &existing, summary).await?;
         // A restore subsumes whatever the refresh did: the row came back, which
         // is the outcome the user asked for and the one worth reporting.

@@ -3305,7 +3305,8 @@ export interface PersonalAgentPrefs {
   menubar: "on" | "off"
   /** The dock badge counts the assistants with unread (10.10; desktop). */
   dock_badge: "on" | "off"
-  /** The time machine searches every conversation in codeg (8.2). */
+  /** The time machine searches the conversations in codeg (8.2), not those
+   *  of sub-agents. */
   history_sessions: "on" | "off"
   /** The time machine searches the board's tasks (8.2). */
   history_tasks: "on" | "off"

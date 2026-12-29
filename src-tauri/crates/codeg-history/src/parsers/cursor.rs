@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -221,13 +222,20 @@ impl CursorParser {
     /// The conversation, and the ids of the assistant turns in it that answer a
     /// background task's completion: turns Cursor started by itself, whose
     /// simulated user message is hidden (see [`classify_user_message`]).
+    /// `None` when the store holds no conversation. One that lacks a blob it
+    /// has is an error: its turns go by their position, so a turn left out
+    /// would give the ones after it other ids.
     fn build_detail(
         &self,
         chat_dir: &Path,
         chat_id: &str,
-    ) -> Option<(ConversationDetail, HashSet<String>)> {
-        let conn = BlobStore::open(&chat_dir.join("store.db"), &CURSOR_LAYOUT)?;
-        let meta = read_chat_meta(&conn)?;
+    ) -> Result<Option<(ConversationDetail, HashSet<String>)>, ParseError> {
+        let Some(conn) = BlobStore::open(&chat_dir.join("store.db"), &CURSOR_LAYOUT) else {
+            return Ok(None);
+        };
+        let Some(meta) = read_chat_meta(&conn) else {
+            return Ok(None);
+        };
         let state = meta
             .latest_root_blob_id
             .as_deref()
@@ -236,6 +244,7 @@ impl CursorParser {
             .unwrap_or_default();
 
         let BuiltTurns { mut turns, sources } = build_turns(&conn, &state, &meta);
+        conn.all_read()?;
         // Overlay codeg's own turn-span journal — recorded live by the ACP
         // connection layer. It fills turns the store left without a full span
         // and upgrades partial tool/step fallback clocks to the observed
@@ -303,7 +312,7 @@ impl CursorParser {
             session_stats,
             transcript_watermark: None,
         };
-        Some((detail, continuations))
+        Ok(Some((detail, continuations)))
     }
 
     /// [`Self::build_detail`] of a conversation id.
@@ -311,9 +320,11 @@ impl CursorParser {
         &self,
         conversation_id: &str,
     ) -> Result<(ConversationDetail, HashSet<String>), ParseError> {
-        self.find_chat_dir(conversation_id)
-            .and_then(|chat_dir| self.build_detail(&chat_dir, conversation_id))
-            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))
+        let found = match self.find_chat_dir(conversation_id) {
+            Some(chat_dir) => self.build_detail(&chat_dir, conversation_id)?,
+            None => None,
+        };
+        found.ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))
     }
 
     /// Locate the directory matching `conversation_id`: the flat
@@ -647,6 +658,8 @@ pub(super) const AGENT_HOST_LAYOUT: StoreLayout = StoreLayout {
 pub(super) struct BlobStore {
     pub(super) db: Connection,
     layout: &'static StoreLayout,
+    /// What kept [`read_blob`] from a blob, the first time.
+    unread: RefCell<Option<rusqlite::Error>>,
 }
 
 impl BlobStore {
@@ -671,7 +684,22 @@ impl BlobStore {
         // index, foreign schema) reports failure here instead of yielding no rows.
         db.query_row(layout.probe, [], |row| row.get::<_, i64>(0))
             .ok()?;
-        Some(Self { db, layout })
+        Some(Self {
+            db,
+            layout,
+            unread: RefCell::default(),
+        })
+    }
+
+    /// Whether every blob asked for since the last call was read, or isn't
+    /// there. What was built without one that is lacks a part.
+    pub(super) fn all_read(&self) -> Result<(), ParseError> {
+        match self.unread.take() {
+            Some(error) => Err(ParseError::Db(sea_orm::DbErr::Custom(format!(
+                "a blob can't be read: {error}"
+            )))),
+            None => Ok(()),
+        }
     }
 
     fn blob_key(&self, id: &[u8]) -> String {
@@ -765,12 +793,27 @@ fn json_ms(v: Option<&Value>) -> Option<u64> {
         .and_then(|dt| u64::try_from(dt.timestamp_millis()).ok())
 }
 
+/// The blob `id`; `None` when the store has none (a message or a step may be
+/// written where its id would be). One that can't be read now, the CLI holding
+/// the store, is `None` as well, and [`BlobStore::all_read`] tells.
 pub(super) fn read_blob(conn: &BlobStore, id: &[u8]) -> Option<Vec<u8>> {
-    conn.db
+    let read = conn
+        .db
         .query_row(conn.layout.blob, [conn.blob_key(id)], |row| {
             row.get::<_, Vec<u8>>(0)
-        })
-        .ok()
+        });
+    match read {
+        Ok(blob) => Some(blob),
+        // No row, or one that holds no blob.
+        Err(rusqlite::Error::QueryReturnedNoRows | rusqlite::Error::InvalidColumnType(..)) => None,
+        Err(error) => {
+            let mut unread = conn.unread.borrow_mut();
+            if unread.is_none() {
+                *unread = Some(error);
+            }
+            None
+        }
+    }
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -3158,6 +3201,63 @@ mod tests {
         assert!(s.ended_at.is_some());
     }
 
+    /// The CLI holds the store for a moment: its blobs are there still.
+    #[test]
+    fn a_blob_behind_a_lock_is_not_a_missing_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("store.db");
+        let mut store = StoreBuilder::create(&path);
+        let id = store.put_blob(b"said");
+        let conn = BlobStore::open(&path, &CURSOR_LAYOUT).unwrap();
+
+        store.conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(read_blob(&conn, &id), None);
+        assert!(matches!(conn.all_read(), Err(ParseError::Db(_))));
+
+        store.conn.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(read_blob(&conn, &id).as_deref(), Some(&b"said"[..]));
+        assert_eq!(read_blob(&conn, b"no such id"), None);
+        assert!(conn.all_read().is_ok());
+    }
+
+    #[test]
+    fn a_conversation_is_not_read_without_a_blob_it_has() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (chats, chat_id) = build_fixture(tmp.path());
+        let store = chats
+            .join("d41d8cd98f00b204e9800998ecf8427e")
+            .join(&chat_id)
+            .join("store.db");
+        let parser = CursorParser::with_base_dir(chats);
+        let whole = parser.read_events(&chat_id, "s0").unwrap();
+
+        // The third blob, the step with the reply's text, fails to read
+        // (`abs` of the smallest integer overflows).
+        Connection::open(&store)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE blobs RENAME TO kept;
+                 CREATE VIEW blobs AS SELECT id, CASE WHEN id = 'abcd03'
+                     THEN abs(-9223372036854775807 - length(id) / length(id))
+                     ELSE data END AS data FROM kept;",
+            )
+            .unwrap();
+        for read in [
+            parser.read_events(&chat_id, "s0").map(|_| ()),
+            parser.get_conversation(&chat_id).map(|_| ()),
+        ] {
+            assert!(matches!(read, Err(ParseError::Db(_))), "{read:?}");
+        }
+
+        // Gone from the store, it is nothing to wait for.
+        Connection::open(&store)
+            .unwrap()
+            .execute_batch("DELETE FROM kept WHERE id = 'abcd03';")
+            .unwrap();
+        let without = parser.read_events(&chat_id, "s0").unwrap();
+        assert_eq!(without.len(), whole.len() - 1);
+    }
+
     #[test]
     fn decodes_turns_blocks_and_tools() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4910,6 +5010,7 @@ mod tests {
         let conn = BlobStore {
             db: Connection::open_in_memory().unwrap(),
             layout: &CURSOR_LAYOUT,
+            unread: RefCell::default(),
         };
         let state = DecodedState::default();
         for (no, name) in [

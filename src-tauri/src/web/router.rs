@@ -2970,6 +2970,7 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .merge(handlers::agent_auth::routes())
         .merge(handlers::agent_trust::routes())
         .merge(handlers::conversation_source::routes())
+        .merge(handlers::conversation_search::routes())
         .merge(handlers::conversation_stop::routes())
         .merge(handlers::history_transcript::routes())
         .merge(handlers::onboarding::routes())

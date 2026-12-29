@@ -108,8 +108,14 @@ export interface MobileNavigator {
   /** Swap the top screen for `view` (`null`: the tab root). */
   replace: (view: MobileView | null) => void
   /** One screen back — when there is no entry of ours, to the level above
-   *  in a Settings page's drill-down, else to the tab root. */
+   *  in a Settings page's drill-down, else to the tab root (or the search the
+   *  screen was opened from, and from the search to the list). */
   back: () => void
+  /** Put the search in the place of the conversations' list; side by side,
+   *  the screen beside it stays. */
+  openSearch: () => void
+  /** Put the list back in its place, the screen beside it left as it is. */
+  closeSearch: () => void
   /** Show a tab's root — side by side, with what it showed last beside it.
    *  Tabs do not stack: a switch replaces the entry. */
   switchTab: (tab: MobileTab) => void
@@ -163,17 +169,48 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
       lastViews.current.set(ownerTabOf(view), view)
   }, [location])
 
+  // Closed beside a conversation, the search leaves the entry it was opened as
+  // below that one. A back onto it finds the list: its words are gone.
+  const searching = useRef(false)
+  useEffect(() => {
+    searching.current = location.search === true
+  }, [location])
+  useEffect(() => {
+    const onPop = () => {
+      const now = currentLocation()
+      if (now.search && !searching.current) {
+        go({ ...now, search: false }, "replace")
+      }
+    }
+    // Before the listener that renders the entry, and so moves the ref on.
+    window.addEventListener("popstate", onPop, { capture: true })
+    return () =>
+      window.removeEventListener("popstate", onPop, { capture: true })
+  }, [])
+
   const push = useCallback((view: MobileView) => {
     const now = currentLocation()
-    const next = { tab: now.tab, view }
+    const next = { ...now, view }
     // The row of what is shown, tapped again: no entry that shows the same.
     if (sameMobileLocation(next, now)) return
     go(next, "push")
   }, [])
   const replace = useCallback((view: MobileView | null) => {
-    go({ tab: currentLocation().tab, view }, "replace")
+    go({ ...currentLocation(), view }, "replace")
   }, [])
   const back = useCallback(() => {
+    const now = currentLocation()
+    if (
+      layout !== "compact" &&
+      now.search &&
+      now.view?.v === "conv" &&
+      isConversationDeleted(now.view.id)
+    ) {
+      // Deleted beside the search, which stays: the entry below can be the
+      // same conversation beside the list, from before the search was opened.
+      go({ ...now, view: null }, "replace")
+      return
+    }
     if (currentDepth() > 0) {
       // Over the entries closed layers left (a drawer closed with its ✕, not
       // with a back): a back onto one shows nothing, so this one tap would
@@ -182,10 +219,11 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
       return
     }
     const goUp = () => {
-      const { tab, view } = currentLocation()
+      const { tab, view, search } = currentLocation()
       // On a wide screen a page's levels are side by side: back leaves it.
       const above = layout === "wide" ? null : levelAboveOf(view)
-      go({ tab, view: above }, "replace")
+      // The search goes last, after the screen opened from it.
+      go({ tab, view: above, search: search && view !== null }, "replace")
     }
     const leftover = leftoverBackDismissEntries()
     if (leftover === 0) {
@@ -200,17 +238,56 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onNativeBack = (event: Event) => {
       event.preventDefault()
+      const { view, search } = currentLocation()
       if (backDismissLayerOpen()) window.history.back()
-      else if (currentLocation().view !== null) back()
+      else if (view !== null || search) back()
     }
     window.addEventListener(NATIVE_BACK_EVENT, onNativeBack)
     return () => window.removeEventListener(NATIVE_BACK_EVENT, onNativeBack)
+  }, [back])
+  // Where the search was opened: the entry below its own.
+  const searchedFrom = useRef<MobileLocation | null>(null)
+  const openSearch = useCallback(() => {
+    const now = currentLocation()
+    if (now.search) return
+    searchedFrom.current = now
+    go({ tab: "conversations", view: now.view, search: true }, "push")
+  }, [])
+  const closeSearch = useCallback(() => {
+    const now = currentLocation()
+    if (now.view !== null) {
+      const left: MobileLocation = { ...now, search: false }
+      const from = searchedFrom.current
+      if (!from || currentDepth() === 0 || !sameMobileLocation(from, left)) {
+        go(left, "replace")
+        return
+      }
+      // Beside the conversation it was opened beside: that is the entry below,
+      // and a second one of it would take a back that shows nothing.
+      const settle = () => {
+        if (!sameMobileLocation(currentLocation(), left)) go(left, "replace")
+      }
+      window.addEventListener("popstate", settle, { once: true })
+      window.history.go(-(1 + leftoverBackDismissEntries()))
+      return
+    }
+    // Nothing beside it to keep: as any back. Side by side, one can lead to a
+    // conversation opened before and gone from there since: the list is shown
+    // with nothing beside it all the same.
+    if (currentDepth() > 0) {
+      const list: MobileLocation = { tab: "conversations", view: null }
+      const settle = () => {
+        if (!sameMobileLocation(currentLocation(), list)) go(list, "replace")
+      }
+      window.addEventListener("popstate", settle, { once: true })
+    }
+    back()
   }, [back])
   const switchTab = useCallback(
     (tab: MobileTab) => {
       const now = currentLocation()
       if (layout === "compact") {
-        if (now.tab === tab && now.view === null) return
+        if (now.tab === tab && now.view === null && !now.search) return
         go({ tab, view: null }, "replace")
         return
       }
@@ -221,19 +298,23 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
         go({ tab, view: null }, "replace")
         return
       }
-      // The tab shown already, its list and what is beside it: stays.
-      if (effectiveTabOf(now, layout) === tab) return
+      // The tab shown already, its list and what is beside it: stays — but
+      // the search gives the list its place back.
+      if (effectiveTabOf(now, layout) === tab) {
+        if (now.search && tab === "conversations") closeSearch()
+        return
+      }
       const last = lastViews.current.get(tab) ?? null
       const view =
         last?.v === "conv" && isConversationDeleted(last.id) ? null : last
       go({ tab, view }, "replace")
     },
-    [layout]
+    [layout, closeSearch]
   )
 
   const actions = useMemo(
-    () => ({ push, replace, back, switchTab }),
-    [push, replace, back, switchTab]
+    () => ({ push, replace, back, openSearch, closeSearch, switchTab }),
+    [push, replace, back, openSearch, closeSearch, switchTab]
   )
   const value = useMemo(() => ({ location, ...actions }), [location, actions])
   return (

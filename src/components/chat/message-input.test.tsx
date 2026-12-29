@@ -520,6 +520,44 @@ describe("MessageInput (RichComposer integration)", () => {
       expect(document.activeElement).toBe(document.body)
     })
 
+    // A turn that ends focuses the composer too. Who is looking for words in
+    // the conversation then goes on typing them where they are.
+    it.each([
+      ["leaves the caret in the find bar of its own tile", true],
+      ["takes it from the find bar of another tile", false],
+    ])("%s when a turn ends", async (_what, own) => {
+      const find = <input data-conversation-find="" />
+      const tiles = (isPrompting: boolean) => (
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <section data-tile-scroll-item="">
+            {own && find}
+            <MessageInput
+              onSend={vi.fn()}
+              promptCapabilities={CAPS}
+              draftStorageKey={draftKey}
+              isActive
+              isPrompting={isPrompting}
+            />
+          </section>
+          <section data-tile-scroll-item="">{!own && find}</section>
+        </NextIntlClientProvider>
+      )
+      const { container, rerender } = render(tiles(true))
+      await waitFor(() =>
+        expect(container.querySelector('[role="textbox"]')).not.toBeNull()
+      )
+      const input = container.querySelector<HTMLElement>(
+        "[data-conversation-find]"
+      )!
+      input.focus()
+      rerender(tiles(false))
+      await nextFrame() // the auto-focus effect's own frame
+      await nextFrame() // Tiptap's deferred DOM focus
+      expect(document.activeElement).toBe(
+        own ? input : container.querySelector('[role="textbox"]')
+      )
+    })
+
     // A pointer change is not a reason to focus. The session stays as it was,
     // with no caret and no keyboard, until the user taps the composer.
     it("leaves focus alone when the pointer turns fine mid-session", async () => {

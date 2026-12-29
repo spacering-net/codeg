@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use sea_orm::{ConnectionTrait, DatabaseConnection};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use sea_orm_migration::MigratorTrait;
 
 use super::database_file_name;
@@ -81,6 +81,33 @@ pub(super) async fn migrate(
     if pending > 0 {
         upsert_value(conn, MIGRATED_BY_KEY, version).await?;
         delete_value(conn, MIGRATING_KEY).await?;
+        if let Err(e) = give_back_free_pages(conn).await {
+            tracing::warn!(
+                target: "codeg_lib::db",
+                "[db] the space the migrations freed stays in the database file: {e}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Rewrite the database without its free pages when they are most of it, as
+/// after a migration that dropped a large table: SQLite reuses them but never
+/// gives them back to the disk by itself.
+async fn give_back_free_pages(conn: &DatabaseConnection) -> Result<(), DbError> {
+    let row = conn
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT page_count AS pages, freelist_count AS free \
+             FROM pragma_page_count, pragma_freelist_count"
+                .to_owned(),
+        ))
+        .await?;
+    let Some(row) = row else { return Ok(()) };
+    let (pages, free): (i64, i64) = (row.try_get("", "pages")?, row.try_get("", "free")?);
+    if free * 2 > pages {
+        conn.execute_unprepared("VACUUM").await?;
+        conn.execute_unprepared("PRAGMA wal_checkpoint(TRUNCATE)").await?;
     }
     Ok(())
 }
@@ -288,6 +315,30 @@ mod tests {
         let next = start(dir, "2.0.1").await;
         assert!(whole_copies(dir).is_empty(), "no migration was pending");
         assert!(!changed_by(&next, "2.0.1").await.expect("read"));
+    }
+
+    #[tokio::test]
+    async fn a_database_mostly_free_after_its_migrations_shrinks() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        let older = older_database(dir).await;
+        // Several times what the schema itself takes, then dropped.
+        older
+            .execute_unprepared(
+                "CREATE TABLE bulk (data blob); \
+                 INSERT INTO bulk VALUES (zeroblob(16777216)); \
+                 DROP TABLE bulk;",
+            )
+            .await
+            .expect("free pages");
+        older.close().await.expect("close");
+        let file = dir.join(database_file_name());
+        let size = || std::fs::metadata(&file).expect("the database").len();
+        assert!(size() > 16 << 20);
+
+        start(dir, "2.0.0").await.close().await.expect("close");
+
+        assert!(size() < 8 << 20, "{} bytes", size());
     }
 
     #[tokio::test]

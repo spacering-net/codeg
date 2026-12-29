@@ -21,6 +21,7 @@ pub mod pr_text;
 pub mod config_sync;
 pub mod conversation_tags;
 pub mod conversation_source;
+pub mod conversation_search;
 pub mod conversation_stop;
 pub mod conversations;
 pub mod custom_skills;

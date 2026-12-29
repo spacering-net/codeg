@@ -2387,7 +2387,7 @@
   },
   {
     "name": "history_search",
-    "description": "Read-only search of timelines, assistant messages, conversations and board tasks. All words must match (substrings, CJK too); 1-2 char queries: last 90 days only. Hits link sessions (get_session_info reads more).",
+    "description": "Read-only search of timelines, assistant messages, conversations (not sub-agents') and board tasks. All words must match (substrings, CJK too); 1-2 char queries: last 90 days only. Hits link sessions (get_session_info reads more).",
     "inputSchema": {
       "type": "object",
       "properties": {
