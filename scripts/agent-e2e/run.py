@@ -37,12 +37,20 @@ import suites_delivery  # noqa: E402
 import suites_provider  # noqa: E402
 import suites_restart  # noqa: E402
 import suites_restart_goes_on  # noqa: E402
+import suites_scheduled  # noqa: E402
 import suites_switch  # noqa: E402
 from suites import SUITES  # noqa: E402
 
 # These run in lanes of their own, the longest first, once the agents' other
 # suites leave room for them.
-BESIDE = (suites_switch, suites_commands, suites_restart_goes_on, suites_delivery, suites_restart)
+BESIDE = (
+    suites_switch,
+    suites_commands,
+    suites_restart_goes_on,
+    suites_delivery,
+    suites_restart,
+    suites_scheduled,
+)
 for more in (*BESIDE, suites_provider):
     SUITES.update(more.SUITES)
 

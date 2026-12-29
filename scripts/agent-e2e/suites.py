@@ -411,6 +411,7 @@ def trouble(r):
             frozen,
             background_command,
             background_agent,
+            agents_agent_asks,
             agent_comes_back,
             command_comes_back,
             hands_over,
@@ -613,6 +614,29 @@ def background_agent(r):
     r.must("acp_stop_async_task", {"connectionId": c, "taskId": task["task_id"]})
     status = task_ends(r, c, task["task_id"])
     r.check(status == "cancelled", "stopping the agent itself works", status)
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def agents_agent_asks(r):
+    """What an agent asks that a background agent started stays when a turn ends
+    meanwhile, and can be answered then."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    made = r.ws / "by-an-agents-agent.txt"
+    order = f"AGENT WAITS 6 RUN touch {made.name}"
+    r.turn(c, conv, order, "a turn starts a background agent", answering=True)
+    n = r.streaming(c, conv, total=40)
+    asked = lambda: [q["request_id"] for q in r.snap(c)["open_requests"]]
+    card = until(asked, 15)
+    over = r.snap(c)["turns"][n - 1].get("stop_reason")
+    if not r.check(card and not over, "the agent it starts asks during the next turn", over):
+        return
+    end = r.settled(c, n, 40)
+    r.check(end and end["stop_reason"] == "end_turn", "that turn ends", end)
+    time.sleep(1)
+    if r.check(asked() == card, "and leaves the card", asked()):
+        r.answer(c, r.snap(c)["open_requests"][0])
+    r.check(until(made.exists, 20), "the command runs once it is answered")
     r.must("acp_disconnect", {"connectionId": c})
 
 

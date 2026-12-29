@@ -8,6 +8,8 @@ The last user text decides the reply:
   WRITE <file> <word>  the same with the tool that writes a file (ZCode)
   BG <cmd>      the same, left running in the background (not Pi)
   AGENT <order> a sub-agent told <order>, not waited for (not Pi)
+  WAITS <n> <order>  the same after n seconds, waited for (Claude Code)
+  LATER <n> <order>  <order> given again in n minutes, by a job of the agent's (Claude Code)
   HELP <order>  <order> given to another agent with Codeg's own tool (not Pi)
   LOOK <text>   the conversation looked up with Codeg's own tool, by the number the
                 request names (OpenCode)
@@ -52,7 +54,7 @@ def text_of(c):
 
 
 def orders(text):
-    known = "SAY|RUN|DO|WRITE|BG|AGENT|HELP|LOOK|SLOW|FAIL|LIMIT|EMPTY|KEY|RESETS|HOLD"
+    known = "SAY|RUN|DO|WRITE|BG|AGENT|WAITS|LATER|HELP|LOOK|SLOW|FAIL|LIMIT|EMPTY|KEY|RESETS|HOLD"
     return re.findall(rf"^({known})\b[ ]?(.*)$", text or "", re.M)
 
 
@@ -263,7 +265,7 @@ class H(BaseHTTPRequestHandler):
                  "model": b.get("model"), "content": [], "stop_reason": None, "stop_sequence": None,
                  "usage": {"input_tokens": 10, "output_tokens": 1}}})
         stop = "end_turn"
-        if kind in ("RUN", "DO", "WRITE", "BG", "AGENT", "HELP"):
+        if kind in ("RUN", "DO", "WRITE", "BG", "AGENT", "WAITS", "LATER", "HELP"):
             stop = "tool_use"
             tool, args = "Bash", {"command": arg, "description": "e2e"}
             if kind == "WRITE":
@@ -271,10 +273,18 @@ class H(BaseHTTPRequestHandler):
                 tool, args = "Write", {"file_path": file, "content": word + "\n"}
             if kind == "BG":
                 args["run_in_background"] = True
-            if kind == "AGENT":
+            if kind in ("AGENT", "WAITS"):
+                if kind == "WAITS":
+                    secs, _, arg = arg.partition(" ")
+                    time.sleep(int(secs))
                 tool = "Agent" if "Agent" in names else "Task"
                 args = {"description": "e2e", "prompt": arg, "subagent_type": "general-purpose",
-                        "run_in_background": True}
+                        "run_in_background": kind == "AGENT"}
+            if kind == "LATER":
+                minutes, _, arg = arg.partition(" ")
+                at = time.localtime(time.time() + int(minutes) * 60)
+                when = f"{at.tm_min} {at.tm_hour} {at.tm_mday} {at.tm_mon} *"
+                tool, args = "CronCreate", {"cron": when, "prompt": arg, "recurring": False}
             if kind == "HELP":
                 tool = f"mcp__codeg-mcp__{DELEGATE}"
                 args = {"agent_type": "zcode" if self.of_zcode() else "claude_code", "task": arg}
