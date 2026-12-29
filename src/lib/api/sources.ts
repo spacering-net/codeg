@@ -137,11 +137,16 @@ export interface BuiltInProvider {
   account?: string
 }
 
-/** Runs the CLI, so it is asked for only when the user wants to pick one. */
+/** Runs the CLI, so it is asked for only when the user wants to pick one. A
+ *  busy computer takes a minute for that (`opencode_credentials.rs`). */
 export function listBuiltInProviders(
   kind: AgentType
 ): Promise<BuiltInProvider[]> {
-  return getTransport().call("source_built_in_providers", { kind })
+  return getTransport().call(
+    "source_built_in_providers",
+    { kind },
+    { timeoutMs: 100_000 }
+  )
 }
 
 export interface AddBuiltInInput {

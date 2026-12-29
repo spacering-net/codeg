@@ -1789,13 +1789,22 @@ export async function codexBundledCatalog(
   })
 }
 
+/** How long a call may take that starts OpenCode to ask it: a busy computer
+ *  takes a minute to load its plugins, and OpenCode's own word for that comes
+ *  only then (`acp/opencode_credentials.rs`). */
+const OPENCODE_HELPER_MS = 100_000
+
 /** Every integration OpenCode 2 knows (providers, mostly), with how each is
  *  connected. Asked of OpenCode itself, with the environment a session would
  *  launch it with; never carries a secret. Needs OpenCode 2 installed. */
 export async function opencodeListIntegrations(): Promise<
   OpenCodeIntegration[]
 > {
-  return getTransport().call("opencode_list_integrations", {})
+  return getTransport().call(
+    "opencode_list_integrations",
+    {},
+    { timeoutMs: OPENCODE_HELPER_MS }
+  )
 }
 
 /** Store an API key for an OpenCode integration in OpenCode's own credential
@@ -1804,16 +1813,22 @@ export async function opencodeListIntegrations(): Promise<
 export async function opencodeConnectKey(
   request: OpenCodeConnectKeyRequest
 ): Promise<OpenCodeCredentialChange> {
-  return getTransport().call("opencode_connect_key", { request })
+  return getTransport().call(
+    "opencode_connect_key",
+    { request },
+    { timeoutMs: OPENCODE_HELPER_MS }
+  )
 }
 
 /** Remove every credential OpenCode stores for an integration. */
 export async function opencodeDisconnectProvider(
   integrationId: string
 ): Promise<OpenCodeCredentialChange> {
-  return getTransport().call("opencode_disconnect_provider", {
-    integrationId,
-  })
+  return getTransport().call(
+    "opencode_disconnect_provider",
+    { integrationId },
+    { timeoutMs: OPENCODE_HELPER_MS }
+  )
 }
 
 /** Fetch a provider's model list for the settings page, without publishing

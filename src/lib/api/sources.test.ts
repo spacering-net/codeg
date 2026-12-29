@@ -88,7 +88,7 @@ describe("source calls", () => {
       ["source_add_cancel", { id: "codex@work" }],
       ["source_add_key", { input: { kind: "grok", env: { XAI_API_KEY: "" } } }],
       ["source_add_provider", { input: { providerId: 3, targets } }],
-      ["source_built_in_providers", { kind: "pi" }],
+      ["source_built_in_providers", { kind: "pi" }, { timeoutMs: 100_000 }],
       ["source_add_built_in", { input: { kind: "pi", nativeProvider: "zai" } }],
     ])
   })

@@ -86,6 +86,7 @@ pub use self::client::OpenCodeApi;
 use self::client::{ApiResult, ErrorTag};
 use self::items::{row_of, Out};
 use self::open::{failed, request_failure, Found, Target, LOOK_AGAIN};
+pub(crate) use self::open::{PLUGINS_WAIT, STILL_LOADING};
 use self::options::Change;
 use self::requests::NotTaken;
 use self::send::failure_of;

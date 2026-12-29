@@ -26,8 +26,9 @@
 //! integration call it waits for that generation. It asks for the default
 //! model, which through 2.3.x waits up to 5 s for the plugins, then polls the
 //! plugin list until it is non-empty, every 25 ms, as OpenCode's own CLI does
-//! (`cli/src/services/plugin-startup.ts`), but for longer than its 5 s: a busy
-//! computer needs them, and has only some of the list then. 2.4.0 stopped every
+//! (`cli/src/services/plugin-startup.ts`), but for as long as a session does
+//! instead of its 5 s: a busy computer needs that, and has only some of the list
+//! until then, which is an error and not the list. 2.4.0 stopped every
 //! endpoint waiting for plugins, so the default model answers at once (with
 //! `null` until they load) and only the poll still waits; measured on 2.4.1,
 //! the plugin list and the integration list fill at the same moment.
@@ -52,18 +53,19 @@ use crate::acp::stderr_tail::StderrTail;
 use crate::driver::process::{ChildProcess, LaunchSpec};
 use crate::drivers::opencode::client::SERVER_USER;
 use crate::drivers::opencode::server::{listen, StartError};
+use crate::drivers::opencode::{PLUGINS_WAIT, STILL_LOADING};
 use crate::models::agent::AgentType;
 
 /// Bound on each HTTP call. Through 2.3.x the readiness call waits for the
 /// first plugin generation, which may install plugins.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Bound on [`providers`] as a whole, which the user waits for in a dialog.
-const PROVIDERS_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bound on [`providers`] as a whole, which the user waits for in a dialog. The
+/// client waits a little longer (`OPENCODE_HELPER_MS` in `src/lib/api.ts`).
+const PROVIDERS_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// How often, and for how long, [`ServerClient::ready`] polls the plugin list.
+/// How often [`ServerClient::ready`] polls the plugin list.
 const PLUGIN_POLL_INTERVAL: Duration = Duration::from_millis(25);
-const PLUGIN_POLL_LIMIT: Duration = Duration::from_secs(20);
 
 /// One authentication method of an integration, as OpenCode lists it: `key`,
 /// `env`, `oauth`, `external` or `command`. Passed through as-is apart from
@@ -346,13 +348,13 @@ impl ServerClient {
     /// Wait for the first plugin generation, so integrations declared in the
     /// config exist before anything addresses them. The default model is
     /// what waits through 2.3.x; the plugin list is polled for 2.4.0 on,
-    /// where nothing waits. Like OpenCode's CLI, the poll gives up quietly:
-    /// a list that stays empty, or an error, leaves the next call to report
-    /// what is missing.
-    async fn ready(&self) -> Result<(), AcpError> {
+    /// where nothing waits. An error leaves the next call to report what is
+    /// missing. A list that is still empty after `limit` is an error itself:
+    /// what is listed then lacks providers, and nothing says so.
+    async fn ready(&self, limit: Duration) -> Result<(), AcpError> {
         self.send(reqwest::Method::GET, "/api/model/default", true, None)
             .await?;
-        let deadline = tokio::time::Instant::now() + PLUGIN_POLL_LIMIT;
+        let deadline = tokio::time::Instant::now() + limit;
         loop {
             let Ok(body) = self
                 .send(reqwest::Method::GET, "/api/plugin", true, None)
@@ -362,8 +364,11 @@ impl ServerClient {
             };
             let loaded = serde_json::from_str::<DataEnvelope<Vec<Value>>>(&body)
                 .is_ok_and(|plugins| !plugins.data.is_empty());
-            if loaded || tokio::time::Instant::now() >= deadline {
+            if loaded {
                 return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(AcpError::protocol(STILL_LOADING));
             }
             tokio::time::sleep(PLUGIN_POLL_INTERVAL).await;
         }
@@ -514,7 +519,7 @@ impl Helper {
             process: server.process,
             client,
         };
-        helper.client.ready().await?;
+        helper.client.ready(PLUGINS_WAIT).await?;
         Ok(helper)
     }
 
@@ -853,7 +858,7 @@ mod tests {
         let client =
             ServerClient::new(&base, "pw", "/data/opencode/credentials-cwd").expect("client");
 
-        client.ready().await.expect("ready");
+        client.ready(PLUGINS_WAIT).await.expect("ready");
         client
             .connect_key("deepseek", "sk-1", None)
             .await
@@ -922,8 +927,8 @@ mod tests {
 
     /// 2.4.0 on answers the default model before the plugins load, and lists
     /// no integration until they have: readiness waits for a non-empty plugin
-    /// list. A server without that route, or whose list stays empty past the
-    /// limit, is not held up beyond it.
+    /// list. A server without that route is not held up, and one whose list stays
+    /// empty past the limit is said to be still loading.
     #[tokio::test]
     async fn readiness_waits_for_the_plugins_to_load() {
         let stub = Stub {
@@ -932,7 +937,7 @@ mod tests {
         };
         let base = serve_stub(stub.clone()).await;
         let client = ServerClient::new(&base, "pw", "/x").expect("client");
-        client.ready().await.expect("ready");
+        client.ready(PLUGINS_WAIT).await.expect("ready");
         assert_eq!(*stub.plugin_lists.lock().unwrap(), 4);
         assert_eq!(
             stub.log.lock().unwrap().clone(),
@@ -948,11 +953,21 @@ mod tests {
         let without_route = Stub::default();
         let base = serve_stub(without_route.clone()).await;
         let client = ServerClient::new(&base, "pw", "/x").expect("client");
-        client.ready().await.expect("ready without a plugin route");
+        let ready = client.ready(PLUGINS_WAIT).await;
+        ready.expect("ready without a plugin route");
         assert_eq!(
             without_route.log.lock().unwrap().clone(),
             ["ready /x", "plugins /x"]
         );
+
+        let slow = Stub {
+            empty_plugin_lists: Some(usize::MAX),
+            ..Stub::default()
+        };
+        let base = serve_stub(slow).await;
+        let client = ServerClient::new(&base, "pw", "/x").expect("client");
+        let error = client.ready(Duration::from_millis(100)).await.unwrap_err();
+        assert!(error.to_string().contains(STILL_LOADING), "{error}");
     }
 
     /// The providers of the models a session offers, not all OpenCode knows,
@@ -1041,7 +1056,7 @@ mod tests {
     async fn a_wrong_password_is_reported_not_retried() {
         let base = serve_stub(Stub::default()).await;
         let client = ServerClient::new(&base, "wrong", "/x").expect("client");
-        let err = client.ready().await.unwrap_err();
+        let err = client.ready(PLUGINS_WAIT).await.unwrap_err();
         assert!(err.to_string().contains("401"), "{err}");
     }
 

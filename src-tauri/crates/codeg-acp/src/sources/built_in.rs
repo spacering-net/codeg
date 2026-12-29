@@ -33,8 +33,8 @@ pub struct BuiltInProvider {
     pub account: Option<String>,
 }
 
-/// The providers the CLI of `kind` could run a session on now. Gives up after
-/// half a minute.
+/// The providers the CLI of `kind` could run a session on now. Gives up after a
+/// minute and a half.
 #[codeg_macros::boxed_async]
 pub async fn providers(
     db: &AppDatabase,
