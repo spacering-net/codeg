@@ -5207,7 +5207,8 @@
     "choose": "Fournisseur",
     "choosePlaceholder": "Choisissez-en un",
     "chooseExisting": "Déjà ajoutés",
-    "apiKeyAgain": "Le service ou son adresse a changé. Saisissez la clé correspondante."
+    "apiKeyAgain": "Le service ou son adresse a changé. Saisissez la clé correspondante.",
+    "deleteLast": "C’est la dernière connexion de {agents}. Sans connexion, un agent ne peut plus commencer de conversation, et les automatisations qui l’utilisent s’arrêtent et vous préviennent."
   },
   "SkillMatrix": {
     "loading": "Chargement…",

@@ -67,6 +67,7 @@ function DeleteQuestion({
   onDeleted: () => void
 }) {
   const t = useTranslations("ModelProviderSettings")
+  const tRemove = useTranslations("SourceSettings.remove")
   const names = useAgentNames()
   const { id } = provider
   const {
@@ -77,6 +78,8 @@ function DeleteQuestion({
   const [failed, setFailed] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
   const error = failed ?? unread
+  const fixed = impact?.fixed ?? []
+  const last = impact?.last ?? []
 
   const remove = async () => {
     setDeleting(true)
@@ -110,6 +113,16 @@ function DeleteQuestion({
                       })
                     : t("deleteUnused")}
                 </p>
+                {fixed.length > 0 ? (
+                  <p>
+                    {tRemove("fixed", {
+                      names: fixed.join(t("listSeparator")),
+                    })}
+                  </p>
+                ) : null}
+                {last.length > 0 ? (
+                  <p>{t("deleteLast", { agents: names(last) })}</p>
+                ) : null}
                 {impact.speech ? <p>{t("deleteSpeech")}</p> : null}
               </>
             ) : unread ? null : (

@@ -1131,22 +1131,10 @@ pub async fn source_remove_impact_core(
     let mut rows = rows_of(&db.conn, id.kind()).await?;
     rows.retain(|row| !row.pending);
     let shared_by = others_on(&rows, &id);
-    let mut fixed = Vec::new();
-    for id in &going {
-        for name in fixed::names(&db.conn, id).await.map_err(command_error)? {
-            if !fixed.contains(&name) {
-                fixed.push(name);
-            }
-        }
-    }
-    let live = agent_instance_service::list_rows(&db.conn, Some(id.kind()), false)
-        .await
-        .map_err(command_error)?;
-    let going_ids: Vec<String> = going.iter().map(ToString::to_string).collect();
     Ok(RemoveImpact {
         conversations: conversations_on(&db.conn, &going).await?,
-        fixed,
-        last: live.iter().all(|row| going_ids.contains(&row.id)),
+        fixed: fixed_to(&db.conn, &going).await?,
+        last: leaves_none(&db.conn, id.kind(), &going).await?,
         can_sign_out: shared_by.is_empty() && check_sign_out(db, data_dir, &id).await.is_ok(),
         shared_by,
     })
@@ -1175,6 +1163,35 @@ pub(crate) async fn conversations_on(
         .await
         .map_err(db_error)?;
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// What is fixed to one of `ids`, by name, each once.
+pub(crate) async fn fixed_to(
+    conn: &DatabaseConnection,
+    ids: &[AgentInstanceId],
+) -> Result<Vec<String>, AppCommandError> {
+    let mut fixed = Vec::new();
+    for id in ids {
+        for name in fixed::names(conn, id).await.map_err(command_error)? {
+            if !fixed.contains(&name) {
+                fixed.push(name);
+            }
+        }
+    }
+    Ok(fixed)
+}
+
+/// Whether `kind` has no source left once `going` are removed.
+pub(crate) async fn leaves_none(
+    conn: &DatabaseConnection,
+    kind: AgentType,
+    going: &[AgentInstanceId],
+) -> Result<bool, AppCommandError> {
+    let live = agent_instance_service::list_rows(conn, Some(kind), false)
+        .await
+        .map_err(command_error)?;
+    let going: Vec<String> = going.iter().map(ToString::to_string).collect();
+    Ok(live.iter().all(|row| going.contains(&row.id)))
 }
 
 /// Remove `ids` in the database, with whatever names them, within the caller's

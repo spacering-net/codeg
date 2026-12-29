@@ -12,7 +12,7 @@ use crate::acp::provider_models::{
 };
 use crate::app_error::AppCommandError;
 use crate::commands::acp;
-use crate::commands::sources::{conversations_on, going_with_provider};
+use crate::commands::sources::{conversations_on, fixed_to, going_with_provider, leaves_none};
 use crate::db::entities::{agent_instance, model_provider};
 use crate::db::error::DbError;
 use crate::db::service::model_provider_service::{ProviderFields, ProviderPatch};
@@ -620,6 +620,13 @@ pub struct ProviderDeleteImpact {
     pub sources: Vec<AffectedSource>,
     /// Conversations on those sources.
     pub conversations: u32,
+    /// Automations, assistants and chats fixed to one of them, by name; they
+    /// go back to picking by the rules.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<String>,
+    /// The agents that have no source but those.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub last: Vec<AgentType>,
     /// Voice input sends its recordings there.
     pub speech: bool,
 }
@@ -632,6 +639,14 @@ pub async fn model_provider_delete_impact_core(
 ) -> Result<ProviderDeleteImpact, AppCommandError> {
     let going = going_with_provider(db, data_dir, id).await?;
     let conversations = conversations_on(&db.conn, &going).await?;
+    let fixed = fixed_to(&db.conn, &going).await?;
+    let kinds: BTreeSet<AgentType> = going.iter().map(AgentInstanceId::kind).collect();
+    let mut last = Vec::new();
+    for kind in kinds {
+        if leaves_none(&db.conn, kind, &going).await? {
+            last.push(kind);
+        }
+    }
     let mut sources = Vec::new();
     for instance in going {
         let row = agent_instance_service::get_row(&db.conn, &instance)
@@ -646,6 +661,8 @@ pub async fn model_provider_delete_impact_core(
     Ok(ProviderDeleteImpact {
         sources,
         conversations,
+        fixed,
+        last,
         speech: voice.cloud.provider_id == Some(id),
     })
 }
@@ -1407,6 +1424,8 @@ mod tests {
             ProviderDeleteImpact {
                 sources: Vec::new(),
                 conversations: 0,
+                fixed: Vec::new(),
+                last: Vec::new(),
                 speech: false,
             }
         );

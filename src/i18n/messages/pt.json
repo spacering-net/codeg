@@ -5207,7 +5207,8 @@
     "choose": "Provedor",
     "choosePlaceholder": "Escolha um",
     "chooseExisting": "Já adicionados",
-    "apiKeyAgain": "Você mudou o serviço ou o endereço dele. Digite a chave deste."
+    "apiKeyAgain": "Você mudou o serviço ou o endereço dele. Digite a chave deste.",
+    "deleteLast": "Esta é a última conexão de {agents}. Sem conexão, um agente não pode iniciar conversas, e as automações que o usam param e avisam você."
   },
   "SkillMatrix": {
     "loading": "Carregando…",

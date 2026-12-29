@@ -4,6 +4,7 @@
 import type { AgentInstanceId, Billing } from "@/lib/agent-contract"
 import { getTransport } from "@/lib/transport"
 import type {
+  AgentType,
   ModelProviderInfo,
   ProviderEndpoint,
   ProviderModelEntry,
@@ -72,6 +73,10 @@ export interface ProviderDeleteImpact {
   sources: { instance: AgentInstanceId; name: string }[]
   /** Conversations on them; they stay readable. */
   conversations: number
+  /** What is fixed to one of them, by name; it goes by the rules again. */
+  fixed?: string[]
+  /** The agents that have no other source. */
+  last?: AgentType[]
   /** Cloud speech recognition uses its key. */
   speech: boolean
 }

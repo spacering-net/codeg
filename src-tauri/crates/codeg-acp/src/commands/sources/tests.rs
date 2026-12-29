@@ -1733,6 +1733,30 @@ async fn a_providers_deletion_says_all_it_takes_along() {
     }
 }
 
+/// And whoever is fixed to a source of it, whichever agent's, with the agents
+/// that have no other one.
+#[tokio::test]
+async fn a_providers_deletion_says_who_is_fixed_to_it_and_who_has_none_left() {
+    let f = Fixture::new(&[AgentType::Codex, AgentType::Pi]).await;
+    let protocol = ProviderProtocol::OpenaiResponses;
+    let provider = f.provider("Gateway", protocol).await;
+    for kind in [AgentType::Codex, AgentType::Pi] {
+        let binding = checked_binding(&provider, kind, protocol, None).unwrap();
+        f.put(NewInstance::provider(kind, "gw", binding)).await;
+    }
+    f.login("pi@work").await;
+    fix_an_automation(&f, "Nightly", "codex@gw").await;
+    fix_an_automation(&f, "Weekly", "pi@gw").await;
+    fix_an_automation(&f, "Daily", "pi@work").await;
+
+    let mut told = model_provider_delete_impact_core(&f.db, &f.data_dir, provider.id)
+        .await
+        .unwrap();
+    told.fixed.sort();
+    assert_eq!(told.fixed, ["Nightly", "Weekly"]);
+    assert_eq!(told.last, [AgentType::Codex]);
+}
+
 /// A provider that is deleted while it is added to an agent: the source goes
 /// along, or isn't added.
 #[tokio::test]

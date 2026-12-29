@@ -99,6 +99,25 @@ describe("ModelProviderDeleteDialog", () => {
     expect(h.remove).not.toHaveBeenCalled()
   })
 
+  it("says what was fixed to it, and who can't start without it", async () => {
+    h.impact.mockResolvedValue({
+      sources: [{ instance: "codex@relay", name: "" }],
+      conversations: 0,
+      fixed: ["Nightly", "Ada"],
+      last: ["codex"],
+      speech: false,
+    } satisfies ProviderDeleteImpact)
+    renderDialog()
+    expect(
+      await screen.findByText(
+        "Set to always use it, and back to choosing by the rules afterwards: Nightly, Ada"
+      )
+    ).toBeVisible()
+    expect(
+      screen.getByText(/^This is the last connection of Codex\./)
+    ).toBeVisible()
+  })
+
   it("deletes one nobody uses, then closes", async () => {
     const { onOpenChange, onDeleted, user } = renderDialog()
     expect(await screen.findByText("No agent uses it.")).toBeVisible()

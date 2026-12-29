@@ -5207,7 +5207,8 @@
     "choose": "供應商",
     "choosePlaceholder": "選一個",
     "chooseExisting": "已有的",
-    "apiKeyAgain": "服務或位址換了，請填這一個的金鑰。"
+    "apiKeyAgain": "服務或位址換了，請填這一個的金鑰。",
+    "deleteLast": "這是 {agents} 的最後一個接入方式。刪除後不能開始新的工作階段，用到的自動化會停下並通知你。"
   },
   "SkillMatrix": {
     "loading": "載入中…",

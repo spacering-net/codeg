@@ -5207,7 +5207,8 @@
     "choose": "プロバイダー",
     "choosePlaceholder": "選択してください",
     "chooseExisting": "追加済み",
-    "apiKeyAgain": "サービスまたはアドレスが変わりました。こちらのキーを入力してください。"
+    "apiKeyAgain": "サービスまたはアドレスが変わりました。こちらのキーを入力してください。",
+    "deleteLast": "{agents} の最後の接続です。削除すると新しい会話を始められず、それを使うオートメーションは停止して通知します。"
   },
   "SkillMatrix": {
     "loading": "読み込み中…",
