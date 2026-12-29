@@ -1081,6 +1081,7 @@ pub(crate) async fn spawn_hosted_connection(
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<ConnectionCommand>(32);
     let shell = Arc::new(ConnectionShell::new(connection_id.clone(), cmd_rx));
+    let history_arrival = history.is_some().then(|| shell.await_history());
     shell.register();
     let prompt_lock = Arc::new(tokio::sync::Mutex::new(()));
     let hosted = Arc::new(Hosted {
@@ -1194,6 +1195,7 @@ pub(crate) async fn spawn_hosted_connection(
             };
             host.segment = segment;
             host.history = history;
+            host.history_arrival = history_arrival;
             host.initial_options =
                 initial_options(agent_type, preferred_mode_id, preferred_config_values);
             host.mcp_servers = mcp_servers;

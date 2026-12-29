@@ -620,8 +620,11 @@ async fn an_opened_conversation_starts_with_its_history() {
         conversation_id: Some(7),
         session: Some(session.mirror.live_session("S1".to_owned())),
     };
-    session.mirror.read_history(at);
+    session
+        .mirror
+        .read_history(at, session.shell.await_history());
     session.mirror.history_read().await;
+    assert!(session.shell.has_history().await);
     assert_eq!(history.asked(), [(Some(7), Some("S1".to_owned()))]);
 
     // What the agent replays of it belongs to no turn.

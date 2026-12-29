@@ -58,7 +58,7 @@ use codeg_protocol::agent::{
     TranscriptSnapshot, TurnId, TurnOrigin, UserBlock,
 };
 use tokio::sync::mpsc::error::TryRecvError;
-use tokio::sync::{mpsc, oneshot, RwLock};
+use tokio::sync::{mpsc, oneshot, watch, RwLock};
 
 use self::acp::Acp;
 use self::feed::Feed;
@@ -91,7 +91,9 @@ pub(crate) use self::feed::{
     contract_origin, contract_permission_origin, question_answer, question_origin, question_specs,
     request_answer,
 };
-pub use self::history::{HistoryAt, HistorySource, LiveSession, ReloadHistoryError};
+pub use self::history::{
+    HistoryArrival, HistoryAt, HistorySource, LiveSession, ReloadHistoryError,
+};
 pub use self::host::{
     HostError, HostLaunch, OpenSessionError, Reconnect, ReconnectError, ReleasedSession,
     SessionSwap, SessionTarget, SwappedSession, TrustPolicy, ORIGINAL_SEGMENT,
@@ -810,6 +812,8 @@ pub struct ConnectionShell<C = ConnectionCommand> {
     acp: Mutex<Option<Acp>>,
     /// See [`Self::last_dispatch`].
     dispatched: Mutex<Option<Dispatch>>,
+    /// Whether the history awaited ([`Self::await_history`]) is in.
+    history_is_in: Mutex<Option<watch::Receiver<bool>>>,
 }
 
 impl<C: LaneCommand> ConnectionShell<C> {
@@ -840,6 +844,7 @@ impl<C: LaneCommand> ConnectionShell<C> {
             hosting: Mutex::new(None),
             acp: Mutex::new(None),
             dispatched: Mutex::new(None),
+            history_is_in: Mutex::new(None),
         }
     }
 
@@ -1022,6 +1027,23 @@ impl<C> ConnectionShell<C> {
             turns: Arc::clone(&self.turns),
             requests: Arc::clone(&self.requests),
             fence: self.current(),
+        }
+    }
+
+    /// The transcript starts with a history that is still to be read.
+    pub(crate) fn await_history(&self) -> HistoryArrival {
+        let (arrival, is_in) = HistoryArrival::new();
+        *lock(&self.history_is_in) = Some(is_in);
+        arrival
+    }
+
+    /// Wait until the history awaited, if any is, is in. `false`: the connection
+    /// ended before it was.
+    pub async fn has_history(&self) -> bool {
+        let is_in = lock(&self.history_is_in).clone();
+        match is_in {
+            Some(mut is_in) => is_in.wait_for(|is_in| *is_in).await.is_ok(),
+            None => true,
         }
     }
 

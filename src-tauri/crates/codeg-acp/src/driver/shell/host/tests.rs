@@ -2974,6 +2974,60 @@ async fn a_new_session_starts_with_what_the_conversation_had_before_it() {
     result.expect("a clean end");
 }
 
+/// The clients of a conversation follow it to the connection it goes on at, and
+/// ask for the transcript at once.
+#[tokio::test]
+async fn who_asks_for_the_transcript_gets_the_history_while_the_agent_starts() {
+    let (h, _wire) = harness(every_capability());
+    let history = FakeHistory::new();
+    history.hold(None, past_turns(&["before"]));
+    history.close_gate();
+    let mut launch = resuming(&h, "unused", &history);
+    launch.session = SessionTarget::New;
+    launch.history_arrival = Some(h.shell.await_history());
+    let asks = vec![FakeStep::OpenRequest(trust_card("trust-1"))];
+    h.factory
+        .prepare_next(move |driver| driver.script(FakeCall::Initialize, asks));
+
+    let host = h.shell.host(launch);
+    let test = async {
+        eventually("the history is being read", || history.asked().len() == 1).await;
+        let asked = h.shell.has_history();
+        tokio::pin!(asked);
+        assert!(asked.as_mut().now_or_never().is_none(), "it isn't in yet");
+        history.open_gate();
+        assert!(asked.await);
+        assert_eq!(item_ids(&h.shell), vec!["before:user", "before:reply"]);
+        // All of that while the agent still starts.
+        let driver = h.factory.driver(0).await;
+        eventually("it starts", || !driver.commands().is_empty()).await;
+        assert_eq!(driver.commands(), vec![FakeCommand::Initialize]);
+        h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(host, test);
+    result.expect("a clean end");
+    assert!(h.shell.has_history().await);
+}
+
+#[tokio::test]
+async fn who_waits_for_the_history_hears_when_the_connection_ends_without_it() {
+    let (h, _wire) = harness(every_capability());
+    let history = FakeHistory::new();
+    history.close_gate();
+    let mut launch = resuming(&h, "native-1", &history);
+    launch.history_arrival = Some(h.shell.await_history());
+
+    let host = h.shell.host(launch);
+    let test = async {
+        eventually("the history is being read", || history.asked().len() == 1).await;
+        h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(host, test);
+    result.expect("a clean end");
+    assert!(!h.shell.has_history().await);
+    assert_eq!(h.factory.created(), 0, "no agent was started for it");
+}
+
 #[tokio::test]
 async fn a_history_that_cannot_be_read_opens_the_session_with_an_empty_transcript() {
     let (h, _wire) = harness(every_capability());

@@ -6,9 +6,9 @@
 //! host reads it from a [`HistorySource`] and puts it in place
 //! (`Transcript::seed`):
 //!
-//! - as the connection opens its first session, before the session is opened,
-//!   so whatever the driver says next lands on top of it. Not on a reconnect:
-//!   the transcript is there already, with what only the live stream has;
+//! - as the connection starts, before its driver does: whatever that says lands
+//!   on top of it. Not on a reconnect: the transcript is there already, with
+//!   what only the live stream has;
 //! - after a fork, whose items have ids of their own, before it is reported;
 //! - when someone wrote the native file outside Codeg
 //!   ([`ConnectionShell::reload_history`](super::ConnectionShell::reload_history)).
@@ -18,11 +18,14 @@
 //!
 //! Seeding is not broadcast. It takes one `seq` no client ever gets, so the
 //! next event shows every attached client a gap, and it loads the snapshot
-//! again.
+//! again. A client that asks before the history a connection starts with is in
+//! waits for it ([`HistoryArrival`]): it shows the conversation already, and
+//! would show it empty.
 
 use async_trait::async_trait;
 use codeg_history::segments::Stretch;
 use codeg_protocol::agent::ResolvedLaunch;
+use tokio::sync::watch;
 
 use crate::acp::session_state::Transcript;
 use crate::app_error::AppCommandError;
@@ -66,6 +69,24 @@ pub struct HistoryAt {
 pub struct LiveSession {
     pub session_id: String,
     pub launch: ResolvedLaunch,
+}
+
+/// The history a connection starts with, on its way into the transcript
+/// ([`ConnectionShell::await_history`](super::ConnectionShell::await_history)).
+/// Dropped, it doesn't come any more: the connection ended first.
+#[derive(Debug)]
+pub struct HistoryArrival(watch::Sender<bool>);
+
+impl HistoryArrival {
+    pub(super) fn new() -> (Self, watch::Receiver<bool>) {
+        let (arrival, is_in) = watch::channel(false);
+        (Self(arrival), is_in)
+    }
+
+    /// The transcript has all there is of it.
+    pub(crate) fn is_in(self) {
+        self.0.send_replace(true);
+    }
 }
 
 /// Why [`ConnectionShell::reload_history`](super::ConnectionShell::reload_history)

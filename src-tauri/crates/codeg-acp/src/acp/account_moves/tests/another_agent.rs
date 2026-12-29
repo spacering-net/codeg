@@ -24,6 +24,7 @@ use crate::commands::conversation_source::{
     agent_switch_options_core, agent_switch_settle_core, conversation_source_get_core,
     source_switch_core,
 };
+use crate::commands::transcript::conversation_transcript_snapshot_core;
 use crate::db::entities::conversation::{ConversationKind, ConversationStatus};
 use crate::driver::shell::testing::{approval, trust_card};
 use crate::sources::another_agent::{send as take_to, Draft};
@@ -280,6 +281,33 @@ async fn a_message_goes_to_the_agent_picked_for_it() {
     eventually("the next prompt goes out", || prompts(&next).len() == 2).await;
     assert_eq!(prompts(&next)[1].input, text("thanks"));
     assert_eq!(rig.factory.created(), 3);
+}
+
+/// The clients follow the conversation to its new connection at once, and show
+/// what that one has.
+#[tokio::test]
+async fn what_was_said_stays_in_view_while_the_other_agent_starts() {
+    let rig = Rig::new().await;
+    rig.manager
+        .install_history(rig.db.conn.clone(), rig.data_dir());
+    let codex = rig.another(AgentType::Codex).await;
+    let (live, id) = talking(&rig).await;
+    pick(&rig, id, &codex).await.unwrap();
+    next_asks_first(&rig);
+    let sending = sending(&rig, &live);
+
+    let there = asks_at(&rig, id, &live, &codex).await;
+    let connection_id = there.connection_id.as_str();
+    let shown = conversation_transcript_snapshot_core(&rig.manager, connection_id, None)
+        .await
+        .unwrap();
+    let first = "fix the build".to_owned();
+    assert!(messages_in(shown.items).contains(&first));
+
+    is_trusted(&*rig.factory.driver(1).await).await;
+    sending.await.unwrap().unwrap();
+    let there = now_at(&rig, id).await;
+    assert!(there.messages().contains(&first));
 }
 
 #[tokio::test]

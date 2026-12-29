@@ -646,10 +646,11 @@ pub async fn spawn_agent_connection(
     // is saved of it (`run_conversation_loop` waits for it).
     if session_id.is_some() || history_at.conversation_id.is_some() {
         let session = session_id.clone().map(|id| mirror.live_session(id));
-        mirror.read_history(HistoryAt {
+        let at = HistoryAt {
             session,
             ..history_at
-        });
+        };
+        mirror.read_history(at, shell.await_history());
     }
     let handshake = CancellationToken::new();
     let conn_id = connection_id.clone();

@@ -67,6 +67,8 @@ fn transcript_error(error: TranscriptError) -> AppCommandError {
 /// after. For a client that has the transcript up to `since`, what changed
 /// after it
 /// ([`Transcript::snapshot_since`](crate::acp::session_state::Transcript::snapshot_since)).
+/// Of a conversation that just came to the connection it is told once what was
+/// said before is in it.
 #[codeg_macros::boxed_async]
 pub async fn conversation_transcript_snapshot_core(
     manager: &ConnectionManager,
@@ -74,6 +76,10 @@ pub async fn conversation_transcript_snapshot_core(
     since: Option<SnapshotSince>,
 ) -> Result<TranscriptSnapshot, AppCommandError> {
     let shell = shell(manager, connection_id).await?;
+    if !shell.has_history().await {
+        let ended = TranscriptError::Ended(connection_id.to_owned());
+        return Err(transcript_error(ended));
+    }
     Ok(match since {
         Some(since) => shell.read_transcript(|transcript| transcript.snapshot_since(&since)),
         None => shell.transcript_snapshot(),
@@ -292,6 +298,8 @@ pub async fn conversation_request_respond(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use codeg_protocol::acp::question::{QuestionOption, QuestionSpec};
     use codeg_protocol::agent::{
         AgentEvent, ItemBody, ItemStatus, QuestionReply, StopReason, TurnId, TurnOrigin,
@@ -645,6 +653,31 @@ mod tests {
             assert!(matches!(stale.code, AppErrorCode::InvalidInput));
             assert_eq!(stale.i18n_key.as_deref(), Some(STALE_CURSOR_I18N_KEY));
         }
+    }
+
+    /// The clients of a conversation that goes on at another connection show it
+    /// already: an empty transcript would take it away until the history is in.
+    #[tokio::test]
+    async fn the_snapshot_waits_for_the_history_a_connection_starts_with() {
+        let manager = ConnectionManager::new();
+        let id = "transcript-cmd-arrives";
+        let shell = connection(&manager, id, AgentType::Codex).await;
+        let arrival = shell.await_history();
+        let snapshot = conversation_transcript_snapshot_core(&manager, id, None);
+        tokio::pin!(snapshot);
+        let soon = tokio::time::timeout(Duration::from_millis(50), &mut snapshot);
+        assert!(soon.await.is_err(), "the history isn't in yet");
+        turn(shell.event_sink(&EventEmitter::Noop).as_ref(), 0);
+        arrival.is_in();
+        let snapshot = snapshot.await.expect("a snapshot");
+        assert_eq!(snapshot.turns.len(), 1);
+
+        // It never comes: what the client shows stays.
+        drop(shell.await_history());
+        let ended = conversation_transcript_snapshot_core(&manager, id, None)
+            .await
+            .expect_err("the connection ended");
+        assert!(matches!(ended.code, AppErrorCode::NotFound));
     }
 
     #[tokio::test]

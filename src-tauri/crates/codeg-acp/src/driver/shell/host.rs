@@ -96,9 +96,9 @@ use tokio::time::Instant;
 
 use super::feed::Feed;
 use super::{
-    lock, request_id_for, AttemptOrder, CloseCause, ConnectionShell, DriverRequests, HistoryAt,
-    HistorySource, LiveSession, NativeFileCheck, ReloadHistoryError, ReloadReply, RespondError,
-    SessionOrder, Signal, Take,
+    lock, request_id_for, AttemptOrder, CloseCause, ConnectionShell, DriverRequests,
+    HistoryArrival, HistoryAt, HistorySource, LiveSession, NativeFileCheck, ReloadHistoryError,
+    ReloadReply, RespondError, SessionOrder, Signal, Take,
 };
 use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes};
 use crate::acp::connection::{
@@ -208,6 +208,9 @@ pub struct HostLaunch {
     /// Where the conversation's history is read: the transcript starts with
     /// it. `None`: it starts empty, and holds what the driver replays.
     pub history: Option<Arc<dyn HistorySource>>,
+    /// Who shows the transcript waits for that
+    /// ([`ConnectionShell::await_history`]).
+    pub history_arrival: Option<HistoryArrival>,
     /// The session writes one text and ends ([`OpenSession::one_shot`]).
     pub one_shot: Option<OneShot>,
 }
@@ -245,6 +248,7 @@ impl HostLaunch {
             emitter,
             delegation: None,
             history: None,
+            history_arrival: None,
             one_shot: None,
         }
     }
@@ -691,6 +695,8 @@ struct Host<'a> {
     emitter: EventEmitter,
     delegation: Option<DelegationInjection>,
     history: Option<Arc<dyn HistorySource>>,
+    /// Until the transcript starts with it.
+    history_arrival: Option<HistoryArrival>,
     one_shot: Option<OneShot>,
     /// The transcript has started with the history: a reconnect leaves it.
     seeded: bool,
@@ -788,6 +794,7 @@ impl<'a> Host<'a> {
             emitter,
             delegation,
             history,
+            history_arrival,
             one_shot,
         } = launch;
         let host = Self {
@@ -806,6 +813,7 @@ impl<'a> Host<'a> {
             emitter,
             delegation,
             history,
+            history_arrival,
             one_shot,
             seeded: false,
             signals,
@@ -857,6 +865,22 @@ impl<'a> Host<'a> {
         // opens links the chat's row, and is still its first.
         let never_prompted = self.never_prompted().await;
         let restarting = self.restarting.take();
+        // The host shows the history itself: nothing to replay.
+        let target = match target {
+            SessionTarget::Load { session_id, store } if self.history.is_some() => {
+                SessionTarget::Resume { session_id, store }
+            }
+            target => target,
+        };
+        // Before the agent starts: the conversation shows meanwhile, while a
+        // trust card waits too, and what the driver says lands on top.
+        if !self.seeded {
+            self.seed(fence, &target).await?;
+            self.seeded = true;
+            if let Some(arrival) = self.history_arrival.take() {
+                arrival.is_in();
+            }
+        }
         // The driver's native request ids, published per generation.
         let requests: Arc<dyn BrokerHandle> = Arc::new(DriverRequests(Arc::clone(&shell.requests)));
         let ctx = DriverContext {
@@ -899,19 +923,6 @@ impl<'a> Host<'a> {
             .await;
         }
 
-        // The host shows the history itself: nothing to replay.
-        let target = match target {
-            SessionTarget::Load { session_id, store } if self.history.is_some() => {
-                SessionTarget::Resume { session_id, store }
-            }
-            target => target,
-        };
-        // Before the session opens: what the driver says as it does lands on
-        // top. Before a trust card too: the conversation shows while it waits.
-        if !self.seeded {
-            self.seed(fence, &target).await?;
-            self.seeded = true;
-        }
         let trust = self.settle_trust().await?;
         let open = OpenSession {
             cwd: self.cwd.clone(),
@@ -1047,10 +1058,10 @@ impl<'a> Host<'a> {
             let at = history_at(&self.state, &self.launch, session_id).await;
             history.read(at).await
         };
-        let read = during(shell, &self.state, self.live.as_ref(), reading).await?;
+        let read = during(shell, &self.state, None, reading).await?;
         let read = readable(shell, read);
         if !read.is_empty() {
-            // Whatever this driver said since it was created stays, after it.
+            // What Codeg said already stays, after it.
             shell.published.seed(fence, read, 0, |_| true);
         }
         Ok(())

@@ -61,7 +61,8 @@ use crate::acp::types::{
 };
 use crate::driver::broker::{AnswerRoute, Delivery};
 use crate::driver::shell::{
-    contract_origin, contract_permission_origin, HistoryAt, HistorySource, LiveSession, Publisher,
+    contract_origin, contract_permission_origin, HistoryArrival, HistoryAt, HistorySource,
+    LiveSession, Publisher,
 };
 use crate::driver::turn::SessionEnd;
 use crate::driver::{BrokerHandle, TurnEnd, TurnHandle, TurnRef};
@@ -612,15 +613,17 @@ impl Mirror {
     // ── History ─────────────────────────────────────────────────────────
 
     /// Read, off the launch path, what is saved of the conversation the
-    /// connection opens for.
-    pub(crate) fn read_history(self: &Arc<Self>, at: HistoryAt) {
+    /// connection opens for. Then it `arrives`.
+    pub(crate) fn read_history(self: &Arc<Self>, at: HistoryAt, arrives: HistoryArrival) {
         if self.history.is_none() {
+            arrives.is_in();
             return;
         }
         let mirror = Arc::clone(self);
         let since = self.publisher.read(|transcript| transcript.seq());
         *lock(&self.reading) = Some(tokio::spawn(async move {
             mirror.seed(at, since).await;
+            arrives.is_in();
         }));
     }
 
