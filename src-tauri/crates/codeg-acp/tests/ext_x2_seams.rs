@@ -26,12 +26,10 @@ use codeg_acp::acp::prompt_receipt::{PromptReceipt, PromptReceiptSink, ReceiptVi
 use codeg_acp::acp::types::{
     AcpEvent, EventEnvelope, PromptHandle, PromptInputBlock, PromptSendOutcome, UserMessageBlock,
 };
-use codeg_acp::agents::manifest::{ManifestStore, PINNED_KEYS};
 use codeg_acp::db::service::agent_setting_service;
 use codeg_acp::db::service::conversation_source_service::{self, NextSource};
 use codeg_acp::db::{test_helpers, AppDatabase};
 use codeg_acp::models::agent::AgentType;
-use codeg_acp::readiness::ReadinessService;
 use codeg_acp::sources::testing as sources;
 use codeg_acp::web::event_bridge::EventEmitter;
 use codeg_extension::gate::{ExpectedActivation, RevocationGate};
@@ -777,13 +775,11 @@ async fn admission_for_another_agent_comes_before_the_one_in_use_ends() {
     agent_setting_service::update_preferences(db, AgentType::Codex, true, Some(home))
         .await
         .expect("its settings");
-    let manifest = ManifestStore::load(dir.path().join("manifest.json"), PINNED_KEYS);
     account_moves::install(
         conn.mgr.clone_ref(),
         db,
         dir.path().to_path_buf(),
         EventEmitter::Noop,
-        ReadinessService::inert(&conn.db, dir.path(), &manifest),
     );
     let next = NextSource::new(codex, None);
     conversation_source_service::set_next(db, id, Some(&next))

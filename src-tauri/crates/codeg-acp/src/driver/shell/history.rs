@@ -84,7 +84,7 @@ impl HistoryArrival {
     }
 
     /// The transcript has all there is of it.
-    pub(crate) fn is_in(self) {
+    pub(crate) fn arrived(self) {
         self.0.send_replace(true);
     }
 }

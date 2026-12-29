@@ -226,6 +226,9 @@ const EXIT_CODE_GRACE_POLLS: u32 = 4;
 const PROGRAM_VAR: &str = "CODEG_SIGN_IN_PROGRAM";
 /// The variables carrying the arguments: this prefix and the index from 1.
 const ARG_VAR_PREFIX: &str = "CODEG_SIGN_IN_ARG_";
+/// The variables carrying the values of the launch's variables: this prefix and
+/// the index from 1.
+const ENV_VAR_PREFIX: &str = "CODEG_SIGN_IN_ENV_";
 
 /// The sign-in in Codeg's own terminal (`TerminalManager`), which viewers
 /// show as the terminal `agent-sign-in-<instance>`.
@@ -298,8 +301,11 @@ pub(crate) struct ShellLaunch {
 /// `CODEG_SIGN_IN_ARG_<n>`), so no catalog, resolver or client text is ever
 /// parsed by a shell. The shell is chosen here, not the user's: `/bin/sh` on
 /// unix, `powershell.exe` on Windows (cmd can't expand a variable a second
-/// time). Removed variables are unset in the line, after the login shell's
-/// profile ran; a name that isn't a plain identifier is set empty instead.
+/// time). The login shell's profile runs first and may export anything, another
+/// folder than the source's among it: the launch's variables are set again in
+/// the line (their values travel as `CODEG_SIGN_IN_ENV_<n>`) and the removed
+/// ones unset. A removed name that isn't a plain identifier is set empty
+/// instead.
 pub(crate) fn shell_launch(command: &SignInCommand, windows: bool) -> ShellLaunch {
     let mut env: HashMap<String, String> = command
         .env_set
@@ -321,12 +327,21 @@ pub(crate) fn shell_launch(command: &SignInCommand, windows: bool) -> ShellLaunc
     for (index, arg) in command.args.iter().enumerate() {
         env.insert(format!("{ARG_VAR_PREFIX}{}", index + 1), arg.clone());
     }
+    let mut kept = Vec::new();
+    for (name, value) in command.env_set.iter().filter(|(name, _)| is_env_name(name)) {
+        let carrier = format!("{ENV_VAR_PREFIX}{}", kept.len() + 1);
+        env.insert(carrier.clone(), value.clone());
+        kept.push((name, carrier));
+    }
     let arg_count = command.args.len();
     let (shell, line) = if windows {
         let mut line: String = removable
             .iter()
             .map(|name| format!("Remove-Item Env:{name} -ErrorAction SilentlyContinue; "))
             .collect();
+        for (name, carrier) in &kept {
+            line.push_str(&format!("$env:{name} = $env:{carrier}; "));
+        }
         line.push_str(&format!("& $env:{PROGRAM_VAR}"));
         for index in 1..=arg_count {
             line.push_str(&format!(" $env:{ARG_VAR_PREFIX}{index}"));
@@ -338,6 +353,9 @@ pub(crate) fn shell_launch(command: &SignInCommand, windows: bool) -> ShellLaunc
         if !removable.is_empty() {
             let names: Vec<&str> = removable.iter().map(|name| name.as_str()).collect();
             line.push_str(&format!("unset {}; ", names.join(" ")));
+        }
+        for (name, carrier) in &kept {
+            line.push_str(&format!("export {name}=\"${carrier}\"; "));
         }
         line.push_str(&format!("\"${PROGRAM_VAR}\""));
         for index in 1..=arg_count {

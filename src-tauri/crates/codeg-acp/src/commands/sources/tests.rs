@@ -639,7 +639,9 @@ async fn an_abandoned_login_leaves_the_folder_to_the_next() {
         .await
         .expect("begun");
 
-    let next = add("codex", "Second").await.expect("the folder is free");
+    // However the folder is written.
+    let same = json!({ "kind": "codex", "name": "Second", "homeDir": mine.join(".") });
+    let next = f.add_login(same).await.expect("the folder is free");
     assert!(f.row("codex@first").await.is_none());
     let flow = f.sign_in.flow(&abandoned).expect("how it ended");
     assert_eq!(flow.phase, SignInPhase::Cancelled);
@@ -650,6 +652,29 @@ async fn an_abandoned_login_leaves_the_folder_to_the_next() {
     let error = add("codex", "Third").await.unwrap_err();
     assert!(refused_as(&error, AppErrorCode::AlreadyExists), "{error:?}");
     assert_eq!(f.listed(AgentType::Codex).await, ["codex@second"]);
+}
+
+/// Signing in there would replace the login that is in it.
+#[tokio::test]
+async fn a_folder_another_source_runs_in_is_no_home_for_a_login() {
+    let f = Fixture::new(&[AgentType::Codex, AgentType::Pi]).await;
+    let made = f.login("codex@work").await;
+    let own = f.own_home(AgentType::Codex);
+    let mut taken = vec![own.clone(), own.join("."), made.join(".")];
+    #[cfg(unix)]
+    {
+        let link = f.tmp.path().join("link");
+        std::os::unix::fs::symlink(&made, &link).unwrap();
+        taken.push(link);
+    }
+    for dir in taken {
+        let login = json!({ "kind": "codex", "homeDir": dir });
+        let error = f.add_login(login).await.unwrap_err();
+        assert!(refused_as(&error, AppErrorCode::AlreadyExists), "{error:?}");
+    }
+    // Another agent's folder has no login of this one.
+    let pis = json!({ "kind": "codex", "homeDir": f.own_home(AgentType::Pi) });
+    f.add_login(pis).await.expect("free");
 }
 
 #[tokio::test]

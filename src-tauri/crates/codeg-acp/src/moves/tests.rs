@@ -1580,6 +1580,7 @@ async fn pending_row(
             to,
             from_external_id: None,
             from_store: None,
+            from_route: None,
             to_store: Some(to_store),
             method: MoveMethod::FreshWithHandoff,
             opts: &by_hand(),

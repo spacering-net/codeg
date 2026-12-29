@@ -878,7 +878,7 @@ impl<'a> Host<'a> {
             self.seed(fence, &target).await?;
             self.seeded = true;
             if let Some(arrival) = self.history_arrival.take() {
-                arrival.is_in();
+                arrival.arrived();
             }
         }
         // The driver's native request ids, published per generation.

@@ -527,6 +527,7 @@ mod tests {
             to_external_id: Set(None),
             from_store: Set(None),
             to_store: Set(None),
+            from_route: Set(None),
             method: Set("fresh_with_handoff".into()),
             reason: Set("manual".into()),
             actor: Set("interactive".into()),

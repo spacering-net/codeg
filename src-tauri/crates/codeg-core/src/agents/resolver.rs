@@ -312,6 +312,9 @@ const COPILOT_CREDENTIAL_VARS: &[&str] = &[
     "GITHUB_TOKEN",
 ];
 
+/// The tokens of a GitHub account that `gh` and many other programs read too.
+const GITHUB_TOKEN_VARS: &[&str] = &["GH_TOKEN", "GITHUB_TOKEN"];
+
 /// The provider credentials Pi reads from the environment when its
 /// `auth.json` has no login for the provider (Pi 1.10 `docs/providers.md`).
 pub const PI_PROVIDER_KEY_VARS: &[&str] = &[
@@ -835,6 +838,13 @@ pub fn is_credential_var(kind: AgentType, name: &str, case_insensitive: bool) ->
 /// itself, whose key may be there.
 pub fn keeps_routing(source_type: SourceType) -> bool {
     matches!(source_type, SourceType::Own | SourceType::BuiltIn)
+}
+
+/// Whether what the login shell exports as `name` is for a launch of `kind`. A
+/// token of GitHub's goes only to an agent that signs in with it: all another
+/// one starts would have it, and nothing there asks for it.
+pub fn takes_export(kind: AgentType, name: &str) -> bool {
+    !GITHUB_TOKEN_VARS.contains(&name) || is_credential_var(kind, name, false)
 }
 
 /// Whether `name` decides what a launch of `kind` runs on: a credential or

@@ -668,7 +668,7 @@ mod tests {
         let soon = tokio::time::timeout(Duration::from_millis(50), &mut snapshot);
         assert!(soon.await.is_err(), "the history isn't in yet");
         turn(shell.event_sink(&EventEmitter::Noop).as_ref(), 0);
-        arrival.is_in();
+        arrival.arrived();
         let snapshot = snapshot.await.expect("a snapshot");
         assert_eq!(snapshot.turns.len(), 1);
 

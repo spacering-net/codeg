@@ -459,7 +459,6 @@ async fn moved(db: &AppDatabase, id: i32, seq: i32, method: &str, status: MoveSt
         reason: Set("manual".to_owned()),
         actor: Set("interactive".to_owned()),
         status: Set(status),
-        planned_files: Set("[]".to_owned()),
         anchor_item: Set(None),
         failure_code: Set(None),
         window_id: Set(None),

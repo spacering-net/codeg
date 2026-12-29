@@ -1304,13 +1304,15 @@ fn the_shell_line_names_variables_only() {
     assert_eq!(unix.shell, "/bin/sh");
     assert_eq!(
         unix.line,
-        "unset OPENAI_API_KEY; \"$CODEG_SIGN_IN_PROGRAM\" \"$CODEG_SIGN_IN_ARG_1\" \
+        "unset OPENAI_API_KEY; export CODEX_HOME=\"$CODEG_SIGN_IN_ENV_1\"; \
+         \"$CODEG_SIGN_IN_PROGRAM\" \"$CODEG_SIGN_IN_ARG_1\" \
          \"$CODEG_SIGN_IN_ARG_2\" \"$CODEG_SIGN_IN_ARG_3\""
     );
     assert!(!unix.line.contains("codex") && !unix.line.contains("pwned"));
     assert_eq!(unix.env["CODEG_SIGN_IN_PROGRAM"], "/opt/my tools/codex");
     assert_eq!(unix.env["CODEG_SIGN_IN_ARG_3"], "x=\"$(touch /fixture/pwned)\"; rm");
     assert_eq!(unix.env["CODEX_HOME"], "/fixture/codex");
+    assert_eq!(unix.env["CODEG_SIGN_IN_ENV_1"], "/fixture/codex");
     // A name the shell can't unset is emptied instead.
     assert_eq!(unix.env["odd-name"], "");
     assert!(!unix.env.contains_key("OPENAI_API_KEY"));
@@ -1320,19 +1322,40 @@ fn the_shell_line_names_variables_only() {
     assert_eq!(
         windows.line,
         "Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue; \
+         $env:CODEX_HOME = $env:CODEG_SIGN_IN_ENV_1; \
          & $env:CODEG_SIGN_IN_PROGRAM $env:CODEG_SIGN_IN_ARG_1 $env:CODEG_SIGN_IN_ARG_2 \
          $env:CODEG_SIGN_IN_ARG_3; exit $LASTEXITCODE"
     );
     assert_eq!(windows.env, unix.env);
 }
 
+/// A shell profile may export the folder of the user's own settings, and a key.
+#[cfg(unix)]
+#[test]
+fn a_profile_has_no_say_in_the_folder_of_a_sign_in() {
+    let mut command = command_with(&["-c", "echo \"$CODEX_HOME|$OPENAI_API_KEY|$MINE\""], &[]);
+    command.program = PathBuf::from("/bin/sh");
+    command.env_set.insert("CODEX_HOME".to_owned(), "/fixture/it's $HOME".to_owned());
+    command.env_remove.push("OPENAI_API_KEY".to_owned());
+    let launch = shell_launch(&command, false);
+    let profile = "export CODEX_HOME=/fixture/mine OPENAI_API_KEY=sk-fixture MINE=kept; ";
+    let output = std::process::Command::new(&launch.shell)
+        .args(["-c", &format!("{profile}{}", launch.line)])
+        .envs(&launch.env)
+        .output()
+        .expect("a shell");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "/fixture/it's $HOME||kept\n");
+}
+
 #[test]
 fn a_command_without_args_runs_the_program_alone() {
-    let command = command_with(&[], &[]);
+    let mut command = command_with(&[], &[]);
+    let folder = std::mem::take(&mut command.env_set);
     assert_eq!(
         shell_launch(&command, false).line,
         "\"$CODEG_SIGN_IN_PROGRAM\""
     );
+    command.env_set = folder;
     assert_eq!(
         command.display(),
         "CODEX_HOME=/fixture/codex '/opt/my tools/codex'"

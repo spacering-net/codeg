@@ -3030,6 +3030,30 @@ async fn the_login_shells_keys_reach_only_what_the_cli_is_set_up_with() {
     }
 }
 
+/// The shell of whoever uses `gh` may export its token: that is Copilot's sign-in
+/// too, and nothing to the others.
+#[tokio::test]
+async fn a_github_token_of_the_shell_reaches_no_other_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = dir_in(&tmp, "data");
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    let mut codeg = outside(&["PATH"]);
+    codeg.shell = vars(&[
+        ("GH_TOKEN", "gho_shell"),
+        ("GITHUB_TOKEN", "gho_shell"),
+        ("DEEPSEEK_API_KEY", "sk-shell"),
+    ]);
+    for (kind, theirs) in [(AgentType::Copilot, true), (AgentType::Codex, false)] {
+        let home = own_folder(kind, &dir_in(&tmp, &kind.as_wire()));
+        add_kind(&db, kind, &borrowed(&home)).await;
+        let launch = resolve(&db, &data_dir, &kind.as_wire(), &codeg).await.unwrap();
+        for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
+            assert_eq!(sets(&launch, name), theirs.then_some("gho_shell"), "{kind}: {name}");
+        }
+        assert_eq!(sets(&launch, "DEEPSEEK_API_KEY"), Some("sk-shell"), "{kind}");
+    }
+}
+
 /// The model picked for a source starts its sessions; without one, only what
 /// is the same service's as the kind's own settings says it.
 #[tokio::test]

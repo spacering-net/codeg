@@ -616,14 +616,14 @@ impl Mirror {
     /// connection opens for. Then it `arrives`.
     pub(crate) fn read_history(self: &Arc<Self>, at: HistoryAt, arrives: HistoryArrival) {
         if self.history.is_none() {
-            arrives.is_in();
+            arrives.arrived();
             return;
         }
         let mirror = Arc::clone(self);
         let since = self.publisher.read(|transcript| transcript.seq());
         *lock(&self.reading) = Some(tokio::spawn(async move {
             mirror.seed(at, since).await;
-            arrives.is_in();
+            arrives.arrived();
         }));
     }
 

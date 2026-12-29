@@ -727,6 +727,7 @@ async fn record_move(db: &AppDatabase, conversation_id: i32, m: Move<'_>) {
         to_external_id: Set(Some(m.external_ids.1.to_owned())),
         from_store: Set(Some(store_json(m.stores.0))),
         to_store: Set(Some(store_json(m.stores.1))),
+        from_route: Set(None),
         method: Set(m.method.to_owned()),
         reason: Set("manual".to_owned()),
         actor: Set("interactive".to_owned()),

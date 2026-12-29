@@ -1274,6 +1274,7 @@ mod tests {
             to_external_id: Some(external_ids.1.to_owned()),
             from_store: Some(store(from, stores.0).to_json()),
             to_store: Some(store(to, stores.1).to_json()),
+            from_route: None,
             method: method.to_owned(),
             reason: "manual".to_owned(),
             actor: "interactive".to_owned(),

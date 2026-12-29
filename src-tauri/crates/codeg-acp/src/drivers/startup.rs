@@ -30,6 +30,7 @@ use crate::readiness::{
     install_shared_folders, register_auth_probe, ReadinessService, SharedFolders,
 };
 use crate::runtime_store::{Cli, RuntimeStore};
+use crate::sources::own::CopilotAuthProbe;
 use crate::sources::stops::{self, LiveStops, Stops};
 use crate::trust::{self, TrustStores};
 use crate::web::event_bridge::EventEmitter;
@@ -99,6 +100,7 @@ pub fn install(startup: Startup<'_>) {
     register_auth_probe(AgentType::Pi, super::pi::auth::auth_probe());
     sign_in.register(AgentType::ClaudeCode, super::claude::auth::account_login());
     register_auth_probe(AgentType::ClaudeCode, super::claude::auth::auth_probe());
+    register_auth_probe(AgentType::Copilot, Arc::new(CopilotAuthProbe));
 
     manager.install_history(db.conn.clone(), data_dir.clone());
     // Moving conversations between accounts, and what happens to one whose

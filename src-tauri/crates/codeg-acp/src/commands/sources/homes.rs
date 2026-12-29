@@ -317,15 +317,23 @@ pub(super) async fn other_in_folder_of(
     data_dir: &Path,
     launch: &ResolvedLaunch,
 ) -> Result<Option<AgentInstanceId>, AppCommandError> {
-    fn real_home(launch: &ResolvedLaunch) -> Option<PathBuf> {
-        own_home(launch).map(|home| history_group::normalized_real_path(&home))
+    match own_home(launch) {
+        Some(home) => runs_in(db, data_dir, &launch.instance, &home).await,
+        None => Ok(None),
     }
-    let id = &launch.instance;
-    let Some(home) = real_home(launch) else {
-        return Ok(None);
-    };
+}
+
+/// The first source of `id`'s kind beside `id` whose own folder is `dir`,
+/// however either is written.
+pub(super) async fn runs_in(
+    db: &AppDatabase,
+    data_dir: &Path,
+    id: &AgentInstanceId,
+    dir: &Path,
+) -> Result<Option<AgentInstanceId>, AppCommandError> {
+    let dir = history_group::normalized_real_path(dir);
     first_other(db, data_dir, id, Some(id.kind()), |other| {
-        real_home(other).as_ref() == Some(&home)
+        own_home(other).is_some_and(|home| history_group::normalized_real_path(&home) == dir)
     })
     .await
 }

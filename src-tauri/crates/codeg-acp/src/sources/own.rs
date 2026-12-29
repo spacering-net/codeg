@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use chrono::Utc;
 use codeg_protocol::agent::{
     AgentInstanceId, AuthState, FoundIn, LastRoute, OwnSettings, ResolvedLaunch,
@@ -33,9 +34,10 @@ use crate::agents::catalog;
 use crate::agents::resolver::{credential_removals, LaunchCommand, PROVIDER_SELECTOR_VARS};
 use crate::app_error::AppCommandError;
 use crate::commands::acp::{agent_env_keys, launch_env_map, resolve_launch_for_instance};
+use crate::commands::mcp_engine::fsio;
 use crate::db::service::{agent_instance_service, agent_setting_service};
 use crate::db::AppDatabase;
-use crate::driver::AuthReport;
+use crate::driver::{AccountIdentity, AuthProbe, AuthReport};
 use crate::models::agent::AgentType;
 use crate::models::model_provider::{host_of, key_hint, ProviderProtocol};
 use crate::readiness::{self, AuthProbes, UsedCopy};
@@ -45,6 +47,9 @@ use crate::usage_limits::sources::{claude, cursor, gemini, grok, jwt_claims, kim
 use crate::web::event_bridge::EventEmitter;
 
 use super::{announce, credential_fingerprint};
+
+/// Where Cursor's CLI keeps its login on a Mac, as [`Uses::Ask`] names it.
+const KEYCHAIN: &str = "keychain";
 
 /// How long a CLI may take to say whether it is signed in.
 const ASK_LIMIT: Duration = Duration::from_secs(15);
@@ -106,6 +111,12 @@ async fn read_asking(
         return (Look::unknown().into(), None);
     };
     let look = look(kind, &env).await;
+    if asks_beside(kind, &env, &look) {
+        let state = cursors_login().await;
+        answers().insert((kind, KEYCHAIN.to_owned()), state);
+        let account = account_in_files(kind, &env).await;
+        return (look.beside_answered(state, account).into(), None);
+    }
     let Uses::Ask { place, .. } = &look.uses else {
         return (look.into(), None);
     };
@@ -131,12 +142,29 @@ pub(super) async fn known_launched(
         return (Look::unknown().into(), None);
     };
     let look = look(kind, env).await;
-    let answer = match &look.uses {
-        Uses::Ask { place, .. } => answers().get(&(kind, place.clone())).copied(),
-        _ => None,
+    let beside = asks_beside(kind, env, &look);
+    let place = match &look.uses {
+        Uses::Ask { place, .. } => Some(place.clone()),
+        _ => beside.then(|| KEYCHAIN.to_owned()),
     };
-    let read = look.answered(answer.unwrap_or(AuthState::Unknown)).into();
-    (read, launched)
+    let answer = place
+        .and_then(|place| answers().get(&(kind, place)).copied())
+        .unwrap_or(AuthState::Unknown);
+    let look = if beside {
+        look.beside_answered(answer, account_in_files(kind, env).await)
+    } else {
+        look.answered(answer)
+    };
+    (look.into(), launched)
+}
+
+/// Whether only the keychain can tell of a login beside the key `look` found:
+/// Cursor's, on a Mac.
+fn asks_beside(kind: AgentType, env: &EffectiveEnv, look: &Look) -> bool {
+    kind == AgentType::Cursor
+        && matches!(look.uses, Uses::Endpoint(_))
+        && cursor::CursorLocation::from_env(env)
+            .is_some_and(|place| place.cli_store == cursor::CliStore::Keychain)
 }
 
 /// The address and key `kind`'s own settings hold in clear, in a format a
@@ -209,8 +237,9 @@ pub(crate) async fn settle_asking(
     let before = last_reads().insert((data_dir.to_owned(), kind), read.clone());
     let changed = match before {
         Some(before) => before != read,
-        // What the files say the lists have read themselves.
-        None => asked.is_some(),
+        // What the files say the lists have read themselves; a login beside a
+        // key may be the keychain's.
+        None => asked.is_some() || read.login_beside.is_some(),
     };
     if made || changed {
         announce(emitter, kind);
@@ -418,11 +447,7 @@ async fn ask(
 ) -> AuthReport {
     if kind == AgentType::Cursor {
         return AuthReport {
-            state: match cursor::keychain_has_login().await {
-                Some(true) => AuthState::SignedIn,
-                Some(false) => AuthState::SignedOut,
-                None => AuthState::Unknown,
-            },
+            state: cursors_login().await,
             ..AuthReport::default()
         };
     }
@@ -440,6 +465,15 @@ async fn ask(
         .unwrap_or_default();
     note_account(&launch.credential_binding, report.account.clone());
     report
+}
+
+/// What the keychain says of the login of Cursor's CLI.
+async fn cursors_login() -> AuthState {
+    match cursor::keychain_has_login().await {
+        Some(true) => AuthState::SignedIn,
+        Some(false) => AuthState::SignedOut,
+        None => AuthState::Unknown,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -533,6 +567,15 @@ impl Look {
             login_beside: self.login_beside,
         }
     }
+
+    /// What it is once `answer` says whether there is a login beside its key,
+    /// and `account` whose.
+    fn beside_answered(mut self, answer: AuthState, account: Option<String>) -> Self {
+        if answer == AuthState::SignedIn {
+            self.login_beside = Some(account);
+        }
+        self
+    }
 }
 
 impl From<Uses> for Look {
@@ -604,7 +647,11 @@ fn look_at(kind: AgentType, env: &EffectiveEnv, keychain: bool) -> Look {
         AgentType::KimiCode => kimi_code(env),
         AgentType::Grok => grok_build(env),
         AgentType::Cursor => cursor_agent(env),
-        AgentType::Copilot => copilot(env),
+        AgentType::Copilot => match copilot(env) {
+            // It asks `gh` then, and that may be signed in.
+            Look { uses: Uses::Nothing, .. } => Look::unknown(),
+            look => look,
+        },
         AgentType::Pi => match pi::PiLocation::from_env(env) {
             Ok(place) => Uses::Ask {
                 place: place.agent_dir.display().to_string(),
@@ -650,7 +697,7 @@ fn login_account(kind: AgentType, env: &EffectiveEnv) -> Option<String> {
             let place = cursor::CursorLocation::from_env(env)?;
             cursor::parse_cli_email(&text_of(&place.cli_config?)?)
         }
-        AgentType::Copilot => copilot_account(&agent_home_dir(kind, env.overrides())?),
+        AgentType::Copilot => copilot_login(&agent_home_dir(kind, env.overrides())?).ok()??,
         _ => None,
     }
 }
@@ -1741,7 +1788,7 @@ fn cursor_agent(env: &EffectiveEnv) -> Look {
     };
     let uses = match &place.cli_store {
         cursor::CliStore::Keychain => Uses::Ask {
-            place: "keychain".to_owned(),
+            place: KEYCHAIN.to_owned(),
             then: Box::new(login),
         },
         cursor::CliStore::File(path) => match optional_text(path) {
@@ -1775,8 +1822,8 @@ fn cursor_agent(env: &EffectiveEnv) -> Look {
 }
 
 /// A model provider before a GitHub account, and a token of the environment
-/// before the sign-in (`copilot help environment`, 1.0.129). Without any of
-/// them Copilot asks `gh`, which its files don't tell.
+/// before the sign-in (`copilot help environment`, 1.0.129). `Nothing`: without
+/// any of them Copilot asks `gh`, which its files don't tell.
 fn copilot(env: &EffectiveEnv) -> Look {
     let Some(home) = agent_home_dir(AgentType::Copilot, env.overrides()) else {
         return Look::unknown();
@@ -1795,15 +1842,16 @@ fn copilot(env: &EffectiveEnv) -> Look {
         Some(_) => first(&["COPILOT_PROVIDER_BEARER_TOKEN", "COPILOT_PROVIDER_API_KEY"]),
         None => first(&["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]),
     };
-    let account = copilot_account(&home);
+    let login = copilot_login(&home);
     if key.is_none() && base_url.is_none() {
-        return match account {
-            Some(_) => Uses::Login {
+        return match login {
+            Ok(Some(account)) => Uses::Login {
                 provider: None,
                 account,
             }
             .into(),
-            None => Look::unknown(),
+            Ok(None) => Look::nothing(),
+            Err(_) => Look::unknown(),
         };
     }
     let (key, found_in) = match key {
@@ -1811,7 +1859,7 @@ fn copilot(env: &EffectiveEnv) -> Look {
         None => (None, in_variable("COPILOT_PROVIDER_BASE_URL")),
     };
     Look {
-        login_beside: account.map(Some),
+        login_beside: login.ok().flatten(),
         uses: Uses::Endpoint(Endpoint {
             provider: None,
             protocol: None,
@@ -1824,12 +1872,51 @@ fn copilot(env: &EffectiveEnv) -> Look {
     }
 }
 
-/// The GitHub account the sign-in kept in `home` is of.
-fn copilot_account(home: &Path) -> Option<String> {
-    let text = text_of(&home.join("config.json"))?;
+/// The sign-in kept in `home`: its GitHub account, when that is known, with the
+/// host where that isn't github.com. An error when the file can't be read.
+fn copilot_login(home: &Path) -> std::io::Result<Option<Option<String>>> {
+    let Some(text) = optional_text(&home.join("config.json"))? else {
+        return Ok(None);
+    };
     // It begins with comments.
-    let config: Value = jsonc_parser::parse_to_serde_value(&text, &Default::default()).ok()?;
-    json_text(&config, "/lastLoggedInUser/login")
+    let config: Value = jsonc_parser::parse_to_serde_value(&text, &Default::default())
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let Some(login) = json_text(&config, "/lastLoggedInUser/login") else {
+        let others = config.get("loggedInUsers").and_then(Value::as_array);
+        return Ok(others.is_some_and(|others| !others.is_empty()).then_some(None));
+    };
+    let host = json_text(&config, "/lastLoggedInUser/host").and_then(|url| host_of(&url));
+    Ok(Some(Some(match host {
+        Some(host) if host != "github.com" => format!("{login}@{host}"),
+        _ => login,
+    })))
+}
+
+/// Whether a source of GitHub Copilot is signed in, by its folder: the CLI has
+/// no command that says it. An added login that isn't would run on the account
+/// of `gh`, somebody else's maybe.
+pub(crate) struct CopilotAuthProbe;
+
+#[async_trait]
+impl AuthProbe for CopilotAuthProbe {
+    async fn probe(&self, launch: &ResolvedLaunch) -> AuthReport {
+        let env = EffectiveEnv::new(launch_env_map(launch));
+        let uses = tokio::task::spawn_blocking(move || copilot(&env).uses).await;
+        let (state, account) = match uses.unwrap_or(Uses::Unknown) {
+            Uses::Login { account, .. } => (AuthState::SignedIn, account),
+            Uses::Endpoint(_) => (AuthState::SignedIn, None),
+            Uses::Nothing if !launch.instance.is_default() => (AuthState::SignedOut, None),
+            _ => (AuthState::Unknown, None),
+        };
+        AuthReport {
+            state,
+            account: account.map(|account| {
+                let seed = format!("copilot\0{account}");
+                AccountIdentity(fsio::sha256_hex(seed.as_bytes()))
+            }),
+            expires_at: None,
+        }
+    }
 }
 
 /// The vendor's key, where the CLI takes one from the environment. Whether it
@@ -1869,6 +1956,7 @@ pub(super) fn vendors_key_address(
 #[cfg(test)]
 pub(super) mod tests {
     use base64::Engine;
+    use codeg_protocol::agent::CredentialBinding;
     use serde_json::json;
 
     use super::*;
@@ -2595,6 +2683,22 @@ pub(super) mod tests {
         let look = look_at(AgentType::Cursor, &env(&[("CURSOR_API_KEY", "key")]), false);
         assert_eq!(endpoint_of(&look).key.as_deref(), Some("key"));
         assert_eq!(look.login_beside, Some(Some("me@example.com".to_owned())));
+
+        // On a Mac the keychain is asked for it.
+        std::fs::remove_file(file).unwrap();
+        let look = || look_at(AgentType::Cursor, &env(&[("CURSOR_API_KEY", "key")]), false);
+        assert_eq!(look().login_beside, None);
+        assert!(!asks_beside(AgentType::Cursor, &env(&[]), &look()), "in a file here");
+        let me = || Some("me@example.com".to_owned());
+        for (answer, beside) in [
+            (AuthState::SignedIn, Some(me())),
+            (AuthState::SignedOut, None),
+            (AuthState::Unknown, None),
+        ] {
+            let read = OwnRead::from(look().beside_answered(answer, me()));
+            assert!(matches!(read.settings, OwnSettings::Key { .. }), "{answer:?}");
+            assert_eq!(read.login_beside, beside, "{answer:?}");
+        }
     }
 
     /// As Copilot 1.0.129 writes its file.
@@ -2625,6 +2729,62 @@ pub(super) mod tests {
         assert_eq!(endpoint_of(&provider).host.as_deref(), Some("gw.example"));
         home.put("providers.json", "{}");
         assert_eq!(look(&[]).uses, Uses::Unknown);
+    }
+
+    /// The same name on two hosts is two people's.
+    #[test]
+    fn a_copilot_account_of_another_host_says_which() {
+        let account = |config: &str| {
+            let home = Home::with(&[("config.json", config)]);
+            copilot_login(&home.path("")).map_err(drop)
+        };
+        let of = |host: &str| {
+            account(&format!(
+                r#"{{"lastLoggedInUser": {{"host": "{host}", "login": "octo"}}}}"#
+            ))
+        };
+        assert_eq!(of("https://github.com"), Ok(Some(Some("octo".to_owned()))));
+        assert_eq!(
+            of("https://acme.ghe.com"),
+            Ok(Some(Some("octo@acme.ghe.com".to_owned())))
+        );
+        // Signed out of the last one: another is still there.
+        let left = r#"{"loggedInUsers": [{"host": "https://github.com", "login": "cat"}]}"#;
+        assert_eq!(account(left), Ok(Some(None)));
+        assert_eq!(account(r#"{"loggedInUsers": []}"#), Ok(None));
+        assert_eq!(account("{"), Err(()));
+    }
+
+    /// Without a login of its own an added one would run on the account of `gh`.
+    #[tokio::test]
+    async fn an_added_copilot_login_is_signed_in_by_its_own_folder() {
+        let home = Home::with(&[]);
+        let probe = |instance: &str| {
+            let launch = ResolvedLaunch {
+                instance: instance.parse().unwrap(),
+                program: PathBuf::from("copilot"),
+                args: Vec::new(),
+                env_set: BTreeMap::from([("COPILOT_HOME".to_owned(), home.text())]),
+                env_remove: credential_removals(AgentType::Copilot, &[], false),
+                home: BTreeMap::new(),
+                credential_binding: CredentialBinding::new(instance),
+                provider_binding: None,
+            };
+            async move { CopilotAuthProbe.probe(&launch).await }
+        };
+        assert_eq!(probe("copilot@work").await.state, AuthState::SignedOut);
+        assert_eq!(probe("copilot").await.state, AuthState::Unknown);
+
+        home.put(
+            "config.json",
+            r#"{"lastLoggedInUser": {"host": "https://github.com", "login": "octo"}}"#,
+        );
+        let work = probe("copilot@work").await;
+        assert_eq!(work.state, AuthState::SignedIn);
+        assert_eq!(work, probe("copilot").await, "the same account");
+        assert!(!format!("{work:?}").contains("octo"));
+        home.put("config.json", "{");
+        assert_eq!(probe("copilot@work").await.state, AuthState::Unknown);
     }
 
     #[test]

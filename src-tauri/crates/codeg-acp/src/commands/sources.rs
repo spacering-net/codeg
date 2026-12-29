@@ -455,6 +455,13 @@ pub async fn source_add_login_core(
     };
     if let Some(dir) = &new.home_dir {
         give_up_unfinished_in(db, sign_in, data_dir, kind, dir).await?;
+        // Signing in there would replace the login that is in it.
+        let own = AgentInstanceId::default_for(kind);
+        if let Some(other) = homes::runs_in(db, data_dir, &own, Path::new(dir)).await? {
+            return Err(AppCommandError::already_exists(format!(
+                "{dir} is already the home of {other}"
+            )));
+        }
     }
     let txn = begin_write(&db.conn).await.map_err(db_error)?;
     if mode == AccountMode::SameFolder && kinds_login(&txn, kind).await?.is_some() {
@@ -562,9 +569,11 @@ async fn give_up_unfinished_in(
     let rows = agent_instance_service::pending_rows(&db.conn)
         .await
         .map_err(command_error)?;
-    for row in rows.iter().filter(|row| row.home_dir.as_deref() == Some(dir)) {
+    let real = |dir: &str| history_group::normalized_real_path(Path::new(dir));
+    let dir = real(dir);
+    for row in &rows {
         let id = agent_instance_service::id_of(row).map_err(command_error)?;
-        if id.kind() == kind {
+        if id.kind() == kind && row.home_dir.as_deref().map(real).as_ref() == Some(&dir) {
             source_add_cancel_core(db, sign_in, data_dir, id).await?;
         }
     }

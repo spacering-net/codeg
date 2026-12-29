@@ -1196,7 +1196,9 @@ async fn runtime_env_of(
     let mut runtime_env =
         build_runtime_env_from_setting(agent_type, setting, local_config_json.as_deref());
     if resolver::keeps_routing(plan.source_type) {
-        lay_under(&mut runtime_env, environment.shell_vars());
+        let mut exported = environment.shell_vars();
+        exported.retain(|name, _| resolver::takes_export(agent_type, name));
+        lay_under(&mut runtime_env, exported);
     }
     let default_model = plan.default_model.as_deref();
     if let Some(binding) = bound {
