@@ -25,6 +25,8 @@
 //!   are items, and its driver says apart from them whether it runs
 //!   (`EventSink::goal_runs`), since a goal the session was opened with has
 //!   its items in the history already.
+//! - **Scheduled jobs** are on no session patch either: until when the agent
+//!   waits for one is only told here (`EventSink::waits_until`).
 //!
 //! Not told: a retry parked on a usage limit, which the clients show from the
 //! published session.
@@ -34,7 +36,7 @@ mod asks;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use codeg_history::history_events::native_call_id;
 use codeg_protocol::agent::{
     AgentEvent, AnswerOrigin, ApprovalSubject, BackgroundTaskKind, Failure, FailureClass,
@@ -84,6 +86,9 @@ enum Fed {
     /// Whether the session's goal runs. Between turns too: Codex goes on with
     /// a goal by itself.
     Goal(bool),
+    /// Until when the agent's process has to stay for a job the session
+    /// scheduled.
+    WaitsUntil(Option<DateTime<Utc>>),
     /// The agent went by itself: the turn that ends now never got its end.
     Exited,
     /// Everything before it is told.
@@ -105,6 +110,7 @@ impl Feed {
                 match fed {
                     Fed::Event(event) => teller.on_event(&event).await,
                     Fed::Goal(runs) => teller.state.write().await.goal_active = runs,
+                    Fed::WaitsUntil(until) => teller.state.write().await.waits_until = until,
                     Fed::Exited => teller.exited = true,
                     Fed::Settled(done) => {
                         let _ = done.send(());
@@ -123,6 +129,11 @@ impl Feed {
     /// See [`Fed::Goal`].
     pub(super) fn goal(&self, runs: bool) {
         let _ = self.tx.send(Fed::Goal(runs));
+    }
+
+    /// See [`Fed::WaitsUntil`].
+    pub(super) fn waits_until(&self, until: Option<DateTime<Utc>>) {
+        let _ = self.tx.send(Fed::WaitsUntil(until));
     }
 
     /// See [`Fed::Exited`].

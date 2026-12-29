@@ -2372,7 +2372,8 @@ pub enum MoveSkipReason {
     /// A to-do task owns it (in any status, finished included).
     TaskOwned,
     /// An agent is working on it right now (a turn, a permission prompt,
-    /// background work, Remote Control, a running delegation, an open goal).
+    /// background work, Remote Control, a running delegation, an open goal, a
+    /// job it scheduled).
     Busy,
     /// It changed folder, or was deleted, while being moved.
     Conflict,

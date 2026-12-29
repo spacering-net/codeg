@@ -548,6 +548,16 @@ impl EventSink for Published {
             feed.goal(runs);
         }
     }
+
+    fn waits_until(&self, fence: Fence, until: Option<DateTime<Utc>>) {
+        let state = lock(&self.state);
+        if state.fence != fence {
+            return;
+        }
+        if let Some(feed) = self.feed.get() {
+            feed.waits_until(until);
+        }
+    }
 }
 
 /// The publishing side of a connection no driver is hosted on: what

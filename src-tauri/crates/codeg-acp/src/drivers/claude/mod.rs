@@ -52,6 +52,7 @@ pub mod plugin_command;
 pub mod remote_control;
 pub mod requests;
 pub mod rewind;
+mod schedule;
 pub mod status_command;
 pub mod suggestions;
 pub mod transport;
@@ -1750,6 +1751,19 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let why = rewound().await;
         assert!(!why.contains("while a turn is running"), "{why}");
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    /// A fork goes on in a process of its own: a job the session scheduled
+    /// ended with the one before.
+    #[tokio::test]
+    async fn a_fork_waits_for_no_job_scheduled_before_it() {
+        let (rig, _peer) = open_rig().await;
+        assert!(rig.host.log().waits_until.is_empty());
+        let forking = rig.driver.forking().expect("it forks");
+        forking.fork(FENCE, None).await.unwrap();
+        assert_eq!(rig.spawner.peers().len(), 2);
+        assert_eq!(rig.host.log().waits_until, [None]);
         rig.driver.close(FENCE).await.unwrap();
     }
 

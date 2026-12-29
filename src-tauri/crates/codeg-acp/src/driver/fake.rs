@@ -782,6 +782,8 @@ pub struct FakeHostLog {
     pub turns: Vec<FakeTurnCall>,
     /// What [`EventSink::goal_runs`] was told.
     pub goal_runs: Vec<bool>,
+    /// What [`EventSink::waits_until`] was told.
+    pub waits_until: Vec<Option<DateTime<Utc>>>,
     /// Calls refused for a stale fence.
     pub dropped: usize,
 }
@@ -850,6 +852,12 @@ impl EventSink for FakeHost {
     fn goal_runs(&self, fence: Fence, runs: bool) {
         if self.accept(fence) {
             self.log_mut().goal_runs.push(runs);
+        }
+    }
+
+    fn waits_until(&self, fence: Fence, until: Option<DateTime<Utc>>) {
+        if self.accept(fence) {
+            self.log_mut().waits_until.push(until);
         }
     }
 }

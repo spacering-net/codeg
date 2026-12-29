@@ -122,6 +122,7 @@ pub fn busy_label(reason: ConnectionBusy) -> &'static str {
         ConnectionBusy::RemoteControl => "remote_control",
         ConnectionBusy::DelegatedChild => "delegated_child",
         ConnectionBusy::Goal => "goal",
+        ConnectionBusy::ScheduledJob => "scheduled_job",
     }
 }
 
@@ -177,9 +178,9 @@ pub struct TurnEndProbe {
 ///   someone sent the session meanwhile. Last, because it alone never STARTS
 ///   a hold (see [`should_hold`]); it only keeps one going.
 ///
-/// Not Remote Control or an open goal loop: neither is work the turn left
-/// behind, and both kept their old behaviour (the run settles, the connection
-/// ends).
+/// Not Remote Control, an open goal loop or a job the agent scheduled: none is
+/// work the turn left behind, and a run doesn't wait for them (it settles, the
+/// connection ends).
 pub fn turn_end_blocker(
     state: &SessionState,
     agent_type: AgentType,

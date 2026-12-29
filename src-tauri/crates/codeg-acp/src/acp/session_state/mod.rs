@@ -835,6 +835,11 @@ pub struct SessionState {
     /// (`ConnectionManager`'s busy check).
     pub goal_active: bool,
 
+    /// Until when the agent's process has to stay for the jobs the session
+    /// scheduled (Claude's), which end with it; `None`: no job waits.
+    /// Backend-internal, not on the client snapshot.
+    pub waits_until: Option<DateTime<Utc>>,
+
     /// `None` means NOT YET KNOWN — the initialize response hasn't been
     /// applied. That state is real and observable: `spawn_agent` returns (and
     /// the frontend learns the connection id, then fetches this snapshot) while
@@ -1331,6 +1336,7 @@ impl SessionState {
             goal_control_method: crate::acp::codex_goal::LEGACY_GOAL_CONTROL_METHOD.to_string(),
             goal_actions: None,
             goal_active: false,
+            waits_until: None,
             session_failures: BTreeMap::new(),
             async_tasks: BTreeMap::new(),
             async_task_activity_at: None,

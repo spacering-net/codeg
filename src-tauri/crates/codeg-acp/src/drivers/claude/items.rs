@@ -48,7 +48,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use codeg_history::canonical::canonical_tool;
 use codeg_history::history_events::NATIVE_CALL_ID_KEY;
 use codeg_history::item_ids::claude::{self as item_ids, LiveRef};
@@ -68,6 +68,7 @@ use serde_json::{json, Value};
 
 use super::compaction::{self, Compaction};
 use super::notices::Announcement;
+use super::schedule::Schedule;
 use super::transport::{AssistantMessage, StreamEvent, StreamEventMessage};
 
 /// What a session's item ids are keyed under.
@@ -207,6 +208,7 @@ pub struct Items {
     last_api_message_id: Option<String>,
     /// The compaction running, or done and waiting for its summary.
     compaction: Option<Compaction>,
+    schedule: Schedule,
 }
 
 impl Items {
@@ -226,6 +228,7 @@ impl Items {
             foreground: HashMap::new(),
             last_api_message_id: None,
             compaction: None,
+            schedule: Schedule::default(),
         }
     }
 
@@ -246,6 +249,11 @@ impl Items {
     /// Whether a background task is still running.
     pub fn background_running(&self) -> bool {
         !self.tasks.is_empty()
+    }
+
+    /// [`Schedule::waits_until`].
+    pub fn waits_until(&self) -> Option<DateTime<Utc>> {
+        self.schedule.waits_until()
     }
 
     /// Whether the agent `agent_id` works on when the open turn ends: it is a
@@ -1015,6 +1023,9 @@ impl Items {
             }
             let mut changes = Vec::new();
             if let Some(result) = structured.filter(|_| !is_error) {
+                if let ItemBody::ToolCall(call) = &tool.item.body {
+                    self.schedule.on_result(&call.name, result, Utc::now());
+                }
                 if let Some((diff, change)) = file_change(result) {
                     if let Some(diff) = diff {
                         output = Some(diff);

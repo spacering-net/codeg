@@ -882,6 +882,23 @@ async fn only_the_live_generation_says_whether_the_goal_runs() {
     assert!(state.read().await.goal_active);
 }
 
+/// How long the agent waits for a job it scheduled reaches the session's
+/// readers, from the live generation only.
+#[tokio::test]
+async fn a_scheduled_job_is_told_to_the_session() {
+    let (hosted, _tx, state) = hosted().await;
+    let published = &hosted.shell.published;
+    let live = hosted.shell.current();
+    let until = Utc::now() + chrono::Duration::minutes(20);
+    published.waits_until(live, Some(until));
+    published.waits_until(Fence(live.0 + 1), None);
+    published.fed().await;
+    assert_eq!(state.read().await.waits_until, Some(until));
+    published.waits_until(live, None);
+    published.fed().await;
+    assert_eq!(state.read().await.waits_until, None);
+}
+
 /// Claude's: it starts under an id of its own, and its boundary names it and
 /// says what it dropped.
 #[tokio::test]

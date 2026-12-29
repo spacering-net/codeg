@@ -128,8 +128,10 @@ fn successor(session: &ClaudeSession) -> OpenSession {
     }
 }
 
-/// `session`'s process is replaced: what it still asked needs no answer.
-fn withdraw_requests(driver: &ClaudeDriver, session: &ClaudeSession) {
+/// `session`'s process is replaced: what it still asked needs no answer, and
+/// the jobs it scheduled go with it.
+fn replaced(driver: &ClaudeDriver, session: &ClaudeSession) {
+    driver.ctx.events.waits_until(driver.fence, None);
     for id in session.requests.open_requests() {
         driver
             .ctx
@@ -159,7 +161,7 @@ pub(super) async fn fork(driver: &ClaudeDriver, at: Option<ItemId>) -> Result<Fo
                 return Err(DriverError::Closed);
             }
             attempt.finish();
-            withdraw_requests(driver, &parent);
+            replaced(driver, &parent);
             stop(parent).await;
             Ok(forked)
         }
@@ -321,7 +323,7 @@ pub(super) async fn rewind(
         return Err(DriverError::Closed);
     }
     if !stays {
-        withdraw_requests(driver, &live);
+        replaced(driver, &live);
     }
     outcome?;
     driver

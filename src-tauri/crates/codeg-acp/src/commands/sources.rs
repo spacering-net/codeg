@@ -1421,8 +1421,8 @@ async fn wind_down(
     }
 }
 
-/// End the sessions on `ids`, each as soon as nothing goes on in it; whether
-/// there were any.
+/// End the sessions on `ids`, each as soon as nothing goes on in it (a job that
+/// only waits for its time is nothing); whether there were any.
 async fn let_go(manager: &ConnectionManager, ids: &[AgentInstanceId]) -> bool {
     let mut any = false;
     loop {
@@ -1441,7 +1441,7 @@ async fn let_go(manager: &ConnectionManager, ids: &[AgentInstanceId]) -> bool {
         let mut busy = false;
         for connection_id in &on {
             // One that is gone by now is no error here.
-            if let Ok(false) = manager.release_idle(connection_id, Utc::now()).await {
+            if let Ok(false) = manager.release_removed(connection_id).await {
                 busy = true;
             }
         }

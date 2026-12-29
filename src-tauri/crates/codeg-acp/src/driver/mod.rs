@@ -84,6 +84,11 @@ pub trait EventSink: Send + Sync {
     /// only: what the clients show of a goal is its items. A stale `fence` is
     /// ignored.
     fn goal_runs(&self, _fence: Fence, _runs: bool) {}
+    /// Until when the agent's process has to stay for the jobs the session
+    /// scheduled, which it runs by itself when their time comes; `None`: no job
+    /// waits. For the readers inside Codeg only, and only when it changes. A
+    /// stale `fence` is ignored.
+    fn waits_until(&self, _fence: Fence, _until: Option<DateTime<Utc>>) {}
 }
 
 /// The TurnController as a driver sees it. Non-blocking; every method ignores

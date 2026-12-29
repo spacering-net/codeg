@@ -853,6 +853,9 @@ pub enum ConnectionBusy {
     DelegatedChild,
     /// A goal loop is open and driving work the agent starts on its own.
     Goal,
+    /// A job the agent scheduled in its session waits for its time; it runs
+    /// inside the agent CLI and dies with it.
+    ScheduledJob,
 }
 
 /// Whether the open turn of the connection does nothing until someone answers
@@ -918,6 +921,10 @@ fn teardown_blocker(
         .any(|child| child_live(child))
     {
         return Some(ConnectionBusy::DelegatedChild);
+    }
+    // Last: what a removed source doesn't wait for (`release_removed`).
+    if state.waits_until.is_some_and(|until| now < until) {
+        return Some(ConnectionBusy::ScheduledJob);
     }
     None
 }
@@ -1891,6 +1898,7 @@ impl ConnectionManager {
     /// shell — disconnecting kills the agent CLI and the background work with
     /// it), no Claude Remote Control (it runs in the same CLI), no codeg
     /// delegation whose child is still running (ending the parent cancels it),
+    /// no job the agent scheduled that still waits (it ends with the CLI too),
     /// and no activity (no events, no commands) for at least
     /// `idle_timeout`. `Prompting` connections are always preserved (a turn is
     /// in flight), unless the turn only waits for an answer ([`only_asks`]).
@@ -5522,7 +5530,9 @@ impl ConnectionManager {
 
     #[codeg_macros::boxed_async]
     pub async fn disconnect(&self, conn_id: &str) -> Result<(), AcpError> {
-        self.remove_connection(conn_id, None).await.map(|_| ())
+        self.remove_connection(conn_id, None, true)
+            .await
+            .map(|_| ())
     }
 
     /// Passive releases recheck the authoritative state while removing the
@@ -5533,13 +5543,23 @@ impl ConnectionManager {
         conn_id: &str,
         deadline: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool, AcpError> {
-        self.remove_connection(conn_id, Some(deadline)).await
+        self.remove_connection(conn_id, Some(deadline), true).await
     }
 
+    /// [`Self::release_idle`] for a connection whose source was removed: a job
+    /// that only waits for its time doesn't keep it, or it would go on with a
+    /// login the user took away.
+    pub async fn release_removed(&self, conn_id: &str) -> Result<bool, AcpError> {
+        self.remove_connection(conn_id, Some(chrono::Utc::now()), false)
+            .await
+    }
+
+    /// `for_jobs`: a scheduled job counts as work too.
     async fn remove_connection(
         &self,
         conn_id: &str,
         idle_before: Option<chrono::DateTime<chrono::Utc>>,
+        for_jobs: bool,
     ) -> Result<bool, AcpError> {
         let removed = {
             // The map lock is held ACROSS the handoff into `draining`, and
@@ -5560,7 +5580,7 @@ impl ConnectionManager {
                     || teardown_blocker(&state, chrono::Utc::now(), |id| {
                         connections.contains_key(id)
                     })
-                    .is_some()
+                    .is_some_and(|busy| for_jobs || busy != ConnectionBusy::ScheduledJob)
                 {
                     return Ok(false);
                 }
@@ -13516,6 +13536,58 @@ mod tests {
         backdate_last_activity(&mgr, "startup", 600).await;
         let n = mgr.sweep_idle(Duration::from_secs(300)).await;
         assert_eq!(n, 1, "Remote Control started with the session is swept");
+    }
+
+    /// A job Claude scheduled (a check in 20 minutes, `/loop`) runs in its
+    /// process only: with the last tab closed the connection stays until no job
+    /// waits.
+    #[tokio::test]
+    async fn sweep_idle_skips_a_session_whose_scheduled_job_waits() {
+        let mgr = ConnectionManager::new();
+        insert_fake_connection(
+            &mgr,
+            "scheduled",
+            AgentType::ClaudeCode,
+            None,
+            EventEmitter::Noop,
+        )
+        .await;
+        backdate_last_activity(&mgr, "scheduled", 600).await;
+        let state = mgr.get_state("scheduled").await.unwrap();
+        let now = chrono::Utc::now();
+        state.write().await.waits_until = Some(now + chrono::Duration::minutes(20));
+        assert_eq!(mgr.sweep_idle(Duration::from_secs(300)).await, 0);
+        assert!(!mgr.release_idle("scheduled", now).await.unwrap());
+
+        // Its time has passed: nothing waits any more.
+        state.write().await.waits_until = Some(now - chrono::Duration::minutes(1));
+        assert_eq!(mgr.sweep_idle(Duration::from_secs(300)).await, 1);
+    }
+
+    /// A removed login is not used until the last job on it has run, but what
+    /// works on it now may finish.
+    #[tokio::test]
+    async fn a_removed_source_waits_for_work_and_not_for_a_scheduled_job() {
+        let mgr = ConnectionManager::new();
+        insert_fake_connection(
+            &mgr,
+            "scheduled",
+            AgentType::ClaudeCode,
+            None,
+            EventEmitter::Noop,
+        )
+        .await;
+        let state = mgr.get_state("scheduled").await.unwrap();
+        {
+            let mut state = state.write().await;
+            state.waits_until = Some(chrono::DateTime::<chrono::Utc>::MAX_UTC);
+            state.background_outstanding = 1;
+            state.background_activity_at = Some(chrono::Utc::now());
+        }
+        assert!(!mgr.release_removed("scheduled").await.unwrap());
+        state.write().await.background_outstanding = 0;
+        assert!(mgr.release_removed("scheduled").await.unwrap());
+        assert!(mgr.get_state("scheduled").await.is_none());
     }
 
     /// An async delegation outlives the turn that started it, so its parent

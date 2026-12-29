@@ -81,7 +81,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use codeg_history::acp::types::{project_user_prompt_block, PromptInputBlock, UserTurnBlock};
 use codeg_history::parsers::claude::{is_interrupt_marker, ClaudeParser};
 use codeg_history::parsers::{AgentEnv, AgentParser, ParseError};
@@ -178,6 +178,8 @@ enum Call {
     Ended(TurnEnd),
     /// A turn on this model succeeded (usage-limit evidence).
     ClearLimits(Option<String>),
+    /// See [`EventSink::waits_until`](crate::driver::EventSink::waits_until).
+    WaitsUntil(Option<DateTime<Utc>>),
 }
 
 /// What one pass under the lock produced: the calls to deliver, and the
@@ -700,7 +702,14 @@ impl Inner {
                 let turn_id = self.current_turn_id();
                 self.items.on_assistant(assistant, raw, turn_id.as_ref(), &mut events);
             }
-            MessageKind::User(user) => self.on_user(user, raw, out),
+            MessageKind::User(user) => {
+                let waited = self.items.waits_until();
+                self.on_user(user, raw, out);
+                let waits = self.items.waits_until();
+                if waits != waited {
+                    out.push(Call::WaitsUntil(waits));
+                }
+            }
             MessageKind::Result(result) => self.on_result((**result).clone(), raw.clone(), out),
             MessageKind::CommandLifecycle(lifecycle) => self.on_lifecycle(lifecycle, out),
             MessageKind::ConversationReset => {
@@ -1905,6 +1914,7 @@ impl TurnState {
                 Call::Hold(turn, hold) => self.ctx.turns.set_hold(fence, &turn, hold),
                 Call::Ended(end) => self.ctx.turns.turn_ended(fence, end),
                 Call::ClearLimits(model) => self.limits.clear_on_success(model.as_deref()),
+                Call::WaitsUntil(until) => self.ctx.events.waits_until(fence, until),
             }
         }
         let mut published = lock(&self.published);
@@ -3228,6 +3238,39 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The call `id` of `tool`, and what the CLI answers it with.
+    fn called(id: &str, tool: &str, structured: Value, is_error: bool) -> [Value; 2] {
+        let call = json!({"type": "tool_use", "id": id, "name": tool, "input": {}});
+        let result = json!({"type": "tool_result", "tool_use_id": id, "content": "Done",
+            "is_error": is_error});
+        [
+            json!({"type": "assistant", "uuid": format!("a-{id}"), "session_id": "sess",
+                "parent_tool_use_id": null,
+                "message": {"id": format!("m-{id}"), "content": [call]}}),
+            json!({"type": "user", "uuid": format!("u-{id}"), "session_id": "sess",
+                "parent_tool_use_id": null, "tool_use_result": structured,
+                "message": {"role": "user", "content": [result]}}),
+        ]
+    }
+
+    /// A job Claude scheduled ends with the process, so Codeg hears until when
+    /// it waits, and that it does no more once it is deleted.
+    #[test]
+    fn a_scheduled_job_is_told_until_it_is_deleted() {
+        let every_hour = json!({"id": "a", "humanSchedule": "every hour", "recurring": true,
+            "maxAgeMs": 0});
+        let deleted = json!({"id": "a"});
+        let mut frames = Vec::new();
+        // One that wasn't made, then the job; a call that has nothing to do
+        // with it tells nothing.
+        frames.extend(called("t1", "CronCreate", every_hour.clone(), true));
+        frames.extend(called("t2", "CronCreate", every_hour, false));
+        frames.extend(called("t3", "Bash", json!({"stdout": ""}), false));
+        frames.extend(called("t4", "CronDelete", deleted, false));
+        let endless = DateTime::<Utc>::MAX_UTC;
+        assert_eq!(turn_of(frames).waits_until, [Some(endless), None]);
     }
 
     #[test]
