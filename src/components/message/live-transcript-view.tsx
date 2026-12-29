@@ -18,13 +18,14 @@
  * `acp-connections-context`) are mirrored into the runtime session for
  * `conversationId` so `MessageListView` shows real-time deltas. Persistence of
  * completed turns comes from the broker's own DB writes, surfaced via
- * `useConversationDetail`. On unmount the runtime session is dropped, so the
- * next mount starts from a fresh persisted fetch.
+ * `useConversationDetail`. The last viewer to close drops the runtime session
+ * so the next open starts from a fresh persisted fetch.
  */
 
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -67,6 +68,40 @@ export function useConnectionStateById(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
+// The message navigator and the transcript drawer can show the same
+// child together. Only the first remaining viewer drives its runtime. Both
+// keep observing connection transitions so either can take over mid-turn.
+interface TranscriptReaders {
+  viewers: Set<string>
+  cancelSync?: () => void
+}
+const readersByConversation = new Map<number, TranscriptReaders>()
+
+function useTranscriptOwner(conversationId: number) {
+  const viewer = useId()
+  const { removeConversation } = useConversationRuntimeActions()
+  useEffect(() => {
+    let readers = readersByConversation.get(conversationId)
+    if (!readers) {
+      readers = { viewers: new Set() }
+      readersByConversation.set(conversationId, readers)
+    }
+    readers.viewers.add(viewer)
+    return () => {
+      readers.viewers.delete(viewer)
+      if (readers.viewers.size > 0) return
+      readersByConversation.delete(conversationId)
+      readers.cancelSync?.()
+      removeConversation(conversationId)
+    }
+  }, [conversationId, removeConversation, viewer])
+
+  return useCallback(() => {
+    const readers = readersByConversation.get(conversationId)
+    return readers?.viewers.values().next().value === viewer ? readers : null
+  }, [conversationId, viewer])
+}
+
 /**
  * Bridge the connection's `liveMessage` and status transitions into the
  * runtime session for `conversationId`, so the read-only `MessageListView`
@@ -82,10 +117,8 @@ export function useConnectionStateById(
  *  finishes, no bridge is running to dispatch `completeTurn`, leaving stale
  *  `liveMessage` in runtime state. On reopen, `fetchDetail`'s active-data
  *  guard would skip the refetch and the user would see a stale partial
- *  transcript. We solve this by calling `removeConversation` on the viewer
- *  body's full unmount — the runtime session is owned by this viewer alone,
- *  so dropping it forces the next open to fetch the persisted detail from
- *  scratch.
+ *  transcript. The last viewer to unmount calls `removeConversation`
+ *  so the next open fetches the persisted detail from scratch.
  *
  * The detail-fetch no longer races the streaming bridge: the viewer's mount
  * fetch uses `preserveLive: true`, so `FETCH_DETAIL_SUCCESS` keeps the bridged
@@ -101,10 +134,40 @@ export function useConnectionStateById(
  */
 export function useLiveTranscriptBridge(
   conversationId: number,
-  connState: ConnectionState | undefined
+  connState: ConnectionState | undefined,
+  kickoffText?: string | null
 ) {
-  const { setLiveMessage, completeTurn, syncTurnMetadata, removeConversation } =
-    useConversationRuntimeActions()
+  const getOwnedTranscript = useTranscriptOwner(conversationId)
+  const {
+    setLiveMessage,
+    completeTurn,
+    syncTurnMetadata,
+    refetchDetail,
+    setLiveOwnsActiveTurn,
+  } = useConversationRuntimeActions()
+
+  // Enter viewer mode: mark the session live-owned and record the known
+  // kickoff text. `getTimelineTurns` then (a) synthesizes the kickoff user
+  // turn from this text while the persisted transcript still lags the live
+  // stream, so the user message shows immediately, and (b) strips the
+  // persisted copy of the reply while the live/local reply is present, so it
+  // never duplicates the stream. Re-applies if `kickoffText` resolves late
+  // (harmless).
+  useEffect(() => {
+    if (getOwnedTranscript())
+      setLiveOwnsActiveTurn(conversationId, true, kickoffText ?? null)
+  }, [conversationId, kickoffText, getOwnedTranscript, setLiveOwnsActiveTurn])
+
+  // Single persisted-detail fetch on mount, always `preserveLive: true` so the
+  // bridged/promoted reply is never wiped — the render-time projection above
+  // handles dedup against the persisted copy. No settle-time refetch: when the
+  // session finishes, `completeTurn` promotes its (complete) live reply into
+  // localTurns, which the projection keeps showing; replacing it from the DB
+  // would race the still-lagging transcript and could blank the reply.
+  useEffect(() => {
+    if (getOwnedTranscript())
+      refetchDetail(conversationId, { preserveLive: true })
+  }, [conversationId, getOwnedTranscript, refetchDetail])
 
   const connStatus = connState?.status ?? null
   const liveMessage = connState?.liveMessage ?? null
@@ -117,13 +180,13 @@ export function useLiveTranscriptBridge(
   // a delayed, self-retrying DB roundtrip that PATCHes metadata onto the
   // existing `localTurns` (it never replaces them, so the kept live reply is
   // not blanked, unlike a `refetchDetail`). Cancel the previous sync before
-  // starting a new one, and on viewer close, via the ref.
-  const syncCancelRef = useRef<(() => void) | null>(null)
+  // starting a new one, and when the last viewer closes.
   const startMetadataSync = useCallback(() => {
-    if (conversationId <= 0) return
-    syncCancelRef.current?.()
-    syncCancelRef.current = syncTurnMetadata(conversationId)
-  }, [conversationId, syncTurnMetadata])
+    const readers = getOwnedTranscript()
+    if (!readers || conversationId <= 0) return
+    readers.cancelSync?.()
+    readers.cancelSync = syncTurnMetadata(conversationId)
+  }, [conversationId, getOwnedTranscript, syncTurnMetadata])
 
   const connStatusRef = useRef(connStatus)
   useEffect(() => {
@@ -144,21 +207,36 @@ export function useLiveTranscriptBridge(
     const wasPrompting = prevStatusRef.current === "prompting"
     prevStatusRef.current = connStatus
     if (connStatus === "prompting") everPromptingRef.current = true
-    if (!wasPrompting || connStatus === "prompting") return
+    if (!wasPrompting || connStatus === "prompting" || !getOwnedTranscript())
+      return
     completeTurn(conversationId, liveMessage)
     startMetadataSync()
-  }, [connStatus, liveMessage, conversationId, completeTurn, startMetadataSync])
+  }, [
+    connStatus,
+    liveMessage,
+    conversationId,
+    completeTurn,
+    getOwnedTranscript,
+    startMetadataSync,
+  ])
 
   useEffect(() => {
+    if (!getOwnedTranscript()) return
     if (liveMessage != null) {
       setLiveMessage(conversationId, liveMessage, connStatus === "prompting")
     }
     return () => {
-      if (connStatusRef.current !== "prompting") {
+      if (connStatusRef.current !== "prompting" && getOwnedTranscript()) {
         setLiveMessage(conversationId, null)
       }
     }
-  }, [liveMessage, connStatus, conversationId, setLiveMessage])
+  }, [
+    liveMessage,
+    connStatus,
+    conversationId,
+    getOwnedTranscript,
+    setLiveMessage,
+  ])
 
   // Adopt-settled-reply: handle reopening the viewer onto a session that
   // ALREADY finished but whose connection still carries its final liveMessage
@@ -180,6 +258,7 @@ export function useLiveTranscriptBridge(
     if (connStatus == null || connStatus === "prompting") return
     if (liveMessage == null) return
     adoptedRef.current = true
+    if (!getOwnedTranscript()) return
     setLiveMessage(conversationId, liveMessage, true)
     completeTurn(conversationId, liveMessage)
     startMetadataSync()
@@ -187,21 +266,11 @@ export function useLiveTranscriptBridge(
     connStatus,
     liveMessage,
     conversationId,
+    getOwnedTranscript,
     setLiveMessage,
     completeTurn,
     startMetadataSync,
   ])
-
-  // Full teardown on viewer close: cancel any in-flight metadata sync, then
-  // drop the runtime session so the next open starts from a fresh
-  // `fetchDetail` instead of stale bridged state.
-  useEffect(() => {
-    return () => {
-      syncCancelRef.current?.()
-      syncCancelRef.current = null
-      removeConversation(conversationId)
-    }
-  }, [conversationId, removeConversation])
 }
 
 interface LiveTranscriptViewProps {
@@ -234,32 +303,7 @@ export function LiveTranscriptView({
   const transcriptAgent = agentType ?? conn?.agentType ?? null
   const isStreaming = connStatus === "prompting"
 
-  const { refetchDetail, setLiveOwnsActiveTurn } =
-    useConversationRuntimeActions()
-
-  // Enter viewer mode: mark the session live-owned and record the known
-  // kickoff text. `getTimelineTurns` then (a) synthesizes the kickoff user
-  // turn from this text while the persisted transcript still lags the live
-  // stream, so the user message shows immediately, and (b) strips the
-  // persisted copy of the reply while the live/local reply is present, so it
-  // never duplicates the stream. Re-applies if `kickoffText` resolves late
-  // (harmless).
-  useEffect(() => {
-    setLiveOwnsActiveTurn(conversationId, true, kickoffText ?? null)
-  }, [conversationId, kickoffText, setLiveOwnsActiveTurn])
-
-  // Single persisted-detail fetch on mount, always `preserveLive: true` so the
-  // bridged/promoted reply is never wiped — the render-time projection above
-  // handles dedup against the persisted copy. No settle-time refetch: when the
-  // session finishes, `completeTurn` promotes its (complete) live reply into
-  // localTurns, which the projection keeps showing; replacing it from the DB
-  // would race the still-lagging transcript and could blank the reply.
-  useEffect(() => {
-    refetchDetail(conversationId, { preserveLive: true })
-  }, [conversationId, refetchDetail])
-
-  // Reader only — its built-in auto-fetch is disabled; the effect above is
-  // the sole fetch path.
+  // Only the shared bridge fetches the transcript.
   const { loading, error, acpLoadError } = useConversationDetail(
     conversationId,
     { enabled: false }
@@ -270,7 +314,7 @@ export function LiveTranscriptView({
   // over the live stream. Passed to MessageListView only.
   const detailLoading = isStreaming ? false : loading
 
-  useLiveTranscriptBridge(conversationId, conn)
+  useLiveTranscriptBridge(conversationId, conn, kickoffText)
 
   // The session runs with the user's configured permission level, so it may
   // raise a permission request; it may also call the codeg-mcp

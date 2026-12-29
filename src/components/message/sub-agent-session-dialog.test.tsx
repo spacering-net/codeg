@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { SubAgentSessionDialog } from "./sub-agent-session-dialog"
+import { LiveTranscriptView } from "./live-transcript-view"
 import enMessages from "@/i18n/messages/en.json"
 import type { ConnectionState } from "@/contexts/acp-connections-context"
 
@@ -568,6 +569,81 @@ describe("SubAgentSessionDialog", () => {
     // close-mid-stream / reopen-after-complete leaks stale state.
     unmount()
     expect(mockRemoveConversation).toHaveBeenCalledWith(99)
+  })
+
+  it.each(["drawer", "panel"])(
+    "keeps the child live when the %s closes first",
+    (first) => {
+      const liveMessage = {
+        id: "live-1",
+        role: "assistant" as const,
+        content: [],
+        startedAt: Date.now(),
+      }
+      mockChildConnection = makeConnState({ status: "prompting", liveMessage })
+      const panel = renderWithIntl(
+        <LiveTranscriptView
+          conversationId={99}
+          connectionId="c1"
+          agentType="codex"
+        />
+      )
+      const drawer = renderWithIntl(
+        <SubAgentSessionDialog
+          open
+          onOpenChange={() => {}}
+          childConversationId={99}
+          childConnectionId="c1"
+          identity={{
+            agentType: "codex",
+            assistantId: null,
+            assistantName: null,
+            botUid: null,
+          }}
+        />
+      )
+      expect(mockRefetchDetail).toHaveBeenCalledOnce()
+      const [closing, remaining] =
+        first === "panel" ? [panel, drawer] : [drawer, panel]
+      closing.unmount()
+      expect(mockRemoveConversation).not.toHaveBeenCalled()
+      act(() => {
+        mockChildConnection = makeConnState({
+          status: "connected",
+          liveMessage,
+        })
+        notifyStore()
+      })
+      expect(mockCompleteTurn).toHaveBeenCalledExactlyOnceWith(99, liveMessage)
+      remaining.unmount()
+      expect(mockRemoveConversation).toHaveBeenCalledExactlyOnceWith(99)
+    }
+  )
+
+  it("promotes a retained reply only once across viewers of the same child", () => {
+    mockChildConnection = makeConnState({
+      status: "connected",
+      liveMessage: {
+        id: "result",
+        role: "assistant",
+        content: [],
+        startedAt: 1,
+      },
+    })
+    const child = (
+      <LiveTranscriptView
+        conversationId={99}
+        connectionId="c1"
+        agentType="codex"
+      />
+    )
+    const first = renderWithIntl(child)
+    const second = renderWithIntl(child)
+    expect(mockCompleteTurn).toHaveBeenCalledOnce()
+    first.unmount()
+    expect(mockSyncCancel).not.toHaveBeenCalled()
+    second.unmount()
+    expect(mockSyncCancel).toHaveBeenCalledOnce()
   })
 
   it("marks the session as liveOwnsActiveTurn on open so getTimelineTurns filters persisted reply turns while a live reply is present", () => {
