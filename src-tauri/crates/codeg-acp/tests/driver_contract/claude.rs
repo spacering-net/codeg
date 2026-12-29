@@ -466,7 +466,6 @@ fn resume_of(claude: &ClaudeUnderTest, session_id: &str) -> ResumeSession {
         open: OpenSession {
             cwd: claude.dirs.path().join("folder"),
             segment: "s0".to_string(),
-            history: Vec::new(),
             mcp_servers: Vec::new(),
             initial_options: Vec::new(),
             instructions: None,

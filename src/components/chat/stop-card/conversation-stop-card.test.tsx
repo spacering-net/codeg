@@ -355,7 +355,7 @@ describe("putting the source right from the card", () => {
 
   it("goes on with one just added, on the model it has for that", async () => {
     h.stop = stopOf({ offers: [] })
-    h.options = [{ instance: "codex@new", carried: "full", model: "glm-5.2" }]
+    h.options = [{ instance: "codex@new", carried: "recent", model: "glm-5.2" }]
     await show()
     await press("Add connection")
     await act(async () => h.fix?.tell.onFixed("codex@new"))
@@ -366,7 +366,7 @@ describe("putting the source right from the card", () => {
 
   it("asks for the model first where nothing says it", async () => {
     h.stop = stopOf({ offers: [] })
-    h.options = [{ instance: "codex@new", carried: "full" }]
+    h.options = [{ instance: "codex@new", carried: "recent" }]
     await show()
     await press("Add connection")
     await act(async () => h.fix?.tell.onFixed("codex@new"))
@@ -392,7 +392,7 @@ describe("a dialog that is done after its stop was over", () => {
   })
 
   it("nor goes on with the one that was added, or a model for it", async () => {
-    h.options = [{ instance: "codex@new", carried: "full" }]
+    h.options = [{ instance: "codex@new", carried: "recent" }]
     h.stop = stopOf({ offers: [] })
     await show()
     await press("Add connection")
@@ -442,7 +442,7 @@ describe("going on with another agent", () => {
   const TO_CLAUDE: AgentOption = {
     agent: "claude_code",
     instance: "claude_code",
-    carried: "full",
+    carried: "recent",
     model: "opus",
   }
   const TO_GEMINI: AgentOption = { agent: "gemini", instance: "gemini" }

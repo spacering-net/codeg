@@ -26,7 +26,7 @@ use chrono::Utc;
 use codeg_history::segments::Boundary;
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, CancelCause, ConfigChoice, ConfigOption, CredentialBinding,
-    Ineligible, InitialOption, Item, LastRoute, MoveError, OptionCategory, OptionKind, PickReason,
+    Ineligible, InitialOption, LastRoute, MoveError, OptionCategory, OptionKind, PickReason,
     ResolvedLaunch, SessionPatch, TurnOrigin,
 };
 use tokio::sync::OwnedMutexGuard;
@@ -40,7 +40,6 @@ use crate::drivers::runtime::RunningCli;
 use crate::sources::model_match::ModelInUse;
 use crate::sources::open::OpenSession;
 use crate::sources::route::leads_elsewhere;
-use crate::sources::stops::last_text;
 
 /// How long the end of a turn that was held back may take to be told, and how
 /// often that is looked at.
@@ -228,8 +227,8 @@ pub(super) struct Moving {
     expects_first: bool,
     /// The conversation comes here from another agent's connection.
     arrives: bool,
-    /// The sessions moves opened here afresh: the move writes their ids to the
-    /// conversation, not whoever sees them start.
+    /// The sessions moves opened here for a new segment: the move writes their ids
+    /// to the conversation, not whoever sees them start.
     opened: HashSet<String>,
 }
 
@@ -256,9 +255,6 @@ struct Waits {
 pub(crate) struct Opening {
     pub session: SessionTarget,
     pub segment: String,
-    /// What a new session is given of the conversation before its first
-    /// message.
-    pub history: Vec<Item>,
     pub options: Vec<InitialOption>,
     /// The move that opens `segment`, when it is a new one.
     pub boundary: Option<Boundary>,
@@ -482,7 +478,8 @@ impl SessionHost {
         lock(&self.moving).arrives
     }
 
-    /// Whether a move opened the native session `session_id` here afresh.
+    /// Whether a move opened the native session `session_id` here for a new
+    /// segment.
     pub(crate) fn opened_by_move(&self, session_id: &str) -> bool {
         lock(&self.moving).opened.contains(session_id)
     }
@@ -496,7 +493,7 @@ impl SessionHost {
             .is_some_and(|waits| waits.row_session.as_deref() == Some(session_id))
     }
 
-    /// A move opened the native session `session_id` here afresh.
+    /// A move opened the native session `session_id` here for a new segment.
     pub(crate) fn note_opened(&self, session_id: &str) {
         lock(&self.moving).opened.insert(session_id.to_owned());
     }
@@ -574,7 +571,6 @@ impl SessionHost {
         let Opening {
             session,
             segment,
-            history,
             options,
             boundary,
             route,
@@ -585,7 +581,6 @@ impl SessionHost {
             launch: launch.clone(),
             session,
             segment: segment.clone(),
-            history,
             initial_options: options,
             boundary,
         };
@@ -735,10 +730,10 @@ impl SessionHost {
         None
     }
 
-    /// The text of the message kept for the waiting session.
-    pub(crate) fn first_text(&self) -> Option<String> {
+    /// The message kept for the waiting session.
+    pub(crate) fn first_message(&self) -> Option<Vec<PromptInputBlock>> {
         match lock(&self.moving).first.as_ref()? {
-            ConnectionCommand::Prompt { blocks, .. } => last_text(blocks).map(str::to_owned),
+            ConnectionCommand::Prompt { blocks, .. } => Some(blocks.clone()),
             _ => None,
         }
     }

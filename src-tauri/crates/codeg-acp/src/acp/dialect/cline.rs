@@ -10,8 +10,6 @@
 //! - **Provider selector**: `CLINE_PROVIDER` in the launch env freezes the
 //!   `provider` selector, and the built-in Cline's saved provider is never
 //!   replayed, because its settings panel owns it.
-//! - **A session** isn't opened again: whatever `session/load` is asked for,
-//!   the agent starts a new one.
 //! - **A model provider of codeg's** is in files of the source's own, which the
 //!   agent's process alone is pointed at (`acp::cline_source`). The model menu
 //!   has what is in them and nothing else.
@@ -54,8 +52,8 @@ impl AcpDialect for Cline {
         state.launch_provider.is_some()
     }
 
-    /// All are facts of the CLI, so a custom agent that launches cline has them
-    /// too.
+    /// Both are facts of the CLI, so a custom agent that launches cline has
+    /// them too.
     fn handshake_flag(
         &self,
         flag: HandshakeFlag,
@@ -64,9 +62,7 @@ impl AcpDialect for Cline {
     ) -> bool {
         matches!(
             flag,
-            HandshakeFlag::NoWireMcp
-                | HandshakeFlag::ReadsOwnMcpConfig
-                | HandshakeFlag::OpensNoSessionAgain
+            HandshakeFlag::NoWireMcp | HandshakeFlag::ReadsOwnMcpConfig
         )
     }
 
@@ -152,14 +148,6 @@ mod tests {
             HandshakeFlag::NoGoalControls,
         ] {
             assert!(!cline.handshake_flag(flag, AgentType::Cline, None), "{flag:?}");
-        }
-    }
-
-    #[test]
-    fn cline_opens_no_session_again() {
-        for agent in [AgentType::Cline, AgentType::Custom("my-cline")] {
-            let again = HandshakeFlag::OpensNoSessionAgain;
-            assert!(dialect_for(AgentType::Cline).handshake_flag(again, agent, None));
         }
     }
 

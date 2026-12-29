@@ -1,14 +1,14 @@
 //! Where a native session store is: the [`SegmentStore`] a move row keeps
 //! for each side (`from_store` / `to_store`, task A24), the directories read
-//! from it, the directories a transplant may write into, and the lock key of
-//! the history group (`agents::history_group`, task B4).
+//! from it, and the lock key of the history group (`agents::history_group`,
+//! task B4).
 
 use std::path::PathBuf;
 
 use codeg_history::segments::SegmentStore;
 use codeg_protocol::agent::{MoveError, ResolvedLaunch};
 
-use crate::agents::history_group::{normalized_real_path, StoreKey};
+use crate::agents::history_group::StoreKey;
 use crate::models::agent::AgentType;
 
 pub(crate) const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
@@ -20,7 +20,7 @@ pub(crate) const PI_SESSION_DIR: &str = "PI_CODING_AGENT_SESSION_DIR";
 /// The directories under a Codex home that hold rollouts.
 pub(crate) const CODEX_ROLLOUT_DIRS: [&str; 2] = ["sessions", "archived_sessions"];
 
-/// One instance's native session store, as a move reads and writes it.
+/// One instance's native session store, as a move reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeStore {
     kind: AgentType,
@@ -125,27 +125,6 @@ impl NativeStore {
             AgentType::Pi => self.pi_session_dir().ok(),
             _ => None,
         }
-    }
-
-    /// The directories a transplant into this store may write under, each
-    /// resolved (links followed: a Codex shadow's `sessions` is its base's).
-    /// A destination whose resolved parent is under none of them is refused.
-    pub(crate) fn write_roots(&self) -> Vec<PathBuf> {
-        let dirs: Vec<PathBuf> = match self.kind {
-            AgentType::ClaudeCode => self.claude_config_dir().into_iter().collect(),
-            AgentType::Codex => self
-                .codex_home()
-                .map(|home| {
-                    CODEX_ROLLOUT_DIRS
-                        .iter()
-                        .map(|dir| home.join(dir))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            AgentType::Pi => self.pi_session_dir().into_iter().collect(),
-            _ => Vec::new(),
-        };
-        dirs.iter().map(|dir| normalized_real_path(dir)).collect()
     }
 
     /// The store lock's key: the history group's identity
@@ -278,7 +257,7 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_codex_shadow_locks_and_writes_where_its_base_does() {
+    fn a_codex_shadow_locks_where_its_base_does() {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().join("base");
         let shadow = root.path().join("shadow");
@@ -299,7 +278,6 @@ pub(crate) mod tests {
         let other_store = store("codex@other", &other);
         assert_eq!(base_store.lock_key(), shadow_store.lock_key());
         assert_ne!(base_store.lock_key(), other_store.lock_key());
-        assert_eq!(base_store.write_roots(), shadow_store.write_roots());
         assert_eq!(
             row_lock_key("codex@shadow", Some(&shadow_store.segment.to_json())),
             base_store.lock_key()

@@ -241,10 +241,7 @@ async fn a_pick_that_cannot_be_says_why_and_changes_nothing() {
         assert_eq!(code, json!("not_found"));
     }
 
-    rig.factory.prepare_next(|driver| {
-        let failure = Failure::new(FailureClass::Transport, "it didn't start");
-        driver.fail_next(FakeCall::ResumeSession, DriverError::failed(failure));
-    });
+    rig.next_source_fails();
     let (code, params) = refused(change(&rig, id, &there, None, SwitchWhen::Now).await);
     assert_eq!(code, json!("source_not_switched"));
     let why = params["message"].as_str().expect("why");

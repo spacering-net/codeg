@@ -1001,7 +1001,6 @@ mod tests {
         OpenSession {
             cwd: PathBuf::from("fixture-folder"),
             segment: "s0".to_owned(),
-            history: Vec::new(),
             mcp_servers: Vec::new(),
             initial_options: initial,
             instructions: None,

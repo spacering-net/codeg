@@ -702,7 +702,6 @@ pub async fn spawn_agent_connection(
                 None => SessionTarget::New,
             },
             segment,
-            history: Vec::new(),
             initial_options: opens.options(),
             boundary: None,
         });

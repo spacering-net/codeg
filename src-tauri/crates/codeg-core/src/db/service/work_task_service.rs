@@ -8812,7 +8812,6 @@ mod tests {
                 reason: Set("manual".into()),
                 actor: Set("interactive".into()),
                 status: Set(status),
-                planned_files: Set("[]".into()),
                 created_at: Set(Utc::now()),
                 ..Default::default()
             }

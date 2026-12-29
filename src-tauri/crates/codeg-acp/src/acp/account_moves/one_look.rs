@@ -8,7 +8,8 @@ use tokio::sync::OnceCell;
 
 use super::AccountMoves;
 use crate::moves::{
-    GoOnTurn, InstanceView, LiveState, MoveRuntime, OnModel, Released, ResumePlan, Resumed,
+    GoOnTurn, InstanceView, LiveState, MoveRuntime, NotOpened, OnModel, Released, ResumePlan,
+    Resumed,
 };
 
 /// [`AccountMoves`] for a number of plans of one conversation
@@ -62,7 +63,7 @@ impl MoveRuntime for OneLook<'_> {
         plan: ResumePlan,
         model: &OnModel,
         start: &SwitchStart,
-    ) -> Result<Resumed, MoveError> {
+    ) -> Result<Resumed, NotOpened> {
         let moves = self.moves;
         moves
             .resume_under(conversation_id, target, plan, model, start)

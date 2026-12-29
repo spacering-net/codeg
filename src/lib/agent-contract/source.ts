@@ -355,11 +355,10 @@ export interface StopAnswered {
 
 /**
  * How much of a conversation another source goes on with: the agent's own
- * session (`native`), a new one holding every message and tool result
- * (`full`), a new one told the latest of it (`recent`), or the agent's own
- * earlier session, told what happened since (`since_then`).
+ * session (`native`), a new one told the latest of it (`recent`), or the
+ * agent's own earlier session, told what happened since (`since_then`).
  */
-export type Carried = "native" | "full" | "recent" | "since_then"
+export type Carried = "native" | "recent" | "since_then"
 
 /** One row of a conversation's source menu. */
 export interface SwitchOption {

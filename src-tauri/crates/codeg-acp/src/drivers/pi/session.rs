@@ -21,8 +21,8 @@
 //!   run; otherwise nothing, so a saved native "Do not trust" holds.
 //! - Never `--no-mcp`, but for a one-shot session ([`one_shot_args`]).
 //!
-//! After every resume, transplant or fork, `get_state` is compared with the
-//! plan ([`check_state`]): the session file, and the model (Pi falls back to
+//! After every resume or fork, `get_state` is compared with the plan
+//! ([`check_state`]): the session file, and the model (Pi falls back to
 //! another provider's model silently when the recorded one is gone,
 //! `resume-model-fallback`).
 

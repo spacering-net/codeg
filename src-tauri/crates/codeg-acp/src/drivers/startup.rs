@@ -108,7 +108,6 @@ pub fn install(startup: Startup<'_>) {
         &db.conn,
         data_dir.clone(),
         emitter.clone(),
-        Arc::clone(readiness),
     );
     let live = LiveStops::new(
         manager.clone_ref(),

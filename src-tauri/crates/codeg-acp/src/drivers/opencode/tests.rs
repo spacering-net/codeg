@@ -46,7 +46,6 @@ fn opening() -> OpenSession {
     OpenSession {
         cwd: PathBuf::from("/project"),
         segment: "s0".to_owned(),
-        history: Vec::new(),
         mcp_servers: Vec::new(),
         initial_options: Vec::new(),
         instructions: None,

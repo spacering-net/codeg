@@ -1833,11 +1833,7 @@ fn opening_moves(conversation_id: i32) -> sea_orm::sea_query::SelectStatement {
         .column(Column::ConversationId)
         .from(conversation_instance_move::Entity)
         .and_where(Column::ConversationId.eq(conversation_id))
-        .and_where(Column::Method.is_in([
-            "fresh_with_history",
-            "fresh_with_handoff",
-            "resume_with_handoff",
-        ]))
+        .and_where(Column::Method.is_in(["fresh_with_handoff", "resume_with_handoff"]))
         .to_owned()
 }
 
@@ -4377,9 +4373,9 @@ mod tests {
 
     #[tokio::test]
     async fn bind_external_id_counts_the_holders_of_the_rows_own_account() {
-        // A native session can be on two accounts (a copied home, a
-        // transplant): each one's conversation holds its own copy, and only a
-        // second conversation on the same account is refused.
+        // A native session can be on two accounts (a copied home): each one's
+        // conversation holds its own copy, and only a second conversation on the
+        // same account is refused.
         let db = fresh_in_memory_db().await;
         let folder = seed_folder(&db, "/tmp/codeg-bind-accounts").await;
         let work: AgentInstanceId = "codex@work".parse().expect("an instance id");
@@ -4709,7 +4705,6 @@ mod tests {
             reason: Set("manual".to_owned()),
             actor: Set("interactive".to_owned()),
             status: Set(status),
-            planned_files: Set("[]".to_owned()),
             created_at: Set(Utc::now()),
             ..Default::default()
         }
@@ -4755,7 +4750,7 @@ mod tests {
         let db = fresh_in_memory_db().await;
         let (id, read) = read_of_s1(&db).await;
         // Neither of these leaves the segment.
-        record_move(&db, id, 1, "transplant", MoveStatus::Committed).await;
+        record_move(&db, id, 1, "resume_in_group", MoveStatus::Committed).await;
         record_move(&db, id, 2, "fresh_with_handoff", MoveStatus::RolledBack).await;
         assert!(a_reader_writes(&db, id, &read).await);
     }

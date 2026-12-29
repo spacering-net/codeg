@@ -48,7 +48,7 @@ use chrono::{DateTime, Utc};
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AgentEvent, ApprovalSubject, AuthState, CancelCause, ConfigOption, DispatchOutcome, Failure,
-    GoalAction, InitialOption, InitialOptionResult, Item, ItemId, OptionValue, Request,
+    GoalAction, InitialOption, InitialOptionResult, ItemId, OptionValue, Request,
     RequestAnswer, RequestId, ResolvedLaunch, SessionCapabilities, SetterOutcome,
     SignInInteraction, SteerOutcome, StopReason, TrustRecord, TurnId,
 };
@@ -192,10 +192,6 @@ pub struct OpenSession {
     /// (`MoveMethod::opens_segment`). Live item ids must use it so they equal the
     /// history ids of that segment.
     pub segment: String,
-    /// The conversation a new session is given before its first message, as
-    /// if it had happened there (Codex). The clients have these items from the
-    /// segments before: the driver reports none of them.
-    pub history: Vec<Item>,
     pub mcp_servers: Vec<McpServer>,
     /// Applied as the session opens; each gets an [`InitialOptionResult`].
     pub initial_options: Vec<InitialOption>,
@@ -237,8 +233,7 @@ pub struct OneShot {
 pub struct ResumeSession {
     pub session_id: String,
     /// The native file to open when the session isn't found by id alone
-    /// (Codex rollout `path`, Pi `--session <abs>`): a transplanted session or
-    /// a segment's recorded store.
+    /// (Codex rollout `path`, Pi `--session <abs>`).
     pub store: Option<PathBuf>,
     pub open: OpenSession,
 }

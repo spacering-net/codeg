@@ -10692,7 +10692,6 @@ mod tests {
             reason: Set("manual".to_owned()),
             actor: Set("interactive".to_owned()),
             status: Set(MoveStatus::Committed),
-            planned_files: Set("[]".to_owned()),
             created_at: Set(chrono::Utc::now()),
             ..Default::default()
         }

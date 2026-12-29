@@ -38,7 +38,6 @@ use super::start::take_or_open;
 use super::stops::{self, Stops};
 use crate::acp::account_moves::{opens_by_itself, source_of, AccountMoves};
 use crate::acp::connection::session_host::{self, SessionHost};
-use crate::acp::dialect::{dialect_for, HandshakeFlag};
 use crate::acp::error::AcpError;
 use crate::acp::manager::{ConnectionManager, LiveConnection};
 use crate::acp::types::{ConnectionStatus, PromptInputBlock, PromptSendOutcome};
@@ -191,10 +190,6 @@ impl Pass {
             return None;
         }
         let on = source_of(row).ok()?;
-        let opens_none = HandshakeFlag::OpensNoSessionAgain;
-        if dialect_for(on.kind()).handshake_flag(opens_none, on.kind(), None) {
-            return None;
-        }
         let stays = self.stays(row, &on).await;
         let stays = stays.unwrap_or_else(|error| {
             tracing::warn!(target: "codeg_lib::sources::after_restart",

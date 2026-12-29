@@ -374,7 +374,7 @@ impl Sending {
             .can_take(to, Some(row.folder_id))
             .await
             .map_err(refused)?;
-        if self.moves.accounts.readiness(to).0 == Standing::Blocked {
+        if self.moves.accounts.readiness(to) == Standing::Blocked {
             let message = format!("{} can't be started", to.kind());
             return Err(refused(SwitchError::failed(message)));
         }

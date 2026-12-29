@@ -123,11 +123,12 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 
 - **`runtime_store/`** — 查找、安装、升级、回滚 Claude Code、Codex、Pi、OpenCode 的 CLI（ZCode 用的是用户自己装的应用）；**`readiness/`** — 每个接入方式能否启动、差哪一步，前端只读它的快照；它还定时升级 Codeg 自己安装的副本（`spawn_upgrade_loop`，只升级正在使用的，运行中的会话保持原版本）
 - **`agent_auth/`** — 应用内登录；**`trust/`** — 工作区信任，只读写智能体自己的文件，Codeg 不另存名单
-- **`sources/`** — 接入方式：选用（`picker.rs`，唯一一处）、换（`switch.rs`，唯一一处；搬会话由 **`moves/`** 做）、用不了时怎么办（`stops/`：每个停下的会话是 `conversation_stop` 的一行，重启后还在；同一个逻辑回合里换另一个、等恢复、或者问人）。会话的 `instance_pinned`（「留在此接入方式」）只挡自动切换
+- **`sources/`** — 接入方式：选用（`picker.rs`，唯一一处）、换（`switch.rs`，唯一一处；会话怎么接着进行由 **`moves/`** 定，见下）、用不了时怎么办（`stops/`：每个停下的会话是 `conversation_stop` 的一行，重启后还在；同一个逻辑回合里换另一个、等恢复、或者问人）。会话的 `instance_pinned`（「留在此接入方式」）只挡自动切换
+- **`moves/`** — 换过去后会话怎么接着进行，所有智能体、账号、平台同一条规则（`plan.rs`）：现在的会话在那边确定能接就接；否则回到离开过的、确定能接的那个会话，补上之后发生的；否则开新会话，带最多 2 万 token 的文字。不搬会话文件，也不试着打开没把握的会话
 - **会话换智能体** — 选了只是记下（`conversation_source` 的 `next_*`），用户的下一条消息才把会话带过去（`sources/another_agent.rs` → `sources/switch.rs` → `moves/`）；从不自动换智能体。换过的会话是一串分段（`codeg-history/src/segments.rs`），每段由一个智能体写；`conversation.agent_type` 只是现在这一个，读历史按分段来
 - **`native_cutover.rs`** — 适配器时代保存的程序路径与选项的一次性转换；再改选项 id 时要考虑它、旧备份和配置同步的导入
 
-上游协议变化由 `scripts/agent-schema-diff/`（CI 定时）比对，说明见其中的 README。真 CLI 的端到端检查在 `scripts/agent-e2e/`（改动驱动时在 CI 跑，每天再用最新版 CLI 跑一次）；改了驱动、账号搬移或安装，就在那里补对应场景。
+上游协议变化由 `scripts/agent-schema-diff/`（CI 定时）比对，说明见其中的 README。真 CLI 的端到端检查在 `scripts/agent-e2e/`（改动驱动时在 CI 跑，每天再用最新版 CLI 跑一次）；改了驱动、换接入方式或安装，就在那里补对应场景。
 
 ### 前端（`src/`）
 

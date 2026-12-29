@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::models::agent::AgentType;
 
 /// The most of one tool result that goes into a handoff, in characters.
-pub(super) const TOOL_OUTPUT_CHARS: usize = 2_000;
+const TOOL_OUTPUT_CHARS: usize = 2_000;
 
 /// The most of what a tool was called on (its command, path or pattern), in
 /// characters.
@@ -28,9 +28,6 @@ const ROOM_TO_SHARE: usize = 512;
 /// How every handoff starts, whoever had the conversation: a transcript knows
 /// it by this and by [`FOOTER`].
 const START: &str = "This conversation continues from an earlier session (";
-/// The first line between two accounts of one agent.
-const HEADER: &str = "This conversation continues from an earlier session (another \
-account). The conversation so far, for context:";
 /// Ends a handoff: what the message says itself comes after it.
 pub(crate) const FOOTER: &str = "[end of the earlier conversation]";
 
@@ -39,7 +36,7 @@ const CUT: &str = "\n… [truncated] …\n";
 
 /// Stands where earlier messages were left out. An agent that can look them up
 /// is told how; `look_up` is the conversation's id.
-pub(super) fn omitted(look_up: Option<i32>) -> String {
+fn omitted(look_up: Option<i32>) -> String {
     let how = look_up.map_or_else(String::new, |id| {
         format!(
             "; if you need them, get_session_info (codeg-mcp) with session_id {id} reads this \
@@ -63,19 +60,19 @@ pub(super) struct Told<'a> {
 
 impl Told<'_> {
     fn header(self) -> String {
+        let what = if self.since {
+            "What happened since your last message here, for context:"
+        } else {
+            "The conversation so far, for context:"
+        };
         if self.by.is_empty() {
-            return HEADER.to_owned();
+            return format!("{START}another account). {what}");
         }
         let names: Vec<String> = self.by.iter().map(ToString::to_string).collect();
         let who = if names.len() == 1 {
             "another agent"
         } else {
             "other agents"
-        };
-        let what = if self.since {
-            "What happened since your last message here, for context:"
-        } else {
-            "The conversation so far, for context:"
         };
         format!(
             "{START}with {who}: {}). This is a record, not a new request; decisions and limits \
@@ -150,11 +147,11 @@ fn inert(text: &str) -> String {
 /// A rough token count: four bytes a token, which is about right for English
 /// and code, and for scripts that take three bytes a character. The
 /// repository has no tokenizer-backed estimator to reuse.
-pub fn estimate_tokens(text: &str) -> usize {
+pub(super) fn estimate_tokens(text: &str) -> usize {
     text.len().div_ceil(4)
 }
 
-pub(super) fn truncated(text: &str, limit: usize) -> String {
+fn truncated(text: &str, limit: usize) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(limit).collect();
     if chars.next().is_some() {
@@ -385,10 +382,9 @@ fn cost(text: &str) -> usize {
     estimate_tokens(text) + 1
 }
 
-/// The handoff for `items` (the transcript, oldest first) between two accounts
-/// of one agent ([`handoff`]). `look_up`: the conversation's id, if the agent can
-/// look up what is left out.
-pub fn build_handoff(items: &[Item], look_up: Option<i32>, budget: usize) -> String {
+/// The handoff for `items` between two accounts of one agent.
+#[cfg(test)]
+pub(super) fn build_handoff(items: &[Item], look_up: Option<i32>, budget: usize) -> String {
     let told = Told {
         look_up,
         ..Told::default()
@@ -533,7 +529,7 @@ mod tests {
             assistant("a1", "Fixed it."),
         ];
         let handoff = build_handoff(&items, None, BUDGET);
-        assert!(handoff.starts_with(HEADER));
+        assert!(handoff.starts_with(START));
         assert!(handoff.contains("User: Fix the build"));
         assert!(handoff.contains("Tool Bash (completed):\nerror: missing semicolon"));
         assert!(handoff.contains("Assistant: Fixed it."));
@@ -867,10 +863,21 @@ mod tests {
         let UserBlock::Text { text: handoff } = known else {
             panic!("not text");
         };
-        assert!(HEADER.starts_with(START));
         assert_eq!(without_handoff(&handoff), "");
         assert_eq!(without_handoff(&format!("{handoff}\n\nGo on")), "Go on");
         assert_eq!(without_handoff("Go on"), "Go on");
+    }
+
+    #[test]
+    fn a_session_that_is_gone_back_to_is_told_that_it_is_what_happened_since() {
+        let since = Told {
+            since: true,
+            ..Told::default()
+        };
+        let told = handoff(&[user("u", "Go on")], since, BUDGET);
+        let begins = format!("{START}another account). What happened since your last message here");
+        assert!(told.starts_with(&begins), "{told}");
+        assert_eq!(without_handoff(&told), "");
     }
 
     #[test]

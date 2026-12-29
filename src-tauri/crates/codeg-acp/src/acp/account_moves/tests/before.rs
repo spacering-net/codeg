@@ -178,23 +178,20 @@ async fn a_message_whose_switch_fails_is_not_sent_elsewhere() {
     let rig = Rig::new().await;
     let (live, id) = rig.open(SESSION).await;
     let next = pick_next(&rig, id, &rig.there()).await;
-    rig.factory.prepare_next(|driver| {
-        let failure = Failure::new(FailureClass::Transport, "it didn't start");
-        driver.fail_next(FakeCall::ResumeSession, DriverError::failed(failure));
-    });
+    rig.next_source_fails();
     let (code, params) = refused(&rig, &live).await;
     assert_eq!(code, json!("source_not_switched"));
     assert_eq!(params["to"], json!(rig.there()));
     let why = params["message"].as_str().expect("why");
     assert!(why.contains("it didn't start"), "{why}");
-    let back = rig.factory.driver(2).await;
+    let back = rig.factory.driver(3).await;
     assert!(prompts(&back).is_empty());
     rig.agrees(&live, id, &rig.here(), SESSION).await;
     assert_eq!(rig.moves.next(id).await, Some(next));
 
     // The next one tries again.
     rig.prompt(&live, "go on").await;
-    let next = rig.factory.driver(3).await;
+    let next = rig.factory.driver(4).await;
     assert_eq!(prompted(&next).await.input, text("go on"));
     rig.agrees(&live, id, &rig.there(), SESSION).await;
 }
@@ -314,17 +311,14 @@ async fn one_that_cannot_go_back_goes_on_and_says_so_once() {
     goes_back(&rig).await;
     let (live, id) = rig.open_for(&there, SESSION).await;
     had_left(&rig, id, &spare).await;
-    rig.factory.prepare_next(|driver| {
-        let failure = Failure::new(FailureClass::Transport, "it didn't start");
-        driver.fail_next(FakeCall::ResumeSession, DriverError::failed(failure));
-    });
+    rig.next_source_fails();
     rig.prompt(&live, "one").await;
-    let on = rig.factory.driver(2).await;
+    let on = rig.factory.driver(3).await;
     goes_out(&live, &on, "one", 1).await;
     rig.prompt(&live, "two").await;
     goes_out(&live, &on, "two", 2).await;
     rig.agrees(&live, id, &there, SESSION).await;
-    assert_eq!(rig.factory.created(), 3, "it isn't tried at every message");
+    assert_eq!(rig.factory.created(), 4, "it isn't tried at every message");
     assert_eq!(live.told_stays(), [spare.to_string()]);
 }
 
@@ -484,19 +478,14 @@ async fn a_draft_is_opened_again_on_what_its_source_is_now() {
 async fn a_message_that_stays_after_all_goes_to_what_its_source_is_now() {
     let rig = Rig::new().await;
     let (there, spare) = (rig.there(), rig.add("spare").await);
-    let fails = |call: FakeCall| {
-        rig.factory.prepare_next(move |driver| {
-            let failure = Failure::new(FailureClass::Transport, "it didn't start");
-            driver.fail_next(call, DriverError::failed(failure));
-        });
-    };
-    // Each time the other one is the first driver, what was open is the second.
+    // Each time the other one is tried first, then what was open is opened again.
     rig.accounts.leads_to(&there, route(RELAY, Some("one"), None));
     let live = rig.connect(&there, None, None).await;
     rig.manager.note_picked(&live.connection_id, PickReason::Only);
     rig.by_hand_only(&there).await;
     rig.accounts.leads_to(&there, route(ANOTHER, Some("one"), None));
-    fails(FakeCall::NewSession);
+    rig.factory
+        .prepare_next(|driver| fails(driver, FakeCall::NewSession));
     rig.prompt(&live, "hello").await;
     goes_out(&live, &*rig.factory.driver(3).await, "hello", 1).await;
     assert!(prompts(&*rig.factory.driver(2).await).is_empty());
@@ -508,10 +497,10 @@ async fn a_message_that_stays_after_all_goes_to_what_its_source_is_now() {
     goes_out(&live, &*rig.factory.driver(4).await, "one", 1).await;
     had_left(&rig, id, &spare).await;
     rig.accounts.leads_to(&there, route(RELAY, Some("one"), None));
-    fails(FakeCall::ResumeSession);
+    rig.next_source_fails();
     rig.prompt(&live, "two").await;
-    goes_out(&live, &*rig.factory.driver(7).await, "two", 2).await;
-    assert!(prompts(&*rig.factory.driver(6).await).is_empty());
+    goes_out(&live, &*rig.factory.driver(8).await, "two", 2).await;
+    assert!(prompts(&*rig.factory.driver(7).await).is_empty());
     rig.agrees(&live, id, &there, SESSION).await;
     assert_eq!(live.told_stays(), [spare.to_string()]);
 }
@@ -525,7 +514,6 @@ async fn a_new_session_that_waits_is_opened_again_on_what_its_source_is_now() {
     rig.accounts.leads_to(&there, route(ANOTHER, Some("one"), None));
     rig.factory
         .prepare_next(|driver| driver.set_session_id(FRESH_AGAIN));
-    rig.save_in("home-work", FRESH_AGAIN, Some("and the tests"));
     rig.prompt(&live, "and the tests").await;
     let next = rig.factory.driver(2).await;
     assert!(told_so_far(&prompted(&next).await).contains("User: fix the build"));
@@ -554,9 +542,8 @@ async fn a_codex_session_of_another_provider_is_not_gone_on_with() {
     rig.prompt(&live, "go on").await;
 
     let next = rig.factory.driver(1).await;
-    assert_eq!(prompted(&next).await.input, text("go on"));
-    let (_, history) = opened_afresh(&next).expect("a new session");
-    assert_eq!(history.len(), 1);
+    is_behind_handoff(&prompted(&next).await, "go on");
+    assert_eq!(opened_afresh(&next).as_deref(), Some("s1"));
     live.settled_move().await;
     assert!(prompts(&first).is_empty());
     rig.agrees(&live, id, &here, FRESH).await;
@@ -624,18 +611,15 @@ async fn a_message_goes_to_a_source_that_is_down_when_nothing_else_is_to_be_done
 
     // They switch, and the other doesn't open.
     let (live, id) = rig.open_for(&there, OTHER_SESSION).await;
-    rig.factory.prepare_next(|driver| {
-        let failure = Failure::new(FailureClass::Transport, "it didn't start");
-        driver.fail_next(FakeCall::ResumeSession, DriverError::failed(failure));
-    });
+    rig.next_source_fails();
     rig.prompt(&live, "three").await;
-    goes_out(&live, &*rig.factory.driver(3).await, "three", 1).await;
+    goes_out(&live, &*rig.factory.driver(4).await, "three", 1).await;
     rig.agrees(&live, id, &there, OTHER_SESSION).await;
     // Nor is there another.
     sources::take_down(&rig.db, &rig.data_dir(), &spare).await;
     rig.prompt(&live, "four").await;
-    goes_out(&live, &*rig.factory.driver(3).await, "four", 2).await;
-    assert_eq!(rig.factory.created(), 4);
+    goes_out(&live, &*rig.factory.driver(4).await, "four", 2).await;
+    assert_eq!(rig.factory.created(), 5);
 }
 
 // ── A conversation begins ───────────────────────────────────────────────

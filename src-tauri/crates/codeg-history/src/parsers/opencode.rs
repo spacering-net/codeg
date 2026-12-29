@@ -9822,7 +9822,7 @@ mod tests {
             );
             let (_dir, parser) = fx.build();
             let events = parser.read_events("ses_left", SEG).expect("read_events");
-            let detail = parser.get_segment("ses_left", SEG).expect("the detail");
+            let detail = parser.get_conversation("ses_left").expect("the detail");
             let turns = detail.turns;
             assert!(turns[1].usage.is_some(), "the failed compaction was billed");
 

@@ -17,10 +17,9 @@
 //!   `parsers::pi` lists it. Entry ids alone are not unique: a fork (RPC
 //!   `fork`, or `--fork <file> --session-id <uuid>`) copies its parent's
 //!   entries into a file with a new header id and keeps their entry ids
-//!   (`fork` recordings). The header id and not the path: a Transplant copies
-//!   the file into another history group with the same header id and the same
-//!   entry ids (`p1-other-agent-dir`), and a move must not duplicate the
-//!   transcript (§5B).
+//!   (`fork` recordings). The header id and not the path: a file copied
+//!   into another store keeps the header id and the entry ids
+//!   (`p1-other-agent-dir`), and is the same session.
 //! - `<entry>`: the entry's `id` (8 hex digits, a UUID when Pi's short ids
 //!   collide). An entry without one (session format v1, before Pi kept a
 //!   tree) is `#<n>`: its position among the file's records, counting the

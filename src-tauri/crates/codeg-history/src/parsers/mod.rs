@@ -450,17 +450,6 @@ pub trait AgentParser {
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError>;
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError>;
 
-    /// [`Self::get_conversation`] for a session read as the segment `segment`
-    /// of a conversation (`crate::segments`): without what it was given of the
-    /// segments before it, which the conversation shows already.
-    fn get_segment(
-        &self,
-        conversation_id: &str,
-        _segment: &str,
-    ) -> Result<ConversationDetail, ParseError> {
-        self.get_conversation(conversation_id)
-    }
-
     /// Whether the AGENT'S OWN record of `conversation_id` holds `needle`
     /// verbatim — read raw, before anything strips codeg's internal frames
     /// out of it. The personal agent's ledger asks it for a send's operation
@@ -698,16 +687,6 @@ impl AgentParser for RouteSanitized {
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
         self.0.get_conversation(conversation_id).map(without_frames)
-    }
-
-    fn get_segment(
-        &self,
-        conversation_id: &str,
-        segment: &str,
-    ) -> Result<ConversationDetail, ParseError> {
-        self.0
-            .get_segment(conversation_id, segment)
-            .map(without_frames)
     }
 
     /// The same strip as [`Self::get_conversation`], on the text of every

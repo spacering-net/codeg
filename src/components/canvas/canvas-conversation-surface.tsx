@@ -1389,7 +1389,6 @@ export function CanvasConversationSurface({
   const continueCutOff = useContinueCutOff({
     conversationId: dbConversationId,
     loadedRow: detail?.summary,
-    agentType,
     sessionId: externalId,
     conn,
     ready: connectionReady && !selectorsLoading,

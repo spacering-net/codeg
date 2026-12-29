@@ -305,8 +305,6 @@ fn every_variant_has_a_fixture() {
         &[
             "refuse",
             "resume_in_group",
-            "transplant",
-            "fresh_with_history",
             "fresh_with_handoff",
             "resume_with_handoff",
         ],

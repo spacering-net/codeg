@@ -1,8 +1,6 @@
 //! What a move to another agent does beyond one between two sources of the same:
-//! it goes back to a session the conversation had with that agent, tells it what
-//! happened, and is only over when it is known whether the message arrived.
+//! it is only over when it is known whether the first message arrived.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -15,19 +13,17 @@ use sea_orm::DatabaseConnection;
 
 use super::{
     blocking, db_failed, failed, first_text, interrupted, not_taken, refused, roll_back_interrupted,
-    target_of, Gathered, Materialize, Parked, Run,
+    target_of, Parked, Run,
 };
 use crate::db::begin_write;
 use crate::db::error::DbError;
 use crate::db::service::sent_prompt_service;
-use crate::models::agent::AgentType;
-use crate::moves::files::{self, PlannedFile};
-use crate::moves::handoff::{handoff, is_command, Told};
-use crate::moves::history::OTHER_AGENT_MAX_TOKENS;
+use crate::moves::files;
+use crate::moves::handoff::is_command;
 use crate::moves::record::{self, Commit, FirstMessage, MoveRow, Pick};
-use crate::moves::runtime::{MoveRuntime, ResumePlan};
+use crate::moves::runtime::MoveRuntime;
 use crate::moves::store::{row_lock_key, NativeStore};
-use crate::moves::{conversation_lock, history, store_lock, MoveOpts};
+use crate::moves::{conversation_lock, store_lock, MoveOpts};
 
 /// How often, and how far apart, a move whose message its agent has is written
 /// down before that is left to the conversation's next step.
@@ -50,23 +46,22 @@ fn words_of(message: &[PromptInputBlock]) -> String {
     texts.join("\n")
 }
 
-/// What another agent is told first.
+/// The first message of a new segment, as [`Run::tell`] sends it.
 pub(super) struct Opening {
-    /// What tells the message from any other ([`super::First::text`]).
+    /// What tells the message from any other ([`first_text`]).
     tells: String,
     /// All it says, and the id it is sent under.
     message: FirstMessage,
 }
 
 impl Opening {
-    /// `text`, under `id`; one of its own when it came without.
-    pub(super) fn new(tells: &str, text: String, id: Option<&str>) -> Self {
-        let id = id.map_or_else(new_message_id, str::to_owned);
+    /// `message`, under `id`; one of its own when it came without.
+    pub(super) fn new(message: &[PromptInputBlock], id: Option<&str>) -> Self {
         Self {
-            tells: tells.to_owned(),
+            tells: first_text(message).to_owned(),
             message: FirstMessage {
-                text,
-                id,
+                text: words_of(message),
+                id: id.map_or_else(new_message_id, str::to_owned),
                 written: None,
             },
         }
@@ -75,16 +70,14 @@ impl Opening {
     /// The first message of `opts`.
     pub(super) fn of(opts: &MoveOpts) -> Option<Self> {
         let message = opts.first_message.as_deref()?;
-        let text = words_of(message);
+        let mut opening = Self::new(message, opts.first_message_id.as_deref());
         let written = opts.first_written.as_deref().map(words_of);
-        let written = written.filter(|written| *written != text);
-        let mut opening = Self::new(first_text(message), text, opts.first_message_id.as_deref());
-        opening.message.written = written;
+        opening.message.written = written.filter(|written| *written != opening.message.text);
         Some(opening)
     }
 
     /// It is for the CLI, which reads it only when nothing is ahead of it.
-    fn is_command(&self) -> bool {
+    pub(super) fn is_command(&self) -> bool {
         is_command(self.message.text.trim_start())
     }
 
@@ -130,110 +123,6 @@ impl Arrival {
 }
 
 impl Run<'_> {
-    /// Step 4 of a move back to a session the conversation had with the
-    /// target's agent before (`store`: its file in the target's store). It waits
-    /// for its first message. When it doesn't open, a new one that is told the
-    /// conversation takes its place.
-    async fn return_to(
-        &self,
-        session_id: String,
-        store: Option<PathBuf>,
-        planned: &[PlannedFile],
-        base: MoveOutcome,
-    ) -> Result<MoveOutcome, MoveError> {
-        let plan = ResumePlan::Returned {
-            session_id,
-            store,
-            segment: segment_label(Some(self.seq)),
-            owner: self.owner.clone(),
-        };
-        let resumed = self
-            .runtime
-            .resume_under(self.conversation_id, &self.target, plan, &self.model, &self.start)
-            .await;
-        let error = match resumed {
-            Ok(resumed) => {
-                self.opened(&resumed.session_id, planned).await?;
-                return Ok(MoveOutcome {
-                    pending: true,
-                    ..base
-                });
-            }
-            Err(error) => error,
-        };
-        if !matches!(error, MoveError::Failed { .. }) {
-            // It says no to how it was to be opened, not to the session.
-            self.abandon(planned, "resume_failed").await;
-            return Err(error);
-        }
-        tracing::info!(target: "codeg_lib::moves::engine::other_agent",
-            conversation_id = self.conversation_id,
-            move_id = self.row_id,
-            %error,
-            "move: the earlier session didn't open; opening a new one"
-        );
-        {
-            let lock = store_lock(&self.store);
-            let _guard = lock.lock().await;
-            self.undo_files(planned).await;
-        }
-        let next = MoveMethod::FreshWithHandoff;
-        self.open_fresh(next, base.method, None, base).await
-    }
-
-    /// What another agent is told ahead of its first message: the conversation,
-    /// or, back in a session it had, what happened since (`row.to_start`).
-    async fn handoff(&self, row: &MoveRow, method: MoveMethod, opening: &Opening) -> String {
-        let mut items = self.runtime.transcript_items(self.conversation_id).await;
-        // What went on in the session that waits, it knows.
-        let own = format!("{}:", segment_label(Some(self.seq)));
-        items.retain(|item| !item.id.as_str().starts_with(&own));
-        let left = row
-            .to_start
-            .as_deref()
-            .filter(|_| method == MoveMethod::ResumeWithHandoff)
-            .and_then(|end| items.iter().position(|item| item.id.as_str() == end));
-        if let Some(left) = left {
-            items.drain(..=left);
-        }
-        let by = self.told_by(left.is_some()).await;
-        let told = Told {
-            by: &by,
-            since: left.is_some(),
-            look_up: self.look_up().await,
-        };
-        // Not the message itself, when it is one nobody answered yet.
-        let items = history::carried(&items, Some(&opening.tells));
-        let room = self.room().await;
-        handoff(
-            &items,
-            told,
-            room.ahead_of(&opening.message.text, OTHER_AGENT_MAX_TOKENS),
-        )
-    }
-
-    /// The agents that had what the target is told; `since`: since it had the
-    /// conversation itself.
-    async fn told_by(&self, since: bool) -> Vec<AgentType> {
-        let (conn, id, kind) = (self.conn, self.conversation_id, self.target.kind());
-        let had = async {
-            let left = if since {
-                record::last_with(conn, id, kind).await?
-            } else {
-                None
-            };
-            record::other_agents(conn, id, self.from, kind, left.map(|row| row.seq)).await
-        };
-        had.await.unwrap_or_else(|error| {
-            tracing::warn!(target: "codeg_lib::moves::engine::other_agent",
-                conversation_id = id,
-                %error,
-                "move: the agents that had the conversation couldn't be read"
-            );
-            vec![self.from]
-        })
-    }
-
     /// The first message of a move that has just been opened (`outcome`), in
     /// answer to whoever asked for it ([`Arrival::answer`]).
     pub(super) async fn settle_opened(
@@ -243,7 +132,7 @@ impl Run<'_> {
     ) -> (Result<MoveOutcome, MoveError>, Parked) {
         let arrival = match record::find(self.conn, self.row_id).await {
             Ok(row) => self.tell(&row, opening).await,
-            Err(error) => self.go_back(&[], "record_failed", db_failed(error)).await,
+            Err(error) => self.go_back("record_failed", db_failed(error)).await,
         };
         arrival.answer(MoveOutcome {
             pending: false,
@@ -253,28 +142,29 @@ impl Run<'_> {
 
     /// Send another agent its first message, in the session `row` names. It
     /// commits when the agent has it, and only a message that certainly didn't
-    /// arrive takes the move back: the agent may be working on it.
+    /// arrive takes the move back: the agent may be working on it. A slash command
+    /// goes alone, with the same agent too, and the move waits for the next one.
     ///
     /// The message's `sent_prompt` is written down around the sending, and says
     /// after a crash what became of the move ([`recover_agent_switches`]).
     pub(super) async fn tell(&self, row: &MoveRow, opening: &Opening) -> Arrival {
-        let planned = record::planned_of(row);
         let (Some(session_id), Some(method)) =
             (row.to_external_id.as_deref(), record::fresh_method_of(row))
         else {
             let error = failed(format!("move {} has no session open", row.id));
-            return self.go_back(&planned, "record_failed", error).await;
+            return self.go_back("record_failed", error).await;
         };
         let settles = opening.settles().is_some();
         let handoff = if settles {
-            self.handoff(row, method, opening).await
+            let end = row.to_start.as_deref();
+            self.handoff(end, &opening.tells, &opening.message.text).await
         } else {
             String::new()
         };
         let id = match self.goes_out(opening).await {
             Ok(id) => id,
             // Nobody could tell afterwards whether it went: it doesn't.
-            Err(error) => return self.go_back(&planned, "record_failed", error).await,
+            Err(error) => return self.go_back("record_failed", error).await,
         };
         let dispatch = self
             .runtime
@@ -283,7 +173,7 @@ impl Run<'_> {
         match dispatch {
             DispatchOutcome::Rejected { .. } => {
                 self.settles_nothing(&id, false).await;
-                self.not_there(&planned, dispatch).await
+                self.not_there(dispatch).await
             }
             DispatchOutcome::Accepted if settles => {
                 self.note(sent_prompt_service::note_confirmed(self.conn, &id).await);
@@ -300,7 +190,7 @@ impl Run<'_> {
             // The command was written, and that is all anybody knows.
             DispatchOutcome::Admitted if !settles => Arrival::Waiting,
             // Nothing of the conversation went with a command.
-            _ if !settles => self.not_there(&planned, dispatch).await,
+            _ if !settles => self.not_there(dispatch).await,
             _ => Arrival::Unsettled(dispatch),
         }
     }
@@ -368,8 +258,8 @@ impl Run<'_> {
     /// The message isn't there, or was a command nobody knows the fate of: the
     /// move is taken back. When that fails, the answer is what failed, and still
     /// that the agent may have the command.
-    async fn not_there(&self, planned: &[PlannedFile], dispatch: DispatchOutcome) -> Arrival {
-        let Err(error) = self.take_back(planned, "handoff_not_accepted").await else {
+    async fn not_there(&self, dispatch: DispatchOutcome) -> Arrival {
+        let Err(error) = self.take_back("handoff_not_accepted").await else {
             return Arrival::RolledBack(dispatch);
         };
         let error = match not_taken(dispatch) {
@@ -383,8 +273,8 @@ impl Run<'_> {
     }
 
     /// Take the move back for `error`, before the message went out.
-    async fn go_back(&self, planned: &[PlannedFile], code: &str, error: MoveError) -> Arrival {
-        match self.take_back(planned, code).await {
+    async fn go_back(&self, code: &str, error: MoveError) -> Arrival {
+        match self.take_back(code).await {
             Ok(()) => Arrival::Failed(error, Parked::GoOn),
             Err(error) => Arrival::Failed(error, Parked::Wait),
         }
@@ -409,46 +299,6 @@ impl Run<'_> {
             }
         }
         false
-    }
-}
-
-/// Steps 3 and 4 of a move to another agent, up to its first message: the
-/// session the conversation had with it, whose files are copied when the target
-/// keeps them elsewhere, or a new one.
-pub(super) async fn open_other_agent(
-    run: &Run<'_>,
-    method: MoveMethod,
-    gathered: Gathered,
-    base: MoveOutcome,
-) -> Result<MoveOutcome, MoveError> {
-    let Gathered {
-        facts,
-        collected,
-        target_store,
-        earlier,
-        ..
-    } = gathered;
-    let earlier = earlier.filter(|_| method == MoveMethod::ResumeWithHandoff);
-    let Some(earlier) = earlier else {
-        return run.open_fresh(method, method, None, base).await;
-    };
-    if facts.same_history_group {
-        return run.return_to(earlier.id, collected.current, &[], base).await;
-    }
-    let roots = target_store
-        .as_ref()
-        .map(NativeStore::write_roots)
-        .unwrap_or_default();
-    match run.materialize(collected.copies, roots).await {
-        Ok(planned) => {
-            run.return_to(earlier.id, collected.current_dest, &planned, base)
-                .await
-        }
-        Err(Materialize::Differs) => {
-            let next = MoveMethod::FreshWithHandoff;
-            run.open_fresh(next, method, None, base).await
-        }
-        Err(Materialize::Failed(error)) => Err(error),
     }
 }
 
@@ -568,8 +418,7 @@ pub async fn settle_pending_handoff(
             pick: Pick::Dropped,
             ..Run::of_row(conn, runtime, &row)?
         };
-        run.take_back(&record::planned_of(&row), "taken_back")
-            .await?;
+        run.take_back("taken_back").await?;
     }
     drop(guard);
     runtime.restore_queue(conversation_id).await;

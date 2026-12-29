@@ -1637,7 +1637,7 @@ describe.each([
   })
 
   it("says that it waits for the turn", async () => {
-    const pending = { ...PENDING, carried: "full" as const }
+    const pending = { ...PENDING, carried: "recent" as const }
     const { user } = renderOpen({ pending }, { turnRuns: true })
     const panel = await openPopover(user)
     expect(within(panel).getByRole("status")).toHaveTextContent(

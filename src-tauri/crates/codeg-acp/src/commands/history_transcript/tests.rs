@@ -132,7 +132,7 @@ fn an_inner_boundary_follows_the_turn_holding_its_anchor() {
     events.extend([started("t1"), text("s0:anchor", None), completed("t1")]);
     events.extend(turn("s0", "t2"));
     let inner = vec![
-        boundary(1, MoveMethod::Transplant, Some("s0:anchor")),
+        boundary(1, MoveMethod::ResumeInGroup, Some("s0:anchor")),
         boundary(2, MoveMethod::ResumeInGroup, Some("not-in-this-segment")),
         boundary(3, MoveMethod::ResumeInGroup, None),
     ];
@@ -162,7 +162,7 @@ fn an_inner_boundary_follows_the_turn_holding_its_anchor() {
     assert!(matches!(
         boundary.body,
         ItemBody::SegmentBoundary {
-            method: MoveMethod::Transplant,
+            method: MoveMethod::ResumeInGroup,
             ..
         }
     ));
@@ -728,7 +728,6 @@ async fn record_move(db: &AppDatabase, conversation_id: i32, m: Move<'_>) {
         reason: Set("manual".to_owned()),
         actor: Set("interactive".to_owned()),
         status: Set(m.status),
-        planned_files: Set("[]".to_owned()),
         anchor_item: Set(m.anchor.map(str::to_owned)),
         failure_code: Set(None),
         window_id: Set(None),
@@ -784,13 +783,12 @@ fn item<'s>(items: &'s [Item], id: &str) -> &'s Item {
         .unwrap_or_else(|| panic!("no item {id}"))
 }
 
-/// `A:x → Transplant B:x → Fresh C:y` (and a rolled-back move to D): x is
-/// read once from B, y from C, with both boundaries, the tail window and
+/// `A:x → the same session on B → Fresh C:y` (and a rolled-back move to D): x is
+/// read once from the folder A and B share, y from C, with both boundaries, the tail window and
 /// one older page.
 #[tokio::test]
 async fn a_moved_conversation_reads_each_segment_once_from_its_own_store() {
     let homes = tempfile::tempdir().expect("tempdir");
-    let store_a = homes.path().join("a"); // Gone: Transplant copied x to B.
     let store_b = homes.path().join("b");
     let store_c = homes.path().join("c");
     let store_d = homes.path().join("d");
@@ -831,10 +829,10 @@ async fn a_moved_conversation_reads_each_segment_once_from_its_own_store() {
         id,
         Move {
             seq: 1,
-            method: "transplant",
+            method: "resume_in_group",
             instances: ("claude_code", "claude_code@b"),
             external_ids: ("x", "x"),
-            stores: (&store_a, &store_b),
+            stores: (&store_b, &store_b),
             anchor: Some("s0:claude:x:a:xa2:0"),
             status: MoveStatus::Committed,
         },
@@ -859,7 +857,7 @@ async fn a_moved_conversation_reads_each_segment_once_from_its_own_store() {
         id,
         Move {
             seq: 3,
-            method: "transplant",
+            method: "resume_in_group",
             instances: ("claude_code@c", "claude_code@d"),
             external_ids: ("y", "y"),
             stores: (&store_c, &store_d),
@@ -952,7 +950,7 @@ async fn a_moved_conversation_reads_each_segment_once_from_its_own_store() {
             "s0:claude:x:a:xa1:0",
             "s0:claude:x:u:xu2",
             "s0:claude:x:a:xa2:0",
-            // The Transplant, after the turn of its anchor.
+            // The move to B, after the turn of its anchor.
             "s0:move:1",
             "s0:claude:x:u:xu3",
             "s0:claude:x:a:xa3:0",
@@ -966,7 +964,7 @@ async fn a_moved_conversation_reads_each_segment_once_from_its_own_store() {
         ItemBody::SegmentBoundary {
             from_instance: instance("claude_code"),
             to_instance: instance("claude_code@b"),
-            method: MoveMethod::Transplant,
+            method: MoveMethod::ResumeInGroup,
             reason: MoveReason::Manual,
             because: None,
             window: None,
@@ -1330,15 +1328,12 @@ async fn a_moved_conversation_counts_every_segment() {
     assert!(detail.incomplete);
 }
 
-/// A native move carries the session on: its history is in the new folder, a
-/// copy left in the old one.
+/// A session that goes on under another source is one session still.
 #[tokio::test]
-async fn a_native_move_is_not_counted_twice() {
+async fn a_session_that_moved_is_not_counted_twice() {
     let homes = tempfile::tempdir().expect("tempdir");
-    let store_a = homes.path().join("a");
-    let store_b = homes.path().join("b");
-    write_session(&store_a, "x", &counted_turns("x", 2, 10));
-    write_session(&store_b, "x", &counted_turns("x", 3, 10));
+    let store = homes.path().join("a");
+    write_session(&store, "x", &counted_turns("x", 3, 10));
     let db = fresh_in_memory_db().await;
     let (id, _) = moved_conversation(&db, "x", "claude_code@b").await;
     record_move(
@@ -1346,10 +1341,10 @@ async fn a_native_move_is_not_counted_twice() {
         id,
         Move {
             seq: 1,
-            method: "transplant",
+            method: "resume_in_group",
             instances: ("claude_code", "claude_code@b"),
             external_ids: ("x", "x"),
-            stores: (&store_a, &store_b),
+            stores: (&store, &store),
             anchor: None,
             status: MoveStatus::Committed,
         },
@@ -1534,7 +1529,6 @@ async fn switch(
         reason: Set("manual".to_owned()),
         actor: Set("interactive".to_owned()),
         status: Set(MoveStatus::Committed),
-        planned_files: Set("[]".to_owned()),
         from_end: Set(Some(from_end.to_owned())),
         to_start: Set(to_start.map(str::to_owned)),
         created_at: Set(at),

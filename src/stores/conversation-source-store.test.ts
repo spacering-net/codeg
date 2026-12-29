@@ -193,7 +193,7 @@ describe("picking another agent", () => {
   const wished = () => useConversationSourceStore.getState().wishes[5]
   const options: AgentSwitchOptions = {
     agents: [
-      { agent: "claude_code", instance: "claude_code@work", carried: "full" },
+      { agent: "claude_code", instance: "claude_code@work", carried: "recent" },
       { agent: "gemini" },
       { agent: "pi", instance: "pi", carried: "recent" },
     ],

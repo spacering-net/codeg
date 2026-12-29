@@ -133,13 +133,12 @@ impl Accounts for FakeAccounts {
         Ok(self.of(instance))
     }
 
-    fn readiness(&self, instance: &AgentInstanceId) -> (Standing, Option<String>) {
-        let standing = if lock(&self.blocked).contains(instance) {
+    fn readiness(&self, instance: &AgentInstanceId) -> Standing {
+        if lock(&self.blocked).contains(instance) {
             Standing::Blocked
         } else {
             Standing::Ready
-        };
-        (standing, None)
+        }
     }
 
     async fn route(&self, instance: &AgentInstanceId) -> Option<LastRoute> {
@@ -484,15 +483,19 @@ impl Rig {
         });
     }
 
-    /// `work` keeps its sessions in a folder of its own from now on, where
-    /// another file is in the way of `session`: moving there starts fresh.
+    /// `work` keeps its sessions in a folder of its own from now on: a
+    /// conversation that goes there, as `session` is to, starts afresh.
     fn set_apart(&self, session: &str) {
         self.keep_sessions_in(&self.there(), "home-work");
         self.save_in("home", session, Some("fix the build"));
-        write(
-            &session_file(self.kind, &self.dir("home-work"), session),
-            "somebody else's\n",
-        );
+    }
+
+    /// The next source a conversation goes to doesn't start, neither in the
+    /// session it has nor in a new one.
+    fn next_source_fails(&self) {
+        for call in [FakeCall::ResumeSession, FakeCall::NewSession] {
+            self.factory.prepare_next(move |driver| fails(driver, call));
+        }
     }
 
     /// `session` is saved in the folder `name`.
@@ -710,6 +713,12 @@ impl Rig {
     }
 }
 
+/// `driver` doesn't do what `call` asks of it.
+fn fails(driver: &FakeDriver, call: FakeCall) {
+    let failure = Failure::new(FailureClass::Transport, "it didn't start");
+    driver.fail_next(call, DriverError::failed(failure));
+}
+
 fn prompts(driver: &FakeDriver) -> Vec<Dispatch> {
     driver
         .commands()
@@ -778,11 +787,10 @@ fn resumed(driver: &FakeDriver) -> Option<(String, Vec<(String, OptionValue)>)> 
     })
 }
 
-/// The segment of the session `driver` opened afresh, and the messages of the
-/// conversation it was given.
-fn opened_afresh(driver: &FakeDriver) -> Option<(String, Vec<Item>)> {
+/// The segment of the session `driver` opened afresh.
+fn opened_afresh(driver: &FakeDriver) -> Option<String> {
     driver.commands().into_iter().find_map(|command| match command {
-        FakeCommand::NewSession(open) => Some((open.segment, open.history)),
+        FakeCommand::NewSession(open) => Some(open.segment),
         _ => None,
     })
 }
@@ -869,10 +877,7 @@ async fn a_switch_takes_the_connection_along() {
 async fn a_switch_that_fails_leaves_everything_as_it_was() {
     let rig = Rig::new().await;
     let (live, id) = rig.open(SESSION).await;
-    rig.factory.prepare_next(|driver| {
-        let failure = Failure::new(FailureClass::Transport, "it didn't start");
-        driver.fail_next(FakeCall::ResumeSession, DriverError::failed(failure));
-    });
+    rig.next_source_fails();
     let request = SwitchRequest::new(id, rig.there(), PickReason::ByHand);
     let refused = rig.try_switch(request).await;
     let Err(SwitchError::Failed { message, sent, .. }) = refused else {
@@ -881,7 +886,7 @@ async fn a_switch_that_fails_leaves_everything_as_it_was() {
     assert!(message.contains("it didn't start"), "{message}");
     assert!(!sent);
     // Back on what was let go of.
-    let back = rig.factory.driver(2).await;
+    let back = rig.factory.driver(3).await;
     assert_eq!(resumed(&back).expect("resumed").0, SESSION);
     rig.agrees(&live, id, &rig.here(), SESSION).await;
     assert!(live.dividers().is_empty());
@@ -893,7 +898,33 @@ async fn a_switch_that_fails_leaves_everything_as_it_was() {
     assert_eq!(prompted(&back).await.input, text("try again"));
 }
 
-/// Nobody agreed to another model than the one that was picked.
+/// It was to go on in the session it has, and that doesn't open there.
+#[tokio::test]
+async fn a_session_that_does_not_open_there_gives_way_to_a_new_one() {
+    let rig = Rig::new().await;
+    rig.save_in("home", SESSION, Some("fix the build"));
+    let (live, id) = rig.open(SESSION).await;
+    is_watched(&live).await;
+    let first = rig.factory.driver(0).await;
+    first.play(vec![said("u1", None, "fix the build")]).await;
+    rig.factory
+        .prepare_next(|driver| fails(driver, FakeCall::ResumeSession));
+    rig.factory
+        .prepare_next(|driver| driver.set_session_id(FRESH));
+    let switched = rig.switch(id, &rig.there()).await;
+    assert_eq!(switched.carried, Carried::Recent);
+
+    rig.prompt(&live, "and the tests").await;
+    let next = rig.factory.driver(2).await;
+    is_behind_handoff(&prompted(&next).await, "and the tests");
+    live.settled_move().await;
+    rig.agrees(&live, id, &rig.there(), FRESH).await;
+    assert_eq!(rig.moved(id).await, [MoveStatus::Committed]);
+    assert_eq!(live.dividers(), [(rig.here(), rig.there(), MoveReason::Manual)]);
+}
+
+/// Nobody agreed to another model than the one that was picked, nor to a new
+/// session for its sake.
 #[tokio::test]
 async fn a_model_that_was_picked_is_the_one_it_starts_on() {
     let rig = Rig::new().await;
@@ -1014,7 +1045,7 @@ async fn a_fresh_session_takes_the_conversation_over_with_the_next_message() {
     let (live, id) = waiting(&rig).await;
     // The new session is open, and the conversation is still on the old one.
     let next = rig.factory.driver(1).await;
-    assert_eq!(opened_afresh(&next).map(|(segment, _)| segment), Some("s1".to_owned()));
+    assert_eq!(opened_afresh(&next).as_deref(), Some("s1"));
     assert_eq!(live.dividers(), [(rig.here(), rig.there(), MoveReason::Manual)]);
     let row = rig.row(id).await;
     assert_eq!(row.agent_instance, None);
@@ -1030,7 +1061,6 @@ async fn a_fresh_session_takes_the_conversation_over_with_the_next_message() {
     let holding = rig.holding(&rig.here(), SESSION).await;
     assert_eq!(holding.as_ref(), Some(&live.connection_id));
 
-    rig.save_in("home-work", FRESH, Some("and the tests"));
     rig.prompt(&live, "and the tests").await;
     let sent = prompted(&next).await;
     assert!(told_so_far(&sent).contains("User: fix the build"));
@@ -1041,13 +1071,59 @@ async fn a_fresh_session_takes_the_conversation_over_with_the_next_message() {
 
     succeed(&next, sent.turn).await;
     live.settled(1).await;
-    // From here on messages go out as they are. (The file held a message the
-    // fake agent never showed.)
-    let file = session_file(rig.kind, &rig.dir("home-work"), FRESH);
-    std::fs::remove_file(file).unwrap();
+    // From here on messages go out as they are.
     rig.prompt(&live, "thanks").await;
     eventually("the next prompt goes out", || prompts(&next).len() == 2).await;
     assert_eq!(prompts(&next)[1].input, text("thanks"));
+}
+
+/// As with another agent: it goes on in the session it left there, told what
+/// happened since.
+#[tokio::test]
+async fn back_in_the_folder_it_left_a_conversation_goes_on_in_its_session() {
+    let rig = Rig::new().await;
+    rig.set_apart(SESSION);
+    let (live, id) = rig.open(SESSION).await;
+    is_watched(&live).await;
+    let saved = rig.moves.last_saved(id).await.expect("something is saved");
+    let first = rig.factory.driver(0).await;
+    first
+        .play(vec![said(saved.as_str(), None, "fix the build")])
+        .await;
+    rig.factory
+        .prepare_next(|driver| driver.set_session_id(FRESH));
+    rig.switch(id, &rig.there()).await;
+    rig.prompt(&live, "and the tests").await;
+    let next = rig.factory.driver(1).await;
+    let turn = prompted(&next).await.turn;
+    live.settled_move().await;
+    let answer = ItemBody::AssistantText {
+        text: "The tests pass".to_owned(),
+    };
+    let answer = item("s1:a1", Some(&turn.turn_id), ItemStatus::Completed, answer);
+    next.play(vec![answer]).await;
+    succeed(&next, turn).await;
+    live.settled(1).await;
+
+    let back = rig.switch(id, &rig.here()).await;
+    assert_eq!(back.carried, Carried::SinceThen);
+    let again = rig.factory.driver(2).await;
+    assert_eq!(resumed(&again).expect("resumed").0, SESSION);
+    assert!(hosted::moves_write(&live.connection_id, SESSION));
+    rig.prompt(&live, "and the docs").await;
+    let sent = prompted(&again).await;
+    let told = told_so_far(&sent);
+    assert!(told.contains("The tests pass"), "{told}");
+    assert!(!told.contains("fix the build"), "it knows that: {told}");
+    assert_eq!(sent.input[1..], text("and the docs"));
+    live.settled_move().await;
+    rig.agrees(&live, id, &rig.here(), SESSION).await;
+    assert_eq!(rig.moved(id).await, [MoveStatus::Committed; 2]);
+    let went = [
+        (rig.here(), rig.there(), MoveReason::Manual),
+        (rig.there(), rig.here(), MoveReason::Manual),
+    ];
+    assert_eq!(live.dividers(), went);
 }
 
 #[tokio::test]
@@ -1110,7 +1186,7 @@ async fn is_taken_back(rig: &Rig, id: i32) {
 }
 
 #[tokio::test]
-async fn a_new_session_with_less_takes_over_on_the_same_source_as_well() {
+async fn a_new_session_takes_over_on_the_same_source_as_well() {
     let rig = Rig::new().await;
     let (live, id) = rig.open(SESSION).await;
     let first = rig.factory.driver(0).await;
@@ -1126,14 +1202,13 @@ async fn a_new_session_with_less_takes_over_on_the_same_source_as_well() {
     let carried = switched.expect("it goes on").map(|switched| switched.carried);
     assert_eq!(carried, Some(Carried::Recent));
     assert!(live.host.is_moving());
-    rig.save_in("home", FRESH, Some("fix it now"));
     rig.prompt(&live, "fix it now").await;
     let next = rig.factory.driver(1).await;
     // Nothing of the conversation was shown yet: there is nothing to sum up.
     assert_eq!(prompted(&next).await.input, text("fix it now"));
     live.settled_move().await;
     rig.agrees(&live, id, &rig.here(), FRESH).await;
-    // There is nothing below that.
+    // There is nothing else to try after that.
     let turn = prompted(&next).await.turn;
     succeed(&next, turn).await;
     live.settled(2).await;
@@ -1225,7 +1300,6 @@ async fn a_message_nobody_answered_is_said_once_in_a_fresh_session() {
         driver.set_session_id(FRESH);
         driver.script(FakeCall::Prompt, vec![said("u3", None, message)]);
     });
-    rig.save_in("home-work", FRESH, Some(message));
     rig.prompt(&live, message).await;
 
     let next = rig.factory.driver(1).await;
@@ -1240,19 +1314,16 @@ async fn a_message_nobody_answered_is_said_once_in_a_fresh_session() {
     assert_eq!(shown.count(), 1);
 }
 
-/// A new session is given the whole conversation, and refuses it at its first
-/// message: it goes on there with less, not back where it was.
+/// The session opens there, and with the first message it turns out that what it
+/// holds can't be read: the conversation starts over there, not back where it was.
 #[tokio::test]
-async fn a_conversation_that_is_refused_as_it_is_given_goes_on_with_less() {
+async fn a_conversation_that_is_refused_after_all_starts_over_there() {
     let rig = Rig::of(AgentType::Codex).await;
-    rig.accounts
-        .change(&rig.there(), |launch| launch.args = on_provider("codeg-p1"));
     let (live, id) = rig.open(SESSION).await;
     rig.watch(&live);
     let first = rig.factory.driver(0).await;
     first.play(vec![said("u1", None, "fix the build")]).await;
     rig.factory.prepare_next(|driver| {
-        driver.set_session_id(FRESH);
         driver.push_outcome(DispatchOutcome::Rejected {
             failure: Failure {
                 history_incompatible: true,
@@ -1261,25 +1332,19 @@ async fn a_conversation_that_is_refused_as_it_is_given_goes_on_with_less() {
         });
     });
     let switched = rig.switch(id, &rig.there()).await;
-    assert_eq!(switched.carried, Carried::Full);
-    let given = rig.factory.driver(1).await;
-    let (segment, history) = opened_afresh(&given).expect("a new session");
-    assert_eq!(segment, "s1");
-    assert!(!history.is_empty());
+    assert_eq!(switched.carried, Carried::Native);
 
     rig.factory
-        .prepare_next(|driver| driver.set_session_id(FRESH_AGAIN));
-    rig.save_in("home", FRESH_AGAIN, Some("and the tests"));
+        .prepare_next(|driver| driver.set_session_id(FRESH));
     rig.prompt(&live, "and the tests").await;
-    let less = rig.factory.driver(2).await;
-    let sent = prompted(&less).await;
-    assert!(told_so_far(&sent).contains("User: fix the build"));
-    assert_eq!(sent.input[1..], text("and the tests"));
-    assert_eq!(opened_afresh(&less), Some(("s2".to_owned(), Vec::new())));
+    let over = rig.factory.driver(2).await;
+    let sent = prompted(&over).await;
+    is_behind_handoff(&sent, "and the tests");
+    assert_eq!(opened_afresh(&over).as_deref(), Some("s2"));
     live.settled_move().await;
-    rig.agrees(&live, id, &rig.there(), FRESH_AGAIN).await;
+    rig.agrees(&live, id, &rig.there(), FRESH).await;
     assert_eq!(rig.moved(id).await, [MoveStatus::Committed; 2]);
-    succeed(&less, sent.turn).await;
+    succeed(&over, sent.turn).await;
     live.settled(1).await;
     assert!(live.told_stays().is_empty());
     assert_eq!(live.turns().len(), 1);

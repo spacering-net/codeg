@@ -4,21 +4,19 @@
 //! A conversation starts on its original instance and session. Its committed
 //! moves (`conversation_instance_move`, folded by `seq`) change that:
 //!
-//! - `ResumeInGroup` and `Transplant` continue the same native session under
-//!   another instance (a Transplant copies the files first). The segment goes
-//!   on: its instance, external id and store become the move's `to_*`, and a
-//!   `segment_boundary` marks the change inside it (an *inner* boundary).
-//! - `FreshWithHistory` and `FreshWithHandoff` start a new native session. The
-//!   segment they leave ends at its final store; a new one opens, labelled
-//!   `s<seq>`, its first item that move's `segment_boundary`. What the session
-//!   was given of the earlier ones is theirs to show
-//!   (`AgentParser::get_segment`).
+//! - `ResumeInGroup` continues the same native session under another instance.
+//!   The segment goes on: its instance, external id and store become the move's
+//!   `to_*`, and a `segment_boundary` marks the change inside it (an *inner*
+//!   boundary).
+//! - `FreshWithHandoff` starts a new native session. The segment it leaves ends
+//!   at its final store; a new one opens, labelled `s<seq>`, its first item that
+//!   move's `segment_boundary`.
 //! - `ResumeWithHandoff` goes back to a session the conversation was in before.
 //!   It opens a new segment all the same, on what the session holds after the
 //!   place it was left at.
 //!
 //! Every segment, the original included, is read from its final store: `A:x →
-//! Fresh B:y → Transplant C:y → Fresh D:z` reads A:x, C:y and D:z. Pending and
+//! Fresh B:y → Resume C:y → Fresh D:z` reads A:x, C:y and D:z. Pending and
 //! rolled-back moves never happened as far as history goes.
 //!
 //! # What a segment holds
@@ -432,9 +430,8 @@ impl Boundary {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stretch {
     /// The label of the conversation's first segment on this session, when
-    /// that is another one. The session is read as that segment: by the label
-    /// a parser knows a session that was given the conversation so far
-    /// (`AgentParser::get_segment`), and coming back gives it nothing.
+    /// that is another one. The session is read as that segment, once for all
+    /// that are on it.
     pub first_label: Option<String>,
     /// The item it begins after; `None`: at the session's start.
     pub after: Option<ItemId>,
@@ -811,15 +808,13 @@ impl SegmentReader {
     /// so before [`Self::cut`].
     pub fn session(&mut self, at: SegmentAt<'_>) -> Result<ConversationDetail, ParseError> {
         if at.stretch.is_whole() {
-            return at.parser().get_segment(at.external_id, at.label);
+            return at.parser().get_conversation(at.external_id);
         }
         let session = at.session();
         if let Some((_, detail)) = self.details.iter().find(|(read, _)| *read == session) {
             return Ok(detail.clone());
         }
-        let detail = session
-            .parser()
-            .get_segment(&session.external_id, &session.label)?;
+        let detail = session.parser().get_conversation(&session.external_id)?;
         self.details.push((session, detail.clone()));
         Ok(detail)
     }
@@ -898,8 +893,8 @@ pub struct Segment {
     pub opened_at: Option<DateTime<Utc>>,
     /// The move into a new session that opened it; `None` for the original.
     pub boundary_before: Option<Boundary>,
-    /// The `ResumeInGroup` / `Transplant` moves inside it, by `seq`; not the
-    /// ones that only opened its session again.
+    /// The `ResumeInGroup` moves inside it, by `seq`; not the ones that only
+    /// opened its session again.
     pub inner_boundaries: Vec<Boundary>,
 }
 
@@ -1172,7 +1167,7 @@ pub(crate) mod testing {
     /// place. Returns how many of those places had a message to compare.
     pub(crate) fn assert_cuts(case: &str, parser: &dyn AgentParser, session: &str) -> usize {
         let events = parser.read_events(session, "s0").expect("the items");
-        let turns = parser.get_segment(session, "s0").expect("the turns").turns;
+        let turns = parser.get_conversation(session).expect("the turns").turns;
         let (whole, whole_in_turns) = (asked(&events), asked_in(&turns));
         let mut compared = 0;
         for (place, event) in events.iter().enumerate() {
@@ -1283,7 +1278,6 @@ mod tests {
             reason: "manual".to_owned(),
             actor: "interactive".to_owned(),
             status,
-            planned_files: "[]".to_owned(),
             anchor_item: Some(format!("anchor-{seq}")),
             failure_code: None,
             window_id: None,
@@ -1304,7 +1298,7 @@ mod tests {
         }
     }
 
-    /// `A:x → Fresh B:y → Transplant C:y → Fresh D:z`.
+    /// `A:x → Fresh B:y → Resume C:y → Fresh D:z`.
     fn example() -> Vec<conversation_instance_move::Model> {
         vec![
             row(
@@ -1318,7 +1312,7 @@ mod tests {
             ),
             row(
                 2,
-                "transplant",
+                "resume_in_group",
                 "claude_code@b",
                 "claude_code@c",
                 ("y", "y"),
@@ -1327,7 +1321,7 @@ mod tests {
             ),
             row(
                 3,
-                "fresh_with_history",
+                "fresh_with_handoff",
                 "claude_code@c",
                 "claude_code@d",
                 ("y", "z"),
@@ -1389,10 +1383,10 @@ mod tests {
             .iter()
             .map(|b| (b.seq, b.method, b.anchor_item.as_deref()))
             .collect();
-        assert_eq!(inner, vec![(2, MoveMethod::Transplant, Some("anchor-2"))]);
+        assert_eq!(inner, vec![(2, MoveMethod::ResumeInGroup, Some("anchor-2"))]);
 
         let last = segments[2].boundary_before.as_ref().expect("s3 opened by a move");
-        assert_eq!((last.seq, last.method), (3, MoveMethod::FreshWithHistory));
+        assert_eq!((last.seq, last.method), (3, MoveMethod::FreshWithHandoff));
         assert!(segments[2].inner_boundaries.is_empty());
     }
 
@@ -1477,7 +1471,7 @@ mod tests {
             inner,
             vec![
                 (1, MoveMethod::ResumeInGroup, MoveReason::Manual),
-                (2, MoveMethod::Transplant, MoveReason::Manual),
+                (2, MoveMethod::ResumeInGroup, MoveReason::Manual),
             ]
         );
         assert_eq!(segments[1].label, "s3");
@@ -1500,7 +1494,7 @@ mod tests {
 
     #[test]
     fn a_store_left_unnamed_is_taken_from_the_next_moves_from_store() {
-        // The Transplant into C recorded no store: s1 stays on none until the
+        // The move into C recorded no store: s1 stays on none until the
         // move out of it names the one it left.
         let mut moves = example();
         moves[1].to_store = None;
@@ -2164,7 +2158,7 @@ mod tests {
         let parser = PiParser::with_base_dir(store.path().to_path_buf());
         assert!(assert_cuts("pi", &parser, SESSION) > 0);
         let events = parser.read_events(SESSION, "s0").expect("the items");
-        let turns = parser.get_segment(SESSION, "s0").expect("the turns").turns;
+        let turns = parser.get_conversation(SESSION).expect("the turns").turns;
         assert_eq!((names(&events).len(), turns.len()), (4, 4));
         assert!(turns.iter().all(|turn| turn.timestamp == turns[0].timestamp));
         let answered = events.iter().filter_map(item_of).nth(1).expect("an answer");
@@ -2192,7 +2186,7 @@ mod tests {
         let env = store("claude_code", home.path().to_str().expect("UTF-8")).to_agent_env();
         let parser = build_agent_parser(AgentType::ClaudeCode, &env);
         let events = parser.read_events(SESSION, "s0").expect("the items");
-        let turns = parser.get_segment(SESSION, "s0").expect("the turns").turns;
+        let turns = parser.get_conversation(SESSION).expect("the turns").turns;
         assert_eq!(names(&events).len(), 4, "two messages and their answers");
         let answered = item_of(&events[2]).expect("the first answer").id.clone();
 

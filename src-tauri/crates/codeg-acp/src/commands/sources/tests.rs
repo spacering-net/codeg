@@ -1405,11 +1405,10 @@ async fn a_folder_with_history_stays_without_its_login() {
         to_instance: Set("codex".into()),
         from_store: Set(Some(store.to_string())),
         to_store: Set(None),
-        method: Set("transplant".into()),
+        method: Set("resume_in_group".into()),
         reason: Set("manual".into()),
         actor: Set("interactive".into()),
         status: Set(MoveStatus::Committed),
-        planned_files: Set("[]".into()),
         created_at: Set(Utc::now()),
         ..Default::default()
     }

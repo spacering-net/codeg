@@ -2,7 +2,7 @@
 //! launch nothing runs, a trust store, a history source, and a tap on what
 //! goes out on `agent://event`. Nothing here touches a real home or data dir.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -109,8 +109,8 @@ pub(crate) struct FakeFactory {
     probe: bool,
     /// The options each driver created from now on offers.
     options: Mutex<Vec<ConfigOption>>,
-    /// Run on the next driver before anything calls it.
-    prepare: Mutex<Option<Prepare>>,
+    /// Run on the next drivers, one each, before anything calls them.
+    prepare: Mutex<VecDeque<Prepare>>,
     launches: Mutex<Vec<ResolvedLaunch>>,
     drivers: Mutex<Vec<Arc<FakeDriver>>>,
     probes: Mutex<Vec<Probe>>,
@@ -142,7 +142,7 @@ impl FakeFactory {
             },
             probe,
             options: Mutex::new(Vec::new()),
-            prepare: Mutex::new(None),
+            prepare: Mutex::default(),
             launches: Mutex::new(Vec::new()),
             drivers: Mutex::new(Vec::new()),
             probes: Mutex::new(Vec::new()),
@@ -158,9 +158,9 @@ impl FakeFactory {
         *lock(&self.options) = options;
     }
 
-    /// Script the next driver as it is created.
+    /// Script the next driver as it is created; asked again, the one after it.
     pub(crate) fn prepare_next(&self, prepare: impl FnOnce(&FakeDriver) + Send + 'static) {
-        *lock(&self.prepare) = Some(Box::new(prepare));
+        lock(&self.prepare).push_back(Box::new(prepare));
     }
 
     /// What each driver was launched with.
@@ -213,7 +213,7 @@ impl DriverFactory for FakeFactory {
         let driver = Arc::new(FakeDriver::new(fence, ctx).with_optional(self.optional));
         driver.set_capabilities(self.declared);
         driver.set_options(lock(&self.options).clone());
-        let prepare = lock(&self.prepare).take();
+        let prepare = lock(&self.prepare).pop_front();
         if let Some(prepare) = prepare {
             prepare(&driver);
         }

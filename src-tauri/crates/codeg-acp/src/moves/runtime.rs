@@ -26,11 +26,9 @@ pub struct InstanceView {
     pub launch: ResolvedLaunch,
     /// It could launch now (readiness `ready`, enabled, signed in).
     pub ready: bool,
-    /// The CLI version it would launch, when known.
-    pub cli_version: Option<String>,
-    /// The model provider its sessions run under, when known: Codex's
-    /// effective `model_provider` id, a bound provider's name otherwise.
-    /// `None` = the kind's own (Codex `openai`, Claude's Anthropic).
+    /// The model provider its sessions run under, when that decides who can go
+    /// on in them: Codex's effective `model_provider` id. `None`: the kind's own
+    /// (`openai`), or it doesn't matter.
     pub provider: Option<String>,
     /// Where it leads now, when that can be told.
     pub route: Option<LastRoute>,
@@ -90,15 +88,15 @@ pub struct Released {
 /// trust are its).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResumePlan {
-    /// Resume the native session (`ResumeInGroup`, `Transplant`).
+    /// Resume the native session (`ResumeInGroup`).
     Existing {
         session_id: String,
-        /// `ResumeSession.store`: the native file in B's store to open (Codex
-        /// rollout `path`, Pi `--session`). Pi's driver checks
-        /// `get_state.sessionFile` against it.
+        /// `ResumeSession.store`: the native file to open (Codex rollout `path`,
+        /// Pi `--session`). Pi's driver checks `get_state.sessionFile` against
+        /// it.
         store: Option<PathBuf>,
     },
-    /// Resume an earlier native session of the target's agent as a new segment
+    /// Resume a native session the conversation left as a new segment
     /// (`ResumeWithHandoff`): what the session holds already belongs to earlier
     /// segments, and the first message brings the handoff.
     Returned {
@@ -111,13 +109,10 @@ pub enum ResumePlan {
         owner: Option<String>,
     },
     /// A new native session, keyed under `segment` (`OpenSession.segment`:
-    /// `s<move seq>`).
+    /// `s<move seq>`). It starts with nothing: the first message brings the
+    /// handoff.
     NewSession {
         segment: String,
-        /// The conversation the session is given before its first message
-        /// (`OpenSession.history`). Empty: it starts with nothing, and the
-        /// first message brings the handoff.
-        history: Vec<Item>,
         /// The owner label of the connection opened for it when nobody has the
         /// conversation open. `None`: no window's, and nobody's work.
         owner: Option<String>,
@@ -161,6 +156,21 @@ pub struct Resumed {
     pub session_id: String,
 }
 
+/// Why nothing was opened under B.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotOpened {
+    pub error: MoveError,
+    /// It is the session there was that doesn't open: a new one may.
+    pub session: bool,
+}
+
+impl From<MoveError> for NotOpened {
+    fn from(error: MoveError) -> Self {
+        let session = false;
+        Self { error, session }
+    }
+}
+
 /// The live side of a move. Every method concerns one conversation, which
 /// the engine holds the move lock of while it calls.
 #[async_trait]
@@ -195,7 +205,9 @@ pub trait MoveRuntime: Send + Sync {
     }
 
     /// Open the conversation under `target`, on `model`. On an error nothing of
-    /// the target's is left running.
+    /// the target's is left running, and a new session is tried when that says so
+    /// ([`NotOpened::session`]): not once somebody closed the conversation, nor
+    /// for a model it doesn't start on.
     ///
     /// When `target` is another agent than the conversation's connection was
     /// for, that connection is released already and this opens another one, for
@@ -209,16 +221,15 @@ pub trait MoveRuntime: Send + Sync {
         plan: ResumePlan,
         model: &OnModel,
         start: &SwitchStart,
-    ) -> Result<Resumed, MoveError>;
+    ) -> Result<Resumed, NotOpened>;
 
     /// Send the first message of a new segment: `handoff` (the earlier
-    /// conversation, [`super::build_handoff`]; empty for a session that was
-    /// given it already, and ahead of a slash command, which has to start the
-    /// message) ahead of `first_message`, as one user message that holds
-    /// `first_message` (what [`Self::confirm_in_store`] looks for). `turn`
-    /// names the held turn whose next attempt it is, with the whole message;
-    /// else it is the one the send gate kept, or the one the move was asked for
-    /// with ([`MoveOpts::first_message`](super::MoveOpts::first_message)). The
+    /// conversation; empty when nothing of it goes, and for a slash command,
+    /// which has to start the message) ahead of `first_message`, as one user
+    /// message. `turn` names the held turn whose next attempt it is, with the
+    /// whole message; else it is the one the send gate kept, or the one the move
+    /// was asked for with
+    /// ([`MoveOpts::first_message`](super::MoveOpts::first_message)). The
     /// outcome is the delivery evidence; the engine never sends twice.
     ///
     /// To another agent `Rejected` takes the move back, so it is only for a
@@ -236,33 +247,6 @@ pub trait MoveRuntime: Send + Sync {
         first_message: &str,
         turn: Option<GoOnTurn<'_>>,
     ) -> DispatchOutcome;
-
-    /// Whether `target`'s native store already holds `session_id` with
-    /// `first_message` as its first user message (Pi writes only at
-    /// `message_end`). The default reads it with the kind's history parser
-    /// ([`super::files::store_holds_message`]).
-    async fn confirm_in_store(
-        &self,
-        target: &AgentInstanceId,
-        session_id: &str,
-        first_message: &str,
-    ) -> bool {
-        let Ok(store) = self
-            .instance_view(target)
-            .await
-            .and_then(|view| view.store())
-        else {
-            return false;
-        };
-        let kind = target.kind();
-        let session_id = session_id.to_owned();
-        let first_message = first_message.to_owned();
-        tokio::task::spawn_blocking(move || {
-            super::files::store_holds_message(kind, &store.segment, &session_id, &first_message)
-        })
-        .await
-        .unwrap_or(false)
-    }
 
     /// Hand the parked prompts on: to B after a commit, back to A after a
     /// rollback, which is open there again after a move to another agent. A new
@@ -323,14 +307,14 @@ pub struct FakeState {
     pub views: std::collections::HashMap<AgentInstanceId, InstanceView>,
     pub live: LiveState,
     pub release_error: Option<MoveError>,
+    /// What stops any session from being opened. `Failed` says that it is the
+    /// session's fault.
     pub resume_error: Option<MoveError>,
-    /// What stops an earlier session only ([`ResumePlan::Returned`]).
-    pub return_error: Option<MoveError>,
+    /// What stops a session there is from being opened again, not a new one.
+    pub reopen_error: Option<MoveError>,
     /// The id a new session gets.
     pub new_session_id: String,
     pub dispatch: DispatchOutcome,
-    /// `None`: read the files like the default `confirm_in_store`.
-    pub confirm: Option<bool>,
     pub items: Vec<Item>,
     pub saved_end: Option<ItemId>,
     pub context_window: Option<u64>,
@@ -346,10 +330,9 @@ impl Default for FakeState {
             live: LiveState::default(),
             release_error: None,
             resume_error: None,
-            return_error: None,
+            reopen_error: None,
             new_session_id: "fresh-session".to_owned(),
             dispatch: DispatchOutcome::Accepted,
-            confirm: Some(true),
             items: Vec::new(),
             saved_end: None,
             context_window: None,
@@ -442,7 +425,7 @@ impl MoveRuntime for FakeMoveRuntime {
         plan: ResumePlan,
         _model: &OnModel,
         start: &SwitchStart,
-    ) -> Result<Resumed, MoveError> {
+    ) -> Result<Resumed, NotOpened> {
         self.record(FakeMoveCall::ResumeUnder {
             conversation_id,
             target: target.clone(),
@@ -450,11 +433,14 @@ impl MoveRuntime for FakeMoveRuntime {
             start: start.clone(),
         });
         let state = self.lock();
-        if let Some(error) = state.resume_error.clone() {
-            return Err(error);
-        }
-        if let (ResumePlan::Returned { .. }, Some(error)) = (&plan, state.return_error.clone()) {
-            return Err(error);
+        let opens_again = !matches!(plan, ResumePlan::NewSession { .. });
+        let error = state
+            .resume_error
+            .clone()
+            .or_else(|| state.reopen_error.clone().filter(|_| opens_again));
+        if let Some(error) = error {
+            let session = matches!(error, MoveError::Failed { .. });
+            return Err(NotOpened { error, session });
         }
         Ok(Resumed {
             session_id: match plan {
@@ -478,30 +464,6 @@ impl MoveRuntime for FakeMoveRuntime {
             first_message: first_message.to_owned(),
         });
         self.lock().dispatch.clone()
-    }
-
-    async fn confirm_in_store(
-        &self,
-        target: &AgentInstanceId,
-        session_id: &str,
-        first_message: &str,
-    ) -> bool {
-        let (confirm, view) = {
-            let state = self.lock();
-            (state.confirm, state.views.get(target).cloned())
-        };
-        match (confirm, view) {
-            (Some(answer), _) => answer,
-            (None, Some(view)) => view.store().is_ok_and(|store| {
-                super::files::store_holds_message(
-                    target.kind(),
-                    &store.segment,
-                    session_id,
-                    first_message,
-                )
-            }),
-            (None, None) => false,
-        }
     }
 
     async fn restore_queue(&self, conversation_id: i32) {

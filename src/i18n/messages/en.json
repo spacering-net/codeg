@@ -16092,7 +16092,6 @@
     "left": "{percent}% left",
     "carried": {
       "native": "Continues the same session",
-      "full": "Takes the whole conversation along",
       "recent": "Takes only the latest messages along",
       "since_then": "Continues its earlier session, told what happened since"
     },

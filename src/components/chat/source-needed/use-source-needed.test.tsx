@@ -647,7 +647,7 @@ describe("a message sent with nothing to run on", () => {
     ["goes out once the switch is through", true],
     ["stays there when the switch was cancelled, or failed", false],
   ])("%s", async (_, went) => {
-    h.options = [{ instance: "codex@home", carried: "full" }]
+    h.options = [{ instance: "codex@home", carried: "recent" }]
     h.pick.mockResolvedValue(went)
     const next = await show(GONE)
     await hold()

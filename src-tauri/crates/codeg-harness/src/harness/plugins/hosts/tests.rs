@@ -572,7 +572,6 @@ async fn a_conversation_at_work_keeps_its_plugins() {
     let open = OpenSession {
         cwd: s.root.clone(),
         segment: "s0".to_string(),
-        history: Vec::new(),
         mcp_servers: Vec::new(),
         initial_options: Vec::new(),
         instructions: None,

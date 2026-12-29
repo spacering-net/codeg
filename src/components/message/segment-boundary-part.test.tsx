@@ -38,7 +38,7 @@ function boundary(
     type: "segment-boundary",
     fromInstance: WORK.id,
     toInstance: HOME.id,
-    method: "transplant",
+    method: "resume_in_group",
     reason: "switched",
     because: "usage_limit",
     window: null,
@@ -97,9 +97,9 @@ describe("SegmentBoundaryPart", () => {
 
   it("gives no reason for a switch by hand", () => {
     expect(
-      show({ reason: "manual", because: null, method: "fresh_with_history" })
+      show({ reason: "manual", because: null, method: "fresh_with_handoff" })
     ).toHaveTextContent(
-      /^Switched to Home · Takes the whole conversation along$/
+      /^Switched to Home · Takes only the latest messages along$/
     )
   })
 
@@ -130,9 +130,9 @@ describe("SegmentBoundaryPart", () => {
         fromInstance: HOME.id,
         reason,
         because: null,
-        method: "fresh_with_history",
+        method: "fresh_with_handoff",
       })
-    ).toHaveTextContent(`${why} · Takes the whole conversation along`)
+    ).toHaveTextContent(`${why} · Takes only the latest messages along`)
   })
 
   it("opens the one it went on with", () => {

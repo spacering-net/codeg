@@ -138,9 +138,9 @@ const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const STOP_RECHECK: Duration = Duration::from_secs(1);
 
 /// How long a connection stands without a session, from its release or the
-/// last one that didn't open. Longer than a move takes (copying the native
-/// files, waiting for another move into the same store): whoever released it
-/// is gone by then.
+/// last one that didn't open. Longer than a move takes (a session that doesn't
+/// open, then a new one, with their programs to start): whoever released it is
+/// gone by then.
 pub(super) const RELEASED_GRACE: Duration = Duration::from_secs(10 * 60);
 
 // ---------------------------------------------------------------------------
@@ -390,9 +390,6 @@ pub struct SessionSwap {
     pub session: SessionTarget,
     /// The transcript segment its item ids are keyed under.
     pub segment: String,
-    /// What a new session is given before its first message
-    /// ([`OpenSession::history`]).
-    pub history: Vec<Item>,
     pub initial_options: Vec<InitialOption>,
     /// The move that opens `segment`, when that is another one than the
     /// connection is on: its `segment_boundary` shows once the session is
@@ -684,8 +681,6 @@ struct Host<'a> {
     segment: String,
     mcp_servers: Vec<McpServer>,
     instructions: Option<String>,
-    /// What the session was given of the conversation as it opened.
-    given: Vec<Item>,
     initial_options: Vec<InitialOption>,
     /// The options changed on this connection, by id: the next generation
     /// opens with them as they are then ([`Host::carry_options`]).
@@ -803,7 +798,6 @@ impl<'a> Host<'a> {
             segment,
             mcp_servers,
             instructions,
-            given: Vec::new(),
             initial_options,
             picked: HashSet::new(),
             trust,
@@ -922,7 +916,6 @@ impl<'a> Host<'a> {
         let open = OpenSession {
             cwd: self.cwd.clone(),
             segment: self.segment.clone(),
-            history: self.given.clone(),
             mcp_servers: self.mcp_servers.clone(),
             initial_options: self.initial_options.clone(),
             instructions: self.instructions.clone(),
@@ -2095,8 +2088,8 @@ impl<'a> Host<'a> {
     }
 
     /// The native session the connection is on now: the one opened, or the
-    /// one a later `session.patch` moved it to (`/clear`, a rewind, a
-    /// transplant), whose store isn't known.
+    /// one a later `session.patch` moved it to (`/clear`, a rewind), whose
+    /// store isn't known.
     fn native_session(&mut self) -> Option<NativeSession> {
         let current = self
             .shell
@@ -2360,7 +2353,6 @@ impl<'a> Host<'a> {
             launch: launch.unwrap_or_else(|| self.launch.clone()),
             session,
             segment: self.segment.clone(),
-            history: self.given.clone(),
             initial_options: self.initial_options.clone(),
             boundary: None,
         };
@@ -2440,7 +2432,7 @@ impl<'a> Host<'a> {
     }
 
     /// What opens the session the connection is on now again: as it is now
-    /// (`/clear`, a rewind or a transplant may have replaced the one opened),
+    /// (`/clear` or a rewind may have replaced the one opened),
     /// with its store while it is the same.
     fn current_session(&mut self) -> Option<SessionSwap> {
         let NativeSession { session_id, store } = self.native_session()?;
@@ -2448,7 +2440,6 @@ impl<'a> Host<'a> {
             launch: self.launch.clone(),
             session: SessionTarget::Resume { session_id, store },
             segment: self.segment.clone(),
-            history: self.given.clone(),
             initial_options: self.initial_options.clone(),
             boundary: None,
         })
@@ -2463,7 +2454,6 @@ impl<'a> Host<'a> {
             launch,
             session,
             segment,
-            history,
             initial_options,
             boundary,
         } = swap;
@@ -2476,14 +2466,12 @@ impl<'a> Host<'a> {
         // (3) Only then the new driver.
         let launch = std::mem::replace(&mut self.launch, launch);
         let segment = std::mem::replace(&mut self.segment, segment);
-        let given = std::mem::replace(&mut self.given, history);
         let options = std::mem::replace(&mut self.initial_options, initial_options);
         let initial_options = match self.start(fence, session).await {
             Ok(initial_options) => initial_options,
             Err(halt) => {
                 self.launch = launch;
                 self.segment = segment;
-                self.given = given;
                 self.initial_options = options;
                 return Err(halt);
             }

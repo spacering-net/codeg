@@ -364,11 +364,10 @@ pub async fn before_open(
                 })
             }
         }
-    } else if on.kind() == AgentType::Codex
-        && moves.leads_elsewhere(conversation_id, &on).await
+    } else if moves.leads_elsewhere(conversation_id, &on).await
         && moves.wrote_elsewhere(conversation_id, &on).await
     {
-        // Codex opens a session only on the provider that it ran on.
+        // Its session wouldn't open on what the source is now.
         again(&moves, conversation_id, &on, Some(owner)).await?;
     }
     let open = moves.hosting(conversation_id).await;

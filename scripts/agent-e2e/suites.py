@@ -140,6 +140,57 @@ def in_the_list(r, conv, state, what):
 
 # --- accounts: several sources of one agent, and moving between them --------
 
+# What Codeg puts ahead of the first message in a session that doesn't have the
+# conversation, or not all of it (codeg-acp's moves/handoff.rs, `START` and
+# `FOOTER`).
+RECORD = "This conversation continues from an earlier session ("
+RECORD_ENDS = "[end of the earlier conversation]"
+
+
+def words(item):
+    """What the user wrote, as the page shows it: without the record that went
+    ahead of it (`withoutHandoff` in relay-messages.ts)."""
+
+    def own(text):
+        if not text.lstrip().startswith(RECORD) or RECORD_ENDS not in text:
+            return text
+        return text.rpartition(RECORD_ENDS)[2].lstrip()
+
+    return "".join(own(block.get("text") or "") for block in item["content"])
+
+
+def turns_of(r):
+    """The messages of each request the model had, by the request's number."""
+    with open(r.root / "logs/llm.jsonl.turns", encoding="utf-8") as log:
+        # The last one may be half written.
+        return {x["n"]: x["turns"] for x in (json.loads(line) for line in log if line.endswith("\n"))}
+
+
+def holds(r, word, own, missed=()):
+    """What the agent was given with `SAY <word>`: of the messages before it the
+    ones of its own session, `own`, and those it `missed`, in a record ahead of
+    the user's words; each once, and no others."""
+    record, wrote, answered = "", [], []
+    for role, text in turns_of(r)[r.llm_log(word)[-1]["n"]]:
+        # What an earlier message was sent with belongs to the session.
+        ahead, _, text = text.rpartition(RECORD_ENDS)
+        lines = text.splitlines()
+        if role == "user":
+            wrote += [line for line in lines if line.startswith("SAY ")]
+            if f"SAY {word}" in lines:
+                record = ahead
+        if role == "assistant":
+            answered += [line for line in lines if line in (*own, *missed)]
+    told = [line for line in record.splitlines() if line.startswith(("User: ", "Assistant: "))]
+    seen = {"wrote": wrote, "answered": answered, "told": told}
+    wants = {
+        "wrote": [f"SAY {x}" for x in (*own, word)],
+        "answered": list(own),
+        "told": [line for x in missed for line in (f"User: SAY {x}", f"Assistant: {x}")],
+    }
+    has = " and ".join(what for what, x in (("its own session", own), ("a record of what it missed", missed)) if x)
+    r.check(seen == wants and record.count(RECORD) == bool(missed), f"  with {has}, each message once", seen)
+
 
 def reaches(r, c, conv, word, key, what, before=0):
     """A turn that reaches the model with `key` and `before` messages or more."""
@@ -208,43 +259,49 @@ def accounts(r):
     other = elsewhere(r)
     codex = r.agent == "codex"
     where = "at another address" if codex else "on another login"
+    session = r.session_of(conv)
     move(r, conv, other, c)
-    # Codex keeps no thread across addresses, there or back: each time it starts
-    # one that is given all the turns before.
-    reaches(r, c, conv, "four", "sk-two", f"it goes on {where}", 11 if codex else 1)
+    # What each agent has said by now, and what of it that session has.
+    said = ["one", *([] if r.agent == "pi" else ["elsewhere", "home"]), *(["two", "three"] if codex else [])]
+    own = [word for word in said if not (codex and word == "elsewhere")]
+    reaches(r, c, conv, "four", "sk-two", f"it goes on {where}")
+    holds(r, "four", [], said)
+    r.check(r.session_of(conv) != session, "in a session of its own", session)
     n = len(r.snap(c)["turns"])
     r.check(n >= 2, f"with its earlier turns shown ({n})")
 
     time.sleep(1.5)
     stats = r.must("conversation_reply_stats", {"conversationId": conv, "connectionId": c})
     r.check(len(stats) == n and all(x.get("usage") for x in stats), "every reply has its tokens", stats)
-    whole = r.must("get_folder_conversation", {"conversationId": conv})
-    text = json.dumps(whole.get("turns"))
-    r.check("one" in text and "four" in text, "the whole conversation is read, wherever its parts are", text)
-    if codex:
-        r.check(text.count("SAY one") == 1, "and what the new session was given is shown once", text)
+    whole = r.must("conversation_history_transcript", {"conversationId": conv}).get("items") or []
+    written = [words(item) for item in whole if item["type"] == "user_message"]
+    once = written == [f"SAY {word}" for word in (*said, "four")]
+    r.check(once, "the whole conversation is read, wherever its parts are, each message once", written)
     r.must("token_usage_sync", {"mode": "full"})
     report = r.must("token_usage_report", {"filter": {}})
     used = next((x for x in report["top_conversations"] if x["conversation_id"] == conv), {})
     r.check(used.get("turn_count", 0) >= n, "and so is its usage", used)
 
     move(r, conv, r.source, c)
-    reaches(r, c, conv, "five", "sk-one", "and back on the first one", 13 if codex else 1)
+    reaches(r, c, conv, "five", "sk-one", "and back on the first one")
+    holds(r, "five", own, ["four"])
+    r.check(r.session_of(conv) == session, "in the session it had there", [session, r.session_of(conv)])
     if codex:
         usage_limit(r, conv, c, other)
 
 
 def another_key(r, conv, c):
     """Another provider in the same folder: the same session, whole. Codex
-    ties a thread to its provider, so there a new one is given all of it."""
-    session = r.session_of(conv)
+    ties a thread to its provider, so there each has one of its own."""
+    session, codex = r.session_of(conv), r.agent == "codex"
     second = r.add_provider("second", "sk-two")
     move(r, conv, second, c)
-    reaches(r, c, conv, "elsewhere", "sk-two", "it goes on with another provider's key", 3)
+    reaches(r, c, conv, "elsewhere", "sk-two", "it goes on with another provider's key")
+    holds(r, "elsewhere", *([], ["one"]) if codex else (["one"], []))
     move(r, conv, r.source, c)
-    reaches(r, c, conv, "home", "sk-one", "and back with the first one", 5)
-    if r.agent != "codex":
-        r.check(r.session_of(conv) == session, "in the same session", [session, r.session_of(conv)])
+    reaches(r, c, conv, "home", "sk-one", "and back with the first one")
+    holds(r, "home", *(["one"], ["elsewhere"]) if codex else (["one", "elsewhere"], []))
+    r.check(r.session_of(conv) == session, "in the session it began in", [session, r.session_of(conv)])
     r.must("source_remove", {"id": second, "signOut": False})
 
 

@@ -867,7 +867,6 @@ pub fn open_session() -> OpenSession {
         // A name only: drivers under test don't touch the file system here.
         cwd: PathBuf::from("driver-contract-fixture"),
         segment: "s0".to_owned(),
-        history: Vec::new(),
         mcp_servers: Vec::new(),
         initial_options: Vec::new(),
         instructions: None,

@@ -54,8 +54,7 @@ pub struct SwitchRequest {
     pub reason: PickReason,
     /// The held turn that goes on there; it stays open. `None`: between turns.
     pub expected_turn: Option<TurnRef>,
-    /// What a new session is told first, and so isn't given with the
-    /// conversation. With `expected_turn` it is sent right away, as the next
+    /// What a new session is told first, behind the conversation. With `expected_turn` it is sent right away, as the next
     /// attempt of the held turn; without, the caller sends it next. Another
     /// agent is always sent it by the switch, which is only over when the agent
     /// has it (`AccountMoves::hand`). `None`: the conversation's next message
@@ -193,9 +192,9 @@ async fn to_its_end<T: Send + 'static>(
     })
 }
 
-/// The conversation can't go on with what it was given where it is: open it
-/// there again with less, one level down. `None`: nothing lower is left.
-/// `stop_background` as in a [`SwitchRequest`].
+/// The conversation can't go on with the session it has where it is: a new one
+/// there is told it as text. `None`: it is in one that was, and there is nothing
+/// else to try. `stop_background` as in a [`SwitchRequest`].
 #[codeg_macros::boxed_async]
 pub async fn carry_less(
     manager: &ConnectionManager,
@@ -365,8 +364,7 @@ fn may_come_back(
 /// How the conversation goes on by `plan`; `None`: it can't.
 fn carried_in(plan: &MovePlan) -> Option<Carried> {
     match plan {
-        MovePlan::ResumeInGroup | MovePlan::Transplant => Some(Carried::Native),
-        MovePlan::FreshWithHistory { .. } => Some(Carried::Full),
+        MovePlan::ResumeInGroup => Some(Carried::Native),
         MovePlan::FreshWithHandoff { .. } => Some(Carried::Recent),
         MovePlan::ResumeWithHandoff { .. } => Some(Carried::SinceThen),
         _ => None,
@@ -477,14 +475,12 @@ impl AccountMoves {
         conversation_id: i32,
         on: &AgentInstanceId,
     ) -> bool {
-        let conn = &self.db.conn;
-        let plan = moves::move_plan(conn, self, conversation_id, on, &OnModel::AsItWas).await;
-        match plan {
-            Ok(MovePlan::FreshWithHistory { why } | MovePlan::FreshWithHandoff { why }) => {
-                why != HandoffReason::HistoryUnreadable
-            }
-            _ => false,
-        }
+        let plan = moves::move_plan(&self.db.conn, self, conversation_id, on).await;
+        matches!(
+            plan,
+            Ok(MovePlan::FreshWithHandoff { why } | MovePlan::ResumeWithHandoff { why })
+                if why == HandoffReason::ProviderMismatch
+        )
     }
 
     async fn switch(&self, request: SwitchRequest) -> Result<Switched, SwitchError> {
@@ -659,7 +655,7 @@ impl AccountMoves {
         if let Some(because) = gone.map_err(SwitchError::failed)? {
             return Err(SwitchError::Gone(because));
         }
-        if self.accounts.readiness(to).0 == Standing::SignedOut {
+        if self.accounts.readiness(to) == Standing::SignedOut {
             return Err(SwitchError::Gone(OutReason::SignedOut));
         }
         Ok(())
@@ -680,7 +676,7 @@ impl AccountMoves {
             failure,
             ..MoveOpts::new(MoveReason::HistoryRefused)
         };
-        let outcome = moves::one_level_down(&self.db.conn, self, conversation_id, opts).await?;
+        let outcome = moves::start_over(&self.db.conn, self, conversation_id, opts).await?;
         Ok(match outcome {
             Some(outcome) => Some(self.switched(conversation_id, outcome, None).await),
             None => None,
@@ -869,8 +865,7 @@ impl AccountMoves {
                 .and_then(|row| row.default_model),
         };
         let carried = if before::has_session(row) {
-            let on_model = OnModel::Choice(model.clone());
-            let plan = moves::move_plan(conn, look, row.id, &instance, &on_model).await;
+            let plan = moves::move_plan(conn, look, row.id, &instance).await;
             plan.ok().as_ref().and_then(carried_in)
         } else {
             // There is nothing to leave behind.
@@ -900,7 +895,8 @@ impl AccountMoves {
             .await
             .map_err(|error| AppCommandError::task_execution_failed(error.to_string()))?;
         let now = self.model_now(conversation_id, &on).await;
-        let options = targets.iter().map(|to| self.option(&row, &now, to));
+        let look = OneLook::new(self);
+        let options = targets.iter().map(|to| self.option(&row, &now, to, &look));
         join_all(options).await.into_iter().collect()
     }
 
@@ -910,6 +906,7 @@ impl AccountMoves {
         row: &conversation::Model,
         now: &ModelNow,
         to: &AgentInstanceId,
+        look: &OneLook<'_>,
     ) -> Result<SwitchOption, AppCommandError> {
         let mut option = SwitchOption {
             instance: to.clone(),
@@ -938,8 +935,7 @@ impl AccountMoves {
             return Ok(option);
         }
         let goes = self.model_on(row.id, now, to).await;
-        let model = OnModel::Choice(goes.value.clone());
-        let plan = moves::move_plan(&self.db.conn, self, row.id, to, &model)
+        let plan = moves::move_plan(&self.db.conn, look, row.id, to)
             .await
             .inspect_err(|error| {
                 tracing::info!(target: "codeg_lib::sources::switch",

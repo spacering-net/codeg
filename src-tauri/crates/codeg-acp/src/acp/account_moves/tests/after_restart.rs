@@ -282,7 +282,6 @@ enum Against {
     AnotherSourcePicked,
     OnItsWayElsewhere,
     SourceOff,
-    OpensNoSessionAgain,
     NotAlone,
     NoRunBefore,
 }
@@ -298,7 +297,6 @@ async fn is_on_its_way(rig: &Rig, id: i32) {
         reason: Set("manual".to_owned()),
         actor: Set("interactive".to_owned()),
         status: Set(MoveStatus::Pending),
-        planned_files: Set("[]".to_owned()),
         created_at: Set(Utc::now()),
         ..Default::default()
     };
@@ -319,7 +317,6 @@ async fn whatever_speaks_against_it_leaves_the_offer() {
         Against::AnotherSourcePicked,
         Against::OnItsWayElsewhere,
         Against::SourceOff,
-        Against::OpensNoSessionAgain,
         Against::NotAlone,
         Against::NoRunBefore,
     ] {
@@ -353,14 +350,6 @@ async fn whatever_speaks_against_it_leaves_the_offer() {
             Against::AnotherSourcePicked => picks(rig.here()).await,
             Against::OnItsWayElsewhere => is_on_its_way(&rig, id).await,
             Against::SourceOff => sources::turn_off(&rig.db, &there).await,
-            Against::OpensNoSessionAgain => {
-                let cline = sources::own(&rig.db, AgentType::Cline).await;
-                change(&rig, id, |row| {
-                    row.agent_type = Set(cline.kind().as_wire().into_owned());
-                    row.agent_instance = Set(None);
-                })
-                .await;
-            }
         }
         // As in a database that was restored.
         if against != Against::NoRunBefore {

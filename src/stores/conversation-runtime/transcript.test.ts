@@ -1452,11 +1452,11 @@ describe("accountLeftWith", () => {
         session: { instance: "codex@d" },
         items: [
           toolCall("c1"),
-          move("m1", "transplant", "codex", "codex@b"),
+          move("m1", "resume_in_group", "codex", "codex@b"),
           toolCall("c2"),
           move("m2", "fresh_with_handoff", "codex@b", "codex@c"),
           toolCall("c3"),
-          move("m3", "fresh_with_history", "codex@c", "codex@b"),
+          move("m3", "fresh_with_handoff", "codex@c", "codex@b"),
           toolCall("c4"),
           move("m4", "resume_in_group", "codex@b", "codex@d"),
           toolCall("c5"),
@@ -1667,19 +1667,16 @@ describe("lastOutOfReach", () => {
     expect(reach(items)).toBe("s2:u2")
   })
 
-  it.each(["fresh_with_history", "fresh_with_handoff"] as const)(
-    "is the first message of a new session, told or not (%s)",
-    (method) => {
-      const items = [
-        user("s0:u1", "t1", "op-1"),
-        move("s2:move:2", method, "claude_code", "codex"),
-      ]
-      expect(reach(items)).toBe("s2:move:2")
-      // Read back, with nothing on it that says so; then one more is sent.
-      items.push(user("s2:u2", "t2"), user("s2:u3", "t3"))
-      expect(reach(items)).toBe("s2:u2")
-      items.push(user("s2:u4", "t4", "op-4"))
-      expect(reach(items)).toBe("s2:u2")
-    }
-  )
+  it("is the first message of a new session, told or not", () => {
+    const items = [
+      user("s0:u1", "t1", "op-1"),
+      move("s2:move:2", "fresh_with_handoff", "claude_code", "codex"),
+    ]
+    expect(reach(items)).toBe("s2:move:2")
+    // Read back, with nothing on it that says so; then one more is sent.
+    items.push(user("s2:u2", "t2"), user("s2:u3", "t3"))
+    expect(reach(items)).toBe("s2:u2")
+    items.push(user("s2:u4", "t4", "op-4"))
+    expect(reach(items)).toBe("s2:u2")
+  })
 })

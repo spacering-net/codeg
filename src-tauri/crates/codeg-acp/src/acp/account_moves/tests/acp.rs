@@ -44,7 +44,7 @@ type Connect = dyn Fn(&ResolvedLaunch) -> DynConnectTo<Client> + Send + Sync;
 #[derive(Default)]
 pub(super) struct Agents {
     started: Mutex<Vec<Arc<Process>>>,
-    next: Mutex<Start>,
+    next: Mutex<VecDeque<Start>>,
 }
 
 impl Agents {
@@ -62,14 +62,14 @@ impl Agents {
 
     /// How the next process starts.
     fn next(&self, start: Start) {
-        *lock(&self.next) = start;
+        lock(&self.next).push_back(start);
     }
 
     fn start(&self, on: AgentInstanceId, agent_end: Channel) {
         let mut started = lock(&self.started);
         let process = Arc::new(Process {
             on,
-            start: std::mem::take(&mut *lock(&self.next)),
+            start: lock(&self.next).pop_front().unwrap_or_default(),
             session: Mutex::new(if started.is_empty() { SESSION } else { FRESH }.to_owned()),
             model: Mutex::new("sonnet".to_owned()),
             listed: AtomicBool::new(false),
@@ -527,13 +527,15 @@ async fn a_process_that_does_not_start_leaves_everything_as_it_was() {
     let rig = over_acp().await;
     let (live, id, _first) = opened(&rig).await;
     let mut ends = Ends::of(&rig, &live).await;
+    // Neither the session it has nor a new one.
+    rig.agents.next(Start::Refuses);
     rig.agents.next(Start::Refuses);
     let request = SwitchRequest::new(id, rig.there(), PickReason::ByHand);
     let refused = rig.try_switch(request).await;
     assert!(matches!(refused, Err(SwitchError::Failed { .. })), "{refused:?}");
     // Back in the session it was in.
-    assert_eq!(rig.agents.started(), 3);
-    let back = rig.agents.process(2).await;
+    assert_eq!(rig.agents.started(), 4);
+    let back = rig.agents.process(3).await;
     assert_eq!(back.on, rig.here());
     assert_eq!(back.loaded().as_deref(), Some(SESSION));
     rig.agrees(&live, id, &rig.here(), SESSION).await;
@@ -550,6 +552,7 @@ async fn a_process_that_never_opens_its_session_is_given_up_on() {
     let rig = over_acp().await;
     let (live, id, first) = opened(&rig).await;
     rig.agents.next(Start::Waits);
+    rig.agents.next(Start::Waits);
     let request = SwitchRequest::new(id, rig.there(), PickReason::ByHand);
     let sent = async {
         let next = rig.agents.process(1).await;
@@ -559,7 +562,9 @@ async fn a_process_that_never_opens_its_session_is_given_up_on() {
     let (refused, next) = tokio::join!(rig.try_switch(request), sent);
     assert!(matches!(refused, Err(SwitchError::Failed { .. })), "{refused:?}");
     eventually("its process ends", || next.is_gone()).await;
-    let back = rig.agents.process(2).await;
+    let anew = rig.agents.process(2).await;
+    assert_eq!(anew.loaded(), None, "a new session there doesn't open either");
+    let back = rig.agents.process(3).await;
     assert_eq!(back.on, rig.here());
     assert_eq!(back.loaded().as_deref(), Some(SESSION));
     assert_eq!(back.prompt(0).await, ["go on"]);

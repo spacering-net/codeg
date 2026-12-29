@@ -2711,7 +2711,6 @@ export const ConversationTabView = memo(function ConversationTabView({
   const continueCutOff = useContinueCutOff({
     conversationId: dbConversationId,
     loadedRow: detail?.summary,
-    agentType: selectedAgent,
     sessionId: externalId,
     conn,
     ready: readyToSend,

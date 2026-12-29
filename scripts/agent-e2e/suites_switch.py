@@ -20,7 +20,17 @@ from itertools import zip_longest
 
 from harness import PROGRAM, alive, processes, until
 from host_os import KILL, runs
-from suites import found, located, play, running_task
+from suites import (
+    RECORD,
+    RECORD_ENDS,
+    found,
+    holds,
+    located,
+    play,
+    running_task,
+    turns_of,
+    words,
+)
 from suites_delivery import known, unheard
 from suites_provider import OWN
 
@@ -31,11 +41,8 @@ AGENTS = {
     "codex": ("claude_code", "pi"),
     "zcode": ("claude_code",),
 }
-# What Codeg puts ahead of the first message for another agent (codeg-acp's
-# moves/handoff.rs, `START` and `FOOTER`), and the most of it, in bytes: 20,000
-# tokens (moves/history.rs, `OTHER_AGENT_MAX_TOKENS`).
-RECORD = "This conversation continues from an earlier session ("
-RECORD_ENDS = "[end of the earlier conversation]"
+# The most of the record that Codeg puts ahead of the first message, in bytes:
+# 20,000 tokens (codeg-acp's moves/history.rs, `TOLD_MAX_TOKENS`).
 RECORD_MOST = 80_000
 # The mode in which each does everything without asking, and the one in which it
 # asks before a command.
@@ -330,18 +337,6 @@ class Talk:
         return said.get("params") or {}
 
 
-def words(item):
-    """What the user wrote, as the page shows it: without the record that went
-    ahead of it (`withoutHandoff` in relay-messages.ts)."""
-
-    def own(text):
-        if not text.lstrip().startswith(RECORD) or RECORD_ENDS not in text:
-            return text
-        return text.rpartition(RECORD_ENDS)[2].lstrip()
-
-    return "".join(own(block.get("text") or "") for block in item["content"])
-
-
 def live_only(item):
     """What the CLI or Codeg tells the user beside the conversation: no history
     has it."""
@@ -355,13 +350,6 @@ def known_by(item):
     return id.split(":", 1)[0], id
 
 
-def turns_of(r):
-    """The messages of each request the model had, by the request's number."""
-    with open(r.root / "logs/llm.jsonl.turns", encoding="utf-8") as log:
-        # The last one may be half written.
-        return {x["n"]: x["turns"] for x in (json.loads(line) for line in log if line.endswith("\n"))}
-
-
 def delivered(r, mark, text, *keys):
     """After the first `mark` requests, the message `text` went to the model once
     for each of `keys`, in that order, and no agent was given it twice."""
@@ -371,32 +359,6 @@ def delivered(r, mark, text, *keys):
     twice = [x["n"] for x in asked if wrote(x["n"]).count(text) > 1]
     whole = got == [(key, 1) for key in keys] and not twice
     r.check(whole, "in all, each agent it was sent to was given the message once", {"to": got, "twice in": twice})
-
-
-def holds(r, word, own, missed=()):
-    """What the agent was given with `SAY <word>`: of the messages before it the
-    ones of its own session, `own`, and those it `missed`, in a record ahead of
-    the user's words; each once, and no others."""
-    record, wrote, answered = "", [], []
-    for role, text in turns_of(r)[r.llm_log(word)[-1]["n"]]:
-        # What an earlier message was sent with belongs to the session.
-        ahead, _, text = text.rpartition(RECORD_ENDS)
-        lines = text.splitlines()
-        if role == "user":
-            wrote += [line for line in lines if line.startswith("SAY ")]
-            if f"SAY {word}" in lines:
-                record = ahead
-        if role == "assistant":
-            answered += [line for line in lines if line in (*own, *missed)]
-    told = [line for line in record.splitlines() if line.startswith(("User: ", "Assistant: "))]
-    seen = {"wrote": wrote, "answered": answered, "told": told}
-    wants = {
-        "wrote": [f"SAY {x}" for x in (*own, word)],
-        "answered": list(own),
-        "told": [line for x in missed for line in (f"User: SAY {x}", f"Assistant: {x}")],
-    }
-    has = " and ".join(what for what, x in (("its own session", own), ("a record of what it missed", missed)) if x)
-    r.check(seen == wants and record.count(RECORD) == bool(missed), f"  with {has}, each message once", seen)
 
 
 def crash(r):

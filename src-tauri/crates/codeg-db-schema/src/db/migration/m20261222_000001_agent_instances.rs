@@ -73,8 +73,7 @@ const TABLES: &[&str] = &[
     )"#,
     // `from_store` / `to_store`: where each side's native session store is
     // (written by the move engine), so reading a segment never depends on
-    // the instance still existing. `planned_files`: JSON, every destination
-    // path with whether it existed before and what this move published.
+    // the instance still existing.
     r#"CREATE TABLE IF NOT EXISTS "conversation_instance_move" (
         "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
         "conversation_id" integer NOT NULL,
@@ -89,7 +88,6 @@ const TABLES: &[&str] = &[
         "reason" text NOT NULL,
         "actor" text NOT NULL,
         "status" text NOT NULL,
-        "planned_files" text NOT NULL DEFAULT '[]',
         "anchor_item" text NULL,
         "failure_code" text NULL,
         "window_id" text NULL,
@@ -415,8 +413,7 @@ mod tests {
         assert_eq!(
             count(
                 &conn,
-                "SELECT COUNT(*) FROM conversation_instance_move \
-                 WHERE status = 'pending' AND planned_files = '[]'",
+                "SELECT COUNT(*) FROM conversation_instance_move WHERE status = 'pending'",
             )
             .await,
             2

@@ -375,10 +375,10 @@ describe("MessageListView: a transcript with several agents", () => {
     expect(rowsWith("Edit message")).toEqual(["s2:u4"])
   })
 
-  it("keeps everything in reach when a move took the session along", () => {
+  it("keeps everything in reach when the session goes on elsewhere", () => {
     seed([
       ...turn("s0", 1),
-      move("m1", "claude_code", "claude_code@work", "transplant"),
+      move("m1", "claude_code", "claude_code@work", "resume_in_group"),
       ...turn("s0", 2),
       ...turn("s0", 3),
       ...turn("s0", 4),

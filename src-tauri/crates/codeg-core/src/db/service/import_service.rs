@@ -1913,7 +1913,6 @@ mod tests {
             reason: Set("manual".to_owned()),
             actor: Set("interactive".to_owned()),
             status: Set(conversation_instance_move::MoveStatus::Committed),
-            planned_files: Set("[]".to_owned()),
             created_at: Set(Utc::now()),
             ..Default::default()
         }
@@ -2278,7 +2277,6 @@ mod move_rule_tests {
             reason: Set("manual".to_owned()),
             actor: Set("interactive".to_owned()),
             status: Set(MoveStatus::Committed),
-            planned_files: Set("[]".to_owned()),
             anchor_item: Set(None),
             failure_code: Set(None),
             window_id: Set(None),
@@ -2325,7 +2323,6 @@ mod move_rule_tests {
             reason: Set("manual".to_owned()),
             actor: Set("interactive".to_owned()),
             status: Set(MoveStatus::Committed),
-            planned_files: Set("[]".to_owned()),
             created_at: Set(Utc::now()),
             ..Default::default()
         }

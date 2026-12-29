@@ -330,7 +330,7 @@ pub(super) struct Script {
     pub(super) switches: Vec<SwitchRequest>,
     /// How a switch carries a conversation over; the native session by default.
     pub(super) carried: Option<Carried>,
-    /// How the same source goes on with less; nothing lower by default.
+    /// How the same source starts over; by default it can't.
     pub(super) less: Option<Carried>,
     /// A switch never comes back.
     pub(super) hangs: bool,

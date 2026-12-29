@@ -1350,7 +1350,6 @@ mod tests {
         OpenSession {
             cwd: PathBuf::from("/work/repo"),
             segment: "s0".to_string(),
-            history: Vec::new(),
             mcp_servers,
             initial_options: vec![
                 InitialOption {

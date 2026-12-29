@@ -12,7 +12,7 @@
 //! - `<session>`: the Claude session the frame or record belongs to. Live: the
 //!   session the process runs, which every frame from the CLI carries as
 //!   `session_id` (the frames Codeg writes carry `""`). History: the record's
-//!   `sessionId`. Resume and Transplant keep it. A fork's file holds copies of
+//!   `sessionId`. A resume keeps it. A fork's file holds copies of
 //!   the parent's records with their `uuid`s unchanged and `sessionId`
 //!   rewritten to the fork's, so the session alone already keeps a fork's
 //!   copies apart from the originals. Subagent frames and records carry the

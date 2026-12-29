@@ -16092,7 +16092,6 @@
     "left": "{percent}% restantes",
     "carried": {
       "native": "Continua a mesma sessão",
-      "full": "Leva a conversa inteira",
       "recent": "Leva só o mais recente",
       "since_then": "Continua a sua sessão anterior, com o que aconteceu desde então"
     },

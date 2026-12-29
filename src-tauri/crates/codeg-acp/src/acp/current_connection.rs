@@ -409,7 +409,6 @@ pub(crate) mod testing {
             reason: Set("manual".into()),
             actor: Set("interactive".into()),
             status: Set(status),
-            planned_files: Set("[]".into()),
             created_at: Set(chrono::Utc::now()),
             ..Default::default()
         }

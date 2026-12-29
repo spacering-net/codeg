@@ -22,7 +22,6 @@ import { conversationOutcome } from "@/lib/conversation-outcome"
 import { subscribe } from "@/lib/platform"
 import {
   CONVERSATION_CHANGED_EVENT,
-  type AgentType,
   type BackgroundWork,
   type ConnectionStatus,
   type ConversationChange,
@@ -83,7 +82,6 @@ export interface ContinueCutOffOptions {
   conversationId: number | null
   /** Its row as the open conversation loaded it. */
   loadedRow: CutOffRow | null | undefined
-  agentType: AgentType
   /** The agent's session it goes on in. */
   sessionId: string | null | undefined
   /** This surface's own connection. */
@@ -101,14 +99,13 @@ export interface ContinueCutOffOptions {
 
 /**
  * The offer to go on, or `null` where there is none: no cut-off turn, a
- * conversation that runs, connects or is somebody else's, an agent that can't
- * go on in its session. Without a connection it connects first, and sends once
- * that is up; if it doesn't come up, the click is over.
+ * conversation that runs, connects or is somebody else's, or one without a
+ * session. Without a connection it connects first, and sends once that is up; if
+ * it doesn't come up, the click is over.
  */
 export function useContinueCutOff({
   conversationId,
   loadedRow,
-  agentType,
   sessionId,
   conn,
   ready,
@@ -138,8 +135,6 @@ export function useContinueCutOff({
     row !== null &&
     !held &&
     !conn.isViewer &&
-    // It always starts a new session.
-    agentType !== "cline" &&
     Boolean(sessionId)
   const down =
     conn.status === null ||

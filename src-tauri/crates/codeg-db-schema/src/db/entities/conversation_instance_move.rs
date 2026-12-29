@@ -47,8 +47,8 @@ pub struct Model {
     pub from_store: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub to_store: Option<String>,
-    /// `MoveMethod`'s wire form (`resume_in_group`, `transplant`,
-    /// `fresh_with_history`, `fresh_with_handoff`, `resume_with_handoff`).
+    /// `MoveMethod`'s wire form (`resume_in_group`, `fresh_with_handoff`,
+    /// `resume_with_handoff`).
     #[sea_orm(column_type = "Text")]
     pub method: String,
     /// `MoveReason`'s wire form (`manual`, `switched`, `answered`, …; what
@@ -59,11 +59,6 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub actor: String,
     pub status: MoveStatus,
-    /// JSON array: every destination path with whether it existed before,
-    /// and the identity and hash of what this move published there — what a
-    /// rollback may delete.
-    #[sea_orm(column_type = "Text")]
-    pub planned_files: String,
     /// The item the move happened after.
     #[sea_orm(column_type = "Text", nullable)]
     pub anchor_item: Option<String>,
@@ -81,7 +76,7 @@ pub struct Model {
     #[sea_orm(column_type = "Text", nullable)]
     pub to_model: Option<String>,
     /// How much of the conversation went along (`Carried`'s wire form:
-    /// `native`, `full`, `recent`, `since_then`). `None` on rows from before it was kept.
+    /// `native`, `recent`, `since_then`). `None` on rows from before it was kept.
     #[sea_orm(column_type = "Text", nullable)]
     pub carried: Option<String>,
     /// JSON `ConversationSelection`: the mode and options it was left with.

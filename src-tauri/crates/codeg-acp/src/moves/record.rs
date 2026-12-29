@@ -1,8 +1,5 @@
 //! The move rows (`conversation_instance_move`) and the commit transaction
-//! (§5B steps 1 and 5).
-
-use std::collections::HashSet;
-use std::path::PathBuf;
+//! (§5B steps 1 and 4).
 
 use chrono::{DateTime, Utc};
 use codeg_history::segments::{boundary_of, Boundary, SegmentStore};
@@ -17,8 +14,6 @@ use sea_orm::{
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use super::engine::moves_away;
-use super::files::PlannedFile;
 use super::MoveOpts;
 use crate::acp::account_moves::{drop_mode, MODEL_OPTION};
 use crate::db::begin_write;
@@ -94,8 +89,7 @@ fn picked_by(row: &MoveRow) -> Option<PickReason> {
 /// How much of the conversation goes along with `method`.
 pub(crate) fn carried_by(method: MoveMethod) -> Carried {
     match method {
-        MoveMethod::ResumeInGroup | MoveMethod::Transplant => Carried::Native,
-        MoveMethod::FreshWithHistory => Carried::Full,
+        MoveMethod::ResumeInGroup => Carried::Native,
         MoveMethod::FreshWithHandoff => Carried::Recent,
         MoveMethod::ResumeWithHandoff => Carried::SinceThen,
     }
@@ -104,12 +98,6 @@ pub(crate) fn carried_by(method: MoveMethod) -> Carried {
 /// The row's method when it opens a segment: it may wait for the next send.
 pub(super) fn fresh_method_of(row: &MoveRow) -> Option<MoveMethod> {
     method_of(row).filter(|method| method.opens_segment())
-}
-
-/// The files a row planned (an unreadable column reads as none: nothing of
-/// it may be deleted).
-pub(super) fn planned_of(row: &MoveRow) -> Vec<PlannedFile> {
-    serde_json::from_str(&row.planned_files).unwrap_or_default()
 }
 
 /// The message another agent is told first: its text, and the id it is sent
@@ -236,7 +224,6 @@ pub(super) async fn insert_pending(
         reason: Set(wire(&new.opts.reason)),
         actor: Set(wire(&new.opts.actor)),
         status: Set(MoveStatus::Pending),
-        planned_files: Set("[]".to_owned()),
         anchor_item: Set(new.anchor_item),
         failure_code: Set(new.opts.because.as_ref().map(wire)),
         window_id: Set(failure
@@ -335,33 +322,17 @@ pub(super) async fn session_shared(
     }))
 }
 
-/// Keep what the move plans or has published, before each step that
-/// changes the disk.
-pub(super) async fn set_planned_files(
-    conn: &DatabaseConnection,
-    id: i32,
-    planned: &[PlannedFile],
-) -> Result<(), DbError> {
-    let json = serde_json::to_string(planned).unwrap_or_else(|_| "[]".to_owned());
-    let mut row = find(conn, id).await?.into_active_model();
-    row.planned_files = Set(json);
-    row.update(conn).await?;
-    Ok(())
-}
-
-/// A row's method once a plan turned into another (a transplant whose
-/// destination differs starts fresh, an earlier session that doesn't open is
-/// replaced by a new one).
-pub(super) async fn set_method(
-    conn: &DatabaseConnection,
-    id: i32,
-    method: MoveMethod,
-) -> Result<(), DbError> {
-    let mut row = find(conn, id).await?.into_active_model();
+/// The session the row was to go on in doesn't open: a new one takes its place.
+pub(super) async fn start_over(conn: &DatabaseConnection, id: i32) -> Result<(), DbError> {
+    let method = MoveMethod::FreshWithHandoff;
+    let row = find(conn, id).await?;
+    let only_reopened = reason_of(&row) == Some(MoveReason::Reopened);
+    let mut row = row.into_active_model();
     row.method = Set(wire(&method));
     row.carried = Set(Some(wire(&carried_by(method))));
-    if method != MoveMethod::ResumeWithHandoff {
-        row.to_start = Set(None);
+    row.to_start = Set(None);
+    if only_reopened {
+        row.reason = Set(wire(&MoveReason::HistoryRefused));
     }
     row.update(conn).await?;
     Ok(())
@@ -516,7 +487,7 @@ pub(super) struct Commit<'a> {
     pub active_now: bool,
 }
 
-/// Step 5, one transaction: the conversation's instance and external id, why
+/// Step 4, one transaction: the conversation's instance and external id, why
 /// it is on that instance, the row, and the rows that carry the conversation's
 /// instance (its personal-agent segment, the chat senders currently on it).
 /// Work tasks and automation runs name the conversation, not an instance. A
@@ -677,8 +648,10 @@ pub(crate) async fn moved_away_last(
     conversation_id: i32,
 ) -> Result<bool, DbError> {
     let last = last_committed(conn, conversation_id).await?;
-    Ok(last
-        .is_some_and(|row| moves_away(&row.from_instance, &row.to_instance, reason_of(&row))))
+    Ok(last.is_some_and(|row| {
+        row.from_instance != row.to_instance
+            || reason_of(&row) == Some(MoveReason::SourceChanged)
+    }))
 }
 
 /// The conversation's committed moves, oldest first.
@@ -694,27 +667,47 @@ async fn committed(
         .await?)
 }
 
-/// The move by which the conversation last left a session with an agent of
-/// `kind`: that session, where it is and where it ended are its `from_*`.
-pub(super) async fn last_with(
+/// The moves by which the conversation left a session with an agent of `kind`, the
+/// latest first: that session, where it is and where it ended are their `from_*`.
+pub(super) async fn sessions_left(
     conn: &DatabaseConnection,
     conversation_id: i32,
     kind: AgentType,
-) -> Result<Option<MoveRow>, DbError> {
-    let rows = committed(conn, conversation_id).await?;
-    Ok(rows.into_iter().rev().find(|row| {
+) -> Result<Vec<MoveRow>, DbError> {
+    let mut rows = committed(conn, conversation_id).await?;
+    rows.retain(|row| {
         fresh_method_of(row).is_some() && kind_of(&row.from_instance) == Some(kind)
-    }))
+    });
+    rows.reverse();
+    Ok(rows)
 }
 
-/// Whether the session the conversation last had with the agent of `to` ran on
-/// another source of it.
+/// The move by which the conversation left the session that ended with the item
+/// `end`.
+pub(super) async fn left_at(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    end: &str,
+) -> Result<Option<MoveRow>, DbError> {
+    let rows = committed(conn, conversation_id).await?;
+    Ok(rows
+        .into_iter()
+        .rev()
+        .find(|row| row.from_end.as_deref() == Some(end)))
+}
+
+/// Whether the session `session_id`, which the conversation goes back to on `to`,
+/// was on another source when it was left.
 pub(crate) async fn was_on_another(
     conn: &DatabaseConnection,
     conversation_id: i32,
+    session_id: &str,
     to: &AgentInstanceId,
 ) -> Result<bool, DbError> {
-    let last = last_with(conn, conversation_id, to.kind()).await?;
+    let left = sessions_left(conn, conversation_id, to.kind()).await?;
+    let last = left
+        .iter()
+        .find(|row| row.from_external_id.as_deref() == Some(session_id));
     Ok(last.is_some_and(|row| row.from_instance != to.to_string()))
 }
 
@@ -765,18 +758,6 @@ pub(crate) async fn last_left(
     Ok(left.and_then(|row| row.from_model))
 }
 
-/// Every file the conversation's moves planned, whatever became of them.
-pub(super) async fn planned_in(
-    conn: &DatabaseConnection,
-    conversation_id: i32,
-) -> Result<Vec<PlannedFile>, DbError> {
-    let rows = conversation_instance_move::Entity::find()
-        .filter(conversation_instance_move::Column::ConversationId.eq(conversation_id))
-        .all(conn)
-        .await?;
-    Ok(rows.iter().flat_map(planned_of).collect())
-}
-
 /// The conversation's last move when that is `status`, as the
 /// `segment_boundary` history gives it once it is committed; none for one that
 /// only opened the session again.
@@ -793,28 +774,6 @@ pub(crate) async fn last_boundary(
     Ok(last
         .filter(|row| row.status == status && reason_of(row) != Some(MoveReason::Reopened))
         .and_then(|row| boundary_of(&row, &mut false)))
-}
-
-/// Every destination the other committed or pending rows name, as written:
-/// never deleted by a rollback (`files::Referenced` compares them by what
-/// they resolve to).
-pub(super) async fn referenced_paths(
-    conn: &DatabaseConnection,
-    except: i32,
-) -> Result<HashSet<PathBuf>, DbError> {
-    let rows = conversation_instance_move::Entity::find()
-        .filter(conversation_instance_move::Column::Id.ne(except))
-        .filter(
-            conversation_instance_move::Column::Status
-                .is_in([MoveStatus::Pending, MoveStatus::Committed]),
-        )
-        .all(conn)
-        .await?;
-    Ok(rows
-        .iter()
-        .flat_map(planned_of)
-        .map(|file| file.path)
-        .collect())
 }
 
 /// The session a fork made, and who goes on in it.
@@ -925,10 +884,13 @@ mod tests {
             Some(MoveReason::Switched)
         );
         assert_eq!(wire(&MoveActor::Unattended), "unattended");
-        assert_eq!(
-            from_wire::<MoveMethod>("transplant"),
-            Some(MoveMethod::Transplant)
-        );
+        // By rows from before every agent went by one rule.
+        for (then, now) in [
+            ("transplant", MoveMethod::ResumeInGroup),
+            ("fresh_with_history", MoveMethod::FreshWithHandoff),
+        ] {
+            assert_eq!(from_wire(then), Some(now));
+        }
         assert_eq!(from_wire::<MoveMethod>("teleport"), None);
     }
 

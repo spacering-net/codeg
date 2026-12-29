@@ -516,8 +516,6 @@ client_methods! {
     ThreadRead = "thread/read" (ThreadReadParams) -> ThreadReadResponse;
     ThreadTurnsList = "thread/turns/list" (ThreadTurnsListParams) -> ThreadTurnsListResponse;
     ThreadItemsList = "thread/items/list" (ThreadItemsListParams) -> ThreadItemsListResponse;
-    ThreadDelete = "thread/delete" (ThreadIdParams) -> Empty;
-    ThreadInjectItems = "thread/inject_items" (ThreadInjectItemsParams) -> Empty;
     ThreadSample = "thread/sample" (ThreadSampleParams) -> ThreadSampleResponse;
     ThreadCompactStart = "thread/compact/start" (ThreadIdParams) -> Empty;
     ThreadSettingsUpdate = "thread/settings/update" (ThreadSettingsUpdateParams) -> Empty;
@@ -1599,14 +1597,6 @@ impl ThreadIdParams {
     }
 }
 
-/// Responses items to put into a thread's history, as the model gets them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadInjectItemsParams {
-    pub thread_id: String,
-    pub items: Vec<Value>,
-}
-
 /// `Debug` hides `config` (it can carry provider credentials).
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1697,7 +1687,7 @@ pub type ThreadForkResponse = ThreadStartResponse;
 #[serde(rename_all = "camelCase")]
 pub struct ThreadResumeParams {
     pub thread_id: String,
-    /// The rollout to resume from (§5B transplant, §16.9 ancestors).
+    /// The rollout to resume from (§16.9 ancestors).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

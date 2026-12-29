@@ -63,7 +63,6 @@ const send = vi.fn()
 const READY: ContinueCutOffOptions = {
   conversationId: ROW.id,
   loadedRow: ROW,
-  agentType: "claude_code",
   sessionId: "s-1",
   conn: { status: "connected", isViewer: false },
   ready: true,
@@ -129,7 +128,6 @@ describe("going on with a turn that Codeg's closing cut off", () => {
     ["before the connection takes messages", { ready: false }],
     ["with queued messages about to go out", { held: true }],
     ["for a viewer", { conn: { status: "connected", isViewer: true } }],
-    ["for an agent that can't resume a session", { agentType: "cline" }],
     ["without a session to go on in", { sessionId: undefined }],
     ["in a draft", { conversationId: null, loadedRow: null }],
   ])("isn't offered %s", (_when, over) => {

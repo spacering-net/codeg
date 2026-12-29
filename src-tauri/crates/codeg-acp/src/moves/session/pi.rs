@@ -1,18 +1,13 @@
 //! Pi: one session file, `<session dir>/--<cwd>--/<timestamp>_<id>.jsonl`
-//! (or flat under a custom `sessionDir`). It is copied to the same place
-//! under B's session directory: `--session <another instance's file>` would
-//! append to A's file whatever `--session-dir` says (P6c), so a move across
-//! history groups always copies first. The driver checks
-//! `get_state.sessionFile` against the path it is given.
+//! (or flat under a custom `sessionDir`). The driver opens it by its path, and
+//! checks `get_state.sessionFile` against that.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use codeg_protocol::agent::MoveError;
-
-use super::{failed, normal, Collected};
-use crate::moves::files::{read_lines, PlannedCopy};
+use super::SessionFiles;
+use crate::moves::files::read_lines;
 use crate::moves::remember::{Remembered, Stamp};
 use crate::moves::store::NativeStore;
 
@@ -27,7 +22,7 @@ fn header_id(path: &Path) -> Option<String> {
 }
 
 fn read_header_id(path: &Path) -> Option<String> {
-    let lines = read_lines(path, Some(4)).ok()?;
+    let lines = read_lines(path, 4).ok()?;
     let line = lines.iter().find(|line| !line.trim().is_empty())?;
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
     (value.get("type").and_then(serde_json::Value::as_str) == Some("session"))
@@ -74,35 +69,11 @@ fn find_session(dir: &Path, id: &str) -> Option<PathBuf> {
     by_name
 }
 
-pub(super) fn collect(
-    source: &NativeStore,
-    target: &NativeStore,
-    session_id: &str,
-) -> Result<Collected, MoveError> {
-    let from = source.pi_session_dir()?;
-    let to = target.pi_session_dir()?;
-    let file = find_session(&from, session_id).ok_or_else(|| {
-        failed(format!(
-            "no Pi session {session_id} under {}",
-            from.display()
-        ))
-    })?;
-    let rel = file
-        .strip_prefix(&from)
-        .ok()
-        .and_then(normal)
-        .or_else(|| normal(Path::new(file.file_name()?)))
-        .ok_or_else(|| failed(format!("{} has no usable name", file.display())))?;
-    let dest = to.join(&rel);
-    Ok(Collected {
-        copies: vec![PlannedCopy {
-            source: file.clone(),
-            dest: dest.clone(),
-            rewritten: false,
-        }],
+pub(super) fn find(store: &NativeStore, session_id: &str) -> Option<SessionFiles> {
+    let file = find_session(&store.pi_session_dir().ok()?, session_id)?;
+    Some(SessionFiles {
         current: Some(file),
-        current_dest: Some(dest),
-        ..Collected::default()
+        ..SessionFiles::default()
     })
 }
 
@@ -117,45 +88,27 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
-    fn store(agent_dir: &Path) -> NativeStore {
-        let instance = "pi@test".parse().unwrap();
-        NativeStore::of_launch(&launch_of(&instance, &[(PI_AGENT_DIR, agent_dir)], &[])).unwrap()
-    }
-
     #[test]
-    fn the_session_file_goes_to_the_same_place_under_bs_session_dir() {
+    fn the_session_file_is_the_one_that_is_opened() {
         let root = tempfile::tempdir().unwrap();
-        let a = root.path().join("a");
-        let b = root.path().join("b");
+        let instance = "pi@test".parse().unwrap();
+        let launch = launch_of(&instance, &[(PI_AGENT_DIR, root.path())], &[]);
+        let store = NativeStore::of_launch(&launch).unwrap();
         let id = "0f3c1d2e-1111-4000-8000-000000000001";
-        let file = a.join(format!(
-            "sessions/--Users-demo-app--/2026-12-20T10-00-00-000Z_{id}.jsonl"
-        ));
-        write(
-            &file,
-            &format!(
+        assert_eq!(find(&store, id), None);
+        let dir = root.path().join("sessions/--Users-demo-app--");
+        let file = dir.join(format!("2026-12-20T10-00-00-000Z_{id}.jsonl"));
+        let header = |id: &str| {
+            let cwd = "/Users/demo/app";
+            format!(
                 "{}\n",
-                serde_json::json!({"type": "session", "version": 3, "id": id, "cwd": "/Users/demo/app"}),
-            ),
-        );
-        write(
-            &a.join("sessions/--Users-demo-app--/2026-12-20T09-00-00-000Z_other.jsonl"),
-            &format!("{}\n", serde_json::json!({"type": "session", "id": "other"})),
-        );
-        let collected = collect(&store(&a), &store(&b), id).unwrap();
-        let dest = b.join(format!(
-            "sessions/--Users-demo-app--/2026-12-20T10-00-00-000Z_{id}.jsonl"
-        ));
-        assert_eq!(
-            collected.copies,
-            vec![PlannedCopy {
-                source: file.clone(),
-                dest: dest.clone(),
-                rewritten: false,
-            }]
-        );
-        assert_eq!(collected.current, Some(file));
-        assert_eq!(collected.current_dest, Some(dest));
+                serde_json::json!({"type": "session", "version": 3, "id": id, "cwd": cwd})
+            )
+        };
+        write(&file, &header(id));
+        write(&dir.join("2026-12-20T09-00-00-000Z_other.jsonl"), &header("other"));
+        let found = find(&store, id).expect("it is there");
+        assert_eq!(found.current, Some(file));
     }
 
     #[test]

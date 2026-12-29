@@ -11,7 +11,6 @@
 //! - [`pool`]: one process per key, generations and drain, the `-c`
 //!   whitelist.
 //! - [`session`], [`turn`], [`items`]: threads, turns and items (task D2).
-//! - `history`: a conversation from elsewhere, as items to inject.
 //! - [`goal`]: the thread's goal, as the items history shows for it.
 //! - [`commands`]: the slash commands, which the app-server leaves to its
 //!   client (task G1).
@@ -82,11 +81,6 @@
 //! history has of the thread, a fork's inherited ones included: Codex keeps
 //! their turn ids.
 //!
-//! **A conversation from elsewhere** (`OpenSession::history`) is injected right
-//! before the thread's first message, not when it opens: Codex writes a thread
-//! to disk with its first item, so one that is never used leaves nothing. One
-//! that was given it and then didn't take the message is deleted by `close`.
-//!
 //! **Exit** ([`AgentDriver::exited`]). The app-server process ending by
 //! itself, or because it hangs (pooled: every session on it), settles the
 //! root's open turns and requests, delivers that, then reports the
@@ -100,7 +94,6 @@ pub mod auth;
 pub mod commands;
 mod ended;
 pub mod goal;
-mod history;
 pub mod items;
 pub mod limits;
 pub mod options;
@@ -127,7 +120,7 @@ use chrono::{TimeZone, Utc};
 use codeg_history::acp::agent_mentions::EndedCommand;
 use codeg_protocol::agent::{
     AgentEvent, CancelCause, ConfigOption, ContextUsage, DispatchOutcome, Failure, FailureClass,
-    GoalAction, InitialOptionOutcome, InitialOptionResult, Item, ItemId, ItemStatus, NoticeSeverity,
+    GoalAction, InitialOptionOutcome, InitialOptionResult, ItemId, ItemStatus, NoticeSeverity,
     OptionValue, Request, RequestAnswer, RequestId, ResolvedLaunch, RetryStatus, RewindSupport,
     SessionCapabilities, SessionPatch, SetterOutcome, SteerOutcome, StopReason, TurnId,
     UserMessageSource,
@@ -157,9 +150,9 @@ use self::types::{
     AgentMessageItem, CollabAgentTool, CollaborationModeList, ConfigOverrides, ConfigRead,
     ConfigReadParams, ConfigRequirementsRead, Empty, GetAccountRateLimitsResponse,
     McpServerStartupState, Model, ModelList, ModelListParams, PlanItem, RequestId as RpcId,
-    ServerNotification, ThreadCompactStart, ThreadDelete, ThreadFork, ThreadForkParams, ThreadGoal,
+    ServerNotification, ThreadCompactStart, ThreadFork, ThreadForkParams, ThreadGoal,
     ThreadGoalClear, ThreadGoalClearParams, ThreadGoalGet, ThreadGoalSet, ThreadGoalSetParams,
-    ThreadGoalStatus, ThreadIdParams, ThreadInjectItems, ThreadInjectItemsParams, ThreadItem,
+    ThreadGoalStatus, ThreadIdParams, ThreadItem,
     ThreadRead, ThreadReadParams, ThreadResume, ThreadResumeParams, ThreadRevert,
     ThreadRevertParams, ThreadSample, ThreadSetName, ThreadSetNameParams, ThreadSettingsUpdate,
     ThreadSettingsUpdateParams, ThreadStart, ThreadStartParams, ThreadStatus, ThreadTokenUsage,
@@ -377,10 +370,6 @@ struct State {
     /// A resume is in flight: renames wait for it.
     resuming: bool,
     deferred_name: Option<String>,
-    /// The conversation the thread goes on with, until it is given it.
-    history: Vec<Item>,
-    /// It was given one, and nothing was sent to it since.
-    unused: bool,
     /// Async questions opened, by native message id.
     asked: HashSet<String>,
     /// Turns being listed for their provisional message ids.
@@ -435,8 +424,6 @@ impl State {
         self.context_window = None;
         self.usage = None;
         self.plan = None;
-        self.history.clear();
-        self.unused = false;
         self.ended.clear();
         self.out.clear();
         self.went_on();
@@ -990,8 +977,6 @@ impl CodexDriver {
             plan: None,
             resuming: false,
             deferred_name: None,
-            history: Vec::new(),
-            unused: false,
             asked: HashSet::new(),
             listing: HashSet::new(),
             look_up: false,
@@ -1284,38 +1269,6 @@ impl Inner {
         let params = ThreadIdParams::new(thread);
         let unsubscribe = self.transport.call::<ThreadUnsubscribe>(&params);
         let _ = tokio::time::timeout(UNSUBSCRIBE_WAIT, unsubscribe).await;
-    }
-
-    /// Take back a thread that was given a conversation and then not used.
-    /// Bounded, and best effort: the move's row names it, so that it is never
-    /// listed as a conversation of its own.
-    async fn delete(&self, thread: &str) {
-        let params = ThreadIdParams::new(thread);
-        let delete = self.transport.call::<ThreadDelete>(&params);
-        let _ = tokio::time::timeout(UNSUBSCRIBE_WAIT, delete).await;
-    }
-
-    /// Give `thread` the conversation it goes on with, once. What is refused
-    /// isn't tried again: the thread may have a part of it.
-    async fn give_history(&self, thread: &str) -> Result<(), DriverError> {
-        let (items, images) = {
-            let mut state = self.state();
-            let items = std::mem::take(&mut state.history);
-            if items.is_empty() {
-                return Ok(());
-            }
-            state.unused = true;
-            (items, options::takes_images(&state.sources, &state.overrides))
-        };
-        for items in history::batches(&items, images) {
-            let params = ThreadInjectItemsParams {
-                thread_id: thread.to_owned(),
-                items,
-            };
-            self.call_ok(self.transport.call::<ThreadInjectItems>(&params))
-                .await?;
-        }
-        Ok(())
     }
 
     /// Follow a sub-agent thread the root announced.
@@ -3271,7 +3224,7 @@ impl AgentDriver for CodexDriver {
     async fn new_session(
         &self,
         fence: Fence,
-        mut open: OpenSession,
+        open: OpenSession,
     ) -> Result<SessionOpened, DriverError> {
         let inner = &self.inner;
         inner.check(fence)?;
@@ -3311,7 +3264,6 @@ impl AgentDriver for CodexDriver {
         {
             let mut state = inner.state();
             state.root = Some(thread_id.clone());
-            state.history = std::mem::take(&mut open.history);
         }
         inner.claim(&thread_id)?;
         inner.check_provider(started.model_provider.as_deref())?;
@@ -3369,14 +3321,7 @@ impl AgentDriver for CodexDriver {
         };
         inner.flush();
         if let Some(command) = commands::parse(&dispatch.input) {
-            if let Err(error) = inner.give_history(&opened.id).await {
-                return commands::refused(error);
-            }
-            let outcome = inner.run_command(&dispatch, &opened, command).await;
-            if matches!(outcome, DispatchOutcome::Accepted | DispatchOutcome::Handled) {
-                inner.state().unused = false;
-            }
-            return outcome;
+            return inner.run_command(&dispatch, &opened, command).await;
         }
         let thread = opened.id;
         let (params, model) = {
@@ -3414,13 +3359,8 @@ impl AgentDriver for CodexDriver {
             inner.end_dispatch(&dispatch.op_id);
             return DispatchOutcome::Rejected { failure };
         }
-        // The conversation it goes on with and a mode change that didn't reach
-        // Codex yet go first.
-        let ready = async {
-            inner.give_history(&thread).await?;
-            inner.send_settings(&thread).await
-        };
-        if let Err(error) = ready.await {
+        // A mode change that didn't reach Codex yet goes first.
+        if let Err(error) = inner.send_settings(&thread).await {
             inner.end_dispatch(&dispatch.op_id);
             return commands::refused(error);
         }
@@ -3452,7 +3392,6 @@ impl AgentDriver for CodexDriver {
                 return DispatchOutcome::Unknown;
             }
         };
-        inner.state().unused = false;
         inner.bind_turn(&dispatch.op_id, &thread, &native);
         // Wait (briefly) for the prompt's echo.
         let wait = tokio::time::sleep(turn::ECHO_WAIT);
@@ -3619,14 +3558,14 @@ impl AgentDriver for CodexDriver {
                 got: fence,
             });
         }
-        let (pending, root, unused) = {
+        let (pending, root) = {
             let mut state = inner.state();
             if state.closed {
                 return Ok(());
             }
             state.closing = true;
             let pending: Vec<OpenRequest> = state.requests.drain().map(|(_, open)| open).collect();
-            (pending, state.root.clone(), state.unused)
+            (pending, state.root.clone())
         };
         // Codex is told no; the broker withdraws them on Codeg's side.
         for open in &pending {
@@ -3651,9 +3590,6 @@ impl AgentDriver for CodexDriver {
         let mut held = false;
         if let (Some(root), false) = (root, reserved || inner.transport.is_closed()) {
             let mut closed = inner.root_closed.subscribe();
-            if unused {
-                inner.delete(&root).await;
-            }
             let params = ThreadIdParams::new(&root);
             let unsubscribe = inner.transport.call::<ThreadUnsubscribe>(&params);
             let answer = tokio::time::timeout(UNSUBSCRIBE_WAIT, unsubscribe).await;
@@ -3797,7 +3733,6 @@ impl Forking for CodexDriver {
         let inner = &self.inner;
         inner.check(fence)?;
         let parent = inner.root_thread()?;
-        inner.give_history(&parent.id).await?;
         let (last_turn_id, defaults) = {
             let state = inner.state();
             if state.turns.active().is_some() || !state.turns.dispatching.is_empty() {
@@ -3924,7 +3859,6 @@ impl Compacting for CodexDriver {
         let inner = &self.inner;
         inner.check(fence)?;
         let thread = inner.root_thread()?;
-        inner.give_history(&thread.id).await?;
         // The compaction runs with the session's current settings.
         let update = {
             let state = inner.state();
@@ -3938,7 +3872,6 @@ impl Compacting for CodexDriver {
         inner
             .call_ok(inner.transport.call::<ThreadCompactStart>(&params))
             .await?;
-        inner.state().unused = false;
         Ok(())
     }
 }

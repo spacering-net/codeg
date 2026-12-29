@@ -31,7 +31,6 @@ use crate::parsers::{
     codex_desktop_attachments, folder_name_from_path, title_from_user_text, truncate_str, AgentEnv,
     AgentParser, ParseError,
 };
-use crate::segments::segment_label;
 
 pub struct CodexParser {
     base_dir: PathBuf,
@@ -486,22 +485,6 @@ impl CodexParser {
             .into_iter()
             .map(|(_, line, foreign)| (line, foreign))
             .collect())
-    }
-
-    /// [`Self::rollout_lines_tagged`] of the rollout a conversation reads as
-    /// `segment`. A thread that opened a later one starts with what it was
-    /// given of the conversation (`thread/inject_items`), which the segments
-    /// before it show.
-    fn segment_lines(
-        &self,
-        path: &Path,
-        segment: &str,
-    ) -> Result<Vec<(String, bool)>, ParseError> {
-        let mut lines = self.rollout_lines_tagged(path)?;
-        if segment != segment_label(None) {
-            drop_given_history(&mut lines);
-        }
-        Ok(lines)
     }
 
     /// Every rollout file under the sessions root, in traversal order: each
@@ -1398,16 +1381,8 @@ impl AgentParser for CodexParser {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
-        self.get_segment(conversation_id, &segment_label(None))
-    }
-
-    fn get_segment(
-        &self,
-        conversation_id: &str,
-        segment: &str,
-    ) -> Result<ConversationDetail, ParseError> {
         let path = self.conversation_path(conversation_id)?;
-        let lines = self.segment_lines(&path, segment)?;
+        let lines = self.rollout_lines_tagged(&path)?;
         let rollout = self.parse_rollout_lines(lines, &path, conversation_id, false)?;
         let mut detail = self.conversation_detail(rollout, conversation_id);
         if let Some(title) = self.load_thread_name_index().get(conversation_id) {
@@ -1430,7 +1405,7 @@ impl AgentParser for CodexParser {
         segment: &str,
     ) -> Result<Vec<AgentEvent>, ParseError> {
         let path = self.conversation_path(conversation_id)?;
-        let lines = self.segment_lines(&path, segment)?;
+        let lines = self.rollout_lines_tagged(&path)?;
         let mut rollout = self.parse_rollout_lines(lines, &path, conversation_id, true)?;
         let lineage = std::mem::take(&mut rollout.source_threads);
         let events = rollout_events(rollout, conversation_id, segment);
@@ -1444,29 +1419,6 @@ impl AgentParser for CodexParser {
         };
         Ok(self.nest_subagents(events, &lineage, &mut children, 0))
     }
-}
-
-/// Drop the model's items from before the thread's first turn: only injected
-/// ones are there.
-fn drop_given_history(lines: &mut Vec<(String, bool)>) {
-    let mut started = false;
-    lines.retain(|(line, _)| {
-        if started {
-            return true;
-        }
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
-            return true;
-        };
-        match record.get("type").and_then(serde_json::Value::as_str) {
-            Some("response_item") => false,
-            Some("event_msg") => {
-                let event = record.pointer("/payload/type");
-                started = event.and_then(serde_json::Value::as_str) == Some("task_started");
-                true
-            }
-            _ => true,
-        }
-    });
 }
 
 /// How many generations of sub-agents a transcript nests. Each thread is read
@@ -24560,60 +24512,5 @@ mod events_tests {
             calls_of_turn_1(&events, &["exec-1", "exec-2", "exec-3"]),
             [call("exec-1", "one\n"), call("exec-2", "two\n"), call("exec-3", "three\n")]
         );
-    }
-
-    /// A thread a conversation goes on in was given what came before: the
-    /// segments before it show that. Read on its own (an import of a thread
-    /// Codeg doesn't know), it shows all it has.
-    #[test]
-    fn what_a_thread_was_given_is_the_earlier_segments_to_show() {
-        let said = |role: &str, kind: &str, text: &str| {
-            let content = json!([{ "type": kind, "text": text }]);
-            response(0, json!({"type": "message", "role": role, "content": content}))
-        };
-        let given = [
-            header(),
-            said("user", "input_text", "Earlier question"),
-            response(
-                0,
-                json!({"type": "function_call", "call_id": "call_codeg_1",
-                       "name": "exec_command", "arguments": "{\"cmd\":\"earlier-command\"}"}),
-            ),
-            response(
-                0,
-                json!({"type": "function_call_output", "call_id": "call_codeg_1",
-                       "output": "earlier output"}),
-            ),
-            said("assistant", "output_text", "Earlier answer"),
-        ];
-        let mut records = given.to_vec();
-        records.extend(opening().into_iter().skip(1));
-        records.push(said("user", "input_text", "go"));
-        records.extend(command(2, "call-now"));
-        records.push(event(3, json!({"type": "agent_message", "message": "Done."})));
-        records.push(event(4, json!({"type": "task_complete", "turn_id": "turn-1"})));
-
-        let (_temp, parser) = fixture(&records);
-        let shown = |segment: &str| {
-            let events = parser.read_events(FIXTURE, segment).expect("read events");
-            let detail = parser.get_segment(FIXTURE, segment).expect("detail");
-            [format!("{events:?}"), format!("{:?}", detail.turns)]
-        };
-        for shown in shown("s0") {
-            for text in ["Earlier question", "earlier-command", "Earlier answer", "Done."] {
-                assert!(shown.contains(text), "{text}: {shown}");
-            }
-        }
-        for shown in shown("s2") {
-            assert!(!shown.to_lowercase().contains("earlier"), "{shown}");
-            for text in ["go", "call-now", "Done."] {
-                assert!(shown.contains(text), "{text}: {shown}");
-            }
-        }
-
-        // Nothing was sent to it yet.
-        let (_temp, parser) = fixture(&given);
-        let events = parser.read_events(FIXTURE, "s2").expect("read events");
-        assert!(items(&events).is_empty(), "{events:?}");
     }
 }

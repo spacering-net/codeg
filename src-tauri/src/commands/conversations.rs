@@ -3847,7 +3847,6 @@ mod tests {
                 reason: Set("manual".into()),
                 actor: Set("interactive".into()),
                 status: Set(MoveStatus::Committed),
-                planned_files: Set("[]".into()),
                 created_at: Set(at(0)),
                 ..Default::default()
             }

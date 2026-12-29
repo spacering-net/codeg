@@ -136,7 +136,7 @@ async fn a_message_that_was_not_taken_goes_word_for_word() {
 async fn a_new_session_is_told_the_message() {
     let stage = Stage::new(&[ONE, TWO]).await;
     stage.when_out(WhenOut::SwitchInOrder).await;
-    stage.script().carried = Some(Carried::Full);
+    stage.script().carried = Some(Carried::Recent);
     let live = stage.open(ONE).await;
     live.plays([Play::Fails(limit(None))]);
     live.say("fix it");
@@ -325,7 +325,7 @@ async fn a_history_it_cannot_read_goes_on_with_less() {
         ..Failure::new(FailureClass::Request, "invalid_encrypted_content")
     };
     let stage = Stage::new(&[ONE, TWO]).await;
-    stage.script().less = Some(Carried::Full);
+    stage.script().less = Some(Carried::Recent);
     let live = stage.open(ONE).await;
     live.plays([Play::Fails(unreadable.clone())]);
     live.say("fix it");
@@ -340,7 +340,7 @@ async fn a_history_it_cannot_read_goes_on_with_less() {
     live.ends_with(&unreadable).await;
 
     // It did something already, which it might do again.
-    stage.script().less = Some(Carried::Full);
+    stage.script().less = Some(Carried::Recent);
     let live = stage.open(ONE).await;
     live.plays([Play::WorksThenFails(unreadable.clone())]);
     live.say("fix it");
@@ -1585,7 +1585,7 @@ async fn a_message_that_never_went_is_sent_after_a_restart() {
 #[tokio::test]
 async fn a_new_session_gets_the_message_once_after_a_restart() {
     let mut stage = Stage::new(&[ONE, TWO]).await;
-    stage.script().carried = Some(Carried::Full);
+    stage.script().carried = Some(Carried::Recent);
     let live = stage.open(ONE).await;
     live.plays([Play::Fails(limit(None))]);
     live.say("fix it");

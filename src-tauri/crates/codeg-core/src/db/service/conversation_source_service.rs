@@ -531,7 +531,6 @@ mod tests {
             reason: Set("manual".into()),
             actor: Set("interactive".into()),
             status: Set(status),
-            planned_files: Set("[]".into()),
             anchor_item: Set(None),
             failure_code: Set(None),
             window_id: Set(None),

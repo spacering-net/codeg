@@ -272,7 +272,7 @@ it("reads what was the matter with the source before, new ones as another", () =
     type: "segment_boundary",
     from_instance: "codex",
     to_instance: "codex@work",
-    method: "transplant",
+    method: "resume_in_group",
     reason: "switched",
   }
   expect(parseItem({ ...boundary, because: "eaten" })).toEqual({

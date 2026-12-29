@@ -28,8 +28,6 @@ import { useAgentSourceName } from "./use-agent-source-name"
 /** What went along, in the menu's words. */
 const CARRIED = {
   resume_in_group: "carried.native",
-  transplant: "carried.native",
-  fresh_with_history: "carried.full",
   fresh_with_handoff: "carried.recent",
   resume_with_handoff: "carried.since_then",
 } as const satisfies Record<MoveMethod, string>

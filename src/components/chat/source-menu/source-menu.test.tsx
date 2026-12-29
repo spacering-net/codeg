@@ -145,7 +145,7 @@ async function open(
   menu: ComposerSourceMenu,
   options: SwitchOption[] = [
     { instance: HOME.id, carried: "native", same_model: true },
-    { instance: ZHIPU.id, carried: "full", model: "glm-5" },
+    { instance: ZHIPU.id, carried: "recent", model: "glm-5" },
   ],
   around?: Around
 ) {
@@ -362,7 +362,7 @@ describe("the menu of a conversation", () => {
     expect(row("home")).toHaveTextContent("70% left")
     expect(row("home")).toHaveTextContent("Continues the same session")
     expect(row("zhipu")).toHaveTextContent(
-      "Takes the whole conversation along · with glm-5"
+      "Takes only the latest messages along · with glm-5"
     )
   })
 
@@ -414,7 +414,7 @@ describe("the menu of a conversation", () => {
     } as unknown as AgentOptionsSnapshot)
     const user = await open(OPEN, [
       { instance: HOME.id, carried: "native", same_model: true },
-      { instance: ZHIPU.id, carried: "full" },
+      { instance: ZHIPU.id, carried: "recent" },
     ])
     await user.click(row("zhipu"))
     await user.click(await screen.findByRole("option", { name: "GLM-5" }))
@@ -438,7 +438,7 @@ describe("the menu of a conversation", () => {
   it("has one back while it is open, once its service is", async () => {
     await serve([WORK, { ...HOME, out: "service_down" }, ZHIPU])
     const out = enMessages.Sources.status.service_down
-    const zhipu: SwitchOption = { instance: ZHIPU.id, carried: "full" }
+    const zhipu: SwitchOption = { instance: ZHIPU.id, carried: "recent" }
     await open(OPEN, [
       { instance: HOME.id, carried: "native", blocked: "service_down" },
       zhipu,
@@ -543,7 +543,7 @@ describe("the menu of a conversation", () => {
       )
       const user = await open(
         { ...OPEN, next: { instance: HOME.id }, nextGone },
-        [{ instance: ZHIPU.id, carried: "full", same_model: true }]
+        [{ instance: ZHIPU.id, carried: "recent", same_model: true }]
       )
       expect(row("home")).toHaveAttribute("aria-pressed", "true")
       expect(row("home")).toBeDisabled()

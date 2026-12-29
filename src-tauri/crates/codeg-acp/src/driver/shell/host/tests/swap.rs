@@ -53,7 +53,6 @@ pub(super) fn on_backup() -> SessionSwap {
             store: None,
         },
         segment: ORIGINAL_SEGMENT.to_string(),
-        history: Vec::new(),
         initial_options: vec![InitialOption {
             id: "model".to_string(),
             value: OptionValue::String("fast".to_string()),

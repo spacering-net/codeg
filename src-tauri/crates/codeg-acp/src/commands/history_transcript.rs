@@ -17,9 +17,9 @@
 //!    opened it (`MoveMethod::opens_segment`), then its events. A message the one
 //!    before ended on without an answer, and that the new one starts with
 //!    again, shows there only ([`moves::said_again`]). An inner boundary
-//!    (a native resume or a Transplant inside the segment) goes right after
-//!    the `turn.completed` of the turn holding the move's `anchor_item`. When
-//!    the segment doesn't hold the anchor (a move with no anchor, an item the
+//!    (a native resume inside the segment) goes right after the
+//!    `turn.completed` of the turn holding the move's `anchor_item`. When the
+//!    segment doesn't hold the anchor (a move with no anchor, an item the
 //!    parser keys differently, a turn that never completes), it goes after the
 //!    segment's last event.
 //! 2. A turn id an earlier segment already used (kinds whose turn ids are

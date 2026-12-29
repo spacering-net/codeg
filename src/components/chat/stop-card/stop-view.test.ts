@@ -19,7 +19,7 @@ const WORK = testSource("codex@work", "Work")
 const HOME: StopOffer = { instance: "codex@home", carried: "native" }
 const GLM: StopOffer = {
   instance: "codex@glm",
-  carried: "full",
+  carried: "recent",
   model: "glm-5.2",
 }
 

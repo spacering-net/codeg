@@ -1,8 +1,6 @@
 //! Moving a conversation to another instance, or into another session of its
 //! own: the plan, the facts it is computed from, and what comes of it.
 
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
 
 use super::failure::Failure;
@@ -13,19 +11,14 @@ use super::failure::Failure;
 #[serde(rename_all = "snake_case")]
 pub enum MoveMethod {
     /// Same history group: resume natively under the target.
+    #[serde(alias = "transplant")]
     ResumeInGroup,
-    /// Copy the native files into the target's store, then resume natively.
-    Transplant,
-    /// A new native session under the target that holds the whole
-    /// conversation: every message, tool call and result.
-    FreshWithHistory,
-    /// A new native session under the target that holds the latest of the
-    /// conversation: as text ahead of its first message, or, of a history too
-    /// long for the model, the part that fits.
+    /// A new native session under the target, told the latest of the
+    /// conversation as text ahead of its first message.
+    #[serde(alias = "fresh_with_history")]
     FreshWithHandoff,
-    /// An earlier native session of the target's agent, resumed, and told as
-    /// text ahead of its first message what the conversation did since it was
-    /// left.
+    /// A native session the conversation was in before, resumed, and told as text
+    /// ahead of its first message what the conversation did since it was left.
     ResumeWithHandoff,
 }
 
@@ -33,7 +26,7 @@ impl MoveMethod {
     /// The conversation goes on in a new native session. The others resume
     /// one it had.
     pub fn is_fresh(self) -> bool {
-        matches!(self, Self::FreshWithHistory | Self::FreshWithHandoff)
+        self == Self::FreshWithHandoff
     }
 
     /// It opens a new transcript segment, and waits for the conversation's
@@ -83,8 +76,6 @@ pub enum MoveActor {
 pub enum MovePlan {
     Refuse { reason: RefuseReason },
     ResumeInGroup,
-    Transplant,
-    FreshWithHistory { why: HandoffReason },
     FreshWithHandoff { why: HandoffReason },
     ResumeWithHandoff { why: HandoffReason },
     #[serde(other)]
@@ -102,7 +93,7 @@ pub enum RefuseReason {
     /// Only the user takes a conversation to another agent: no rule does, and
     /// a connection stays with its own.
     DifferentKind,
-    /// Neither the session's own files nor a saved transcript is left to go
+    /// The session can't go on there, and no saved transcript is left to go
     /// on from.
     NoHistory,
     #[serde(other)]
@@ -132,8 +123,8 @@ pub enum Ineligible {
     Other,
 }
 
-/// Why a plan starts a new session instead of resuming, or carries only the
-/// latest into it. Open: unknown reads as [`HandoffReason::Other`].
+/// Why a plan doesn't go on in the session the conversation is in. Open:
+/// unknown reads as [`HandoffReason::Other`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -143,13 +134,12 @@ pub enum HandoffReason {
     /// The session was compacted under another login, which alone can read
     /// the summary.
     Compacted,
-    /// The whole history doesn't fit the target's model.
-    TooLong,
-    /// A same-named destination file differs.
-    DestinationDiffers,
-    /// The target can't read this native history: an older CLI, another
-    /// folder for an agent whose files Codeg doesn't copy, files that are
-    /// gone, a `history_incompatible` failure.
+    /// The target keeps its sessions in another folder.
+    OtherFolder,
+    /// Another conversation has the session on the target.
+    SessionTaken,
+    /// The session can't be opened again: its files are gone, or the agent
+    /// never opens one twice.
     HistoryUnreadable,
     /// The target is another agent.
     OtherAgent,
@@ -157,8 +147,8 @@ pub enum HandoffReason {
     Other,
 }
 
-/// What a move's planning read (stat, file headers, provider, versions);
-/// re-checked under the conversation lock before executing.
+/// What a move's planning read (the session's files, the provider); re-checked
+/// under the conversation lock before executing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveFacts {
     /// Source and target share a history group (§5A).
@@ -170,27 +160,21 @@ pub struct MoveFacts {
     /// The session holds a compaction's summary (Codex: encrypted).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compacted: bool,
-    /// The CLI version that wrote the session, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_written_by: Option<String>,
-    /// The target's CLI version.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_version: Option<String>,
-    /// Every file a transplant would publish, and what is there now.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub destination_files: Vec<DestinationFile>,
     /// Another conversation on the target already holds the session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held_on_target: bool,
-    /// The session's own files aren't where the source keeps them.
+    /// There is no session to go on in: its own files aren't where the source
+    /// keeps them, or its agent never opens one again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub files_missing: bool,
-    /// No saved transcript of the conversation either.
+    pub session_gone: bool,
+    /// No saved transcript of the conversation either. Only looked at when the
+    /// session can't go on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_saved: bool,
-    /// The whole history doesn't fit the target's model.
+    /// One of the sessions the conversation left goes on on the target. Only
+    /// looked at when the session can't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub too_long: bool,
+    pub goes_back: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub target_ready: bool,
     /// The native session file changed since the driver last saw it (an
@@ -201,7 +185,8 @@ pub struct MoveFacts {
 
 /// Who a session was written with, seen from the target of a move. What a
 /// server encrypted into it (Codex's reasoning, a compaction's summary) is
-/// only read back by the account that got it.
+/// only read back by the account that got it. One of an agent that hands its
+/// sessions to anybody is always [`Issuer::Same`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Issuer {
@@ -213,25 +198,6 @@ pub enum Issuer {
     #[default]
     #[serde(other)]
     Other,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DestinationFile {
-    pub path: PathBuf,
-    pub state: DestinationState,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DestinationState {
-    Absent,
-    /// Exists and is byte-identical: reused, never overwritten.
-    Identical,
-    /// Exists and is where the source file was once: its bytes are the start
-    /// of the source's. Replaced by the whole file.
-    Earlier,
-    /// Exists and differs: a new session, never a replacement.
-    Different,
 }
 
 /// What a move did.

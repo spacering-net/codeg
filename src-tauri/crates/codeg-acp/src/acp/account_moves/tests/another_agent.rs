@@ -247,9 +247,8 @@ async fn a_message_goes_to_the_agent_picked_for_it() {
     let there = now_at(&rig, id).await;
     let next = rig.factory.driver(2).await;
     let got = prompted(&next).await;
-    // Codex too is told the conversation, though it could be given one as its own.
     is_behind_handoff(&got, MESSAGE);
-    assert_eq!(opened_afresh(&next), Some(("s1".to_owned(), Vec::new())));
+    assert_eq!(opened_afresh(&next).as_deref(), Some("s1"));
     rig.agrees(&there, id, &codex, THEIRS).await;
     assert_eq!(there.dividers(), [(rig.here(), codex.clone(), MoveReason::Manual)]);
     assert_eq!(rig.moved(id).await, [MoveStatus::Committed]);

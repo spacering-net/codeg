@@ -700,9 +700,6 @@ pub struct StopAnswered {
 pub enum Carried {
     /// The agent's own session, resumed.
     Native,
-    /// A new session holding every message and tool result, without the
-    /// thinking only the old source can read.
-    Full,
     /// A new session told the latest of it.
     Recent,
     /// The agent's own earlier session, told what happened since.
@@ -713,14 +710,13 @@ impl Carried {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Native => "native",
-            Self::Full => "full",
             Self::Recent => "recent",
             Self::SinceThen => "since_then",
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
-        [Self::Native, Self::Full, Self::Recent, Self::SinceThen]
+        [Self::Native, Self::Recent, Self::SinceThen]
             .into_iter()
             .find(|carried| carried.as_str() == raw)
     }
@@ -987,12 +983,7 @@ mod tests {
             assert_eq!(Billing::parse(billing.as_str()), Some(billing));
             assert_eq!(serde_json::to_value(billing).unwrap(), billing.as_str());
         }
-        for carried in [
-            Carried::Native,
-            Carried::Full,
-            Carried::Recent,
-            Carried::SinceThen,
-        ] {
+        for carried in [Carried::Native, Carried::Recent, Carried::SinceThen] {
             assert_eq!(Carried::parse(carried.as_str()), Some(carried));
             assert_eq!(serde_json::to_value(carried).unwrap(), carried.as_str());
         }

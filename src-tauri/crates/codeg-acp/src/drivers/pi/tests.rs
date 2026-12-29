@@ -343,7 +343,6 @@ fn open_session(cwd: &Path) -> OpenSession {
     OpenSession {
         cwd: cwd.to_path_buf(),
         segment: SEG.to_owned(),
-        history: Vec::new(),
         mcp_servers: Vec::new(),
         initial_options: Vec::new(),
         instructions: None,

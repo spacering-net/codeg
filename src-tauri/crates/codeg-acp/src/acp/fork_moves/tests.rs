@@ -128,7 +128,6 @@ impl Rig {
             reason: Set("manual".to_owned()),
             actor: Set("interactive".to_owned()),
             status: Set(MoveStatus::Committed),
-            planned_files: Set("[]".to_owned()),
             from_end: Set(m.from_end.map(str::to_owned)),
             to_start: Set(m.to_start.map(str::to_owned)),
             created_at: Set(Utc::now()),

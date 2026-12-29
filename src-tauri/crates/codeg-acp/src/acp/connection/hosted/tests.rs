@@ -1357,7 +1357,6 @@ async fn committed_move(
         reason: Set("switched".into()),
         actor: Set("interactive".into()),
         status: Set(MoveStatus::Committed),
-        planned_files: Set("[]".into()),
         to_start: Set(to_start.map(str::to_owned)),
         created_at: Set(Utc::now()),
         ..Default::default()
@@ -1757,7 +1756,6 @@ async fn the_segment_is_the_one_the_last_fresh_move_opened() {
             reason: Set("manual".into()),
             actor: Set("interactive".into()),
             status: Set(MoveStatus::Committed),
-            planned_files: Set("[]".into()),
             created_at: Set(Utc::now()),
             ..Default::default()
         }

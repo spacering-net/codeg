@@ -16092,7 +16092,6 @@
     "left": "剩 {percent}%",
     "carried": {
       "native": "接著原會話",
-      "full": "帶上完整對話",
       "recent": "只帶最近內容",
       "since_then": "接著它原來的會話，補上之後的內容"
     },

@@ -827,7 +827,7 @@ mod tests {
             format!(
                 "INSERT INTO conversation_instance_move (conversation_id, seq, from_instance, \
                  to_instance, method, reason, actor, status, created_at) VALUES \
-                 ({conversation}, 1, 'codex@gone', 'codex@work', 'transplant', 'manual', \
+                 ({conversation}, 1, 'codex@gone', 'codex@work', 'resume_in_group', 'manual', \
                  'interactive', 'committed', '2026-12-22T00:00:00Z')"
             ),
         )

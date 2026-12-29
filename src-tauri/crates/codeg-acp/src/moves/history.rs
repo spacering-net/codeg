@@ -1,5 +1,5 @@
-//! What a new native session is given of the conversation it goes on with:
-//! which items go along, and how they are made to fit its model.
+//! What a new native session is told of the conversation it goes on with: which
+//! items go along, and how much of them.
 //!
 //! The items are the transcript's, so what the user took back is gone, what a
 //! compaction replaced is there, and a fork has its ancestors. A tool call and
@@ -7,68 +7,31 @@
 
 use std::collections::{HashMap, HashSet};
 
-use codeg_protocol::agent::{
-    AgentInstanceId, Image, Item, ItemBody, ItemId, ItemStatus, UserBlock, UserMessageSource,
-};
+use codeg_protocol::agent::{Item, ItemBody, ItemId, ItemStatus, UserBlock};
 
-use super::handoff::{estimate_tokens, omitted, truncated, without_handoff, TOOL_OUTPUT_CHARS};
-use super::runtime::{MoveRuntime, OnModel};
+use super::handoff::{estimate_tokens, without_handoff};
 
 /// The context window of a model that doesn't say its own, in tokens.
 const DEFAULT_WINDOW: u64 = 128_000;
 
-/// How much of the window a whole history may take, in percent: the rest is
-/// for the system prompt, the tools and what comes next.
-const WHOLE_PERCENT: u64 = 70;
+/// How much of the window the first message and what goes ahead of it may take,
+/// in percent: the rest is for the system prompt, the tools and what comes next.
+const FIRST_PERCENT: u64 = 70;
 
-/// The most the latest of a conversation takes, in tokens, however large the
-/// window is.
-pub(super) const RECENT_MAX_TOKENS: usize = 60_000;
+/// The most a new session is told of the conversation, in tokens, however large
+/// the window is: it reads all of it anew, and most agents can look up the rest
+/// ([`super::handoff`]).
+pub(super) const TOLD_MAX_TOKENS: usize = 20_000;
 
-/// The same for another agent, which reads all of it anew: most can look up the
-/// rest ([`omitted`]).
-pub(super) const OTHER_AGENT_MAX_TOKENS: usize = 20_000;
-
-/// What an image costs, in tokens: about what the providers charge for one of
-/// the size they scale to.
-const IMAGE_TOKENS: usize = 1_500;
-
-/// How much a new session on a model can be given.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Room {
-    /// For the conversation as items.
-    pub whole: usize,
-    /// For its latest as text.
-    recent: usize,
-}
-
-impl Room {
-    /// On a model with a context window of `window` tokens, if that is known.
-    pub fn of(window: Option<u64>) -> Self {
-        let window = window.filter(|window| *window > 0).unwrap_or(DEFAULT_WINDOW);
-        let tokens = |tokens: u64| usize::try_from(tokens).unwrap_or(usize::MAX);
-        Self {
-            whole: tokens(window.saturating_mul(WHOLE_PERCENT) / 100),
-            recent: tokens(window / 4),
-        }
-    }
-
-    /// For its latest as text ahead of the message `first`: `most` tokens at the
-    /// highest. A long message takes nothing from it while both fit.
-    pub fn ahead_of(self, first: &str, most: usize) -> usize {
-        let beside = self.whole.saturating_sub(estimate_tokens(first));
-        self.recent.min(most).min(beside)
-    }
-
-    pub async fn under(
-        runtime: &dyn MoveRuntime,
-        conversation_id: i32,
-        target: &AgentInstanceId,
-        model: &OnModel,
-    ) -> Self {
-        let window = runtime.context_window(conversation_id, target, model).await;
-        Self::of(window)
-    }
+/// How many tokens of the conversation go ahead of the message `first`, on a
+/// model with a context window of `window` tokens, if that is known. A long
+/// message takes nothing from it while both fit.
+pub(super) fn room_ahead_of(first: &str, window: Option<u64>) -> usize {
+    let window = window.filter(|window| *window > 0).unwrap_or(DEFAULT_WINDOW);
+    let tokens = |tokens: u64| usize::try_from(tokens).unwrap_or(usize::MAX);
+    let both = tokens(window.saturating_mul(FIRST_PERCENT) / 100);
+    let beside = both.saturating_sub(estimate_tokens(first));
+    tokens(window / 4).min(TOLD_MAX_TOKENS).min(beside)
 }
 
 /// Whether the agent is done with `item`, so that what came of it can be told.
@@ -79,7 +42,7 @@ fn is_over(item: &Item) -> bool {
     )
 }
 
-/// What of the transcript `items` a new session is given: messages, plans,
+/// What of the transcript `items` a new session is told: messages, plans,
 /// lists, and tool calls that are over with what they returned. Never
 /// reasoning (only the account it was written for can read it), nor what is
 /// Codeg's own in the transcript.
@@ -231,106 +194,14 @@ fn message_text(item: &Item) -> &str {
         .unwrap_or("")
 }
 
-fn image_tokens(images: &[Image]) -> usize {
-    images.iter().filter(|image| image.data.is_some()).count() * IMAGE_TOKENS
-}
-
-/// A rough count of what `item` costs a model.
-fn item_tokens(item: &Item) -> usize {
-    // The frame every message or call has around it.
-    const FRAME: usize = 8;
-    let body = match &item.body {
-        ItemBody::UserMessage { content, .. } => content
-            .iter()
-            .map(|block| match block {
-                UserBlock::Text { text } => estimate_tokens(text),
-                UserBlock::Image { data, .. } if data.is_empty() => 1,
-                UserBlock::Image { .. } => IMAGE_TOKENS,
-            })
-            .sum(),
-        ItemBody::AssistantText { text } | ItemBody::Plan { text } => estimate_tokens(text),
-        ItemBody::ToolCall(call) => {
-            let input = call.input.as_ref().map(ToString::to_string);
-            estimate_tokens(&call.name)
-                + estimate_tokens(input.as_deref().unwrap_or_default())
-                + estimate_tokens(call.output.as_deref().unwrap_or_default())
-                + image_tokens(&call.images)
-        }
-        ItemBody::Todo { entries } => entries
-            .iter()
-            .map(|entry| estimate_tokens(&entry.content) + FRAME)
-            .sum(),
-        ItemBody::ImageGeneration { prompt, .. } => {
-            estimate_tokens(prompt.as_deref().unwrap_or_default())
-        }
-        _ => 0,
-    };
-    body + FRAME
-}
-
-/// A rough count of what `items` cost a model together.
-pub(super) fn tokens_of(items: &[Item]) -> usize {
-    items.iter().map(item_tokens).sum()
-}
-
-/// `items` made to fit `room` tokens, and whether anything had to go: first
-/// the oldest tool results are shortened, then the oldest items left out, with a
-/// note in their place ([`omitted`], which `look_up` is for).
-pub(super) fn fitted(mut items: Vec<Item>, room: usize, look_up: Option<i32>) -> (Vec<Item>, bool) {
-    let mut total = tokens_of(&items);
-    if total <= room {
-        return (items, false);
-    }
-    for item in &mut items {
-        if total <= room {
-            break;
-        }
-        let before = item_tokens(item);
-        let ItemBody::ToolCall(call) = &mut item.body else {
-            continue;
-        };
-        if let Some(output) = &mut call.output {
-            *output = truncated(output, TOOL_OUTPUT_CHARS);
-        }
-        call.images.clear();
-        total = total - before + item_tokens(item);
-    }
-    let note = Item {
-        id: ItemId::new("omitted"),
-        turn_id: None,
-        parent_id: None,
-        status: ItemStatus::Completed,
-        at: None,
-        body: ItemBody::UserMessage {
-            source: UserMessageSource::Unknown,
-            content: vec![UserBlock::Text {
-                text: omitted(look_up),
-            }],
-            op_id: None,
-        },
-    };
-    let mut left_out = 0;
-    if total > room {
-        total += item_tokens(&note);
-    }
-    for item in &items {
-        if total <= room {
-            break;
-        }
-        total -= item_tokens(item);
-        left_out += 1;
-    }
-    if left_out > 0 {
-        items.splice(..left_out, [note]);
-    }
-    (items, true)
-}
-
 #[cfg(test)]
 pub(super) mod tests {
-    use codeg_protocol::agent::{Failure, FailureClass, TodoEntry, TodoStatus, ToolCall};
+    use codeg_protocol::agent::{
+        Failure, FailureClass, TodoEntry, TodoStatus, ToolCall, UserMessageSource,
+    };
 
     use super::*;
+    use crate::moves::handoff::build_handoff;
 
     fn item(id: &str, body: ItemBody) -> Item {
         Item {
@@ -369,7 +240,7 @@ pub(super) mod tests {
     fn a_message_said_again_in_a_new_session_shows_where_it_was_answered() {
         let behind = |text: &str| {
             let given = [user("u0", "earlier"), assistant("a0", "answered")];
-            let handoff = crate::moves::build_handoff(&given, None, 16_000);
+            let handoff = build_handoff(&given, None, 16_000);
             user("s1:u1", &format!("{handoff}\n\n{text}"))
         };
         let notice = item(
@@ -408,13 +279,6 @@ pub(super) mod tests {
 
     fn ids(items: &[Item]) -> Vec<&str> {
         items.iter().map(|item| item.id.as_str()).collect()
-    }
-
-    fn output(item: &Item) -> &str {
-        match &item.body {
-            ItemBody::ToolCall(call) => call.output.as_deref().unwrap_or_default(),
-            _ => panic!("not a tool call"),
-        }
     }
 
     #[test]
@@ -468,7 +332,7 @@ pub(super) mod tests {
 
     #[test]
     fn an_earlier_handoff_isnt_carried_twice() {
-        let handoff = super::super::build_handoff(&[user("u0", "Fix the build")], None, 1_000);
+        let handoff = build_handoff(&[user("u0", "Fix the build")], None, 1_000);
         let sent = item(
             "u1",
             ItemBody::UserMessage {
@@ -485,10 +349,10 @@ pub(super) mod tests {
         let carried = carried(&[user("u0", "Fix the build"), sent], None);
         let texts: Vec<&str> = carried.iter().map(message_text).collect();
         assert_eq!(texts, ["Fix the build", "Go on"]);
-        assert_eq!(tokens_of(&carried), tokens_of(&[
-            user("u0", "Fix the build"),
-            user("u1", "Go on"),
-        ]));
+        let ItemBody::UserMessage { content, .. } = &carried[1].body else {
+            panic!("a message stays one");
+        };
+        assert_eq!(content.len(), 1, "nothing is left of the handoff");
     }
 
     #[test]
@@ -550,79 +414,22 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_window_gives_room_for_most_of_it_or_a_quarter() {
-        assert_eq!(
-            Room::of(Some(200_000)),
-            Room {
-                whole: 140_000,
-                recent: 50_000
-            }
-        );
-        assert_eq!(Room::of(None), Room::of(Some(128_000)));
-        assert_eq!(Room::of(Some(0)), Room::of(None));
+    fn a_new_session_is_told_a_quarter_of_its_window_and_no_more_than_the_most() {
+        let room = |window| room_ahead_of("go on", window);
+        assert_eq!(room(Some(1_000_000)), TOLD_MAX_TOKENS);
+        assert_eq!(room(Some(64_000)), 16_000);
+        assert_eq!(room(None), room(Some(128_000)));
+        assert_eq!(room(Some(0)), room(None));
     }
 
     #[test]
-    fn the_latest_takes_no_more_than_it_may_however_large_the_window_is() {
-        let large = Room::of(Some(1_000_000));
-        assert_eq!(large.ahead_of("go on", RECENT_MAX_TOKENS), 60_000);
-        assert_eq!(large.ahead_of("go on", OTHER_AGENT_MAX_TOKENS), 20_000);
-        let small = Room::of(Some(64_000));
-        assert_eq!(small.ahead_of("go on", OTHER_AGENT_MAX_TOKENS), 16_000);
+    fn a_long_message_takes_from_it_only_what_doesnt_fit_beside() {
+        let room = |message: &str| room_ahead_of(message, Some(64_000));
         // Of 25,000 and of 40,000 tokens; 44,800 are for both.
         let log = "x".repeat(100_000);
-        assert_eq!(small.ahead_of(&log, OTHER_AGENT_MAX_TOKENS), 16_000);
+        assert_eq!(room(&log), 16_000);
         let longer = "x".repeat(160_000);
-        assert_eq!(small.ahead_of(&longer, OTHER_AGENT_MAX_TOKENS), 4_800);
-        assert_eq!(small.ahead_of(&longer.repeat(2), OTHER_AGENT_MAX_TOKENS), 0);
-    }
-
-    #[test]
-    fn what_fits_stays_whole() {
-        let items = vec![user("u1", "hi"), tool("t1", &"x".repeat(9_000))];
-        let total = tokens_of(&items);
-        assert_eq!(fitted(items.clone(), total, None), (items, false));
-    }
-
-    #[test]
-    fn the_oldest_results_are_shortened_first() {
-        let long = "x".repeat(8_000);
-        let items = vec![
-            user("u1", "hi"),
-            tool("t1", &long),
-            tool("t2", &long),
-            assistant("a1", "ok"),
-        ];
-        let room = tokens_of(&items) - 1_000;
-        let (fitted, cut) = fitted(items, room, None);
-        assert!(cut);
-        assert_eq!(ids(&fitted), ["u1", "t1", "t2", "a1"]);
-        assert!(output(&fitted[1]).ends_with("[truncated]"));
-        assert_eq!(output(&fitted[2]), long);
-        assert!(tokens_of(&fitted) <= room);
-    }
-
-    #[test]
-    fn then_the_oldest_messages_go_and_a_note_says_so() {
-        let items: Vec<Item> = (0..100)
-            .flat_map(|n| {
-                [
-                    user(&format!("u{n}"), &"words ".repeat(100)),
-                    tool(&format!("t{n}"), &"x".repeat(8_000)),
-                ]
-            })
-            .collect();
-        let (fitted, cut) = fitted(items, 20_000, Some(12));
-        assert!(cut);
-        assert!(tokens_of(&fitted) <= 20_000);
-        assert!(tokens_of(&fitted) > 18_000, "no more goes than has to");
-        assert_eq!(message_text(&fitted[0]), omitted(Some(12)));
-        assert_eq!(fitted.last().unwrap().id.as_str(), "t99");
-        // Every call that is left has its result.
-        for item in &fitted[1..] {
-            if matches!(item.body, ItemBody::ToolCall(_)) {
-                assert!(output(item).starts_with("xxx"));
-            }
-        }
+        assert_eq!(room(&longer), 4_800);
+        assert_eq!(room(&longer.repeat(2)), 0);
     }
 }

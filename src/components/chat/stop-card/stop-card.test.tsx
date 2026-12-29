@@ -65,7 +65,7 @@ const AT_1430 = new Date(2026, 11, 26, 14, 30).toISOString()
 const TO_HOME: StopOffer = { instance: "codex@home", carried: "native" }
 const TO_GLM: StopOffer = {
   instance: "codex@glm",
-  carried: "full",
+  carried: "recent",
   model: "glm-5.2",
 }
 
@@ -521,7 +521,7 @@ describe("going on with another agent", () => {
   const TO_CLAUDE: ReadyAgent = {
     agent: "claude_code",
     instance: "claude_code",
-    carried: "full",
+    carried: "recent",
     model: "opus",
   }
   const onOpen = vi.fn<OtherAgents["onOpen"]>()
@@ -564,7 +564,9 @@ describe("going on with another agent", () => {
     expect(screen.getByText("Another agent")).toBeVisible()
     expect(rows()).toEqual(["source-option", "agent-option"])
     expect(row()).toHaveTextContent("Claude Code")
-    expect(row()).toHaveTextContent("Takes the whole conversation along · opus")
+    expect(row()).toHaveTextContent(
+      "Takes only the latest messages along · opus"
+    )
     fireEvent.click(row() as HTMLElement)
     expect(onPick).toHaveBeenCalledExactlyOnceWith(TO_CLAUDE)
     expect(onAnswer).not.toHaveBeenCalled()
@@ -611,7 +613,7 @@ describe("going on with another agent", () => {
       return text
     }
     expect(standsAs("signed_in")).toContain("Ready")
-    expect(standsAs("unknown")).toMatch(/Claude CodeTakes the whole/)
+    expect(standsAs("unknown")).toMatch(/Claude CodeTakes only/)
   })
 
   it("is not mentioned where no other agent is ready", () => {

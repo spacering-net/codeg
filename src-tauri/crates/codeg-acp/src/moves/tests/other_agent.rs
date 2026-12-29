@@ -10,7 +10,8 @@ use crate::db::error::DbError;
 use crate::db::service::{conversation_service, sent_prompt_service};
 use crate::db::service::token_usage_service::{self, UsageFact};
 use crate::models::ConversationSelection;
-use crate::moves::handoff::{estimate_tokens, handoff, Told};
+use crate::moves::handoff::{handoff, Told};
+use crate::moves::history::tests::tool;
 use crate::moves::store::row_lock_key;
 
 const CLAUDE: AgentType = AgentType::ClaudeCode;
@@ -46,9 +47,7 @@ fn went() -> Vec<Item> {
 /// A switch the user asked for, with the message to go on with.
 fn with_message(text: &str) -> MoveOpts {
     MoveOpts {
-        first_message: Some(vec![PromptInputBlock::Text {
-            text: text.to_owned(),
-        }]),
+        first_message: Some(says(text)),
         first_message_id: Some(MESSAGE.to_owned()),
         ..by_hand()
     }
@@ -309,7 +308,6 @@ async fn an_agent_is_told_no_more_than_it_may_be() {
         let conv = h.conversation(CLAUDE, Some(session)).await;
         let done = h.move_to(conv, &own(kind), with_message(&first)).await;
         assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, false));
-        assert!(h.given().is_empty(), "{kind}");
         let told = estimate_tokens(&h.sent().0);
         assert!((18_000..=20_000).contains(&told), "{kind}: {told}");
 
@@ -637,8 +635,8 @@ async fn an_agent_that_had_it_is_told_exactly_what_happened_since() {
     };
     assert_eq!(told, handoff(&went(), first, 16_000));
     for (on, another) in [(own(CLAUDE), false), (work(CLAUDE), true)] {
-        let was = was_on_another(&h.db.conn, conv, &on).await.unwrap();
-        assert_eq!(was, another, "{on}");
+        let was = was_on_another(&h.db.conn, conv, CLAUDE_ID, &on).await;
+        assert_eq!(was.unwrap(), another, "{on}");
     }
 
     let since = vec![
@@ -656,15 +654,7 @@ async fn an_agent_that_had_it_is_told_exactly_what_happened_since() {
         .unwrap();
     assert_eq!(done, outcome(MoveMethod::ResumeWithHandoff, false));
     assert_eq!(h.with(conv).await, claude(CLAUDE_ID));
-    assert!(h.runtime.calls().iter().any(|call| matches!(
-        call,
-        FakeMoveCall::ResumeUnder { plan, .. } if *plan == ResumePlan::Returned {
-            session_id: CLAUDE_ID.to_owned(),
-            store: None,
-            segment: "s2".to_owned(),
-            owner: None,
-        }
-    )));
+    assert_eq!(h.opened().last(), Some(&returned(CLAUDE_ID, "s2")));
     let (told, message) = h.sent();
     let by = [AgentType::Gemini];
     let then = Told {
@@ -719,32 +709,23 @@ async fn what_two_agents_did_since_is_told_in_one() {
     assert_eq!(h.with(conv).await, claude(CLAUDE_ID));
 }
 
+/// The same rule as between two sources of one agent: in its folder any source goes
+/// on with it.
 #[tokio::test]
-async fn an_earlier_session_goes_along_to_another_account_of_its_agent() {
-    let h = Harness::new().await;
-    let conv = left(&h, CLAUDE).await;
-    let there = h.dir("claude-work");
+async fn an_earlier_session_is_gone_back_to_on_any_source_in_its_folder() {
     let to = work(CLAUDE);
-    h.instance(&to, CLAUDE_CONFIG_DIR, &there);
-    let copy = claude_file(&there, CLAUDE_ID);
-
-    // The message doesn't arrive: nothing is left there.
-    h.runtime.set(|state| {
-        state.dispatch = DispatchOutcome::Rejected {
-            failure: Failure::new(FailureClass::UsageLimit, "limit"),
-        };
-    });
-    h.move_to(conv, &to, with_message("and?")).await.unwrap_err();
-    assert_eq!(h.last_move(conv).await.1, MoveStatus::RolledBack);
-    assert!(!copy.exists());
-
-    h.runtime
-        .set(|state| state.dispatch = DispatchOutcome::Accepted);
-    let done = h.move_to(conv, &to, with_message("and?")).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::ResumeWithHandoff, false));
-    same(&copy, &claude_file(&h.dir("claude_code"), CLAUDE_ID));
-    assert_eq!(h.with(conv).await, claude(CLAUDE_ID));
-    assert_eq!(h.conv(conv).await.agent_instance, Some(to.to_string()));
+    for (folder, method, session) in [
+        ("claude_code", MoveMethod::ResumeWithHandoff, CLAUDE_ID),
+        ("claude-work", MoveMethod::FreshWithHandoff, "fresh-session"),
+    ] {
+        let h = Harness::new().await;
+        let conv = left(&h, CLAUDE).await;
+        h.instance(&to, CLAUDE_CONFIG_DIR, &h.dir(folder));
+        let done = h.move_to(conv, &to, with_message("and?")).await;
+        assert_eq!(done.unwrap(), outcome(method, false), "{folder}");
+        assert_eq!(h.with(conv).await, claude(session));
+        assert_eq!(h.conv(conv).await.agent_instance, Some(to.to_string()));
+    }
 }
 
 #[tokio::test]
@@ -753,10 +734,9 @@ async fn an_earlier_session_that_doesnt_open_gives_way_to_a_new_one_told_everyth
     for kind in [CLAUDE, AgentType::Codex] {
         let h = Harness::new().await;
         let conv = left(&h, kind).await;
-        h.runtime.set(|state| state.return_error = Some(failed()));
+        h.runtime.set(|state| state.reopen_error = Some(failed()));
         let done = h.move_to(conv, &own(kind), with_message("and?")).await;
         assert_eq!(done.unwrap(), outcome(method, false), "{kind}");
-        assert!(h.given().is_empty(), "{kind}");
         assert!(h.sent().0.contains("Assistant: General Kenobi"), "{kind}");
         let row = h.rows(conv).await.remove(1);
         assert_eq!((row.method.as_str(), row.to_start), ("fresh_with_handoff", None));
@@ -767,7 +747,7 @@ async fn an_earlier_session_that_doesnt_open_gives_way_to_a_new_one_told_everyth
     // What it can't be opened with isn't the session's fault.
     let h = Harness::new().await;
     let conv = left(&h, CLAUDE).await;
-    h.runtime.set(|state| state.return_error = Some(unclear()));
+    h.runtime.set(|state| state.reopen_error = Some(unclear()));
     let done = h.move_to(conv, &own(CLAUDE), with_message("and?")).await;
     assert_eq!(done, Err(unclear()));
     assert_eq!(h.last_move(conv).await.1, MoveStatus::RolledBack);
@@ -1108,10 +1088,11 @@ async fn while_nobody_knows_whether_the_message_arrived_nothing_goes_on() {
             let again = h.move_to(conv, target, with_message("go on")).await;
             assert_eq!(again, Err(unclear()));
         }
-        let next = commit_pending_handoff_on_send(conn, &h.runtime, conv, "hello?").await;
+        let next = says("hello?");
+        let next = commit_pending_handoff_on_send(conn, &h.runtime, conv, &next).await;
         assert_eq!(next, Err(unclear()));
-        let less = one_level_down(conn, &h.runtime, conv, refused()).await;
-        assert_eq!(less, Err(unclear()));
+        let over = start_over(conn, &h.runtime, conv, refused()).await;
+        assert_eq!(over, Err(unclear()));
         drop_waiting_handoff(conn, &h.runtime, conv).await.unwrap();
         assert_eq!(h.last_move(conv).await.1, MoveStatus::Pending);
         assert_eq!(h.runtime.calls(), calls);

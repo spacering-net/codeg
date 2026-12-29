@@ -77,10 +77,9 @@ use crate::driver::turn::{SessionEnd, TurnController};
 use crate::driver::{Dispatch, TurnRef};
 use crate::models::agent::AgentType;
 use crate::moves::{
-    self, GoOnTurn, HandoffSend, InstanceView, LiveState, MoveRuntime, OnModel, Released,
-    ResumePlan, Resumed,
+    self, GoOnTurn, HandoffSend, InstanceView, LiveState, MoveRuntime, NotOpened, OnModel,
+    Released, ResumePlan, Resumed,
 };
-use crate::readiness::ReadinessService;
 use crate::sources::announce_conversation_source;
 use crate::sources::model_match::{matching_choice, ModelInUse};
 use crate::sources::picker::{self, Standing};
@@ -140,8 +139,8 @@ pub(crate) trait Accounts: Send + Sync {
     /// turned off or deleted.
     async fn describe(&self, instance: &AgentInstanceId) -> Result<ResolvedLaunch, String>;
 
-    /// Whether it could start a session now, and its CLI's version when known.
-    fn readiness(&self, instance: &AgentInstanceId) -> (Standing, Option<String>);
+    /// Whether it could start a session now.
+    fn readiness(&self, instance: &AgentInstanceId) -> Standing;
 
     /// Where it leads now, when that can be told.
     async fn route(&self, instance: &AgentInstanceId) -> Option<LastRoute>;
@@ -160,7 +159,6 @@ pub(crate) trait Accounts: Send + Sync {
 struct RealAccounts {
     db: AppDatabase,
     data_dir: PathBuf,
-    readiness: Arc<ReadinessService>,
     manager: ConnectionManager,
 }
 
@@ -183,9 +181,8 @@ impl Accounts for RealAccounts {
             .map_err(|error| error.to_string())
     }
 
-    fn readiness(&self, instance: &AgentInstanceId) -> (Standing, Option<String>) {
-        let known = self.readiness.snapshot(instance);
-        (picker::standing_of(instance), known.and_then(|snapshot| snapshot.version))
+    fn readiness(&self, instance: &AgentInstanceId) -> Standing {
+        picker::standing_of(instance)
     }
 
     async fn route(&self, instance: &AgentInstanceId) -> Option<LastRoute> {
@@ -308,12 +305,10 @@ pub fn install(
     db: &DatabaseConnection,
     data_dir: PathBuf,
     emitter: EventEmitter,
-    readiness: Arc<ReadinessService>,
 ) {
     let accounts = Arc::new(RealAccounts {
         db: AppDatabase { conn: db.clone() },
         data_dir: data_dir.clone(),
-        readiness,
         manager: manager.clone_ref(),
     });
     AccountMoves::new(manager, db, data_dir, emitter, accounts);
@@ -545,7 +540,6 @@ impl AccountMoves {
                 Opening {
                     session,
                     segment,
-                    history: Vec::new(),
                     options,
                     boundary: None,
                     route,
@@ -714,14 +708,10 @@ impl AccountMoves {
     /// it: send it behind the handoff, which commits the move. Called by the
     /// send gate, which kept the message ([`SessionHost::keep_first`]).
     pub(crate) async fn send_first(&self, host: &Arc<SessionHost>, conversation_id: i32) {
-        // A message with no text (only an image) is confirmed by the end of
-        // the handoff before it.
-        let text = host
-            .first_text()
-            .unwrap_or_else(|| moves::HANDOFF_FOOTER.to_owned());
+        let first = host.first_message().unwrap_or_default();
         let to = host.launch().instance;
         let sent =
-            moves::commit_pending_handoff_on_send(&self.db.conn, self, conversation_id, &text)
+            moves::commit_pending_handoff_on_send(&self.db.conn, self, conversation_id, &first)
                 .await;
         if matches!(&sent, Ok(HandoffSend::Committed(outcome)) if !outcome.pending) {
             self.note_route(conversation_id, host).await;
@@ -796,7 +786,6 @@ impl AccountMoves {
         let opening = Opening {
             session: SessionTarget::New,
             segment: host.segment(),
-            history: Vec::new(),
             options: host.options_for(model.as_deref()),
             boundary: None,
             route,
@@ -815,7 +804,7 @@ impl AccountMoves {
         }
         self.now_on(live, host).await;
         host.finish_move();
-        opened.map(drop)
+        opened.map(drop).map_err(|not_opened| not_opened.error)
     }
 
     /// Nobody has the conversation open, and it goes on in a new session on
@@ -1029,17 +1018,21 @@ async fn open_on_model(
     launch: ResolvedLaunch,
     opening: Opening,
     only: Option<&str>,
-) -> Result<String, MoveError> {
+) -> Result<String, NotOpened> {
     let instance = launch.instance.clone();
     let id = host.model_option_id();
-    let opened = host.open_under(launch, opening).await?;
+    let session = true;
+    let opened = host
+        .open_under(launch, opening)
+        .await
+        .map_err(|error| NotOpened { error, session })?;
     let confirmed = opened
         .initial_options
         .iter()
         .any(|option| option.id == id && option.outcome == InitialOptionOutcome::Confirmed);
     if let Some(model) = only.filter(|_| !confirmed) {
         host.release(SessionEnd::Continued).await?;
-        return Err(failed(format!("{instance} didn't start on {model}")));
+        return Err(failed(format!("{instance} didn't start on {model}")).into());
     }
     Ok(opened.session_id)
 }
@@ -1095,15 +1088,13 @@ fn with_model(
 impl MoveRuntime for AccountMoves {
     async fn instance_view(&self, instance: &AgentInstanceId) -> Result<InstanceView, MoveError> {
         let launch = self.accounts.describe(instance).await.map_err(failed)?;
-        let (state, cli_version) = self.accounts.readiness(instance);
         let of = launch.clone();
         let provider = tokio::task::spawn_blocking(move || session_provider(&of))
             .await
             .map_err(failed)?;
         Ok(InstanceView {
             launch,
-            ready: state == Standing::Ready,
-            cli_version,
+            ready: self.accounts.readiness(instance) == Standing::Ready,
             provider,
             route: self.route(instance).await,
         })
@@ -1242,7 +1233,7 @@ impl MoveRuntime for AccountMoves {
         plan: ResumePlan,
         model: &OnModel,
         start: &SwitchStart,
-    ) -> Result<Resumed, MoveError> {
+    ) -> Result<Resumed, NotOpened> {
         let hosting = self.hosting(conversation_id).await;
         let another = self
             .host_for_another(conversation_id, hosting.as_ref(), target, model, start)
@@ -1275,22 +1266,22 @@ impl MoveRuntime for AccountMoves {
         };
         let route = self.route(target).await;
         let from_elsewhere = match &plan {
-            // Another agent had the conversation since.
-            ResumePlan::Returned { .. } => {
-                moves::was_on_another(&self.db.conn, conversation_id, target)
+            ResumePlan::Returned { session_id, .. } => {
+                moves::was_on_another(&self.db.conn, conversation_id, session_id, target)
                     .await
                     .map_err(failed)?
             }
             _ => host.leaves_for(target, route.as_ref()),
         };
-        let (session, segment, history, boundary) = match plan {
+        let goes_on = matches!(plan, ResumePlan::Existing { .. });
+        let (session, segment, boundary) = match plan {
             ResumePlan::Existing { session_id, store } => {
                 let segment = match host.previous_session() {
                     Some((segment, _)) => segment,
                     None => host.segment(),
                 };
                 let session = SessionTarget::Resume { session_id, store };
-                (session, segment, Vec::new(), None)
+                (session, segment, None)
             }
             ResumePlan::Returned {
                 session_id,
@@ -1303,19 +1294,16 @@ impl MoveRuntime for AccountMoves {
                     .await
                     .map_err(failed)?;
                 let session = SessionTarget::Resume { session_id, store };
-                (session, segment, Vec::new(), boundary)
+                (session, segment, boundary)
             }
-            ResumePlan::NewSession {
-                segment, history, ..
-            } => {
+            ResumePlan::NewSession { segment, .. } => {
                 let pending = MoveStatus::Pending;
                 let boundary = moves::last_boundary(&self.db.conn, conversation_id, pending)
                     .await
                     .map_err(failed)?;
-                (SessionTarget::New, segment, history, boundary)
+                (SessionTarget::New, segment, boundary)
             }
         };
-        let fresh = session == SessionTarget::New;
         let resumed = match &session {
             SessionTarget::Resume { session_id, .. } => Some(session_id.as_str()),
             _ => None,
@@ -1328,7 +1316,6 @@ impl MoveRuntime for AccountMoves {
         let opening = Opening {
             session,
             segment,
-            history,
             options,
             boundary,
             route,
@@ -1338,8 +1325,15 @@ impl MoveRuntime for AccountMoves {
             OnModel::Only(value) => Some(value.as_str()),
             _ => None,
         };
-        let session_id = open_on_model(&host, launch, opening, only).await?;
-        if fresh {
+        let session_id = match open_on_model(&host, launch, opening, only).await {
+            Ok(session_id) => session_id,
+            Err(mut not_opened) => {
+                // Who closed the conversation meanwhile wants no other opened.
+                not_opened.session &= self.hosting(conversation_id).await.is_some();
+                return Err(not_opened);
+            }
+        };
+        if !goes_on {
             host.note_opened(&session_id);
         }
         if host.arrives() {
@@ -1393,36 +1387,11 @@ impl MoveRuntime for AccountMoves {
             }
         }
         if refused_history(turns, &turn) {
-            // The session took the message, and then what it was given of the
-            // conversation was refused. It goes on from here with less, not
-            // from the source it left.
+            // The session took the message, and then what it holds from before was
+            // refused. It starts over from here, not from the source it left.
             return DispatchOutcome::Accepted;
         }
         known
-    }
-
-    async fn confirm_in_store(
-        &self,
-        target: &AgentInstanceId,
-        session_id: &str,
-        first_message: &str,
-    ) -> bool {
-        let kind = target.kind();
-        if !is_native(kind) {
-            // Codeg can't read where an ACP agent keeps its sessions. This one
-            // answered the message, or its delivery wouldn't be known.
-            return true;
-        }
-        let view = self.instance_view(target).await;
-        let Ok(store) = view.and_then(|view| view.store()) else {
-            return false;
-        };
-        let (session_id, message) = (session_id.to_owned(), first_message.to_owned());
-        tokio::task::spawn_blocking(move || {
-            moves::files::store_holds_message(kind, &store.segment, &session_id, &message)
-        })
-        .await
-        .unwrap_or(false)
     }
 
     async fn restore_queue(&self, conversation_id: i32) {
@@ -1586,8 +1555,8 @@ fn is_running(turns: &TurnController, turn: &TurnRef) -> bool {
         .is_some_and(|open| open.turn == *turn && open.deferred.is_none())
 }
 
-/// `turn` ended because the agent couldn't read what its session was given of
-/// the conversation, and is held to go on with less.
+/// `turn` ended because the agent couldn't read what its session holds from
+/// before, and is held to go on in a new one.
 fn refused_history(turns: &TurnController, turn: &TurnRef) -> bool {
     turns
         .status()

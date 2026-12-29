@@ -20,12 +20,13 @@ use sea_orm::{
     QueryOrder, Set,
 };
 
-use super::files::{self, Copied, PlannedFile};
-use super::history::tests::{assistant, tool, user};
+use super::handoff::estimate_tokens;
+use super::history::tests::{assistant, user};
 use super::record::{self, MoveRow, NewMove};
 use super::store::tests::launch_of;
 use super::store::{CLAUDE_CONFIG_DIR, CODEX_HOME, PI_AGENT_DIR, PI_SESSION_DIR};
 use super::*;
+use crate::agents::catalog;
 use crate::db::entities::conversation;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::service::conversation_source_service::{self, NextSource};
@@ -37,15 +38,10 @@ use crate::driver::shell::NativeFileCheck;
 use crate::driver::TurnRef;
 use crate::models::agent::AgentType;
 
-const GEMINI_HOME: &str = "GEMINI_CLI_HOME";
 const CLAUDE_ID: &str = "5d0f4c1e-0000-4000-8000-000000000001";
 const BUCKET: &str = "-Users-demo-app";
 const PI_ID: &str = "0f3c1d2e-2222-4000-8000-000000000001";
 const ROOT: &str = "019a0000-0000-7000-8000-0000000000c0";
-const PARENT: &str = "019a0000-0000-7000-8000-0000000000c1";
-const THREAD: &str = "019a0000-0000-7000-8000-0000000000c2";
-const SIBLING: &str = "019a0000-0000-7000-8000-0000000000c3";
-const SEGMENT: &str = "019a0000-0000-7000-8000-0000000000f1";
 const DAY: &str = "sessions/2026/12/20";
 /// The conversation's latest turn.
 const HELD: &str = "held";
@@ -70,21 +66,22 @@ fn launch(
     launch_of(instance, &home, &[])
 }
 
-/// `instance`'s native store with `var` at `dir`.
-fn native(instance: &AgentInstanceId, var: &str, dir: &Path) -> NativeStore {
-    NativeStore::of_launch(&launch(instance, var, dir)).unwrap()
+/// What a move row records for `instance`'s store with `var` at `dir`.
+fn store_of(instance: &AgentInstanceId, var: &str, dir: &Path) -> SegmentStore {
+    NativeStore::of_launch(&launch(instance, var, dir)).unwrap().segment
 }
 
-/// What a move row records for that store.
-fn store_of(instance: &AgentInstanceId, var: &str, dir: &Path) -> SegmentStore {
-    native(instance, var, dir).segment
+/// The variable that names `kind`'s folder; for a kind that has none, one that
+/// says nothing.
+fn home_var(kind: AgentType) -> &'static str {
+    let record = catalog::record(kind).unwrap();
+    record.instance_home_var().unwrap_or("NO_HOME")
 }
 
 fn view(instance: &AgentInstanceId, var: &str, dir: &Path) -> InstanceView {
     InstanceView {
         launch: launch(instance, var, dir),
         ready: true,
-        cli_version: None,
         provider: None,
         route: None,
     }
@@ -107,14 +104,11 @@ fn append(path: &Path, text: &str) {
     fs::write(path, now).unwrap();
 }
 
-fn same(a: &Path, b: &Path) {
-    assert_eq!(
-        fs::read_to_string(a).unwrap(),
-        fs::read_to_string(b).unwrap(),
-        "{} and {}",
-        a.display(),
-        b.display()
-    );
+/// A message of the user's.
+fn says(text: &str) -> Vec<PromptInputBlock> {
+    vec![PromptInputBlock::Text {
+        text: text.to_owned(),
+    }]
 }
 
 /// A move between turns that the user asked for.
@@ -129,16 +123,12 @@ fn by_the_rules(first_message: Option<&str>) -> MoveOpts {
         actor: MoveActor::Unattended,
         expected_turn: Some(turn(HELD)),
         because: Some(OutReason::UsageLimit),
-        first_message: first_message.map(|text| {
-            vec![PromptInputBlock::Text {
-                text: text.to_owned(),
-            }]
-        }),
+        first_message: first_message.map(says),
         ..MoveOpts::new(MoveReason::Switched)
     }
 }
 
-/// What starts over because the source couldn't read what it was given.
+/// What starts over because the source couldn't read what the session holds.
 fn refused() -> MoveOpts {
     MoveOpts::new(MoveReason::HistoryRefused)
 }
@@ -287,22 +277,17 @@ impl Harness {
     }
 
     async fn send(&self, id: i32, message: &str) -> HandoffSend {
-        commit_pending_handoff_on_send(&self.db.conn, &self.runtime, id, message)
+        commit_pending_handoff_on_send(&self.db.conn, &self.runtime, id, &says(message))
             .await
             .unwrap()
     }
 
-    /// Claude: A (the default instance) holds the session, B (`work`) is
-    /// empty. Returns the conversation and both config dirs.
+    /// Claude: A (the default instance) holds the session, B (`work`) has
+    /// another folder. Returns the conversation and both config dirs.
     async fn claude(&self) -> (i32, PathBuf, PathBuf) {
         let a = self.dir("claude-a");
         let b = self.dir("claude-b");
         write(&claude_file(&a, CLAUDE_ID), &claude_line(CLAUDE_ID, "hello there"));
-        write(
-            &a.join(format!("projects/{BUCKET}/{CLAUDE_ID}/subagents/agent-1.jsonl")),
-            "{}\n",
-        );
-        write(&a.join(format!("file-history/{CLAUDE_ID}/v1")), "before\n");
         self.instance(
             &AgentInstanceId::default_for(AgentType::ClaudeCode),
             CLAUDE_CONFIG_DIR,
@@ -315,45 +300,43 @@ impl Harness {
         (conv, a, b)
     }
 
-    /// Codex: A (the default instance) holds the thread `ROOT`, B (`work`) is
-    /// empty and runs on `provider`. Returns the conversation and both homes.
-    async fn codex(&self, provider: Option<&str>) -> (i32, PathBuf, PathBuf) {
-        let a = self.dir("codex-a");
-        let b = self.dir("codex-b");
+    /// The same, and B is on A's folder.
+    async fn claude_shared(&self) -> (i32, PathBuf) {
+        let (conv, a, _) = self.claude().await;
+        self.instance(&work(AgentType::ClaudeCode), CLAUDE_CONFIG_DIR, &a);
+        (conv, a)
+    }
+
+    /// Codex: A (the default instance) holds the thread `ROOT`, B (`work`) is on
+    /// its folder and runs on `provider`. Returns the conversation and the home.
+    async fn codex_shared(&self, provider: Option<&str>) -> (i32, PathBuf) {
+        let a = self.dir("codex");
         write(
             &rollout(&a, "09-00-00", ROOT),
             &meta(serde_json::json!({"id": ROOT, "model_provider": "openai"})),
         );
         self.instance(&AgentInstanceId::default_for(AgentType::Codex), CODEX_HOME, &a);
-        self.instance(&work(AgentType::Codex), CODEX_HOME, &b);
+        self.instance(&work(AgentType::Codex), CODEX_HOME, &a);
         self.runtime.set(|state| {
             let view = state.views.get_mut(&work(AgentType::Codex)).unwrap();
             view.provider = provider.map(str::to_owned);
         });
-        let conv = self.conversation(AgentType::Codex, Some(ROOT)).await;
-        (conv, a, b)
+        (self.conversation(AgentType::Codex, Some(ROOT)).await, a)
     }
 
     async fn plan(&self, id: i32, target: &AgentInstanceId) -> MovePlan {
-        move_plan(&self.db.conn, &self.runtime, id, target, &OnModel::AsItWas)
-            .await
-            .unwrap()
+        move_plan(&self.db.conn, &self.runtime, id, target).await.unwrap()
     }
 
-    /// The items the last new session was given.
-    fn given(&self) -> Vec<Item> {
-        self.runtime
-            .calls()
-            .into_iter()
-            .rev()
-            .find_map(|call| match call {
-                FakeMoveCall::ResumeUnder {
-                    plan: ResumePlan::NewSession { history, .. },
-                    ..
-                } => Some(history),
+    /// The sessions that were opened, or tried.
+    fn opened(&self) -> Vec<ResumePlan> {
+        let calls = self.runtime.calls().into_iter();
+        calls
+            .filter_map(|call| match call {
+                FakeMoveCall::ResumeUnder { plan, .. } => Some(plan),
                 _ => None,
             })
-            .expect("a new session")
+            .collect()
     }
 
     /// What the last new session was sent first: the handoff, the message.
@@ -395,35 +378,42 @@ fn outcome(method: MoveMethod, pending: bool) -> MoveOutcome {
     }
 }
 
+fn new_session(segment: &str) -> ResumePlan {
+    ResumePlan::NewSession {
+        segment: segment.to_owned(),
+        owner: None,
+    }
+}
+
+fn returned(session: &str, segment: &str) -> ResumePlan {
+    ResumePlan::Returned {
+        session_id: session.to_owned(),
+        store: None,
+        segment: segment.to_owned(),
+        owner: None,
+    }
+}
+
+fn doesnt_open() -> MoveError {
+    MoveError::Failed {
+        message: "it doesn't open".to_owned(),
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Transplant per agent
+// In one folder: the session itself
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_claude_transplant_copies_the_session_and_commits() {
+async fn in_one_folder_the_session_goes_on_under_the_other_source() {
     let h = Harness::new().await;
-    let (conv, a, b) = h.claude().await;
+    let (conv, dir) = h.claude_shared().await;
     let target = work(AgentType::ClaudeCode);
+    let before = fs::read_to_string(claude_file(&dir, CLAUDE_ID)).unwrap();
 
     let done = h.move_to(conv, &target, by_hand()).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::Transplant, false));
-
-    for rel in [
-        format!("projects/{BUCKET}/{CLAUDE_ID}.jsonl"),
-        format!("projects/{BUCKET}/{CLAUDE_ID}/subagents/agent-1.jsonl"),
-        format!("file-history/{CLAUDE_ID}/v1"),
-    ] {
-        assert_eq!(
-            fs::read(b.join(&rel)).unwrap(),
-            fs::read(a.join(&rel)).unwrap(),
-            "{rel}"
-        );
-    }
-    assert!(claude_file(&a, CLAUDE_ID).exists(), "copied, never moved");
-    assert!(files::files_under(&b)
-        .iter()
-        .all(|path| !path.to_string_lossy().ends_with(".codeg-tmp")));
-
+    assert_eq!(done, outcome(MoveMethod::ResumeInGroup, false));
+    assert_eq!(fs::read_to_string(claude_file(&dir, CLAUDE_ID)).unwrap(), before);
     let row = h.conv(conv).await;
     assert_eq!(row.agent_instance, Some(target.to_string()));
     assert_eq!(row.external_id.as_deref(), Some(CLAUDE_ID));
@@ -432,23 +422,18 @@ async fn a_claude_transplant_copies_the_session_and_commits() {
     let only = &moves[0];
     assert_eq!(only.status, MoveStatus::Committed);
     assert_eq!(only.seq, 1);
-    assert_eq!(only.method, "transplant");
+    assert_eq!(only.method, "resume_in_group");
     assert_eq!(only.reason, "manual");
     assert_eq!(only.actor, "interactive");
+    assert_eq!(only.carried.as_deref(), Some("native"));
     assert_eq!(only.from_instance, "claude_code");
     assert_eq!(only.to_instance, target.to_string());
     assert_eq!(only.from_external_id.as_deref(), Some(CLAUDE_ID));
     assert_eq!(only.to_external_id.as_deref(), Some(CLAUDE_ID));
     assert_eq!(
         SegmentStore::from_json(AgentType::ClaudeCode, only.to_store.as_deref()),
-        Some(store_of(&target, CLAUDE_CONFIG_DIR, &b))
+        Some(store_of(&target, CLAUDE_CONFIG_DIR, &dir))
     );
-    let planned = record::planned_of(only);
-    assert_eq!(planned.len(), 3);
-    assert!(planned
-        .iter()
-        .all(|file| !file.existed && file.tmp.is_none() && file.publish.is_some()));
-
     assert_eq!(
         h.runtime.calls(),
         vec![
@@ -468,120 +453,123 @@ async fn a_claude_transplant_copies_the_session_and_commits() {
 }
 
 #[tokio::test]
-async fn a_codex_transplant_brings_the_segment_chain_and_resumes_the_current_rollout() {
+async fn an_agent_that_opens_a_session_by_its_file_is_told_which_it_is() {
     let h = Harness::new().await;
-    let a = h.dir("codex-a");
-    let b = h.dir("codex-b");
-    write(
-        &rollout(&a, "09-00-00", ROOT),
-        &meta(serde_json::json!({"id": ROOT, "cli_version": "0.170.0"})),
-    );
-    let parent = meta(serde_json::json!({"id": PARENT, "forked_from_id": ROOT}));
-    let parent_zst = a.join(format!("{DAY}/rollout-2026-12-20T10-00-00-{PARENT}.jsonl.zst"));
-    fs::write(
-        &parent_zst,
-        zstd::stream::encode_all(parent.as_bytes(), 0).unwrap(),
-    )
-    .unwrap();
-    write(
-        &rollout(&a, "11-00-00", THREAD),
-        &meta(serde_json::json!({
-            "id": THREAD,
-            "history_base": {"thread_id": PARENT, "end_ordinal_exclusive": 2},
-            "model_provider": "openai"
-        })),
-    );
-    let segment = meta(serde_json::json!({
-        "id": THREAD,
-        "history_base": {"thread_id": THREAD, "end_ordinal_exclusive": 4},
-        "model_provider": "openai"
-    }));
-    let segment_path = rollout(&a, "12-00-00", &format!("{THREAD}_{SEGMENT}"));
-    write(&segment_path, &segment);
-    fs::write(
-        segment_path.with_extension("jsonl.zst"),
-        zstd::stream::encode_all(segment.as_bytes(), 0).unwrap(),
-    )
-    .unwrap();
-    let source = AgentInstanceId::default_for(AgentType::Codex);
-    let target = work(AgentType::Codex);
-    h.instance(&source, CODEX_HOME, &a);
-    h.instance(&target, CODEX_HOME, &b);
-    let conv = h.conversation(AgentType::Codex, Some(THREAD)).await;
+    let (conv, dir) = h.codex_shared(None).await;
+    let done = h.move_to(conv, &work(AgentType::Codex), by_hand()).await;
+    assert_eq!(done.unwrap(), outcome(MoveMethod::ResumeInGroup, false));
+    let codex = ResumePlan::Existing {
+        session_id: ROOT.to_owned(),
+        store: Some(rollout(&dir, "09-00-00", ROOT)),
+    };
+    assert_eq!(h.opened(), [codex]);
 
-    let done = h.move_to(conv, &target, by_hand()).await.unwrap();
-    assert_eq!(done.method, MoveMethod::Transplant);
-    for file in files::files_under(&a) {
-        let rel = file.strip_prefix(&a).unwrap();
-        assert_eq!(fs::read(b.join(rel)).unwrap(), fs::read(&file).unwrap());
-    }
-    let current = b.join(format!(
-        "{DAY}/rollout-2026-12-20T12-00-00-{THREAD}_{SEGMENT}.jsonl"
-    ));
-    assert!(h.runtime.calls().contains(&FakeMoveCall::ResumeUnder {
-        conversation_id: conv,
-        target: target.clone(),
-        plan: ResumePlan::Existing {
-            session_id: THREAD.to_owned(),
-            store: Some(current),
-        },
-        start: SwitchStart::default(),
-    }));
-}
-
-#[tokio::test]
-async fn a_pi_transplant_copies_into_bs_session_dir_and_names_the_file() {
     let h = Harness::new().await;
-    let a = h.dir("pi-a");
-    let b = h.dir("pi-b");
-    let rel = format!("sessions/--Users-demo-app--/2026-12-20T10-00-00-000Z_{PI_ID}.jsonl");
-    write(
-        &a.join(&rel),
-        &format!(
-            "{}\n{}\n",
-            serde_json::json!({"type": "session", "id": PI_ID}),
-            serde_json::json!({"type": "model_change", "provider": "anthropic"}),
-        ),
-    );
-    let source = AgentInstanceId::default_for(AgentType::Pi);
-    let target = work(AgentType::Pi);
-    h.instance(&source, PI_AGENT_DIR, &a);
-    h.instance(&target, PI_AGENT_DIR, &b);
+    let dir = h.dir("pi");
+    let name = format!("sessions/--Users-demo-app--/2026-12-20T10-00-00-000Z_{PI_ID}.jsonl");
+    let header = serde_json::json!({"type": "session", "id": PI_ID});
+    write(&dir.join(&name), &format!("{header}\n"));
+    h.instance(&AgentInstanceId::default_for(AgentType::Pi), PI_AGENT_DIR, &dir);
+    h.instance(&work(AgentType::Pi), PI_AGENT_DIR, &dir);
     let conv = h.conversation(AgentType::Pi, Some(PI_ID)).await;
-
-    let done = h.move_to(conv, &target, by_hand()).await.unwrap();
-    assert_eq!(done.method, MoveMethod::Transplant);
-    assert_eq!(
-        fs::read(b.join(&rel)).unwrap(),
-        fs::read(a.join(&rel)).unwrap()
-    );
-    assert!(h.runtime.calls().contains(&FakeMoveCall::ResumeUnder {
-        conversation_id: conv,
-        target,
-        plan: ResumePlan::Existing {
-            session_id: PI_ID.to_owned(),
-            store: Some(b.join(&rel)),
-        },
-        start: SwitchStart::default(),
-    }));
+    let done = h.move_to(conv, &work(AgentType::Pi), by_hand()).await;
+    assert_eq!(done.unwrap(), outcome(MoveMethod::ResumeInGroup, false));
+    let pi = ResumePlan::Existing {
+        session_id: PI_ID.to_owned(),
+        store: Some(dir.join(&name)),
+    };
+    assert_eq!(h.opened(), [pi]);
 }
 
 #[tokio::test]
-async fn one_history_group_resumes_in_place_without_copying() {
+async fn an_agent_that_speaks_acp_goes_on_in_its_session_too() {
+    for kind in [
+        AgentType::OpenCode,
+        AgentType::Gemini,
+        AgentType::Trae,
+        AgentType::CommandCode,
+        AgentType::Cline,
+    ] {
+        let h = Harness::new().await;
+        let dir = h.dir("shared");
+        h.instance(&AgentInstanceId::default_for(kind), home_var(kind), &dir);
+        h.instance(&work(kind), home_var(kind), &dir);
+        let conv = h.conversation(kind, Some("s-1")).await;
+        assert_eq!(h.plan(conv, &work(kind)).await, MovePlan::ResumeInGroup, "{kind}");
+        let done = h.move_to(conv, &work(kind), by_hand()).await.unwrap();
+        assert_eq!(done, outcome(MoveMethod::ResumeInGroup, false), "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_doesnt_open_after_all_gives_way_to_a_new_one() {
     let h = Harness::new().await;
-    let (conv, a, _) = h.claude().await;
+    let (conv, _) = h.claude_shared().await;
     let target = work(AgentType::ClaudeCode);
-    // In A's config dir.
-    h.instance(&target, CLAUDE_CONFIG_DIR, &a);
+    h.runtime.set(|state| {
+        state.reopen_error = Some(doesnt_open());
+        state.saved_end = Some(ItemId::new("s0:claude:one:a1"));
+    });
+    let existing = ResumePlan::Existing {
+        session_id: CLAUDE_ID.to_owned(),
+        store: None,
+    };
+    let done = h.move_to(conv, &target, by_the_rules(Some("go on"))).await;
+    assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, false));
+    assert_eq!(h.opened(), [existing, new_session("s1")]);
+    let (handoff, message) = h.sent();
+    assert!(handoff.contains("Assistant: General Kenobi"));
+    assert_eq!(message, "go on");
+    let row = h.rows(conv).await.remove(0);
+    assert_eq!(row.method, "fresh_with_handoff");
+    assert_eq!(row.reason, "switched");
+    assert_eq!(row.carried.as_deref(), Some("recent"));
+    assert_eq!(row.from_end.as_deref(), Some("s0:claude:one:a1"));
+    assert_eq!(row.status, MoveStatus::Committed);
+    let row = h.conv(conv).await;
+    assert_eq!(row.agent_instance, Some(target.to_string()));
+    assert_eq!(row.external_id.as_deref(), Some("fresh-session"));
+
+    // With no message to go on with yet, it waits for one.
+    let h = Harness::new().await;
+    let (conv, _) = h.claude_shared().await;
+    h.runtime.set(|state| state.reopen_error = Some(doesnt_open()));
     let done = h.move_to(conv, &target, by_hand()).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::ResumeInGroup, false));
-    let moves = h.rows(conv).await;
-    assert_eq!(moves[0].method, "resume_in_group");
-    assert_eq!(record::planned_of(&moves[0]), Vec::<PlannedFile>::new());
-    assert_eq!(
-        h.conv(conv).await.agent_instance,
-        Some(target.to_string())
-    );
+    assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, true));
+
+    // The same where it only was to be opened again.
+    let h = Harness::new().await;
+    let (conv, _) = h.claude_shared().await;
+    h.runtime.set(|state| state.reopen_error = Some(doesnt_open()));
+    let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
+    let reopen = MoveOpts::new(MoveReason::Reopened);
+    let done = h.move_to(conv, &home, reopen).await.unwrap();
+    assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, true));
+    assert_eq!(h.rows(conv).await[0].reason, "history_refused");
+}
+
+#[tokio::test]
+async fn when_no_session_opens_the_conversation_stays_where_it_was() {
+    let refused = MoveError::Refused {
+        reason: RefuseReason::Other,
+    };
+    // One that says no to how it is to be opened isn't the session's fault.
+    for (error, tried) in [(doesnt_open(), 2), (refused, 1)] {
+        let h = Harness::new().await;
+        let (conv, _) = h.claude_shared().await;
+        h.runtime.set(|state| state.resume_error = Some(error.clone()));
+        let target = work(AgentType::ClaudeCode);
+        let done = h.move_to(conv, &target, by_the_rules(Some("go on"))).await;
+        assert_eq!(done, Err(error));
+        assert_eq!(h.opened().len(), tried);
+        let row = h.rows(conv).await.remove(0);
+        assert_eq!(row.status, MoveStatus::RolledBack);
+        assert_eq!(row.failure_code.as_deref(), Some("resume_failed"));
+        let row = h.conv(conv).await;
+        assert_eq!(row.agent_instance, None);
+        assert_eq!(row.external_id.as_deref(), Some(CLAUDE_ID));
+        assert!(h.runtime.calls().contains(&FakeMoveCall::RestoreQueue(conv)));
+    }
 }
 
 /// How a conversation on Codex's own settings, whose thread names `session`,
@@ -625,7 +613,7 @@ async fn codex_plan_between(
 
 #[tokio::test]
 async fn a_codex_thread_resumes_only_with_its_own_provider() {
-    let fresh = MovePlan::FreshWithHistory {
+    let fresh = MovePlan::FreshWithHandoff {
         why: HandoffReason::ProviderMismatch,
     };
     for (session, to, plan) in [
@@ -645,7 +633,7 @@ async fn a_codex_thread_resumes_only_with_its_own_provider() {
 #[tokio::test]
 async fn a_thread_of_the_agents_own_address_never_resumes_on_a_login() {
     let moved = "openai_base_url = \"https://relay.example/v1\"\n";
-    let fresh = MovePlan::FreshWithHistory {
+    let fresh = MovePlan::FreshWithHandoff {
         why: HandoffReason::ProviderMismatch,
     };
     assert_eq!(codex_plan("openai", "openai", moved).await, fresh);
@@ -661,16 +649,350 @@ async fn a_thread_of_the_agents_own_address_never_resumes_on_a_login() {
     assert_eq!(between, MovePlan::ResumeInGroup);
 }
 
+/// What a compaction left is only read back by the login it was written for.
 #[tokio::test]
-async fn an_acp_conversation_goes_to_another_folder_with_the_latest_of_it() {
-    let h = Harness::new().await;
-    let source = AgentInstanceId::default_for(AgentType::Gemini);
-    let target = work(AgentType::Gemini);
-    h.instance(&source, GEMINI_HOME, &h.dir("gemini-a"));
-    h.instance(&target, GEMINI_HOME, &h.dir("gemini-b"));
-    let conv = h.conversation(AgentType::Gemini, Some("s-1")).await;
+async fn a_compacted_codex_thread_goes_on_only_with_the_login_it_was_on() {
+    let login = |account: &str| LastRoute {
+        account: Some(account.to_owned()),
+        ..LastRoute::default()
+    };
+    let own = AgentInstanceId::default_for(AgentType::Codex);
+    let other = work(AgentType::Codex);
+    let compacted = MovePlan::FreshWithHandoff {
+        why: HandoffReason::Compacted,
+    };
+    for (last, to, on, plan) in [
+        (None, &other, None, &compacted),
+        (Some("me@example.com"), &other, Some("you@example.com"), &compacted),
+        // Two sources of one account.
+        (Some("me@example.com"), &other, Some("me@example.com"), &MovePlan::ResumeInGroup),
+        // Nobody saw where it went, and it stays.
+        (None, &own, Some("me@example.com"), &MovePlan::ResumeInGroup),
+    ] {
+        let h = Harness::new().await;
+        let (conv, dir) = h.codex_shared(None).await;
+        append(
+            &rollout(&dir, "09-00-00", ROOT),
+            "{\"type\":\"compacted\",\"payload\":{\"message\":\"\"}}\n",
+        );
+        h.runtime.set(|state| {
+            state.views.get_mut(to).unwrap().route = on.map(login);
+        });
+        if let Some(last) = last {
+            let last = login(last);
+            conversation_source_service::set_last_route(&h.db.conn, conv, Some(&last))
+                .await
+                .unwrap();
+        }
+        assert_eq!(&h.plan(conv, to).await, plan, "{last:?} to {to} on {on:?}");
+    }
+}
 
-    // With nothing saved there is nothing to go on with, and nothing changes.
+#[tokio::test]
+async fn a_session_another_conversation_has_on_the_target_isnt_taken_from_it() {
+    for kind in [AgentType::ClaudeCode, AgentType::Gemini] {
+        let h = Harness::new().await;
+        let (conv, session) = match kind {
+            AgentType::ClaudeCode => (h.claude_shared().await.0, CLAUDE_ID),
+            _ => {
+                let dir = h.dir("shared");
+                h.instance(&AgentInstanceId::default_for(kind), home_var(kind), &dir);
+                h.instance(&work(kind), home_var(kind), &dir);
+                (h.conversation(kind, Some("s-1")).await, "s-1")
+            }
+        };
+        let target = work(kind);
+        assert_eq!(h.plan(conv, &target).await, MovePlan::ResumeInGroup, "{kind}");
+        let holder = h.conversation(kind, None).await;
+        h.put_on(holder, &target).await;
+        let mut row = h.conv(holder).await.into_active_model();
+        row.external_id = Set(Some(session.to_owned()));
+        row.update(&h.db.conn).await.unwrap();
+
+        assert_eq!(
+            h.plan(conv, &target).await,
+            MovePlan::FreshWithHandoff {
+                why: HandoffReason::SessionTaken
+            },
+            "{kind}"
+        );
+        let done = h.move_to(conv, &target, by_hand()).await.unwrap();
+        assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, true), "{kind}");
+        assert_eq!(
+            h.send(conv, "carry on").await,
+            HandoffSend::Committed(outcome(MoveMethod::FreshWithHandoff, false))
+        );
+        let went = h.conv(conv).await.external_id;
+        assert_eq!(went.as_deref(), Some("fresh-session"), "{kind}");
+        let stays = h.conv(holder).await.external_id;
+        assert_eq!(stays.as_deref(), Some(session), "{kind}: the holder keeps it");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Else: a session it was in before, told what happened since
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn back_in_a_folder_the_conversation_goes_on_in_the_session_it_left_there() {
+    let h = Harness::new().await;
+    let (conv, _, b) = h.claude().await;
+    let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
+    let target = work(AgentType::ClaudeCode);
+    // `answer` is said, and saved last.
+    let went_on = |id: &str, answer: &str| {
+        h.runtime.set(|state| {
+            state.items.push(assistant(id, answer));
+            state.saved_end = Some(ItemId::new(id));
+        });
+    };
+    went_on("s0:claude:one:a2", "Hello again");
+    h.move_to(conv, &target, by_the_rules(Some("go on"))).await.unwrap();
+    write(
+        &claude_file(&b, "fresh-session"),
+        &claude_line("fresh-session", "go on"),
+    );
+    went_on("s1:claude:two:a1", "Went on");
+
+    // In the middle of a turn.
+    let why = HandoffReason::OtherFolder;
+    let back = MovePlan::ResumeWithHandoff { why };
+    assert_eq!(h.plan(conv, &home).await, back);
+    let done = h.move_to(conv, &home, by_the_rules(Some("and then"))).await;
+    assert_eq!(done.unwrap(), outcome(MoveMethod::ResumeWithHandoff, false));
+    assert_eq!(h.opened().last(), Some(&returned(CLAUDE_ID, "s2")));
+    let (told, message) = h.sent();
+    assert!(told.contains("What happened since your last message here"), "{told}");
+    assert!(told.contains("Assistant: Went on"), "{told}");
+    assert!(!told.contains("Hello again"), "it knows that: {told}");
+    assert_eq!(message, "and then");
+    assert_eq!(h.conv(conv).await.external_id.as_deref(), Some(CLAUDE_ID));
+    let row = h.rows(conv).await.remove(1);
+    assert_eq!(row.carried.as_deref(), Some("since_then"));
+    assert_eq!(row.to_start.as_deref(), Some("s0:claude:one:a2"));
+
+    // By hand: with the next message.
+    went_on("s2:claude:one:a3", "Once more");
+    let done = h.move_to(conv, &target, by_hand()).await;
+    assert_eq!(done.unwrap(), outcome(MoveMethod::ResumeWithHandoff, true));
+    assert_eq!(h.opened().last(), Some(&returned("fresh-session", "s3")));
+    assert_eq!(
+        h.send(conv, "the last").await,
+        HandoffSend::Committed(outcome(MoveMethod::ResumeWithHandoff, false))
+    );
+    let (told, _) = h.sent();
+    assert!(told.contains("Once more") && !told.contains("Went on"), "{told}");
+    let external_id = h.conv(conv).await.external_id;
+    assert_eq!(external_id.as_deref(), Some("fresh-session"));
+}
+
+/// One folder, and yet each provider has threads of its own.
+#[tokio::test]
+async fn codex_goes_back_to_the_thread_it_left_with_a_provider() {
+    let thread = "019a0000-0000-7000-8000-0000000000c1";
+    let provider = "codeg-0a1b2c3d4e";
+    let h = Harness::new().await;
+    let (conv, dir) = h.codex_shared(Some(provider)).await;
+    let (login, key) = (
+        AgentInstanceId::default_for(AgentType::Codex),
+        work(AgentType::Codex),
+    );
+    h.runtime.set(|state| {
+        state.saved_end = Some(ItemId::new("a1"));
+        state.new_session_id = thread.to_owned();
+    });
+    let done = h.move_to(conv, &key, by_the_rules(Some("go on"))).await;
+    assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, false));
+    let saved = serde_json::json!({"id": thread, "model_provider": provider});
+    write(&rollout(&dir, "10-00-00", thread), &meta(saved));
+
+    let why = HandoffReason::ProviderMismatch;
+    for (n, (to, session)) in [(&login, ROOT), (&key, thread), (&login, ROOT)]
+        .into_iter()
+        .enumerate()
+    {
+        let last = format!("s{}:codex:thread:a1", n + 1);
+        h.runtime.set(|state| {
+            state.items.push(assistant(&last, &format!("answer {n}")));
+            state.saved_end = Some(ItemId::new(last.as_str()));
+        });
+        let back = MovePlan::ResumeWithHandoff { why };
+        assert_eq!(h.plan(conv, to).await, back, "{n}");
+        h.move_to(conv, to, by_the_rules(Some("go on"))).await.unwrap();
+        let row = h.conv(conv).await;
+        assert_eq!(row.external_id.as_deref(), Some(session), "{n}");
+        let (told, _) = h.sent();
+        assert_eq!(told.matches("Assistant: answer").count(), 1, "{told}");
+        assert!(told.contains(&format!("answer {n}")), "{told}");
+    }
+}
+
+/// The provider in the agent's own settings is changed, and then changed back.
+#[tokio::test]
+async fn codex_goes_back_when_its_own_settings_do() {
+    let thread = "019a0000-0000-7000-8000-0000000000c1";
+    let h = Harness::new().await;
+    let (conv, dir) = h.codex_shared(None).await;
+    let own = AgentInstanceId::default_for(AgentType::Codex);
+    let changed = MoveOpts {
+        reason: MoveReason::SourceChanged,
+        ..by_the_rules(Some("go on"))
+    };
+    for (provider, session, method) in [
+        (Some("mirror"), thread, MoveMethod::FreshWithHandoff),
+        (None, ROOT, MoveMethod::ResumeWithHandoff),
+        (Some("mirror"), thread, MoveMethod::ResumeWithHandoff),
+    ] {
+        h.runtime.set(|state| {
+            let view = state.views.get_mut(&own).unwrap();
+            view.provider = provider.map(str::to_owned);
+            state.saved_end = Some(ItemId::new("a1"));
+            state.new_session_id = thread.to_owned();
+        });
+        let done = h.move_to(conv, &own, changed.clone()).await;
+        assert_eq!(done.unwrap(), outcome(method, false), "{provider:?}");
+        let row = h.conv(conv).await;
+        assert_eq!(row.external_id.as_deref(), Some(session), "{provider:?}");
+        let saved = serde_json::json!({"id": thread, "model_provider": "mirror"});
+        write(&rollout(&dir, "10-00-00", thread), &meta(saved));
+    }
+}
+
+/// The latest that goes on, and never one that was refused.
+#[tokio::test]
+async fn a_session_that_was_refused_isnt_gone_back_to() {
+    let h = Harness::new().await;
+    let (conv, a, b) = h.claude().await;
+    let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
+    let target = work(AgentType::ClaudeCode);
+    // The session the conversation is in ended with `id`; a new one is `new`.
+    let saved = |id: &str, new: &str| {
+        h.runtime.set(|state| {
+            state.saved_end = Some(ItemId::new(id));
+            state.new_session_id = new.to_owned();
+        });
+    };
+    let keep = |dir: &Path, session: &str| {
+        let file = claude_file(dir, session);
+        write(&file, &claude_line(session, "go on"));
+        file
+    };
+    let why = HandoffReason::OtherFolder;
+    let (back, fresh) = (
+        MovePlan::ResumeWithHandoff { why },
+        MovePlan::FreshWithHandoff { why },
+    );
+    saved("a1", "two");
+    let over = start_over(&h.db.conn, &h.runtime, conv, refused()).await;
+    assert_eq!(over.unwrap(), Some(outcome(MoveMethod::FreshWithHandoff, true)));
+    assert!(matches!(h.send(conv, "again").await, HandoffSend::Committed(_)));
+    saved("s1:claude:two:a1", "three");
+    h.move_to(conv, &target, by_the_rules(Some("go on"))).await.unwrap();
+    keep(&b, "three");
+
+    // The file of the first one is still there.
+    assert_eq!(h.plan(conv, &home).await, fresh);
+    keep(&a, "two");
+    assert_eq!(h.plan(conv, &home).await, back);
+    saved("s2:claude:three:a1", "four");
+    h.move_to(conv, &home, by_the_rules(Some("go on"))).await.unwrap();
+    assert_eq!(h.conv(conv).await.external_id.as_deref(), Some("two"));
+
+    // Of two there, the one it was in last; when that is gone, the other.
+    fs::remove_file(claude_file(&b, "three")).unwrap();
+    assert_eq!(h.plan(conv, &target).await, fresh);
+    saved("s3:claude:two:a1", "four");
+    h.move_to(conv, &target, by_the_rules(Some("go on"))).await.unwrap();
+    keep(&b, "three");
+    let four = keep(&b, "four");
+    saved("s4:claude:four:a1", "five");
+    h.move_to(conv, &home, by_the_rules(Some("go on"))).await.unwrap();
+    for (gone, session, segment) in [(None, "four", "s6"), (Some(four), "three", "s7")] {
+        if let Some(file) = gone {
+            fs::remove_file(file).unwrap();
+        }
+        assert_eq!(h.plan(conv, &target).await, back);
+        h.move_to(conv, &target, by_hand()).await.unwrap();
+        assert_eq!(h.opened().last(), Some(&returned(session, segment)));
+        // It hasn't left yet.
+        h.move_to(conv, &home, by_hand()).await.unwrap();
+    }
+}
+
+/// The last thing the agent saved may not be in the conversation as it is shown.
+#[tokio::test]
+async fn where_the_end_of_a_session_isnt_shown_the_next_one_begins_what_happened_since() {
+    let h = Harness::new().await;
+    let (conv, _, _) = h.claude().await;
+    let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
+    let end = "s0:claude:one:only-saved";
+    h.runtime.set(|state| state.saved_end = Some(ItemId::new(end)));
+    let target = work(AgentType::ClaudeCode);
+    h.move_to(conv, &target, by_the_rules(Some("go on"))).await.unwrap();
+    let answer = assistant("s1:claude:two:a1", "Went on");
+    h.runtime.set(|state| state.items.push(answer));
+    h.move_to(conv, &home, by_the_rules(Some("and then"))).await.unwrap();
+    let (told, _) = h.sent();
+    assert!(told.contains("Went on") && !told.contains("hello there"), "{told}");
+    let row = h.rows(conv).await.remove(1);
+    assert_eq!(row.to_start.as_deref(), Some(end));
+}
+
+// ---------------------------------------------------------------------------
+// Else: a new session, told the conversation
+// ---------------------------------------------------------------------------
+
+/// One rule, whichever agent it is: the session isn't copied, and it isn't tried
+/// whether it opens.
+#[tokio::test]
+async fn in_another_folder_every_agent_is_told_the_conversation() {
+    for kind in [
+        AgentType::ClaudeCode,
+        AgentType::Codex,
+        AgentType::Pi,
+        AgentType::OpenCode,
+        AgentType::Gemini,
+        AgentType::Kiro,
+    ] {
+        let h = Harness::new().await;
+        let target = work(kind);
+        let (a, b) = (h.dir("a"), h.dir("b"));
+        h.instance(&AgentInstanceId::default_for(kind), home_var(kind), &a);
+        h.instance(&target, home_var(kind), &b);
+        let conv = h.conversation(kind, Some("s-1")).await;
+        assert_eq!(
+            h.plan(conv, &target).await,
+            MovePlan::FreshWithHandoff {
+                why: HandoffReason::OtherFolder
+            },
+            "{kind}"
+        );
+        let done = h.move_to(conv, &target, by_the_rules(Some("go on"))).await;
+        assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, false));
+        assert_eq!(h.opened(), [new_session("s1")], "{kind}");
+        let (handoff, message) = h.sent();
+        assert!(handoff.contains("User: hello there"), "{kind}: {handoff}");
+        assert!(handoff.contains("Assistant: General Kenobi"), "{kind}: {handoff}");
+        assert!(!handoff.contains("private reasoning"), "{kind}: {handoff}");
+        assert_eq!(message, "go on");
+        assert_eq!(fs::read_dir(&b).unwrap().count(), 0, "{kind}: nothing is copied");
+        let row = h.conv(conv).await;
+        assert_eq!(row.agent_instance, Some(target.to_string()));
+        assert_eq!(row.external_id.as_deref(), Some("fresh-session"));
+    }
+}
+
+#[tokio::test]
+async fn with_nothing_saved_there_is_nothing_to_go_on_with() {
+    let h = Harness::new().await;
+    let kind = AgentType::Gemini;
+    let target = work(kind);
+    h.instance(&AgentInstanceId::default_for(kind), home_var(kind), &h.dir("a"));
+    h.instance(&target, home_var(kind), &h.dir("b"));
+    let conv = h.conversation(kind, Some("s-1")).await;
+    let mut row = h.conv(conv).await.into_active_model();
+    row.message_count = Set(2);
+    row.update(&h.db.conn).await.unwrap();
     h.runtime.set(|state| state.items.clear());
     assert_eq!(
         h.move_to(conv, &target, by_hand()).await,
@@ -681,324 +1003,43 @@ async fn an_acp_conversation_goes_to_another_folder_with_the_latest_of_it() {
     assert!(h.rows(conv).await.is_empty());
     assert!(h.runtime.calls().is_empty());
 
-    h.runtime.set(|state| state.items = transcript());
-    let done = h.move_to(conv, &target, by_hand()).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, true));
-    assert_eq!(h.given(), Vec::<Item>::new());
-    assert!(matches!(h.send(conv, "carry on").await, HandoffSend::Committed(_)));
-    assert!(h.sent().0.contains("Assistant: General Kenobi"));
-
     // With no session yet there is nothing to leave behind.
-    let empty = h.conversation(AgentType::Gemini, None).await;
+    let empty = h.conversation(kind, None).await;
     let done = h.move_to(empty, &target, by_hand()).await.unwrap();
     assert_eq!(done, outcome(MoveMethod::ResumeInGroup, false));
 }
 
+/// An agent of the same kind gets no more than another one does.
 #[tokio::test]
-async fn an_acp_session_a_folder_mate_has_open_isnt_taken_from_it() {
+async fn a_new_session_is_told_the_latest_and_where_the_rest_is() {
     let h = Harness::new().await;
-    let target = work(AgentType::Gemini);
-    let folder = h.dir("gemini");
-    h.instance(
-        &AgentInstanceId::default_for(AgentType::Gemini),
-        GEMINI_HOME,
-        &folder,
-    );
-    h.instance(&target, GEMINI_HOME, &folder);
-    let conv = h.conversation(AgentType::Gemini, Some("s-1")).await;
-    assert_eq!(h.plan(conv, &target).await, MovePlan::ResumeInGroup);
-
-    let holder = h.conversation(AgentType::Gemini, None).await;
-    h.put_on(holder, &target).await;
-    let mut row = h.conv(holder).await.into_active_model();
-    row.external_id = Set(Some("s-1".to_owned()));
-    row.update(&h.db.conn).await.unwrap();
-    assert_eq!(
-        h.plan(conv, &target).await,
-        MovePlan::FreshWithHandoff {
-            why: HandoffReason::DestinationDiffers
-        }
-    );
-}
-
-/// Codeg's own transcript is all there is of such an agent's conversation: it
-/// goes on from that, wherever the account keeps its files.
-#[tokio::test]
-async fn an_agent_whose_history_is_codegs_goes_on_from_the_transcript() {
-    let h = Harness::new().await;
-    let folder = h.dir("trae");
-    let target = work(AgentType::Trae);
-    h.instance(
-        &AgentInstanceId::default_for(AgentType::Trae),
-        "OWN_HOME",
-        &folder,
-    );
-    h.instance(&target, "OWN_HOME", &folder);
-    let conv = h.conversation(AgentType::Trae, Some("s-1")).await;
-    // More than it can be told.
+    let (conv, _, _) = h.claude().await;
     h.runtime.set(|state| {
-        state.context_window = Some(4_000);
+        state.context_window = Some(1_000_000);
         state.looks_up = true;
-        let long = "word ".repeat(200);
-        state.items.extend((0..10).map(|n| assistant(&format!("b{n}"), &long)));
+        let long = "word ".repeat(1_000);
+        state.items.extend((0..60).map(|n| assistant(&format!("b{n}"), &long)));
     });
-    let done = h.move_to(conv, &target, by_the_rules(Some("continue"))).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, false));
+    let target = work(AgentType::ClaudeCode);
+    let done = h.move_to(conv, &target, by_the_rules(Some("continue"))).await;
+    assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, false));
     let (handoff, message) = h.sent();
-    assert!(handoff.contains("User: hello there"));
+    assert!(handoff.contains("User: hello there"), "what it began with");
     let rest = format!("get_session_info (codeg-mcp) with session_id {conv} ");
     assert!(handoff.contains(&rest), "{handoff}");
+    let told = estimate_tokens(&handoff);
+    assert!((18_000..=20_000).contains(&told), "{told}");
     assert_eq!(message, "continue");
-}
-
-// ---------------------------------------------------------------------------
-// There and back again
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn a_claude_session_comes_back_with_what_was_added() {
-    let h = Harness::new().await;
-    let (conv, a, b) = h.claude().await;
-    let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
-    let away = work(AgentType::ClaudeCode);
-    let main = format!("projects/{BUCKET}/{CLAUDE_ID}.jsonl");
-    let agent = |n: u32| format!("projects/{BUCKET}/{CLAUDE_ID}/subagents/agent-{n}.jsonl");
-    let task = format!("tasks/{CLAUDE_ID}/1.json");
-    write(&a.join(&task), "{\"status\":\"pending\"}");
-    h.move_to(conv, &away, by_hand()).await.unwrap();
-
-    // On B the conversation and its sub-agent go on, another one starts, and
-    // the task list is written anew.
-    append(&b.join(&main), &claude_line(CLAUDE_ID, "on b"));
-    append(&b.join(agent(1)), "{\"on\":\"b\"}\n");
-    write(&b.join(agent(2)), "{}\n");
-    write(&b.join(&task), "{\"status\":\"completed\"}");
-    assert_eq!(h.plan(conv, &home).await, MovePlan::Transplant);
-    let done = h.move_to(conv, &home, by_hand()).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::Transplant, false));
-    for rel in [main.clone(), agent(1), agent(2), task.clone()] {
-        same(&a.join(&rel), &b.join(&rel));
-    }
-
-    // And there once more.
-    append(&a.join(&main), &claude_line(CLAUDE_ID, "on a"));
-    let done = h.move_to(conv, &away, by_hand()).await.unwrap();
-    assert_eq!(done.method, MoveMethod::Transplant);
-    same(&a.join(&main), &b.join(&main));
-    let row = h.conv(conv).await;
-    assert_eq!(row.agent_instance, Some(away.to_string()));
-    assert_eq!(row.external_id.as_deref(), Some(CLAUDE_ID));
-}
-
-/// The plan the user changed in the first account's folder meanwhile is
-/// theirs: the session goes on there with it.
-#[tokio::test]
-async fn a_file_changed_in_the_account_that_was_left_survives_coming_back() {
-    let h = Harness::new().await;
-    let (conv, a, b) = h.claude().await;
-    let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
-    let away = work(AgentType::ClaudeCode);
-    let task = format!("tasks/{CLAUDE_ID}/1.json");
-    write(&a.join(&task), "as it was");
-    h.move_to(conv, &away, by_hand()).await.unwrap();
-    same(&a.join(&task), &b.join(&task));
-
-    append(&claude_file(&b, CLAUDE_ID), &claude_line(CLAUDE_ID, "on b"));
-    write(&b.join(&task), "as B has it");
-    write(&a.join(&task), "as the user has it");
-    assert_eq!(h.plan(conv, &home).await, MovePlan::Transplant);
-    let done = h.move_to(conv, &home, by_hand()).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::Transplant, false));
-    same(&claude_file(&a, CLAUDE_ID), &claude_file(&b, CLAUDE_ID));
-    assert_eq!(fs::read_to_string(a.join(&task)).unwrap(), "as the user has it");
-}
-
-#[tokio::test]
-async fn a_codex_thread_comes_back_with_what_was_added() {
-    let h = Harness::new().await;
-    let (conv, a, b) = h.codex(None).await;
-    let home = AgentInstanceId::default_for(AgentType::Codex);
-    let away = work(AgentType::Codex);
-    let line = |text: &str| format!("{{\"type\":\"event_msg\",\"payload\":\"{text}\"}}\n");
-    h.move_to(conv, &away, by_hand()).await.unwrap();
-    append(&rollout(&b, "09-00-00", ROOT), &line("on b"));
-    let done = h.move_to(conv, &home, by_hand()).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::Transplant, false));
-    same(&rollout(&a, "09-00-00", ROOT), &rollout(&b, "09-00-00", ROOT));
-
-    // Compacted there, only the login it is on can read the summary.
-    append(
-        &rollout(&a, "09-00-00", ROOT),
-        "{\"type\":\"compacted\",\"payload\":{\"message\":\"\"}}\n",
-    );
-    assert_eq!(
-        h.plan(conv, &away).await,
-        MovePlan::FreshWithHistory {
-            why: HandoffReason::Compacted
-        }
-    );
-}
-
-#[tokio::test]
-async fn a_pi_session_comes_back_with_what_was_added() {
-    let h = Harness::new().await;
-    let a = h.dir("pi-a");
-    let b = h.dir("pi-b");
-    let rel = format!("sessions/--Users-demo-app--/2026-12-20T10-00-00-000Z_{PI_ID}.jsonl");
-    let header = serde_json::json!({"type": "session", "id": PI_ID});
-    write(&a.join(&rel), &format!("{header}\n"));
-    let home = AgentInstanceId::default_for(AgentType::Pi);
-    let away = work(AgentType::Pi);
-    h.instance(&home, PI_AGENT_DIR, &a);
-    h.instance(&away, PI_AGENT_DIR, &b);
-    let conv = h.conversation(AgentType::Pi, Some(PI_ID)).await;
-    h.move_to(conv, &away, by_hand()).await.unwrap();
-    append(&b.join(&rel), "{\"type\":\"message\",\"id\":\"m1\"}\n");
-    let done = h.move_to(conv, &home, by_hand()).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::Transplant, false));
-    same(&a.join(&rel), &b.join(&rel));
-}
-
-/// What was brought up to date stays when the move fails: it is the same
-/// session, only further on.
-#[tokio::test]
-async fn a_move_back_that_fails_leaves_the_newer_version() {
-    let h = Harness::new().await;
-    let (conv, a, b) = h.claude().await;
-    let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
-    h.move_to(conv, &work(AgentType::ClaudeCode), by_hand())
-        .await
-        .unwrap();
-    append(&claude_file(&b, CLAUDE_ID), &claude_line(CLAUDE_ID, "on b"));
-    h.runtime.set(|state| {
-        state.resume_error = Some(MoveError::Failed {
-            message: "A wouldn't start".to_owned(),
-        })
-    });
-    h.move_to(conv, &home, by_hand())
-        .await
-        .unwrap_err();
-    same(&claude_file(&a, CLAUDE_ID), &claude_file(&b, CLAUDE_ID));
-    assert_eq!(h.last_move(conv).await.1, MoveStatus::RolledBack);
-
-    h.runtime.set(|state| state.resume_error = None);
-    let done = h.move_to(conv, &home, by_hand()).await.unwrap();
-    assert_eq!(done.method, MoveMethod::Transplant);
-}
-
-#[tokio::test]
-async fn two_versions_that_went_on_apart_dont_go_over_each_other() {
-    let h = Harness::new().await;
-    let (conv, a, b) = h.codex(None).await;
-    let home = AgentInstanceId::default_for(AgentType::Codex);
-    h.move_to(conv, &work(AgentType::Codex), by_hand())
-        .await
-        .unwrap();
-    append(&rollout(&a, "09-00-00", ROOT), "{\"on\":\"a\"}\n");
-    append(&rollout(&b, "09-00-00", ROOT), "{\"on\":\"b\"}\n");
-    let was = fs::read_to_string(rollout(&a, "09-00-00", ROOT)).unwrap();
-    assert_eq!(
-        h.plan(conv, &home).await,
-        MovePlan::FreshWithHistory {
-            why: HandoffReason::DestinationDiffers
-        }
-    );
-    let done = h.move_to(conv, &home, by_hand()).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::FreshWithHistory, true));
-    assert_eq!(fs::read_to_string(rollout(&a, "09-00-00", ROOT)).unwrap(), was);
-}
-
-// ---------------------------------------------------------------------------
-// A new session with the whole conversation
-// ---------------------------------------------------------------------------
-
-fn ids(items: &[Item]) -> Vec<&str> {
-    items.iter().map(|item| item.id.as_str()).collect()
-}
-
-#[tokio::test]
-async fn a_codex_conversation_goes_to_another_provider_with_everything() {
-    let h = Harness::new().await;
-    let (conv, _, b) = h.codex(Some("codeg-provider-8")).await;
-    let target = work(AgentType::Codex);
-    h.runtime.set(|state| state.items.push(tool("t1", "ok")));
-    let done = h.move_to(conv, &target, by_hand()).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::FreshWithHistory, true));
-    assert_eq!(ids(&h.given()), ["u1", "a1", "t1"], "no reasoning");
-    assert!(files::files_under(&b).is_empty(), "nothing is copied");
-    // The same move again is the same pending move.
-    let again = h.move_to(conv, &target, by_hand()).await.unwrap();
-    assert_eq!(again, done);
-
-    // It has the conversation: the message goes on its own, and nobody waits
-    // for the store to show it.
-    h.runtime.set(|state| state.confirm = Some(false));
-    assert_eq!(
-        h.send(conv, "carry on").await,
-        HandoffSend::Committed(outcome(MoveMethod::FreshWithHistory, false))
-    );
-    assert_eq!(h.sent(), (String::new(), "carry on".to_owned()));
-    assert_eq!(
-        h.last_move(conv).await,
-        ("fresh_with_history".to_owned(), MoveStatus::Committed)
-    );
-    let row = h.conv(conv).await;
-    assert_eq!(row.agent_instance, Some(target.to_string()));
-    assert_eq!(row.external_id.as_deref(), Some("fresh-session"));
-}
-
-#[tokio::test]
-async fn a_first_command_the_driver_answers_commits_a_session_that_has_it_all() {
-    let h = Harness::new().await;
-    let (conv, _, _) = h.codex(Some("codeg-provider-8")).await;
-    h.runtime
-        .set(|state| state.dispatch = DispatchOutcome::Handled);
-    h.move_to(conv, &work(AgentType::Codex), by_hand())
-        .await
-        .unwrap();
-    assert!(matches!(h.send(conv, "/status").await, HandoffSend::Committed(_)));
-}
-
-#[tokio::test]
-async fn the_message_that_is_sent_again_isnt_given_as_well() {
-    let h = Harness::new().await;
-    let (conv, _, _) = h.codex(Some("codeg-provider-8")).await;
-    h.runtime
-        .set(|state| state.items.push(user("u2", "now the tests")));
-    let done = h
-        .move_to(conv, &work(AgentType::Codex), by_the_rules(Some("now the tests")))
-        .await
-        .unwrap();
-    assert_eq!(done, outcome(MoveMethod::FreshWithHistory, false));
-    assert_eq!(ids(&h.given()), ["u1", "a1"]);
-    assert_eq!(h.sent().1, "now the tests");
-}
-
-/// Nor where whoever moves the conversation sends it, as the next message.
-#[tokio::test]
-async fn the_message_that_comes_next_isnt_given_as_well() {
-    let h = Harness::new().await;
-    let (conv, _, _) = h.codex(Some("codeg-provider-8")).await;
-    h.runtime
-        .set(|state| state.items.push(user("u2", "now the tests")));
-    let opts = MoveOpts {
-        first_message: by_the_rules(Some("now the tests")).first_message,
-        ..by_hand()
-    };
-    let done = h.move_to(conv, &work(AgentType::Codex), opts).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::FreshWithHistory, true));
-    assert_eq!(ids(&h.given()), ["u1", "a1"]);
-    let sent = |call: &FakeMoveCall| matches!(call, FakeMoveCall::SendHandoff { .. });
-    assert!(!h.runtime.calls().iter().any(sent), "it waits for it");
 }
 
 /// What the target was when the session was opened there, it isn't any more.
 #[tokio::test]
 async fn a_session_that_waits_on_what_is_out_of_date_is_replaced() {
     let h = Harness::new().await;
-    let (conv, _, _) = h.codex(Some("codeg-provider-8")).await;
+    let (conv, _) = h.codex_shared(Some("codeg-provider-8")).await;
     let target = work(AgentType::Codex);
     let waits = h.move_to(conv, &target, by_hand()).await.unwrap();
+    assert_eq!(waits, outcome(MoveMethod::FreshWithHandoff, true));
     let opts = MoveOpts {
         outdated: true,
         ..by_hand()
@@ -1006,16 +1047,14 @@ async fn a_session_that_waits_on_what_is_out_of_date_is_replaced() {
     assert_eq!(h.move_to(conv, &target, opts).await.unwrap(), waits);
     let moves: Vec<_> = h.rows(conv).await.into_iter().map(|row| row.status).collect();
     assert_eq!(moves, [MoveStatus::RolledBack, MoveStatus::Pending]);
-    let calls = h.runtime.calls().into_iter();
-    let opened = calls.filter(|call| matches!(call, FakeMoveCall::ResumeUnder { .. }));
-    assert_eq!(opened.count(), 2);
+    assert_eq!(h.opened(), [new_session("s1"), new_session("s2")]);
 
     // Where it is the source the conversation is on, going back to the session
     // it left isn't enough.
     let h = Harness::new().await;
     let (conv, _, _) = h.claude().await;
     let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
-    let waits = one_level_down(&h.db.conn, &h.runtime, conv, refused()).await;
+    let waits = start_over(&h.db.conn, &h.runtime, conv, refused()).await;
     assert_eq!(waits, Ok(Some(outcome(MoveMethod::FreshWithHandoff, true))));
     let opts = MoveOpts {
         outdated: true,
@@ -1027,39 +1066,6 @@ async fn a_session_that_waits_on_what_is_out_of_date_is_replaced() {
     assert_eq!(moves, [MoveStatus::RolledBack, MoveStatus::Committed]);
 }
 
-#[tokio::test]
-async fn a_conversation_too_long_for_the_model_goes_with_the_latest_of_it() {
-    let h = Harness::new().await;
-    let (conv, _, _) = h.codex(Some("codeg-provider-8")).await;
-    let target = work(AgentType::Codex);
-    h.runtime.set(|state| {
-        state.context_window = Some(4_000);
-        state.looks_up = true;
-        let long = "word ".repeat(1_000);
-        state.items = (0..10)
-            .map(|n| assistant(&format!("a{n}"), &long))
-            .chain([user("last", "and then?")])
-            .collect();
-    });
-    assert_eq!(
-        h.plan(conv, &target).await,
-        MovePlan::FreshWithHandoff {
-            why: HandoffReason::TooLong
-        }
-    );
-    let done = h.move_to(conv, &target, by_hand()).await.unwrap();
-    assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, true));
-    let given = h.given();
-    assert_eq!(ids(&given)[0], "omitted");
-    let note = serde_json::to_string(&given[0]).unwrap();
-    assert!(note.contains(&format!("get_session_info (codeg-mcp) with session_id {conv} ")));
-    assert_eq!(ids(&given)[given.len() - 1], "last");
-    assert!(given.len() < 5);
-    // Still as items: the message needs no handoff.
-    assert!(matches!(h.send(conv, "carry on").await, HandoffSend::Committed(_)));
-    assert_eq!(h.sent().0, "");
-}
-
 // ---------------------------------------------------------------------------
 // The account that is left
 // ---------------------------------------------------------------------------
@@ -1067,16 +1073,13 @@ async fn a_conversation_too_long_for_the_model_goes_with_the_latest_of_it() {
 #[tokio::test]
 async fn an_account_that_is_signed_out_or_gone_can_still_be_left() {
     let h = Harness::new().await;
-    let (conv, a, _) = h.claude().await;
+    let (conv, a) = h.claude_shared().await;
     let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
     let target = work(AgentType::ClaudeCode);
     // Its files are enough.
-    h.runtime.set(|state| {
-        let view = state.views.get_mut(&home).unwrap();
-        view.ready = false;
-        view.cli_version = None;
-    });
-    assert_eq!(h.plan(conv, &target).await, MovePlan::Transplant);
+    h.runtime
+        .set(|state| state.views.get_mut(&home).unwrap().ready = false);
+    assert_eq!(h.plan(conv, &target).await, MovePlan::ResumeInGroup);
 
     // So is the saved conversation.
     fs::remove_dir_all(&a).unwrap();
@@ -1103,59 +1106,25 @@ async fn an_account_that_is_signed_out_or_gone_can_still_be_left() {
 #[tokio::test]
 async fn a_codex_thread_whose_files_are_gone_goes_on_from_what_was_saved() {
     let h = Harness::new().await;
-    let (conv, a, _) = h.codex(None).await;
+    let (conv, a) = h.codex_shared(None).await;
     fs::remove_dir_all(&a).unwrap();
     assert_eq!(
         h.plan(conv, &work(AgentType::Codex)).await,
-        MovePlan::FreshWithHistory {
+        MovePlan::FreshWithHandoff {
             why: HandoffReason::HistoryUnreadable
         }
     );
 }
 
 // ---------------------------------------------------------------------------
-// Destinations
+// The first message
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_identical_destination_is_reused_and_survives_a_rollback() {
+async fn a_new_session_waits_for_the_next_message() {
     let h = Harness::new().await;
-    let (conv, a, b) = h.claude().await;
-    let dest = claude_file(&b, CLAUDE_ID);
-    write(&dest, &fs::read_to_string(claude_file(&a, CLAUDE_ID)).unwrap());
-    h.runtime.set(|state| {
-        state.resume_error = Some(MoveError::Failed {
-            message: "B wouldn't start".to_owned(),
-        })
-    });
-
-    let error = h
-        .move_to(conv, &work(AgentType::ClaudeCode), by_hand())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, MoveError::Failed { .. }));
-    assert!(dest.exists(), "it was there before: never deleted");
-    assert!(
-        !b.join(format!("file-history/{CLAUDE_ID}/v1")).exists(),
-        "what this move published goes"
-    );
-    let moves = h.rows(conv).await;
-    assert_eq!(moves[0].status, MoveStatus::RolledBack);
-    assert_eq!(moves[0].failure_code.as_deref(), Some("resume_failed"));
-    assert!(record::planned_of(&moves[0])
-        .iter()
-        .any(|file| file.path == dest && file.existed));
-    assert_eq!(h.conv(conv).await.agent_instance, None, "still on A");
-}
-
-#[tokio::test]
-async fn a_differing_destination_starts_fresh_and_waits_for_the_next_send() {
-    let h = Harness::new().await;
-    let (conv, _, b) = h.claude().await;
+    let (conv, _, _) = h.claude().await;
     let target = work(AgentType::ClaudeCode);
-    let dest = claude_file(&b, CLAUDE_ID);
-    write(&dest, "someone else's\n");
-
     let owner = Some("work_task".to_owned());
     let opts = MoveOpts {
         owner: owner.clone(),
@@ -1163,7 +1132,6 @@ async fn a_differing_destination_starts_fresh_and_waits_for_the_next_send() {
     };
     let done = h.move_to(conv, &target, opts).await.unwrap();
     assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, true));
-    assert_eq!(fs::read_to_string(&dest).unwrap(), "someone else's\n");
     let moves = h.rows(conv).await;
     assert_eq!(moves[0].status, MoveStatus::Pending);
     assert_eq!(moves[0].method, "fresh_with_handoff");
@@ -1174,7 +1142,6 @@ async fn a_differing_destination_starts_fresh_and_waits_for_the_next_send() {
         target: target.clone(),
         plan: ResumePlan::NewSession {
             segment: "s1".to_owned(),
-            history: Vec::new(),
             owner,
         },
         start: SwitchStart::default(),
@@ -1194,23 +1161,9 @@ async fn a_differing_destination_starts_fresh_and_waits_for_the_next_send() {
         h.send(conv, "carry on").await,
         HandoffSend::Committed(outcome(MoveMethod::FreshWithHandoff, false))
     );
-    let sent = h
-        .runtime
-        .calls()
-        .into_iter()
-        .find_map(|call| match call {
-            FakeMoveCall::SendHandoff {
-                handoff,
-                first_message,
-                ..
-            } => Some((handoff, first_message)),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(sent.1, "carry on");
-    assert!(sent.0.contains("User: hello there"));
-    assert!(sent.0.contains("Assistant: General Kenobi"));
-    assert!(!sent.0.contains("private reasoning"));
+    let (handoff, message) = h.sent();
+    assert_eq!(message, "carry on");
+    assert!(handoff.contains("Assistant: General Kenobi"));
     let row = h.conv(conv).await;
     assert_eq!(row.agent_instance, Some(target.to_string()));
     assert_eq!(row.external_id.as_deref(), Some("fresh-session"));
@@ -1220,54 +1173,9 @@ async fn a_differing_destination_starts_fresh_and_waits_for_the_next_send() {
 }
 
 #[tokio::test]
-async fn a_session_another_conversation_holds_on_the_target_starts_fresh() {
-    let target = work(AgentType::ClaudeCode);
-    for shared in [false, true] {
-        let h = Harness::new().await;
-        let (conv, a, b) = h.claude().await;
-        if shared {
-            // One history group, which would resume the session in place.
-            h.instance(&target, CLAUDE_CONFIG_DIR, &a);
-        } else {
-            // The same copy, which would be reused.
-            let own = fs::read_to_string(claude_file(&a, CLAUDE_ID)).unwrap();
-            write(&claude_file(&b, CLAUDE_ID), &own);
-        }
-        let holder = h.conversation(AgentType::ClaudeCode, None).await;
-        h.put_on(holder, &target).await;
-        let mut row = h.conv(holder).await.into_active_model();
-        row.external_id = Set(Some(CLAUDE_ID.to_owned()));
-        row.update(&h.db.conn).await.unwrap();
-
-        assert_eq!(
-            h.plan(conv, &target).await,
-            MovePlan::FreshWithHandoff {
-                why: HandoffReason::DestinationDiffers
-            }
-        );
-        let done = h.move_to(conv, &target, by_hand()).await.unwrap();
-        assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, true));
-        assert_eq!(
-            h.send(conv, "carry on").await,
-            HandoffSend::Committed(outcome(MoveMethod::FreshWithHandoff, false))
-        );
-        assert_eq!(
-            h.conv(conv).await.external_id.as_deref(),
-            Some("fresh-session")
-        );
-        assert_eq!(
-            h.conv(holder).await.external_id.as_deref(),
-            Some(CLAUDE_ID),
-            "the holder keeps its session"
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_fresh_send_that_isnt_accepted_stays_on_a() {
+async fn a_new_session_whose_first_message_isnt_taken_is_given_up() {
     let h = Harness::new().await;
-    let (conv, _, b) = h.claude().await;
-    write(&claude_file(&b, CLAUDE_ID), "someone else's\n");
+    let (conv, _, _) = h.claude().await;
     h.move_to(conv, &work(AgentType::ClaudeCode), by_hand())
         .await
         .unwrap();
@@ -1295,48 +1203,81 @@ async fn a_fresh_send_that_isnt_accepted_stays_on_a() {
     assert!(calls[sent_at..].contains(&FakeMoveCall::Release(conv)));
 }
 
+/// A CLI reads a command only at the start of a message, so nothing goes ahead of
+/// it. The session has it, and the message after it brings the conversation.
 #[tokio::test]
-async fn a_fresh_session_commits_only_once_bs_store_holds_the_message() {
+async fn a_command_goes_alone_and_the_next_message_brings_the_conversation() {
+    for dispatch in [
+        DispatchOutcome::Accepted,
+        DispatchOutcome::Handled,
+        DispatchOutcome::Admitted,
+    ] {
+        let h = Harness::new().await;
+        let (conv, _, _) = h.claude().await;
+        let target = work(AgentType::ClaudeCode);
+        h.move_to(conv, &target, by_hand()).await.unwrap();
+        h.runtime.set(|state| state.dispatch = dispatch);
+        assert_eq!(
+            h.send(conv, "/status").await,
+            HandoffSend::Committed(outcome(MoveMethod::FreshWithHandoff, true))
+        );
+        assert_eq!(h.sent(), (String::new(), "/status".to_owned()));
+        assert_eq!(h.last_move(conv).await.1, MoveStatus::Pending);
+        assert_eq!(h.conv(conv).await.agent_instance, None);
+        assert_eq!(waiting_handoff(&h.db.conn, conv).await.unwrap(), Some(target.clone()));
+
+        h.runtime.set(|state| {
+            state.dispatch = DispatchOutcome::Accepted;
+            state.items.push(user("s1:claude:two:u1", "/status"));
+            state.items.push(assistant("s1:claude:two:a1", "All is well"));
+        });
+        assert_eq!(
+            h.send(conv, "carry on").await,
+            HandoffSend::Committed(outcome(MoveMethod::FreshWithHandoff, false))
+        );
+        let (handoff, message) = h.sent();
+        assert!(handoff.contains("Assistant: General Kenobi"));
+        assert!(!handoff.contains("All is well"), "the session has it: {handoff}");
+        assert_eq!(message, "carry on");
+        assert_eq!(h.conv(conv).await.agent_instance, Some(target.to_string()));
+    }
+
+    // It isn't known to have run: the conversation stays.
     let h = Harness::new().await;
-    let (conv, _, b) = h.claude().await;
-    let target = work(AgentType::ClaudeCode);
-    write(&claude_file(&b, CLAUDE_ID), "someone else's\n");
-    // Read the files for real.
-    h.runtime.set(|state| state.confirm = None);
+    let (conv, _, _) = h.claude().await;
+    h.move_to(conv, &work(AgentType::ClaudeCode), by_hand()).await.unwrap();
+    let dispatch = DispatchOutcome::Unknown;
+    h.runtime.set(|state| state.dispatch = dispatch.clone());
+    assert_eq!(h.send(conv, "/status").await, HandoffSend::NotCommitted { dispatch });
+    assert_eq!(h.last_move(conv).await.1, MoveStatus::RolledBack);
+    assert_eq!(h.conv(conv).await.external_id.as_deref(), Some(CLAUDE_ID));
+}
 
-    h.move_to(conv, &target, by_hand()).await.unwrap();
-    // Accepted, but the store never shows it.
+/// While what was sent there works, it isn't left for another source.
+#[tokio::test]
+async fn a_new_session_that_works_on_a_command_isnt_let_go_of() {
+    let h = Harness::new().await;
+    let (conv, _, _) = h.claude().await;
+    h.move_to(conv, &work(AgentType::ClaudeCode), by_hand()).await.unwrap();
+    h.send(conv, "/compact").await;
+    h.runtime
+        .set(|state| state.live.running_turn = Some(turn("t1")));
+    let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
+    let before = h.runtime.calls();
     assert_eq!(
-        h.send(conv, "carry on").await,
-        HandoffSend::NotCommitted {
-            dispatch: DispatchOutcome::Accepted
-        }
+        h.move_to(conv, &home, by_hand()).await,
+        Err(MoveError::Ineligible {
+            reason: Ineligible::TurnRunning
+        })
     );
-    assert_eq!(h.rows(conv).await[0].failure_code.as_deref(), Some("handoff_unconfirmed"));
-    assert_eq!(h.conv(conv).await.agent_instance, None);
-
-    // Again, and this time B writes it.
-    h.move_to(conv, &target, by_hand()).await.unwrap();
-    write(
-        &claude_file(&b, "fresh-session"),
-        &claude_line("fresh-session", "carry on"),
-    );
-    assert!(matches!(
-        h.send(conv, "carry on").await,
-        HandoffSend::Committed(_)
-    ));
-    let moves = h.rows(conv).await;
-    assert_eq!(moves.len(), 2);
-    assert_eq!(moves[1].seq, 2);
-    assert_eq!(moves[1].status, MoveStatus::Committed);
-    assert_eq!(h.conv(conv).await.agent_instance, Some(target.to_string()));
+    assert_eq!(h.runtime.calls(), before);
+    assert_eq!(h.last_move(conv).await.1, MoveStatus::Pending);
 }
 
 #[tokio::test]
 async fn moving_back_before_the_send_costs_nothing() {
     let h = Harness::new().await;
-    let (conv, _, b) = h.claude().await;
-    write(&claude_file(&b, CLAUDE_ID), "someone else's\n");
+    let (conv, _, _) = h.claude().await;
     h.move_to(conv, &work(AgentType::ClaudeCode), by_hand())
         .await
         .unwrap();
@@ -1363,8 +1304,7 @@ async fn moving_back_before_the_send_costs_nothing() {
 #[tokio::test]
 async fn starting_over_that_only_cancels_what_waited_hands_the_queue_back() {
     let h = Harness::new().await;
-    let (conv, _, b) = h.claude().await;
-    write(&claude_file(&b, CLAUDE_ID), "someone else's\n");
+    let (conv, _, _) = h.claude().await;
     h.move_to(conv, &work(AgentType::ClaudeCode), by_hand())
         .await
         .unwrap();
@@ -1373,7 +1313,7 @@ async fn starting_over_that_only_cancels_what_waited_hands_the_queue_back() {
     // The waiting session is let go of, and then a card is in the way.
     h.runtime.set(|state| state.live.turn_requests = 1);
     assert_eq!(
-        one_level_down(&h.db.conn, &h.runtime, conv, refused()).await,
+        start_over(&h.db.conn, &h.runtime, conv, refused()).await,
         Err(MoveError::Ineligible {
             reason: Ineligible::PendingRequests
         })
@@ -1392,8 +1332,7 @@ async fn starting_over_that_only_cancels_what_waited_hands_the_queue_back() {
 #[tokio::test]
 async fn a_fresh_session_whose_connection_ended_is_rolled_back() {
     let h = Harness::new().await;
-    let (conv, _, b) = h.claude().await;
-    write(&claude_file(&b, CLAUDE_ID), "someone else's\n");
+    let (conv, _, _) = h.claude().await;
     h.move_to(conv, &work(AgentType::ClaudeCode), by_hand())
         .await
         .unwrap();
@@ -1419,9 +1358,8 @@ async fn a_fresh_session_whose_connection_ended_is_rolled_back() {
 #[tokio::test]
 async fn a_fresh_move_with_a_first_message_commits_right_away() {
     let h = Harness::new().await;
-    let (conv, _, b) = h.claude().await;
+    let (conv, _, _) = h.claude().await;
     let target = work(AgentType::ClaudeCode);
-    write(&claude_file(&b, CLAUDE_ID), "someone else's\n");
     let opts = MoveOpts {
         failure: Some(Failure {
             limit: Some(LimitHit {
@@ -1480,8 +1418,7 @@ async fn a_first_message_that_does_not_arrive_says_how_far_it_got() {
         ),
     ] {
         let h = Harness::new().await;
-        let (conv, _, b) = h.claude().await;
-        write(&claude_file(&b, CLAUDE_ID), "someone else's\n");
+        let (conv, _, _) = h.claude().await;
         h.runtime.set(|state| state.dispatch = dispatch);
         let error = h
             .move_to(conv, &work(AgentType::ClaudeCode), by_the_rules(Some("continue")))
@@ -1498,8 +1435,7 @@ async fn a_first_message_that_does_not_arrive_says_how_far_it_got() {
 #[tokio::test]
 async fn a_first_message_that_was_taken_is_sent_whatever_fails_after_it() {
     let h = Harness::new().await;
-    let (conv, _, b) = h.claude().await;
-    write(&claude_file(&b, CLAUDE_ID), "someone else's\n");
+    let (conv, _, _) = h.claude().await;
     let broken = "CREATE TRIGGER broken BEFORE UPDATE ON conversation_instance_move \
                   WHEN NEW.status = 'committed' BEGIN SELECT RAISE(ABORT, 'disk full'); END";
     h.db.conn.execute_unprepared(broken).await.unwrap();
@@ -1518,8 +1454,7 @@ async fn a_first_message_that_was_taken_is_sent_whatever_fails_after_it() {
 #[tokio::test]
 async fn the_message_that_is_sent_again_is_not_in_the_handoff() {
     let h = Harness::new().await;
-    let (conv, _, b) = h.claude().await;
-    write(&claude_file(&b, CLAUDE_ID), "someone else's\n");
+    let (conv, _, _) = h.claude().await;
     h.runtime
         .set(|state| state.items.push(user("u2", "now the tests")));
     h.move_to(conv, &work(AgentType::ClaudeCode), by_the_rules(Some("now the tests")))
@@ -1552,7 +1487,7 @@ async fn pending_row(
             from_external_id: None,
             from_store: None,
             to_store: Some(to_store),
-            method: MoveMethod::Transplant,
+            method: MoveMethod::FreshWithHandoff,
             opts: &by_hand(),
             anchor_item: None,
             from_selection: None,
@@ -1568,56 +1503,19 @@ async fn pending_row(
 }
 
 #[tokio::test]
-async fn a_crash_mid_copy_or_mid_publish_is_rolled_back_at_startup() {
+async fn a_move_a_crash_interrupted_is_rolled_back_at_startup() {
     let h = Harness::new().await;
-    let (conv, a, b) = h.claude().await;
+    let (conv, _, b) = h.claude().await;
     let from = AgentInstanceId::default_for(AgentType::ClaudeCode);
     let to = work(AgentType::ClaudeCode);
-    let b_store = native(&to, CLAUDE_CONFIG_DIR, &b);
-    let roots = b_store.write_roots();
-    let copies = super::collect::collect(
-        AgentType::ClaudeCode,
-        &native(&from, CLAUDE_CONFIG_DIR, &a),
-        &b_store,
-        CLAUDE_ID,
-    )
-    .unwrap()
-    .copies;
-    assert_eq!(copies.len(), 3);
-
-    // Mid-publish: staged, the first file published, then the crash.
-    let mid_publish = pending_row(&h, conv, &from, &to, &b_store.segment).await;
-    let mut planned =
-        files::plan_files(&copies, &Copied::default(), mid_publish.id, &roots).unwrap();
-    record::set_planned_files(&h.db.conn, mid_publish.id, &planned)
-        .await
-        .unwrap();
-    files::stage(&mut planned, &roots).unwrap();
-    record::set_planned_files(&h.db.conn, mid_publish.id, &planned)
-        .await
-        .unwrap();
-    files::publish(&mut planned[..1], &roots).unwrap();
-    let published = planned[0].path.clone();
-    let staged = planned[1].tmp.clone().unwrap();
-    assert!(published.exists() && staged.exists());
-
-    // Mid-copy, on another conversation (with no session of its own: an
-    // account's conversations each hold another one): a torn temp file.
+    let store = store_of(&to, CLAUDE_CONFIG_DIR, &b);
+    // An account's conversations each hold another session.
     let other = h.conversation(AgentType::ClaudeCode, None).await;
-    let mid_copy = pending_row(&h, other, &from, &to, &b_store.segment).await;
-    let nothing = Copied::default();
-    let torn = files::plan_files(&copies[1..2], &nothing, mid_copy.id, &roots).unwrap();
-    record::set_planned_files(&h.db.conn, mid_copy.id, &torn)
-        .await
-        .unwrap();
-    let torn_tmp = torn[0].tmp.clone().unwrap();
-    write(&torn_tmp, "half");
+    for id in [conv, other] {
+        pending_row(&h, id, &from, &to, &store).await;
+    }
 
     assert_eq!(recover_pending_moves(&h.db.conn).await, 2);
-    assert!(!published.exists(), "published by the move, unchanged");
-    assert!(!staged.exists());
-    assert!(!torn_tmp.exists());
-    assert!(claude_file(&a, CLAUDE_ID).exists());
     for id in [conv, other] {
         let moves = h.rows(id).await;
         assert_eq!(moves[0].status, MoveStatus::RolledBack);
@@ -1625,67 +1523,8 @@ async fn a_crash_mid_copy_or_mid_publish_is_rolled_back_at_startup() {
         assert!(moves[0].rolled_back_at.is_some());
         assert_eq!(h.conv(id).await.agent_instance, None);
     }
+    assert_eq!(h.conv(conv).await.external_id.as_deref(), Some(CLAUDE_ID));
     assert_eq!(recover_pending_moves(&h.db.conn).await, 0);
-}
-
-#[tokio::test]
-async fn a_shared_codex_ancestor_survives_a_rollback_after_another_move_commits() {
-    let h = Harness::new().await;
-    let a = h.dir("codex-a");
-    let b = h.dir("codex-b");
-    write(
-        &rollout(&a, "09-00-00", ROOT),
-        &meta(serde_json::json!({"id": ROOT})),
-    );
-    write(
-        &rollout(&a, "10-00-00", THREAD),
-        &meta(serde_json::json!({"id": THREAD, "forked_from_id": ROOT})),
-    );
-    write(
-        &rollout(&a, "11-00-00", SIBLING),
-        &meta(serde_json::json!({"id": SIBLING, "forked_from_id": ROOT})),
-    );
-    let source = AgentInstanceId::default_for(AgentType::Codex);
-    let target = work(AgentType::Codex);
-    h.instance(&source, CODEX_HOME, &a);
-    h.instance(&target, CODEX_HOME, &b);
-    let a_store = native(&source, CODEX_HOME, &a);
-    let b_store = native(&target, CODEX_HOME, &b);
-    let roots = b_store.write_roots();
-
-    // The first move published the ancestor and its thread, then stopped.
-    let first = h.conversation(AgentType::Codex, Some(THREAD)).await;
-    let row = pending_row(&h, first, &source, &target, &b_store.segment).await;
-    let copies = super::collect::collect(AgentType::Codex, &a_store, &b_store, THREAD)
-        .unwrap()
-        .copies;
-    let mut planned = files::plan_files(&copies, &Copied::default(), row.id, &roots).unwrap();
-    files::stage(&mut planned, &roots).unwrap();
-    record::set_planned_files(&h.db.conn, row.id, &planned)
-        .await
-        .unwrap();
-    files::publish(&mut planned, &roots).unwrap();
-    record::set_planned_files(&h.db.conn, row.id, &planned)
-        .await
-        .unwrap();
-
-    // The second reuses the identical ancestor and commits.
-    let second = h.conversation(AgentType::Codex, Some(SIBLING)).await;
-    let done = h
-        .move_to(second, &target, by_hand())
-        .await
-        .unwrap();
-    assert_eq!(done.method, MoveMethod::Transplant);
-    let ancestor = rollout(&b, "09-00-00", ROOT);
-    assert!(record::planned_of(&h.rows(second).await[0])
-        .iter()
-        .any(|file| file.path == ancestor && file.existed));
-
-    // The first rolls back: its own thread goes, the shared ancestor stays.
-    assert_eq!(recover_pending_moves(&h.db.conn).await, 1);
-    assert!(ancestor.exists());
-    assert!(!rollout(&b, "10-00-00", THREAD).exists());
-    assert!(rollout(&b, "11-00-00", SIBLING).exists());
 }
 
 // ---------------------------------------------------------------------------
@@ -1918,10 +1757,10 @@ async fn a_codex_thread_goes_on_only_where_its_last_turn_went() {
         ..LastRoute::default()
     };
     let there = at(Some("https://one.example/v1"), "key-1");
-    let changed = MovePlan::FreshWithHistory {
+    let changed = MovePlan::FreshWithHandoff {
         why: HandoffReason::ProviderMismatch,
     };
-    let compacted = MovePlan::FreshWithHistory {
+    let compacted = MovePlan::FreshWithHandoff {
         why: HandoffReason::Compacted,
     };
     for (now, plan) in [
@@ -1932,7 +1771,7 @@ async fn a_codex_thread_goes_on_only_where_its_last_turn_went() {
         (at(Some("https://one.example/v1"), "key-2"), compacted),
     ] {
         let h = Harness::new().await;
-        let (conv, a, _) = h.codex(None).await;
+        let (conv, a) = h.codex_shared(None).await;
         let config = "[model_providers.custom]\nbase_url = \"https://two.example/v1\"\n";
         write(&a.join("config.toml"), config);
         write(
@@ -1962,21 +1801,19 @@ async fn a_codex_thread_goes_on_only_where_its_last_turn_went() {
 }
 
 // ---------------------------------------------------------------------------
-// Segments, history, one level down
+// Segments, history, starting over
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_fresh_transplant_fresh_chain_records_one_row_per_segment() {
+async fn a_chain_of_moves_records_one_row_each() {
     let h = Harness::new().await;
-    let (conv, a, b) = h.claude().await;
+    let (conv, _, b) = h.claude().await;
     let home = AgentInstanceId::default_for(AgentType::ClaudeCode);
     let second = work(AgentType::ClaudeCode);
     let third = AgentInstanceId::new(AgentType::ClaudeCode, "third").unwrap();
-    let c = h.dir("claude-c");
-    h.instance(&third, CLAUDE_CONFIG_DIR, &c);
+    h.instance(&third, CLAUDE_CONFIG_DIR, &b);
 
-    // 1. Fresh: B holds something else under the id.
-    write(&claude_file(&b, CLAUDE_ID), "someone else's\n");
+    // 1. To another folder: a new session.
     h.move_to(conv, &second, by_hand()).await.unwrap();
     assert!(matches!(h.send(conv, "one").await, HandoffSend::Committed(_)));
     write(
@@ -1984,13 +1821,12 @@ async fn a_fresh_transplant_fresh_chain_records_one_row_per_segment() {
         &claude_line("fresh-session", "one"),
     );
 
-    // 2. Transplant B → C.
+    // 2. Within that folder: the same one.
     let done = h.move_to(conv, &third, by_hand()).await.unwrap();
-    assert_eq!(done.method, MoveMethod::Transplant);
-    assert!(claude_file(&c, "fresh-session").exists());
+    assert_eq!(done, outcome(MoveMethod::ResumeInGroup, false));
 
-    // 3. Fresh C → A: A holds something else under the id.
-    write(&claude_file(&a, "fresh-session"), "someone else's\n");
+    // 3. Back to the first folder, nobody knowing where the session there was
+    // left: another new one.
     h.runtime
         .set(|state| state.new_session_id = "fresh-2".to_owned());
     h.move_to(conv, &home, by_hand()).await.unwrap();
@@ -2026,7 +1862,7 @@ async fn a_fresh_transplant_fresh_chain_records_one_row_per_segment() {
             ),
             (
                 2,
-                "transplant",
+                "resume_in_group",
                 second.to_string(),
                 third.to_string(),
                 some("fresh-session"),
@@ -2052,7 +1888,7 @@ async fn a_fresh_transplant_fresh_chain_records_one_row_per_segment() {
 #[tokio::test]
 async fn history_reads_from_the_recorded_store_without_the_instance() {
     let h = Harness::new().await;
-    let (conv, _, _) = h.claude().await;
+    let (conv, _) = h.claude_shared().await;
     let target = work(AgentType::ClaudeCode);
     h.move_to(conv, &target, by_hand()).await.unwrap();
     // The source instance is gone: nothing resolves it any more.
@@ -2073,13 +1909,13 @@ async fn history_reads_from_the_recorded_store_without_the_instance() {
 }
 
 #[tokio::test]
-async fn what_a_source_cannot_go_on_with_starts_over_there_with_less() {
+async fn what_a_source_cannot_go_on_with_starts_over_there_once() {
     let h = Harness::new().await;
-    let (conv, _, _) = h.claude().await;
+    let (conv, _) = h.claude_shared().await;
     let target = work(AgentType::ClaudeCode);
     h.move_to(conv, &target, by_hand()).await.unwrap();
-    let less = |opts| one_level_down(&h.db.conn, &h.runtime, conv, opts);
-    let waits = less(refused()).await.unwrap();
+    let again = |opts| start_over(&h.db.conn, &h.runtime, conv, opts);
+    let waits = again(refused()).await.unwrap();
     assert_eq!(waits, Some(outcome(MoveMethod::FreshWithHandoff, true)));
     let moves = h.rows(conv).await;
     assert_eq!(moves.len(), 2);
@@ -2095,55 +1931,27 @@ async fn what_a_source_cannot_go_on_with_starts_over_there_with_less() {
     );
     assert_eq!(h.kept_reason(conv).await, Some(PickReason::ByHand), "as before");
 
-    // There is no level below it.
-    assert_eq!(less(refused()).await.unwrap(), None);
+    // It was only told text: there is nothing else to try.
+    assert_eq!(again(refused()).await.unwrap(), None);
     assert_eq!(h.rows(conv).await.len(), 2);
 }
 
-/// The agent may refuse what it was given before the word that the first
-/// message arrived is in: the move that sent it is the one to go on from.
+/// The agent may refuse what the session holds while the move that opened it is
+/// still being recorded: that move is the one to go on from.
 #[tokio::test]
-async fn a_refusal_waits_for_the_move_that_made_the_attempt() {
+async fn starting_over_waits_for_the_move_that_led_to_it() {
     let h = Harness::new().await;
-    let (conv, _, _) = h.codex(Some("codeg-provider-8")).await;
+    let (conv, _) = h.codex_shared(None).await;
     let target = work(AgentType::Codex);
     let opts = by_the_rules(Some("go on"));
-    let (moved, less) = tokio::join!(
+    let (moved, over) = tokio::join!(
         h.move_to(conv, &target, opts),
-        one_level_down(&h.db.conn, &h.runtime, conv, refused())
+        start_over(&h.db.conn, &h.runtime, conv, refused())
     );
-    assert_eq!(moved.unwrap(), outcome(MoveMethod::FreshWithHistory, false));
-    assert_eq!(
-        less.unwrap(),
-        Some(outcome(MoveMethod::FreshWithHandoff, true)),
-        "one below the whole history, on the target"
-    );
-    assert_eq!(h.conv(conv).await.agent_instance, Some(target.to_string()));
-}
-
-#[tokio::test]
-async fn a_codex_thread_goes_down_every_level_once() {
-    let h = Harness::new().await;
-    // It never moved: the session itself is the level it is on.
-    let (conv, _, _) = h.codex(None).await;
-    for (method, handoff) in [
-        (MoveMethod::FreshWithHistory, false),
-        (MoveMethod::FreshWithHandoff, true),
-    ] {
-        let name = record::wire(&method);
-        h.runtime
-            .set(|state| state.new_session_id = format!("session-{name}"));
-        let done = one_level_down(&h.db.conn, &h.runtime, conv, refused()).await;
-        assert_eq!(done.unwrap(), Some(outcome(method, true)));
-        assert_eq!(h.last_move(conv).await, (name.clone(), MoveStatus::Pending));
-        // What it was given the first time was refused: the second time it
-        // reads the latest instead.
-        assert_eq!(h.given().is_empty(), handoff);
-        assert!(matches!(h.send(conv, "again").await, HandoffSend::Committed(_)));
-        assert_eq!(!h.sent().0.is_empty(), handoff);
-        assert_eq!(h.last_move(conv).await, (name, MoveStatus::Committed));
-    }
-    let done = one_level_down(&h.db.conn, &h.runtime, conv, refused()).await;
-    assert_eq!(done.unwrap(), None);
-    assert_eq!(h.conv(conv).await.agent_instance, None);
+    assert_eq!(moved.unwrap(), outcome(MoveMethod::ResumeInGroup, false));
+    let waits = outcome(MoveMethod::FreshWithHandoff, true);
+    assert_eq!(over.unwrap(), Some(waits), "on the target");
+    let last = h.rows(conv).await.pop().unwrap();
+    assert_eq!(last.from_instance, target.to_string());
+    assert_eq!(last.to_instance, target.to_string());
 }
