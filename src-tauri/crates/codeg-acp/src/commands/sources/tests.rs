@@ -17,6 +17,7 @@ use crate::acp::types::ConnectionStatus;
 use crate::agent_auth::ClientOrigin;
 use crate::agents::resolver::managed_home_dir;
 use crate::app_error::AppErrorCode;
+use crate::commands::acp::with_shell;
 use crate::commands::model_provider::model_provider_delete_impact_core;
 use crate::db::entities::automation::{IsolationMode, TriggerKind};
 use crate::db::entities::conversation_instance_move::MoveStatus;
@@ -512,6 +513,45 @@ async fn a_login_beside_a_key_is_added_once() {
     assert_eq!(added.id, id("codex@account"));
     assert_eq!(added.account_mode, Some(AccountMode::SameFolder));
     assert!(refused_as(&twice, AppErrorCode::AlreadyExists), "{twice:?}");
+}
+
+/// A key only the login shell exports, which an agent that is signed in doesn't
+/// run on, is a source of its own once it is asked for: with its address.
+#[tokio::test]
+async fn a_key_left_in_the_login_shell_is_added_with_its_address() {
+    let (claude, grok) = (AgentType::ClaudeCode, AgentType::Grok);
+    let f = Fixture::new(&[claude, grok]).await;
+    let add = |kind: AgentType| {
+        source_add_found_core(&f.db, &f.emitter, &f.data_dir, kind, FoundWhich::Key)
+    };
+    let login = r#"{"claudeAiOauth": {"accessToken": "tok"}}"#;
+    fs::write(f.own_home(claude).join(".credentials.json"), login).unwrap();
+    let login = r#"{"https://auth.x.ai::1": {"key": "tok", "email": "me@example.com"}}"#;
+    fs::write(f.own_home(grok).join("auth.json"), login).unwrap();
+    let missing = add(claude).await.unwrap_err();
+    assert!(refused_as(&missing, AppErrorCode::NotFound), "{missing:?}");
+
+    let shell = [
+        ("ANTHROPIC_AUTH_TOKEN", "sk-shell-a1b2"),
+        ("ANTHROPIC_BASE_URL", "https://gw.example"),
+        ("XAI_API_KEY", "xai-shell-c3d4"),
+        ("GROK_XAI_API_BASE_URL", "https://xai.example/v1"),
+    ];
+    with_shell(&shell, async {
+        let added = add(claude).await.expect("a source");
+        let used = added.provider.expect("a model provider");
+        let row = model_provider_service::get_by_id(&f.db.conn, used.id).await;
+        let row = row.unwrap().expect("its row");
+        assert_eq!(row.api_key, "sk-shell-a1b2");
+        let url = endpoint_url(&row, ProviderProtocol::AnthropicMessages);
+        assert_eq!(url.as_deref(), Some("https://gw.example"));
+
+        let added = add(grok).await.expect("a source");
+        let env = agent_instance_service::env_of(&f.db.conn, &added.id).await.unwrap();
+        let own: BTreeMap<_, _> = shell[2..].iter().copied().collect();
+        assert!(env.iter().map(|(name, value)| (name.as_str(), value.as_str())).eq(own));
+    })
+    .await;
 }
 
 /// A kind with one login has it in its own folder, beside a key at most.

@@ -115,7 +115,7 @@ pub use self::config_paths_pi::{
     PiConfigUpdate, PiCustomModel, PiCustomProvider, PiModelCapability, PiModelCatalog,
     PiModelReasoningSpec, CHILD_HOME_KEY,
 };
-pub(crate) use self::config_paths_pi::pi_agent_dir_for_env;
+pub(crate) use self::config_paths_pi::{pi_agent_dir_for_env, pi_models_in_terminal};
 #[cfg(feature = "tauri-runtime")]
 pub use self::config_paths_pi::{
     __cmd__acp_list_pi_model_capabilities, __cmd__acp_load_pi_config, __cmd__acp_update_pi_config,
@@ -167,11 +167,12 @@ pub use self::env::{
     launch_env_map, launch_fingerprint, resolve_for_spawn, resolve_launch_for_instance,
     route_of_launch,
 };
-#[cfg(test)]
-pub(crate) use self::env::count_resolutions;
 pub(crate) use self::env::{
-    agent_env_keys, claude_key_vars, rebind_credentials, resolve_history_store, usage_account_of,
+    agent_env_keys, as_in_terminal, claude_key_vars, rebind_credentials, resolve_history_store,
+    usage_account_of,
 };
+#[cfg(test)]
+pub(crate) use self::env::{count_resolutions, with_shell};
 pub use self::install::{
     acp_download_agent_binary_core, acp_install_uv_tool_core, acp_prepare_npx_agent_core,
     acp_uninstall_agent_core, acp_update_system_agent_core, apply_custom_version_to_url,

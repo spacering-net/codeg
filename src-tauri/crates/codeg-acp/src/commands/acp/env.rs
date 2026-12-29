@@ -26,7 +26,7 @@ use crate::agents::resolver::{
 use crate::db::service::agent_instance_service;
 use crate::driver::AuthProbe;
 use crate::models::model_provider::host_of;
-use crate::sources::own::CopilotAuthProbe;
+use crate::sources::own::{self, CopilotAuthProbe};
 use crate::usage_limits::model::NotApplicable;
 use crate::usage_limits::ownership::BindingView;
 use crate::usage_limits::service::{account_of, Discovered, LaunchAccount};
@@ -880,7 +880,9 @@ pub(crate) async fn resolve_history_store(
 ) -> Result<Option<SegmentStore>, AcpError> {
     let environment = &ProcessEnvironment;
     let plan = plan_of(db, instance, data_dir, environment).await?;
-    let runtime_env = runtime_env_of(db, &plan, None, None, data_dir, environment).await;
+    // Where the sessions are, no key says.
+    let exported = BTreeMap::new();
+    let runtime_env = runtime_env_of(db, &plan, None, None, data_dir, exported, environment).await;
     let LaunchEnv {
         env_set,
         env_remove,
@@ -953,7 +955,21 @@ async fn resolve_instance_env(
     }
     let bound = bound_provider(db, &plan, allow_disabled).await?;
     let binding = bound.as_ref().map(|bound| &bound.binding);
-    let runtime_env = runtime_env_of(db, &plan, binding, session_id, data_dir, environment).await;
+    let exported = if resolver::keeps_routing(plan.source_type) {
+        shell_exports(instance.kind(), environment)
+    } else {
+        BTreeMap::new()
+    };
+    let runtime_env = runtime_env_of(
+        db,
+        &plan,
+        binding,
+        session_id,
+        data_dir,
+        exported,
+        environment,
+    )
+    .await;
     let mut launch_env = resolver::split_env(&plan, runtime_env, environment);
     if plan.source_type != SourceType::Own && instance.kind() == AgentType::Codex {
         route_codex(
@@ -1190,7 +1206,8 @@ async fn bound_provider(
 
 /// The env funnel over the plan's settings row, in the spawn layer's
 /// single-map form (an empty value removes the variable): the row's env and
-/// the agent's own config file, what the login shell exports, the source's
+/// the agent's own config file, what of `exported`, the login shell's
+/// variables, the launch takes ([`own::taken_from_shell`]), the source's
 /// model provider and default model, Claude's `/model` picker, cline's
 /// sign-in policy, the git credential helper and OpenClaw's reset flag. For a
 /// source with a slug the row is the one `resolver::plan` overlays (its env
@@ -1202,6 +1219,7 @@ async fn runtime_env_of(
     bound: Option<&ResolvedBinding>,
     session_id: Option<&str>,
     data_dir: &Path,
+    exported: BTreeMap<String, String>,
     environment: &dyn LaunchEnvironment,
 ) -> BTreeMap<String, String> {
     let agent_type = plan.instance.kind();
@@ -1214,10 +1232,16 @@ async fn runtime_env_of(
     }
     let mut runtime_env =
         build_runtime_env_from_setting(agent_type, setting, local_config_json.as_deref());
-    if resolver::keeps_routing(plan.source_type) {
-        let mut exported = environment.shell_vars();
-        exported.retain(|name, _| resolver::takes_export(agent_type, name));
-        lay_under(&mut runtime_env, exported);
+    if !exported.is_empty() {
+        let taken = own::taken_from_shell(
+            agent_type,
+            plan.native_provider.as_deref(),
+            &runtime_env,
+            &environment.inherited_names(),
+            exported,
+        )
+        .await;
+        lay_under(&mut runtime_env, taken);
     }
     let default_model = plan.default_model.as_deref();
     if let Some(binding) = bound {
@@ -1297,6 +1321,24 @@ fn name_antigravity_method(env: &mut BTreeMap<String, String>) {
         "oauth-personal"
     };
     env.insert(ANTIGRAVITY_AUTH_METHOD_ENV.to_string(), method.to_string());
+}
+
+/// What the login shell exports that is for an agent of `kind`.
+fn shell_exports(kind: AgentType, environment: &dyn LaunchEnvironment) -> BTreeMap<String, String> {
+    let mut exported = environment.shell_vars();
+    exported.retain(|name, _| resolver::takes_export(kind, name));
+    exported
+}
+
+/// `env`, that of a launch on `kind`'s own settings, with all a terminal has
+/// on top: what the login shell exports is not always the launch's
+/// ([`own::taken_from_shell`]).
+pub(crate) fn as_in_terminal(
+    kind: AgentType,
+    mut env: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    lay_under(&mut env, shell_exports(kind, &ProcessEnvironment));
+    env
 }
 
 /// Add the `vars` that `env` neither sets nor removes.
@@ -1404,8 +1446,30 @@ impl LaunchEnvironment for ProcessEnvironment {
     }
 
     fn shell_vars(&self) -> BTreeMap<String, String> {
+        #[cfg(test)]
+        if let Ok(vars) = SHELL_VARS.try_with(Clone::clone) {
+            return vars;
+        }
         codeg_base::login_shell::vars().clone()
     }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static SHELL_VARS: BTreeMap<String, String>;
+}
+
+/// What `work` comes to on a computer whose login shell exports `vars`.
+#[cfg(test)]
+pub(crate) async fn with_shell<T>(
+    vars: &[(&str, &str)],
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    let vars = vars
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    SHELL_VARS.scope(vars, work).await
 }
 
 /// `overlay` with each of `kind`'s home and store variables it leaves alone

@@ -117,8 +117,9 @@ export interface KindSources {
 }
 
 export interface FoundSource {
-  /** `own`: what the CLI's settings make it use; `login`: one beside it. */
-  which: "own" | "login"
+  /** `own`: what the CLI's settings make it use; `login`: one beside it;
+   *  `key`: one only the user's login shell exports, beside it too. */
+  which: "own" | "login" | "key"
   account?: string
   host?: string
   key_hint?: string

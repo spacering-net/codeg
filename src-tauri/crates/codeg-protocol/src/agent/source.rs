@@ -267,6 +267,9 @@ pub enum FoundWhich {
     /// A login that is there beside a key or an endpoint those settings
     /// prefer.
     Login,
+    /// A key only the user's login shell exports, beside what those settings
+    /// use.
+    Key,
 }
 
 /// How a source can be added to a kind.

@@ -8,7 +8,8 @@
 //!   `agent_setting` env, and its home as that env and Codeg's own environment
 //!   name it (so Claude's leaves `CLAUDE_CONFIG_DIR` unset). Nothing is set or
 //!   removed for it but `CLAUDE_SECURESTORAGE_CONFIG_DIR` (below): the CLI
-//!   runs on what it is set up with.
+//!   runs on what it is set up with, and on what only the login shell exports
+//!   where that is nothing.
 //! - **Any other source** (`"<kind>@<slug>"`) says itself what it runs on, so
 //!   nothing left in a shared folder, the kind's env or Codeg's environment
 //!   decides it. It inherits the kind's env without the credential, routing
@@ -512,8 +513,9 @@ pub trait LaunchEnvironment: Send + Sync {
     fn secret(&self, id: &str) -> Option<String>;
 
     /// What the user's login shell exports that Codeg's own process doesn't
-    /// have (`codeg_base::login_shell`): laid under a launch that
-    /// [`keeps_routing`].
+    /// have (`codeg_base::login_shell`). A launch that [`keeps_routing`] gets
+    /// it where it has nothing else to run on
+    /// (`codeg_acp::sources::own::taken_from_shell`).
     fn shell_vars(&self) -> BTreeMap<String, String>;
 }
 
@@ -856,6 +858,15 @@ pub fn takes_export(kind: AgentType, name: &str) -> bool {
 pub fn is_routing_var(kind: AgentType, name: &str, case_insensitive: bool) -> bool {
     is_credential_var(kind, name, case_insensitive)
         || routing_names(kind).any(|var| same_name(name, var, case_insensitive))
+}
+
+/// Whether a launch of `kind` that sets or removes `name` says by that what it
+/// runs on: [`is_routing_var`] without the choice of a model.
+pub fn says_what_runs(kind: AgentType, name: &str, case_insensitive: bool) -> bool {
+    is_credential_var(kind, name, case_insensitive)
+        || routing_names(kind)
+            .filter(|var| !CLAUDE_ROUTED_VARS.contains(var))
+            .any(|var| same_name(name, var, case_insensitive))
 }
 
 /// The names [`is_routing_var`] knows beside the credentials.

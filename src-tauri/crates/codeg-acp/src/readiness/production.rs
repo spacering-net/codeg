@@ -881,7 +881,7 @@ impl DbLaunchResolver {
                 return SourceAuth::Probe;
             }
         };
-        if let Some(report) = settled.asked {
+        if let Some(report) = settled.answer {
             return SourceAuth::Known {
                 report,
                 credential: None,

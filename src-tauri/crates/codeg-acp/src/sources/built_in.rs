@@ -3,8 +3,9 @@
 //!
 //! Only the CLI can say which it could run on: a login, a variable and a
 //! config file all count, each in the CLI's own way. So the CLI is started and
-//! asked, without a session or a model call, as the agent's own settings
-//! launch it.
+//! asked, without a session or a model call, as in a terminal: a source of one
+//! provider may run on a key of the login shell's that the agent's own settings
+//! don't take.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -15,7 +16,8 @@ use crate::acp::error::AcpError;
 use crate::acp::opencode_credentials;
 use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::commands::acp::{
-    build_runtime_env_for_agent, list_pi_model_catalog_core, PiCatalogStatus, PiModelCatalog,
+    as_in_terminal, build_runtime_env_for_agent, pi_models_in_terminal, PiCatalogStatus,
+    PiModelCatalog,
 };
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
@@ -46,6 +48,7 @@ pub async fn providers(
             let env = build_runtime_env_for_agent(db, kind, None, data_dir, true)
                 .await
                 .map_err(opencode_failed)?;
+            let env = as_in_terminal(kind, env);
             let listed = opencode_credentials::providers(&env, data_dir)
                 .await
                 .map_err(opencode_failed)?;
@@ -58,7 +61,7 @@ pub async fn providers(
                 })
                 .collect())
         }
-        AgentType::Pi => of_pi_catalog(list_pi_model_catalog_core(db, data_dir).await),
+        AgentType::Pi => of_pi_catalog(pi_models_in_terminal(db, data_dir).await),
         other => Err(AppCommandError::invalid_input(format!(
             "{} keeps no providers of its own",
             other.as_wire()

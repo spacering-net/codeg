@@ -2992,11 +2992,11 @@ async fn a_provider_goes_over_the_env_of_its_source_and_of_the_folder() {
     );
 }
 
-/// What the user's login shell exports is there for the CLI in a terminal: for
-/// its own settings here too, and for a provider it keeps itself, whose key may
-/// be there. Under what Codeg's settings say, and for no other source.
+/// A provider the CLI keeps itself may have its key in the login shell, unless
+/// it has one stored. What the shell exports lies under what Codeg's settings
+/// say, and reaches no source that says itself what it runs on.
 #[tokio::test]
-async fn the_login_shells_keys_reach_only_what_the_cli_is_set_up_with() {
+async fn a_provider_the_cli_keeps_takes_the_login_shells_key() {
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = dir_in(&tmp, "data");
     let home = dir_in(&tmp, "pi");
@@ -3021,10 +3021,11 @@ async fn the_login_shells_keys_reach_only_what_the_cli_is_set_up_with() {
         ("DEEPSEEK_API_KEY", "sk-shell"),
     ]);
 
-    for instance in ["pi", "pi@deepseek"] {
+    // The settings have a key: they run on that one.
+    for (instance, shells) in [("pi", None), ("pi@deepseek", Some("sk-shell"))] {
         let launch = resolve(&db, &data_dir, instance, &codeg).await.unwrap();
         assert_eq!(sets(&launch, "ANTHROPIC_API_KEY"), Some("sk-kind"), "{instance}");
-        assert_eq!(sets(&launch, "DEEPSEEK_API_KEY"), Some("sk-shell"), "{instance}");
+        assert_eq!(sets(&launch, "DEEPSEEK_API_KEY"), shells, "{instance}");
         assert!(!removes(&launch, "GEMINI_API_KEY"), "{instance}");
     }
     let launch = resolve(&db, &data_dir, "pi@deepseek", &codeg).await.unwrap();
@@ -3036,6 +3037,194 @@ async fn the_login_shells_keys_reach_only_what_the_cli_is_set_up_with() {
     for name in ["ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY"] {
         assert_eq!(sets(&login, name), None, "{name}");
         assert!(removes(&login, name), "{name}");
+    }
+
+    let stored = r#"{"deepseek": {"type": "api_key", "key": "sk-stored"}}"#;
+    std::fs::write(Path::new(&home).join("auth.json"), stored).unwrap();
+    let launch = resolve(&db, &data_dir, "pi@deepseek", &codeg).await.unwrap();
+    assert_eq!(sets(&launch, "DEEPSEEK_API_KEY"), None);
+}
+
+/// Which of `shell`, the variables the login shell exports, a launch of `kind`
+/// on its own settings has: `env` is saved for it in Codeg, `files` are in its
+/// folder.
+async fn taken_from_the_shell(
+    kind: AgentType,
+    env: &[(&str, &str)],
+    files: &[(&str, &str)],
+    shell: &[(&str, &str)],
+) -> BTreeMap<String, String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = dir_in(&tmp, "data");
+    let home = dir_in(&tmp, "home");
+    for (name, text) in files {
+        let file = Path::new(&home).join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let folder = own_folder(kind, &home);
+    let mut saved = borrowed(&folder);
+    saved.extend_from_slice(env);
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    add_kind(&db, kind, &saved).await;
+    let mut codeg = outside(&["PATH"]);
+    codeg.shell = vars(shell);
+    let launch = resolve(&db, &data_dir, &kind.as_wire(), &codeg).await.unwrap();
+    let mut taken = set_vars(&launch);
+    taken.retain(|name, value| codeg.shell.get(name) == Some(&*value));
+    taken
+}
+
+/// Without a sign-in or a key of its own an agent runs on what the login shell
+/// exports, as in a terminal: on all of it.
+#[tokio::test]
+async fn an_agent_that_is_set_up_with_nothing_runs_on_the_login_shells_key() {
+    let gemini = r#"{"security": {"auth": {"selectedType": "gemini-api-key"}}}"#;
+    for (kind, files, shell) in [
+        (
+            AgentType::Grok,
+            vec![],
+            [("XAI_API_KEY", "sk-shell"), ("GROK_XAI_API_BASE_URL", "https://gw.example")],
+        ),
+        (
+            AgentType::DeepSeek,
+            vec![],
+            [("DEEPSEEK_API_KEY", "sk-shell"), ("DEEPSEEK_BASE_URL", "https://gw.example")],
+        ),
+        (
+            AgentType::Pi,
+            vec![("settings.json", r#"{"defaultProvider": "deepseek"}"#)],
+            [("DEEPSEEK_API_KEY", "sk-shell"), ("ANTHROPIC_API_KEY", "sk-too")],
+        ),
+        (
+            AgentType::Antigravity,
+            vec![],
+            [("AGY_LLM_GATEWAY_URL", "https://gw.example"), ("AGY_LLM_GATEWAY_API_KEY", "sk")],
+        ),
+    ] {
+        let taken = taken_from_the_shell(kind, &[], &files, &shell).await;
+        assert_eq!(taken, vars(&shell), "{kind}");
+    }
+    // The key may be in the CLI's own storage.
+    let files = [(".gemini/settings.json", gemini)];
+    let shell = [("GEMINI_API_KEY", "sk-shell")];
+    let taken = taken_from_the_shell(AgentType::Gemini, &[], &files, &shell).await;
+    assert_eq!(taken, BTreeMap::new());
+}
+
+/// Its own sign-in, key or address, and a way of signing in that was chosen in
+/// Codeg, decide alone: with a key of the shell's it would be another account,
+/// and with an address of the shell's the sign-in would be sent there.
+#[tokio::test]
+async fn an_agent_that_is_set_up_takes_nothing_from_the_login_shell() {
+    type Pairs = &'static [(&'static str, &'static str)];
+    const CLAUDE_LOGIN: Pairs = &[(
+        ".credentials.json",
+        r#"{"claudeAiOauth": {"accessToken": "tok"}}"#,
+    )];
+    const CLAUDE_ADDRESS: (&str, &str) = ("ANTHROPIC_BASE_URL", "https://gw.example");
+    const GROK_LOGIN: Pairs = &[(
+        "auth.json",
+        r#"{"https://auth.x.ai::1": {"key": "tok", "email": "me@example.com"}}"#,
+    )];
+    const GROK_ADDRESS: (&str, &str) = ("GROK_XAI_API_BASE_URL", "https://gw.example");
+    const XAI_KEY: (&str, &str) = ("XAI_API_KEY", "sk-shell");
+    let cases: &[(AgentType, Pairs, Pairs, Pairs)] = &[
+        (
+            AgentType::ClaudeCode,
+            &[],
+            CLAUDE_LOGIN,
+            &[("ANTHROPIC_API_KEY", "sk-shell"), CLAUDE_ADDRESS],
+        ),
+        (AgentType::ClaudeCode, &[], CLAUDE_LOGIN, &[CLAUDE_ADDRESS]),
+        (AgentType::Grok, &[], GROK_LOGIN, &[XAI_KEY, GROK_ADDRESS]),
+        (
+            AgentType::DeepSeek,
+            &[],
+            &[(".credentials.yaml", "refs:\n  DEEPSEEK_API_KEY: sk-stored\n")],
+            &[("DEEPSEEK_BASE_URL", "https://gw.example")],
+        ),
+        (
+            AgentType::Pi,
+            &[],
+            &[("auth.json", r#"{"zai": {"type": "api_key", "key": "sk-stored"}}"#)],
+            &[("DEEPSEEK_API_KEY", "sk-shell")],
+        ),
+        // An address by itself is no key, and a later sign-in would go there.
+        (AgentType::Grok, &[], &[], &[GROK_ADDRESS]),
+        // One half of it is set: the other one is for another service.
+        (
+            AgentType::Grok,
+            &[("GROK_XAI_API_BASE_URL", "https://mine.example")],
+            &[],
+            &[XAI_KEY],
+        ),
+        // The way of signing in was chosen.
+        (AgentType::Grok, &[("GROK_AUTH_MODE", "subscription")], &[], &[XAI_KEY]),
+        (
+            AgentType::Cursor,
+            &[("CURSOR_AUTH_MODE", "subscription")],
+            &[],
+            &[("CURSOR_API_KEY", "sk-shell"), ("GROK_BUILD_API_KEY", "sk-shell")],
+        ),
+        (
+            AgentType::Antigravity,
+            &[("AGY_AUTH_METHOD", "agent-platform"), ("GOOGLE_CLOUD_PROJECT", "mine")],
+            &[],
+            &[("GOOGLE_API_KEY", "sk-shell")],
+        ),
+        // Nobody can tell whether it is signed in.
+        (AgentType::Qoder, &[], &[], &[("QODER_PERSONAL_ACCESS_TOKEN", "pat")]),
+        (AgentType::OpenCode, &[], &[], &[("OPENAI_API_KEY", "sk-shell")]),
+    ];
+    for (kind, env, files, shell) in cases {
+        let taken = taken_from_the_shell(*kind, env, files, shell).await;
+        assert_eq!(taken, BTreeMap::new(), "{kind} with {env:?}");
+    }
+}
+
+/// `config.toml` names the variable itself, so its key is part of the settings,
+/// signed in or not. The one variable Codex takes before its sign-in is not.
+#[tokio::test]
+async fn codex_gets_the_variables_its_config_names() {
+    let files = [
+        (
+            "config.toml",
+            "model_provider = \"gw\"\n[model_providers.gw]\n\
+             base_url = \"https://gw.example/v1\"\nenv_key = \"DEEPSEEK_API_KEY\"\n",
+        ),
+        ("auth.json", r#"{"auth_mode": "chatgpt", "tokens": {"access_token": "tok"}}"#),
+    ];
+    let shell = [
+        ("DEEPSEEK_API_KEY", "sk-shell"),
+        ("CODEX_ACCESS_TOKEN", "pat"),
+        ("OPENAI_API_KEY", "sk-shell"),
+    ];
+    let taken = taken_from_the_shell(AgentType::Codex, &[], &files, &shell).await;
+    assert_eq!(taken, vars(&[("DEEPSEEK_API_KEY", "sk-shell")]));
+    let signed_in = &files[1..];
+    let taken = taken_from_the_shell(AgentType::Codex, &[], signed_in, &shell).await;
+    assert_eq!(taken, BTreeMap::new());
+    let taken = taken_from_the_shell(AgentType::Codex, &[], &[], &shell).await;
+    assert_eq!(taken, vars(&shell));
+}
+
+/// Copilot asks `gh` when it has no sign-in itself, so a token of the shell's
+/// could be another account's.
+#[tokio::test]
+async fn copilot_takes_the_shells_token_only_without_a_sign_in_of_gh() {
+    let shell = [("GH_TOKEN", "gho_shell")];
+    let tmp = tempfile::tempdir().unwrap();
+    let gh = dir_in(&tmp, "gh");
+    let env = [("GH_CONFIG_DIR", gh.as_str())];
+    let taken = taken_from_the_shell(AgentType::Copilot, &env, &[], &shell).await;
+    assert_eq!(taken, vars(&shell));
+
+    let hosts = "github.com:\n    users:\n        octo:\n    user: octo\n";
+    for (hosts, takes) in [(hosts, false), ("{}\n", true)] {
+        std::fs::write(Path::new(&gh).join("hosts.yml"), hosts).unwrap();
+        let taken = taken_from_the_shell(AgentType::Copilot, &env, &[], &shell).await;
+        assert_eq!(!taken.is_empty(), takes, "{hosts}");
     }
 }
 
@@ -3052,8 +3241,11 @@ async fn a_github_token_of_the_shell_reaches_no_other_agent() {
         ("GITHUB_TOKEN", "gho_shell"),
         ("DEEPSEEK_API_KEY", "sk-shell"),
     ]);
-    for (kind, theirs) in [(AgentType::Copilot, true), (AgentType::Codex, false)] {
-        let home = own_folder(kind, &dir_in(&tmp, &kind.as_wire()));
+    // No account of `gh` on this computer.
+    let gh = dir_in(&tmp, "gh");
+    for (kind, theirs) in [(AgentType::Copilot, true), (AgentType::DeepSeek, false)] {
+        let mut home = own_folder(kind, &dir_in(&tmp, &kind.as_wire()));
+        home.push(("GH_CONFIG_DIR", gh.clone()));
         add_kind(&db, kind, &borrowed(&home)).await;
         let launch = resolve(&db, &data_dir, &kind.as_wire(), &codeg).await.unwrap();
         for name in ["GH_TOKEN", "GITHUB_TOKEN"] {

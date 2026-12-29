@@ -136,7 +136,12 @@ export function SourceNeededCard({
               key: `found:${found.which}`,
               text: tWays("found", {
                 name: sourceLabel(
-                  { ...found, id: current.kind, source_type: found.which },
+                  {
+                    ...found,
+                    id: current.kind,
+                    source_type: found.which === "own" ? "own" : "login",
+                    by_key: found.which === "key",
+                  },
                   agent,
                   tLabel
                 ),

@@ -1132,9 +1132,10 @@ fn own_threads(home: &Path, threads: HashSet<String>) -> Vec<String> {
 }
 
 /// Where a conversation's source leads now is what it last ran on: v0.60.0
-/// would have gone on there too. Kept, so that own settings set up with
-/// something else later are noticed. Nothing is kept where it can't be told,
-/// nor for a Codex conversation without a source.
+/// would have gone on there too, or on nothing where only the login shell has
+/// a key. Kept, so that own settings set up with something else later are
+/// noticed. Nothing is kept where it can't be told, nor for a Codex
+/// conversation without a source.
 async fn remember_routes(conn: &DatabaseConnection, data_dir: &Path) -> Result<(), DbError> {
     let db = AppDatabase { conn: conn.clone() };
     for (source, conversations) in without_route(conn).await? {

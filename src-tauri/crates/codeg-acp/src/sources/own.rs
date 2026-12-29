@@ -8,6 +8,11 @@
 //!
 //! What can't be told is `Unknown` and never `Nothing`: the agent may well
 //! run.
+//!
+//! What only the user's login shell exports is no part of them where they have
+//! something to run on ([`taken_from_shell`]): the agent would go to another
+//! account than it is signed in to. It is offered as a source of its own then
+//! ([`key_left_in_shell`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -30,20 +35,26 @@ use crate::acp::dialect::antigravity::launch::{
     antigravity_cached_auth_method, read_antigravity_cached_auth_method,
 };
 use crate::acp::file_system_runtime::agent_home_dir;
+use crate::acp::provider_binding::binding_protocols;
 use crate::agents::catalog;
-use crate::agents::resolver::{credential_removals, LaunchCommand, PROVIDER_SELECTOR_VARS};
+use crate::agents::resolver::{
+    credential_removals, says_what_runs, LaunchCommand, PROVIDER_SELECTOR_VARS,
+};
 use crate::app_error::AppCommandError;
-use crate::commands::acp::{agent_env_keys, launch_env_map, resolve_launch_for_instance};
+use crate::commands::acp::{
+    agent_env_keys, as_in_terminal, launch_env_map, resolve_launch_for_instance,
+};
 use crate::commands::mcp_engine::fsio;
 use crate::db::service::{agent_instance_service, agent_setting_service};
 use crate::db::AppDatabase;
 use crate::driver::{AccountIdentity, AuthProbe, AuthReport};
+use crate::drivers::pi::auth as pi_auth;
 use crate::models::agent::AgentType;
 use crate::models::model_provider::{host_of, key_hint, ProviderProtocol};
 use crate::readiness::{self, AuthProbes, UsedCopy};
 use crate::usage_limits::note_account;
 use crate::usage_limits::ownership::EffectiveEnv;
-use crate::usage_limits::sources::{claude, cursor, gemini, grok, jwt_claims, kimi, pi};
+use crate::usage_limits::sources::{claude, cursor, gemini, grok, jwt_claims, kimi, opencode, pi};
 use crate::web::event_bridge::EventEmitter;
 
 use super::{announce, credential_fingerprint};
@@ -96,7 +107,26 @@ impl fmt::Debug for OwnEndpoint {
 /// model call; the CLI is asked only where nothing else tells.
 #[codeg_macros::boxed_async]
 pub async fn read(db: &AppDatabase, data_dir: &Path, kind: AgentType) -> OwnRead {
-    read_asking(db, data_dir, kind, None).await.0
+    read_asking(db, data_dir, kind, None).await.read
+}
+
+/// What [`read_asking`] told.
+struct Told {
+    read: OwnRead,
+    /// What the CLI answered, when `read` is that answer.
+    answer: Option<AuthReport>,
+    /// The CLI was asked: what `read` says may be news.
+    asked: bool,
+}
+
+impl Told {
+    fn by_files(read: impl Into<OwnRead>) -> Self {
+        Self {
+            read: read.into(),
+            answer: None,
+            asked: false,
+        }
+    }
 }
 
 /// [`read`], and what the CLI answered when it was asked. `copy` is the copy
@@ -106,23 +136,38 @@ async fn read_asking(
     data_dir: &Path,
     kind: AgentType,
     copy: Option<&UsedCopy>,
-) -> (OwnRead, Option<AuthReport>) {
+) -> Told {
     let Some((launch, env)) = own_launch(db, data_dir, kind).await else {
-        return (Look::unknown().into(), None);
+        return Told::by_files(Look::unknown());
     };
     let look = look(kind, &env).await;
     if asks_beside(kind, &env, &look) {
         let state = cursors_login().await;
         answers().insert((kind, KEYCHAIN.to_owned()), state);
-        let account = account_in_files(kind, &env).await;
-        return (look.beside_answered(state, account).into(), None);
+        // A login that is there now goes before a key of the login shell's.
+        return Told::by_files(known(db, data_dir, kind).await);
     }
     let Uses::Ask { place, .. } = &look.uses else {
-        return (look.into(), None);
+        return Told::by_files(look);
     };
     let report = ask(kind, launch, copy).await;
     answers().insert((kind, place.clone()), report.state);
-    (look.answered(report.state).into(), Some(report))
+    if report.state == AuthState::SignedOut {
+        // What the login shell exports may be for it, then.
+        let read = known(db, data_dir, kind).await;
+        if read.settings != OwnSettings::Nothing {
+            return Told {
+                read,
+                answer: None,
+                asked: true,
+            };
+        }
+    }
+    Told {
+        read: look.answered(report.state).into(),
+        answer: Some(report),
+        asked: true,
+    }
 }
 
 /// What is known of `kind`'s own settings without starting anything: its
@@ -212,8 +257,8 @@ pub async fn settle(
 /// What [`settle_asking`] found.
 pub(crate) struct Settled {
     pub read: OwnRead,
-    /// What the CLI answered, when it was asked.
-    pub asked: Option<AuthReport>,
+    /// What the CLI answered, when `read` is that answer.
+    pub answer: Option<AuthReport>,
     pub changed: bool,
 }
 
@@ -227,7 +272,11 @@ pub(crate) async fn settle_asking(
     kind: AgentType,
     copy: Option<&UsedCopy>,
 ) -> Result<Settled, AppCommandError> {
-    let (read, asked) = read_asking(db, data_dir, kind, copy).await;
+    let Told {
+        read,
+        answer,
+        asked,
+    } = read_asking(db, data_dir, kind, copy).await;
     let there = match &read.settings {
         OwnSettings::Nothing => false,
         OwnSettings::Login { .. } | OwnSettings::Key { .. } => true,
@@ -239,14 +288,14 @@ pub(crate) async fn settle_asking(
         Some(before) => before != read,
         // What the files say the lists have read themselves; a login beside a
         // key may be the keychain's.
-        None => asked.is_some() || read.login_beside.is_some(),
+        None => asked || read.login_beside.is_some(),
     };
     if made || changed {
         announce(emitter, kind);
     }
     Ok(Settled {
         read,
-        asked,
+        answer,
         changed,
     })
 }
@@ -354,13 +403,21 @@ async fn installed(db: &AppDatabase, kind: AgentType) -> bool {
 /// `codeg_base::login_shell` has itself: the ones Codeg knows of every agent,
 /// and the ones the providers of Codex's `config.toml` read.
 pub fn shell_names() -> Vec<String> {
-    let codex = agent_home_dir(AgentType::Codex, &BTreeMap::new())
+    let mut names = names_of_the_agents();
+    names.extend(named_in_settings(AgentType::Codex, &BTreeMap::new()));
+    names.into_iter().collect()
+}
+
+/// The variables that `kind`'s settings file, in the folder `env` says, names
+/// itself to read a key from.
+fn named_in_settings(kind: AgentType, env: &BTreeMap<String, String>) -> Vec<String> {
+    if kind != AgentType::Codex {
+        return Vec::new();
+    }
+    agent_home_dir(kind, env)
         .and_then(|home| text_of(&home.join("config.toml")))
         .map(|raw| codex_key_names(&raw))
-        .unwrap_or_default();
-    let mut names = names_of_the_agents();
-    names.extend(codex);
-    names.into_iter().collect()
+        .unwrap_or_default()
 }
 
 /// The variables that say what an agent runs on, of every kind. All of a
@@ -477,6 +534,226 @@ async fn cursors_login() -> AuthState {
 }
 
 // ---------------------------------------------------------------------------
+// What the login shell exports
+// ---------------------------------------------------------------------------
+
+/// What of `exported`, which only the user's login shell has, a launch of
+/// `kind` takes that has `alone` without it. `inherited`: the names in Codeg's
+/// own environment. `provider`: the one the source is, among those the CLI
+/// keeps itself; `None` for the kind's own settings.
+///
+/// All of it or nothing, so no key goes without its address, and no login to an
+/// address that came with a key:
+/// - The kind's own settings take it where they are known to have nothing to
+///   run on and it has a key for them. An account they are signed in to, a key
+///   or an address of theirs or a way of signing in recorded in Codeg keep it
+///   out. So does what can't be told, or not yet: the agent then runs as it
+///   does without that shell. No CLI is asked here.
+/// - A provider the CLI keeps itself takes it unless a login or a key of that
+///   provider's is stored there.
+///
+/// What Codex's `config.toml` reads a key from by name is part of those
+/// settings: it comes either way.
+pub(crate) async fn taken_from_shell(
+    kind: AgentType,
+    provider: Option<&str>,
+    alone: &BTreeMap<String, String>,
+    inherited: &[String],
+    mut exported: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let provider = provider.map(str::to_owned);
+    let said = alone.keys().chain(inherited).any(|name| says_it(kind, name));
+    let env = EffectiveEnv::new(alone.clone());
+    tokio::task::spawn_blocking(move || {
+        let keychain = cfg!(target_os = "macos");
+        let takes = match &provider {
+            Some(provider) => !keeps_credential(kind, provider, &env),
+            None => {
+                !said
+                    && has_nothing(kind, &env, keychain)
+                    && has_a_key_in(kind, &env, &exported, keychain)
+            }
+        };
+        if !takes {
+            let named = named_in_settings(kind, env.overrides());
+            exported.retain(|name, _| named.contains(name));
+        }
+        exported
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Whether a variable `name` says what an agent of `kind` runs on.
+fn says_it(kind: AgentType, name: &str) -> bool {
+    let (url, key, _) = agent_env_keys(kind);
+    name == url || name == key || says_what_runs(kind, name, false)
+}
+
+/// Whether `kind` is known to have nothing of its own to run on, by its files
+/// and by what its CLI answered last.
+fn has_nothing(kind: AgentType, env: &EffectiveEnv, keychain: bool) -> bool {
+    let place = match look_at(kind, env, keychain).uses {
+        Uses::Nothing => return true,
+        Uses::Elsewhere => return kind != AgentType::Copilot || !gh_has_account(env),
+        Uses::Ask { place, .. } => place,
+        _ => return false,
+    };
+    match kind {
+        // Its answer is for the launch as a whole, the shell's keys included.
+        AgentType::Pi => pi::PiLocation::from_env(env)
+            .is_ok_and(|place| !pi_auth::keeps(&place.agent_dir, None)),
+        // It isn't asked again while there is a key: a login made in its
+        // keyring later on would not be seen.
+        AgentType::Codex => false,
+        _ => answers().get(&(kind, place)) == Some(&AuthState::SignedOut),
+    }
+}
+
+/// Whether `exported` gives `kind` a key, as far as can be told. An address by
+/// itself doesn't: it would get the login made next.
+fn has_a_key_in(
+    kind: AgentType,
+    env: &EffectiveEnv,
+    exported: &BTreeMap<String, String>,
+    keychain: bool,
+) -> bool {
+    let mut with = env.overrides().clone();
+    for (name, value) in exported {
+        with.entry(name.clone()).or_insert_with(|| value.clone());
+    }
+    match look_at(kind, &EffectiveEnv::new(with), keychain).uses {
+        Uses::Endpoint(endpoint) => endpoint.login.is_none(),
+        Uses::Ask { then, .. } => *then == Uses::Several,
+        Uses::Several | Uses::Elsewhere | Uses::Unknown => true,
+        Uses::Nothing | Uses::Login { .. } => false,
+    }
+}
+
+/// Whether the CLI of `kind` has a login or a key of `provider`'s stored.
+fn keeps_credential(kind: AgentType, provider: &str, env: &EffectiveEnv) -> bool {
+    match kind {
+        AgentType::OpenCode => opencode::OpenCodeLocation::from_env(env).is_some_and(|place| {
+            let stored = text_of(&place.auth_file())
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .is_some_and(|stored| stored.get(provider).is_some());
+            stored || opencode::has_credential(&place, provider)
+        }),
+        AgentType::Pi => pi::PiLocation::from_env(env)
+            .is_ok_and(|place| pi_auth::keeps(&place.agent_dir, Some(provider))),
+        _ => false,
+    }
+}
+
+/// Whether GitHub's `gh` is signed in, by the file it lists its accounts in:
+/// Copilot runs on that one then. A file that can't be read counts.
+fn gh_has_account(env: &EffectiveEnv) -> bool {
+    let folder = var(env, "GH_CONFIG_DIR").map(PathBuf::from).or_else(|| {
+        let config = var(env, "XDG_CONFIG_HOME").map(PathBuf::from);
+        let config = config.or_else(|| Some(PathBuf::from(var(env, "HOME")?).join(".config")))?;
+        Some(config.join("gh"))
+    });
+    let Some(folder) = folder else {
+        return true;
+    };
+    match optional_text(&folder.join("hosts.yml")) {
+        Ok(None) => false,
+        Ok(Some(raw)) => match serde_yaml::from_str::<serde_yaml::Value>(&raw) {
+            Ok(serde_yaml::Value::Null) => false,
+            Ok(serde_yaml::Value::Mapping(hosts)) => !hosts.is_empty(),
+            _ => true,
+        },
+        Err(_) => true,
+    }
+}
+
+/// The environment `kind`'s CLI has in a terminal, by `env`, the one it has on
+/// its own settings here.
+pub(super) fn in_terminal(kind: AgentType, env: &EffectiveEnv) -> EffectiveEnv {
+    EffectiveEnv::new(as_in_terminal(kind, env.overrides().clone()))
+}
+
+/// A key only the user's login shell exports, and what goes with it.
+pub(crate) struct ShellKey {
+    /// The variable it is in.
+    pub variable: String,
+    pub key: String,
+    pub base_url: Option<String>,
+    /// The address's host, when that is not the vendor's.
+    pub host: Option<String>,
+    pub adds: ShellKeyAdds,
+}
+
+/// What a [`ShellKey`] is added as.
+pub(crate) enum ShellKeyAdds {
+    /// A key of the agent's vendor, by the variables of `AddWays::key`.
+    VendorsKey(BTreeMap<String, String>),
+    Provider(ProviderProtocol),
+}
+
+/// The key of the login shell that `kind`'s own settings, launched with `env`,
+/// don't run on, when it can be added as a source.
+pub(super) async fn key_left_in_shell(kind: AgentType, env: &EffectiveEnv) -> Option<ShellKey> {
+    let terminal = in_terminal(kind, env);
+    if terminal.overrides() == env.overrides() {
+        return None;
+    }
+    let left = |name: &str| {
+        let value = terminal.overrides().get(name)?;
+        filled(value).filter(|_| !env.overrides().contains_key(name))
+    };
+    if let Some(form) = catalog::own_key(kind) {
+        let key = left(&form.env)?;
+        let base_url = vendors_key_address(kind, left);
+        let names = std::iter::once(&form.env).chain(&form.extra);
+        return Some(ShellKey {
+            variable: form.env.clone(),
+            key,
+            host: base_url.as_deref().and_then(host_of),
+            base_url,
+            adds: ShellKeyAdds::VendorsKey(
+                names
+                    .filter_map(|name| Some((name.clone(), left(name)?)))
+                    .collect(),
+            ),
+        });
+    }
+    // With an address of the settings' own it would go there.
+    if env.overrides().keys().any(|name| says_it(kind, name)) {
+        return None;
+    }
+    let Uses::Endpoint(Endpoint {
+        protocol: Some(protocol),
+        base_url,
+        host,
+        key: Some(key),
+        found_in: FoundIn::Variable { name },
+        ..
+    }) = look(kind, &terminal).await.uses
+    else {
+        return None;
+    };
+    let can_be_added = left(&name).is_some() && binding_protocols(kind).contains(&protocol);
+    can_be_added.then_some(ShellKey {
+        variable: name,
+        key,
+        base_url,
+        host,
+        adds: ShellKeyAdds::Provider(protocol),
+    })
+}
+
+/// [`key_left_in_shell`] for `kind` as it is now.
+pub(crate) async fn shell_key(
+    db: &AppDatabase,
+    data_dir: &Path,
+    kind: AgentType,
+) -> Option<ShellKey> {
+    let (_, env) = own_launch(db, data_dir, kind).await?;
+    key_left_in_shell(kind, &env).await
+}
+
+// ---------------------------------------------------------------------------
 // What the files and the environment say
 // ---------------------------------------------------------------------------
 
@@ -501,6 +778,9 @@ pub(crate) enum Uses {
         place: String,
         then: Box<Uses>,
     },
+    /// Nothing is set up in its own folder, and it may run all the same: on
+    /// another program's login.
+    Elsewhere,
     Unknown,
 }
 
@@ -592,7 +872,9 @@ impl From<Look> for OwnRead {
         let Look { uses, login_beside } = look;
         let (settings, route, login_beside) = match uses {
             Uses::Nothing => (OwnSettings::Nothing, None, login_beside),
-            Uses::Unknown | Uses::Ask { .. } => (OwnSettings::Unknown, None, login_beside),
+            Uses::Unknown | Uses::Elsewhere | Uses::Ask { .. } => {
+                (OwnSettings::Unknown, None, login_beside)
+            }
             Uses::Several => (OwnSettings::Login { account: None }, None, None),
             Uses::Login { provider, account } => (
                 OwnSettings::Login {
@@ -647,11 +929,7 @@ fn look_at(kind: AgentType, env: &EffectiveEnv, keychain: bool) -> Look {
         AgentType::KimiCode => kimi_code(env),
         AgentType::Grok => grok_build(env),
         AgentType::Cursor => cursor_agent(env),
-        AgentType::Copilot => match copilot(env) {
-            // It asks `gh` then, and that may be signed in.
-            Look { uses: Uses::Nothing, .. } => Look::unknown(),
-            look => look,
-        },
+        AgentType::Copilot => copilot(env),
         AgentType::Pi => match pi::PiLocation::from_env(env) {
             Ok(place) => Uses::Ask {
                 place: place.agent_dir.display().to_string(),
@@ -1822,8 +2100,8 @@ fn cursor_agent(env: &EffectiveEnv) -> Look {
 }
 
 /// A model provider before a GitHub account, and a token of the environment
-/// before the sign-in (`copilot help environment`, 1.0.129). `Nothing`: without
-/// any of them Copilot asks `gh`, which its files don't tell.
+/// before the sign-in (`copilot help environment`, 1.0.129). Without any of
+/// them Copilot asks `gh`, which may be signed in.
 fn copilot(env: &EffectiveEnv) -> Look {
     let Some(home) = agent_home_dir(AgentType::Copilot, env.overrides()) else {
         return Look::unknown();
@@ -1850,7 +2128,7 @@ fn copilot(env: &EffectiveEnv) -> Look {
                 account,
             }
             .into(),
-            Ok(None) => Look::nothing(),
+            Ok(None) => Uses::Elsewhere.into(),
             Err(_) => Look::unknown(),
         };
     }
@@ -1905,7 +2183,7 @@ impl AuthProbe for CopilotAuthProbe {
         let (state, account) = match uses.unwrap_or(Uses::Unknown) {
             Uses::Login { account, .. } => (AuthState::SignedIn, account),
             Uses::Endpoint(_) => (AuthState::SignedIn, None),
-            Uses::Nothing if !launch.instance.is_default() => (AuthState::SignedOut, None),
+            Uses::Elsewhere if !launch.instance.is_default() => (AuthState::SignedOut, None),
             _ => (AuthState::Unknown, None),
         };
         AuthReport {
@@ -1960,6 +2238,7 @@ pub(super) mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::commands::acp::with_shell;
     use crate::db::service::agent_instance_service::NewInstance;
     use crate::db::service::agent_setting_service::{AgentDefaultInput, ProviderBindingColumns};
     use crate::db::service::model_provider_service;
@@ -2708,7 +2987,7 @@ pub(super) mod tests {
         let look = |shell: &[(&str, &str)]| {
             look_at(AgentType::Copilot, &home.env("COPILOT_HOME", shell), false)
         };
-        assert_eq!(look(&[]).uses, Uses::Unknown, "`gh` may be signed in");
+        assert_eq!(look(&[]).uses, Uses::Elsewhere, "`gh` may be signed in");
         home.put(
             "config.json",
             "// User settings belong in settings.json.\n\
@@ -2966,6 +3245,48 @@ pub(super) mod tests {
             .unwrap();
         look_again().await.unwrap();
         assert!(own_row(&db, DEEPSEEK).await.is_some());
+    }
+
+    /// What a launch runs on and what is said of it are the same, whatever the
+    /// login shell exports.
+    #[tokio::test]
+    async fn a_key_of_the_login_shell_is_for_an_agent_that_is_signed_out() {
+        let home = Home::with(&[]);
+        let db = db_with(CLAUDE, &[("CLAUDE_CONFIG_DIR", home.text().as_str())]).await;
+        let data = home.path("data");
+        let address = "https://gw.example";
+        let shell = [("ANTHROPIC_API_KEY", "sk-shell-1234"), ("ANTHROPIC_BASE_URL", address)];
+        let now = || async {
+            let (launch, _) = own_launch(&db, &data, CLAUDE).await.expect("a launch");
+            let has = |name: &str| launch.env_set.get(name).map(String::as_str);
+            let set = shell.map(|(name, value)| has(name) == Some(value));
+            (set, known(&db, &data, CLAUDE).await)
+        };
+        with_shell(&shell, async {
+            // Nobody has asked the CLI yet.
+            let (set, read) = now().await;
+            assert_eq!((set, read.settings), ([false; 2], OwnSettings::Unknown));
+            assert_eq!(read.route, None);
+
+            answers().insert((CLAUDE, home.text()), AuthState::SignedOut);
+            let (set, read) = now().await;
+            assert_eq!(set, [true; 2]);
+            let route = LastRoute {
+                base_url: Some(address.to_owned()),
+                credential: Some(credential_fingerprint("sk-shell-1234")),
+                ..LastRoute::default()
+            };
+            assert_eq!(read.route, Some(route));
+
+            // Signed in to since, in a terminal maybe.
+            home.put(CLAUDE_LOGIN.0, CLAUDE_LOGIN.1);
+            home.put(CLAUDE_ACCOUNT.0, CLAUDE_ACCOUNT.1);
+            let (set, read) = now().await;
+            assert_eq!(set, [false; 2]);
+            let account = Some("me@example.com".to_owned());
+            assert_eq!(read.settings, OwnSettings::Login { account });
+        })
+        .await;
     }
 
     /// The lists start no CLI: they show its last answer.

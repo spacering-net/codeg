@@ -58,6 +58,7 @@ use crate::source_conversion::drop_note;
 use crate::source_conversion::{self, UpgradeNote};
 use crate::sources::built_in::{self, BuiltInProvider};
 use crate::sources::mask::{mask_env, unmask_env};
+use crate::sources::own::{OwnEndpoint, ShellKeyAdds};
 use crate::sources::terminal::{self, TerminalChange};
 use crate::sources::{announce, list, own, picker};
 use crate::web::event_bridge::EventEmitter;
@@ -304,9 +305,52 @@ pub async fn source_add_found_core(
             txn.commit().await.map_err(db_error)?;
             stored_summary(&db.conn, &id).await?
         }
+        FoundWhich::Key => return add_shell_key(db, emitter, data_dir, kind).await,
     };
     announce(emitter, kind);
     Ok(added)
+}
+
+/// Make the key only the user's login shell exports a source of `kind`: a key
+/// of its vendor's, or a model provider with the address beside it.
+async fn add_shell_key(
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+    data_dir: &Path,
+    kind: AgentType,
+) -> Result<SourceSummary, AppCommandError> {
+    let missing = || {
+        AppCommandError::not_found(format!(
+            "the login shell exports no key beside what the settings of {kind} use"
+        ))
+    };
+    let found = own::shell_key(db, data_dir, kind).await.ok_or_else(missing)?;
+    let protocol = match found.adds {
+        ShellKeyAdds::VendorsKey(env) => {
+            let key = AddKeyInput {
+                kind,
+                name: None,
+                env,
+            };
+            return source_add_key_core(db, emitter, data_dir, key).await;
+        }
+        ShellKeyAdds::Provider(protocol) => protocol,
+    };
+    let endpoint = OwnEndpoint {
+        protocol,
+        base_url: found.base_url.ok_or_else(missing)?,
+        key: found.key,
+    };
+    let provider = AddProviderInput {
+        provider_id: provider_with(db, kind, endpoint).await?,
+        targets: vec![ProviderTarget {
+            kind,
+            protocol,
+            model: None,
+        }],
+    };
+    let added = source_add_provider_core(db, emitter, data_dir, provider).await?;
+    added.into_iter().next().ok_or_else(missing)
 }
 
 /// The source that is the login in the kind's own folder, beside what its
@@ -791,6 +835,16 @@ pub async fn source_save_as_provider_core(
             "the settings of {kind} hold no key a model provider could be made of"
         ))
     })?;
+    provider_with(db, kind, found).await
+}
+
+/// The model provider that has the address and key `found` of `kind`: the one
+/// that is there, or a new one.
+async fn provider_with(
+    db: &AppDatabase,
+    kind: AgentType,
+    found: OwnEndpoint,
+) -> Result<i32, AppCommandError> {
     fn bare(url: &str) -> &str {
         url.trim().trim_end_matches('/')
     }

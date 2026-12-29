@@ -573,6 +573,19 @@ fn credential(
     }
 }
 
+/// Whether the agent dir `agent_dir` keeps a login or a key of `provider`'s; with
+/// none named, whether any provider is set up in it. One that can't be read
+/// counts as if it did.
+pub(crate) fn keeps(agent_dir: &Path, provider: Option<&str>) -> bool {
+    let Some(files) = Files::read(agent_dir) else {
+        return true;
+    };
+    match provider {
+        Some(id) => files.auth.is_some_and(|auth| auth.contains_key(id)),
+        None => !files.providers().is_empty(),
+    }
+}
+
 /// The opaque identity of `account` at `provider`.
 fn identity(provider: &str, account: &str) -> AccountIdentity {
     let seed = format!("pi-account\u{0}{provider}\u{0}{account}");

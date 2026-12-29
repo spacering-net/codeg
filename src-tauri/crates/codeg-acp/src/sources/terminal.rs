@@ -142,8 +142,8 @@ pub async fn use_in_terminal(
     if let Some(refused) = refusal(&row, kind, route.as_ref(), &own) {
         return Err(refused);
     }
-    let own_env = launched.as_ref().map(|(_, env)| env);
-    change.files = written(db, data_dir, id, &row, own_env, confirm).await?;
+    let terminal = launched.map(|(_, env)| own::in_terminal(kind, &env));
+    change.files = written(db, data_dir, id, &row, terminal.as_ref(), confirm).await?;
     if confirm && !change.files.is_empty() {
         own_settings_changed(kind, db, data_dir, emitter).await;
     }
@@ -151,15 +151,15 @@ pub async fn use_in_terminal(
 }
 
 /// Whether `source_use_in_terminal` has something to do for the source of
-/// `row`, which leads to `route`; `own` is what a terminal uses now, `own_env`
-/// the environment it was told from.
+/// `row`, which leads to `route`; `own` is what a terminal uses now, `terminal`
+/// the environment the CLI has there.
 pub(super) async fn offered(
     db: &AppDatabase,
     data_dir: &Path,
     row: &agent_instance::Model,
     route: Option<&LastRoute>,
     own: &OwnRead,
-    own_env: Option<&EffectiveEnv>,
+    terminal: Option<&EffectiveEnv>,
 ) -> bool {
     let Ok(id) = agent_instance_service::id_of(row) else {
         return false;
@@ -175,7 +175,7 @@ pub(super) async fn offered(
         // Their own settings are several providers and never the same as one
         // source: whether it is there, only the files tell.
         AgentType::OpenCode | AgentType::Pi => {
-            let changed = written(db, data_dir, &id, row, own_env, false).await;
+            let changed = written(db, data_dir, &id, row, terminal, false).await;
             changed.map_or(true, |files| !files.is_empty())
         }
         _ => true,
@@ -260,14 +260,14 @@ fn name_of(summary: &SourceSummary) -> String {
 }
 
 /// Write the source `id` into its kind's own settings, or with no `write` only
-/// look: the files that change. `own_env`: the environment the kind's CLI gets
-/// on its own settings, `None` when that can't be told.
+/// look: the files that change. `terminal`: the environment the kind's CLI has
+/// in one, `None` when that can't be told.
 async fn written(
     db: &AppDatabase,
     data_dir: &Path,
     id: &AgentInstanceId,
     row: &agent_instance::Model,
-    own_env: Option<&EffectiveEnv>,
+    terminal: Option<&EffectiveEnv>,
     write: bool,
 ) -> Result<Vec<String>, AppCommandError> {
     let kind = id.kind();
@@ -275,16 +275,17 @@ async fn written(
         SourceType::Login => Goal::Login,
         _ => Goal::Provider(Arc::new(Provider::of(db, data_dir, id, row).await?)),
     };
-    let env = own_env.ok_or_else(|| {
+    let env = terminal.ok_or_else(|| {
         AppCommandError::configuration_invalid(format!("the settings of {kind} can't be found"))
     })?;
     apply(data_dir, kind, env.clone(), goal, write).await
 }
 
-/// The environment `kind`'s CLI gets on its own settings: it says where its
-/// files are.
-async fn own_env(db: &AppDatabase, data_dir: &Path, kind: AgentType) -> Option<EffectiveEnv> {
-    own::own_launch(db, data_dir, kind).await.map(|(_, env)| env)
+/// The environment `kind`'s CLI has in a terminal: it says where its files
+/// are, and what of the shell's goes before them.
+async fn terminal_env(db: &AppDatabase, data_dir: &Path, kind: AgentType) -> Option<EffectiveEnv> {
+    let (_, env) = own::own_launch(db, data_dir, kind).await?;
+    Some(own::in_terminal(kind, &env))
 }
 
 // ---------------------------------------------------------------------------
@@ -345,7 +346,7 @@ async fn follow(
     kind: AgentType,
     moved: &Arc<Moved>,
 ) -> Result<bool, AppCommandError> {
-    let Some(env) = own_env(db, data_dir, kind).await else {
+    let Some(env) = terminal_env(db, data_dir, kind).await else {
         return Ok(false);
     };
     let goal = || Goal::Moved(Arc::clone(moved));
@@ -445,7 +446,7 @@ impl Provider {
 }
 
 async fn codex_home(db: &AppDatabase, data_dir: &Path) -> Option<PathBuf> {
-    let env = own_env(db, data_dir, AgentType::Codex).await?;
+    let env = terminal_env(db, data_dir, AgentType::Codex).await?;
     agent_home_dir(AgentType::Codex, env.overrides())
 }
 

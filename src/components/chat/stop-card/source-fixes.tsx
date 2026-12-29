@@ -10,7 +10,7 @@ import {
   type AddStart,
 } from "@/components/settings/agents/sources"
 import { ChangeKeyDialog } from "@/components/settings/agents/sources/change-key-dialog"
-import type { AgentInstanceId } from "@/lib/agent-contract"
+import type { AgentInstanceId, FoundSource } from "@/lib/agent-contract"
 import { addFoundSource, updateSource } from "@/lib/api/sources"
 import { toErrorMessage } from "@/lib/app-error"
 import type { AgentType } from "@/lib/types"
@@ -39,7 +39,7 @@ export interface SourceFixes {
   busy: boolean
   add: (handlers: FixHandlers, start?: AddStart) => void
   /** What this computer is already set up with. */
-  addFound: (which: "own" | "login", handlers: FixHandlers) => void
+  addFound: (which: FoundSource["which"], handlers: FixHandlers) => void
   signIn: (id: AgentInstanceId, handlers: FixHandlers) => void
   changeKey: (id: AgentInstanceId, handlers: FixHandlers) => void
   turnOn: (id: AgentInstanceId, handlers: FixHandlers) => void
@@ -101,7 +101,7 @@ export function useSourceFixes(kind: AgentType): SourceFixes {
     () => ({
       add: (tell: FixHandlers, start?: AddStart) =>
         open({ type: "add", start }, tell),
-      addFound: (which: "own" | "login", tell: FixHandlers) =>
+      addFound: (which: FoundSource["which"], tell: FixHandlers) =>
         void doIt(tell, async () => (await addFoundSource(kind, which)).id),
       signIn: (id: AgentInstanceId, tell: FixHandlers) =>
         open({ type: "sign_in", id }, tell),

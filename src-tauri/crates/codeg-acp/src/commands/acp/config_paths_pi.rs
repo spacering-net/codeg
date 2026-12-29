@@ -597,13 +597,23 @@ pub(super) async fn query_pi_model_catalog(
 
 #[codeg_macros::boxed_async]
 pub async fn list_pi_model_catalog_core(db: &AppDatabase, data_dir: &Path) -> PiModelCatalog {
-    let Ok(runtime_env) =
-        build_runtime_env_for_agent(db, AgentType::Pi, None, data_dir, true).await
-    else {
+    let env = build_runtime_env_for_agent(db, AgentType::Pi, None, data_dir, true).await;
+    pi_models_with(env).await
+}
+
+/// [`list_pi_model_catalog_core`] as Pi has it in a terminal.
+#[codeg_macros::boxed_async]
+pub(crate) async fn pi_models_in_terminal(db: &AppDatabase, data_dir: &Path) -> PiModelCatalog {
+    let env = build_runtime_env_for_agent(db, AgentType::Pi, None, data_dir, true).await;
+    pi_models_with(env.map(|env| as_in_terminal(AgentType::Pi, env))).await
+}
+
+async fn pi_models_with(env: Result<BTreeMap<String, String>, AcpError>) -> PiModelCatalog {
+    let Ok(env) = env else {
         return PiModelCatalog::unavailable(PiCatalogStatus::Failed);
     };
     let pi = located_native(AgentType::Pi).await;
-    query_pi_model_catalog(pi, &runtime_env, Duration::from_secs(12)).await
+    query_pi_model_catalog(pi, &env, Duration::from_secs(12)).await
 }
 
 /// Apply a structured Pi config update to pi's native files. Validates the whole

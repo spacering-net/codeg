@@ -6,14 +6,14 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use codeg_protocol::agent::{
-    AddWays, AgentInstanceId, FoundSource, FoundWhich, KindSources, LastRoute, OutReason,
+    AddWays, AgentInstanceId, FoundIn, FoundSource, FoundWhich, KindSources, LastRoute, OutReason,
     OwnSettings, SourceOut, SourceSummary, SourceType,
 };
 use futures_util::future::try_join_all;
 
 use super::own::{self, OwnRead};
 use super::picker::{self, Looked};
-use super::{out, route, terminal};
+use super::{credential_fingerprint, out, route, terminal};
 use crate::acp::provider_binding::{binding_protocols, ResolvedBinding};
 use crate::acp::registry;
 use crate::agents::catalog;
@@ -25,6 +25,7 @@ use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::models::model_provider::{host_of, key_hint};
 use crate::usage_limits;
+use crate::usage_limits::ownership::EffectiveEnv;
 
 /// The sources of every kind, in the agents' order, or of `kind` alone.
 #[codeg_macros::boxed_async]
@@ -116,7 +117,7 @@ async fn of_kind(
     // The one a terminal's settings are, whether or not those are listed.
     let twin = looked.twin(kind, &rows);
     let own_listed = live.iter().any(|summary| summary.id.is_default());
-    let found = found(
+    let mut found = found(
         &read,
         &added,
         Listed {
@@ -125,6 +126,10 @@ async fn of_kind(
             twin: twin.is_some(),
         },
     );
+    if let Some(env) = &own_env {
+        found.extend(found_in_shell(kind, env, &added).await);
+    }
+    let terminal = own_env.as_ref().map(|env| own::in_terminal(kind, env));
     let mut sources = Vec::new();
     for mut summary in live {
         if summary.id.is_default() {
@@ -140,7 +145,7 @@ async fn of_kind(
             summary.out = out_of(&looked, &summary.id);
             let route = added.route.as_ref();
             summary.can_use_in_terminal =
-                terminal::offered(db, data_dir, &added.row, route, &read, own_env.as_ref()).await;
+                terminal::offered(db, data_dir, &added.row, route, &read, terminal.as_ref()).await;
         }
         summary.in_terminal = twin.as_ref() == Some(&summary.id);
         sources.push(summary);
@@ -314,15 +319,43 @@ fn found(
     found
 }
 
+/// The key of the user's login shell that the kind's own settings, launched
+/// with `env`, don't run on, and no added source has.
+async fn found_in_shell(
+    kind: AgentType,
+    env: &EffectiveEnv,
+    added: &HashMap<AgentInstanceId, Added>,
+) -> Option<FoundSource> {
+    let left = own::key_left_in_shell(kind, env).await?;
+    let leads = LastRoute {
+        base_url: left.base_url,
+        credential: Some(credential_fingerprint(&left.key)),
+        ..LastRoute::default()
+    };
+    let there = added
+        .values()
+        .filter_map(|added| added.route.as_ref())
+        .any(|route| route::same(route, &leads));
+    (!there).then(|| FoundSource {
+        which: FoundWhich::Key,
+        account: None,
+        host: left.host,
+        key_hint: key_hint(&left.key),
+        found_in: Some(FoundIn::Variable {
+            name: left.variable,
+        }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use codeg_protocol::agent::{FoundIn, NoSource, PickOutcome};
+    use codeg_protocol::agent::{NoSource, PickOutcome};
     use sea_orm::{ActiveModelTrait, Set};
 
     use super::own::tests::{add_provider, claude_on, db_with, Home};
     use super::*;
     use crate::agents::resolver::LaunchCommand;
-    use crate::commands::acp::{count_resolutions, resolve_launch_for_instance};
+    use crate::commands::acp::{count_resolutions, resolve_launch_for_instance, with_shell};
     use crate::commands::sources::account_modes_offered;
     use crate::db::entities::model_provider;
     use crate::db::service::agent_instance_service::NewInstance;
@@ -560,6 +593,45 @@ mod tests {
         let data = home.path("data");
         let offered = account_modes_offered(&db, &data, kind).await;
         assert_eq!(list.add.account_modes, offered);
+    }
+
+    /// It isn't what the agent runs on, so it is no part of its own settings.
+    #[tokio::test]
+    async fn a_key_the_agent_leaves_in_the_login_shell_can_be_added() {
+        let home = Home::with(&[
+            (".credentials.json", r#"{"claudeAiOauth": {"accessToken": "tok"}}"#),
+            (".claude.json", r#"{"oauthAccount": {"emailAddress": "me@example.com"}}"#),
+        ]);
+        let db = db_with(CLAUDE, &[("CLAUDE_CONFIG_DIR", home.text().as_str())]).await;
+        agent_instance_service::put_own(&db.conn, CLAUDE, true).await.unwrap();
+        let shell = [
+            ("ANTHROPIC_AUTH_TOKEN", "sk-ds-12345678"),
+            ("ANTHROPIC_BASE_URL", "https://api.deepseek.com/anthropic"),
+        ];
+        with_shell(&shell, async {
+            let list = sources_of(&db, &home, CLAUDE).await;
+            let [own] = list.sources.as_slice() else {
+                panic!("not one source: {:?}", list.sources);
+            };
+            assert_eq!(own.account.as_deref(), Some("me@example.com"));
+            assert!(!own.by_key);
+            let variable = FoundIn::Variable {
+                name: "ANTHROPIC_AUTH_TOKEN".to_owned(),
+            };
+            let left = FoundSource {
+                which: FoundWhich::Key,
+                account: None,
+                host: Some("api.deepseek.com".to_owned()),
+                key_hint: Some("5678".to_owned()),
+                found_in: Some(variable),
+            };
+            assert_eq!(list.found, [left]);
+
+            add_provider(&db, "ds", "sk-ds-12345678").await;
+            let list = sources_of(&db, &home, CLAUDE).await;
+            assert!(list.found.is_empty(), "{:?}", list.found);
+        })
+        .await;
     }
 
     #[tokio::test]

@@ -274,6 +274,16 @@ describe("a draft with nothing to run on", () => {
     expect(pick()).toBe("codex")
   })
 
+  it("takes a key the agent leaves in the user's shell", async () => {
+    const found_in = { type: "variable" as const, name: "OPENAI_API_KEY" }
+    const empty = testSources("codex", [], {
+      found: [{ which: "key", found_in }],
+    })
+    await show(without({ type: "not_set_up" }), { sources: empty })
+    await press("Use API key")
+    expect(h.fix).toMatchObject({ what: "addFound", id: "key" })
+  })
+
   it("asks before it uses one that isn't used by itself", async () => {
     await show({
       ...DRAFT,
