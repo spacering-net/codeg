@@ -2126,6 +2126,13 @@ impl PersonalAgentEngine {
                 // `guide`): a guidance looking at the round meanwhile finds
                 // it settled — or followed up — never half way.
                 let (slot, mut held) = super::guide::hold_slot(conn_id).await;
+                // It failed, and the work goes on: the round stays open for
+                // the turn that comes next, whose failure this isn't.
+                if failure.is_some() && self.goes_on_after(id, conn_id, env.seq).await {
+                    set_round_failure(conn_id, None);
+                    super::guide::release_slot(conn_id, &slot, &held).await;
+                    return;
+                }
                 let round = self.close_round_of(conn_id, Some(env.seq)).await;
                 if round == RoundOf::NotIt {
                     super::guide::release_slot(conn_id, &slot, &held).await;
@@ -2268,6 +2275,14 @@ impl PersonalAgentEngine {
             }
             _ => {}
         }
+    }
+
+    /// Whether dispatch `id`'s work goes on though its turn on `conn_id` failed,
+    /// as the event `seq` told ([`stops::goes_on_after`]).
+    async fn goes_on_after(&self, id: i32, conn_id: &str, seq: u64) -> bool {
+        let dispatch = svc::get_dispatch(&self.db.conn, id).await.ok().flatten();
+        let conversation = dispatch.and_then(|d| d.conversation_id);
+        stops::goes_on_after(&self.manager, &self.db.conn, conversation, conn_id, seq).await
     }
 
     /// A dispatched conversation's round ended — `round`, as its
@@ -3443,6 +3458,7 @@ impl PersonalAgentEngine {
                         && !waiting
                         && !held.has_pending()
                         && idle_for > chrono::Duration::seconds(10)
+                        && !self.goes_on_after(d.id, &conn_id, seq).await
                     {
                         // A turn stopped for a guidance taken back ended as
                         // a turn does.

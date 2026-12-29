@@ -8012,6 +8012,58 @@ async fn a_round_the_agent_told_failed_as_its_reply_fails_the_dispatch() {
     assert_eq!(dispatch_state(&engine, again).await.state, DispatchState::Completed);
 }
 
+/// The owner writes into work that waits for its limit: the turn that stopped
+/// gives way, and what the next one ends with is the work's end.
+#[tokio::test]
+async fn the_owners_message_is_the_next_turn_of_work_that_waits() {
+    use crate::db::service::conversation_stop_service::{self, NewStop, StopState};
+
+    let (engine, tmp) = ready().await;
+    let conn = "c-waits";
+    let id = session_dispatch(&engine, DispatchState::Running, conn).await;
+    let folder = crate::db::test_helpers::seed_folder(&engine.db, &tmp.path().join("work").to_string_lossy()).await;
+    let conversation =
+        crate::db::test_helpers::seed_conversation(&engine.db, folder, AgentType::ClaudeCode).await;
+    let linked = DispatchWrite {
+        conversation_id: Some(conversation),
+        ..Default::default()
+    };
+    svc::update_dispatch(&engine.db.conn, id, None, linked).await.unwrap();
+    engine.track_conn(conn, id).await;
+    engine.open_round(conn, id).await;
+    let stop = NewStop {
+        conversation_id: conversation,
+        attempt_id: "turn/1".into(),
+        instance: "claude_code@work".parse().unwrap(),
+        reason: codeg_protocol::agent::OutReason::UsageLimit,
+        until: None,
+        state: StopState::Waiting,
+        failure: None,
+        input: None,
+        evidence: None,
+        owner: None,
+        unattended: true,
+    };
+    conversation_stop_service::put(&engine.db.conn, stop).await.unwrap();
+
+    let event = |seq, payload| crate::acp::types::EventEnvelope {
+        seq,
+        connection_id: conn.into(),
+        payload,
+    };
+    let mut stopped = turn_complete("end_turn");
+    if let AcpEvent::TurnComplete { failure, .. } = &mut stopped {
+        *failure = Some("You've hit your limit".into());
+    }
+    engine.on_event(&event(1, stopped)).await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Running);
+
+    conversation_stop_service::clear(&engine.db.conn, conversation, None).await.unwrap();
+    engine.on_event(&event(2, turn_complete("end_turn"))).await;
+    let d = dispatch_state(&engine, id).await;
+    assert_eq!((d.state, d.error), (DispatchState::Completed, None));
+}
+
 #[tokio::test]
 async fn a_detached_turn_end_does_not_settle_the_dispatched_follow_up() {
     let (engine, _tmp) = ready().await;

@@ -39,6 +39,7 @@ use crate::db::entities::conversation::ConversationStatus;
 use crate::db::error::DbError;
 use crate::db::service::{conversation_service, tool_approval_service};
 use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
+use crate::sources::stops;
 use crate::acp::emit::emit_with_state;
 use crate::web::event_bridge::EventEmitter;
 use tokio::sync::RwLock;
@@ -563,7 +564,21 @@ pub async fn handle_event(
                 let prompted = *origin == TurnCompletionOrigin::Prompt;
                 let waited_for = *origin == TurnCompletionOrigin::AgentInitiated
                     && b.is_held(&envelope.connection_id).await;
-                if prompted || waited_for {
+                // One that stopped on the child's limit and gave way to a
+                // message of the user's doesn't end the call: the turn that
+                // message begins does.
+                let failed = turn_end_status(stop_reason, failure.as_deref())
+                    == Some(ConversationStatus::Cancelled);
+                let goes_on = failed
+                    && stops::goes_on_after(
+                        manager,
+                        db_conn,
+                        Some(cid),
+                        &envelope.connection_id,
+                        envelope.seq,
+                    )
+                    .await;
+                if (prompted || waited_for) && !goes_on {
                     forward_turn_complete_to_broker(
                         db_conn,
                         manager,
@@ -5272,17 +5287,16 @@ mod tests {
         (broker, driver)
     }
 
-    /// A delegated call whose turn left a command running waits for it. A turn
-    /// the agent begins by itself counts for such a call, and for no other.
-    #[tokio::test]
-    async fn the_agents_own_turn_counts_for_a_call_that_waits() {
-        use crate::acp::delegation::broker::{DelegationConfig, StatusWait};
-        use crate::acp::delegation::types::TaskStatus;
+    /// A call whose child is the running conversation on `c1`: its manager, its
+    /// broker, the child and the call's task.
+    async fn a_call_on_c1(
+        db: &crate::db::AppDatabase,
+    ) -> (ConnectionManager, Arc<DelegationBroker>, i32, String) {
+        use crate::acp::delegation::broker::DelegationConfig;
         use crate::db::entities::conversation;
         use sea_orm::{ActiveModelTrait, Set};
 
-        let db = test_helpers::fresh_in_memory_db().await;
-        let (mgr, child) = running_on_c1(&db).await;
+        let (mgr, child) = running_on_c1(db).await;
         let mock = Arc::new(MockSpawner::new());
         mock.queue_spawn(Ok("c1".to_string())).await;
         mock.queue_send(Ok(child)).await;
@@ -5307,6 +5321,66 @@ mod tests {
         .update(&db.conn)
         .await
         .unwrap();
+        (mgr, broker, child, task_id)
+    }
+
+    /// The user writes into a child that waits for its limit: the turn that
+    /// stopped gives way, and the call ends with the one the message begins.
+    #[tokio::test]
+    async fn the_users_message_is_the_next_turn_of_a_call_that_waits() {
+        use crate::acp::delegation::broker::StatusWait;
+        use crate::acp::delegation::types::TaskStatus;
+        use crate::db::service::conversation_stop_service::{self, NewStop, StopState};
+
+        for waits in [true, false] {
+            let db = test_helpers::fresh_in_memory_db().await;
+            let (mgr, broker, child, task_id) = a_call_on_c1(&db).await;
+            if waits {
+                let stop = NewStop {
+                    conversation_id: child,
+                    attempt_id: "turn/1".into(),
+                    instance: "claude_code@work".parse().unwrap(),
+                    reason: codeg_protocol::agent::OutReason::UsageLimit,
+                    until: None,
+                    state: StopState::Waiting,
+                    failure: None,
+                    input: None,
+                    evidence: None,
+                    owner: None,
+                    unattended: true,
+                };
+                conversation_stop_service::put(&db.conn, stop).await.unwrap();
+            }
+            let limit = Some("You've hit your limit");
+            for (seq, failure) in [(1, limit), (2, None)] {
+                let turn = turn_end(seq, TurnCompletionOrigin::Prompt, "end_turn", failure);
+                handle_event(&db.conn, &mgr, &turn, Some(&broker), None)
+                    .await
+                    .unwrap();
+                let open = usize::from(waits && seq == 1);
+                assert_eq!(broker.pending_count().await, open, "{waits} {seq}");
+                conversation_stop_service::clear(&db.conn, child, None)
+                    .await
+                    .unwrap();
+            }
+            if waits {
+                let report = broker
+                    .get_task_status("parent-of-c1", Some(1), &task_id, StatusWait::Immediate)
+                    .await;
+                assert_eq!(report.status, TaskStatus::Completed);
+            }
+        }
+    }
+
+    /// A delegated call whose turn left a command running waits for it. A turn
+    /// the agent begins by itself counts for such a call, and for no other.
+    #[tokio::test]
+    async fn the_agents_own_turn_counts_for_a_call_that_waits() {
+        use crate::acp::delegation::broker::StatusWait;
+        use crate::acp::delegation::types::TaskStatus;
+
+        let db = test_helpers::fresh_in_memory_db().await;
+        let (mgr, broker, _child, task_id) = a_call_on_c1(&db).await;
         let command = serde_json::from_value(serde_json::json!({
             "task_id": "b1",
             "spawned": true,
