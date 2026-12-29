@@ -682,7 +682,8 @@ describe("ConversationDetailPanel send-path hardening", () => {
 
   it("fully restores pre-send state when the create fails", () => {
     // A failed create must not strand the user behind a blank panel: drop the
-    // optimistic turn, return to welcome mode, re-seed the draft, surface error.
+    // optimistic turn, return to welcome mode, hand the message back, surface
+    // the error.
     const catchIdx = source.indexOf(
       '"[ConversationTabView] create conversation:"'
     )
@@ -690,7 +691,7 @@ describe("ConversationDetailPanel send-path hardening", () => {
     const catchBlock = source.slice(catchIdx, catchIdx + 1500)
     expect(catchBlock).toContain("removeOptimisticTurn(")
     expect(catchBlock).toContain("setHasSentMessage(false)")
-    expect(catchBlock).toContain("saveMessageInputDraft(")
+    expect(catchBlock).toContain("handBackToComposer(draft.blocks)")
     expect(catchBlock).toContain('title: tWelcome("createConversationFailed")')
   })
 })

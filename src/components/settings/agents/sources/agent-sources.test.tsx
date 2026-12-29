@@ -837,7 +837,7 @@ describe("the details", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Load the new content" })
     )
-    expect(await env()).toHaveValue("TOKEN=••••9f3e\nB=2")
+    expect(await env()).toHaveValue("B=2\nTOKEN=••••9f3e")
   })
 })
 
