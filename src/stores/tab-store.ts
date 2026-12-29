@@ -28,7 +28,7 @@ import {
   resolveDefaultAgent,
   type ResolveDefaultAgentResult,
 } from "@/lib/resolve-default-agent"
-import { backendStorageKey } from "@/lib/backend-storage-key"
+import { backendScopedKey } from "@/lib/backend-storage-key"
 import { conversationOutcome, withStatus } from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { isMobileUiPath } from "@/lib/mobile-ui-path"
@@ -381,7 +381,10 @@ export interface TabStoreState {
 /** Legacy pre-groups tile flag — read once as the first group's default. */
 const TILE_MODE_STORAGE_KEY = "workspace:tile-mode"
 /** Device-local split-group state (layout tree, assignments, selection, tile
- *  flags), keyed by canonical tab ids. See `persistGroupState`. */
+ *  flags), keyed by canonical tab ids. See `persistGroupState`. One per
+ *  backend (`backendScopedKey`): the app's windows share the storage, and a
+ *  remote workspace's folders and conversations have the same ids as this
+ *  computer's. */
 const TAB_GROUPS_STORAGE_KEY = "workspace:tab-groups:v1"
 
 /** Per-window/session identity stamped on every tab save and echoed back on
@@ -475,9 +478,8 @@ let groupPersistTimer: ReturnType<typeof setTimeout> | null = null
 // renderable state). Refreshed whenever `initialTabState()` runs.
 let pendingRestoreDrafts: PersistedDraft[] = []
 let pendingRestoreActiveDraft: string | null = null
-// The backend whose tabs that blob arranges; null when the blob doesn't say
-// (written by an earlier version) or there was none.
-let groupBlobBackend: string | null = null
+// Where that blob was read from.
+let groupBlobKey: string | null = null
 let orphanDraftPruneRan = false
 // True once a tab snapshot has actually been read from the backend (hydration,
 // a refetch, or a remote change). Until then the open-tab set is UNKNOWN — a
@@ -925,7 +927,7 @@ function readPersistedGroupState(): {
 } {
   pendingRestoreDrafts = []
   pendingRestoreActiveDraft = null
-  groupBlobBackend = null
+  groupBlobKey = null
   const fallback = () => ({
     groupLayout: singleGroupLayout() as LayoutNode,
     groupOf: {} as Record<string, string>,
@@ -937,7 +939,8 @@ function readPersistedGroupState(): {
   // The stored layout and drafts are the desktop workspace's, not the phone's.
   if (localMode) return fallback()
   try {
-    const raw = localStorage.getItem(TAB_GROUPS_STORAGE_KEY)
+    groupBlobKey = backendScopedKey(TAB_GROUPS_STORAGE_KEY)
+    const raw = localStorage.getItem(groupBlobKey)
     if (raw) {
       const parsed = JSON.parse(raw) as Record<string, unknown>
       if (parsed && isLayoutNode(parsed.layout)) {
@@ -945,8 +948,6 @@ function readPersistedGroupState(): {
         pendingRestoreDrafts = sanitizeDrafts(parsed.drafts)
         pendingRestoreActiveDraft =
           typeof parsed.activeDraft === "string" ? parsed.activeDraft : null
-        groupBlobBackend =
-          typeof parsed.backend === "string" ? parsed.backend : null
         return {
           groupLayout: parsed.layout,
           groupOf: sanitizeAssignments(parsed.assignments),
@@ -1048,7 +1049,6 @@ function persistGroupState() {
   }
   const activeTab = st.rawTabs.find((t) => t.id === st.activeTabId)
   const blob = JSON.stringify({
-    backend: backendStorageKey(),
     layout: normal.layout,
     assignments,
     selection: canonicalSelection(normal.selection),
@@ -1063,7 +1063,7 @@ function persistGroupState() {
   if (blob === lastGroupBlob) return
   lastGroupBlob = blob
   try {
-    localStorage.setItem(TAB_GROUPS_STORAGE_KEY, blob)
+    localStorage.setItem(backendScopedKey(TAB_GROUPS_STORAGE_KEY), blob)
   } catch {
     /* ignore */
   }
@@ -2893,11 +2893,10 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       applyGroupInvariants()
       return () => {}
     }
-    // The app's windows share one stored layout, and a remote workspace's
-    // conversations have the same ids as this computer's: another backend's
-    // arrangement says nothing about the tabs of this one.
-    if (groupBlobBackend !== null && groupBlobBackend !== backendStorageKey()) {
-      set({ groupOf: {}, groupSelection: {}, groupViews: {} })
+    // This store is made as the page loads, before a remote window knows its
+    // backend: what it read then is this computer's.
+    if (groupBlobKey !== backendScopedKey(TAB_GROUPS_STORAGE_KEY)) {
+      set(readPersistedGroupState())
     }
     let cancelled = false
     void (async () => {

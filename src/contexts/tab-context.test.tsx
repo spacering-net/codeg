@@ -2603,7 +2603,6 @@ describe("TabProvider tab groups", () => {
     first.unmount()
     // Written by an earlier version, when conversation 2 was in another folder
     // and ran on another agent.
-    delete blob.backend
     blob.assignments = { "conv-2-claude_code-2": movedGroup }
     blob.selection = { [movedGroup]: "conv-2-claude_code-2" }
     localStorage.setItem("workspace:tab-groups:v1", JSON.stringify(blob))
@@ -2616,27 +2615,6 @@ describe("TabProvider tab groups", () => {
     expect(selectIsSplit(store())).toBe(true)
     expect(groupOfId("conv-2")).toBe(movedGroup)
     expect(groupOfId("conv-1")).not.toBe(movedGroup)
-  })
-
-  // The desktop app's windows share one localStorage, and each backend numbers
-  // its conversations from 1.
-  it("does not arrange its tabs by another backend's layout", async () => {
-    const first = await renderWithTabs([tabItem(1, 1, true), tabItem(1, 2)])
-    act(() => {
-      store().splitTab("conv-2", "right", { move: true })
-    })
-    const blob = JSON.parse(localStorage.getItem("workspace:tab-groups:v1")!)
-    expect(blob.backend).toBe("local")
-    first.unmount()
-    blob.backend = "remote-https%3A%2F%2Fother.example"
-    localStorage.setItem("workspace:tab-groups:v1", JSON.stringify(blob))
-    act(() => {
-      resetTabStore()
-    })
-    await renderWithTabs([tabItem(1, 1, true), tabItem(1, 2)])
-
-    expect(selectIsSplit(store())).toBe(false)
-    expect(store().rawTabs.map((t) => t.id)).toEqual(["conv-1", "conv-2"])
   })
 
   it("prunes a restored group whose tabs no longer exist after hydration", async () => {

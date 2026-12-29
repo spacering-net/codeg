@@ -12,3 +12,13 @@ export function backendStorageKey(): string {
     ? "local"
     : `remote-${encodeURIComponent(getServerBaseUrl())}`
 }
+
+/**
+ * `key` for the backend this window works with: a remote window's own copy.
+ * The local one keeps the bare key, under which entries from before remote
+ * windows had their own are stored.
+ */
+export function backendScopedKey(key: string): string {
+  const backend = backendStorageKey()
+  return backend === "local" ? key : `${key}:${backend}`
+}
