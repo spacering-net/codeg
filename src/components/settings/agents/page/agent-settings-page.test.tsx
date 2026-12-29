@@ -20,7 +20,6 @@ import {
 import enMessages from "@/i18n/messages/en.json"
 import type { ReadinessSnapshot } from "@/lib/agent-contract"
 import {
-  acpClearBinaryCache,
   acpDeleteCustomAgent,
   acpDetectAgentLocalVersion,
   acpDownloadAgentBinary,
@@ -1149,7 +1148,6 @@ describe("the newest release", () => {
     vi.mocked(acpFetchAgentLatestRelease).mockResolvedValue({
       version: "2.1.0",
     })
-    vi.mocked(acpClearBinaryCache).mockResolvedValue(undefined)
     await show([ANTIGRAVITY])
     await press(ANTIGRAVITY)
     await userEvent.click(await button("Upgrade to unreviewed latest 2.1.0"))
@@ -1162,6 +1160,5 @@ describe("the newest release", () => {
         "2.1.0"
       )
     )
-    expect(acpClearBinaryCache).toHaveBeenCalledWith("antigravity")
   })
 })

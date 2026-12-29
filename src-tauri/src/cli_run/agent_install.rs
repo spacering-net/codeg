@@ -220,10 +220,6 @@ async fn perform(
             Some(installed)
         }
         AgentDistribution::Binary { .. } => {
-            if version.is_some() {
-                // A cached build of another version would win at launch.
-                acp::acp_clear_binary_cache(agent).await.map_err(failed)?;
-            }
             acp::acp_download_agent_binary_core(agent, version, task_id.clone(), emitter)
                 .await
                 .map_err(failed)?;

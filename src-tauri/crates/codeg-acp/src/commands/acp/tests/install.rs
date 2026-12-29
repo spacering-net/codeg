@@ -181,3 +181,111 @@ fn binary_uninstall_refuses_only_when_the_user_install_is_all_there_is() {
         .to_string();
     assert!(err.contains(&user.display().to_string()), "{err}");
 }
+
+/// Registers a custom agent whose recommended version is `1.1.0`: a program
+/// downloaded from `base` as it is, without an archive around it.
+fn register_downloaded_agent(id: &str, base: &str) -> AgentType {
+    use crate::acp::custom_registry::{
+        BinaryPlatformSpec, CustomAgentDef, CustomAgentSpec, CustomDistributionKind,
+    };
+    let program = BinaryPlatformSpec {
+        archive: format!("{base}/1.1.0/program"),
+        cmd: "program".into(),
+        ..Default::default()
+    };
+    let def = CustomAgentDef {
+        registry_id: id.to_string(),
+        name: id.to_string(),
+        description: String::new(),
+        version: "1.1.0".into(),
+        distribution_kind: CustomDistributionKind::Binary,
+        spec: CustomAgentSpec {
+            binary: BTreeMap::from([(registry::current_platform().to_string(), program)]),
+            ..Default::default()
+        },
+        icon_url: None,
+        skills_shared_store: false,
+        skills_dir: None,
+        source: Default::default(),
+        version_probe: None,
+        supports_mcp: true,
+    };
+    assert!(
+        custom_registry::hydrate(&[def]).is_empty(),
+        "the definition registers"
+    );
+    AgentType::custom(id).expect("a valid custom id")
+}
+
+/// Has every version but `9.9.9`; answers after a moment, with what reads as
+/// a program for this computer.
+async fn program_server() -> String {
+    use axum::http::{StatusCode, Uri};
+
+    let header: &[u8] = if cfg!(target_os = "macos") {
+        &[0xCF, 0xFA, 0xED, 0xFE]
+    } else if cfg!(target_os = "linux") {
+        b"\x7FELF"
+    } else {
+        b"MZ\0\0"
+    };
+    let app = axum::Router::new().fallback(move |uri: Uri| async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if uri.path().contains("9.9.9") {
+            Err(StatusCode::NOT_FOUND)
+        } else {
+            Ok(header.to_vec())
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    base
+}
+
+async fn download(agent: AgentType, version: Option<&str>) -> Result<(), AcpError> {
+    acp_download_agent_binary_core(
+        agent,
+        version.map(str::to_owned),
+        "t".to_string(),
+        &EventEmitter::Noop,
+    )
+    .await
+}
+
+fn downloaded(agent: AgentType) -> Option<String> {
+    binary_cache::detect_installed_version(agent, "program").expect("the cache reads")
+}
+
+// The newest version there is gets launched, so one asked for by number has to
+// be the only one. A wrong number, or no network, leaves the agent as it was.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn a_version_asked_for_takes_the_place_of_the_others_once_it_is_there() {
+    let _registry = custom_registry::hydrate_test_guard();
+    let agent = register_downloaded_agent("replace-downloaded-agent", &program_server().await);
+    let home = tempfile::tempdir().expect("tempdir");
+    let vars = ["CODEG_HOME", "HOME"].map(|name| (name, Some(home.path())));
+    temp_env::async_with_vars(vars, async {
+        download(agent, None).await.expect("the recommended one");
+        assert_eq!(downloaded(agent).as_deref(), Some("1.1.0"));
+
+        let error = download(agent, Some("9.9.9"))
+            .await
+            .expect_err("there is no such version");
+        assert!(error.to_string().contains("404"), "{error}");
+        assert_eq!(downloaded(agent).as_deref(), Some("1.1.0"));
+
+        download(agent, Some("1.0.0")).await.expect("an older one");
+        assert_eq!(downloaded(agent).as_deref(), Some("1.0.0"));
+
+        // The recommended one by its number, with a newer one there.
+        download(agent, Some("2.0.0")).await.expect("a newer one");
+        download(agent, Some("1.1.0")).await.expect("back again");
+        assert_eq!(downloaded(agent).as_deref(), Some("1.1.0"));
+    })
+    .await;
+    custom_registry::hydrate(&[]);
+}

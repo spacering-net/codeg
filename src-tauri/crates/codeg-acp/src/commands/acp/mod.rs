@@ -173,20 +173,18 @@ pub(crate) use self::env::{
     agent_env_keys, claude_key_vars, rebind_credentials, resolve_history_store, usage_account_of,
 };
 pub use self::install::{
-    acp_clear_binary_cache, acp_download_agent_binary_core, acp_install_uv_tool_core,
-    acp_prepare_npx_agent_core, acp_uninstall_agent_core, acp_update_system_agent_core,
-    apply_custom_version_to_url, package_name_from_spec, sanitize_custom_version,
-    AgentInstallEvent, AgentInstallEventKind,
+    acp_download_agent_binary_core, acp_install_uv_tool_core, acp_prepare_npx_agent_core,
+    acp_uninstall_agent_core, acp_update_system_agent_core, apply_custom_version_to_url,
+    package_name_from_spec, sanitize_custom_version, AgentInstallEvent, AgentInstallEventKind,
 };
 #[cfg(feature = "tauri-runtime")]
 pub use self::install::{
-    __cmd__acp_clear_binary_cache, __cmd__acp_download_agent_binary, __cmd__acp_install_uv_tool,
-    __cmd__acp_prepare_npx_agent, __cmd__acp_uninstall_agent, __cmd__acp_update_system_agent,
-    __tauri_command_name_acp_clear_binary_cache, __tauri_command_name_acp_download_agent_binary,
-    __tauri_command_name_acp_install_uv_tool, __tauri_command_name_acp_prepare_npx_agent,
-    __tauri_command_name_acp_uninstall_agent, __tauri_command_name_acp_update_system_agent,
-    acp_download_agent_binary, acp_install_uv_tool, acp_prepare_npx_agent, acp_uninstall_agent,
-    acp_update_system_agent,
+    __cmd__acp_download_agent_binary, __cmd__acp_install_uv_tool, __cmd__acp_prepare_npx_agent,
+    __cmd__acp_uninstall_agent, __cmd__acp_update_system_agent,
+    __tauri_command_name_acp_download_agent_binary, __tauri_command_name_acp_install_uv_tool,
+    __tauri_command_name_acp_prepare_npx_agent, __tauri_command_name_acp_uninstall_agent,
+    __tauri_command_name_acp_update_system_agent, acp_download_agent_binary, acp_install_uv_tool,
+    acp_prepare_npx_agent, acp_uninstall_agent, acp_update_system_agent,
 };
 pub use self::install_detect::{
     acp_detect_agent_local_version_core, cached_npm_global_prefix, detect_npm_global_version,

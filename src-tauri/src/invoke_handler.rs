@@ -642,7 +642,6 @@ mod group_14 {
         crate::commands::acp::acp_list_agents,
         crate::commands::acp::acp_get_agent_status,
         crate::commands::acp::acp_env_diagnostics,
-        crate::commands::acp::acp_clear_binary_cache,
         crate::commands::acp::acp_download_agent_binary,
         crate::commands::acp::acp_update_system_agent,
         crate::commands::acp::acp_install_uv_tool,

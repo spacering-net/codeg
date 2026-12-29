@@ -215,19 +215,9 @@ pub(super) fn system_agent_is_user_managed(name: &str, install_url: &str) -> Acp
     ))
 }
 
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn acp_clear_binary_cache(agent_type: AgentType) -> Result<(), AcpError> {
-    let meta = registry::get_agent_meta(agent_type);
-    if matches!(
-        meta.distribution,
-        registry::AgentDistribution::Binary { .. }
-    ) {
-        crate::readiness::agent_replacing(agent_type);
-        binary_cache::clear_agent_cache(agent_type)?;
-    }
-    Ok(())
-}
-
+/// Download `agent_type`'s program. The recommended version joins the ones
+/// that are there; one asked for by number takes their place, once it is
+/// there itself.
 #[codeg_macros::boxed_async]
 pub async fn acp_download_agent_binary_core(
     agent_type: AgentType,
@@ -329,6 +319,11 @@ pub async fn acp_download_agent_binary_core(
                 },
             )
             .await?;
+            // The newest one there is would be launched, not the one asked
+            // for. A download that fails takes nothing away.
+            if version_override.is_some_and(|raw| !raw.trim().is_empty()) {
+                binary_cache::clear_other_versions(agent_type, effective_version)?;
+            }
             crate::readiness::agent_installed(agent_type).await;
             emit_acp_agents_updated(emitter, "binary_downloaded", Some(agent_type));
             Ok(())

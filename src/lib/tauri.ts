@@ -186,10 +186,6 @@ export async function acpGetAgentStatus(
   return invoke("acp_get_agent_status", { agentType })
 }
 
-export async function acpClearBinaryCache(agentType: AgentType): Promise<void> {
-  return invoke("acp_clear_binary_cache", { agentType })
-}
-
 export async function acpDownloadAgentBinary(
   agentType: AgentType,
   taskId: string,

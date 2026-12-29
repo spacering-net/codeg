@@ -999,10 +999,6 @@ export async function acpEnvDiagnostics(
   return getTransport().call("acp_env_diagnostics", { agentType, connectionId })
 }
 
-export async function acpClearBinaryCache(agentType: AgentType): Promise<void> {
-  return getTransport().call("acp_clear_binary_cache", { agentType })
-}
-
 export async function acpDownloadAgentBinary(
   agentType: AgentType,
   taskId: string,

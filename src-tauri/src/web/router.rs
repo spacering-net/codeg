@@ -1672,10 +1672,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::acp::acp_find_connection_for_conversation),
         )
         .route(
-            "/acp_clear_binary_cache",
-            post(handlers::acp::acp_clear_binary_cache),
-        )
-        .route(
             "/acp_update_agent_env",
             post(handlers::acp::acp_update_agent_env),
         )

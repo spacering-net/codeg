@@ -9,7 +9,6 @@ import {
   isInstallCancelled,
 } from "@/lib/agent-install-error"
 import {
-  acpClearBinaryCache,
   acpDetectAgentLocalVersion,
   acpDownloadAgentBinary,
   acpInstallUvTool,
@@ -88,8 +87,6 @@ async function carryOut(
         return acpPrepareNpxAgent(agentType, recommended, taskId, true, version)
       }
   }
-  // The newest one there is would be used, not the one asked for.
-  if (kind !== "download_binary") await acpClearBinaryCache(agentType)
   await acpDownloadAgentBinary(agentType, taskId, version)
   return undefined
 }

@@ -428,15 +428,6 @@ pub async fn acp_preflight(
     Ok(Json(result))
 }
 
-pub async fn acp_clear_binary_cache(
-    Json(params): Json<AgentTypeParams>,
-) -> Result<Json<()>, AppCommandError> {
-    acp_commands::acp_clear_binary_cache(params.agent_type)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpListAgentSkillsParams {

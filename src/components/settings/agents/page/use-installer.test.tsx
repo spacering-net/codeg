@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import {
-  acpClearBinaryCache,
   acpDetectAgentLocalVersion,
   acpDownloadAgentBinary,
   acpInstallUvTool,
@@ -21,7 +20,6 @@ import { agentInfo } from "./test-fixtures"
 import { uninstallKind, upgradeKind, useInstaller } from "./use-installer"
 
 vi.mock("@/lib/api", () => ({
-  acpClearBinaryCache: vi.fn(async () => {}),
   acpDetectAgentLocalVersion: vi.fn(),
   acpDownloadAgentBinary: vi.fn(async () => {}),
   acpInstallUvTool: vi.fn(async () => {}),
@@ -124,9 +122,7 @@ describe("useInstaller", () => {
         "1.2.0"
       )
 
-      // Without the download there was: it would be used instead.
       await run(BINARY, kind, "1.2.0")
-      expect(acpClearBinaryCache).toHaveBeenCalledWith("antigravity")
       expect(acpDownloadAgentBinary).toHaveBeenCalledWith(
         "antigravity",
         expect.any(String),
@@ -135,10 +131,9 @@ describe("useInstaller", () => {
     }
   )
 
-  it("downloads a missing program without clearing anything", async () => {
+  it("downloads a missing program", async () => {
     const { run, update } = start()
     await run(BINARY, "download_binary")
-    expect(acpClearBinaryCache).not.toHaveBeenCalled()
     expect(acpDownloadAgentBinary).toHaveBeenCalledWith(
       "antigravity",
       expect.any(String),
