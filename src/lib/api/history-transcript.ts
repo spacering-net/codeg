@@ -4,9 +4,12 @@
 // not in `@/lib/api`; contract types come from `@/lib/agent-contract`.
 import {
   type AgentInstanceId,
+  type ItemId,
   type OlderCursor,
+  type TranscriptItems,
   type TranscriptPage,
   type TranscriptSnapshot,
+  parseTranscriptItems,
   parseTranscriptPage,
   parseTranscriptSnapshot,
 } from "@/lib/agent-contract"
@@ -17,6 +20,12 @@ function snapshotOf(value: unknown): TranscriptSnapshot {
   const snapshot = parseTranscriptSnapshot(value)
   if (!snapshot) throw new Error("The backend sent an unreadable transcript")
   return snapshot
+}
+
+function itemsOf(value: unknown): TranscriptItems {
+  const answer = parseTranscriptItems(value)
+  if (!answer) throw new Error("The backend sent unreadable transcript items")
+  return answer
 }
 
 /**
@@ -37,9 +46,9 @@ export async function getConversationTranscript(
 }
 
 /**
- * Up to `limit` turns (the backend's default page when absent) of a
- * conversation's history before `cursor`. A cursor the history outgrew fails
- * with the stale-cursor error the live pages use: reload the snapshot.
+ * The turns of a conversation's history before `cursor`: `limit` of them, or as
+ * many as a first load has. A cursor the history outgrew fails with the
+ * stale-cursor error the live pages use: reload the snapshot.
  */
 export async function getConversationTranscriptPage(
   conversationId: number,
@@ -75,6 +84,21 @@ export async function getConversationTranscriptOutline(
 }
 
 /**
+ * The items `itemIds` name of a conversation's history, whole
+ * (`getTranscriptItems` of `./transcript`).
+ */
+export async function getConversationTranscriptItems(
+  conversationId: number,
+  itemIds: readonly ItemId[]
+): Promise<TranscriptItems> {
+  const value = await getTransport().call<unknown>(
+    "conversation_history_transcript_items",
+    { conversationId, itemIds }
+  )
+  return itemsOf(value)
+}
+
+/**
  * The history of one native session with no conversation row (a sub-agent's
  * own session), read where `instance` keeps its history: the kind's default
  * instance when absent.
@@ -89,4 +113,18 @@ export async function getSessionTranscript(
     { agentType, sessionId, instance: instance ?? null }
   )
   return snapshotOf(value)
+}
+
+/** The items `itemIds` name of such a session, whole. */
+export async function getSessionTranscriptItems(
+  agentType: AgentType,
+  sessionId: string,
+  instance: AgentInstanceId | undefined,
+  itemIds: readonly ItemId[]
+): Promise<TranscriptItems> {
+  const value = await getTransport().call<unknown>(
+    "conversation_history_session_transcript_items",
+    { agentType, sessionId, instance: instance ?? null, itemIds }
+  )
+  return itemsOf(value)
 }

@@ -4,16 +4,18 @@ import { create } from "zustand"
 import { acpGetPromptOriginal, getFolderConversation } from "@/lib/api"
 import {
   getConversationTranscript,
+  getConversationTranscriptItems,
   getConversationTranscriptPage,
 } from "@/lib/api/history-transcript"
-import { getTranscriptItem, getTranscriptPage } from "@/lib/api/transcript"
+import { getTranscriptItems, getTranscriptPage } from "@/lib/api/transcript"
 import {
   TRANSCRIPT_PAGE_TURNS,
   type Item,
   type ItemId,
   type OlderCursor,
+  type TranscriptItems,
 } from "@/lib/agent-contract"
-import { toErrorMessage } from "@/lib/app-error"
+import { isNotFoundError, toErrorMessage } from "@/lib/app-error"
 import type { CallOptions } from "@/lib/transport/types"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 import {
@@ -30,7 +32,7 @@ import {
   applyAgentEvents,
   knowsSeveralAgents,
   prependPage,
-  replaceItem,
+  replaceItems,
   transcriptFromSnapshot,
   type ClientTranscript,
 } from "@/stores/conversation-runtime/transcript"
@@ -185,6 +187,10 @@ function untilAnswered(signal: AbortSignal): CallOptions {
 
 /** Reads of one item before giving up on it while it keeps moving. */
 const MAX_ITEM_READS = 3
+
+function revOf(t: ClientTranscript, itemId: ItemId): number {
+  return t.revs.get(itemId)?.rev ?? 0
+}
 
 function sameCursor(a: OlderCursor | null, b: OlderCursor | null): boolean {
   if (a === null || b === null) return a === b
@@ -443,16 +449,16 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     update(conversationId, (s) => withTranscript(s, next), false)
     // A delta out of step: read the item whole again.
     if (next.resync !== before.resync) {
-      for (const id of next.resync) {
-        if (!before.resync.has(id)) void expandItem(conversationId, id)
-      }
+      const flagged = [...next.resync].filter((id) => !before.resync.has(id))
+      if (flagged.length > 0) void expandItems(conversationId, flagged)
     }
   }
 
   /**
-   * Read the page before the loaded turns (`limit` turns at most) and prepend
-   * it. Single-flight; resolves whether a page was prepended. A failure — a
-   * stale cursor among others — reloads the transcript.
+   * Read the page before the loaded turns (`limit` turns, or as many as a first
+   * load has) and prepend it. Single-flight; resolves whether a page was
+   * prepended. A failure — a stale cursor among others — reloads the
+   * transcript.
    *
    * The answer counts only while it is still this request's: not after the
    * session was removed or reset (which forget the request), and not after
@@ -463,7 +469,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
    */
   const requestOlderPage = (
     conversationId: number,
-    limit: number
+    limit?: number
   ): Promise<boolean> => {
     const inFlight = olderPageRequests.get(conversationId)
     if (inFlight) return inFlight
@@ -543,7 +549,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
   }
 
   const loadOlderTurns = async (conversationId: number): Promise<void> => {
-    await requestOlderPage(conversationId, TRANSCRIPT_PAGE_TURNS)
+    await requestOlderPage(conversationId)
   }
 
   /**
@@ -569,50 +575,92 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     }
   }
 
-  /**
-   * Read item `itemId` whole (a trimmed one, or one a delta found out of
-   * step) and put it in place. The answer is dropped when the item changed
-   * meanwhile (its revision moved: a newer upsert or close landed) or
-   * another transcript replaced the one it was asked for; it is read again
-   * while the item still needs it (out of step, or still trimmed).
-   */
-  const expandItem = async (
+  /** Items of `t` whole, from where it was read. Once its connection has ended
+   *  that is the conversation's history, which has them under the same ids. */
+  const readItems = async (
     conversationId: number,
-    itemId: ItemId
+    t: ClientTranscript,
+    itemIds: readonly ItemId[]
+  ): Promise<TranscriptItems> => {
+    const rowId = rowIdOf(sessionOf(conversationId), conversationId)
+    if (t.connectionId !== null) {
+      try {
+        return await getTranscriptItems(t.connectionId, itemIds)
+      } catch (error) {
+        if (rowId === null || !isNotFoundError(error)) throw error
+      }
+    }
+    return rowId === null ? {} : getConversationTranscriptItems(rowId, itemIds)
+  }
+
+  /**
+   * Read `itemIds` whole (trimmed ones, or ones a delta found out of step), the
+   * last of the transcript first, and put them in place: an answer has only so
+   * many, and each is one update. What an answer has of an item is dropped when
+   * the item changed meanwhile (its revision moved: a newer upsert or close
+   * landed) or another transcript replaced the one it was asked for; it is read
+   * again while the item still needs it (out of step, or still trimmed).
+   */
+  const expandItems = async (
+    conversationId: number,
+    itemIds: readonly ItemId[]
   ): Promise<void> => {
-    const key = `${conversationId}:${itemId}`
-    if (itemRequests.has(key)) return
-    itemRequests.add(key)
+    const waiting = itemRequests.get(conversationId)
+    if (waiting) {
+      for (const id of itemIds) waiting.add(id)
+      return
+    }
+    const wanted = new Set(itemIds)
+    itemRequests.set(conversationId, wanted)
+    const reads = new Map<ItemId, number>()
     try {
-      for (let attempt = 0; attempt < MAX_ITEM_READS; attempt++) {
+      // What else is drawn now asks in the same breath.
+      await Promise.resolve()
+      while (itemRequests.get(conversationId) === wanted) {
         const t = sessionOf(conversationId)?.transcript ?? null
-        // A history transcript has no item read; its items come whole.
-        if (!t || t.connectionId === null || !t.index.has(itemId)) return
-        const connectionId = t.connectionId
-        const generation = transcriptGeneration.get(conversationId)
-        const rev = t.revs.get(itemId)?.rev ?? 0
-        const item = await getTranscriptItem(connectionId, itemId)
-        const current = sessionOf(conversationId)?.transcript ?? null
-        if (!item || !current || current.connectionId !== connectionId) return
-        const moved =
-          transcriptGeneration.get(conversationId) !== generation ||
-          (current.revs.get(itemId)?.rev ?? 0) !== rev
-        if (moved) {
-          if (current.resync.has(itemId) || current.trimmed.has(itemId)) {
-            continue
+        if (!t) return
+        for (const id of wanted) {
+          const needed = t.trimmed.has(id) || t.resync.has(id)
+          if (!needed || (reads.get(id) ?? 0) >= MAX_ITEM_READS) {
+            wanted.delete(id)
           }
-          return
         }
-        const next = replaceItem(current, item)
-        if (next !== current) {
-          update(conversationId, (s) => withTranscript(s, next), false)
+        if (wanted.size === 0) return
+        const place = (id: ItemId) => t.index.get(id) ?? -1
+        const asked = [...wanted].sort((a, b) => place(b) - place(a))
+        const generation = transcriptGeneration.get(conversationId)
+        const answer = await readItems(conversationId, t, asked)
+        const items = answer.items ?? []
+        const rest = new Set(answer.rest)
+        const same = transcriptGeneration.get(conversationId) === generation
+        const current = sessionOf(conversationId)?.transcript ?? null
+        if (same && current) {
+          const unmoved = items.filter(
+            (item) => revOf(current, item.id) === revOf(t, item.id)
+          )
+          const next = replaceItems(current, unmoved)
+          if (next !== current) {
+            update(conversationId, (s) => withTranscript(s, next), false)
+          }
         }
-        return
+        const found = new Set(items.map((item) => item.id))
+        for (const id of asked) {
+          if (rest.has(id)) continue
+          // In neither: it isn't there any more.
+          if (same && !found.has(id)) wanted.delete(id)
+          else reads.set(id, (reads.get(id) ?? 0) + 1)
+        }
+        if (rest.size === asked.length) return
       }
     } catch (error) {
-      console.error("[ConversationRuntime] expand item:", toErrorMessage(error))
+      console.error(
+        "[ConversationRuntime] expand items:",
+        toErrorMessage(error)
+      )
     } finally {
-      itemRequests.delete(key)
+      if (itemRequests.get(conversationId) === wanted) {
+        itemRequests.delete(conversationId)
+      }
     }
   }
 
@@ -695,7 +743,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     applyAgentEvents: applyEvents,
     loadOlderTurns,
     loadOlderTurnsThrough,
-    expandItem,
+    expandItems,
     appendOptimisticTurn: (conversationId, turn, turnToken) =>
       update(conversationId, (s) => ({
         ...s,

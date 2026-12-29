@@ -1,6 +1,7 @@
 // Requests: fetch generations, what is in flight, how a failed transcript load
 // is told, and the predicate the detail hook shares with `fetchDetail`.
 
+import type { ItemId } from "@/lib/agent-contract"
 import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import { isUnsupportedCommandError } from "@/lib/harness/errors"
 import type {
@@ -76,8 +77,9 @@ export function transcriptFailureOf(error: unknown): TranscriptFailure {
 // instead of giving up on it.
 export const olderPageRequests = new Map<number, Promise<boolean>>()
 
-/** `${conversationId}:${itemId}` of each item being read whole. */
-export const itemRequests = new Set<string>()
+/** The items still to be read whole per conversation: what is asked for while
+ *  one read is out goes with the next. */
+export const itemRequests = new Map<number, Set<ItemId>>()
 
 /**
  * Whether the session holds a prompt this client sent that its transcript

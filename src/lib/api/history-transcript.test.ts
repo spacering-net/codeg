@@ -10,9 +10,11 @@ vi.mock("@/lib/transport", () => ({
 
 import {
   getConversationTranscript,
+  getConversationTranscriptItems,
   getConversationTranscriptOutline,
   getConversationTranscriptPage,
   getSessionTranscript,
+  getSessionTranscriptItems,
 } from "./history-transcript"
 
 const boundary = {
@@ -81,6 +83,25 @@ describe("history transcript api", () => {
     )
     mocks.call.mockResolvedValue(null)
     await expect(getConversationTranscriptOutline(42, cursor)).rejects.toThrow()
+  })
+
+  it("reads items by id, of a conversation or a native session", async () => {
+    mocks.call.mockResolvedValue({ items: [boundary], rest: ["s0:x"] })
+    const ids = ["s2:move:2", "s0:x"]
+    const answer = await getConversationTranscriptItems(42, ids)
+    expect(answer.items?.map((item) => item.id)).toEqual(["s2:move:2"])
+    expect(answer.rest).toEqual(["s0:x"])
+    expect(mocks.call).toHaveBeenLastCalledWith(
+      "conversation_history_transcript_items",
+      { conversationId: 42, itemIds: ids }
+    )
+    await getSessionTranscriptItems("grok", "child-1", undefined, ids)
+    expect(mocks.call).toHaveBeenLastCalledWith(
+      "conversation_history_session_transcript_items",
+      { agentType: "grok", sessionId: "child-1", instance: null, itemIds: ids }
+    )
+    mocks.call.mockResolvedValue(null)
+    await expect(getConversationTranscriptItems(42, ids)).rejects.toThrow()
   })
 
   it("loads one native session's history, the default instance by default", async () => {

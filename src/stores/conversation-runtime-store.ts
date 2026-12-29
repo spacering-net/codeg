@@ -38,7 +38,7 @@ export {
   prependPage,
   applyAgentEvent,
   applyAgentEvents,
-  replaceItem,
+  replaceItems,
 } from "@/stores/conversation-runtime/transcript"
 export type { ClientTranscript } from "@/stores/conversation-runtime/transcript"
 export {

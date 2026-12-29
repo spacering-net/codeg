@@ -227,16 +227,25 @@ export function mergeChanges(
   return { ...merged, loaded: t.loaded }
 }
 
-/** `t` with `item` in its place (an expanded or resynced item): no longer
- *  trimmed, no longer out of step. */
-export function replaceItem(t: ClientTranscript, item: Item): ClientTranscript {
-  const pos = t.index.get(item.id)
-  if (pos === undefined) return t
+/** `t` with each of `whole` in its place (expanded or resynced items): no
+ *  longer trimmed, no longer out of step. */
+export function replaceItems(
+  t: ClientTranscript,
+  whole: readonly Item[]
+): ClientTranscript {
   const items = [...t.items]
-  items[pos] = item
-  const trimmed = withoutKey(t.trimmed, item.id)
-  const resync = withoutKey(t.resync, item.id)
-  return { ...t, items, trimmed, resync }
+  const trimmed = new Set(t.trimmed)
+  const resync = new Set(t.resync)
+  let replaced = false
+  for (const item of whole) {
+    const pos = t.index.get(item.id)
+    if (pos === undefined) continue
+    replaced = true
+    items[pos] = item
+    trimmed.delete(item.id)
+    resync.delete(item.id)
+  }
+  return replaced ? { ...t, items, trimmed, resync } : t
 }
 
 /**
@@ -1058,13 +1067,6 @@ function indexOf(items: readonly Item[]): Map<ItemId, number> {
   const index = new Map<ItemId, number>()
   items.forEach((item, pos) => index.set(item.id, pos))
   return index
-}
-
-function withoutKey(set: ReadonlySet<ItemId>, id: ItemId): ReadonlySet<ItemId> {
-  if (!set.has(id)) return set
-  const next = new Set(set)
-  next.delete(id)
-  return next
 }
 
 function sameCursor(a: OlderCursor | null, b: OlderCursor | null): boolean {

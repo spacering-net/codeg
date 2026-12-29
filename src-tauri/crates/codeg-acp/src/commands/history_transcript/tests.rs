@@ -9,7 +9,7 @@ use codeg_history::history_events::NATIVE_CALL_ID_KEY;
 use codeg_history::segments::{last_item, Boundary, Stretch};
 use codeg_protocol::agent::{
     MoveMethod, MoveReason, StopReason, ToolCall, ToolCanonical, TurnOrigin, UserBlock,
-    UserMessageSource, TRANSCRIPT_TAIL_TURNS,
+    UserMessageSource,
 };
 use sea_orm::{ActiveModelTrait, ActiveValue::NotSet, IntoActiveModel, Set, TransactionTrait};
 use serde_json::{json, Value};

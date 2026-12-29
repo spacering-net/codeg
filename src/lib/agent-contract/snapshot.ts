@@ -18,10 +18,13 @@ import type {
   SlashCommand,
 } from "./session"
 
-/** The most recent turns a `TranscriptSnapshot` carries. */
+/** The most turns a `TranscriptSnapshot` carries of the most recent ones, or an
+ *  older page asked for without a number. Either ends sooner once it holds a
+ *  lot. */
 export const TRANSCRIPT_TAIL_TURNS = 120
 
-/** The turns a client asks for per older page. */
+/** The turns a client asks for when it pages back to a place it knows, at
+ *  least. */
 export const TRANSCRIPT_PAGE_TURNS = 120
 
 /**
@@ -40,7 +43,8 @@ export interface TranscriptSnapshot {
   /**
    * Finished tool calls among `items` whose bulky payload (input, streamed
    * input, output, file changes, locations, `extra`) was left out to keep the
-   * message within the wire budget.
+   * message within the wire budget. One that changed files or delegated keeps
+   * what the message navigator lists of it.
    */
   trimmed?: ItemId[]
   /** Every open request, oldest first (not windowed). */
@@ -93,6 +97,17 @@ export interface TranscriptPage {
   trimmed?: ItemId[]
   /** Where the page before this one ends; absent at the first turn. */
   older?: OlderCursor
+}
+
+/** The answer to asking for items by id, whole, as for the calls a snapshot or
+ *  a page `trimmed`. */
+export interface TranscriptItems {
+  /** Those the answer has room for, in the order they were asked for: at least
+   *  one, when any is there. */
+  items?: Item[]
+  /** Those it doesn't: to be asked for again. One that is in neither isn't in
+   *  the transcript any more. */
+  rest?: ItemId[]
 }
 
 /** One logical turn and how it ended. */
@@ -170,6 +185,13 @@ export function parseTranscriptSnapshot(
 export function parseTranscriptPage(value: unknown): TranscriptPage | null {
   if (!isRecord(value) || typeof value.seq !== "number") return null
   return { ...(value as unknown as TranscriptPage), ...parseWindow(value) }
+}
+
+/** An answer with its items normalized; `null` when `value` isn't one. */
+export function parseTranscriptItems(value: unknown): TranscriptItems | null {
+  if (!isRecord(value)) return null
+  const { items } = parseWindow(value)
+  return { ...(value as unknown as TranscriptItems), ...(items && { items }) }
 }
 
 /** The turns and items of a snapshot or a page. */

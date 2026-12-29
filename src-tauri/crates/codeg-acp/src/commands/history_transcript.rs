@@ -111,6 +111,7 @@ use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, AnswerOrigin, IntentAction, IntentScope, Item, ItemBody, ItemId,
     ItemStatus, NoticeCode, NoticeSeverity, OlderCursor, OptionIntent, RequestId, ResolvedLaunch,
     SessionPatch, ToolApproval, TranscriptItems, TranscriptPage, TranscriptSnapshot, TurnId,
+    TRANSCRIPT_TAIL_TURNS,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
@@ -206,7 +207,9 @@ pub async fn conversation_history_transcript_items_core(
 
 /// The history of one native session with no conversation row (the
 /// read-only sub-agent viewer): one segment, `s0`, read where `instance`
-/// (the kind's default instance when absent) keeps its history.
+/// (the kind's default instance when absent) keeps its history. Its viewer
+/// can't ask for an older page: it gets every turn of the window, whatever they
+/// hold.
 #[codeg_macros::boxed_async]
 pub async fn conversation_history_session_transcript_core(
     db: &AppDatabase,
@@ -216,7 +219,7 @@ pub async fn conversation_history_session_transcript_core(
     instance: Option<AgentInstanceId>,
 ) -> Result<TranscriptSnapshot, AppCommandError> {
     from_session(db, data_dir, agent_type, session_id, instance, |transcript| {
-        transcript.snapshot()
+        transcript.snapshot_with_tail(TRANSCRIPT_TAIL_TURNS)
     })
     .await
 }

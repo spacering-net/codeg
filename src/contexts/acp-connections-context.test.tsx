@@ -136,7 +136,7 @@ vi.mock("@/lib/api/transcript", () => ({
     agentFeed.snapshot(connectionId)
   ),
   getTranscriptPage: vi.fn(),
-  getTranscriptItem: vi.fn(async () => null),
+  getTranscriptItems: vi.fn(async () => ({})),
   subscribeAgentEvents: vi.fn((listener: (envelope: unknown) => void) => {
     agentFeed.listener = listener
     return () => {

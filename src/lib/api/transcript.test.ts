@@ -15,7 +15,7 @@ vi.mock("@/lib/platform", () => ({
 
 import {
   AGENT_EVENT_CHANNEL,
-  getTranscriptItem,
+  getTranscriptItems,
   getTranscriptOutline,
   getTranscriptPage,
   getTranscriptSnapshot,
@@ -117,16 +117,17 @@ describe("transcript api", () => {
     expect(isStaleTranscriptCursor(other)).toBe(false)
   })
 
-  it("reads one item, or null", async () => {
-    mocks.call.mockResolvedValueOnce(item)
-    const found = await getTranscriptItem("conn-1", "item-1")
-    expect(found?.id).toBe("item-1")
-    expect(mocks.call).toHaveBeenCalledWith("conversation_transcript_item", {
+  it("reads items by id, and says which are to be asked for again", async () => {
+    mocks.call.mockResolvedValueOnce({ items: [item], rest: ["item-2"] })
+    const answer = await getTranscriptItems("conn-1", ["item-1", "item-2"])
+    expect(answer.items?.map((it) => it.id)).toEqual(["item-1"])
+    expect(answer.rest).toEqual(["item-2"])
+    expect(mocks.call).toHaveBeenCalledWith("conversation_transcript_items", {
       connectionId: "conn-1",
-      itemId: "item-1",
+      itemIds: ["item-1", "item-2"],
     })
     mocks.call.mockResolvedValueOnce(null)
-    await expect(getTranscriptItem("conn-1", "nope")).resolves.toBeNull()
+    await expect(getTranscriptItems("conn-1", ["item-1"])).rejects.toThrow()
   })
 
   it("answers a request", async () => {

@@ -23,7 +23,7 @@ const h = vi.hoisted(() => ({
   getFolderConversation: vi.fn(),
   getTranscriptSnapshot: vi.fn(),
   getTranscriptPage: vi.fn(),
-  getTranscriptItem: vi.fn(),
+  getTranscriptItems: vi.fn(),
   getReplyStats: vi.fn(),
   exportAsMarkdown: vi.fn(),
 }))
@@ -40,7 +40,7 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/lib/api/transcript", () => ({
   getTranscriptSnapshot: h.getTranscriptSnapshot,
   getTranscriptPage: h.getTranscriptPage,
-  getTranscriptItem: h.getTranscriptItem,
+  getTranscriptItems: h.getTranscriptItems,
   isStaleTranscriptCursor: (err: unknown) =>
     (err as { stale?: boolean } | null)?.stale === true,
 }))
@@ -203,8 +203,12 @@ describe("useConversationExport: a conversation a connection follows", () => {
     h.getTranscriptPage.mockImplementation(
       async (_: string, at: OlderCursor) => (at.before === 2 ? PAGE_2 : PAGE_1)
     )
-    h.getTranscriptItem.mockImplementation(async (_: string, id: string) =>
-      toolItem(id, `t${id[1]}`, `${id} read back`)
+    // An answer that has room for one.
+    h.getTranscriptItems.mockImplementation(
+      async (_: string, [id, ...rest]: string[]) => ({
+        items: [toolItem(id, `t${id[1]}`, `${id} read back`)],
+        rest,
+      })
     )
     h.getReplyStats.mockResolvedValue([])
   })
@@ -223,7 +227,7 @@ describe("useConversationExport: a conversation a connection follows", () => {
       [FIXTURE_CONNECTION, cursor(2)],
       [FIXTURE_CONNECTION, cursor(1)],
     ])
-    expect(h.getTranscriptItem).toHaveBeenCalledTimes(2)
+    expect(h.getTranscriptItems).toHaveBeenCalledTimes(2)
     // The saved record is not read, and the store's session is left as is.
     expect(h.getFolderConversation).not.toHaveBeenCalled()
     expect(h.sessions.get(ROW_ID)).toBe(session)
@@ -410,9 +414,9 @@ describe("useConversationExport: a conversation a connection follows", () => {
     ],
     [
       "a trimmed call",
-      () => h.getTranscriptItem.mockRejectedValue(new Error("offline")),
+      () => h.getTranscriptItems.mockRejectedValue(new Error("offline")),
     ],
-    ["a trimmed call gone", () => h.getTranscriptItem.mockResolvedValue(null)],
+    ["a trimmed call gone", () => h.getTranscriptItems.mockResolvedValue({})],
   ])("fails, saving nothing, when %s can't be read", async (_, fail) => {
     fail()
     h.sessions.set(ROW_ID, followedSession())

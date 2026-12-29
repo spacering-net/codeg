@@ -9,8 +9,9 @@ const api = vi.hoisted(() => ({
   acpGetPromptOriginal: vi.fn(),
   getConversationTranscript: vi.fn(),
   getConversationTranscriptPage: vi.fn(),
+  getConversationTranscriptItems: vi.fn(),
   getTranscriptPage: vi.fn(),
-  getTranscriptItem: vi.fn(),
+  getTranscriptItems: vi.fn(),
 }))
 
 vi.mock("@/lib/api", () => ({
@@ -20,10 +21,11 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/lib/api/history-transcript", () => ({
   getConversationTranscript: api.getConversationTranscript,
   getConversationTranscriptPage: api.getConversationTranscriptPage,
+  getConversationTranscriptItems: api.getConversationTranscriptItems,
 }))
 vi.mock("@/lib/api/transcript", () => ({
   getTranscriptPage: api.getTranscriptPage,
-  getTranscriptItem: api.getTranscriptItem,
+  getTranscriptItems: api.getTranscriptItems,
 }))
 
 import {
@@ -31,6 +33,7 @@ import {
   type AgentEvent,
   type AgentRequest,
   type Item,
+  type TranscriptItems,
   type TranscriptPage,
   type TranscriptSnapshot,
 } from "@/lib/agent-contract"
@@ -79,6 +82,11 @@ function reply(id: string, turn: string, words: string): Item {
     type: "assistant_text",
     text: words,
   }
+}
+
+/** An item read back whole. */
+function whole(id: string, turn: string, words: string): Item {
+  return { ...reply(id, turn, words), status: "completed" }
 }
 
 function approval(id: string): AgentRequest {
@@ -504,10 +512,11 @@ describe("older pages", () => {
     await actions().loadTranscript(CID)
     api.getConversationTranscriptPage.mockResolvedValue(page(117))
     await actions().loadOlderTurns(CID)
+    // As many turns as a first load has: the backend says how many.
     expect(api.getConversationTranscriptPage).toHaveBeenCalledWith(
       CID,
       { before: 118, prefix_hash: "h118" },
-      TRANSCRIPT_PAGE_TURNS
+      undefined
     )
     const s = session()!
     expect(s.transcript!.items[0].id).toBe("u118")
@@ -523,7 +532,7 @@ describe("older pages", () => {
     expect(api.getTranscriptPage).toHaveBeenCalledWith(
       CONN,
       { before: 118, prefix_hash: "h118" },
-      TRANSCRIPT_PAGE_TURNS
+      undefined
     )
     expect(selectHasOlder(store(), CID)).toBe(false)
   })
@@ -709,7 +718,7 @@ describe("live events", () => {
     showLive()
     apply(11, { type: "item.upsert", item: reply("x", "t120", "abc") })
     const whole = reply("x", "t120", "abcdef")
-    api.getTranscriptItem.mockResolvedValue(whole)
+    api.getTranscriptItems.mockResolvedValue({ items: [whole] })
     apply(12, {
       type: "item.append_text",
       item_id: "x",
@@ -717,10 +726,10 @@ describe("live events", () => {
       from: 1,
       text: "zzz",
     })
-    expect(api.getTranscriptItem).toHaveBeenCalledWith(CONN, "x")
     await vi.waitFor(() =>
       expect(selectTranscriptItem(store(), CID, "x")).toBe(whole)
     )
+    expect(api.getTranscriptItems).toHaveBeenCalledWith(CONN, ["x"])
     expect(session()!.transcript!.resync.has("x")).toBe(false)
   })
 
@@ -728,10 +737,10 @@ describe("live events", () => {
     showLive()
     apply(11, { type: "item.upsert", item: reply("x", "t120", "abc") })
     const reads: ((item: Item) => void)[] = []
-    api.getTranscriptItem.mockImplementation(
+    api.getTranscriptItems.mockImplementation(
       () =>
-        new Promise<Item>((resolve) => {
-          reads.push(resolve)
+        new Promise<TranscriptItems>((resolve) => {
+          reads.push((item) => resolve({ items: [item] }))
         })
     )
     const outOfStep = (seq: number) =>
@@ -745,18 +754,18 @@ describe("live events", () => {
 
     // A newer upsert lands while the read is out: the late answer is dropped.
     outOfStep(12)
-    expect(reads).toHaveLength(1)
+    await vi.waitFor(() => expect(reads).toHaveLength(1))
     const newer = reply("x", "t120", "abc, newer")
     apply(13, { type: "item.upsert", item: newer })
     reads[0](reply("x", "t120", "abc, older"))
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(api.getTranscriptItem).toHaveBeenCalledTimes(1)
+    expect(api.getTranscriptItems).toHaveBeenCalledTimes(1)
     expect(selectTranscriptItem(store(), CID, "x")).toBe(newer)
 
     // A close lands while the read is out but the item is still out of step:
     // read again, and the second answer goes in.
     outOfStep(14)
-    expect(reads).toHaveLength(2)
+    await vi.waitFor(() => expect(reads).toHaveLength(2))
     apply(15, { type: "item.close", item_id: "x", status: "completed" })
     reads[1](reply("x", "t120", "abc, before the close"))
     await vi.waitFor(() => expect(reads).toHaveLength(3))
@@ -770,31 +779,102 @@ describe("live events", () => {
 
   it("drops an item read a new snapshot superseded", async () => {
     showLive(tail({ trimmed: ["a119"] }))
-    let answer: (item: Item) => void = () => {}
-    api.getTranscriptItem.mockReturnValueOnce(
-      new Promise<Item>((resolve) => {
+    let answer: (answer: TranscriptItems) => void = () => {}
+    api.getTranscriptItems.mockReturnValueOnce(
+      new Promise<TranscriptItems>((resolve) => {
         answer = resolve
       })
     )
-    const read = actions().expandItem(CID, "a119")
+    const read = actions().expandItems(CID, ["a119"])
+    await vi.waitFor(() =>
+      expect(api.getTranscriptItems).toHaveBeenCalledTimes(1)
+    )
     const fresh = tail({ seq: 20 })
     showLive(fresh)
-    answer({ ...reply("a119", "t119", "stale"), status: "completed" } as Item)
+    answer({ items: [whole("a119", "t119", "stale")] })
     await read
     expect(textOfItem("a119")).toBe("one")
-    expect(api.getTranscriptItem).toHaveBeenCalledTimes(1)
+    expect(api.getTranscriptItems).toHaveBeenCalledTimes(1)
   })
 
-  it("expands a trimmed item on request, live only", async () => {
+  it("reads trimmed items an answer at a time, each one update", async () => {
+    const all = ["u119", "a119", "u120", "a120"]
+    showLive(tail({ trimmed: all }))
+    api.getTranscriptItems.mockImplementation(
+      async (_connection: string, ids: string[]) => ({
+        items: ids.slice(0, 2).map((id) => whole(id, "t119", `${id}, whole`)),
+        rest: ids.slice(2),
+      })
+    )
+    let updates = 0
+    const stop = useConversationRuntimeStore.subscribe(() => {
+      updates += 1
+    })
+    // Three groups drawn together, one of them twice.
+    const read = actions().expandItems(CID, ["a119"])
+    void actions().expandItems(CID, ["u119", "a120"])
+    void actions().expandItems(CID, ["u120", "a119"])
+    await read
+    stop()
+    // The last of the transcript first, and none of them twice.
+    expect(api.getTranscriptItems.mock.calls).toEqual([
+      [CONN, ["a120", "u120", "a119", "u119"]],
+      [CONN, ["a119", "u119"]],
+    ])
+    expect(updates).toBe(2)
+    expect(session()!.transcript!.trimmed.size).toBe(0)
+    for (const id of all) expect(textOfItem(id)).toBe(`${id}, whole`)
+  })
+
+  it("asks once for an item that isn't there any more", async () => {
+    showLive(tail({ trimmed: ["a119", "a120"] }))
+    api.getTranscriptItems.mockResolvedValue({
+      items: [whole("a120", "t120", "two, whole")],
+    })
+    await actions().expandItems(CID, ["a119", "a120"])
+    expect(api.getTranscriptItems).toHaveBeenCalledTimes(1)
+    expect(textOfItem("a120")).toBe("two, whole")
+    expect(textOfItem("a119")).toBe("one")
+  })
+
+  it("reads a trimmed item of a conversation no agent runs from its history", async () => {
+    api.getConversationTranscript.mockResolvedValue(tail({ trimmed: ["a119"] }))
+    await actions().loadTranscript(CID)
+    api.getConversationTranscriptItems.mockResolvedValue({
+      items: [whole("a119", "t119", "one, whole")],
+    })
+    await actions().expandItems(CID, ["a119"])
+    expect(api.getConversationTranscriptItems).toHaveBeenCalledWith(CID, [
+      "a119",
+    ])
+    expect(api.getTranscriptItems).not.toHaveBeenCalled()
+    expect(textOfItem("a119")).toBe("one, whole")
+  })
+
+  it("reads a trimmed item from the history once its connection has ended", async () => {
     showLive(tail({ trimmed: ["a119"] }))
-    const whole = {
-      ...reply("a119", "t119", "one, whole"),
-      status: "completed",
-    }
-    api.getTranscriptItem.mockResolvedValue(whole)
-    await actions().expandItem(CID, "a119")
-    expect(selectTranscriptItem(store(), CID, "a119")).toBe(whole)
-    expect(session()!.transcript!.trimmed.has("a119")).toBe(false)
+    const shown = session()!.transcript!
+    api.getTranscriptItems.mockRejectedValue({
+      code: "not_found",
+      message: `connection ${CONN} has ended`,
+    })
+    api.getConversationTranscriptItems.mockResolvedValue({
+      items: [whole("a119", "t119", "one, whole")],
+    })
+    await actions().expandItems(CID, ["a119"])
+    expect(textOfItem("a119")).toBe("one, whole")
+    // In place: the rest of what is shown stays.
+    expect(session()!.transcript!.items[0]).toBe(shown.items[0])
+    expect(session()!.transcript!.connectionId).toBe(CONN)
+
+    // Any other failure is no word on the connection.
+    showLive(tail({ trimmed: ["a119"] }))
+    api.getTranscriptItems.mockRejectedValue(new Error("offline"))
+    const failed = vi.spyOn(console, "error").mockImplementation(() => {})
+    await actions().expandItems(CID, ["a119"])
+    failed.mockRestore()
+    expect(api.getConversationTranscriptItems).toHaveBeenCalledTimes(1)
+    expect(textOfItem("a119")).toBe("one")
   })
 
   it("cuts the transcript at a rewound turn ahead of the event", () => {

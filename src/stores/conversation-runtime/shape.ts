@@ -227,8 +227,12 @@ export interface RuntimeActions {
     conversationId: number,
     throughIndex: number
   ) => Promise<boolean>
-  /** Read a trimmed (or out-of-step) item whole and put it in place. */
-  expandItem: (conversationId: number, itemId: ItemId) => Promise<void>
+  /** Read trimmed (or out-of-step) items whole and put them in place. Asked
+   *  while others are being read, they are read after those. */
+  expandItems: (
+    conversationId: number,
+    itemIds: readonly ItemId[]
+  ) => Promise<void>
   appendOptimisticTurn: (
     conversationId: number,
     turn: MessageTurn,

@@ -33,7 +33,7 @@ import {
   lastOutOfReach,
   mergeChanges,
   prependPage,
-  replaceItem,
+  replaceItems,
   runningTurnOf,
   sessionsOf,
   sessionStartsOf,
@@ -483,23 +483,24 @@ describe("mergeChanges", () => {
   })
 })
 
-describe("replaceItem", () => {
-  it("brings a trimmed item back whole", () => {
+describe("replaceItems", () => {
+  it("brings trimmed items back whole", () => {
     const t = transcriptFromSnapshot(snapshotFixture(), "conn-1")
     const whole: Item = {
       ...itemOf(t, "seg0:tool:toolu_01"),
       output: "x".repeat(10),
     } as Item
-    const next = replaceItem(t, whole)
+    const next = replaceItems(t, [text("ghost", null, "completed", ""), whole])
     expect(itemOf(next, "seg0:tool:toolu_01")).toBe(whole)
     expect(next.trimmed.has("seg0:tool:toolu_01")).toBe(false)
     // Untouched items keep their objects.
     expect(next.items[0]).toBe(t.items[0])
   })
 
-  it("is the same transcript for an item it does not hold", () => {
+  it("is the same transcript for items it does not hold", () => {
     const t = empty()
-    expect(replaceItem(t, text("ghost", null, "completed", ""))).toBe(t)
+    expect(replaceItems(t, [text("ghost", null, "completed", "")])).toBe(t)
+    expect(replaceItems(t, [])).toBe(t)
   })
 })
 

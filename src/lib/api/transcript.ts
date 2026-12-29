@@ -4,17 +4,17 @@
 // `@/lib/agent-contract`.
 import {
   type EventEnvelope,
-  type Item,
   type ItemId,
   type OlderCursor,
   type RequestAnswer,
   type RequestId,
   type RespondOutcome,
   type SnapshotSince,
+  type TranscriptItems,
   type TranscriptPage,
   type TranscriptSnapshot,
   parseEventEnvelope,
-  parseItem,
+  parseTranscriptItems,
   parseTranscriptPage,
   parseTranscriptSnapshot,
 } from "@/lib/agent-contract"
@@ -63,8 +63,8 @@ export async function getTranscriptSnapshot(
 }
 
 /**
- * Up to `limit` turns (the backend's default page when absent) before
- * `cursor`. A stale cursor fails ({@link isStaleTranscriptCursor}).
+ * The turns before `cursor`: `limit` of them, or as many as a first load has.
+ * A stale cursor fails ({@link isStaleTranscriptCursor}).
  */
 export async function getTranscriptPage(
   connectionId: string,
@@ -100,18 +100,21 @@ export async function getTranscriptOutline(
 }
 
 /**
- * One item whole (a tool call a snapshot trimmed); `null` when the
- * transcript has no such item.
+ * The items `itemIds` name, whole: the tool calls a snapshot or a page
+ * trimmed. An answer has only so many of them; its `rest` is to be asked for
+ * again.
  */
-export async function getTranscriptItem(
+export async function getTranscriptItems(
   connectionId: string,
-  itemId: ItemId
-): Promise<Item | null> {
+  itemIds: readonly ItemId[]
+): Promise<TranscriptItems> {
   const value = await getTransport().call<unknown>(
-    "conversation_transcript_item",
-    { connectionId, itemId }
+    "conversation_transcript_items",
+    { connectionId, itemIds }
   )
-  return value == null ? null : parseItem(value)
+  const answer = parseTranscriptItems(value)
+  if (!answer) throw new Error("The backend sent unreadable transcript items")
+  return answer
 }
 
 /**

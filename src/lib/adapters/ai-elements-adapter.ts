@@ -148,7 +148,7 @@ export type AdaptedToolCallPart = {
   /** The background task the call left running (a `background_task` item
    *  naming it as its `tool_call`). */
   backgroundTaskId?: string | null
-  /** The snapshot left the call's payload out; `expandItem` loads it. */
+  /** The snapshot left the call's payload out; `expandItems` loads it. */
   trimmed?: boolean
 }
 

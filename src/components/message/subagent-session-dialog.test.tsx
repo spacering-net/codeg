@@ -1,12 +1,17 @@
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
-const mocks = vi.hoisted(() => ({ getSessionTranscript: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  getSessionTranscript: vi.fn(),
+  getSessionTranscriptItems: vi.fn(),
+}))
 
 vi.mock("@/lib/api/history-transcript", () => ({
   getConversationTranscript: vi.fn(),
+  getConversationTranscriptItems: vi.fn(),
   getSessionTranscript: mocks.getSessionTranscript,
+  getSessionTranscriptItems: mocks.getSessionTranscriptItems,
 }))
 
 // What the session's own parts know of its agent and account, in place of the
@@ -27,6 +32,10 @@ vi.mock("@/components/message/content-parts-renderer", async () => {
 import enMessages from "@/i18n/messages/en.json"
 import { SubagentSessionDialog } from "./subagent-session-dialog"
 import { TurnAgentProvider } from "./turn-agent-context"
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe("SubagentSessionDialog", () => {
   it("shows a failed read's message, not [object Object]", async () => {
@@ -127,5 +136,56 @@ describe("SubagentSessionDialog", () => {
     rerender(dialog(false))
     expect(await screen.findByText("codex on codex@work")).toBeInTheDocument()
     expect(mocks.getSessionTranscript).toHaveBeenCalledTimes(2)
+  })
+
+  it("reads the calls a snapshot cut, a part at a time and once each", async () => {
+    vi.useFakeTimers()
+    const call = (id: string, output?: string) => ({
+      id,
+      turn_id: "t1",
+      status: "completed",
+      type: "tool_call",
+      name: "exec_command",
+      canonical: "shell",
+      output,
+    })
+    mocks.getSessionTranscript.mockImplementation(async () => ({
+      seq: 1,
+      session: {},
+      turns: [{ turn_id: "t1", attempt: 1 }],
+      items: [call("c0"), call("c1"), call("c2", "in full")],
+      trimmed: ["c0", "c1"],
+    }))
+    mocks.getSessionTranscriptItems.mockImplementation(
+      async (_agent, _session, _instance, ids: string[]) => ({
+        items: [call(ids[0], "read back")],
+        rest: ids.slice(1),
+      })
+    )
+    const asked = () =>
+      mocks.getSessionTranscriptItems.mock.calls.map((args) => args[3])
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SubagentSessionDialog
+          open
+          onOpenChange={() => {}}
+          sessionId="child-1"
+          agentType="codex"
+          live
+        />
+      </NextIntlClientProvider>
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(asked()).toEqual([["c0", "c1"], ["c1"]])
+
+    // The child is read again while it works, which cuts them again.
+    const reads = mocks.getSessionTranscript.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+    expect(mocks.getSessionTranscript.mock.calls.length).toBeGreaterThan(reads)
+    expect(asked()).toHaveLength(2)
   })
 })

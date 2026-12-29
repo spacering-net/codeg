@@ -370,7 +370,7 @@ export interface ResolvedMessageGroup {
    */
   completed_at?: string | null
   /** The group's tool calls whose payload the snapshot left out, loaded once
-   *  the group is drawn (`expandItem`). */
+   *  the group is drawn (`expandItems`). */
   trimmedItemIds?: ItemId[]
   /** A user message's dispatch id (`AdaptedMessage.opId`), which its
    *  extension marks are kept by; `id` stays the item, for a rewind. */
@@ -2055,29 +2055,16 @@ export function MessageListView({
     selectHasOlder(state, conversationId)
   )
   const loadingOlderTurns = session?.loadingOlderTurns ?? false
-  const { loadOlderTurns, loadOlderTurnsThrough, loadTranscript, expandItem } =
+  const { loadOlderTurns, loadOlderTurnsThrough, loadTranscript, expandItems } =
     useConversationRuntimeActions()
   const handleLoadOlder = useCallback(() => {
     void loadOlderTurns(conversationId)
   }, [loadOlderTurns, conversationId])
-  // Trimmed calls being loaded, so a group drawn again while one loads does
-  // not ask twice. Only while in flight: the read reports no failure (it
-  // resolves either way), so a call still trimmed once it settled is asked
-  // for again the next time its group asks.
-  const [expandRequested] = useState(() => new Set<ItemId>())
   const handleExpandItems = useCallback(
     (itemIds: readonly ItemId[]) => {
-      for (const itemId of itemIds) {
-        if (expandRequested.has(itemId)) continue
-        expandRequested.add(itemId)
-        void expandItem(conversationId, itemId)
-          .catch(() => {})
-          .finally(() => {
-            expandRequested.delete(itemId)
-          })
-      }
+      void expandItems(conversationId, itemIds)
     },
-    [expandItem, conversationId, expandRequested]
+    [expandItems, conversationId]
   )
 
   const chatAnimations = useChatAnimationsEnabled()

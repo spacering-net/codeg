@@ -58,12 +58,13 @@ import { toErrorMessage } from "@/lib/app-error"
 import { timelineViewsOf } from "@/lib/adapters/timeline-views"
 import {
   getConversationTranscript,
+  getConversationTranscriptItems,
   getSessionTranscript,
+  getSessionTranscriptItems,
 } from "@/lib/api/history-transcript"
-import { getTranscriptItem } from "@/lib/api/transcript"
-import type { AgentInstanceId, ItemId } from "@/lib/agent-contract"
+import type { AgentInstanceId, Item, ItemId } from "@/lib/agent-contract"
 import {
-  replaceItem,
+  replaceItems,
   transcriptFromSnapshot,
   type ClientTranscript,
 } from "@/stores/conversation-runtime/transcript"
@@ -132,6 +133,9 @@ export function SubagentSessionDialog({
   // has been superseded drops its result instead of applying it.
   const inFlightRef = useRef(false)
   const seqRef = useRef(0)
+  // The tool calls a snapshot trimmed that were read whole, which the next
+  // snapshot trims again.
+  const wholeRef = useRef(new Map<ItemId, Item>())
 
   useEffect(() => {
     mountedRef.current = true
@@ -153,7 +157,11 @@ export function SubagentSessionDialog({
             ? await getConversationTranscript(conversationId)
             : await getSessionTranscript(agentType, sessionId, instance)
         if (!mountedRef.current || seq !== seqRef.current) return
-        setTranscript(transcriptFromSnapshot(snapshot, null))
+        const fresh = transcriptFromSnapshot(snapshot, null)
+        const whole = [...fresh.trimmed].flatMap(
+          (id) => wholeRef.current.get(id) ?? []
+        )
+        setTranscript(replaceItems(fresh, whole))
         setError(null)
       } catch (err) {
         if (!mountedRef.current || seq !== seqRef.current) return
@@ -217,28 +225,32 @@ export function SubagentSessionDialog({
     )
   }, [adapter, transcript, live, sharedT, pageHandoffName])
 
-  // A tool call the snapshot trimmed loads its payload, when the transcript
-  // has a connection to ask; a history transcript shows it as it came.
-  const expandingRef = useRef(new Set<ItemId>())
+  // The trimmed calls load their payload, as many at a time as an answer has:
+  // the ones left are asked for once those are in the transcript.
+  const expandingRef = useRef(false)
   useEffect(() => {
-    const connectionId = transcript?.connectionId
-    if (!transcript || !connectionId) return
-    for (const itemId of transcript.trimmed) {
-      if (expandingRef.current.has(itemId)) continue
-      expandingRef.current.add(itemId)
-      void getTranscriptItem(connectionId, itemId).then(
-        (item) => {
-          if (!item || !mountedRef.current) return
-          setTranscript((current) =>
-            current ? replaceItem(current, item) : current
-          )
-        },
-        () => {
-          expandingRef.current.delete(itemId)
-        }
-      )
-    }
-  }, [transcript])
+    if (!transcript || transcript.trimmed.size === 0) return
+    if (expandingRef.current) return
+    expandingRef.current = true
+    const ids = [...transcript.trimmed]
+    const read =
+      conversationId != null
+        ? getConversationTranscriptItems(conversationId, ids)
+        : getSessionTranscriptItems(agentType, sessionId, instance, ids)
+    void read.then(
+      ({ items = [] }) => {
+        expandingRef.current = false
+        for (const item of items) wholeRef.current.set(item.id, item)
+        if (!mountedRef.current) return
+        setTranscript((current) =>
+          current ? replaceItems(current, items) : current
+        )
+      },
+      () => {
+        expandingRef.current = false
+      }
+    )
+  }, [transcript, conversationId, agentType, sessionId, instance])
 
   // The child's status rows answer to its own transcript's index, not to the
   // thread this drawer is opened from (`@/lib/delegation-status-index`). The

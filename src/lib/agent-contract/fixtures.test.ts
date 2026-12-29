@@ -19,6 +19,7 @@ import {
   parseSessionCapabilities,
   parseSessionPatch,
   parseSignInFlow,
+  parseTranscriptItems,
   parseTranscriptPage,
   parseTranscriptSnapshot,
   parseTrustRecord,
@@ -74,6 +75,7 @@ const PARSERS: Record<string, (value: unknown) => unknown> = {
   dispatch: parseDispatchOutcome,
   transcript_snapshot: parseTranscriptSnapshot,
   transcript_page: parseTranscriptPage,
+  transcript_items: parseTranscriptItems,
 }
 
 /** Contracts the frontend only sends, that have no open tags, or that never

@@ -9,11 +9,11 @@ import {
 } from "@/lib/adapters/ai-elements-adapter"
 import { legacyTurnOfMessage } from "@/lib/adapters/timeline-turns"
 import { timelineViewsOf } from "@/lib/adapters/timeline-views"
-import type { Item, OlderCursor } from "@/lib/agent-contract"
+import type { OlderCursor } from "@/lib/agent-contract"
 import { getFolderConversation } from "@/lib/api"
 import { getReplyStats, type ReplyStats } from "@/lib/api/reply-stats"
 import {
-  getTranscriptItem,
+  getTranscriptItems,
   getTranscriptPage,
   getTranscriptSnapshot,
   isStaleTranscriptCursor,
@@ -30,7 +30,7 @@ import { useExportLabels } from "@/lib/use-export-labels"
 import {
   getRuntimeSession,
   prependPage,
-  replaceItem,
+  replaceItems,
   transcriptFromSnapshot,
   type ClientTranscript,
   type ConversationRuntimeSession,
@@ -53,35 +53,26 @@ export function hasExportableTranscript(
   )
 }
 
-/** How many trimmed items are read back at a time. */
-const ITEM_READS_AT_ONCE = 4
-
 function sameCursor(a: OlderCursor | null, b: OlderCursor | null): boolean {
   return a?.before === b?.before && a?.prefix_hash === b?.prefix_hash
 }
 
 /** Every trimmed item of `t` read back whole. Any read that fails, or finds
- *  the item gone, fails the whole: an export is never missing a payload. */
+ *  the items gone, fails the whole: an export is never missing a payload. */
 async function withAllPayloads(
   t: ClientTranscript,
   connectionId: string
 ): Promise<ClientTranscript> {
-  const ids = [...t.trimmed]
-  const items: Item[] = []
-  let next = 0
-  const worker = async () => {
-    while (next < ids.length) {
-      const id = ids[next]
-      next += 1
-      const item = await getTranscriptItem(connectionId, id)
-      if (!item) throw new Error(`Transcript item ${id} is gone`)
-      items.push(item)
+  let whole = t
+  while (whole.trimmed.size > 0) {
+    const ids = [...whole.trimmed]
+    const { items = [] } = await getTranscriptItems(connectionId, ids)
+    whole = replaceItems(whole, items)
+    if (whole.trimmed.size === ids.length) {
+      throw new Error(`${ids.length} transcript items are gone`)
     }
   }
-  await Promise.all(
-    Array.from({ length: Math.min(ITEM_READS_AT_ONCE, ids.length) }, worker)
-  )
-  return items.reduce(replaceItem, t)
+  return whole
 }
 
 /** The connection's transcript from a fresh snapshot, paged back to the
