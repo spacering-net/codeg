@@ -667,7 +667,7 @@ fn distribution_command(distribution: &AgentDistribution) -> &'static str {
 
 /// Where the launch finds the CLI, by the same lookups the launch uses; `env` is
 /// what the user set for `kind`.
-async fn detected_path(
+pub(crate) async fn detected_path(
     kind: AgentType,
     distribution: &AgentDistribution,
     env: &BTreeMap<String, String>,

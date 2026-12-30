@@ -31,7 +31,7 @@
 //!   arguments (`remote_args` for a remote client: Pi `--no-browser`), plus
 //!   only the instance arguments the login needs (the catalog's allowed `-c`
 //!   overrides; nothing for Pi), under the launch's env, in Codeg's terminal
-//!   `agent-sign-in-<instance>` ([`terminal`]). When it exits, readiness
+//!   `agent-sign-in-<instance>` (`:` for its `@`) ([`terminal`]). When it exits, readiness
 //!   re-probes; exit 0 and not signed out is `Succeeded`, anything else
 //!   `Failed` with the exit code. Never for Codex: `codex login` signs the
 //!   account out before it starts. Asked for its terminal, it gives the code.

@@ -989,7 +989,7 @@ async fn the_terminal_fallback_runs_the_catalog_login_under_the_launch() {
     let spawned = h.terminal.spawned();
     assert_eq!(spawned.len(), 1);
     let command = &spawned[0];
-    assert_eq!(command.terminal_id, "agent-sign-in-pi@work");
+    assert_eq!(command.terminal_id, "agent-sign-in-pi:work");
     assert_eq!(command.terminal_id, terminal_id(&instance));
     assert_eq!(command.program, PathBuf::from("/fixture/bin/pi"));
     // The catalog's login and the remote flag; Pi's session args stay out.
@@ -1005,7 +1005,7 @@ async fn the_terminal_fallback_runs_the_catalog_login_under_the_launch() {
     };
     assert_eq!(
         shown,
-        "PI_CODING_AGENT_DIR='/fixture/homes/pi work' /fixture/bin/pi auth login \
+        "PI_CODING_AGENT_DIR='/fixture/homes/pi work' /fixture/bin/pi auth login … \
          --no-browser"
     );
     assert!(!shown.contains("secret-value"));
@@ -1214,7 +1214,7 @@ async fn cancelling_a_terminal_sign_in_closes_the_terminal() {
     until_phase(&h, &instance, SignInPhase::Cancelled).await;
     let closed = h.terminal.closed.lock().unwrap().clone();
     assert_eq!(closed.len(), closed_before + 1);
-    assert_eq!(closed.last().unwrap(), "agent-sign-in-pi@work");
+    assert_eq!(closed.last().unwrap(), "agent-sign-in-pi:work");
     until("the readiness refresh", || h.readiness.calls().len() == 1).await;
 }
 
@@ -1270,7 +1270,64 @@ fn command_with(args: &[&str], env_remove: &[&str]) -> SignInCommand {
         cwd: PathBuf::from("/fixture/data"),
         shown_env: vec!["CODEX_HOME".to_owned()],
         shown_args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        asks_provider: None,
     }
+}
+
+/// `pi auth login` alone prints its usage and fails. The terminal asks for the
+/// provider, and again when that login fails.
+#[test]
+fn a_login_that_takes_a_provider_asks_for_it() {
+    let pi = catalog::record(AgentType::Pi).expect("pi's record");
+    let cwd = PathBuf::from("/fixture/data");
+    let command = SignInCommand::for_launch(pi, &pi_launch(), true, cwd).expect("pi signs in");
+    assert_eq!(command.args, ["auth", "login", "--no-browser"]);
+    assert_eq!(command.asks_provider, Some(2));
+    let windows = shell_launch(&command, true).line;
+    assert!(
+        windows.ends_with(
+            "while ($true) { $provider = \"$(Read-Host $env:CODEG_SIGN_IN_ASK)\".Trim(); \
+             if ($provider) { & $env:CODEG_SIGN_IN_PROGRAM $env:CODEG_SIGN_IN_ARG_1 \
+             $env:CODEG_SIGN_IN_ARG_2 $provider $env:CODEG_SIGN_IN_ARG_3; \
+             if ($LASTEXITCODE -eq 0) { exit 0 } } }"
+        ),
+        "{windows}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_provider_is_asked_for_until_a_login_succeeds() {
+    use std::io::Write;
+
+    // Says what it was run with, and knows one provider.
+    let script = "echo \"<$*>\"; [ \"$1\" = 'my provider' ]";
+    let mut command = command_with(&["-c", script, "login", "--no-browser"], &[]);
+    command.program = PathBuf::from("/bin/sh");
+    command.asks_provider = Some(3);
+    let answer = |answers: &str| {
+        let launch = shell_launch(&command, false);
+        let mut child = std::process::Command::new(&launch.shell)
+            .args(["-c", &launch.line])
+            .envs(&launch.env)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("a shell");
+        let mut stdin = child.stdin.take().expect("its input");
+        stdin.write_all(answers.as_bytes()).expect("answered");
+        drop(stdin);
+        let output = child.wait_with_output().expect("it ends");
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.code(), said.matches("(? lists all): ").count(), said)
+    };
+    let (code, asked, said) = answer("\nwrong\n my provider \n");
+    assert_eq!((code, asked), (Some(0), 3), "{said}");
+    assert!(said.contains("<wrong --no-browser>"), "{said}");
+    assert!(said.contains("<my provider --no-browser>"), "{said}");
+    // Given up without a login.
+    let (code, asked, said) = answer("wrong\n");
+    assert_eq!((code, asked), (Some(1), 2), "{said}");
 }
 
 /// `agy login` signs in to the user's own folder whatever `GEMINI_HOME` says.

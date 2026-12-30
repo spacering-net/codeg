@@ -16,18 +16,20 @@ use super::codex::pool::CodexPool;
 use super::runtime::{self, NativeClis};
 use crate::acp::account_moves;
 use crate::acp::manager::ConnectionManager;
+use crate::acp::registry::{self, AgentDistribution};
 use crate::agent_auth::hooks::{
     install_credentials_changed, install_executable_locator, install_readiness_refresh,
     CredentialsChanged, ExecutableLocator, ReadinessRefresh,
 };
 use crate::agent_auth::SignInService;
+use crate::agents::catalog;
 use crate::agents::manifest::ManifestStore;
 use crate::agents::shadow_home;
 use crate::commands::sources::{self, shadow_layout_of, shadow_pair, source_repair_sharing_core};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::readiness::{
-    install_shared_folders, register_auth_probe, ReadinessService, SharedFolders,
+    detected_path, install_shared_folders, register_auth_probe, ReadinessService, SharedFolders,
 };
 use crate::runtime_store::{Cli, RuntimeStore};
 use crate::sources::own::CopilotAuthProbe;
@@ -171,19 +173,35 @@ impl ReadinessRefresh for Refresh {
     }
 }
 
-/// The CLI a sign-in runs is the one a launch would.
+/// The CLI a sign-in runs is the one a launch would: the located copy of a
+/// native driver's kind, and for the others what the ACP launch finds. That one
+/// need not be on `PATH`: Codeg's own download (Antigravity, Cursor) never is.
 struct Locator(Arc<NativeClis>);
 
 #[async_trait]
 impl ExecutableLocator for Locator {
     async fn locate(&self, instance: &AgentInstanceId) -> Option<PathBuf> {
-        runtime::for_kind(instance.kind())?;
+        let kind = instance.kind();
+        if runtime::for_kind(kind).is_none() {
+            return acp_program(kind).await;
+        }
         self.0
             .locate(instance)
             .await
             .ok()
             .map(|located| located.program)
     }
+}
+
+/// Where the ACP launch of a built-in `kind` finds its CLI.
+async fn acp_program(kind: AgentType) -> Option<PathBuf> {
+    catalog::record(kind)?;
+    let distribution = registry::get_agent_meta(kind).distribution;
+    // `uvx` runs the agent; it isn't the agent's CLI.
+    if matches!(distribution, AgentDistribution::Uvx { .. }) {
+        return None;
+    }
+    detected_path(kind, &distribution, &runtime::saved_env(kind).await).await
 }
 
 /// The live connections, restarted on a new credential once idle.

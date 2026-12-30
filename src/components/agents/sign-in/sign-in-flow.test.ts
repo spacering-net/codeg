@@ -105,7 +105,7 @@ describe("signInTerminalId", () => {
         type: "terminal",
         command: "pi auth login anthropic",
       })
-    ).toBe("agent-sign-in-pi@work")
+    ).toBe("agent-sign-in-pi:work")
   })
 
   it("uses the PTY id the flow names, when it names one", () => {

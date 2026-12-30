@@ -407,7 +407,8 @@ impl AgentRecord {
 
     /// The terminal sign-in's arguments, after the executable; `None` when
     /// the kind has none. Without a `provider`, the provider argument is left
-    /// out and the agent asks for it.
+    /// out: whoever runs the command puts it at
+    /// [`Self::login_provider_index`], as the agent doesn't ask for it.
     pub fn login_args(&self, provider: Option<&str>, remote: bool) -> Option<Vec<String>> {
         let login = self.login.as_ref()?;
         let extra = if remote {
@@ -428,6 +429,13 @@ impl AgentRecord {
             })
             .collect();
         Some(args)
+    }
+
+    /// Where among [`Self::login_args`] the provider goes; `None` for a login
+    /// that takes none.
+    pub fn login_provider_index(&self) -> Option<usize> {
+        let args = &self.login.as_ref()?.args;
+        args.iter().position(|arg| arg == PROVIDER_PLACEHOLDER)
     }
 
     /// The terminal sign-in's arguments for a source whose own folder is

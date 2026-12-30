@@ -339,7 +339,7 @@ describe("AgentSignInDialog", () => {
     render(<Harness instance="pi@work" />)
 
     const view = await screen.findByTestId("terminal-view")
-    expect(view).toHaveAttribute("data-terminal-id", "agent-sign-in-pi@work")
+    expect(view).toHaveAttribute("data-terminal-id", "agent-sign-in-pi:work")
     expect(view).toHaveAttribute("data-attach", "true")
     expect(view).toHaveAttribute("data-spawn", "false")
     expect(view).toHaveAttribute("data-keybar", "false")

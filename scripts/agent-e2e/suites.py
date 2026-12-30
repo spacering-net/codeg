@@ -259,6 +259,8 @@ def accounts(r):
     conv = r.new()
     c, _ = r.connect(conv)
     reaches(r, c, conv, "one", "sk-one", "the first source answers")
+    if r.agent in ("codex", "pi"):
+        begins_to_sign_in(r)
     if r.agent != "pi":
         another_key(r, conv, c)
     if r.agent == "open_code":
@@ -300,6 +302,30 @@ def accounts(r):
     goes_on_in(r, conv, session, "in the session it had there")
     if codex:
         usage_limit(r, conv, c, other)
+
+
+def begins_to_sign_in(r):
+    """The sign-in of a login in a folder Codeg makes gets as far as it can
+    here: Codex to asking OpenAI, which it can't reach, and Pi to asking which
+    provider, in the terminal."""
+    id = r.must("source_add_login", {"input": {"kind": r.agent, "accountMode": "separate_folder"}})["id"]
+    r.must("agent_auth_start", {"instance": id})
+
+    def flow(*phases):
+        now = r.must("agent_auth_flow", {"instance": id}) or {}
+        return now if now.get("phase") in phases else None
+
+    if r.agent == "pi":
+        r.check(until(lambda: flow("waiting"), 30), "a sign-in starts in the terminal", flow("failed"))
+        gone = until(lambda: flow("failed", "succeeded", "cancelled"), 5)
+        r.check(not gone, "  which stays open for the user", gone)
+    else:
+        begun = until(lambda: flow("waiting", "failed"), 90) or {}
+        started = begun and "could not start" not in (begun.get("error") or "")
+        r.check(started, "a sign-in starts the agent in the login's own folder", begun)
+    r.must("source_add_cancel", {"id": id})
+    folder = r.root / "data/agent-homes" / id
+    r.check(not folder.exists(), "  and given up it leaves no folder", folder)
 
 
 def another_key(r, conv, c):

@@ -679,7 +679,7 @@ pub async fn resolve_for_spawn(
         )
         .await?;
         launch.program = clis.locate(instance).await?.program;
-        lay_out_shared_home(db, instance, data_dir).await?;
+        make_home(db, &launch, data_dir).await?;
         return Ok(launch);
     }
     resolve_for_spawn_with(
@@ -691,6 +691,30 @@ pub async fn resolve_for_spawn(
         &ProcessEnvironment,
     )
     .await
+}
+
+/// Make the folder `launch` runs in, when it isn't there yet: for a login
+/// being added, or an agent that never ran here. Codex refuses to start with a
+/// `CODEX_HOME` that is missing, and its app-server is started in it. A home
+/// that shares another's history is laid out first, so nothing is written
+/// where a link belongs.
+pub(crate) async fn make_home(
+    db: &AppDatabase,
+    launch: &ResolvedLaunch,
+    data_dir: &Path,
+) -> Result<(), AcpError> {
+    lay_out_shared_home(db, &launch.instance, data_dir).await?;
+    let home = root_of(launch.instance.kind(), 0, &launch.home);
+    let Some(home) = home.filter(|home| home.is_absolute()) else {
+        return Ok(());
+    };
+    tokio::fs::create_dir_all(home).await.map_err(|e| {
+        AcpError::protocol(format!(
+            "the folder of {} can't be made: {}: {e}",
+            launch.instance,
+            home.display()
+        ))
+    })
 }
 
 /// Lay out `instance`'s home over the one it shares history with

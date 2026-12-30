@@ -423,6 +423,8 @@ fn sign_in_offers_remote_clients_no_browser() {
         Some(strings(&["auth", "login", "anthropic", "--no-browser"]))
     );
     assert_eq!(pi.login_args(None, false), Some(strings(&["auth", "login"])));
+    assert_eq!(pi.login_provider_index(), Some(2));
+    assert_eq!(codex.login_provider_index(), None);
 
     assert_eq!(
         kind_record(AgentType::Gemini).login_args(None, false),

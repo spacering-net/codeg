@@ -661,6 +661,30 @@ async fn a_login_given_up_leaves_nothing() {
     assert!(f.told().is_empty());
 }
 
+/// A sign-in starts in a folder that is there, and one given up before
+/// anything came of it leaves none, in the trash neither.
+#[tokio::test]
+async fn a_sign_in_has_its_folder_and_an_empty_one_just_goes() {
+    let f = Fixture::new(&[AgentType::Codex]).await;
+    let apart = json!({ "kind": "codex", "accountMode": "separate_folder" });
+    let added = f.add_login(apart).await.unwrap();
+    let home = f.made_home(&added.to_string());
+    assert!(!home.exists(), "nothing runs in it yet");
+
+    f.sign_in.register(AgentType::Codex, Arc::new(Unfinished));
+    f.sign_in
+        .start(added.clone(), None, ClientOrigin::Desktop)
+        .await
+        .expect("begun");
+    assert!(home.is_dir());
+
+    source_add_cancel_core(&f.db, &f.sign_in, &f.data_dir, added)
+        .await
+        .expect("given up");
+    assert!(!home.exists());
+    assert!(f.trashed().is_empty());
+}
+
 /// A login that is still being added, its window closed maybe, doesn't keep
 /// the folder from the next one; a source does.
 #[tokio::test]

@@ -25,7 +25,7 @@ use super::sign_out;
 use super::terminal::{PtyTerminal, SignInCommand, TerminalExit, TerminalSpawner};
 use crate::agents::catalog;
 use crate::agents::resolver::LaunchCommand;
-use crate::commands::acp::resolve_launch_for_instance;
+use crate::commands::acp::{make_home, resolve_launch_for_instance};
 use crate::db::AppDatabase;
 use crate::driver::{self, AccountLogin, DriverError, LoginAttempt};
 use crate::terminal::manager::TerminalManager;
@@ -95,7 +95,8 @@ impl FlowListener for EventEmitter {
 /// `resolve_launch_for_instance` with the instance's executable as the
 /// locator finds it, else the catalog's command name. A disabled agent or a
 /// source turned off or removed is refused, as readiness offers `Enable`
-/// before `SignIn`.
+/// before `SignIn`. The folder the login goes into is made here: an added
+/// source has none before its first sign-in, and not every CLI makes it.
 pub struct DbLaunchResolver {
     db: AppDatabase,
     data_dir: PathBuf,
@@ -105,7 +106,12 @@ pub struct DbLaunchResolver {
 #[async_trait]
 impl LaunchResolver for DbLaunchResolver {
     async fn resolve(&self, instance: &AgentInstanceId) -> Result<ResolvedLaunch, String> {
-        resolve(&self.db, &self.data_dir, self.locator.as_ref(), instance, false).await
+        let locator = self.locator.as_ref();
+        let launch = resolve(&self.db, &self.data_dir, locator, instance, false).await?;
+        make_home(&self.db, &launch, &self.data_dir)
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(launch)
     }
 }
 

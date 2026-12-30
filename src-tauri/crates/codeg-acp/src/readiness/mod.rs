@@ -69,6 +69,7 @@ pub use production::{
     DbLaunchResolver, DbSettler, ExistingAcp, GlobalSharedFolders, Inert, ManifestCompat,
     RuntimeNatives,
 };
+pub(crate) use production::detected_path;
 pub use seams::{
     install_shared_folders, register_auth_probe, AcpRuntime, AgentSettler, AuthProbes,
     CompatView, Detected, InstallFailure, LaunchResolver, MissingRuntime, NativeRuntime,

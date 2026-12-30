@@ -274,13 +274,18 @@ async fn settle(
     discard(data_dir, id, home)
 }
 
-/// Take the login of `id` out of `home` and move the rest to the trash.
+/// Take the login of `id` out of `home` and move the rest to the trash. An
+/// empty one (a sign-in given up before anything came of it) just goes.
 pub(super) fn discard(
     data_dir: &Path,
     id: &AgentInstanceId,
     home: &Path,
 ) -> Result<(), AppCommandError> {
     remove_login(id, home)?;
+    // Fails on a folder with anything in it.
+    if std::fs::remove_dir(home).is_ok() {
+        return Ok(());
+    }
     let to = shadow_home::trash_home(home, data_dir).map_err(shadow_error)?;
     tracing::info!(target: "codeg_lib::commands::sources::homes",
         %id,

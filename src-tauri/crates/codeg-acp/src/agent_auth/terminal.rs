@@ -20,9 +20,11 @@ use crate::web::event_bridge::EventEmitter;
 /// A sign-in terminal's id: this prefix and the instance id.
 pub const TERMINAL_ID_PREFIX: &str = "agent-sign-in-";
 
-/// The terminal a sign-in of `instance` runs in.
+/// The terminal a sign-in of `instance` runs in, as `signInTerminalId` of the
+/// page has it. Its events are named after it, and Tauri takes no `@` in an
+/// event's name: neither end would hear of the terminal of an added source.
 pub fn terminal_id(instance: &AgentInstanceId) -> String {
-    format!("{TERMINAL_ID_PREFIX}{instance}")
+    format!("{TERMINAL_ID_PREFIX}{instance}").replace('@', ":")
 }
 
 /// A terminal sign-in to run: program, arguments and environment, never a
@@ -45,6 +47,9 @@ pub struct SignInCommand {
     /// as a provider's `base_url` may carry a token, and the display goes out
     /// to every client.
     pub shown_args: Vec<String>,
+    /// Where among `args` the provider goes that the terminal asks for first;
+    /// `None` for a login that takes none.
+    pub asks_provider: Option<usize>,
 }
 
 impl fmt::Debug for SignInCommand {
@@ -62,8 +67,8 @@ impl fmt::Debug for SignInCommand {
 
 impl SignInCommand {
     /// The kind's terminal sign-in for `launch`: the instance's executable,
-    /// the catalog's login arguments (no provider: the agent asks for
-    /// it; `remote_args` for a remote client, e.g. Pi's `--no-browser`), then
+    /// the catalog's login arguments (a provider the login takes is asked for
+    /// in the terminal, [`Self::asks_provider`]; `remote_args` for a remote client, e.g. Pi's `--no-browser`), then
     /// the instance's own arguments the login needs ([`login_instance_args`]:
     /// a Codex shadow home's credential store), with the launch's env. A command
     /// that doesn't read the home variable is given an added source's folder in
@@ -82,16 +87,19 @@ impl SignInCommand {
             .and_then(|(var, dir)| Some((var, record.folder_login_args(dir)?)));
         let mut env_set = launch.env_set.clone();
         let mut env_remove = launch.env_remove.clone();
-        let mut args = match folder {
+        let (mut args, asks_provider) = match folder {
             Some((var, args)) => {
                 env_set.remove(var);
                 env_remove.push(var.clone());
-                args
+                (args, None)
             }
-            None => record.login_args(None, remote)?,
+            None => (record.login_args(None, remote)?, record.login_provider_index()),
         };
         let overrides = login_instance_args(record, &launch.args);
         let mut shown_args = args.clone();
+        if let Some(at) = asks_provider {
+            shown_args.insert(at, "…".to_owned());
+        }
         shown_args.extend(overrides.iter().map(|arg| match arg.split_once('=') {
             Some((key, _)) => format!("{key}=…"),
             None => arg.clone(),
@@ -112,6 +120,7 @@ impl SignInCommand {
             cwd,
             shown_env,
             shown_args,
+            asks_provider,
         })
     }
 
@@ -122,6 +131,7 @@ impl SignInCommand {
         for args in [&mut self.args, &mut self.shown_args] {
             args.splice(..0, spec.args.iter().cloned());
         }
+        self.asks_provider = self.asks_provider.map(|at| at + spec.args.len());
         self.env_set.clear();
         self.env_remove.clear();
         for (name, value) in &spec.env {
@@ -229,9 +239,15 @@ const ARG_VAR_PREFIX: &str = "CODEG_SIGN_IN_ARG_";
 /// The variables carrying the values of the launch's variables: this prefix and
 /// the index from 1.
 const ENV_VAR_PREFIX: &str = "CODEG_SIGN_IN_ENV_";
+/// The variable carrying [`ASK_PROVIDER`] to the terminal's shell.
+const ASK_VAR: &str = "CODEG_SIGN_IN_ASK";
+/// What a login that takes a provider asks first, in English as the CLIs do.
+/// Pi answers a name it doesn't know with the list of those it does.
+const ASK_PROVIDER: &str =
+    "Provider to sign in to, e.g. anthropic, openai-codex, github-copilot (? lists all)";
 
 /// The sign-in in Codeg's own terminal (`TerminalManager`), which viewers
-/// show as the terminal `agent-sign-in-<instance>`.
+/// show as the terminal `agent-sign-in-<instance>` (`:` for its `@`).
 pub struct PtyTerminal {
     manager: TerminalManager,
     emitter: EventEmitter,
@@ -305,7 +321,9 @@ pub(crate) struct ShellLaunch {
 /// folder than the source's among it: the launch's variables are set again in
 /// the line (their values travel as `CODEG_SIGN_IN_ENV_<n>`) and the removed
 /// ones unset. A removed name that isn't a plain identifier is set empty
-/// instead.
+/// instead. For a login that takes a provider the line asks for it, and again
+/// until a login succeeded: a name that isn't known, or a login given up, is no
+/// reason to start all over.
 pub(crate) fn shell_launch(command: &SignInCommand, windows: bool) -> ShellLaunch {
     let mut env: HashMap<String, String> = command
         .env_set
@@ -333,7 +351,22 @@ pub(crate) fn shell_launch(command: &SignInCommand, windows: bool) -> ShellLaunc
         env.insert(carrier.clone(), value.clone());
         kept.push((name, carrier));
     }
-    let arg_count = command.args.len();
+    let asks = command.asks_provider;
+    if asks.is_some() {
+        env.insert(ASK_VAR.to_owned(), ASK_PROVIDER.to_owned());
+    }
+    // The program and its arguments, each a variable, with `provider` in its
+    // place among them.
+    let run = |variable: &dyn Fn(&str) -> String, provider: &str| -> String {
+        let mut words: Vec<String> = (1..=command.args.len())
+            .map(|index| variable(&format!("{ARG_VAR_PREFIX}{index}")))
+            .collect();
+        if let Some(at) = asks {
+            words.insert(at.min(words.len()), provider.to_owned());
+        }
+        words.insert(0, variable(PROGRAM_VAR));
+        words.join(" ")
+    };
     let (shell, line) = if windows {
         let mut line: String = removable
             .iter()
@@ -342,11 +375,15 @@ pub(crate) fn shell_launch(command: &SignInCommand, windows: bool) -> ShellLaunc
         for (name, carrier) in &kept {
             line.push_str(&format!("$env:{name} = $env:{carrier}; "));
         }
-        line.push_str(&format!("& $env:{PROGRAM_VAR}"));
-        for index in 1..=arg_count {
-            line.push_str(&format!(" $env:{ARG_VAR_PREFIX}{index}"));
+        let run = run(&|name| format!("$env:{name}"), "$provider");
+        if asks.is_some() {
+            line.push_str(&format!(
+                "while ($true) {{ $provider = \"$(Read-Host $env:{ASK_VAR})\".Trim(); \
+                 if ($provider) {{ & {run}; if ($LASTEXITCODE -eq 0) {{ exit 0 }} }} }}"
+            ));
+        } else {
+            line.push_str(&format!("& {run}; exit $LASTEXITCODE"));
         }
-        line.push_str("; exit $LASTEXITCODE");
         ("powershell.exe".to_owned(), line)
     } else {
         let mut line = String::new();
@@ -357,9 +394,14 @@ pub(crate) fn shell_launch(command: &SignInCommand, windows: bool) -> ShellLaunc
         for (name, carrier) in &kept {
             line.push_str(&format!("export {name}=\"${carrier}\"; "));
         }
-        line.push_str(&format!("\"${PROGRAM_VAR}\""));
-        for index in 1..=arg_count {
-            line.push_str(&format!(" \"${ARG_VAR_PREFIX}{index}\""));
+        let run = run(&|name| format!("\"${name}\""), "\"$provider\"");
+        if asks.is_some() {
+            line.push_str(&format!(
+                "while printf '%s: ' \"${ASK_VAR}\"; do read -r provider || exit 1; \
+                 [ -z \"$provider\" ] || {{ {run} && exit 0; }}; done"
+            ));
+        } else {
+            line.push_str(&run);
         }
         ("/bin/sh".to_owned(), line)
     };

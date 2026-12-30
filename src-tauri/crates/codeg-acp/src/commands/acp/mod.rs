@@ -168,8 +168,8 @@ pub use self::env::{
     route_of_launch,
 };
 pub(crate) use self::env::{
-    agent_env_keys, as_in_terminal, claude_key_vars, rebind_credentials, resolve_history_store,
-    usage_account_of,
+    agent_env_keys, as_in_terminal, claude_key_vars, make_home, rebind_credentials,
+    resolve_history_store, usage_account_of,
 };
 #[cfg(test)]
 pub(crate) use self::env::{count_resolutions, with_shell};

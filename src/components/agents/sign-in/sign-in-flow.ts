@@ -101,5 +101,7 @@ export function signInTerminalId(
   ) {
     return interaction.terminal_id
   }
-  return `agent-sign-in-${instance}`
+  // As the backend names it: Tauri takes no `@` in the name of an event, and
+  // the terminal's events are named after its id.
+  return `agent-sign-in-${instance.replaceAll("@", ":")}`
 }

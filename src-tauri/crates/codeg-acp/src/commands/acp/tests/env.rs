@@ -956,6 +956,33 @@ async fn a_provider_source_runs_in_the_folder_it_shares() {
     assert!(alt.env_remove.contains(&"ANTHROPIC_API_KEY".to_owned()));
 }
 
+/// The folder of a login being added is made before anything runs in it: Codex
+/// neither starts without its `CODEX_HOME` nor makes it.
+#[tokio::test]
+async fn the_folder_a_launch_runs_in_is_made() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = dir_in(&tmp, "data");
+    let base = tmp.path().join("codex-base");
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    let base_dir = base.to_string_lossy().into_owned();
+    add_kind(&db, AgentType::Codex, &[("CODEX_HOME", base_dir.as_str())]).await;
+    let mode = AccountMode::SeparateFolder;
+    add_instance(&db, AgentType::Codex, "work", mode, None, None, &[]).await;
+    let codeg = outside(&["PATH"]);
+
+    let added = PathBuf::from(managed_home(&data_dir, "codex@work"));
+    // The agent's own folder isn't there either before its first run.
+    for (instance, home) in [("codex@work", &added), ("codex", &base)] {
+        let launch = resolve(&db, &data_dir, instance, &codeg).await.unwrap();
+        assert!(!home.exists(), "a resolution makes nothing");
+        make_home(&db, &launch, Path::new(&data_dir)).await.unwrap();
+        assert!(home.is_dir(), "{instance}");
+        std::fs::write(home.join("auth.json"), "{}").unwrap();
+        make_home(&db, &launch, Path::new(&data_dir)).await.unwrap();
+        assert!(home.join("auth.json").is_file(), "what is there stays");
+    }
+}
+
 #[tokio::test]
 async fn a_codex_shadow_home_shares_the_history_of_its_base() {
     let tmp = tempfile::tempdir().unwrap();
