@@ -35,6 +35,7 @@ from harness import PROGRAM, Run  # noqa: E402
 import suites_commands  # noqa: E402
 import suites_delivery  # noqa: E402
 import suites_provider  # noqa: E402
+import suites_questions  # noqa: E402
 import suites_restart  # noqa: E402
 import suites_restart_goes_on  # noqa: E402
 import suites_scheduled  # noqa: E402
@@ -50,6 +51,7 @@ BESIDE = (
     suites_delivery,
     suites_restart,
     suites_scheduled,
+    suites_questions,
 )
 for more in (*BESIDE, suites_provider):
     SUITES.update(more.SUITES)

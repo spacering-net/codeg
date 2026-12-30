@@ -34,6 +34,7 @@ use codeg_protocol::agent::{
     RequestId, RequestPayload, ResolvedLaunch, RespondOutcome, SessionCapabilities, SlashCommand,
     UserMessageSource,
 };
+use tokio::sync::Semaphore;
 
 pub(crate) use super::session_host::{
     holds_session, moves_write, rewound_sessions, turn_in_flight,
@@ -43,17 +44,21 @@ use super::*;
 use crate::acp::ext_launch::{with_extension_env, LaunchExtensions};
 use crate::acp::manager::ConnectionBusy;
 use crate::acp::one_shot;
-use crate::acp::question::{redacted_outcome, QuestionAnswer, QuestionOutcome};
+use crate::acp::question::{
+    build_outcome, redacted_outcome, QuestionAnswer, QuestionOutcome, QuestionSpec,
+    RegisteredQuestion,
+};
 use crate::acp::selection::SelectionPersister;
 use crate::acp::session_state::{RequestResolution, Transcript};
 use crate::acp::turn_end_hold::{TurnEndProbe, MAX_DESCRIPTION_CHARS, MAX_RUNNING_LISTED};
 use crate::acp::types::{AgentOptionsSnapshot, AnswerOrigin, AnswerOutcome, AnswerResolution};
 use crate::agents::history_group::{store_location, StoreLocation};
 use crate::app_error::AppCommandError;
+use crate::driver::broker::CardOutcome;
 use crate::driver::shell::{
-    call_json, contract_origin, question_origin, question_specs, request_answer, selection_of,
-    HistorySource, HostError, HostLaunch, OpenSessionError, Reconnect, ReconnectError,
-    SessionTarget, TrustPolicy, ORIGINAL_SEGMENT,
+    call_json, contract_origin, question_answer, question_origin, question_specs, request_answer,
+    selection_of, HistorySource, HostError, HostLaunch, OpenSessionError, Reconnect,
+    ReconnectError, SessionTarget, TrustPolicy, ORIGINAL_SEGMENT,
 };
 use crate::driver::{DriverError, DriverFactory};
 use crate::drivers::opencode::store::newest_messages;
@@ -79,6 +84,8 @@ pub(crate) struct Hosted {
     watched: Mutex<Option<String>>,
     /// What a write from outside Codeg still asks for, once its file is noted.
     owed: Mutex<Option<Owed>>,
+    /// Held by codeg-mcp's question while it waits ([`Self::ask`]).
+    asking: Arc<Semaphore>,
 }
 
 impl Deref for Hosted {
@@ -259,8 +266,52 @@ impl Hosted {
         Some(failure.message)
     }
 
-    /// Answer the agent's own question `question_id` with what its card
-    /// says. The first answer wins, as in the manager's registry.
+    /// Ask the user `questions` for codeg-mcp's `ask_user_question`: a card
+    /// of the transcript, which is where the clients read what waits for them.
+    /// It goes with its turn, its session, or its receiver; the receiver then
+    /// gets no answer. `None` while the connection has no session, and while
+    /// another such question waits: whoever answers in the user's place looks
+    /// at one at a time.
+    pub(crate) fn ask(&self, questions: Vec<QuestionSpec>) -> Option<RegisteredQuestion> {
+        let asking = Arc::clone(&self.asking).try_acquire_owned().ok()?;
+        let payload = RequestPayload::Question {
+            questions: questions.clone(),
+        };
+        let native = RequestId::new(uuid::Uuid::new_v4().to_string());
+        let card = match self.shell.ask(&native, payload.clone()) {
+            Ok(card) => card,
+            Err(error) => {
+                tracing::warn!(target: "codeg_lib::acp::connection::hosted",
+                    connection_id = %self.shell.connection_id(), %error,
+                    "a question could not be shown");
+                return None;
+            }
+        };
+        let question_id = card.request_id().to_string();
+        let (mut asker, answer_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            tokio::select! {
+                outcome = card.outcome() => {
+                    // Before the agent hears of it, and may ask the next.
+                    drop(asking);
+                    if let CardOutcome::Answered(given) = outcome {
+                        let answer = question_answer(&payload, &given.answer);
+                        let _ = asker.send(build_outcome(&questions, &answer));
+                    }
+                }
+                // Nobody waits for the answer any more: the card goes too.
+                () = asker.closed() => {}
+            }
+        });
+        Some(RegisteredQuestion {
+            question_id,
+            answer_rx,
+        })
+    }
+
+    /// Answer the question `question_id`, the agent's own or codeg-mcp's
+    /// ([`Self::ask`]), with what its card says. The first answer wins, as in
+    /// the manager's registry.
     pub(crate) async fn answer_question(
         &self,
         question_id: &str,
@@ -1145,6 +1196,7 @@ pub(crate) async fn spawn_hosted_connection(
         history: history.clone(),
         watched: Mutex::new(None),
         owed: Mutex::new(None),
+        asking: Arc::new(Semaphore::new(1)),
     });
     let registration = Registration::native(Arc::clone(&hosted));
     hosted.tell_source();

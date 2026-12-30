@@ -520,6 +520,133 @@ async fn a_trust_card_holds_no_connect_back_and_starts_no_second_connection() {
     eventually("the session is open", || hosted.is_open()).await;
 }
 
+fn which(id: &str) -> Vec<QuestionSpec> {
+    let option = |label: &str| codeg_protocol::acp::question::QuestionOption {
+        label: label.to_string(),
+        description: String::new(),
+    };
+    vec![QuestionSpec {
+        id: id.to_string(),
+        question: "Which?".to_string(),
+        header: "Pick".to_string(),
+        multi_select: false,
+        options: vec![option("A"), option("B")],
+        is_secret: false,
+        allow_other: true,
+    }]
+}
+
+fn pick(id: &str, label: &str) -> RequestAnswer {
+    RequestAnswer::Answers {
+        answers: vec![codeg_protocol::agent::QuestionReply {
+            question_id: id.to_string(),
+            labels: vec![label.to_string()],
+        }],
+    }
+}
+
+/// The ids of the cards the clients show.
+fn cards(live: &Live) -> Vec<String> {
+    live.hosted.shell().read_transcript(|transcript| {
+        let open = transcript.open_requests().iter();
+        open.map(|request| request.request_id.to_string()).collect()
+    })
+}
+
+/// The question the connection's state names, for the readers inside Codeg.
+async fn state_asks(live: &Live, wanted: Option<&str>) {
+    for _ in 0..1000 {
+        let asked = live.state.read().await.pending_question.clone();
+        if asked.as_ref().map(|asked| asked.question_id.as_str()) == wanted {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("the state never named {wanted:?}");
+}
+
+/// codeg-mcp's `ask_user_question`: no driver asks it, and the clients read
+/// what waits for the user from the transcript alone.
+#[tokio::test]
+async fn a_question_of_codegs_own_tool_is_a_card_the_clients_answer() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    let id = live.connection_id.as_str();
+    rig.prompt(&live, "work").await.unwrap();
+    turn_of(&driver, 1).await;
+
+    let asked = rig.manager.register_question(id, which("one")).await;
+    let asked = asked.expect("asked");
+    assert_eq!(cards(&live), [asked.question_id.clone()]);
+    state_asks(&live, Some(&asked.question_id)).await;
+    let beside = rig.manager.register_question(id, which("beside")).await;
+    assert!(beside.is_none(), "one waits at a time");
+    assert_eq!(cards(&live).len(), 1, "and it still does");
+
+    // As the conversation's card answers it.
+    let request = RequestId::new(asked.question_id.as_str());
+    let answer = |label| {
+        crate::commands::transcript::conversation_request_respond_core(
+            &rig.manager,
+            id,
+            request.clone(),
+            pick("one", label),
+        )
+    };
+    assert_eq!(answer("B").await.unwrap(), RespondOutcome::Applied);
+    assert_eq!(answer("A").await.unwrap(), RespondOutcome::AlreadyResolved);
+    let outcome = asked.answer_rx.await.expect("the tool gets the answer");
+    assert_eq!(outcome.answers[0].question, "Which?");
+    assert_eq!(outcome.answers[0].selected, ["B"]);
+    assert!(cards(&live).is_empty());
+    state_asks(&live, None).await;
+
+    // As an assistant, a chat channel or codeg-cli answers it.
+    let asked = rig.manager.register_question(id, which("two")).await;
+    let asked = asked.expect("asked");
+    let declined = QuestionAnswer {
+        answers: Vec::new(),
+        declined: true,
+    };
+    rig.manager
+        .answer_question(id, &asked.question_id, declined)
+        .await
+        .unwrap();
+    assert!(asked.answer_rx.await.expect("told so").declined);
+    assert!(cards(&live).is_empty());
+}
+
+#[tokio::test]
+async fn a_question_nobody_waits_for_any_more_takes_its_card_away() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    let id = live.connection_id.as_str();
+    rig.prompt(&live, "work").await.unwrap();
+    let turn = turn_of(&driver, 1).await;
+
+    // The tool call was given up.
+    let asked = rig.manager.register_question(id, which("one")).await;
+    drop(asked.expect("asked"));
+    eventually("the card goes", || cards(&live).is_empty()).await;
+
+    // The turn it was asked in ended.
+    let mut asked = None;
+    for _ in 0..1000 {
+        asked = rig.manager.register_question(id, which("two")).await;
+        if asked.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let asked = asked.expect("the next one may be asked");
+    assert_eq!(cards(&live).len(), 1);
+    end(&driver, turn).await;
+    settled(&live, 1).await;
+    assert!(asked.answer_rx.await.is_err(), "no answer comes");
+    assert!(cards(&live).is_empty());
+    state_asks(&live, None).await;
+}
+
 /// The next driver refuses to open its session.
 fn refuse_next(rig: &Rig, native_code: Option<&str>, message: &str) {
     let mut failure = Failure::new(FailureClass::Request, message);

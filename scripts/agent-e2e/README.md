@@ -64,6 +64,7 @@ What differs between the systems, the longer time limits too, is in
 | `restart-on` | the same agents with "go on after a restart" turned on: a turn that quitting or `kill -9` cut off, an open approval, a lost sub-agent go on once and by themselves, two on one source one after the other; one whose source is used up shows its card |
 | `delivery` | Claude Code, Codex, Pi, OpenCode and ZCode: a message whose answer got lost is asked about and sent again, and goes out once: one that never arrived, one sent twice at once and again later, one whose sender hung up, one on a connection from before a restart, one Codeg quit in the answer to, one it was killed with (`kill -9`), with the agent frozen and not |
 | `scheduled` | Claude Code alone: a job it scheduled runs with nobody looking at the conversation, while an agent with none to come is ended |
+| `questions` | Claude Code, Codex and OpenCode: a question asked with Codeg's own tool is a card of the conversation, whose answer reaches the agent, and a stop takes it away |
 
 Every run also fails when the server's log names a kind of frame or request
 Codeg doesn't know ("sent something this version of Codeg doesn't know"): show

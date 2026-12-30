@@ -54,15 +54,17 @@ use codeg_history::history_events::native_call_id;
 use codeg_protocol::agent::{
     AgentEvent, AnswerOrigin, BackgroundTaskKind, CancelCause, DispatchOutcome, EventEnvelope,
     Failure, FailureClass, Item, ItemBody, ItemId, ItemStatus, MoveMethod, OlderCursor, Request,
-    RequestAnswer, RequestId, RequestPayload, RespondOutcome, SessionPatch, TranscriptPage,
-    TranscriptSnapshot, TurnId, TurnOrigin, UserBlock,
+    RequestAnswer, RequestId, RequestPayload, RespondOutcome, ResponseRoute, SessionPatch,
+    TranscriptPage, TranscriptSnapshot, TurnId, TurnOrigin, UserBlock,
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch, RwLock};
 
 use self::acp::Acp;
 use self::feed::Feed;
-use super::broker::{AnswerError, AnswerRoute, Claim, Delivery, RequestBroker};
+use super::broker::{
+    AnswerError, AnswerRoute, Claim, Delivery, OpenError, RequestBroker, ShellCard,
+};
 use super::turn::{SessionEnd, TerminalRecord, TurnController, TurnObserver, TurnStatus};
 use super::{AgentDriver, BrokerHandle, Dispatch, DriverError, EventSink, Fence, TurnRef};
 use crate::acp::connection::{AgentConnection, ConnectionCommand, DelegationInjection, SpawnSeed};
@@ -1407,6 +1409,26 @@ impl<C> ConnectionShell<C> {
             Ok(true) => RespondOutcome::Applied,
             // Not delivered, or the delivery panicked (its guard settled it).
             Ok(false) | Err(_) => RespondOutcome::Gone,
+        })
+    }
+
+    /// Ask the user `payload` for a tool of Codeg's own, which no driver
+    /// stands behind (codeg-mcp's `ask_user_question`): a card of the hosted
+    /// session, answered through [`Self::respond`] like the agent's own
+    /// requests. It ends with the running turn, or once the [`ShellCard`] is
+    /// dropped.
+    pub(crate) fn ask(
+        &self,
+        native: &RequestId,
+        payload: RequestPayload,
+    ) -> Result<ShellCard, OpenError> {
+        self.requests.open_card(Request {
+            request_id: request_id_for(self.current(), native),
+            turn_id: self.turns.current().map(|turn| turn.turn_id),
+            item_id: None,
+            response_route: ResponseRoute::Live,
+            outlives_turn: false,
+            payload,
         })
     }
 

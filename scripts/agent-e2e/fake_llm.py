@@ -12,6 +12,7 @@ The last user text decides the reply:
   WAITS <n> <order>  the same after n seconds, waited for (Claude Code)
   LATER <n> <order>  <order> given again in n minutes, by a job of the agent's (Claude Code)
   HELP <order>  <order> given to another agent with Codeg's own tool (not Pi)
+  ASK <text>    that question asked with Codeg's own tool, to go "Left" or "Right" (not Pi)
   LOOK <text>   the conversation looked up with Codeg's own tool, by the number the
                 request names (OpenCode)
   SLOW [n]      60 (or n) words, two a second
@@ -38,10 +39,16 @@ port, log_path = int(sys.argv[1]), sys.argv[2]
 N = [0]
 DELEGATE = "delegate_to_agent"
 LOOK_UP = "get_session_info"
+ASK_USER = "ask_user_question"
 # How the agent, or Codeg for it, asks for the user's next message.
 PREDICTS = r"\[SUGGESTION MODE|most likely to send you next"
 BY_KEY = ("LIMIT", "EMPTY", "KEY", "RESETS", "HOLD")  # orders whose answer depends on the account
 resets = {}  # order -> when that plan resets
+
+
+def question(text):
+    options = [{"label": label, "description": "e2e"} for label in ("Left", "Right")]
+    return {"questions": [{"question": text, "header": "Way", "multiSelect": False, "options": options}]}
 
 
 def text_of(c):
@@ -55,7 +62,7 @@ def text_of(c):
 
 
 def orders(text):
-    known = "SAY|RUN|DO|WRITE|BG|KEEP|AGENT|WAITS|LATER|HELP|LOOK|SLOW|FAIL|LIMIT|EMPTY|KEY|RESETS|HOLD"
+    known = "SAY|RUN|DO|WRITE|BG|KEEP|AGENT|WAITS|LATER|HELP|ASK|LOOK|SLOW|FAIL|LIMIT|EMPTY|KEY|RESETS|HOLD"
     return re.findall(rf"^({known})\b[ ]?(.*)$", text or "", re.M)
 
 
@@ -266,7 +273,7 @@ class H(BaseHTTPRequestHandler):
                  "model": b.get("model"), "content": [], "stop_reason": None, "stop_sequence": None,
                  "usage": {"input_tokens": 10, "output_tokens": 1}}})
         stop = "end_turn"
-        if kind in ("RUN", "DO", "WRITE", "BG", "AGENT", "WAITS", "LATER", "HELP"):
+        if kind in ("RUN", "DO", "WRITE", "BG", "AGENT", "WAITS", "LATER", "HELP", "ASK"):
             stop = "tool_use"
             tool, args = "Bash", {"command": arg, "description": "e2e"}
             if kind == "WRITE":
@@ -289,6 +296,8 @@ class H(BaseHTTPRequestHandler):
             if kind == "HELP":
                 tool = f"mcp__codeg-mcp__{DELEGATE}"
                 args = {"agent_type": "zcode" if self.of_zcode() else "claude_code", "task": arg}
+            if kind == "ASK":
+                tool, args = f"mcp__codeg-mcp__{ASK_USER}", question(arg)
             self.ev({"type": "content_block_start", "index": 0, "content_block": {
                 "type": "tool_use", "id": f"toolu_{N[0]}", "name": tool, "input": {}}})
             self.ev({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta",
@@ -342,11 +351,14 @@ class H(BaseHTTPRequestHandler):
         if kind == "BG":
             # Returns after this long, with the command still running.
             shell["yield_time_ms"] = 500
-        helper = {"agent_type": "codex", "task": arg}
-        if kind in ("RUN", "DO", "BG", "HELP") and "additional_tools" in json.dumps(inp)[:4000]:
+        # A tool of Codeg's own.
+        own, given = DELEGATE, {"agent_type": "codex", "task": arg}
+        if kind == "ASK":
+            own, given = ASK_USER, question(arg)
+        if kind in ("RUN", "DO", "BG", "HELP", "ASK") and "additional_tools" in json.dumps(inp)[:4000]:
             js = f"const r = await tools.exec_command({json.dumps(shell)}); text(r.output)"
-            if kind == "HELP":
-                js = f"const r = await tools.mcp__codeg_mcp__{DELEGATE}({json.dumps(helper)}); text(JSON.stringify(r))"
+            if kind in ("HELP", "ASK"):
+                js = f"const r = await tools.mcp__codeg_mcp__{own}({json.dumps(given)}); text(JSON.stringify(r))"
             item = {"type": "custom_tool_call", "id": f"ctc_{N[0]}", "call_id": f"call_{N[0]}", "name": "exec",
                     "namespace": "functions", "input": js, "status": "completed"}
             self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "input": ""}})
@@ -355,10 +367,10 @@ class H(BaseHTTPRequestHandler):
                     "namespace": "collaboration", "status": "completed",
                     "arguments": json.dumps({"task_name": f"e2e_{N[0]}", "fork_turns": "none", "message": arg})}
             self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": ""}})
-        elif kind == "HELP":
+        elif kind in ("HELP", "ASK"):
             server = next((n for n in names if "codeg" in (n or "")), "mcp__codeg_mcp")
-            item = {"type": "function_call", "id": f"fc_{N[0]}", "call_id": f"call_{N[0]}", "name": DELEGATE,
-                    "namespace": server, "status": "completed", "arguments": json.dumps(helper)}
+            item = {"type": "function_call", "id": f"fc_{N[0]}", "call_id": f"call_{N[0]}", "name": own,
+                    "namespace": server, "status": "completed", "arguments": json.dumps(given)}
             self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": ""}})
         elif kind in ("RUN", "DO", "BG"):
             if "exec_command" in names:
@@ -414,7 +426,7 @@ class H(BaseHTTPRequestHandler):
             self.ev(o, name=False) if "type" in o else self.wfile.write(b"data: " + json.dumps(o).encode() + b"\n\n")
             self.wfile.flush()
 
-        if kind in ("RUN", "DO", "BG", "KEEP", "AGENT", "HELP", "LOOK"):
+        if kind in ("RUN", "DO", "BG", "KEEP", "AGENT", "HELP", "ASK", "LOOK"):
             tool, args = "shell" if "shell" in names else "bash", {"command": arg}
             if kind == "BG":
                 args["background"] = True
@@ -425,6 +437,8 @@ class H(BaseHTTPRequestHandler):
             if kind == "HELP":
                 tool = next((n for n in names if DELEGATE in (n or "")), DELEGATE)
                 args = {"agent_type": "open_code", "task": arg}
+            if kind == "ASK":
+                tool, args = next((n for n in names if ASK_USER in (n or "")), ASK_USER), question(arg)
             if kind == "LOOK":
                 tool = next((n for n in names if LOOK_UP in (n or "")), LOOK_UP)
                 told = re.findall(rf"{LOOK_UP}\b.* session_id (\d+)", "\n".join(turn[1] for turn in turns))

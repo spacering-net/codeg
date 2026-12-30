@@ -7663,6 +7663,10 @@ impl ConnectionManager {
     /// `declined` (the listener's None path) so its agent proceeds with its own
     /// judgment instead of hanging. The check + insert are atomic under the
     /// registry lock.
+    ///
+    /// All of that is an ACP connection's. A hosted one shows the question as
+    /// a card of its transcript ([`hosted::Hosted::ask`]) and has no entry
+    /// here: dropping the receiver takes the card back.
     pub async fn register_question(
         &self,
         conn_id: &str,
@@ -7673,6 +7677,11 @@ impl ConnectionManager {
         // (None → the listener declines the ask, as for any other None path).
         if crate::acp::question::validate_specs(&questions).is_err() {
             return None;
+        }
+        // A hosted connection keeps what waits for the user in its shell,
+        // which tells the clients and everyone inside Codeg.
+        if let Some(hosted) = hosted::of(conn_id) {
+            return hosted.ask(questions);
         }
         let (state, emitter) = self.get_state_and_emitter(conn_id).await?;
         let question_id = uuid::Uuid::new_v4().to_string();
@@ -7846,8 +7855,8 @@ impl ConnectionManager {
     /// whose took effect (`AlreadyAnswered`) instead of a bare success; one
     /// to a request no longer there is `Withdrawn`. Routing uses the entry's
     /// stored parent connection, so a stale `conn_id` can't misroute; only a
-    /// question the agent of a hosted connection asks itself, which has no
-    /// entry, is answered on `conn_id`.
+    /// question of a hosted connection, which has no entry, is answered on
+    /// `conn_id`.
     pub async fn answer_question_from(
         &self,
         conn_id: &str,
@@ -7907,7 +7916,8 @@ impl ConnectionManager {
     /// canceled (peer-close) or the connection is tearing down. Removes the
     /// one-shot (dropping the sender unblocks the listener with a declined
     /// outcome) and broadcasts `QuestionResolved` so the card clears. No-op if
-    /// the question was already answered / gone.
+    /// the question was already answered / gone, and for a hosted connection's,
+    /// whose card goes with its receiver.
     pub async fn cancel_question(&self, conn_id: &str, question_id: &str) {
         let _ = conn_id;
         let (entry, resolution) = {
