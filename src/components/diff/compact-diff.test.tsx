@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { DiffViewMode } from "@/lib/diff-view-mode-prefs"
@@ -41,6 +41,8 @@ function drawnRows(): string[] {
 }
 
 describe("CompactDiff", () => {
+  beforeEach(() => localStorage.clear())
+
   it("draws each row with one line number and its sign", () => {
     renderDiff(
       [
@@ -148,6 +150,39 @@ describe("CompactDiff", () => {
       "none",
       "none",
     ])
+  })
+
+  it("keeps a new file inline under the shared side-by-side preference", () => {
+    localStorage.setItem("workspace:diff-view-mode", "split")
+    const added = "--- /dev/null\n+++ b/new.md\n@@ -0,0 +1 @@\n+fresh"
+    const { unmount } = renderDiff(added)
+    expect(drawnRows()).toEqual(["1|+|fresh"])
+    expect(screen.queryByRole("button")).toBeNull()
+    unmount()
+
+    // Beside a changed file, only the changed one goes side by side.
+    renderDiff(
+      [
+        added,
+        "diff --git a/a.md b/a.md",
+        "--- a/a.md",
+        "+++ b/a.md",
+        "@@ -1 +1 @@",
+        "-old",
+        "+new",
+      ].join("\n")
+    )
+    expect(drawnRows()).toEqual(["1|+|fresh"])
+    expect(drawnPairs()).toEqual(["1|old ‖ 1|new"])
+    fireEvent.click(
+      screen.getByRole("button", { name: "Switch to inline view" })
+    )
+    expect(drawnRows()).toEqual(["1|+|fresh", "1|-|old", "1|+|new"])
+  })
+
+  it("lays a new file out as its host asks", () => {
+    renderDiff("--- /dev/null\n+++ b/a.md\n@@ -0,0 +1 @@\n+fresh", "split")
+    expect(drawnPairs()).toEqual(["· ‖ 1|fresh"])
   })
 
   it("grows with its rows rather than scrolling within a box", () => {

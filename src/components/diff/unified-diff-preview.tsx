@@ -879,7 +879,8 @@ function SplitDiffPanes({
   )
 }
 
-function isNewFileOnly(file: ParsedDiffFile): boolean {
+/** A file with no "before" side: side by side would leave half of it empty. */
+export function isNewFileOnly(file: ParsedDiffFile): boolean {
   return !file.binary && file.mode === "added" && file.deletions === 0
 }
 

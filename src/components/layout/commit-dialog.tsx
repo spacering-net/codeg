@@ -1422,7 +1422,7 @@ export function CommitWorkspace({
                 originalLabel={t("head")}
                 modifiedLabel={t("workingTree")}
                 language={diffLanguage}
-                className="h-full [&>div:first-child]:h-9 [&>div:first-child]:py-0"
+                className="h-full [&>div:first-child]:min-h-9 [&>div:first-child]:py-0"
               />
             )}
           </div>
