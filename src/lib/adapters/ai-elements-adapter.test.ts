@@ -1339,6 +1339,27 @@ describe("user messages — reference resources", () => {
     ])
   })
 
+  // Its card is drawn from the start of its text.
+  it("puts no badge in front of a handoff", () => {
+    const handoff =
+      '<codeg-handoff dispatch="d1" version="1">\nHow to read it.\n</codeg-handoff>'
+    const adapted = adaptLegacyTurn(
+      {
+        id: "u5",
+        role: "user",
+        timestamp: "2026-06-11T00:00:00.000Z",
+        blocks: [
+          { type: "text", text: handoff },
+          { type: "text", text: "https://linux.do/" },
+          { type: "text", text: PAGE_BLOCK },
+        ],
+      },
+      msgText
+    )
+    expect(adapted.content).toHaveLength(2)
+    expect(adapted.content[1]).toEqual({ type: "text", text: handoff })
+  })
+
   // The report this came from: a marked-up screenshot sent on its own read as
   // "Marked-up screenshot" while it was being sent and as the page's address
   // once the conversation was opened again. The bubble says what was sent and

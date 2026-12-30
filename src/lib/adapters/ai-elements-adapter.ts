@@ -68,6 +68,7 @@ import {
 } from "@/lib/browser/page-handoff-block"
 import { CODE_MODE_CALLS_META_KEY } from "@/lib/activity/code-mode"
 import { ownContentOf } from "@/lib/adapters/relay-messages"
+import { isHandoffText } from "@/lib/handoff-text"
 // The composer's own serialization of a reference badge, so a badge rebuilt
 // here is the same inline token the transcript already knows how to parse —
 // including the escaping, which decides whether a label containing `]` or `)`
@@ -848,7 +849,9 @@ function splitUserTextAndResources(
     const first = nextParts.findIndex((part) => part.type === "text")
     const prose = first >= 0 ? nextParts[first] : null
     const line = badges.join(" ")
-    if (prose && prose.type === "text") {
+    // A handoff has no line of its own to put them on: its card is drawn from
+    // the start of its text.
+    if (prose && prose.type === "text" && !isHandoffText(prose.text)) {
       nextParts[first] = { type: "text", text: `${line} ${prose.text}` }
     } else {
       nextParts.unshift({ type: "text", text: line })

@@ -19,6 +19,7 @@ import {
   hasCodexVisualizeRef,
   splitCodexVisualizeRefs,
 } from "@/lib/codex-visualize"
+import { parseHandoffText } from "@/lib/handoff-text"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { useChatMotion } from "@/hooks/use-chat-motion"
 import { JsonRenderScope } from "@/components/ai-elements/json-render-pre"
@@ -30,6 +31,7 @@ import {
   isContextCompactionMeta,
 } from "./context-compaction-card"
 import { GeneratedImagesBlock } from "./generated-images-block"
+import { HandoffTextCard } from "./handoff-text-card"
 import { HtmlFilePreviews } from "./html-file-previews"
 import { PlainTextWithBadges } from "./plain-text-with-badges"
 import { PlanMarkdownCard } from "./plan-mode-card"
@@ -61,6 +63,11 @@ const TextPart = memo(function TextPart({
   /** The prose the agent is writing right now: its words fade in. */
   live?: boolean
 }) {
+  const handoff = useMemo(
+    () => (isUser ? parseHandoffText(text) : null),
+    [isUser, text]
+  )
+  if (handoff) return <HandoffTextCard handoff={handoff} text={text} />
   if (isUser) {
     return (
       <div className="break-words text-sm">

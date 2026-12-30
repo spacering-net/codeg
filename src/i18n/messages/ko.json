@@ -11880,7 +11880,10 @@
       "notes": "보충 설명",
       "handoffPending": "요구사항 업데이트됨 · 전달 대기",
       "staleResult": "이전 요구사항으로 완료됨",
-      "followupText": "후속 내용"
+      "followupText": "후속 내용",
+      "handoff": "인계 카드",
+      "handoffFull": "전문 보기",
+      "handoffBrief": "요약 보기"
     },
     "event": {
       "acceptanceEvidence": "검수 근거",

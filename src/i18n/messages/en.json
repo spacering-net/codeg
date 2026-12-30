@@ -11880,7 +11880,10 @@
       "notes": "Notes",
       "handoffPending": "Requirement updated · on its way",
       "staleResult": "Finished on an earlier version of the requirement",
-      "followupText": "Follow-up"
+      "followupText": "Follow-up",
+      "handoff": "Handoff card",
+      "handoffFull": "Full text",
+      "handoffBrief": "Summary"
     },
     "event": {
       "acceptanceEvidence": "Acceptance evidence",

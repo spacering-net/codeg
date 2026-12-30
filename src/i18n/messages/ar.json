@@ -11880,7 +11880,10 @@
       "notes": "ملاحظات",
       "handoffPending": "تم تحديث المتطلب · قيد الإرسال",
       "staleResult": "اكتمل على نسخة سابقة من المتطلب",
-      "followupText": "المتابعة"
+      "followupText": "المتابعة",
+      "handoff": "بطاقة التسليم",
+      "handoffFull": "النص الكامل",
+      "handoffBrief": "الملخص"
     },
     "event": {
       "acceptanceEvidence": "أدلة القبول",

@@ -11880,7 +11880,10 @@
       "notes": "補充說明",
       "handoffPending": "需求已更新 · 待送達",
       "staleResult": "按舊需求完成",
-      "followupText": "跟進內容"
+      "followupText": "跟進內容",
+      "handoff": "交接卡",
+      "handoffFull": "檢視全文",
+      "handoffBrief": "收合全文"
     },
     "event": {
       "acceptanceEvidence": "驗收依據",

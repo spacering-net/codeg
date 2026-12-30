@@ -10,6 +10,7 @@ import { legacyTurnOfMessage } from "./adapters/timeline-turns"
 import type { Item } from "./agent-contract"
 import { isAddedFileDiff, isRemovedFileDiff } from "./file-path-display"
 import type { MessageTurn } from "./types"
+import handoffSample from "../../src-tauri/crates/codeg-protocol/tests/fixtures/handoff/bundle.json"
 
 function userTurn(id: string, text: string): MessageTurn {
   return {
@@ -77,6 +78,14 @@ describe("extractSessionFilesGrouped", () => {
     expect(edited.files).toHaveLength(1)
     expect(edited.files[0].path).toBe("/repo/src/a.ts")
     expect(edited.files[0].additions).toBeGreaterThan(0)
+  })
+
+  it("names a message that hands work over by the owner's words", () => {
+    const [group] = extractSessionFilesGrouped(
+      [userTurn("u1", handoffSample.text)],
+      { includeEmpty: true }
+    )
+    expect(group.userMessage).toMatch(/^The login page is broken\./)
   })
 
   it("returns an empty array when there are no user turns", () => {

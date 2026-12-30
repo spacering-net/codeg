@@ -11880,7 +11880,10 @@
       "notes": "Notas",
       "handoffPending": "Requisito atualizado · a caminho",
       "staleResult": "Concluído com uma versão anterior do requisito",
-      "followupText": "Acompanhamento"
+      "followupText": "Acompanhamento",
+      "handoff": "Cartão de passagem",
+      "handoffFull": "Texto completo",
+      "handoffBrief": "Resumo"
     },
     "event": {
       "acceptanceEvidence": "Evidências da aceitação",

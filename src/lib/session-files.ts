@@ -7,6 +7,7 @@ import {
 } from "./line-change-stats"
 import { generateUnifiedDiff } from "./unified-diff-generator"
 import { fileChangeDiff } from "./activity/edit"
+import { parseHandoffText } from "./handoff-text"
 
 type ToolUseBlock = Extract<ContentBlock, { type: "tool_use" }>
 
@@ -792,7 +793,13 @@ function computeLineDiff(
 function extractUserMessage(turn: MessageTurn): string {
   for (const block of turn.blocks) {
     if (block.type === "text" && block.text) {
-      const text = block.text.trim()
+      const handoff = parseHandoffText(block.text)
+      const text = (
+        handoff?.owner ??
+        handoff?.task ??
+        handoff?.notes ??
+        block.text
+      ).trim()
       if (text.length > 80) return `${text.slice(0, 77)}...`
       return text
     }

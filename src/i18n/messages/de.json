@@ -11880,7 +11880,10 @@
       "notes": "Notizen",
       "handoffPending": "Anforderung aktualisiert · unterwegs",
       "staleResult": "Mit einer früheren Version der Anforderung abgeschlossen",
-      "followupText": "Nachtrag"
+      "followupText": "Nachtrag",
+      "handoff": "Übergabekarte",
+      "handoffFull": "Vollständiger Text",
+      "handoffBrief": "Zusammenfassung"
     },
     "event": {
       "acceptanceEvidence": "Belege der Abnahme",

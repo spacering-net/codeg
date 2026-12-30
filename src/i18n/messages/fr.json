@@ -11880,7 +11880,10 @@
       "notes": "Notes",
       "handoffPending": "Exigence mise à jour · en cours d'envoi",
       "staleResult": "Terminé sur une version antérieure de l'exigence",
-      "followupText": "Relance"
+      "followupText": "Relance",
+      "handoff": "Fiche de passation",
+      "handoffFull": "Texte intégral",
+      "handoffBrief": "Résumé"
     },
     "event": {
       "acceptanceEvidence": "Éléments de la recette",

@@ -11880,7 +11880,10 @@
       "notes": "補足",
       "handoffPending": "要件が更新されました · 送信待ち",
       "staleResult": "以前の要件で完了",
-      "followupText": "フォローアップ内容"
+      "followupText": "フォローアップ内容",
+      "handoff": "引き継ぎカード",
+      "handoffFull": "全文を表示",
+      "handoffBrief": "要約に戻す"
     },
     "event": {
       "acceptanceEvidence": "検収の根拠",
