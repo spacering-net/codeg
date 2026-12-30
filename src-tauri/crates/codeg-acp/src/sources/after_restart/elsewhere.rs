@@ -125,22 +125,27 @@ mod tests {
         assert!(is_named(&running(70), SESSION, 50));
     }
 
-    /// A shell that is there for a while, started with `session` after its script.
+    /// A shell that is there for a while, started with `session` after its script,
+    /// and once that has printed something: on Linux a program just started is
+    /// listed with the command of the one that started it for a moment.
     fn start(script: &str, session: &str) -> std::process::Child {
-        crate::process::std_command("/bin/sh")
+        let mut child = crate::process::std_command("/bin/sh")
             .args(["-c", script, session])
             .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .unwrap()
+            .unwrap();
+        let printed = child.stdout.as_mut().unwrap();
+        std::io::Read::read_exact(printed, &mut [0]).unwrap();
+        child
     }
 
     #[tokio::test]
     async fn a_program_of_codegs_is_told_from_one_that_outlived_its_own() {
         let session = uuid::Uuid::new_v4().to_string();
         // It waits for its input to end.
-        let mut ours = start("read -r line; exit 0", &session);
+        let mut ours = start("echo; read -r line; exit 0", &session);
         let seen = running().unwrap();
         let elsewhere = is_open(&session).await.unwrap();
         ours.kill().unwrap();
@@ -152,7 +157,7 @@ mod tests {
 
         // It starts another and is gone.
         let session = uuid::Uuid::new_v4().to_string();
-        let script = r#"/bin/sh -c "sleep 3; exit 0" "$0" &"#;
+        let script = r#"/bin/sh -c "echo; sleep 3; exit 0" "$0" &"#;
         start(script, &session).wait().unwrap();
         assert!(is_open(&session).await.unwrap());
         assert!(!is_open(&uuid::Uuid::new_v4().to_string()).await.unwrap());
