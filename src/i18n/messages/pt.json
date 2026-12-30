@@ -12299,6 +12299,7 @@
       "execute": "Executando alguns comandos",
       "test": "Executando os testes",
       "wait": "Aguardando o resultado",
+      "background": "Aguardando tarefas em segundo plano",
       "commit": "Fazendo commit",
       "plan": "Esboçando um plano",
       "compact": "Organizando o contexto",

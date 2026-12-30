@@ -12299,6 +12299,7 @@
       "execute": "Führt ein paar Befehle aus",
       "test": "Führt die Tests aus",
       "wait": "Wartet auf das Ergebnis",
+      "background": "Wartet auf Hintergrundaufgaben",
       "commit": "Erstellt einen Commit",
       "plan": "Entwirft einen Plan",
       "compact": "Räumt seinen Kontext auf",

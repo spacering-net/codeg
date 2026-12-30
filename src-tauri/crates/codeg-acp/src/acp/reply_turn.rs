@@ -165,6 +165,8 @@ struct ReplyTurn {
     plan_title: String,
     /// The text run being written (markers in), visible or not yet.
     run: String,
+    /// When it last grew, or was ended by a row ([`ReplyTurns::cut`]).
+    run_at: DateTime<Utc>,
     /// The run's ordinal once it has visible text.
     run_n: Option<u32>,
     /// The last visible run before the one being written.
@@ -196,6 +198,7 @@ impl ReplyTurn {
             slot_n: 0,
             plan_title: String::new(),
             run: String::new(),
+            run_at: Utc::now(),
             run_n: None,
             last_closed: None,
             closed: Vec::new(),
@@ -325,6 +328,7 @@ impl ReplyTurn {
     }
 
     fn text(&mut self, delta: &str) {
+        self.run_at = Utc::now();
         self.run.push_str(delta);
         if self.run_n.is_some() {
             return;
@@ -953,6 +957,14 @@ impl ReplyTurns {
             .and_then(ReplyTurn::current_raw)
     }
 
+    /// Since when turn `token` has written nothing more, its last step being
+    /// text; `None` while it is on any other step.
+    pub fn text_quiet_since(&self, token: &str) -> Option<DateTime<Utc>> {
+        let turn = self.turns.iter().find(|t| t.token == token)?;
+        let step = turn.current_raw()?;
+        (step.kind == "text" && !step.awaiting).then_some(turn.run_at)
+    }
+
     /// A row is written at this point of turn `token` that the page draws
     /// between what it said (a card, a message): the text run being written
     /// ends here, so what the turn says next is a run after the row. The
@@ -960,6 +972,7 @@ impl ReplyTurns {
     pub fn cut(&mut self, token: &str) -> Option<u32> {
         let turn = self.turns.iter_mut().find(|t| t.token == token)?;
         turn.close_run();
+        turn.run_at = Utc::now();
         // The run it was on is over: no step is being written until the
         // next one starts.
         if turn.slot == Some(Slot::Text) {

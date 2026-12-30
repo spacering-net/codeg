@@ -11,7 +11,8 @@ use agent_client_protocol::{Agent, ConnectionTo, Dispatch};
 use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use futures::FutureExt;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
 use std::sync::Arc;
 
@@ -25,7 +26,7 @@ use crate::acp::session_state::SessionState;
 use crate::acp::emit::emit_with_state_gated;
 use crate::web::event_bridge::EventEmitter;
 use crate::acp::error::AcpError;
-use crate::acp::feedback::{FeedbackStatus, MidTurnAdapter};
+use crate::acp::feedback::{FeedbackStatus, MidTurnAdapter, STEER_REFUSAL_WAIT};
 use crate::acp::types::{AcpEvent, ConnectionStatus};
 use crate::acp::types::PromptInputBlock;
 use crate::models::AgentType;
@@ -58,16 +59,19 @@ type Response = Result<PromptResponse, agent_client_protocol::Error>;
 /// The CLI can explicitly refuse admission while its previous cancellation is
 /// unwinding, even after a bounded wait for that turn's outstanding replies.
 /// Only this refusal makes sending the same next prompt again unambiguous.
+/// `sent` is when the copy still unanswered went out (see [`admitted`]).
 pub(super) async fn prompt_after_antigravity_cancel(
     cx: ConnectionTo<Agent>,
     request: PromptRequest,
     stop: tokio_util::sync::CancellationToken,
+    sent: watch::Sender<Option<Instant>>,
 ) -> Response {
     let mut delay = std::time::Duration::from_millis(100);
     loop {
         if stop.is_cancelled() {
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }
+        sent.send_replace(Some(Instant::now()));
         let result = cx
             .send_request_to(Agent, request.clone())
             .block_task()
@@ -78,12 +82,19 @@ pub(super) async fn prompt_after_antigravity_cancel(
         }) {
             return result;
         }
+        sent.send_replace(None);
         tokio::select! {
             _ = stop.cancelled() => return Ok(PromptResponse::new(StopReason::Cancelled)),
             _ = tokio::time::sleep(delay) => {}
         }
         delay = (delay * 2).min(std::time::Duration::from_secs(1));
     }
+}
+
+/// Whether the prompt [`prompt_after_antigravity_cancel`] sends was taken: a
+/// refusal comes at once, so a copy out this long without one is running.
+pub(super) fn admitted(sent: &watch::Receiver<Option<Instant>>) -> bool {
+    sent.borrow().is_some_and(|at| at.elapsed() >= STEER_REFUSAL_WAIT)
 }
 
 enum Receipt {

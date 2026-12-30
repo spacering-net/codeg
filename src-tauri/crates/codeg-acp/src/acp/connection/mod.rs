@@ -3457,14 +3457,18 @@ async fn run_conversation_loop(
                 // and the first prompt after Stop may be refused and re-sent. A
                 // steer that reached the CLI between a refusal and the re-send
                 // would run ahead of the prompt it was meant to steer, so steers
-                // in this turn take the queue fallback and follow it instead.
+                // take the queue fallback and follow it instead until the prompt
+                // is known to be taken (`mid_turn_prompts::admitted`). Not for
+                // the whole turn: a background task can keep it open for hours.
                 let steer_via_queue = after_antigravity_cancel;
+                let (prompt_sent, prompt_sent_at) = tokio::sync::watch::channel(None);
                 let mut prompt_response: PromptAnswer =
                     if std::mem::take(&mut after_antigravity_cancel) {
                         Box::pin(mid_turn_prompts::prompt_after_antigravity_cancel(
                             cx.clone(),
                             prompt_request,
                             retry_stop.clone(),
+                            prompt_sent,
                         ))
                     } else {
                         Box::pin(
@@ -4592,6 +4596,7 @@ async fn run_conversation_loop(
                                             || expect_turns_completed
                                                 .is_some_and(|expect| s.turns_completed != expect);
                                         let unadmitted_follow_up = steer_via_queue
+                                            && !mid_turn_prompts::admitted(&prompt_sent_at)
                                             && matches!(s.native_steering, Some(NativeSteering::MidTurnPrompt(_)));
                                         if wrong_turn || unadmitted_follow_up {
                                             let _ = reply.send(Err(AcpError::NoActiveTurn));

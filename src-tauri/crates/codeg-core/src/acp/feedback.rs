@@ -51,11 +51,18 @@ impl NativeSteering {
     /// returns `FeedbackStatus::Sent` as soon as the concurrent prompt is on
     /// the wire, and a rejection only arrives later when that RPC answers.
     /// Automated callers that treat a returned `Ok` as durable delivery without
-    /// a failure-retry UI strip need an immediate confirmation.
+    /// a failure-retry UI strip need an immediate confirmation, or wait
+    /// [`STEER_REFUSAL_WAIT`] for the refusal.
     pub fn confirms_on_send(self) -> bool {
         !matches!(self, Self::MidTurnPrompt(MidTurnAdapter::AntigravityCli))
     }
 }
+
+/// How long the Antigravity CLI is given to refuse a prompt sent to it. It
+/// decides on receipt, and answers a refusal within milliseconds; one it takes
+/// says nothing until the turn ends, which can be an hour later when a
+/// background task keeps the turn open.
+pub const STEER_REFUSAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Lifecycle of a single feedback note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

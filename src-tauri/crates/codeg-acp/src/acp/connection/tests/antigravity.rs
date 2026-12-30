@@ -2169,7 +2169,7 @@ async fn antigravity_keeps_the_next_prompt_when_the_previous_turn_is_still_cance
 }
 
 #[tokio::test]
-async fn antigravity_queues_steers_in_the_follow_up_after_stop() {
+async fn antigravity_queues_steers_after_stop_until_the_follow_up_is_taken() {
     use agent_client_protocol::schema::v1::PromptResponse;
 
     let mut lp = CustomLoop::start_with_results(
@@ -2178,6 +2178,7 @@ async fn antigravity_queues_steers_in_the_follow_up_after_stop() {
             vec![custom_text("working")],
             vec![],
             vec![custom_text("next accepted")],
+            vec![custom_text("steer taken")],
         ],
         vec![
             Ok(PromptResponse::new(StopReason::Cancelled)),
@@ -2224,10 +2225,15 @@ async fn antigravity_queues_steers_in_the_follow_up_after_stop() {
         "a steer must not overtake the follow-up it was meant to steer: {outcome:?}"
     );
     lp.until_text("next accepted").await;
+    // Not refused for as long as a refusal takes: the follow-up runs, and can
+    // go on for hours while a background task keeps it open.
+    tokio::time::sleep(crate::acp::feedback::STEER_REFUSAL_WAIT).await;
     assert!(
-        matches!(lp.steer("later").await, Err(AcpError::NoActiveTurn)),
-        "the CLI never confirms admission, so the whole follow-up queues steers"
+        matches!(lp.steer("later").await, Ok(SteerOutcome::Submitted)),
+        "a follow-up the CLI took is steered like any turn"
     );
+    lp.until_text("steer taken").await;
+    lp.respond.notify_one(); // agy releases the follow-up's own prompt first
     lp.close_turn().await;
     lp.shutdown().await;
 }

@@ -4984,6 +4984,280 @@ async fn a_message_folds_into_a_turn_carrying_an_earlier_one_when_the_agent_take
     assert_eq!(r2.status, Some(OwnerStatus::Answered));
 }
 
+/// Antigravity gives no receipt for a message sent into its turn, which it
+/// keeps open while a background task runs (#1615): the message goes in all
+/// the same, and only one it refuses waits for the turn to end.
+#[tokio::test]
+async fn a_message_folds_into_an_antigravity_turn_unless_it_is_refused() {
+    use crate::acp::feedback::{MidTurnAdapter, NativeSteering};
+    for refused in [false, true] {
+        let (engine, _tmp) = configured().await;
+        let seg = open_segment(&engine).await;
+        let batch = svc::create_batch(&engine.db.conn, engine.bot().await, seg, BatchKind::Delivery, None)
+            .await
+            .unwrap()
+            .id;
+        let first = engine.send_owner_message("first".into(), Vec::new(), None).await.unwrap();
+        svc::move_owner_rows(
+            &engine.db.conn,
+            &[first.id],
+            &[OwnerStatus::Queued],
+            OwnerStatus::Delivered,
+            Some(batch),
+            Some(seg),
+            svc::ReadMark::Read,
+        )
+        .await
+        .unwrap();
+        let mut rx = engine
+            .manager
+            .insert_test_connection_live("c", AgentType::Antigravity, None, EventEmitter::Noop)
+            .await;
+        let state = engine.manager.get_state("c").await.unwrap();
+        {
+            let mut s = state.write().await;
+            s.native_steering = Some(NativeSteering::MidTurnPrompt(MidTurnAdapter::AntigravityCli));
+            s.turn_in_flight = true;
+        }
+        engine.begin_turn_for_test("c", seg, batch, BatchKind::Delivery, false, false).await;
+        engine.set_turn_owner_rows_for_test(vec![first.id]).await;
+        // The connection loop's part: on the wire at once, a refusal after it.
+        let agent = tokio::spawn(async move {
+            let Some(ConnectionCommand::Steer { reply, recorded, .. }) = rx.recv().await else {
+                panic!("expected a steer");
+            };
+            let _ = reply.send(Ok(SteerOutcome::Submitted));
+            let id = recorded.await.unwrap();
+            if refused {
+                state.write().await.apply_event(&AcpEvent::FeedbackFailed {
+                    id,
+                    message: "the running prompt is being cancelled".into(),
+                });
+            }
+            rx
+        });
+        let second = engine.send_owner_message("second".into(), Vec::new(), None).await.unwrap();
+        let _rx = tokio::time::timeout(std::time::Duration::from_secs(10), agent)
+            .await
+            .expect("the message was sent into the turn")
+            .unwrap();
+        let merged = second.data.as_ref().and_then(|d| d.get("merged")).is_some();
+        if refused {
+            assert_eq!(second.status, Some(OwnerStatus::Queued), "goes after the turn");
+            assert!(!merged);
+        } else {
+            assert_eq!(second.status, Some(OwnerStatus::Delivered), "the turn's now");
+            assert!(merged);
+        }
+        engine.feed_for_test("c", 1, turn_complete("end_turn")).await;
+        let r2 = svc::get_row(&engine.db.conn, second.id).await.unwrap().unwrap();
+        let ended = if refused { OwnerStatus::Queued } else { OwnerStatus::Answered };
+        assert_eq!(r2.status, Some(ended));
+    }
+}
+
+/// An Antigravity turn in flight on "c" that carries the message "first".
+async fn an_antigravity_turn(
+    engine: &std::sync::Arc<super::engine::PersonalAgentEngine>,
+) -> tokio::sync::mpsc::Receiver<ConnectionCommand> {
+    use crate::acp::feedback::{MidTurnAdapter, NativeSteering};
+    let seg = open_segment(engine).await;
+    let batch = svc::create_batch(&engine.db.conn, engine.bot().await, seg, BatchKind::Delivery, None)
+        .await
+        .unwrap()
+        .id;
+    let first = engine.send_owner_message("first".into(), Vec::new(), None).await.unwrap();
+    svc::move_owner_rows(
+        &engine.db.conn,
+        &[first.id],
+        &[OwnerStatus::Queued],
+        OwnerStatus::Delivered,
+        Some(batch),
+        Some(seg),
+        svc::ReadMark::Read,
+    )
+    .await
+    .unwrap();
+    let rx = engine
+        .manager
+        .insert_test_connection_live("c", AgentType::Antigravity, None, EventEmitter::Noop)
+        .await;
+    {
+        let state = engine.manager.get_state("c").await.unwrap();
+        let mut s = state.write().await;
+        s.native_steering = Some(NativeSteering::MidTurnPrompt(MidTurnAdapter::AntigravityCli));
+        s.turn_in_flight = true;
+    }
+    engine.begin_turn_for_test("c", seg, batch, BatchKind::Delivery, false, false).await;
+    engine.set_turn_owner_rows_for_test(vec![first.id]).await;
+    rx
+}
+
+/// The connection loop's part for the next `answers.len()` messages: each
+/// goes out (`true`) or is not let in yet. What each said, in order.
+fn takes_steers(
+    mut rx: tokio::sync::mpsc::Receiver<ConnectionCommand>,
+    answers: Vec<bool>,
+) -> tokio::task::JoinHandle<(Vec<String>, tokio::sync::mpsc::Receiver<ConnectionCommand>)> {
+    tokio::spawn(async move {
+        let mut said = Vec::new();
+        for goes_out in answers {
+            let Some(ConnectionCommand::Steer { blocks, reply, .. }) = rx.recv().await else {
+                panic!("expected a steer");
+            };
+            said.extend(blocks.iter().find_map(|b| match b {
+                crate::acp::types::PromptInputBlock::Text { text } => {
+                    text.split_whitespace().last().map(str::to_string)
+                }
+                _ => None,
+            }));
+            let _ = reply.send(if goes_out {
+                Ok(SteerOutcome::Submitted)
+            } else {
+                Err(crate::acp::error::AcpError::NoActiveTurn)
+            });
+        }
+        (said, rx)
+    })
+}
+
+/// A message an Antigravity turn did not take at first goes into it later —
+/// ahead of the next one, or by itself — not after the turn's end, which a
+/// background task can put off for hours.
+#[tokio::test]
+async fn a_message_not_let_in_at_first_goes_into_the_turn_in_order() {
+    let (engine, _tmp) = configured().await;
+    let rx = an_antigravity_turn(&engine).await;
+    let status = |id: i32| {
+        let engine = engine.clone();
+        async move { svc::get_row(&engine.db.conn, id).await.unwrap().unwrap().status }
+    };
+    let agent = takes_steers(rx, vec![false, true, true, false, true]);
+    let a = engine.send_owner_message("aaa".into(), Vec::new(), None).await.unwrap();
+    assert_eq!(a.status, Some(OwnerStatus::Queued));
+    let b = engine.send_owner_message("bbb".into(), Vec::new(), None).await.unwrap();
+    assert_eq!((status(a.id).await, b.status), (Some(OwnerStatus::Delivered), Some(OwnerStatus::Delivered)));
+    let c = engine.send_owner_message("ccc".into(), Vec::new(), None).await.unwrap();
+    assert_eq!(c.status, Some(OwnerStatus::Queued));
+    engine.steer_tick().await;
+    assert_eq!(status(c.id).await, Some(OwnerStatus::Delivered), "with nothing more written");
+    let (said, _rx) = tokio::time::timeout(std::time::Duration::from_secs(10), agent)
+        .await
+        .expect("every message was sent")
+        .unwrap();
+    assert_eq!(said, ["aaa", "aaa", "bbb", "ccc", "ccc"]);
+}
+
+/// A refusal later than the wait for one: the message is not answered with
+/// the turn, but goes after it.
+#[tokio::test]
+async fn a_message_refused_late_is_not_lost() {
+    use crate::acp::feedback::FeedbackStatus;
+    let (engine, _tmp) = configured().await;
+    let rx = an_antigravity_turn(&engine).await;
+    let agent = takes_steers(rx, vec![true]);
+    let second = engine.send_owner_message("second".into(), Vec::new(), None).await.unwrap();
+    assert_eq!(second.status, Some(OwnerStatus::Delivered));
+    let (_said, _rx) = tokio::time::timeout(std::time::Duration::from_secs(10), agent)
+        .await
+        .expect("the message was sent")
+        .unwrap();
+    {
+        let state = engine.manager.get_state("c").await.unwrap();
+        let mut s = state.write().await;
+        assert_eq!(s.feedback.len(), 1);
+        s.feedback[0].status = FeedbackStatus::Failed;
+    }
+    engine.feed_for_test("c", 1, turn_complete("end_turn")).await;
+    let r = svc::get_row(&engine.db.conn, second.id).await.unwrap().unwrap();
+    assert_eq!(r.status, Some(OwnerStatus::Queued));
+    assert!(data_of(&r).get("merged").is_none());
+}
+
+/// A message the agent keeps refusing (an attachment it cannot read) stops
+/// holding up those written after it.
+#[tokio::test]
+async fn a_message_refused_for_good_holds_up_no_other() {
+    let (engine, _tmp) = configured().await;
+    let mut rx = an_antigravity_turn(&engine).await;
+    let state = engine.manager.get_state("c").await.unwrap();
+    let agent = tokio::spawn(async move {
+        let mut said = Vec::new();
+        while said.last().is_none_or(|s| s != "good") {
+            let Some(ConnectionCommand::Steer { blocks, reply, recorded, .. }) = rx.recv().await else {
+                panic!("expected a steer");
+            };
+            let crate::acp::types::PromptInputBlock::Text { text } = &blocks[0] else {
+                panic!("expected text");
+            };
+            let word = text.split_whitespace().last().unwrap().to_string();
+            let _ = reply.send(Ok(SteerOutcome::Submitted));
+            let id = recorded.await.unwrap();
+            if word == "bad" {
+                state.write().await.apply_event(&AcpEvent::FeedbackFailed {
+                    id,
+                    message: "cannot read the attachment".into(),
+                });
+            }
+            said.push(word);
+        }
+        said
+    });
+    let bad = engine.send_owner_message("bad".into(), Vec::new(), None).await.unwrap();
+    assert_eq!(bad.status, Some(OwnerStatus::Queued));
+    engine.steer_tick().await;
+    engine.steer_tick().await;
+    let good = engine.send_owner_message("good".into(), Vec::new(), None).await.unwrap();
+    assert_eq!(good.status, Some(OwnerStatus::Delivered));
+    let said = tokio::time::timeout(std::time::Duration::from_secs(10), agent)
+        .await
+        .expect("the good one was sent")
+        .unwrap();
+    assert_eq!(said, ["bad", "bad", "bad", "good"]);
+}
+
+/// The owner asked for a new session with the next message: it is not sent
+/// into the turn the old one still runs.
+#[tokio::test]
+async fn the_message_after_a_new_session_was_asked_for_waits_for_it() {
+    let (engine, _tmp) = configured().await;
+    let mut rx = an_antigravity_turn(&engine).await;
+    engine.new_session().await.unwrap();
+    let second = engine.send_owner_message("second".into(), Vec::new(), None).await.unwrap();
+    engine.steer_tick().await;
+    assert_eq!(second.status, Some(OwnerStatus::Queued));
+    assert!(rx.try_recv().is_err(), "nothing steered in");
+}
+
+/// A turn that has said its say and stays open for a background task says
+/// that it waits, not that it is writing a reply.
+#[tokio::test]
+async fn a_turn_kept_open_by_a_background_task_says_it_waits() {
+    use super::live::waits_for_background;
+    use crate::acp::types::{BackgroundOutstandingTask, BackgroundTaskKind};
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    let (_rx, state) = live_connection(&engine, seg, "pa-bg").await;
+    start_prompt(&state, Some("tok")).await;
+    emit(&engine, &state, "pa-bg", text("Started it."), false).await;
+    let later = chrono::Utc::now() + chrono::Duration::seconds(10);
+    assert!(!waits_for_background(&*state.read().await, "tok", later), "nothing runs");
+    state.write().await.background_outstanding_tasks = vec![BackgroundOutstandingTask {
+        task_id: "s/1".into(),
+        kind: BackgroundTaskKind::Shell,
+        tool_use_id: None,
+        description: Some("sleep 600".into()),
+        started_at_ms: 0,
+    }];
+    assert!(waits_for_background(&*state.read().await, "tok", later));
+    assert!(
+        !waits_for_background(&*state.read().await, "tok", chrono::Utc::now()),
+        "it may still be writing"
+    );
+    emit(&engine, &state, "pa-bg", tool("t1", "Read a.rs"), false).await;
+    assert!(!waits_for_background(&*state.read().await, "tok", later), "it works on");
+}
+
 /// The owner writes while the brain's turn is parked on its own question.
 /// The turn reads nothing else until that is settled, so the question is
 /// skipped: the turn can end, and the message — not taken into it here (no

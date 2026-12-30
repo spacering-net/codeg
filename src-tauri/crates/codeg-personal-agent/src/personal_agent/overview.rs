@@ -135,6 +135,7 @@ pub(super) fn step_phrase(step: &StepLine) -> String {
     match step.kind.as_str() {
         "think" => "thinking".into(),
         "reply" => "writing a reply".into(),
+        "background" => "waiting for its background tasks".into(),
         "plan" => "planning".into(),
         "compact" => "compacting its context".into(),
         "question" => "asking a question".into(),
