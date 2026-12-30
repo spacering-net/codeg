@@ -28,8 +28,8 @@
 //! New threads send no sandbox override; the effective settings are read back
 //! from Codex ([`Effective`]). The approval policy is always explicit (live
 //! check: an untrusted folder with no policy asks for every command), and
-//! Full Access sends the granular policy that still lets MCP elicitations
-//! through ([`full_access_policy`]).
+//! Full Access normally uses [`full_access_policy`] to keep MCP elicitations
+//! working. A matching explicit `never` configuration stays in force.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -390,9 +390,8 @@ impl Mode {
     }
 }
 
-/// Full Access's approval policy: everything auto-approved except MCP
-/// elicitations, which must still reach Codeg (under `never` Codex declines
-/// them itself and codeg-mcp's questions are lost, live check #1).
+/// Full Access's default policy keeps MCP elicitations available. Codex
+/// declines those itself under `never` (live check #1).
 pub fn full_access_policy() -> AskForApproval {
     AskForApproval::Granular(GranularApproval {
         sandbox_approval: false,
@@ -403,10 +402,8 @@ pub fn full_access_policy() -> AskForApproval {
     })
 }
 
-/// Whether the thread runs everything unasked: Codex says that it has the
-/// policy Codeg gives it for Full Access, and nothing else was chosen since. A
-/// configuration of the user's own that sandboxes nothing and has Codex ask
-/// goes on asking, though it shows as Full Access.
+/// Only handle MCP tool approvals for the granular Full Access policy
+/// confirmed by Codex, while the mode is still Full Access.
 pub fn full_access(sources: &OptionSources, overrides: &Overrides) -> bool {
     let effective = sources.effective.as_ref();
     effective.and_then(|effective| effective.approval_policy.as_ref())
@@ -742,11 +739,15 @@ fn mode_option(sources: &OptionSources, overrides: &Overrides) -> ConfigOption {
 
 /// The modes the requirements allow, presets first, then named profiles.
 pub fn allowed_modes(sources: &OptionSources) -> Vec<Mode> {
-    let requirements = sources.requirements.as_ref();
-    let mut modes: Vec<Mode> = [Mode::ReadOnly, Mode::Auto, Mode::AutoReview, Mode::FullAccess]
-        .into_iter()
-        .filter(|mode| preset_allowed(mode, requirements))
-        .collect();
+    let mut modes: Vec<Mode> = [
+        Mode::ReadOnly,
+        Mode::Auto,
+        Mode::AutoReview,
+        Mode::FullAccess,
+    ]
+    .into_iter()
+    .filter(|mode| preset_allowed(mode, sources))
+    .collect();
     modes.extend(profiles(sources).into_iter().map(Mode::Profile));
     modes
 }
@@ -762,19 +763,15 @@ fn fallback_mode(sources: &OptionSources) -> Option<Mode> {
         .cloned()
 }
 
-/// A preset is allowed when the requirements allow its approval policy
-/// (Full Access: exactly its granular policy, §16.9 — never `never`, which
-/// drops MCP questions), its sandbox mode, its reviewer, and, when they list
+/// A preset is allowed when the requirements allow the approval policy we
+/// would send, its sandbox mode, its reviewer, and, when they list
 /// permission profiles, its built-in profile (Codex's `is_permission_allowed`:
 /// listed with `true`).
-fn preset_allowed(mode: &Mode, requirements: Option<&ConfigRequirements>) -> bool {
-    let Some(requirements) = requirements else {
+fn preset_allowed(mode: &Mode, sources: &OptionSources) -> bool {
+    let Some(requirements) = sources.requirements.as_ref() else {
         return true;
     };
-    let policy_ok = match mode {
-        Mode::FullAccess => policy_allowed(Some(requirements), &full_access_policy()),
-        _ => policy_allowed(Some(requirements), &AskForApproval::OnRequest),
-    };
+    let policy_ok = policy_allowed(Some(requirements), &mode_policy(mode, sources));
     let sandbox_ok = match (&requirements.allowed_sandbox_modes, mode.sandbox_mode()) {
         (Some(allowed), Some(sandbox)) => allowed.contains(&sandbox),
         _ => true,
@@ -799,10 +796,17 @@ fn policy_allowed(requirements: Option<&ConfigRequirements>, policy: &AskForAppr
     allowed.contains(policy)
 }
 
-/// The mode's approval policy. Full Access is always its granular policy;
-/// where the requirements don't allow it, Full Access isn't offered at all.
+/// Picking or restoring Full Access over the same configured sandbox must
+/// keep an explicit `never`. Codex can still prompt for dangerous commands
+/// under the granular policy even with `sandbox_approval` off.
 fn mode_policy(mode: &Mode, sources: &OptionSources) -> AskForApproval {
     match mode {
+        Mode::FullAccess
+            if configured_mode(sources) == Some(Mode::FullAccess)
+                && configured_policy(sources) == AskForApproval::Never =>
+        {
+            AskForApproval::Never
+        }
         Mode::FullAccess => full_access_policy(),
         Mode::Profile(_) => configured_policy(sources),
         _ => AskForApproval::OnRequest,
@@ -1785,6 +1789,68 @@ mod tests {
         assert_eq!(overrides.mode, Some(Mode::ReadOnly));
     }
 
+    fn sources_with_approval(sandbox: &str, approval: &str) -> OptionSources {
+        let read = json!({"config": {"sandbox_mode": sandbox, "approval_policy": approval}});
+        OptionSources {
+            config: Some(serde_json::from_value(read).unwrap()),
+            ..OptionSources::default()
+        }
+    }
+
+    #[test]
+    fn picking_full_access_keeps_an_explicit_full_access_never_pair() {
+        let mut overrides = Overrides::default();
+        apply(&mut overrides, MODE, &text(FULL_ACCESS)).unwrap();
+        for (sandbox, approval, expected) in [
+            ("danger-full-access", "never", AskForApproval::Never),
+            ("workspace-write", "never", full_access_policy()),
+            ("danger-full-access", "on-request", full_access_policy()),
+        ] {
+            let sources = sources_with_approval(sandbox, approval);
+            let mut start = ThreadStartParams::default();
+            overrides.thread_start(&sources, &mut start);
+            assert_eq!(start.sandbox, Some(SandboxMode::DangerFullAccess));
+            assert_eq!(
+                start.approval_policy.as_ref(),
+                Some(&expected),
+                "{sandbox} {approval}"
+            );
+            let update = overrides.settings_update(&sources, "thread-1").unwrap();
+            assert_eq!(
+                update.approval_policy,
+                Some(expected),
+                "{sandbox} {approval}"
+            );
+        }
+    }
+
+    #[test]
+    fn full_access_checks_the_policy_it_will_send_against_requirements() {
+        let mut sources = sources_with_approval("danger-full-access", "never");
+        let mut overrides = Overrides::default();
+        apply(&mut overrides, MODE, &text(FULL_ACCESS)).unwrap();
+
+        sources.requirements = Some(requirements(json!({"allowedApprovalPolicies": ["never"]})));
+        assert_eq!(allowed_modes(&sources), [Mode::FullAccess]);
+        assert_eq!(overrides.approval_policy(&sources), AskForApproval::Never);
+
+        sources.requirements = Some(requirements(json!({
+            "allowedApprovalPolicies": [full_access_policy()]
+        })));
+        assert_eq!(allowed_modes(&sources), [Mode::FullAccess]);
+        assert_eq!(overrides.approval_policy(&sources), full_access_policy());
+
+        sources.requirements = Some(requirements(json!({
+            "allowedApprovalPolicies": ["never", "on-request"],
+            "allowedSandboxModes": ["workspace-write"]
+        })));
+        assert!(!allowed_modes(&sources).contains(&Mode::FullAccess));
+        assert_eq!(
+            overrides.approval_policy(&sources),
+            AskForApproval::OnRequest
+        );
+    }
+
     #[test]
     fn full_access_sends_the_granular_policy() {
         let sources = sources();
@@ -1811,9 +1877,8 @@ mod tests {
         assert_eq!(start.approval_policy, Some(full_access_policy()));
         assert_eq!(start.sandbox, Some(SandboxMode::DangerFullAccess));
 
-        // Where the admin allows `never` but not Full Access's granular
-        // policy, Full Access isn't offered (never `never`, which drops MCP
-        // questions), and a stored Full Access becomes Default.
+        // Allowing `never` alone doesn't opt the user into losing MCP questions.
+        // A stored Full Access falls back to Default.
         let mut never_only = sources.clone();
         never_only.requirements = Some(requirements(json!({
             "allowedApprovalPolicies": ["never", "on-request"]

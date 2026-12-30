@@ -633,7 +633,7 @@ pub fn parse_user_agent_version(user_agent: &str) -> Option<semver::Version> {
 // Policies and settings.
 // ---------------------------------------------------------------------------
 
-/// The approval policy. `{granular: …}` is what Full Access sends (§16.9).
+/// The approval policy. `{granular: …}` is the Full Access default (§16.9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskForApproval {
     Untrusted,

@@ -1404,6 +1404,18 @@ experimental_bearer_token = "sk-house"
         only(r, mark, r.agent, "with the user's own provider alone")
         models = {x["model"] for x in r.asked_since(mark)}
         r.check(models == {"house-1"}, "and model", models)
+
+        # With granular approval Codex can still ask about a forced removal.
+        # Picking the project's own Full Access again must keep its refusal.
+        project.write_text('approval_policy = "never"\nsandbox_mode = "danger-full-access"\n')
+        keep = r.ws / "keep.txt"
+        keep.write_text("keep")
+        conv = r.new(agentInstance=r.agent)
+        c, _ = r.connect(conv)
+        r.must("acp_set_config_option", {"connectionId": c, "configId": "mode", "valueId": "full-access"})
+        r.turn(c, conv, f"DO rm -f {shlex.quote(str(keep))}", "Full Access keeps the project's never policy", 30)
+        r.check(keep.exists(), "Codex declined the command")
+        r.must("acp_disconnect", {"connectionId": c})
     finally:
         r.ws, r.folder = before
         file.write_text(held) if held is not None else file.unlink()

@@ -37,7 +37,7 @@
 //! access mode, the legacy read/write lists, network). A grant whose entries
 //! can't all be shown faithfully is never offered: the request is declined.
 //!
-//! **Full Access** sends the granular policy (`options::full_access_policy`),
+//! **Full Access** normally sends the granular policy (`options::full_access_policy`),
 //! so MCP elicitations, and with them codeg-mcp's questions, still reach the
 //! client: under `never` Codex declines them itself (live check #1,
 //! `notes/live/codex.md`). Under it Codex also asks before every MCP tool
