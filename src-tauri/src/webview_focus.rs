@@ -29,6 +29,15 @@
 //! focus moves to the page — if the window still has it. By then a click may
 //! have put it in the page already, or in a browser tab, and it stays there.
 //!
+//! That does not help after WebView2's own find bar (Ctrl+F, Ctrl+G, F3). It is
+//! a window of its own, and closed with Esc it is hidden but keeps the
+//! keyboard. When the user then goes back to our window, straight away or by
+//! way of another app, the candidates open at the corner again; giving the page
+//! the focus later still, or moving it inside the page, made no difference
+//! (issue #1613). So the find bar does not open in codeg's own windows: the
+//! page alone gets those keys. A conversation has a search of its own on
+//! Ctrl+F. This part does not depend on wry and stays when the rest goes.
+//!
 //! One thing gets later: while a native title bar is held down Windows
 //! dispatches no posted messages, so the page has the keyboard when the button
 //! is released rather than when it is pressed. codeg draws its own title bars,
@@ -78,12 +87,14 @@ pub(crate) fn defer(window: &WebviewWindow) {
 mod hook {
     use std::sync::LazyLock;
 
+    use webview2_com::AcceleratorKeyPressedEventHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Controller, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+        ICoreWebView2AcceleratorKeyPressedEventArgs2, ICoreWebView2Controller,
+        COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
     };
-    use windows::core::w;
+    use windows::core::{w, Interface};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VIRTUAL_KEY, VK_F, VK_F3, VK_G};
     use windows::Win32::UI::Shell::{
         DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
     };
@@ -113,6 +124,9 @@ mod hook {
         if *PASS_FOCUS_ON == 0 {
             return false;
         }
+        if let Err(err) = keep_find_bar_shut(&controller) {
+            tracing::warn!("[window] WebView2's find bar stays available: {err}");
+        }
         // Held by the window from here on, and let go of when it is destroyed.
         let held = Box::into_raw(Box::new(controller));
         if SetWindowSubclass(hwnd, Some(hook_proc), HOOK_ID, held as usize).as_bool() {
@@ -120,6 +134,27 @@ mod hook {
         }
         drop(Box::from_raw(held));
         false
+    }
+
+    /// Leave the keys that open WebView2's find bar to the page. The event comes
+    /// for combinations with Ctrl or Alt and for function keys, not for typing.
+    unsafe fn keep_find_bar_shut(
+        controller: &ICoreWebView2Controller,
+    ) -> windows::core::Result<()> {
+        let mut token = 0;
+        controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut key = 0;
+                args.VirtualKey(&mut key)?;
+                if matches!(VIRTUAL_KEY(key as u16), VK_F | VK_G | VK_F3) {
+                    args.cast::<ICoreWebView2AcceleratorKeyPressedEventArgs2>()?
+                        .SetIsBrowserAcceleratorKeyEnabled(false)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )
     }
 
     unsafe extern "system" fn hook_proc(
