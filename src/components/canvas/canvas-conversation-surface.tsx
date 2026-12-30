@@ -397,6 +397,16 @@ export function CanvasConversationSurface({
       mountedRef.current = false
     }
   }, [])
+  // Whether a message that did not go out can wait in this composer. Off
+  // screen (an ask another one took the place of) it may be gone before it
+  // has the text: the conversation's "not sent" list takes it then.
+  const composerShownRef = useRef(isActive)
+  useEffect(() => {
+    composerShownRef.current = isActive
+    return () => {
+      composerShownRef.current = false
+    }
+  }, [isActive])
   const [sendSignal, setSendSignal] = useState(0)
   const creatingRef = useRef(false)
   // Counted: a second send can overlap the first's answer.
@@ -954,7 +964,7 @@ export function CanvasConversationSurface({
             // Refused for what it runs on: the message waits in the composer
             // until that is settled. The card of the new conversation may
             // have taken this one's place meanwhile: then on its list.
-            if (tellSourceRefusal(error, rowId) && mountedRef.current) {
+            if (tellSourceRefusal(error, rowId) && composerShownRef.current) {
               sending.settled()
               putUnsentBack(draft.blocks)
             } else {
@@ -972,8 +982,7 @@ export function CanvasConversationSurface({
       // it was simply gone, with no notice either. Hand it back instead.
       const onTurnInProgress = () => {
         onSendFailed()
-        // The card is gone, and its composer with it.
-        if (!mountedRef.current && !opts?.continuesCutOff) {
+        if (!composerShownRef.current && !opts?.continuesCutOff) {
           tracked?.failed(null)
           return
         }
@@ -991,7 +1000,7 @@ export function CanvasConversationSurface({
       // composer; only a refusal is told about.
       const onPromptDenied = (error: PromptDeniedError) => {
         onSendFailed()
-        if (!mountedRef.current) {
+        if (!composerShownRef.current) {
           tracked?.failed(error)
           return
         }

@@ -1557,3 +1557,45 @@ it("says a follow-up is on its way until the agent has it, overlapping ones as o
   await act(async () => answers[1]())
   expect(sending).toHaveBeenLastCalledWith(false)
 })
+
+it("lists a follow-up that did not go out once its composer is off screen", async () => {
+  lifecycle.conn = {
+    ...connection("codex", "connected"),
+    connectedWorkingDir: "/tmp/proj",
+  }
+  registry.agents = [agent("codex", "2.0.0")]
+  resetConversationRuntimeStore()
+  resetUnsentPrompts()
+  let refuse!: () => void
+  lifecycle.handleSend.mockImplementation(
+    (
+      _draft: PromptDraft,
+      _modeId: unknown,
+      opts: { onTurnInProgress?: () => void }
+    ) =>
+      new Promise<void>((resolve) => {
+        refuse = () => {
+          opts.onTurnInProgress?.()
+          resolve()
+        }
+      })
+  )
+  const surface = (isActive: boolean) => (
+    <CanvasConversationSurface
+      contextKey="ask"
+      conversationId={5}
+      agentType="codex"
+      draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
+      isActive={isActive}
+    />
+  )
+  const view = render(surface(true))
+  const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+  act(() => onSend(draft))
+  view.rerender(surface(false))
+  await act(async () => refuse())
+  expect(shell.props?.injectContent).toBeNull()
+  expect(selectUnsent(useUnsentPromptsStore.getState(), 5)).toEqual([
+    expect.objectContaining({ draft, delivery: "not_sent" }),
+  ])
+})
