@@ -76,7 +76,7 @@ export function ClientCapabilityRows({
   const t = useTranslations("AcpAgentSettings")
 
   return CAPABILITIES.map(({ key, label, hint }) => {
-    const id = `client-capability-${key.replaceAll(".", "-")}`
+    const id = `client-capability-${key.replace(/\./g, "-")}`
     const chosen = value[key]
     const byDefault = defaults?.[key]
     return (
