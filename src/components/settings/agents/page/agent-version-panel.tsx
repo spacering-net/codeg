@@ -49,7 +49,7 @@ import type { AgentLatestRelease } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 import {
-  isInstalled,
+  isFirstInstall,
   programAction,
   type AgentRow,
   type AgentRowAction,
@@ -181,21 +181,22 @@ export function AgentVersionPanel({
         }
       >
         <SettingCard>
-          {isInstalled({ program: settled, version: row.version }) ? (
-            <Item
-              icon={Power}
-              title={t("list.enabled")}
-              control={
-                <Switch
-                  checked={row.enabled}
-                  onCheckedChange={onEnable}
-                  aria-label={t("list.enable", { name: agent.name })}
-                />
-              }
-            >
-              <Line>{t("list.enabledHint")}</Line>
-            </Item>
-          ) : null}
+          {/* Also of one that isn't installed: new conversations offer it as
+              long as it is on. */}
+          <Item
+            icon={Power}
+            title={t("list.enabled")}
+            control={
+              <Switch
+                checked={row.enabled}
+                disabled={isFirstInstall(row)}
+                onCheckedChange={onEnable}
+                aria-label={t("list.enable", { name: agent.name })}
+              />
+            }
+          >
+            <Line>{t("list.enabledHint")}</Line>
+          </Item>
           <Program
             row={row}
             check={version}

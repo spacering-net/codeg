@@ -156,9 +156,20 @@ describe("the version of an agent", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Turn on Gemini CLI" }))
     expect(calls.onEnable).toHaveBeenCalledWith(false)
 
-    // One that isn't there is installed first.
-    rerender(panel({ row: rowOf(GEMINI, state({ type: "not_installed" })) }))
-    expect(screen.queryByRole("switch")).toBeNull()
+    // One that isn't there too: it is offered for as long as it is on.
+    calls.onEnable.mockClear()
+    const missing = { ...state({ type: "not_installed" }), version: null }
+    rerender(panel({ row: rowOf(GEMINI, missing) }))
+    fireEvent.click(screen.getByRole("switch", { name: "Turn on Gemini CLI" }))
+    expect(calls.onEnable).toHaveBeenCalledWith(false)
+
+    // Its install turns it on in the end.
+    const installing: ProgramState = {
+      type: "installing",
+      install: { type: "installing" },
+    }
+    rerender(panel({ row: rowOf(GEMINI, { ...missing, program: installing }) }))
+    expect(screen.getByRole("switch")).toBeDisabled()
   })
 
   it("is raised with one button", () => {

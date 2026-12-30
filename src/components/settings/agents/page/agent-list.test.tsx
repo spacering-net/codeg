@@ -314,8 +314,9 @@ describe("the agents not in use", () => {
     const user = userEvent.setup()
     await user.click(screen.getByRole("button", { name: "Not in use (2)" }))
     expect(screen.getByRole("button", { name: "Cline" })).toBeInTheDocument()
-    // One that isn't there can't be turned on; it is installed first.
-    expect(screen.queryByRole("switch", { name: "Turn on Goose" })).toBeNull()
+    // One that isn't there can be turned off: it is offered while it is on.
+    await user.click(screen.getByRole("switch", { name: "Turn on Goose" }))
+    expect(calls.onEnable).toHaveBeenCalledWith(MISSING, false)
     await user.click(screen.getByRole("button", { name: "Install: Goose" }))
     expect(calls.onAct).toHaveBeenCalledWith(MISSING, "install")
   })

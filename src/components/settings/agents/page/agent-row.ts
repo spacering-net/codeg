@@ -319,22 +319,17 @@ export function rowConnection(
   }
 }
 
-/** Whether there is a program to turn on and off: none before its first
- *  install is over. */
-export function isInstalled({
+/** Whether it is being installed for the first time. That turns it on once it
+ *  is over, so until then it isn't turned on or off by hand. */
+export function isFirstInstall({
   program,
+  settled,
   version,
-}: Pick<AgentRow, "program" | "version">): boolean {
-  switch (program?.type) {
-    case "not_installed":
-      return false
-    case "installing":
-      return version !== null
-    case "broken":
-      return program.why !== "install_failed" || version !== null
-    default:
-      return true
-  }
+}: Pick<AgentRow, "program" | "settled" | "version">): boolean {
+  return (
+    program?.type === "installing" &&
+    (settled?.type === "not_installed" || version === null)
+  )
 }
 
 /** Whether the row is among those in use: on, and there. */

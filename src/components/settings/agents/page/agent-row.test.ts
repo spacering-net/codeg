@@ -23,7 +23,7 @@ import {
   hasNewer,
   isUpgrading,
   installedVersion,
-  isInstalled,
+  isFirstInstall,
   newerVersion,
   programAction,
   rowConnection,
@@ -447,22 +447,45 @@ describe("canUpgrade", () => {
   })
 })
 
-describe("isInstalled", () => {
-  it("is so once a first install is over, and all through a later one", () => {
-    const installing = {
-      type: "installing",
-      install: { type: "installing" },
-    } as const
-    const failed = { type: "broken", why: "install_failed" } as const
-    for (const state of [installing, failed]) {
-      expect(isInstalled({ program: state, version: null })).toBe(false)
-      expect(isInstalled({ program: state, version: "1.0.0" })).toBe(true)
-    }
+describe("isFirstInstall", () => {
+  const installing = {
+    type: "installing",
+    install: { type: "installing" },
+  } as const
+  const missing = { type: "not_installed" } as const
+
+  it("is so while one that wasn't there is installed", () => {
     expect(
-      isInstalled({ program: { type: "not_installed" }, version: "1.0.0" })
+      isFirstInstall({ program: installing, settled: missing, version: null })
+    ).toBe(true)
+    // The version of one that was removed before.
+    expect(
+      isFirstInstall({
+        program: installing,
+        settled: missing,
+        version: "1.0.0",
+      })
+    ).toBe(true)
+    // It is being looked at.
+    expect(
+      isFirstInstall({
+        program: installing,
+        settled: { type: "checking" },
+        version: null,
+      })
+    ).toBe(true)
+  })
+
+  it("isn't so through a later one, nor with nothing under way", () => {
+    expect(
+      isFirstInstall({ program: installing, settled: null, version: "1.0.0" })
     ).toBe(false)
-    // Its version couldn't be read.
-    expect(isInstalled({ program: null, version: null })).toBe(true)
+    const failed = { type: "broken", why: "install_failed" } as const
+    for (const state of [missing, failed, null]) {
+      expect(
+        isFirstInstall({ program: state, settled: state, version: null })
+      ).toBe(false)
+    }
   })
 })
 

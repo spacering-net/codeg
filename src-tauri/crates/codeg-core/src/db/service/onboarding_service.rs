@@ -31,13 +31,14 @@
 //!
 //! # The one-time agent pass
 //!
-//! [`settle_agents`] runs once per install, with facts from the readiness
-//! service: on an upgraded install it turns off the built-in agents that are
-//! neither installed nor used; on a fresh one it keeps on only the agents that
-//! are detected ([`agents_to_enable`]), signed in or not — sign-in only shows
-//! in readiness, so the onboarding row offers "Sign in" rather than "Enable".
-//! Choices the user made ([`used_agents`]) and custom agents are never
-//! touched.
+//! [`settle_agents`] decides once per built-in agent whether it starts on, with
+//! facts from the readiness service: on an upgraded install it turns off the
+//! ones that are neither installed nor used; on a fresh one it keeps on only
+//! those that are detected ([`agents_to_enable`]), signed in or not — sign-in
+//! only shows in readiness, so the onboarding row offers "Sign in" rather than
+//! "Enable". The record names the agents it decided about, so one that a later
+//! release brings gets its turn too. Choices the user made ([`used_agents`])
+//! and custom agents are never touched.
 
 use std::collections::HashSet;
 
@@ -81,12 +82,13 @@ pub enum InstallOrigin {
 
 /// The stored onboarding record: the contract state plus what the one-time
 /// decisions need.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnboardingRecord {
     pub state: OnboardingState,
     pub origin: InstallOrigin,
-    /// Whether [`settle_agents`] has run.
-    pub agents_settled: bool,
+    /// The agents [`settle_agents`] has decided about, by wire name: one that
+    /// this build doesn't know must not make the record unreadable.
+    pub settled_agents: Vec<String>,
 }
 
 impl OnboardingRecord {
@@ -101,18 +103,17 @@ impl OnboardingRecord {
         Self {
             state,
             origin,
-            agents_settled: false,
+            settled_agents: Vec::new(),
         }
     }
 
     /// What a record that can't be read stands for: the decision was made
-    /// (the row exists), so never trap the user in a wizard, and never touch
-    /// their agents.
+    /// (the row exists), so never trap the user in a wizard.
     fn unreadable() -> Self {
         Self {
             state: finished(),
             origin: InstallOrigin::Upgraded,
-            agents_settled: true,
+            settled_agents: Vec::new(),
         }
     }
 }
@@ -131,8 +132,11 @@ struct Stored {
     done: bool,
     step: OnboardingStep,
     origin: InstallOrigin,
+    /// Absent in the records of 0.61.0, which only say that the pass ran. No
+    /// agent that isn't installed could be turned on by hand there, so it runs
+    /// for all of them again.
     #[serde(default)]
-    agents_settled: bool,
+    settled_agents: Vec<String>,
 }
 
 impl From<OnboardingRecord> for Stored {
@@ -141,7 +145,7 @@ impl From<OnboardingRecord> for Stored {
             done: record.state.done,
             step: record.state.step,
             origin: record.origin,
-            agents_settled: record.agents_settled,
+            settled_agents: record.settled_agents,
         }
     }
 }
@@ -154,7 +158,7 @@ impl From<Stored> for OnboardingRecord {
                 step: stored.step,
             },
             origin: stored.origin,
-            agents_settled: stored.agents_settled,
+            settled_agents: stored.settled_agents,
         }
     }
 }
@@ -173,7 +177,7 @@ fn parse(raw: &str) -> OnboardingRecord {
 }
 
 fn encode(record: &OnboardingRecord) -> Result<String, DbError> {
-    serde_json::to_string(&Stored::from(*record))
+    serde_json::to_string(&Stored::from(record.clone()))
         .map_err(|e| DbError::Validation(format!("onboarding state: {e}")))
 }
 
@@ -449,34 +453,44 @@ async fn set_enabled<C: ConnectionTrait>(
 }
 
 /// Run the one-time agent pass ([`plan_agents`]) with `facts` for every
-/// built-in kind, once all of them are known (none still checking). Returns
-/// the plan it applied, or `None` when the pass already ran — or when `facts`
-/// is empty, which decides nothing and leaves the pass for a later call.
+/// built-in kind, once all of them are known (none still checking): for those
+/// it hasn't decided about yet. Returns the plan it applied, or `None` when
+/// there are none.
 ///
-/// Claimed once: the flag check, the settings changes and the flag write are
-/// one transaction, under [`RECORD_LOCK`]. Two callers apply the plan once;
-/// a pass that fails changes nothing and stays to run later, so it never
-/// comes back over settings the user changed after it.
+/// Claimed once: reading which are decided, the settings changes and writing
+/// that down are one transaction, under [`RECORD_LOCK`]. Two callers apply the
+/// plan once; a pass that fails changes nothing and stays to run later, so it
+/// never comes back over settings the user changed after it.
 #[codeg_macros::boxed_async]
 pub async fn settle_agents(
     conn: &DatabaseConnection,
     facts: &[AgentFact],
 ) -> Result<Option<AgentPlan>, DbError> {
-    if facts.is_empty() {
-        return Ok(None);
-    }
     let _serial = RECORD_LOCK.lock().await;
     let txn = begin_write(conn).await?;
     let mut record = load_or_init_in(&txn).await?;
-    if record.agents_settled {
+    let undecided: Vec<AgentFact> = facts
+        .iter()
+        .filter(|fact| {
+            !record
+                .settled_agents
+                .iter()
+                .any(|kind| *kind == fact.kind.as_wire())
+        })
+        .copied()
+        .collect();
+    if undecided.is_empty() {
         // Nothing written: dropping the transaction rolls it back.
         return Ok(None);
     }
     let used = used_agents(&txn).await?;
-    let plan = plan_agents(record.origin, facts, &used);
+    let plan = plan_agents(record.origin, &undecided, &used);
     set_enabled(&txn, &plan.enable, true).await?;
     set_enabled(&txn, &plan.disable, false).await?;
-    record.agents_settled = true;
+    let decided = undecided
+        .iter()
+        .map(|fact| fact.kind.as_wire().into_owned());
+    record.settled_agents.extend(decided);
     store(&txn, &record).await?;
     txn.commit().await?;
     Ok(Some(plan))
@@ -593,7 +607,7 @@ mod tests {
                 step: OnboardingStep::Welcome,
             }
         );
-        assert!(!record.agents_settled);
+        assert!(record.settled_agents.is_empty());
         // The decision is stored.
         assert!(stored_raw(&db.conn).await.is_some());
     }
@@ -698,7 +712,6 @@ mod tests {
             .unwrap();
         let record = load_or_init(&db.conn).await.unwrap();
         assert_eq!(record.state, finished());
-        assert!(record.agents_settled);
         // A later write replaces it with a readable one.
         let state = set_step(&db.conn, OnboardingStep::Agents).await.unwrap();
         assert_eq!(state.step, OnboardingStep::Agents);
@@ -752,7 +765,7 @@ mod tests {
                 "done": true,
                 "step": "done",
                 "origin": "fresh",
-                "agents_settled": false
+                "settled_agents": []
             })
         );
     }
@@ -928,7 +941,59 @@ mod tests {
             .unwrap();
         assert_eq!(settle_agents(&db.conn, &facts).await.unwrap(), None);
         assert!(enabled(&db.conn, AgentType::Codex).await);
-        assert!(load_or_init(&db.conn).await.unwrap().agents_settled);
+    }
+
+    /// A later release brings another built-in agent: it is decided about like
+    /// the others were, and they are left alone.
+    #[tokio::test]
+    async fn an_agent_added_later_gets_its_own_turn() {
+        for installed in [false, true] {
+            let db = fresh_in_memory_db().await;
+            ensure_rows(&db.conn, &[AgentType::ClaudeCode, AgentType::Codex]).await;
+            let mut facts = vec![
+                fact(AgentType::ClaudeCode, true, AuthState::SignedIn),
+                fact(AgentType::Codex, false, AuthState::Unknown),
+            ];
+            settle_agents(&db.conn, &facts).await.unwrap();
+            // The user wants Codex in the list all the same.
+            agent_setting_service::update_preferences(&db.conn, AgentType::Codex, true, None)
+                .await
+                .unwrap();
+
+            let kinds = [AgentType::ClaudeCode, AgentType::Codex, AgentType::Gemini];
+            ensure_rows(&db.conn, &kinds).await;
+            facts.push(fact(AgentType::Gemini, installed, AuthState::Unknown));
+            assert!(settle_agents(&db.conn, &facts).await.unwrap().is_some());
+            assert_eq!(enabled(&db.conn, AgentType::Gemini).await, installed);
+            assert!(enabled(&db.conn, AgentType::ClaudeCode).await);
+            assert!(enabled(&db.conn, AgentType::Codex).await);
+            assert_eq!(settle_agents(&db.conn, &facts).await.unwrap(), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_record_of_the_first_release_runs_the_pass_again() {
+        let db = fresh_in_memory_db().await;
+        ensure_rows(&db.conn, &[AgentType::Codex, AgentType::Gemini]).await;
+        let folder_id = seed_folder(&db, "/onboarding-test/first-release").await;
+        seed_conversation(&db, folder_id, AgentType::Codex).await;
+        let stored = r#"{"done":true,"step":"done","origin":"fresh","agents_settled":true}"#;
+        app_metadata_service::upsert_value(&db.conn, ONBOARDING_STATE_KEY, stored)
+            .await
+            .unwrap();
+
+        let facts = [
+            fact(AgentType::Codex, false, AuthState::Unknown),
+            fact(AgentType::Gemini, false, AuthState::Unknown),
+        ];
+        assert!(settle_agents(&db.conn, &facts).await.unwrap().is_some());
+        // Used before: the user's own choice.
+        assert!(enabled(&db.conn, AgentType::Codex).await);
+        assert!(!enabled(&db.conn, AgentType::Gemini).await);
+        let record = load_or_init(&db.conn).await.unwrap();
+        assert_eq!(record.state, finished());
+        assert_eq!(record.origin, InstallOrigin::Fresh);
+        assert_eq!(record.settled_agents, ["codex", "gemini"]);
     }
 
     #[tokio::test]
@@ -952,7 +1017,7 @@ mod tests {
         let record = load_or_init(&db.conn).await.unwrap();
         assert_eq!(record.state.step, OnboardingStep::Agents);
         assert!(!record.state.done);
-        assert!(record.agents_settled);
+        assert_eq!(record.settled_agents.len(), kinds.len());
     }
 
     #[tokio::test]
@@ -980,7 +1045,8 @@ mod tests {
             }]
         );
         assert!(!enabled(&db.conn, AgentType::Codex).await);
-        assert!(load_or_init(&db.conn).await.unwrap().agents_settled);
+        let record = load_or_init(&db.conn).await.unwrap();
+        assert_eq!(record.settled_agents, ["claude_code", "codex"]);
     }
 
     #[tokio::test]
@@ -997,7 +1063,7 @@ mod tests {
                 &format!(
                     "CREATE TRIGGER refuse_settled_{event} BEFORE {event} ON app_metadata \
                      WHEN NEW.key = '{ONBOARDING_STATE_KEY}' \
-                     AND NEW.value LIKE '%\"agents_settled\":true%' \
+                     AND NEW.value LIKE '%\"codex\"%' \
                      BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;"
                 ),
             )
@@ -1009,7 +1075,8 @@ mod tests {
         ];
         assert!(settle_agents(&db.conn, &facts).await.is_err());
         assert!(enabled(&db.conn, AgentType::Codex).await);
-        assert!(!load_or_init(&db.conn).await.unwrap().agents_settled);
+        let record = load_or_init(&db.conn).await.unwrap();
+        assert!(record.settled_agents.is_empty());
 
         for event in ["INSERT", "UPDATE"] {
             sql(&db.conn, &format!("DROP TRIGGER refuse_settled_{event};")).await;
@@ -1022,6 +1089,7 @@ mod tests {
     async fn no_facts_decide_nothing() {
         let db = fresh_in_memory_db().await;
         assert_eq!(settle_agents(&db.conn, &[]).await.unwrap(), None);
-        assert!(!load_or_init(&db.conn).await.unwrap().agents_settled);
+        let record = load_or_init(&db.conn).await.unwrap();
+        assert!(record.settled_agents.is_empty());
     }
 }

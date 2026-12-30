@@ -29,7 +29,7 @@ import { AgentContextMenu, AgentMenu, type AgentMenuItem } from "./agent-menu"
 import {
   connectionAction,
   groupRows,
-  isInstalled,
+  isFirstInstall,
   programAction,
   type AgentRow,
   type AgentRowAction,
@@ -254,13 +254,14 @@ function Row({
           <ConnectionCell row={row} onAct={onAct} onOpen={onOpen} />
         </div>
         <div className="relative z-10 flex items-center justify-end gap-2 @2xl:col-start-6">
-          {isInstalled(row) ? (
-            <Switch
-              checked={enabled}
-              onCheckedChange={(on) => onEnable(row, on)}
-              aria-label={t("enable", { name })}
-            />
-          ) : null}
+          {/* Also of one that isn't installed: new conversations offer it as
+              long as it is on. */}
+          <Switch
+            checked={enabled}
+            disabled={isFirstInstall(row)}
+            onCheckedChange={(on) => onEnable(row, on)}
+            aria-label={t("enable", { name })}
+          />
           <AgentMenu items={items}>
             <Button
               type="button"
