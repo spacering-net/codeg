@@ -1770,6 +1770,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           return t("backendErrors.sourceNotInEffect", {
             agent: agentLabel,
           })
+        // The agent could not list its models, so no message could run.
+        case "no_model_listed":
+          return t("backendErrors.noModelListed", { agent: agentLabel })
         // Cursor refused to open a session in a folder it does not trust.
         // The folder rides in the backend's message, after a fixed prefix.
         case "cursor_workspace_trust_required":

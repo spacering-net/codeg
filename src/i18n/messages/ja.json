@@ -3476,7 +3476,8 @@
           "turnFailedEmpty": "{agent} は応答を生成せずにターンを終了しました。",
           "turnFailedEmptyProtocol": "{agent} の出力を codeg が解析できませんでした。エージェントのバージョンがプロトコルと一致していない可能性があります。",
           "turnFailedEmptyMetadata": "{agent} はこのターンでステータス更新（計画 / モード / 使用量）のみを送信し、応答はありませんでした。",
-          "sourceNotInEffect": "{agent} がこの会話の接続とは別の接続で動いているため、何も送信していません。"
+          "sourceNotInEffect": "{agent} がこの会話の接続とは別の接続で動いているため、何も送信していません。",
+          "noModelListed": "{agent} がモデル一覧を取得できなかったため、メッセージは送信されていません。ネットワークを確認し、しばらくしてからもう一度お試しください。"
         },
         "cursorTrust": {
           "trusted": "{agent} は {path} を信頼しました",

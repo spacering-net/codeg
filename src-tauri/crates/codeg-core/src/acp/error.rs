@@ -105,6 +105,12 @@ pub enum AcpError {
     /// the localized headline.
     #[error("{0}")]
     SourceNotInEffect(String),
+    /// The agent opened a session that lists no model to run on, and still
+    /// listed none when asked again: any message on it would fail, so the
+    /// session is closed before one is sent. The message is for a client that
+    /// has no words of its own for the code.
+    #[error("{0}")]
+    NoModelListed(String),
     /// cursor-agent (from 2026.12.14-b001b4d) refused to open a session in a
     /// folder it does not trust: signed in, `session/new` and `session/load`
     /// answer -32600 "Workspace Trust Required" with the folder in
@@ -225,6 +231,7 @@ impl AcpError {
             Self::AgentAuthRequired(_) => Some("agent_auth_required"),
             Self::AgentRuntimeOutdated(_) => Some("agent_runtime_outdated"),
             Self::SourceNotInEffect(_) => Some(SOURCE_NOT_IN_EFFECT),
+            Self::NoModelListed(_) => Some("no_model_listed"),
             Self::CursorWorkspaceTrustRequired { .. } => Some("cursor_workspace_trust_required"),
             Self::ConversationMoved { .. } => Some("conversation_moved"),
             Self::ConnectionReplaced { .. } => Some("connection_replaced"),

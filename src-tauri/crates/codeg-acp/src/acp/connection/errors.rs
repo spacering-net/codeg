@@ -34,6 +34,31 @@ pub(super) const CURSOR_UNTRUSTED_SENTINEL: &str = "__codeg_cursor_workspace_unt
 /// the message for the user. Same trick as [`CURSOR_UNTRUSTED_SENTINEL`].
 pub(super) const SOURCE_NOT_IN_EFFECT_SENTINEL: &str = "__codeg_source_not_in_effect__";
 
+/// Prefix of the `data` string of the error a connection ends with when its
+/// session has no model to run on ([`no_model_listed`]), followed by the
+/// message for the user. Same trick as [`CURSOR_UNTRUSTED_SENTINEL`].
+pub(super) const NO_MODEL_LISTED_SENTINEL: &str = "__codeg_no_model_listed__";
+
+/// The error for a session whose agent lists no model
+/// (`AcpDialect::needs_a_model`): the connection ends with it, since every
+/// message on that session would fail, also once the agent has its models.
+pub(super) fn no_model_listed(agent_type: AgentType) -> agent_client_protocol::Error {
+    let message = format!(
+        "{agent_type} listed no models for this session. It usually means it could not reach \
+         its model service; try again in a moment."
+    );
+    tracing::warn!(target: "codeg_lib::acp::connection", "[ACP][{agent_type}] {message}");
+    agent_client_protocol::util::internal_error(format!("{NO_MODEL_LISTED_SENTINEL}{message}"))
+}
+
+/// The message a [`no_model_listed`] error carries.
+pub(super) fn no_model_listed_message(err: &agent_client_protocol::Error) -> Option<&str> {
+    err.data
+        .as_ref()?
+        .as_str()?
+        .strip_prefix(NO_MODEL_LISTED_SENTINEL)
+}
+
 /// The error for a session that doesn't run on what its launch says it does
 /// (`AcpDialect::source_refusal`): the connection ends with it, since the next
 /// message would go to another provider, with another key.
@@ -219,6 +244,9 @@ pub(super) fn connection_failure(err: agent_client_protocol::Error) -> AcpError 
     }
     if let Some(message) = source_not_in_effect_message(&err) {
         return AcpError::SourceNotInEffect(message.to_string());
+    }
+    if let Some(message) = no_model_listed_message(&err) {
+        return AcpError::NoModelListed(message.to_string());
     }
     let raw = err.to_string();
     if raw.contains(INIT_TIMEOUT_SENTINEL) {

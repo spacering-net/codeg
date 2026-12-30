@@ -8369,6 +8369,53 @@ async fn a_detached_turn_end_does_not_settle_the_dispatched_follow_up() {
     assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Completed);
 }
 
+/// #1629: a connection that ends saying why (its agent listed no model)
+/// fails its round in those words; one whose agent merely exited was lost.
+#[tokio::test]
+async fn a_connection_that_says_why_it_ends_fails_its_round_in_those_words() {
+    super::options::test_support::install(AgentType::ClaudeCode);
+    let (host, _w, _tmp) = hosted().await;
+    let engine = host.primary();
+    for (conn, code, message, error, cause) in [
+        ("c-no-model", "no_model_listed", "It listed no models.", "It listed no models.", "turn"),
+        (
+            "c-exited",
+            "process_exited",
+            "agent process exited unexpectedly",
+            "the session's connection was lost",
+            "lost",
+        ),
+    ] {
+        let d = session_dispatch(&engine, DispatchState::Running, conn).await;
+        engine.track_conn(conn, d).await;
+        engine.open_round(conn, d).await;
+        for (seq, payload) in [
+            (
+                1,
+                AcpEvent::Error {
+                    message: message.into(),
+                    agent_type: "Google Antigravity".into(),
+                    code: Some(code.into()),
+                    details: None,
+                    terminal: true,
+                },
+            ),
+            (2, AcpEvent::StatusChanged { status: ConnectionStatus::Error }),
+        ] {
+            host.route(&crate::acp::types::EventEnvelope {
+                seq,
+                connection_id: conn.into(),
+                payload,
+            })
+            .await;
+        }
+        let row = dispatch_state(&engine, d).await;
+        assert_eq!((row.state, row.error.as_deref()), (DispatchState::Failed, Some(error)));
+        let card = svc::latest_result_row(&engine.db.conn, d).await.unwrap().expect("its card");
+        assert_eq!(data_of(&card)["cause"], cause);
+    }
+}
+
 /// A round's told failure goes with its route: the worker deleted with its
 /// work handed over between the failure and the round's end, the primary
 /// settles it failed in the agent's words.

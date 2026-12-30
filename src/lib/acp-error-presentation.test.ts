@@ -84,6 +84,14 @@ describe("routeAcpError", () => {
     })
   })
 
+  it("reports a session without any model as its standing error", () => {
+    expect(routeAcpError("no_model_listed")).toEqual({
+      kind: "session",
+      level: "error",
+      rawAsDetail: false,
+    })
+  })
+
   it("keeps a session restored as new as an amber session state", () => {
     expect(routeAcpError("session_load_fallback")).toMatchObject({
       kind: "session",

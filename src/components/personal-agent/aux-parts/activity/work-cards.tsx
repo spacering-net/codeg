@@ -573,9 +573,10 @@ function ThingRow({
         }
       : null
   // What waits on the owner can be let go of here, as it stands (its
-  // [Ignore]); nothing else is.
+  // [Ignore]), and failed work handed to its assistant: the rows codeg gave
+  // a mark for it.
   const dismiss =
-    group === "needs" &&
+    (group === "needs" || group === "watch") &&
     !scope.readOnly &&
     scope.mode === "v2" &&
     row.dismiss ? (

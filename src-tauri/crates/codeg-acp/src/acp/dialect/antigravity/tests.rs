@@ -63,6 +63,34 @@ fn session(agent: AgentType) -> SessionState {
     SessionState::new("conn-agy".to_string(), agent, None, "win".to_string(), None)
 }
 
+/// #1629: only a session without any model is asked for the saved one; a
+/// custom agent's may go on without.
+#[test]
+fn a_session_without_a_model_is_asked_for_the_saved_one() {
+    let state = session(AgentType::Antigravity);
+    let options = |id: &str| -> Vec<SessionConfigOptionInfo> {
+        serde_json::from_value(json!([{
+            "id": id,
+            "name": id,
+            "kind": {
+                "type": "select",
+                "current_value": "a",
+                "options": [{"value": "a", "name": "A"}],
+                "groups": [],
+            },
+        }]))
+        .expect("parses")
+    };
+    let saved = env(&[("model", "gemini-4-neon"), ("thought_level", "medium")]);
+    for none in [Vec::new(), options("mode")] {
+        assert_eq!(Antigravity.models_to_ask_for(&state, &saved, &none), ["gemini-4-neon"]);
+        assert!(Antigravity.models_to_ask_for(&state, &env(&[]), &none).is_empty());
+    }
+    assert!(Antigravity.models_to_ask_for(&state, &saved, &options("model")).is_empty());
+    assert!(Antigravity.needs_a_model(AgentType::Antigravity));
+    assert!(!Antigravity.needs_a_model(CUSTOM));
+}
+
 /// The value the child would see for `key` (the last entry wins).
 fn value<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
     env.iter()

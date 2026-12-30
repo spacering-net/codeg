@@ -1,7 +1,9 @@
 //! Selectors: modes, models and config options, `SetterOutcome`, preference replay.
 
 use super::*;
-use crate::acp::dialect::selectors::{session_model_ids, update_option, MODEL_OPTION_ID};
+use crate::acp::dialect::selectors::{
+    model_selector, session_model_ids, update_option, MODEL_OPTION_ID,
+};
 use crate::acp::dialect::{dialect_for, SelectorFlag, SelectorSource};
 
 /// What a `SetMode` / `SetConfigOption` sent with a reply learned from the
@@ -503,7 +505,8 @@ pub(super) async fn set_config_option_for_agent(
 /// [`session_model_list_offers`].
 ///
 /// `Err`: the session doesn't run on the source it was started for
-/// ([`source_not_in_effect`]), and nothing may be sent on it.
+/// ([`source_not_in_effect`]) or has no model to run on ([`no_model_listed`]),
+/// and nothing may be sent on it.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn apply_and_emit_session_config_options(
     cx: &ConnectionTo<Agent>,
@@ -603,6 +606,9 @@ pub(super) async fn apply_and_emit_session_config_options(
             model_and_offers(&settled),
         );
         return Err(source_not_in_effect(agent_type, &message));
+    }
+    if dialect.needs_a_model(agent_type) && model_selector(&settled).is_none() {
+        return Err(no_model_listed(agent_type));
     }
     emit_session_config_options_values(state, emitter, updated).await;
     Ok(())

@@ -1,6 +1,7 @@
 "use client"
 
-/** [Ignore] on a row waiting on the owner: the row as it stands let go of —
+/** [Ignore] on a row waiting on the owner, or on failed work they handed to
+ *  its assistant: the row as it stands let go of —
  *  out of the list at once (7.4), out of every list and count once the
  *  server keeps it, and back only when it moves on (stuck again, a new
  *  question). A card's row lets go of the card itself, as its own [Ignore]

@@ -421,9 +421,10 @@ pub struct ActivityRow {
     /// What it asks, answered on it (7.5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ask: Option<RowAsk>,
-    /// A row waiting on the owner: what [Ignore] on it sends back — the row
-    /// as it stands now ([`dismiss_mark`]). Ignored, it is out of the list
-    /// until something moves it on.
+    /// A row waiting on the owner, or failed work they handed to its
+    /// assistant: what [Ignore] on it sends back — the row as it stands now
+    /// ([`dismiss_mark`]). Ignored, it is out of the list until something
+    /// moves it on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dismiss: Option<String>,
 }
@@ -1468,7 +1469,18 @@ pub fn merge(inp: Inputs) -> ActivityView {
     debug_assert!(running.iter().all(|r| r.stop.is_some()), "{running:#?}");
     // Each the owner can ignore as it stands — a suggestion too; one they
     // ignored so, out — the tab's count and the pill without it.
-    for row in needs.iter_mut().chain(suggestions.iter_mut()) {
+    // Failed work they handed to its assistant too: nothing takes that row
+    // away once the assistant is done with it, when no work comes of it (a
+    // check is codeg's own to run again).
+    let handed = |r: &ActivityRow| {
+        matches!(r.why, Some(RowWhy::Looking { .. }))
+            && work_of(r).is_some_and(|d| facts.handed.contains(&d))
+    };
+    for row in needs
+        .iter_mut()
+        .chain(suggestions.iter_mut())
+        .chain(watch.iter_mut().filter(|r| handed(r)))
+    {
         row.dismiss = Some(dismiss_mark(row));
     }
     // A card ignored as it stands is out — but one whose pull request can
@@ -1485,11 +1497,13 @@ pub fn merge(inp: Inputs) -> ActivityView {
     let ignored_cards: Vec<i32> = needs
         .iter()
         .chain(&suggestions)
+        .chain(watch.iter().filter(|r| r.dismiss.is_some()))
         .filter(|&r| !kept(r))
         .filter_map(|r| r.today.as_ref().and_then(|t| t.row_id).or(r.card_row_id))
         .collect();
     needs.retain(kept);
     suggestions.retain(kept);
+    watch.retain(|r| r.dismiss.is_none() || kept(r));
 
     // Its routines, coming up with the rest.
     next.extend(routines.into_iter().map(|r| {
@@ -2702,6 +2716,51 @@ mod tests {
         assert_eq!((g, r.why.clone()), ("watch", Some(RowWhy::Looking { bot: 2 })));
         let v = with(TodayView { needs: vec![f], ..TodayView::default() }, vec![], Facts::default());
         assert_eq!(find(&v, "failed:7").0, "needs", "not seen to: the owner's");
+    }
+
+    /// #1629: failed work handed to its assistant can be ignored where it
+    /// waits — it stays there long after the assistant is done with it — and
+    /// shows again when it fails again. What just failed cannot: it comes to
+    /// the owner by itself.
+    #[test]
+    fn failed_work_handed_to_its_assistant_can_be_ignored() {
+        let t0 = Utc::now();
+        let view = |reason: &'static str, at: DateTime<Utc>, handed: bool, dismissed: &[String]| {
+            let mut f = trow("failed:7", "failed");
+            f.dispatch_id = Some(7);
+            f.row_id = Some(70);
+            f.reason = Some(reason);
+            f.at = at;
+            let today = if reason == "looking" {
+                TodayView { watching: vec![f], ..TodayView::default() }
+            } else {
+                TodayView { needs: vec![f], ..TodayView::default() }
+            };
+            let mut inp = inputs(2, false, today, vec![]);
+            if handed {
+                inp.facts.handed.insert(7);
+            }
+            inp.dismissed = dismissed.iter().cloned().collect();
+            let v = merge(inp);
+            invariants(&v);
+            v
+        };
+        let v = view("failed", t0, true, &[]);
+        let (g, r) = find(&v, "failed:7");
+        assert_eq!(g, "watch");
+        let mark = r.dismiss.clone().expect("can be ignored");
+        assert!(v.ignored_cards.is_empty());
+
+        let v = view("failed", t0, true, std::slice::from_ref(&mark));
+        assert!(all(&v).is_empty(), "{:#?}", v.groups);
+        assert_eq!(v.ignored_cards, [70]);
+        let later = t0 + chrono::Duration::minutes(5);
+        let v = view("failed", later, true, &[mark]);
+        assert_eq!(find(&v, "failed:7").0, "watch", "failed again");
+
+        let v = view("looking", t0, false, &[]);
+        let (g, r) = find(&v, "failed:7");
+        assert_eq!((g, r.dismiss.is_none()), ("watch", true));
     }
 
     /// 6.6: a watched pull request not read, its checks or its review

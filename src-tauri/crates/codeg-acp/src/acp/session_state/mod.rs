@@ -676,8 +676,8 @@ pub struct SessionState {
 
     /// Single-fire signal that fires when `SessionStarted` applies (i.e.
     /// `external_id` transitioned from None → Some), or, for a launch with an
-    /// `opencode_limit` or a `launch_provider`, at the `SelectorsReady` after
-    /// it. `ConnectionManager::spawn_agent` holds the per-(agent, working_dir,
+    /// `opencode_limit` or a `launch_provider` and an agent that needs a model
+    /// (`AcpDialect::needs_a_model`), at the `SelectorsReady` after it. `ConnectionManager::spawn_agent` holds the per-(agent, working_dir,
     /// session_id) dedup lock until this fires (or times out), so a concurrent
     /// acp_connect for the same logical session sees the populated
     /// `external_id` and reuses instead of spawning a duplicate. `Some`

@@ -1337,6 +1337,150 @@ async fn establishment_replays_a_saved_antigravity_variant_its_flat_list_offers(
     );
 }
 
+/// One establishment against a fake agy 1.6.5 whose request for the model list
+/// failed: the session opens with a `mode` selector alone, and every
+/// `set_config_option` is refused in agy's words until the `there_at`th one.
+/// Returns the `<configId>:<value>` pairs it received, how it ended, and the
+/// model the session settled on.
+async fn establish_before_antigravity_has_its_models(
+    agent_type: AgentType,
+    saved: &[(&str, &str)],
+    there_at: usize,
+) -> (Vec<String>, Result<(), AcpError>, Option<String>) {
+    use agent_client_protocol::schema::v1::SetSessionConfigOptionResponse;
+
+    let received: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let agent_received = Arc::clone(&received);
+    let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+    let agent = tokio::spawn(async move {
+        let _ = Agent
+            .builder()
+            .on_receive_request(
+                async move |req: SetSessionConfigOptionRequest,
+                            responder: Responder<SetSessionConfigOptionResponse>,
+                            _cx: ConnectionTo<Client>| {
+                    let wire = serde_json::to_value(&req).expect("serializes");
+                    let id = wire["configId"].as_str().unwrap_or_default().to_string();
+                    let value = wire["value"].as_str().unwrap_or_default().to_string();
+                    let nth = {
+                        let mut received = agent_received.lock().unwrap();
+                        received.push(format!("{id}:{value}"));
+                        received.len()
+                    };
+                    if nth < there_at {
+                        return responder.respond_with_error(
+                            agent_client_protocol::Error::new(
+                                -32602,
+                                format!("Unknown model ID: {value}"),
+                            ),
+                        );
+                    }
+                    let level = if id == "thinking_level" { value.as_str() } else { "medium" };
+                    responder.respond(SetSessionConfigOptionResponse::new(
+                        antigravity_family_options("gemini-3.1-pro", level),
+                    ))
+                },
+                on_receive_request!(),
+            )
+            .connect_with(agent_end, async |_cx: ConnectionTo<Client>| {
+                std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+            })
+            .await;
+    });
+
+    let state = Arc::new(RwLock::new(SessionState::new(
+        "conn-antigravity-no-models".to_string(),
+        agent_type,
+        None,
+        "win".to_string(),
+        None,
+    )));
+    let establishment_state = Arc::clone(&state);
+    let preferred: BTreeMap<String, String> = saved
+        .iter()
+        .map(|(id, value)| (id.to_string(), value.to_string()))
+        .collect();
+    let ended = Client
+        .builder()
+        .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
+            let initial: Vec<SessionConfigOption> = serde_json::from_value(serde_json::json!([{
+                "type": "select",
+                "id": "mode",
+                "name": "Session Mode",
+                "category": "mode",
+                "currentValue": "default",
+                "options": [{"value": "default", "name": "Default"}],
+            }]))
+            .expect("parses");
+            let response =
+                NewSessionResponse::new(SessionId::new("s1")).config_options(initial.clone());
+            let session = AgentSession::attach(&cx, response)?;
+            apply_and_emit_session_config_options(
+                &cx,
+                &session,
+                &establishment_state,
+                &EventEmitter::Noop,
+                agent_type,
+                None,
+                None,
+                None,
+                &preferred,
+                initial,
+            )
+            .await
+        })
+        .await;
+    agent.abort();
+
+    let received = received.lock().unwrap().clone();
+    let model = current_config_option_values(
+        state.read().await.config_options.as_deref().unwrap_or_default(),
+    )
+    .remove("model");
+    (received, ended.map_err(connection_failure), model)
+}
+
+/// #1629: agy could not fetch its model list as the session opened. The saved
+/// model is set again until agy has it, and the rest of the saved choices
+/// follow on that model.
+#[tokio::test]
+async fn antigravity_is_asked_again_for_a_model_it_does_not_have_yet() {
+    let saved = [("model", "gemini-3.1-pro"), ("thinking_level", "high")];
+    let (received, ended, model) =
+        establish_before_antigravity_has_its_models(AgentType::Antigravity, &saved, 3).await;
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!(
+        received,
+        [
+            "model:gemini-3.1-pro",
+            "model:gemini-3.1-pro",
+            "model:gemini-3.1-pro",
+            "thinking_level:high",
+        ]
+    );
+    assert_eq!(model.as_deref(), Some("gemini-3.1-pro"));
+}
+
+/// Still without any model, the connection ends saying so, before a message
+/// is sent that could only fail — also when no model was ever picked.
+#[tokio::test]
+async fn antigravity_without_any_model_ends_before_a_message_is_sent() {
+    for saved in [&[("model", "gemini-3.1-pro")][..], &[]] {
+        let (received, ended, model) = establish_before_antigravity_has_its_models(
+            AgentType::Antigravity,
+            saved,
+            usize::MAX,
+        )
+        .await;
+        let error = ended.expect_err("no turn can run");
+        assert_eq!(error.code(), Some("no_model_listed"));
+        assert!(error.to_string().contains("listed no models"), "{error}");
+        assert!(!error.to_string().contains("__codeg"), "{error}");
+        assert_eq!(received.is_empty(), saved.is_empty(), "{received:?}");
+        assert_eq!(model, None);
+    }
+}
+
 // ---- Antigravity: a transient failure is ridden out ---------------------
 
 /// A session id as `agy acp` names one: the trajectory's file name.

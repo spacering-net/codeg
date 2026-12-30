@@ -1867,6 +1867,39 @@ async fn session_started_signal_is_single_shot_safe_against_replay() {
     assert!(matches!(result, Ok(Ok(()))));
 }
 
+/// An agent that needs a model is checked for one once its session is open:
+/// a connect hears why it failed (#1629).
+#[tokio::test]
+async fn session_started_signal_waits_for_the_model_of_an_agent_that_needs_one() {
+    let opened = || {
+        let mut s = fresh_state();
+        s.agent_type = AgentType::Antigravity;
+        let rx = s.install_session_started_signal();
+        s.apply_event(&AcpEvent::SessionStarted {
+            session_id: "ext-1".into(),
+        });
+        assert!(s.session_started_tx.is_some(), "not checked yet");
+        (s, rx)
+    };
+    let (mut s, rx) = opened();
+    s.apply_event(&AcpEvent::SelectorsReady);
+    assert!(matches!(rx.await, Ok(())));
+
+    let (mut s, rx) = opened();
+    let told = Arc::clone(&s.start_failure);
+    s.apply_event(&AcpEvent::Error {
+        message: "Google Antigravity listed no models for this session.".into(),
+        agent_type: "Google Antigravity".into(),
+        code: Some("no_model_listed".into()),
+        details: None,
+        terminal: true,
+    });
+    drop(s);
+    assert!(rx.await.is_err());
+    let failure = told.lock().unwrap().take().expect("why it failed");
+    assert_eq!(failure.code.as_deref(), Some("no_model_listed"));
+}
+
 /// A launch that may use one provider only is checked against it once its
 /// session is open: a connect goes on after that, or hears why it failed.
 #[tokio::test]

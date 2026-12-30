@@ -2203,6 +2203,16 @@ impl PersonalAgentEngine {
                 }
                 drop(st);
             }
+            // Why the connection ends, told right before it does: the round's
+            // failure ([`Self::settle_lost_connection`]). That its agent
+            // exited says no more than that the connection was lost. Kept with
+            // the work and read by its assistant: no credential in it.
+            AcpEvent::Error { message, code, terminal: true, .. }
+                if code.as_deref() != Some("process_exited") =>
+            {
+                let why = crate::acp::stderr_tail::sanitize_diagnostic(message);
+                set_round_failure(&env.connection_id, Some(why));
+            }
             AcpEvent::PermissionRequest { .. }
             | AcpEvent::QuestionRequest { .. }
             | AcpEvent::PlanApprovalRequest { .. } => {
@@ -2541,7 +2551,8 @@ impl PersonalAgentEngine {
 
     /// A dispatched conversation's connection went away mid-turn. Only the
     /// round on this connection is settled: one the dispatch went on to
-    /// since (stopped and followed up on another connection) is left be.
+    /// since (stopped and followed up on another connection) is left be. It
+    /// failed in the words the connection ended with, when it said why.
     async fn settle_lost_connection(self: &std::sync::Arc<Self>, id: i32, conn_id: &str) {
         let registered = self.state.lock().await.dispatch_conns.remove(conn_id);
         let round = match registered {
@@ -2551,13 +2562,15 @@ impl PersonalAgentEngine {
         let Some(round_op) = self.round_op_of(id, conn_id, round).await else {
             return;
         };
+        let why = round_failure(conn_id);
+        let error = why.clone().unwrap_or_else(|| "the session's connection was lost".into());
         if let Ok(Some(updated)) = svc::update_dispatch(
             &self.db.conn,
             id,
             Some(&[DispatchState::Running, DispatchState::WaitingInput]),
             DispatchWrite {
                 state: Some(DispatchState::Failed),
-                error: Some(Some("the session's connection was lost".into())),
+                error: Some(Some(error)),
                 bump_turns: true,
                 expect_connection: Some(conn_id.to_string()),
                 expect_round_op_is: Some(round_op.clone()),
@@ -2566,8 +2579,12 @@ impl PersonalAgentEngine {
         )
         .await
         {
-            self.record_progress(&updated, None, Some("the connection was lost".into()), "lost")
-                .await;
+            // The page words "lost" itself; a told reason it shows as it came.
+            let (note, cause) = match why {
+                Some(why) => (why, "turn"),
+                None => ("the connection was lost".to_string(), "lost"),
+            };
+            self.record_progress(&updated, None, Some(note), cause).await;
         }
         let _ = svc::update_dispatch(
             &self.db.conn,
@@ -4582,7 +4599,7 @@ impl PersonalAgentEngine {
                 .map_err(|e| e.to_string())?;
                 no_real_agent_in_tests()?;
                 self.manager
-                    .spawn_agent(
+                    .spawn_agent_with_outcome(
                         crate::acp::ext_launch::LaunchPurpose::Session,
                         instance,
                         Some(folder.path.clone()),
@@ -4594,6 +4611,7 @@ impl PersonalAgentEngine {
                         work.agent_options.config_values.clone(),
                     )
                     .await
+                    .and_then(|spawned| spawned.opened())
                     .map_err(|e| e.to_string())?
             }
         };

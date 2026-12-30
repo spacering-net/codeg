@@ -1108,6 +1108,13 @@ async fn establish_antigravity_with_saved_mode(
                 {"value": "auto_edit", "name": "Auto Edit"},
                 {"value": "yolo", "name": "YOLO"},
             ],
+        }, {
+            "type": "select",
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "currentValue": "gemini-3.8-flash",
+            "options": [{"value": "gemini-3.8-flash", "name": "Gemini 3.8 Flash"}],
         }])
     }
     let answer: NewSessionResponse = serde_json::from_value(serde_json::json!({

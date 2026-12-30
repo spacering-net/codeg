@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::acp::dialect::dialect_for;
 use crate::acp::feedback::FeedbackStatus;
 use crate::acp::pending_permission::PendingPermissionState;
 use crate::acp::plan_approval::PendingPlanApprovalState;
@@ -210,10 +211,14 @@ impl SessionState {
                 // until the `SelectorsReady` that follows it.
                 self.selectors_settling = true;
                 // One that may use a single provider only is still checked
-                // against it (`AcpDialect::source_refusal`): whoever waits
-                // hears of a refusal instead of being handed a connection
-                // that is about to end.
-                if self.opencode_limit.is_none() && self.launch_provider.is_none() {
+                // against it (`AcpDialect::source_refusal`), and one of an
+                // agent that needs a model for having one
+                // (`AcpDialect::needs_a_model`): whoever waits hears of a
+                // refusal instead of being handed a connection that is about
+                // to end.
+                let needs_a_model = dialect_for(self.agent_type).needs_a_model(self.agent_type);
+                if self.opencode_limit.is_none() && self.launch_provider.is_none() && !needs_a_model
+                {
                     self.tell_session_started();
                 }
             }

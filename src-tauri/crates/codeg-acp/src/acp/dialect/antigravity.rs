@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use super::selectors::{model_selector, MODEL_OPTION_ID};
 use super::{
     AcpDialect, BoxFuture, ClientCapabilityExtras, CodegToolSpelling, DialectState, HandshakeAuth,
     HandshakeFlag, InitInfo, Launch, LaunchChannel, SelectorFlag, SharedState, Spawn, ToolEdit,
@@ -21,7 +22,7 @@ use super::{
 };
 use crate::acp::question::ElicitationPeer;
 use crate::acp::session_state::SessionState;
-use crate::acp::types::AcpEvent;
+use crate::acp::types::{AcpEvent, SessionConfigOptionInfo};
 use crate::models::agent::AgentType;
 
 pub mod launch;
@@ -167,6 +168,30 @@ impl AcpDialect for Antigravity {
             HandshakeFlag::ReadsOwnMcpConfig => !agent.is_custom(),
             _ => false,
         }
+    }
+
+    /// agy opens a session without any model when its request for the list
+    /// fails (`fetchAvailableModels`, a Google sign-in), and refuses the saved
+    /// one with "Unknown model ID". Being set a model makes it ask again, so
+    /// the saved one is set until agy has it (1.6.5). A turn doesn't, and
+    /// fails with "plan model not specified" also once the list is back: a
+    /// model has to have been set.
+    fn models_to_ask_for(
+        &self,
+        _state: &SessionState,
+        saved: &BTreeMap<String, String>,
+        options: &[SessionConfigOptionInfo],
+    ) -> Vec<String> {
+        if model_selector(options).is_some() {
+            return Vec::new();
+        }
+        saved.get(MODEL_OPTION_ID).cloned().into_iter().collect()
+    }
+
+    /// See `models_to_ask_for`. A custom agent may run a server that offers no
+    /// choice of model at all.
+    fn needs_a_model(&self, agent: AgentType) -> bool {
+        !agent.is_custom()
     }
 
     fn selector_flag(&self, flag: SelectorFlag) -> bool {

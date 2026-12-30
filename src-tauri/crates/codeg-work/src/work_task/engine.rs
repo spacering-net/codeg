@@ -1876,7 +1876,7 @@ impl TaskEngine {
 
                 match self
                     .manager
-                    .spawn_agent(
+                    .spawn_agent_with_outcome(
                         crate::acp::ext_launch::LaunchPurpose::Session,
                         instance.clone(),
                         Some(wt.path.clone()),
@@ -1889,7 +1889,8 @@ impl TaskEngine {
                     )
                     .await
                 {
-                    Ok(id) => id,
+                    // One that ended as its session opened says why.
+                    Ok(spawned) => spawned.opened().map_err(|e| e.to_string())?,
                     Err(e) if resumed => {
                         // Resume failed (e.g. the agent lost the session) → fall back
                         // to a fresh session in the same worktree, recorded on the

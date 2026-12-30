@@ -3476,7 +3476,8 @@
           "turnFailedEmpty": "{agent} encerrou o turno sem produzir nenhuma resposta.",
           "turnFailedEmptyProtocol": "{agent} produziu uma saída que o codeg não conseguiu analisar — a versão do agente pode não corresponder ao protocolo.",
           "turnFailedEmptyMetadata": "{agent} enviou apenas atualizações de status neste turno (plano / modo / uso) e nenhuma resposta.",
-          "sourceNotInEffect": "O {agent} não está usando a conexão desta conversa, então nada foi enviado."
+          "sourceNotInEffect": "O {agent} não está usando a conexão desta conversa, então nada foi enviado.",
+          "noModelListed": "O {agent} não conseguiu carregar a lista de modelos, por isso nada foi enviado. Verifica a tua rede e tenta de novo daqui a pouco."
         },
         "cursorTrust": {
           "trusted": "O {agent} já confia em {path}",

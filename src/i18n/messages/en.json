@@ -3476,7 +3476,8 @@
           "turnFailedEmpty": "{agent} ended the turn without producing any response.",
           "turnFailedEmptyProtocol": "{agent} produced output that codeg could not parse — the agent version may not match the protocol.",
           "turnFailedEmptyMetadata": "{agent} sent only status updates this turn (plan / mode / usage) and no reply.",
-          "sourceNotInEffect": "{agent} isn't running on the connection this conversation uses, so nothing was sent."
+          "sourceNotInEffect": "{agent} isn't running on the connection this conversation uses, so nothing was sent.",
+          "noModelListed": "{agent} couldn't load its list of models, so nothing was sent. Check your network and try again in a moment."
         },
         "cursorTrust": {
           "trusted": "{agent} now trusts {path}",

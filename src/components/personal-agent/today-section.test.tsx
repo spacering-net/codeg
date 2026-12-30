@@ -45,6 +45,7 @@ const api = vi.hoisted(() => ({
   personalAgentToday: vi.fn(),
   personalAgentCancelTurn: vi.fn(async () => true),
   personalAgentWorkRetry: vi.fn(async () => ({})),
+  personalAgentActivityDismiss: vi.fn(async () => {}),
   personalAgentDispatchHand: vi.fn(async () => undefined),
   personalAgentPrMerge: vi.fn(async () => ({ outcome: "merging" })),
   personalAgentMessageNudge: vi.fn(async () => true),
@@ -2388,6 +2389,43 @@ describe("the five groups (5.1)", () => {
     unmount()
     draw(activityOf(today(), { watching: [watched()] }))
     check()
+  })
+
+  it("lets failed work handed to its assistant be ignored where it waits (#1629)", async () => {
+    const failed = (key: string, dismiss?: string) =>
+      thing(
+        row({
+          key,
+          kind: "failed",
+          bot_id: 2,
+          title: key,
+          dispatch_id: 9,
+          reason: "failed",
+        }),
+        { why: { kind: "looking", bot: 2 }, dismiss }
+      )
+    draw(
+      inGroups({
+        watch: [failed("failed:9", "failed:9@1#looking:2"), failed("failed:8")],
+      })
+    )
+    fireEvent.click(screen.getByText("Watching"))
+    const el = (key: string) =>
+      document.querySelector(`[data-pa-activity-row="${key}"]`)
+    expect(
+      menuOf(el("failed:8")).querySelector("[data-pa-row-dismiss]")
+    ).toBeNull()
+    fireEvent.click(
+      menuOf(el("failed:9")).querySelector(
+        "[data-pa-row-dismiss]"
+      ) as HTMLElement
+    )
+    expect(api.personalAgentActivityDismiss).toHaveBeenCalledWith(
+      "failed:9@1#looking:2",
+      { dispatchId: 9, watchId: null, at: null }
+    )
+    await waitFor(() => expect(el("failed:9")).toBeNull())
+    expect(el("failed:8")).toBeTruthy()
   })
 
   it("has a watched pull request's page once, in its More, its merge on its row", () => {

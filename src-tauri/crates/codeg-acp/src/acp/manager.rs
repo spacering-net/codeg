@@ -1136,6 +1136,19 @@ pub struct SpawnOutcome {
     pub failure: Option<crate::acp::session_state::SessionLastError>,
 }
 
+impl SpawnOutcome {
+    /// The connection, or why it ended before its session opened.
+    pub fn opened(self) -> Result<String, AcpError> {
+        match self.failure {
+            Some(failure) => Err(AcpError::SessionNotOpened {
+                message: crate::acp::stderr_tail::sanitize_diagnostic(&failure.message),
+                code: failure.code,
+            }),
+            None => Ok(self.connection_id),
+        }
+    }
+}
+
 impl Default for ConnectionManager {
     fn default() -> Self {
         Self::new()
@@ -9940,6 +9953,27 @@ mod tests {
             mgr.live_or_draining_agent_names().await,
             vec!["Codex CLI".to_string()]
         );
+    }
+
+    /// A connect that waited for its session to open hears why it did not,
+    /// a credential in it masked.
+    #[test]
+    fn a_spawn_whose_session_did_not_open_says_why() {
+        let spawned = |failure| SpawnOutcome {
+            connection_id: "c1".to_string(),
+            reused: false,
+            failure,
+        };
+        assert_eq!(spawned(None).opened().expect("opened"), "c1");
+        let error = spawned(Some(crate::acp::session_state::SessionLastError {
+            message: "listed no models".to_string(),
+            code: Some("no_model_listed".to_string()),
+            details: None,
+        }))
+        .opened()
+        .expect_err("it ended first");
+        assert_eq!(error.told_code(), Some("no_model_listed"));
+        assert_eq!(error.to_string(), "listed no models");
     }
 
     /// The Antigravity sign-out ends that agent's connections and nobody

@@ -845,6 +845,12 @@ pub trait AcpDialect: Send + Sync {
         Vec::new()
     }
 
+    /// Whether no turn can run on a session of `agent` that lists no model, so
+    /// that one still without any (after `models_to_ask_for`) is closed.
+    fn needs_a_model(&self, agent: AgentType) -> bool {
+        false
+    }
+
     /// Why a session doesn't run on what its launch says it does, as a message
     /// for the user: `opened` is what it settled on, or why it didn't open.
     /// `Some`: no message is sent on it.
@@ -1682,6 +1688,8 @@ mod tests {
             initial_config_options: &[],
         };
         assert!(d.preferences(&state, &prefs, &[]).is_none());
+        assert!(d.models_to_ask_for(&state, &prefs, &[]).is_empty());
+        assert!(!d.needs_a_model(launch.agent));
         assert!(d.source_refusal(&state, Ok(&[])).is_none());
         let refused = agent_client_protocol::Error::internal_error();
         assert!(d.source_refusal(&state, Err(&refused)).is_none());

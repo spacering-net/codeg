@@ -3476,7 +3476,8 @@
           "turnFailedEmpty": "{agent} 此輪沒有產生任何回覆就結束了。",
           "turnFailedEmptyProtocol": "{agent} 此輪的輸出 codeg 無法解析，可能是代理版本與協定不相符。",
           "turnFailedEmptyMetadata": "{agent} 此輪只收到狀態更新（計畫 / 模式 / 用量），沒有收到任何回覆。",
-          "sourceNotInEffect": "{agent} 實際使用的不是這個對話的接入方式，因此沒有傳送任何訊息。"
+          "sourceNotInEffect": "{agent} 實際使用的不是這個對話的接入方式，因此沒有傳送任何訊息。",
+          "noModelListed": "{agent} 沒能取得模型清單，因此沒有傳送任何訊息。請檢查網路，稍後再試。"
         },
         "cursorTrust": {
           "trusted": "{agent} 已信任 {path}",
