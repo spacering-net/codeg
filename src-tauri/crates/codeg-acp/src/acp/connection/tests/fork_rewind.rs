@@ -1,6 +1,7 @@
 //! Tests of the `fork_rewind` area.
 
 use super::*;
+use crate::parsers::COMPACTION_SUMMARY_META_KEY;
 
 /// A load's replayed compaction is history the shown transcript already
 /// holds; only a custom agent's hydration, which has no other copy, keeps
@@ -36,6 +37,29 @@ fn a_replayed_compaction_is_forwarded_only_while_hydrating() {
             ReplayedCompaction::NotCompaction
         ));
     }
+}
+
+/// What a custom agent's transcript takes of a compaction: ACP's own two
+/// updates, as they came, and nothing else.
+#[test]
+fn a_compaction_update_goes_into_the_transcript_as_it_came() {
+    let update = |kind: &str| {
+        serde_json::json!({
+            "sessionUpdate": kind,
+            "compactionId": "cmp_1",
+            "status": "completed",
+            "content": {"type": "text", "text": "kept"},
+        })
+    };
+    for kind in ["compaction_update", "compaction_summary_chunk"] {
+        let frame = compaction_frame(&async_task_notif(update(kind))).expect(kind);
+        assert_eq!(frame.session_id.0.as_ref(), "s");
+        assert!(
+            crate::parsers::acp_native::is_recorded_update(&frame.update),
+            "{kind}"
+        );
+    }
+    assert!(compaction_frame(&async_task_notif(update("agent_message_chunk"))).is_none());
 }
 
 /// A load's replay is read the way the live loops read a frame: the dialect's

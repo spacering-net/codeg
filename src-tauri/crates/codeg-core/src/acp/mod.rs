@@ -2,6 +2,7 @@
 
 pub mod agent_family;
 pub mod binary_lookup;
+pub mod client_capability;
 pub mod codex_model_catalog;
 pub mod custom_registry;
 pub mod delegation;

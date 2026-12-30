@@ -4,6 +4,8 @@
 //! launch registry (`crate::acp::custom_registry`) is rebuilt from them by
 //! [`hydrate_registry`] at startup and after every mutation.
 
+use std::collections::BTreeMap;
+
 use chrono::Utc;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, NotSet,
@@ -42,7 +44,23 @@ pub fn def_from_model(model: &custom_agent::Model) -> Option<CustomAgentDef> {
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         supports_mcp: model.supports_mcp,
+        client_capabilities: client_capabilities_from_json(model.client_capabilities.as_deref()),
     })
+}
+
+/// The stored form of [`CustomAgentDef::client_capabilities`].
+pub fn client_capabilities_json(declared: &BTreeMap<String, bool>) -> Option<String> {
+    if declared.is_empty() {
+        return None;
+    }
+    serde_json::to_string(declared).ok()
+}
+
+/// Read a stored `client_capabilities` column. An unreadable one leaves the
+/// capabilities to codeg: it is no reason to lose the agent.
+pub fn client_capabilities_from_json(json: Option<&str>) -> BTreeMap<String, bool> {
+    json.and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default()
 }
 
 pub async fn list(conn: &DatabaseConnection) -> Result<Vec<custom_agent::Model>, DbError> {
@@ -120,6 +138,7 @@ pub async fn upsert(conn: &DatabaseConnection, def: &CustomAgentDef) -> Result<(
             active.source = Set(def.source.as_str().to_string());
             active.version_probe = Set(def.version_probe.clone());
             active.supports_mcp = Set(def.supports_mcp);
+            active.client_capabilities = Set(client_capabilities_json(&def.client_capabilities));
             active.updated_at = Set(now);
             active.update(conn).await?;
         }
@@ -138,6 +157,7 @@ pub async fn upsert(conn: &DatabaseConnection, def: &CustomAgentDef) -> Result<(
                 source: Set(def.source.as_str().to_string()),
                 version_probe: Set(def.version_probe.clone()),
                 supports_mcp: Set(def.supports_mcp),
+                client_capabilities: Set(client_capabilities_json(&def.client_capabilities)),
                 created_at: Set(now),
                 updated_at: Set(now),
             }
@@ -199,6 +219,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         }
     }
 
@@ -298,6 +319,7 @@ mod tests {
             source: Set("registry".into()),
             version_probe: Set(None),
             supports_mcp: Set(true),
+            client_capabilities: Set(None),
             created_at: Set(Utc::now()),
             updated_at: Set(Utc::now()),
         };
@@ -394,6 +416,7 @@ mod zcode_legacy_registration_tests {
                 source: Set("manual".into()),
                 version_probe: Set(None),
                 supports_mcp: Set(true),
+                client_capabilities: Set(None),
                 created_at: Set(Utc::now()),
                 updated_at: Set(Utc::now()),
             }

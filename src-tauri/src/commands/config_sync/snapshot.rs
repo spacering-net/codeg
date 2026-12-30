@@ -27,7 +27,8 @@ use sha2::{Digest, Sha256};
 
 use super::domains::{
     agents_of_settings, count_entries, data_dir, drop_lists_elsewhere, CONFIG_DOMAINS,
-    DOMAIN_AGENT_SETTINGS, DOMAIN_ASSISTANTS, DOMAIN_MODEL_PROVIDERS, OLD_PROVIDER_REFS,
+    DOMAIN_AGENT_SETTINGS, DOMAIN_ASSISTANTS, DOMAIN_CUSTOM_AGENTS, DOMAIN_MODEL_PROVIDERS,
+    OLD_PROVIDER_REFS,
 };
 use crate::acp::codex_catalog_refresh::{self, Kick};
 use crate::app_error::{
@@ -35,7 +36,8 @@ use crate::app_error::{
     CONFIG_SYNC_I18N_KEY_INVALID_SNAPSHOT, CONFIG_SYNC_I18N_KEY_NEWER_SCHEMA,
     CONFIG_SYNC_I18N_KEY_NO_ROLLBACK,
 };
-use crate::db::service::agent_instance_service;
+use crate::commands::acp::emit_acp_agents_updated;
+use crate::db::service::{agent_instance_service, custom_agent_service};
 use crate::models::AgentType;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
@@ -243,6 +245,10 @@ pub async fn apply_snapshot_core(
         AppCommandError::database_error("Commit config apply").with_detail(e.to_string())
     })?;
     let wrote = |domain: &str| report.domains.get(domain).is_some_and(|&n| n > 0);
+    // Before the two below, whose rows can name one.
+    if wrote(DOMAIN_CUSTOM_AGENTS) {
+        custom_agents_imported(conn, emitter).await;
+    }
     if wrote(DOMAIN_MODEL_PROVIDERS) || wrote(DOMAIN_AGENT_SETTINGS) {
         sources_imported(conn, emitter).await;
     }
@@ -253,6 +259,16 @@ pub async fn apply_snapshot_core(
     // to restyle itself with values that never landed.
     report.appearance = super::appearance::appearance_to_adopt(snapshot);
     Ok(report)
+}
+
+/// After custom agents landed: they launch as the package has them from the next
+/// connection on, without a restart, as after a save in the settings.
+async fn custom_agents_imported(conn: &DatabaseConnection, emitter: &EventEmitter) {
+    if let Err(e) = custom_agent_service::hydrate_registry(conn).await {
+        tracing::warn!("[CONFIG-SYNC] imported custom agents not published: {e}");
+        return;
+    }
+    emit_acp_agents_updated(emitter, "custom_agent_saved", None);
 }
 
 /// After providers or agents landed: every list of sources is read again, and
@@ -593,6 +609,7 @@ pub fn read_rollback(path: &Path) -> Result<ConfigSnapshot, AppCommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::custom_registry;
     use crate::commands::model_provider::format_in_use;
     use crate::db::entities::{
         agent_instance, agent_setting, custom_agent, model_provider, quick_message,
@@ -1817,7 +1834,10 @@ mod tests {
 
     /// `skills_dir` is an absolute path on the machine that owns it.
     #[tokio::test]
+    // The import publishes the agents: a test-only mutex, on this test's thread.
+    #[allow(clippy::await_holding_lock)]
     async fn custom_agent_skills_dir_stays_local() {
+        let _guard = custom_registry::hydrate_test_guard();
         let target = fresh_in_memory_db().await;
         let now = Utc::now();
         custom_agent::ActiveModel {
@@ -1834,6 +1854,7 @@ mod tests {
             source: Set("user".to_string()),
             version_probe: Set(None),
             supports_mcp: Set(false),
+            client_capabilities: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
         }
@@ -1849,8 +1870,8 @@ mod tests {
                     "registryId": "acme",
                     "name": "Acme Renamed",
                     "version": "2.0.0",
-                    "distributionKind": "npm",
-                    "specJson": "{}",
+                    "distributionKind": "npx",
+                    "specJson": r#"{"npx":{"package":"acme@2.0.0"}}"#,
                     "skillsDir": "/somewhere/else"
                 }]),
             )]),
@@ -1866,6 +1887,9 @@ mod tests {
             .remove(0);
         assert_eq!(row.name, "Acme Renamed");
         assert_eq!(row.skills_dir, Some("D:/local/skills".to_string()));
+        // Launchable as imported, without a restart.
+        assert!(custom_registry::is_registered("acme"));
+        custom_registry::hydrate(&[]);
     }
 
     #[test]

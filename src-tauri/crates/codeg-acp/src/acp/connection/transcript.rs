@@ -236,6 +236,23 @@ pub(super) fn record_transcript_update(agent_type: AgentType, session_id: &str, 
     drop(queue_transcript_update(agent_type, session_id, update));
 }
 
+/// The ACP compaction update `dispatch` carries, for the transcript. The loops
+/// claim it for the compaction card ([`session_compaction_event`]) before the
+/// typed handler that records everything else.
+pub(super) fn compaction_frame(dispatch: &Dispatch) -> Option<SessionNotification> {
+    let Dispatch::Notification(msg) = dispatch else {
+        return None;
+    };
+    if msg.method() != "session/update" {
+        return None;
+    }
+    let kind = msg.params.pointer("/update/sessionUpdate")?.as_str()?;
+    if !matches!(kind, "compaction_update" | "compaction_summary_chunk") {
+        return None;
+    }
+    serde_json::from_value(msg.params.clone()).ok()
+}
+
 /// How long one hydrated line may take to land before hydration gives up on
 /// recording. Only a wedged filesystem can reach it (a line costs tens of
 /// microseconds), so it is not a throughput bound — it is the difference

@@ -1,6 +1,8 @@
 //! Handshake: `initialize`, client capabilities, `authenticate`, initialize-time identity gates.
 
 use super::*;
+use crate::acp::client_capability::ClientCapability;
+use crate::acp::client_claims::claimed;
 
 /// Sentinel string embedded in a `agent_client_protocol::Error` when the Initialize
 /// handshake times out. Converted back to `AcpError::InitializeTimeout`
@@ -84,6 +86,9 @@ pub(super) fn build_initialize_request(
 ///   `handle_elicitation_request`). Without it OpenCode tells the model the
 ///   question could not be shown, and MiniMax dismisses every `ask_user`
 ///   questionnaire unseen. URL elicitation is deliberately NOT advertised.
+/// - A custom agent's own settings (`CustomAgentDef::client_capabilities`) go
+///   before its dialect: codeg only knows the CLIs it has met
+///   (`crate::acp::client_claims`).
 /// - Cursor (the built-in and custom agents wrapping the same binary):
 ///   `_meta["parameterizedModelPicker"] = true`, from its dialect
 ///   (`crate::acp::dialect::cursor`).
@@ -109,11 +114,13 @@ pub(super) fn build_client_capabilities(
     // (`dialect::qoder`).
     // OpenCode 2 asks its native `question` tool's questions only as a form,
     // so its dialect sets the bit (`dialect::opencode`), as MiniMax Code's
-    // does for its `ask_user` questionnaires (`dialect::minimax`) and
-    // Antigravity's for its `ask_question` cards (`dialect::antigravity`).
+    // does for its `ask_user` questionnaires (`dialect::minimax`),
+    // Antigravity's for its `ask_question` cards (`dialect::antigravity`) and
+    // Factory Droid's for its `AskUser` tool (`dialect::droid`).
     // Agents without the bit fall back to their own `request_permission`
-    // button path.
-    if extras.elicitation_form {
+    // button path, or cancel their own question. A custom agent codeg does not
+    // know is the user's to declare.
+    if claimed(agent_type, ClientCapability::FormQuestions) {
         client_capabilities = client_capabilities
             .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
     }
@@ -137,26 +144,31 @@ pub(super) fn build_client_capabilities(
     //
     // `notices` goes to every agent on the wire, with the members the typed
     // request has no field for: see `initialize_params`.
-    if extras.session_notices || extras.session_compaction {
+    let notices = extras.session_notices && claimed(agent_type, ClientCapability::Notices);
+    let compaction = claimed(agent_type, ClientCapability::Compaction);
+    // Off unless a custom agent's settings turn it on: without it an agent
+    // offers a toggle as an on/off select, or not at all.
+    let boolean_options = claimed(agent_type, ClientCapability::BooleanOptions);
+    if notices || compaction || boolean_options {
         let mut session = ClientSessionCapabilities::new();
-        if extras.session_notices {
+        if notices {
             session = session.notices(NoticeCapabilities::new());
         }
-        if extras.session_compaction {
+        if compaction {
             session = session.compaction(CompactionCapabilities::new());
+        }
+        if boolean_options {
+            session = session.config_options(
+                SessionConfigOptionsCapabilities::new()
+                    .boolean(BooleanConfigOptionCapabilities::new()),
+            );
         }
         client_capabilities = client_capabilities.session(session);
     }
-    // Two more client capabilities are deliberately NOT advertised, because each
-    // would change a surface codeg reads today with nothing ready to take it
-    // over:
-    // * `session.configOptions.boolean`: the composer renders boolean toggles
-    //   (cline sends them unasked), but other selector surfaces only read
-    //   selects, and a saved `"on"` preference would reach
-    //   `encode_config_option_value` as `"on" == "true"`, i.e. `false`.
-    // * `plan` (`unstable_plan_operations`, not enabled in Cargo.toml either):
-    //   without the feature `plan_update` does not even deserialize, so a plan
-    //   sent that way would vanish.
+    // `plan` (`unstable_plan_operations`, not enabled in Cargo.toml either) is
+    // deliberately NOT advertised, nor offered in a custom agent's settings:
+    // without the feature `plan_update` does not even deserialize, so a plan
+    // sent that way would vanish.
     client_capabilities
 }
 

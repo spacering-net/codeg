@@ -2926,6 +2926,7 @@ fn custom_binary_agent_def(registry_id: &str, name: &str, cmd_name: &str) -> cra
         source: Default::default(),
         version_probe: None,
         supports_mcp: true,
+        client_capabilities: Default::default(),
     }
 }
 

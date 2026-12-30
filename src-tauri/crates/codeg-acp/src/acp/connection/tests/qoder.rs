@@ -660,6 +660,7 @@ fn a_custom_qodercli_agent_gets_the_qoder_quirks() {
         source: Default::default(),
         version_probe: None,
         supports_mcp: true,
+        client_capabilities: Default::default(),
     };
     assert!(hydrate(&[def]).is_empty());
     let agent = AgentType::Custom("my-qoder");

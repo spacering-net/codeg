@@ -85,6 +85,7 @@ mod m20261229_000002_turn_failed;
 mod m20261229_000003_sent_prompt;
 mod m20261230_000001_conversation_search;
 mod m20261230_000002_left_route;
+mod m20261230_000003_custom_agent_client_capabilities;
 
 /// What some migrations froze of the app's code as it was when they were
 /// written, so what they convert never changes with it. Public so the root
@@ -186,6 +187,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261229_000003_sent_prompt::Migration),
             Box::new(m20261230_000001_conversation_search::Migration),
             Box::new(m20261230_000002_left_route::Migration),
+            Box::new(m20261230_000003_custom_agent_client_capabilities::Migration),
         ]
     }
 }
@@ -312,6 +314,7 @@ mod tests {
             "m20261229_000003_sent_prompt",
             "m20261230_000001_conversation_search",
             "m20261230_000002_left_route",
+            "m20261230_000003_custom_agent_client_capabilities",
         ];
         assert_eq!(names, released);
     }

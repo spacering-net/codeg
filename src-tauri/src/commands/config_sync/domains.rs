@@ -64,7 +64,7 @@ use crate::db::service::agent_setting_service::ProviderBindingColumns;
 use crate::db::service::model_provider_service::{self, key_for, key_of, ProviderFields};
 use crate::db::service::personal_agent_service as pa_service;
 use crate::db::service::work_task_service::agent_pick_kind;
-use crate::db::service::{app_metadata_service, assistant_service};
+use crate::db::service::{app_metadata_service, assistant_service, custom_agent_service};
 use crate::models::model_provider::{
     legacy, parse_endpoints, parse_models, ProviderEndpoint, ProviderModelEntry, ProviderProtocol,
 };
@@ -1220,6 +1220,9 @@ pub struct CustomAgentDto {
     pub version_probe: Option<String>,
     #[serde(default)]
     pub supports_mcp: bool,
+    /// Absent from a snapshot of a build that had no such choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_capabilities: Option<BTreeMap<String, bool>>,
 }
 
 fn collect_custom_agents(
@@ -1245,6 +1248,11 @@ fn collect_custom_agents(
                     source: m.source,
                     version_probe: m.version_probe,
                     supports_mcp: m.supports_mcp,
+                    client_capabilities: Some(
+                        custom_agent_service::client_capabilities_from_json(
+                            m.client_capabilities.as_deref(),
+                        ),
+                    ),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -1307,6 +1315,11 @@ fn apply_custom_agents<'a>(
                     active.source = Set(dto.source);
                     active.version_probe = Set(dto.version_probe);
                     active.supports_mcp = Set(dto.supports_mcp);
+                    // What the snapshot has no field for stays.
+                    if let Some(declared) = &dto.client_capabilities {
+                        active.client_capabilities =
+                            Set(custom_agent_service::client_capabilities_json(declared));
+                    }
                     // `skills_dir` is an absolute path on the machine that
                     // owns it; whatever this machine has stays.
                     active.updated_at = Set(now);
@@ -1327,6 +1340,10 @@ fn apply_custom_agents<'a>(
                         source: Set(dto.source),
                         version_probe: Set(dto.version_probe),
                         supports_mcp: Set(dto.supports_mcp),
+                        client_capabilities: Set(dto
+                            .client_capabilities
+                            .as_ref()
+                            .and_then(custom_agent_service::client_capabilities_json)),
                         created_at: Set(now),
                         updated_at: Set(now),
                     }
@@ -2698,6 +2715,37 @@ mod tests {
         );
     }
 
+    /// The client capabilities chosen here follow the snapshot, all automatic
+    /// included, and outlive one from a build that had no such choice.
+    #[tokio::test]
+    async fn config_sync_takes_client_capabilities_only_from_a_snapshot_that_has_them() {
+        use sea_orm::TransactionTrait;
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let without = custom_agent_json("acme", "Acme");
+        let with = |declared: Value| {
+            let mut row = custom_agent_json("acme", "Acme");
+            row["clientCapabilities"] = declared;
+            row
+        };
+        let chosen = serde_json::json!({ "elicitation.form": true, "session.notices": false });
+        let automatic = serde_json::json!({});
+        for (row, kept) in [
+            (without.clone(), &automatic),
+            (with(chosen.clone()), &chosen),
+            (without, &chosen),
+            (with(automatic.clone()), &automatic),
+        ] {
+            let tx = db.conn.begin().await.expect("begin");
+            apply_custom_agents(&tx, &serde_json::json!([row]))
+                .await
+                .expect("apply");
+            tx.commit().await.expect("commit");
+            let collected = collect_custom_agents(&db.conn).await.expect("collect");
+            assert_eq!(&collected[0]["clientCapabilities"], kept);
+        }
+    }
+
     /// A row already stored under the reserved format (an import made before
     /// the check existed) is an invalid row: a snapshot naming it neither
     /// updates it nor counts it.
@@ -2721,6 +2769,7 @@ mod tests {
             source: Set("manual".to_string()),
             version_probe: Set(None),
             supports_mcp: Set(false),
+            client_capabilities: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
         }

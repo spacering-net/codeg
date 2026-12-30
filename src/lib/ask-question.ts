@@ -272,6 +272,59 @@ function parseAnchoredReport(
   })
 }
 
+/** What Factory Droid calls a question its user (or a client that can't show
+ *  one) did not answer. */
+const DROID_CANCELLED_RE = /^(?:Error: )?Tool execution cancelled by user\.?$/
+/** What Droid adds after the answers when it has asked more in the meantime. */
+const DROID_QUEUED_TAIL = "\n\nPending queued questions:"
+
+/** The text of a `{ "text": "…" }` tool result, Droid's wrapper on the live
+ *  wire (its reloaded transcript may hold the bare text). */
+function unwrapTextResult(output: string): string {
+  try {
+    const text = asRecord(JSON.parse(output))?.text
+    if (typeof text === "string") return text
+  } catch {
+    // Not JSON: the text itself.
+  }
+  return output
+}
+
+/**
+ * Factory Droid's `AskUser` result, read by the asked questions' own text: for
+ * every question, `N. [question] <question>` and `[answer] <answer>` on the
+ * next line, a blank line between two of them. A multi-select's answers are
+ * joined with ", " (`droid` 1.17.0). Returns `null` for anything else.
+ */
+function parseDroidReport(
+  text: string,
+  questions: readonly AskQuestion[]
+): AskQuestionAnswer[] | null {
+  const found: { question: AskQuestion; start: number; valueStart: number }[] =
+    []
+  let cursor = 0
+  for (const [i, question] of questions.entries()) {
+    // Droid trims the question.
+    const asked = `${i + 1}. [question] ${question.question.trim()}\n[answer] `
+    const entry = i === 0 ? asked : `\n\n${asked}`
+    const start = text.indexOf(entry, cursor)
+    if (start < 0 || (i === 0 && start !== 0)) return null
+    cursor = start + entry.length
+    found.push({ question, start, valueStart: cursor })
+  }
+  if (found.length === 0) return null
+  const tail = text.indexOf(DROID_QUEUED_TAIL, cursor)
+  const end = tail < 0 ? text.length : tail
+  return found.map(({ question, valueStart }, i) => {
+    const value = text.slice(valueStart, found[i + 1]?.start ?? end).trim()
+    return {
+      header: question.header,
+      question: question.question,
+      selected: value ? splitJoinedPicks(value, question) : [],
+    }
+  })
+}
+
 /** codex's prefix for the free-form part of a `request_user_input` answer. */
 const CODEX_NOTE_PREFIX = "user_note: "
 /** The option codex adds to an `isOther` question for "my own answer". */
@@ -653,6 +706,11 @@ export function parseAskQuestionOutcome(
 
   const fromJson = parseOutcomeJson(body)
   if (fromJson) return fromJson
+
+  const droidText = unwrapTextResult(body).trim()
+  if (DROID_CANCELLED_RE.test(droidText)) return { declined: true, answers: [] }
+  const fromDroid = questions && parseDroidReport(droidText, questions)
+  if (fromDroid) return { declined: false, answers: fromDroid }
 
   // qodercli / claude-code's native AskUserQuestion sentences (see
   // `parseAnsweredSentence`) — before the line-based fallback, whose

@@ -1131,6 +1131,65 @@ describe("parseAskQuestionOutcome", () => {
   })
 })
 
+describe("Factory Droid AskUser results", () => {
+  const questions = parseAskQuestionInput(
+    JSON.stringify({
+      questions: [
+        {
+          question: " Which plan should new users start on? ",
+          header: "Plan",
+          options: [
+            { label: "Free trial", description: "14 days." },
+            { label: "Paid plan", description: "Billed at once." },
+          ],
+          multiSelect: false,
+        },
+        {
+          question: "Which features do you want to enable?",
+          header: "Features",
+          options: [
+            { label: "Auth, sessions", description: "" },
+            { label: "Login page", description: "" },
+          ],
+          multiSelect: true,
+        },
+      ],
+    })
+  )
+  const text =
+    "1. [question] Which plan should new users start on?\n" +
+    "[answer] Something\n2. [question] else\n\n" +
+    "2. [question] Which features do you want to enable?\n" +
+    "[answer] Auth, sessions, dark mode"
+
+  it.each([
+    ["live, wrapped as { text }", JSON.stringify({ text })],
+    ["reloaded, as bare text", text],
+    [
+      "with more questions queued behind it",
+      `${text}\n\nPending queued questions:\n- Another one?`,
+    ],
+  ])("reads every answer (%s)", (_, output) => {
+    const outcome = parseAskQuestionOutcome(output, questions)
+    expect(outcome?.declined).toBe(false)
+    expect(outcome?.answers.map((a) => a.selected)).toEqual([
+      ["Something\n2. [question] else"],
+      ["Auth, sessions", "dark mode"],
+    ])
+    expect(outcome?.answers[0].question).toBe(questions[0].question)
+  })
+
+  it("reads a cancelled question as declined", () => {
+    const cancelled = "Error: Tool execution cancelled by user"
+    for (const output of [JSON.stringify({ text: cancelled }), cancelled]) {
+      expect(parseAskQuestionOutcome(output, questions)).toEqual({
+        declined: true,
+        answers: [],
+      })
+    }
+  })
+})
+
 describe("matchSelections", () => {
   it("partitions picks into chosen options and free-text Other answers", () => {
     expect(

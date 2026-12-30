@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 use codeg_acp::sources::mask::{mask_env, unmask_env};
 use serde::{Deserialize, Serialize};
 
+use crate::acp::client_capability::ClientCapability;
+use crate::acp::client_claims::claimed_by_default;
 use crate::acp::custom_registry::{
     derive_command_name, CustomAgentDef, CustomAgentSpec, CustomDistributionKind,
 };
@@ -55,6 +57,12 @@ pub struct CustomAgentInfo {
     /// Mirrors [`CustomAgentDef::supports_mcp`] — backs the settings toggle
     /// that decides whether codeg-mcp rides along on `session/new`.
     pub supports_mcp: bool,
+    /// Mirrors [`CustomAgentDef::client_capabilities`]: the ones the user
+    /// turned on or off.
+    pub client_capabilities: BTreeMap<String, bool>,
+    /// Every client capability the settings can turn on or off, with what codeg
+    /// does about it on its own for this agent.
+    pub client_capability_defaults: BTreeMap<String, bool>,
     /// False when the stored definition cannot produce launch metadata (e.g.
     /// a binary-only agent with no release for this platform). The row still
     /// lists, with the reason, instead of vanishing.
@@ -108,14 +116,15 @@ fn info_from_def(def: &CustomAgentDef) -> CustomAgentInfo {
     // refresh and this result is thrown away, while building metadata leaks the
     // arg/env/platform slices it interns (see `custom_registry::build_meta`).
     let problem = custom_registry::validate(def).err().map(|e| e.to_string());
+    let agent_type = AgentType::user_custom(&def.registry_id)
+        // An unparseable id cannot reach the database (`upsert` validates),
+        // so this is unreachable in practice; degrade rather than panic.
+        .unwrap_or(AgentType::Custom(""));
     CustomAgentInfo {
         // `user_custom`, not `custom`: a row in the `ext~` namespace reserved
         // for extension agents is an invalid row here, never that agent's
         // identity (`acp_list_custom_agents_core` does not list one at all).
-        agent_type: AgentType::user_custom(&def.registry_id)
-            // An unparseable id cannot reach the database (`upsert` validates),
-            // so this is unreachable in practice; degrade rather than panic.
-            .unwrap_or(AgentType::Custom("")),
+        agent_type,
         registry_id: def.registry_id.clone(),
         name: def.name.clone(),
         description: def.description.clone(),
@@ -128,6 +137,14 @@ fn info_from_def(def: &CustomAgentDef) -> CustomAgentInfo {
         source: def.source.as_str().to_string(),
         version_probe: def.version_probe.clone(),
         supports_mcp: def.supports_mcp,
+        client_capabilities: def.client_capabilities.clone(),
+        client_capability_defaults: ClientCapability::ALL
+            .into_iter()
+            .map(|capability| {
+                let on = claimed_by_default(agent_type, capability);
+                (capability.key().to_string(), on)
+            })
+            .collect(),
         launchable: problem.is_none(),
         problem,
     }
@@ -552,6 +569,11 @@ pub struct SaveCustomAgentParams {
     /// access.
     #[serde(default)]
     pub supports_mcp: Option<bool>,
+    /// See [`CustomAgentDef::client_capabilities`]. The whole map: a capability
+    /// left out of it is automatic. Without the map the row keeps what it has,
+    /// as with `supports_mcp`.
+    #[serde(default)]
+    pub client_capabilities: Option<BTreeMap<String, bool>>,
 }
 
 impl SaveCustomAgentParams {
@@ -583,19 +605,21 @@ impl SaveCustomAgentParams {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             supports_mcp: true,
+            client_capabilities: self.client_capabilities.unwrap_or_default(),
         })
     }
 }
 
 /// Save through the params surface (both runtimes' `acp_save_custom_agent`).
 ///
-/// Split from [`acp_save_custom_agent_core`] because three fields resolve
+/// Split from [`acp_save_custom_agent_core`] because four fields resolve
 /// against the DB rather than against the payload: an absent `params.source`
 /// keeps the stored row's provenance (a registry-added agent edited through a
 /// partial caller must not silently become "manual") and only a genuinely new
 /// row defaults to `Manual` — the params surface is the manual form; an absent
 /// `params.supports_mcp` likewise keeps the stored declaration, defaulting to
-/// on for a new row; and a masked key in `params.spec` is the stored one.
+/// on for a new row; so does an absent `params.client_capabilities`; and a
+/// masked key in `params.spec` is the stored one.
 pub async fn acp_save_custom_agent_params_core(
     params: SaveCustomAgentParams,
     db: &AppDatabase,
@@ -619,9 +643,15 @@ pub async fn acp_save_custom_agent_params_core(
     let supports_mcp = params
         .supports_mcp
         .unwrap_or_else(|| stored.as_ref().map(|row| row.supports_mcp).unwrap_or(true));
+    let keeps_client_capabilities = params.client_capabilities.is_none();
     let mut def = params.into_def()?;
     def.source = source;
     def.supports_mcp = supports_mcp;
+    if let Some(row) = stored.as_ref().filter(|_| keeps_client_capabilities) {
+        def.client_capabilities = custom_agent_service::client_capabilities_from_json(
+            row.client_capabilities.as_deref(),
+        );
+    }
     let stored_spec = stored
         .as_ref()
         .and_then(custom_agent_service::def_from_model)
@@ -719,6 +749,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: None,
+            client_capabilities: Default::default(),
         };
         assert!(params.into_def().is_err());
     }
@@ -738,6 +769,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: None,
+            client_capabilities: Default::default(),
         };
         assert_eq!(params.into_def().unwrap().registry_id, "goose");
     }
@@ -763,6 +795,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: None,
+            client_capabilities: Default::default(),
         }
     }
 
@@ -817,6 +850,48 @@ mod tests {
             .expect("saves");
         assert!(stored(&db).await.supports_mcp);
 
+        custom_registry::hydrate(&[]);
+    }
+
+    #[tokio::test]
+    // See `an_omitted_mcp_declaration_keeps_the_stored_one`.
+    #[allow(clippy::await_holding_lock)]
+    async fn a_client_capability_is_saved_listed_and_can_go_back_to_automatic() {
+        const FORM: ClientCapability = ClientCapability::FormQuestions;
+        let _guard = custom_registry::hydrate_test_guard();
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let emitter = EventEmitter::Noop;
+        for declared in [None, Some(true), Some(false), None] {
+            let mut params = npx_params("form-params");
+            params.client_capabilities = Some(
+                declared
+                    .map(|on| (FORM.key().to_string(), on))
+                    .into_iter()
+                    .collect(),
+            );
+            acp_save_custom_agent_params_core(params, &db, &emitter)
+                .await
+                .expect("saves");
+            // A caller that doesn't know of them leaves them as they are.
+            acp_save_custom_agent_params_core(npx_params("form-params"), &db, &emitter)
+                .await
+                .expect("saves");
+            let listed = acp_list_custom_agents_core(&db).await.expect("lists");
+            assert_eq!(
+                listed[0].client_capabilities.get(FORM.key()).copied(),
+                declared
+            );
+            // What automatic means is listed for every one, whatever is declared.
+            assert_eq!(
+                listed[0].client_capability_defaults.len(),
+                ClientCapability::ALL.len()
+            );
+            assert!(!listed[0].client_capability_defaults[FORM.key()]);
+            assert_eq!(
+                custom_registry::declared_client_capability("form-params", FORM),
+                declared
+            );
+        }
         custom_registry::hydrate(&[]);
     }
 
@@ -900,6 +975,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         };
         let info = info_from_def(&def);
         assert!(!info.launchable);
@@ -1057,6 +1133,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         };
         let info = info_from_def(&def);
         assert!(info.launchable);

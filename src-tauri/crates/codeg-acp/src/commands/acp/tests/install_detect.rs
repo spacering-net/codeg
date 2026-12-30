@@ -278,6 +278,7 @@ fn register_npx_detection_agent(id: &str) -> AgentType {
         source: Default::default(),
         version_probe: None,
         supports_mcp: true,
+        client_capabilities: Default::default(),
     };
     assert!(
         custom_registry::hydrate(&[def]).is_empty(),

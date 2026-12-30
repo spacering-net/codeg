@@ -6,7 +6,8 @@
 //! [`dialect_for`] answers once per connection: a built-in agent gets its own
 //! kind's dialect, a custom agent the dialect of the CLI its launch recipe runs
 //! ([`crate::acp::agent_family::builtin_family`]; a custom recipe running `agy
-//! acp` gets [`antigravity::Antigravity`]). Claude Code, Codex, Pi and ZCode no
+//! acp` gets [`antigravity::Antigravity`]; one running `droid`, which is no
+//! built-in, gets [`droid::Droid`]). Claude Code, Codex, Pi and ZCode no
 //! longer speak ACP, so their kinds — and a custom recipe still running one of
 //! their retired adapters, which the family table leaves `Custom` — get
 //! [`Generic`], as does every agent codeg cannot identify. `run_connection` and
@@ -88,6 +89,7 @@ pub mod command_code;
 pub mod copilot;
 pub mod cursor;
 pub mod deepseek;
+pub mod droid;
 pub mod gemini;
 pub mod grok;
 pub mod hermes;
@@ -1275,6 +1277,10 @@ fn run_in_view(launch: &Launch<'_>, home_var: &str, env: &mut Vec<(String, Strin
 /// command's family's for a custom agent, [`Generic`] for the kinds that no
 /// longer speak ACP and for every agent codeg cannot identify.
 pub fn dialect_for(agent_type: AgentType) -> &'static dyn AcpDialect {
+    // A CLI codeg has no built-in for, so no family names it.
+    if crate::acp::agent_family::custom_agent_runs(agent_type, droid::COMMAND) {
+        return &droid::Droid;
+    }
     dialect_for_family(crate::acp::agent_family::builtin_family(agent_type))
 }
 
@@ -1410,6 +1416,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         }
     }
 
@@ -1424,6 +1431,8 @@ mod tests {
             npx_def("my-deepseek", "deepseek-acp@0.15.0", "deepseek-acp", &[]),
             npx_def("my-kiro", "kiro@1.0.0", "kiro-cli", &["acp"]),
             npx_def("my-copilot", "@github/copilot@1.0.129", "copilot", &["--acp"]),
+            // No built-in of its own.
+            npx_def("factory-droid", "droid@1.42.0", "droid", &["exec"]),
         ]);
         assert!(errors.is_empty(), "{errors:?}");
         for (id, dialect) in [
@@ -1433,6 +1442,7 @@ mod tests {
             ("my-deepseek", type_name::<deepseek::DeepSeek>()),
             ("my-kiro", type_name::<kiro::Kiro>()),
             ("my-copilot", type_name::<copilot::Copilot>()),
+            ("factory-droid", type_name::<droid::Droid>()),
         ] {
             let agent = AgentType::custom(id).unwrap();
             assert_eq!(dialect_for(agent).name(), dialect, "{id}");

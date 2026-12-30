@@ -60,7 +60,9 @@ export function AskQuestionResultCard({
     [output, questions]
   )
 
-  const isError = !!errorText?.trim()
+  // A question nobody answered is a failed call to some agents (Factory Droid).
+  // It is the declined record here, not an error.
+  const isError = !!errorText?.trim() && !outcome?.declined
   const isRunning = state === "input-available" || state === "input-streaming"
   const isInFlight = !isError && !outcome && isRunning
 

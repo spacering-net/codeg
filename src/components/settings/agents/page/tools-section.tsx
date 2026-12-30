@@ -3,7 +3,10 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 
-import { CustomAgentMcpToggle } from "@/components/settings/custom-agent-mcp-toggle"
+import {
+  CustomAgentClientCapabilities,
+  CustomAgentMcpToggle,
+} from "@/components/settings/custom-agent-capabilities"
 import { CustomAgentSkillsToggle } from "@/components/settings/custom-agent-skills-toggle"
 import { OpenCodePermissionsSection } from "@/components/settings/opencode-permissions-section"
 import { OpencodePluginsModal } from "@/components/settings/opencode-plugins-modal"
@@ -49,6 +52,9 @@ export function AgentToolsSection() {
           </>
         ) : null}
       </SettingCard>
+      {customId ? (
+        <CustomAgentClientCapabilities registryId={customId} />
+      ) : null}
       {agent.agent_type === "open_code" ? <OpenCodePermissions /> : null}
     </>
   )

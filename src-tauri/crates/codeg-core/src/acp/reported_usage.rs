@@ -225,6 +225,7 @@ mod tests {
                 source: Default::default(),
                 version_probe: None,
                 supports_mcp: true,
+                client_capabilities: Default::default(),
             })
             .unwrap();
             is_official_claude_adapter(meta.agent_type, &meta.distribution)
@@ -334,6 +335,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         }]);
         assert!(errors.is_empty(), "{errors:?}");
         // The second prompt of a process that spent as much on the first.

@@ -818,8 +818,12 @@ pub enum ElicitationFieldKind {
 pub struct ElicitationField {
     /// Separate companion property carrying custom "Other" text when the peer
     /// reads free-text answers outside the main field (MiniMax `<id>__other`,
-    /// Antigravity `q<n>_other`).
+    /// Antigravity `q<n>_other`, and any form that pairs an `other` option with
+    /// an `<id>_other` text, see [`other_option_fields`]).
     pub other_field_id: Option<String>,
+    /// The main field also says that the answer is in the companion: this value
+    /// is sent there whenever the companion carries text.
+    pub other_option: Option<&'static str>,
     /// Omit a `MultiSelect` main key when only "Other" text was supplied
     /// (empty option array). Enabled only for Antigravity `q<n>` fields paired
     /// with a `q<n>_other` companion so MiniMax and all other peers keep
@@ -893,8 +897,9 @@ fn is_other_companion(id: &str) -> bool {
 /// agents also forward arbitrary MCP-server forms through this request.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ElicitationPeer {
-    /// Anything without a reading of its own (DeepSeek and Qoder today; any
-    /// future `elicitation.form` speaker). The form is parsed generically.
+    /// Anything without a reading of its own (DeepSeek, Qoder, Factory Droid,
+    /// and every custom agent the user turned form questions on for). The form
+    /// is parsed generically.
     Other,
     /// OpenCode 2, whose question forms pair every select field `<id>` with a
     /// free-text `<id>_custom` companion (see [`is_opencode_custom_companion`]).
@@ -1020,6 +1025,44 @@ fn antigravity_other_fields(
                 && other.one_of.is_none()
                 && other.enum_values.is_none()
             {
+                result.insert(id.clone(), candidate);
+            }
+        }
+    }
+    result
+}
+
+/// The value of a form's own "my answer is not listed" option.
+const OTHER_OPTION_VALUE: &str = "other";
+
+/// Choice fields that offer their own `other` option and put the text typed for
+/// it in a plain-string `<id>_other` beside them, as field → companion.
+///
+/// Factory Droid's `AskUser` form (`droid` 1.17.0):
+/// `question_<n>` with `{"const": "other", "title": "Other answer"}` last, and
+/// `question_<n>_other`. It reads a typed answer only from the pair (`"other"`
+/// in the main field, the text in the companion) and takes any other value as
+/// the question being cancelled. The form says all of that by itself, so this
+/// is read off its shape and not off who sent it.
+///
+/// The card has an "Other" of its own on every question: the option and the
+/// companion are left out of it, and written by [`build_elicitation_response`].
+fn other_option_fields(
+    properties: &BTreeMap<String, ElicitationPropertySchema>,
+) -> BTreeMap<String, String> {
+    let mut result = BTreeMap::new();
+    for (id, property) in properties {
+        let choices = match property {
+            ElicitationPropertySchema::String(s) => string_prop_choices(s),
+            ElicitationPropertySchema::Array(a) => multi_select_choices(&a.items),
+            _ => continue,
+        };
+        if !choices.iter().any(|c| c.value == OTHER_OPTION_VALUE) {
+            continue;
+        }
+        let candidate = format!("{id}_other");
+        if let Some(ElicitationPropertySchema::String(other)) = properties.get(&candidate) {
+            if string_prop_choices(other).is_empty() {
                 result.insert(id.clone(), candidate);
             }
         }
@@ -1192,6 +1235,11 @@ fn parse_form_questions(
     } else {
         BTreeMap::new()
     };
+    let other_option_companions = if peer == ElicitationPeer::Other {
+        other_option_fields(&form.requested_schema.properties)
+    } else {
+        BTreeMap::new()
+    };
     // `agy acp` tells its model of no limit, so what it asks past the tool's
     // own caps is shown rather than cut.
     let (max_questions, max_options) = if peer == ElicitationPeer::Antigravity {
@@ -1226,6 +1274,9 @@ fn parse_form_questions(
         if (peer != ElicitationPeer::MiniMax && is_other_companion(id))
             || minimax_companions.values().any(|companion| companion == id)
             || antigravity_companions
+                .values()
+                .any(|companion| companion == id)
+            || other_option_companions
                 .values()
                 .any(|companion| companion == id)
             || is_custom_answer_property(raw, id)
@@ -1328,12 +1379,17 @@ fn parse_form_questions(
                     .filter(|s| !s.is_empty())
             })
             .unwrap_or(id.as_str());
+        let other_option_companion = other_option_companions.get(id);
         // Dedup + clamp option labels exactly like the grok bridge, keeping
         // the label→value map for the response rebuild.
         let mut options = Vec::with_capacity(choices.len().min(max_options));
         let mut value_by_label = std::collections::HashMap::new();
         let mut seen = std::collections::HashSet::new();
         for c in &choices {
+            // The card's own "Other" stands in for it.
+            if other_option_companion.is_some() && c.value == OTHER_OPTION_VALUE {
+                continue;
+            }
             let label = c.label.trim();
             if label.is_empty() || seen.contains(label) {
                 continue;
@@ -1376,7 +1432,9 @@ fn parse_form_questions(
             other_field_id: minimax_companions
                 .get(id)
                 .or(antigravity_other)
+                .or(other_option_companion)
                 .cloned(),
+            other_option: other_option_companion.map(|_| OTHER_OPTION_VALUE),
             omit_empty_multi_select: antigravity_other.is_some(),
             id: id.clone(),
             kind,
@@ -1432,7 +1490,9 @@ fn parse_bool_answer(v: &str) -> Option<bool> {
 /// id and the user's own text under the companion. For multi-select fields,
 /// empty option arrays are still written as `[]` unless
 /// [`ElicitationField::omit_empty_multi_select`] is set (Antigravity `q<n>`
-/// fields paired with `q<n>_other`).
+/// fields paired with `q<n>_other`). A field with
+/// [`ElicitationField::other_option`] names that option beside the chosen ones
+/// as well, whenever the companion has text.
 pub fn build_elicitation_response(
     questions: &ElicitationQuestions,
     outcome: &QuestionOutcome,
@@ -1450,6 +1510,7 @@ pub fn build_elicitation_response(
             continue;
         };
         let field = &questions.fields[idx];
+        let mut typed_other = false;
         if let Some(other_id) = &field.other_field_id {
             let other: Vec<_> = item
                 .selected
@@ -1458,13 +1519,14 @@ pub fn build_elicitation_response(
                 .cloned()
                 .collect();
             if !other.is_empty() {
+                typed_other = true;
                 content.insert(
                     other_id.clone(),
                     ElicitationContentValue::String(other.join("\n")),
                 );
             }
         }
-        let mapped: Vec<String> = item
+        let mut mapped: Vec<String> = item
             .selected
             .iter()
             .filter(|label| {
@@ -1478,6 +1540,9 @@ pub fn build_elicitation_response(
                     .unwrap_or_else(|| l.clone())
             })
             .collect();
+        if let Some(option) = field.other_option.filter(|_| typed_other) {
+            mapped.push(option.to_string());
+        }
         let value = match field.kind {
             ElicitationFieldKind::Text => match mapped.into_iter().next() {
                 Some(v) => ElicitationContentValue::String(v),
@@ -2816,6 +2881,135 @@ mod tests {
         let v = serde_json::to_value(build_elicitation_response(&q, &outcome)).unwrap();
         assert_eq!(v["action"], "accept");
         assert_eq!(v["content"]["q1"], "Ada Lovelace");
+    }
+
+    /// The form Factory Droid 1.17.0 builds for its `AskUser` tool: four
+    /// questions, the most it asks, the third multi-select.
+    fn droid_ask_user_raw() -> Value {
+        let mut properties = serde_json::Map::new();
+        for n in 1..=4 {
+            let choices = json!([
+                {"const": "option_0", "title": format!("First {n}"), "description": "Why first."},
+                {"const": "option_1", "title": format!("Second {n}")},
+                {"const": "option_2", "title": format!("Third {n}")},
+                {"const": "option_3", "title": format!("Fourth {n}")},
+                {"const": "other", "title": "Other answer"},
+            ]);
+            let mut field = json!({
+                "type": "string",
+                "title": format!("Topic {n}"),
+                "description": format!("Question {n}?"),
+            });
+            if n == 3 {
+                field["type"] = json!("array");
+                field["items"] = json!({"anyOf": choices});
+                field["minItems"] = json!(1);
+                field["uniqueItems"] = json!(true);
+            } else {
+                field["oneOf"] = choices;
+            }
+            properties.insert(format!("question_{n}"), field);
+            properties.insert(
+                format!("question_{n}_other"),
+                json!({
+                    "type": "string",
+                    "title": format!("Topic {n}: Other answer"),
+                    "description": "Enter your answer here if you select Other answer.",
+                }),
+            );
+        }
+        elicitation_raw(
+            Value::Object(properties),
+            json!(["question_1", "question_2", "question_3", "question_4"]),
+        )
+    }
+
+    fn answer_all(q: &ElicitationQuestions, selected: [&[&str]; 4]) -> Value {
+        let outcome = QuestionOutcome {
+            answers: q
+                .specs
+                .iter()
+                .zip(selected)
+                .map(|(spec, picks)| QuestionAnsweredItem {
+                    question: spec.question.clone(),
+                    header: spec.header.clone(),
+                    multi_select: spec.multi_select,
+                    selected: picks.iter().map(|pick| pick.to_string()).collect(),
+                })
+                .collect(),
+            declined: false,
+        };
+        serde_json::to_value(build_elicitation_response(q, &outcome)).unwrap()
+    }
+
+    #[test]
+    fn classify_elicitation_reads_droid_ask_user_form() {
+        let q = expect_questions(
+            classify_elicitation(&droid_ask_user_raw(), ElicitationPeer::Other).unwrap(),
+        );
+        // No companion is asked as a question of its own, so none of the four
+        // is cut off, and "Other answer" is left to the card's own input.
+        let ids: Vec<&str> = q.specs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["question_1", "question_2", "question_3", "question_4"]);
+        for (n, spec) in (1..).zip(&q.specs) {
+            assert_eq!(spec.question, format!("Question {n}?"));
+            assert_eq!(spec.header, format!("Topic {n}"));
+            assert_eq!(spec.multi_select, n == 3);
+            assert!(spec.allow_other);
+            let labels: Vec<&str> = spec.options.iter().map(|o| o.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                [
+                    format!("First {n}"),
+                    format!("Second {n}"),
+                    format!("Third {n}"),
+                    format!("Fourth {n}"),
+                ]
+            );
+        }
+        assert_eq!(q.specs[0].options[0].description, "Why first.");
+        validate_specs(&q.specs).unwrap();
+
+        // Picked options go back by value, a typed answer as `other` plus its
+        // text, beside the options picked with it in a multi-select.
+        assert_eq!(
+            answer_all(
+                &q,
+                [&["Second 1"], &["my own"], &["First 3", "extra"], &["Fourth 4"]],
+            ),
+            json!({"action": "accept", "content": {
+                "question_1": "option_1",
+                "question_2": "other",
+                "question_2_other": "my own",
+                "question_3": ["option_0", "other"],
+                "question_3_other": "extra",
+                "question_4": "option_3",
+            }})
+        );
+        // A multi-select answered in the user's own words alone.
+        let own_words = answer_all(&q, [&["First 1"], &["First 2"], &["typed"], &["First 4"]]);
+        assert_eq!(own_words["content"]["question_3"], json!(["other"]));
+        assert_eq!(own_words["content"]["question_3_other"], "typed");
+    }
+
+    #[test]
+    fn an_other_field_is_a_companion_only_beside_an_other_option() {
+        // `size_other` belongs to no `other` option, and `color_other` is a
+        // choice of its own: both stay questions, and `other` stays an option.
+        let raw = elicitation_raw(
+            json!({
+                "color": {"type": "string", "enum": ["red", "other"]},
+                "color_other": {"type": "string", "enum": ["a", "b"]},
+                "size": {"type": "string", "enum": ["s", "m"]},
+                "size_other": {"type": "string"},
+            }),
+            json!([]),
+        );
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
+        let ids: Vec<&str> = q.specs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["color", "color_other", "size", "size_other"]);
+        assert_eq!(q.specs[0].options[1].label, "other");
+        assert!(q.fields.iter().all(|f| f.other_field_id.is_none() && f.other_option.is_none()));
     }
 
     #[test]

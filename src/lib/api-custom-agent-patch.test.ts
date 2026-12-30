@@ -47,6 +47,8 @@ const STORED: CustomAgentInfo = {
   source: "manual",
   versionProbe: "qwen --version",
   supportsMcp: true,
+  clientCapabilities: { "elicitation.form": true },
+  clientCapabilityDefaults: { "elicitation.form": false },
   launchable: true,
   problem: null,
 }
@@ -64,6 +66,7 @@ const REPLACED_FIELDS = [
   "source",
   "versionProbe",
   "supportsMcp",
+  "clientCapabilities",
 ] as const
 
 /**
@@ -96,6 +99,27 @@ function fakeBackend(initial: CustomAgentInfo = STORED) {
 describe("acpPatchCustomAgent", () => {
   beforeEach(() => {
     mocks.call.mockReset()
+  })
+
+  it("changes only the client capabilities it is given", async () => {
+    // Another window declared notices after this one was opened.
+    const backend = fakeBackend({
+      ...STORED,
+      clientCapabilities: {
+        "elicitation.form": true,
+        "session.notices": false,
+      },
+    })
+    await acpPatchCustomAgent("qwen-code", {
+      clientCapabilities: {
+        "elicitation.form": null,
+        "session.compaction": true,
+      },
+    })
+    expect(backend.saves[0].clientCapabilities).toEqual({
+      "session.notices": false,
+      "session.compaction": true,
+    })
   })
 
   it("resends every stored declaration, not just the patched one", async () => {

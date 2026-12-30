@@ -227,7 +227,7 @@ fn is_spent(launch: &LaunchIdentity) -> bool {
 fn initialize_asks_for_tokens_and_notices_and_a_composer_for_suggestions() {
     let request = InitializeRequest::new(ProtocolVersion::V1);
     let session = |composes| {
-        initialize_params(&request, composes).unwrap()["clientCapabilities"]["session"].clone()
+        initialize_params(&request, AgentType::Gemini, composes).unwrap()["clientCapabilities"]["session"].clone()
     };
     assert_eq!(
         session(true),
@@ -241,7 +241,7 @@ fn initialize_asks_for_tokens_and_notices_and_a_composer_for_suggestions() {
             .terminal(true)
             .session(ClientSessionCapabilities::new().compaction(CompactionCapabilities::new())),
     );
-    let params = initialize_params(&request, false).unwrap();
+    let params = initialize_params(&request, AgentType::Gemini, false).unwrap();
     assert_eq!(params["protocolVersion"], json!(1));
     assert_eq!(params["clientCapabilities"]["terminal"], json!(true));
     assert_eq!(

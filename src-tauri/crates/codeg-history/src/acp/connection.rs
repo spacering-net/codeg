@@ -642,3 +642,90 @@ pub fn grok_failed_compaction_meta(update: &serde_json::Value) -> serde_json::Va
     }
     serde_json::json!({ "contextCompaction": compaction })
 }
+
+/// Title the synthetic compaction call carries, matching the one the grok
+/// bridge and both adapters' legacy calls use.
+pub const CONTEXT_COMPACTION_TITLE: &str = "Context compaction";
+
+/// Flatten an ACP summary payload — a `ContentBlock` or an array of them — to
+/// its text. Non-text blocks (an image in a summary would be novel) are
+/// skipped rather than stringified into JSON noise.
+pub fn compaction_summary_text(value: Option<&serde_json::Value>) -> Option<String> {
+    let value = value?;
+    let mut out = String::new();
+    let mut push = |block: &serde_json::Value| {
+        if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+            out.push_str(text);
+        }
+    };
+    match value {
+        serde_json::Value::Array(blocks) => blocks.iter().for_each(&mut push),
+        block => push(block),
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// What a `compaction_update` says of the summary: `None` leaves the one there
+/// is, and an empty text clears it (`null`, or no blocks).
+pub fn compaction_summary_patch(update: &serde_json::Value) -> Option<String> {
+    let summary = update.get("summary")?;
+    Some(compaction_summary_text(Some(summary)).unwrap_or_default())
+}
+
+/// The `_meta` of the card codeg draws from an ACP `compaction_update`: the
+/// frame's own, with the `contextCompaction` record the card is known by and
+/// the claim that the call's output is the summary the agent kept.
+///
+/// The card keys off `contextCompaction` specifically; the adapters nest their
+/// reserved fields under it on the legacy call, and claude repeats that exact
+/// block on the frame. Anything else the frame carried rides along untouched.
+/// claude-agent-acp 0.82.0 moved the block to
+/// `_meta.jetbrains.air.contextCompaction` (and sends the top-level key to no
+/// client); without taking it from there, the default would stand in for it and
+/// the card would lose every token count and the duration.
+pub fn compaction_card_meta(
+    update: &serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
+    let text = |key: &str| {
+        let text = update.get(key)?.as_str()?.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    let mut meta = update
+        .get("_meta")
+        .and_then(|m| m.as_object().cloned())
+        .unwrap_or_default();
+    if let Some(air) = crate::acp::air_contract::air_meta_value(Some(&meta), "contextCompaction")
+        .filter(|block| block.is_object())
+        .cloned()
+    {
+        meta.entry("contextCompaction").or_insert(air);
+    }
+    meta.insert(
+        crate::parsers::COMPACTION_SUMMARY_META_KEY.to_string(),
+        serde_json::Value::Bool(true),
+    );
+    let payload = meta
+        .entry("contextCompaction")
+        .or_insert_with(|| serde_json::json!({"version": 1}));
+    let Some(payload) = payload.as_object_mut() else {
+        return meta;
+    };
+    if text("status").as_deref() == Some("cancelled") {
+        // The tool-call protocol has no cancelled status. Preserve the
+        // compaction's outcome on the card through history too.
+        payload.insert("cancelled".into(), serde_json::Value::Bool(true));
+    }
+    // `error` is a sibling of `status` on the wire but a member of the card's
+    // payload, so fold it in where the card looks for it. A service error
+    // envelope is read down to its message first: codex forwards the raw JSON
+    // here even where it gives the failure banner the sentence (see
+    // `service_error`).
+    if let Some(error) = text("error") {
+        let error =
+            crate::acp::service_error::readable_service_error_message(&error).unwrap_or(error);
+        payload
+            .entry("error")
+            .or_insert_with(|| serde_json::Value::String(error));
+    }
+    meta
+}

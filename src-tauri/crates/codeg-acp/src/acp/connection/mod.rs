@@ -11,7 +11,7 @@ use std::sync::Arc;
 mod mid_turn_prompts;
 
 use agent_client_protocol::schema::v1::{
-    AuthenticateRequest, CancelNotification,
+    AuthenticateRequest, BooleanConfigOptionCapabilities, CancelNotification,
     ClientCapabilities, ClientSessionCapabilities,
     CloseSessionRequest, CompactionCapabilities, ContentBlock, ContentChunk,
     CreateTerminalRequest, CreateTerminalResponse, ElicitationCapabilities,
@@ -24,7 +24,8 @@ use agent_client_protocol::schema::v1::{
     ReleaseTerminalRequest, ReleaseTerminalResponse, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
     ResumeSessionResponse, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectGroup,
+    SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigOptionsCapabilities,
+    SessionConfigSelectGroup,
     SessionConfigSelectOption, SessionConfigSelectOptions, SessionId, SessionModeState,
     SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     SetSessionModeRequest, StopReason, TerminalExitStatus,
@@ -75,7 +76,6 @@ use crate::acp::types::{
 use crate::logging::throttle::LeadingEdgeThrottle;
 use crate::models::agent::AgentType;
 use crate::network::proxy;
-use crate::parsers::COMPACTION_SUMMARY_META_KEY;
 use crate::acp::emit::{emit_with_state, emit_with_state_built};
 use crate::acp::mirror::Mirror;
 use crate::driver::shell::{
@@ -153,7 +153,6 @@ pub(crate) use crate::acp::dialect::antigravity::launch::{
 };
 // Shared readers the dialects (`crate::acp::dialect`) build their frames with.
 pub(crate) use self::ext::air_task_str;
-pub(crate) use self::fork_rewind::{compaction_summary_text, CONTEXT_COMPACTION_TITLE};
 // What the OpenCode dialect builds its helper env and update `_meta` with.
 pub(crate) use self::launch::prepend_agent_install_dirs_path;
 pub(crate) use self::updates::PARENT_TOOL_CALL_META_KEY;
@@ -1384,7 +1383,7 @@ async fn run_connection(
                 &handshake,
                 tokio::time::timeout(
                     std::time::Duration::from_secs(60),
-                    send_initialize(&cx, &init_request, composes),
+                    send_initialize(&cx, &init_request, agent_type, composes),
                 ),
             )
             .await?
@@ -2123,6 +2122,14 @@ async fn run_connection(
                             }
                             // Compaction IS history, which is why it is
                             // claimed here: see `replayed_compaction`.
+                            if let Some(frame) = compaction_frame(&dispatch) {
+                                if recording {
+                                    recording =
+                                        record_hydrated_update(agent_type, &sid, &frame.update)
+                                            .await;
+                                }
+                                continue;
+                            }
                             match replayed_compaction(dialect, &dispatch, hydrate_from_replay) {
                                 ReplayedCompaction::NotCompaction => {}
                                 ReplayedCompaction::Drop => continue,
@@ -3004,6 +3011,9 @@ async fn run_conversation_loop(
                         .and_then(|frame| dialect.compaction_frame(&frame))
                         .or_else(|| session_compaction_event(&dispatch))
                     {
+                        if let Some(frame) = compaction_frame(&dispatch).filter(|_| prompted) {
+                            record_transcript_update(agent_type, &frame.session_id.0, &frame.update);
+                        }
                         emit_with_state(&st, &h, event).await;
                     } else if raw_frame(&dispatch).is_some_and(|frame| {
                         dialect.frame_flag(crate::acp::dialect::FrameFlag::Internal, &frame)
@@ -3738,6 +3748,13 @@ async fn run_conversation_loop(
                                 // `/compact` turn produces nothing else
                                 // at all.
                                 probe.saw_agent_output = true;
+                                if let Some(frame) = compaction_frame(&dispatch) {
+                                    record_transcript_update(
+                                        agent_type,
+                                        &frame.session_id.0,
+                                        &frame.update,
+                                    );
+                                }
                                 emit_with_state(&st, &h, event).await;
                             } else if raw_frame(&dispatch).is_some_and(|frame| {
                                 dialect.frame_flag(crate::acp::dialect::FrameFlag::Internal, &frame)

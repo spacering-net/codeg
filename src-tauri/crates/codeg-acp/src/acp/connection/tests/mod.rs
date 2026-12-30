@@ -13,6 +13,7 @@ mod codex;
 mod connection_loop;
 mod copilot;
 mod cursor;
+mod droid;
 mod errors;
 mod ext;
 mod fork_rewind;

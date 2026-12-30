@@ -422,7 +422,9 @@ pub(super) enum ReplayedCompaction {
 /// as a stray card after the history that already holds it.
 ///
 /// Only `hydrating` forwards it: a custom agent whose transcript is being
-/// rebuilt from this replay has no other copy of it.
+/// rebuilt from this replay has no other copy of it. ACP's own compaction
+/// frames do not come here then: the drain records them, as it does the rest
+/// of the replay ([`compaction_frame`]).
 ///
 /// The frame is read as the live loops read it: the dialect's compaction card
 /// first, then the shared one (which reads CodeBuddy's divider for every
@@ -483,10 +485,11 @@ pub(super) fn replayed_compaction(
 ///   already streams (chunks append) and already survives snapshot and
 ///   promotion. It is the retained summary — the one thing the legacy
 ///   presentation could never carry — and the card expands to show it. Every
-///   `compaction_update` also stamps [`COMPACTION_SUMMARY_META_KEY`], because
-///   `raw_output` on its own proves nothing: claude's LEGACY call parks its
-///   metadata object there (`rawOutput: metadata` in `finish`), so without an
-///   explicit claim an older adapter's counts would render as a "summary".
+///   `compaction_update` also stamps `parsers::COMPACTION_SUMMARY_META_KEY`
+///   ([`compaction_card_meta`]), because `raw_output` on its own proves
+///   nothing: claude's LEGACY call parks its metadata object there
+///   (`rawOutput: metadata` in `finish`), so without an explicit claim an older
+///   adapter's counts would render as a "summary".
 ///
 /// Every frame is a `ToolCallUpdate`, including the opening one, because the
 /// frontend reducer UPSERTS: an update naming an id it has not seen creates the
@@ -513,65 +516,16 @@ pub(super) fn session_compaction_event(dispatch: &Dispatch) -> Option<AcpEvent> 
     match kind {
         "compaction_update" => {
             let status = air_task_str(update.get("status"))?;
-            let mut meta = update
-                .get("_meta")
-                .and_then(|m| m.as_object().cloned())
-                .unwrap_or_default();
-            // The card keys off `contextCompaction` specifically; the adapters
-            // nest their reserved fields under it on the legacy call, and
-            // claude repeats that exact block here. Anything else the frame
-            // carried rides along untouched. claude-agent-acp 0.82.0 moved the
-            // block to `_meta.jetbrains.air.contextCompaction` (and sends the
-            // top-level key to no client); without taking it from there, the
-            // default below would stand in for it and the card would lose
-            // every token count and the duration.
-            if let Some(air) = crate::acp::air_contract::air_meta_value(Some(&meta), "contextCompaction")
-                .filter(|block| block.is_object())
-                .cloned()
-            {
-                meta.entry("contextCompaction").or_insert(air);
-            }
-            let payload = meta
-                .entry("contextCompaction")
-                .or_insert_with(|| serde_json::json!({"version": 1}));
-            if status == "cancelled" {
-                // The tool-call protocol has no cancelled status. Preserve
-                // the compaction's outcome on the card through history too.
-                if let Some(payload) = payload.as_object_mut() {
-                    payload.insert("cancelled".into(), serde_json::Value::Bool(true));
-                }
-            }
-            meta.insert(
-                COMPACTION_SUMMARY_META_KEY.to_string(),
-                serde_json::Value::Bool(true),
-            );
-            // `error` is a sibling of `status` on the wire but a member of the
-            // card's payload, so fold it in where the card looks for it. A
-            // service error envelope is read down to its message first: codex
-            // forwards the raw JSON here even where it gives the failure
-            // banner the sentence (see `service_error`).
-            if let Some(error) = air_task_str(update.get("error")) {
-                let error = crate::acp::service_error::readable_service_error_message(&error)
-                    .unwrap_or(error);
-                if let Some(payload) = meta
-                    .get_mut("contextCompaction")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    payload
-                        .entry("error")
-                        .or_insert_with(|| serde_json::Value::String(error));
-                }
-            }
             Some(AcpEvent::ToolCallUpdate {
                 tool_call_id: compaction_id,
                 title: Some(CONTEXT_COMPACTION_TITLE.to_string()),
                 status: Some(status),
                 content: None,
                 raw_input: None,
-                raw_output: compaction_summary_text(update.get("summary")),
+                raw_output: compaction_summary_patch(update),
                 raw_output_append: None,
                 locations: None,
-                meta: Some(serde_json::Value::Object(meta)),
+                meta: Some(serde_json::Value::Object(compaction_card_meta(update))),
                 images: None,
             })
         }
@@ -592,26 +546,4 @@ pub(super) fn session_compaction_event(dispatch: &Dispatch) -> Option<AcpEvent> 
         }),
         _ => None,
     }
-}
-
-/// Title the synthetic compaction call carries, matching the one the grok
-/// bridge and both adapters' legacy calls use.
-pub(crate) const CONTEXT_COMPACTION_TITLE: &str = "Context compaction";
-
-/// Flatten an ACP summary payload — a `ContentBlock` or an array of them — to
-/// its text. Non-text blocks (an image in a summary would be novel) are
-/// skipped rather than stringified into JSON noise.
-pub(crate) fn compaction_summary_text(value: Option<&serde_json::Value>) -> Option<String> {
-    let value = value?;
-    let mut out = String::new();
-    let mut push = |block: &serde_json::Value| {
-        if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-            out.push_str(text);
-        }
-    };
-    match value {
-        serde_json::Value::Array(blocks) => blocks.iter().for_each(&mut push),
-        block => push(block),
-    }
-    (!out.is_empty()).then_some(out)
 }

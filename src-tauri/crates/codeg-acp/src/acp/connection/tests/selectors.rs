@@ -40,6 +40,7 @@ fn a_custom_agent_gets_the_knobs_of_the_cli_it_launches() {
         source: Default::default(),
         version_probe: None,
         supports_mcp: true,
+        client_capabilities: Default::default(),
     };
     let errors = hydrate(&[npx("my-cline", "cline@3.0.76", "cline")]);
     assert!(errors.is_empty(), "{errors:?}");
@@ -879,12 +880,81 @@ fn boolean_values_carry_a_type_discriminator() {
             "value": true
         })
     );
-    // Anything that is not the literal "true" is off — the selector only
-    // ever emits "true"/"false".
-    assert_eq!(
-        encode_config_option_value(true, "false").as_bool(),
-        Some(false)
-    );
+    // The selector only ever emits "true"/"false"; the others were saved while
+    // the agent offered the same option as a select.
+    for (value, on) in [("false", false), ("on", true), ("On", true), ("off", false)] {
+        assert_eq!(
+            encode_config_option_value(true, value).as_bool(),
+            Some(on),
+            "{value}"
+        );
+    }
+}
+
+/// Turning `ClientCapability::BooleanOptions` on or off changes how an agent
+/// offers the same option; the choice saved before the change still holds.
+#[test]
+fn a_saved_switch_value_is_respelled_as_the_option_is_offered_now() {
+    let select = |values: &[&str]| -> SessionConfigOption {
+        let options: Vec<_> = values
+            .iter()
+            .map(|value| serde_json::json!({"value": value, "name": value}))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "id": "auto_approve",
+            "name": "Auto-approve tools",
+            "type": "select",
+            "currentValue": values[0],
+            "options": options,
+        }))
+        .expect("parses")
+    };
+    let boolean: SessionConfigOption =
+        serde_json::from_value(cline_auto_approve_json()).expect("parses");
+    for (option, saved, expected) in [
+        (boolean.clone(), "on", "true"),
+        (boolean.clone(), "On", "true"),
+        (boolean.clone(), "Off", "false"),
+        (boolean, "true", "true"),
+        (select(&["on", "off"]), "true", "on"),
+        (select(&["Off", "On"]), "false", "Off"),
+        // Offered as saved, whatever else is offered.
+        (select(&["on", "true"]), "true", "true"),
+        // Not a switch, or not a switch's value: what was saved stands.
+        (select(&["low", "high"]), "true", "true"),
+        (select(&["on", "off"]), "auto", "auto"),
+    ] {
+        assert_eq!(
+            respell_switch_value(Some(&option), saved),
+            expected,
+            "{saved}: {option:?}"
+        );
+        // Only one spelled as it is offered goes out with the request that
+        // opens the session; the rest are left to the replay.
+        let preferred = BTreeMap::from([("auto_approve".to_string(), saved.to_string())]);
+        let initial =
+            initial_config_options(AgentType::Cline, &[], std::slice::from_ref(&option), &preferred);
+        assert_eq!(initial.len(), usize::from(saved == expected), "{saved}: {option:?}");
+    }
+    // An option the agent doesn't list is left alone.
+    assert_eq!(respell_switch_value(None, "On"), "On");
+
+    // The model waits for a switch listed ahead of it, which can reset it, and
+    // not for one that comes after it.
+    let toggle: SessionConfigOption =
+        serde_json::from_value(cline_auto_approve_json()).expect("parses");
+    let preferred = BTreeMap::from([
+        ("auto_approve".to_string(), "on".to_string()),
+        ("model".to_string(), "opus[1m]".to_string()),
+    ]);
+    for (options, sent) in [
+        ([toggle.clone(), claude_model_option(false)], vec![]),
+        ([claude_model_option(false), toggle], vec!["model"]),
+    ] {
+        let initial = initial_config_options(AgentType::Cline, &[], &options, &preferred);
+        let ids: Vec<&str> = initial.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, sent);
+    }
 }
 
 /// The saved-preference replay must set the model BEFORE anything scoped to

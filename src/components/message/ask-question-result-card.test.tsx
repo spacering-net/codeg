@@ -785,4 +785,40 @@ describe("AskQuestionResultCard", () => {
     expect(screen.getByRole("radio", { name: /Run tests/ })).not.toBeChecked()
     expect(screen.getByRole("radio", { name: /Stop/ })).not.toBeChecked()
   })
+
+  it("shows a question Factory Droid cancelled as declined, not as an error", () => {
+    const output = JSON.stringify({
+      text: "Error: Tool execution cancelled by user",
+    })
+    renderWithIntl(
+      <AskQuestionResultCard
+        input={JSON.stringify({
+          questions: [
+            {
+              question: "Which plan?",
+              header: "Plan",
+              options: [{ label: "Free", description: "" }],
+            },
+          ],
+        })}
+        output={output}
+        errorText={output}
+        state="output-error"
+      />
+    )
+    expect(screen.getByText(result.declined)).toBeInTheDocument()
+    expect(screen.queryByText(/cancelled by user/)).toBeNull()
+  })
+
+  it("still shows any other failure of a question as its error", () => {
+    renderWithIntl(
+      <AskQuestionResultCard
+        input={null}
+        output="AskUser collected 1 answers for 2 questions."
+        errorText="AskUser collected 1 answers for 2 questions."
+        state="output-error"
+      />
+    )
+    expect(screen.getByText(/collected 1 answers/)).toBeInTheDocument()
+  })
 })

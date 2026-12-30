@@ -290,6 +290,7 @@ fn delegate_target_args_filter_disabled_agents() {
         source: Default::default(),
         version_probe: None,
         supports_mcp: true,
+        client_capabilities: Default::default(),
     };
     assert!(hydrate(&[def("delegate-on"), def("delegate-off")]).is_empty());
 

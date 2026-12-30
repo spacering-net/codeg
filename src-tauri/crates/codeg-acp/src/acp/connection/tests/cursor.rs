@@ -82,6 +82,7 @@ fn client_capabilities_advertise_parameterized_model_picker_for_custom_cursor_ag
         source: Default::default(),
         version_probe: None,
         supports_mcp: true,
+        client_capabilities: Default::default(),
     };
     assert!(
         hydrate(&[def]).is_empty(),
@@ -133,6 +134,7 @@ fn client_capabilities_skip_parameterized_model_picker_for_non_cursor_custom_age
         source: Default::default(),
         version_probe: None,
         supports_mcp: true,
+        client_capabilities: Default::default(),
     };
     // Same reason as the cursor case: an unregistered id would satisfy the
     // negative assertion for the wrong reason.

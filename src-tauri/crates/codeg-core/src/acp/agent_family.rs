@@ -49,6 +49,25 @@ pub fn builtin_family(agent_type: AgentType) -> AgentType {
     family_of_distribution(&meta.distribution).unwrap_or(agent_type)
 }
 
+/// Whether `agent_type` is a custom agent whose recipe launches `command`, by
+/// the rule [`builtin_family`] goes by. For a CLI that is no built-in of codeg's
+/// and still has a dialect of its own.
+pub fn custom_agent_runs(agent_type: AgentType, command: &str) -> bool {
+    let AgentType::Custom(id) = agent_type else {
+        return false;
+    };
+    let Some(meta) = crate::acp::custom_registry::get(id) else {
+        return false;
+    };
+    match &meta.distribution {
+        AgentDistribution::Npx { cmd, .. }
+        | AgentDistribution::Binary { cmd, .. }
+        | AgentDistribution::System { cmd, .. }
+        | AgentDistribution::Uvx { cmd, .. } => command_name(cmd).eq_ignore_ascii_case(command),
+        AgentDistribution::Native { .. } => false,
+    }
+}
+
 fn family_of_distribution(distribution: &AgentDistribution) -> Option<AgentType> {
     match distribution {
         AgentDistribution::Npx { cmd, .. }
@@ -113,31 +132,34 @@ const COMMAND_FAMILIES: &[(&str, AgentType)] = &[
     ("copilot", AgentType::Copilot),
 ];
 
-/// The family of a launch command: its file name without directory or an
-/// executable suffix (`.exe`, `.cmd`, `.bat`), compared case-insensitively
-/// (Windows and macOS installs both ship the same binary under different
-/// casings, and a custom agent may carry a full path). Any other suffix is part
-/// of the name — `qoder.dev` or `agy.backup` is not the CLI codeg knows.
+/// The family of a launch command, by its [`command_name`], compared
+/// case-insensitively (Windows and macOS installs both ship the same binary
+/// under different casings).
 fn family_of_command(cmd: &str) -> Option<AgentType> {
+    let name = command_name(cmd);
+    COMMAND_FAMILIES
+        .iter()
+        .find(|(command, _)| name.eq_ignore_ascii_case(command))
+        .map(|(_, family)| *family)
+}
+
+/// A launch command's file name without directory or an executable suffix
+/// (`.exe`, `.cmd`, `.bat`): a custom agent may carry a full path. Any other
+/// suffix is part of the name — `qoder.dev` or `agy.backup` is not the CLI
+/// codeg knows.
+fn command_name(cmd: &str) -> &str {
     let trimmed = cmd.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
     // Split on both separators: a recipe written on Windows keeps its
     // backslashes even when the registry is hydrated on another platform.
     let leaf = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
-    let name = [".exe", ".cmd", ".bat"]
+    [".exe", ".cmd", ".bat"]
         .iter()
         .find_map(|suffix| {
             let cut = leaf.len().checked_sub(suffix.len())?;
             (leaf.is_char_boundary(cut) && leaf[cut..].eq_ignore_ascii_case(suffix))
                 .then(|| &leaf[..cut])
         })
-        .unwrap_or(leaf);
-    COMMAND_FAMILIES
-        .iter()
-        .find(|(command, _)| name.eq_ignore_ascii_case(command))
-        .map(|(_, family)| *family)
+        .unwrap_or(leaf)
 }
 
 #[cfg(test)]
@@ -170,6 +192,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         }
     }
 
@@ -258,6 +281,33 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let mystery = AgentType::custom("mystery").unwrap();
         assert_eq!(builtin_family(mystery), mystery);
+        hydrate(&[]);
+    }
+
+    #[test]
+    fn a_custom_agent_runs_the_command_its_recipe_names() {
+        let _guard = hydrate_test_guard();
+        let mut path = npx_def("droid-by-path", "some-build@1.0.0");
+        if let Some(npx) = &mut path.spec.npx {
+            npx.cmd = Some(r"C:\tools\DROID.exe".to_string());
+        }
+        // Called droid, running something else.
+        let errors = hydrate(&[
+            npx_def("factory-droid", "droid@1.42.0"),
+            path,
+            npx_def("droid", "left-pad@1.3.0"),
+        ]);
+        assert!(errors.is_empty(), "{errors:?}");
+        for (id, runs) in [
+            ("factory-droid", true),
+            ("droid-by-path", true),
+            ("droid", false),
+            ("ghost", false),
+        ] {
+            let agent = AgentType::custom(id).unwrap();
+            assert_eq!(custom_agent_runs(agent, "droid"), runs, "{id}");
+        }
+        assert!(!custom_agent_runs(AgentType::Cline, "cline"));
         hydrate(&[]);
     }
 

@@ -68,6 +68,7 @@ use codeg_protocol::agent::{
 use serde::Deserialize as _;
 
 use crate::acp::connection::{
+    compaction_card_meta, compaction_summary_patch, compaction_summary_text,
     extract_tool_call_images, json_value_to_text, serialize_tool_call_content,
     synthesize_edit_input_from_diffs,
 };
@@ -479,6 +480,8 @@ pub fn is_recorded_update(update: &SessionUpdate) -> bool {
             | SessionUpdate::AgentThoughtChunk(_)
             | SessionUpdate::ToolCall(_)
             | SessionUpdate::ToolCallUpdate(_)
+            | SessionUpdate::CompactionUpdate(_)
+            | SessionUpdate::CompactionSummaryChunk(_)
             | SessionUpdate::Plan(_)
             | SessionUpdate::UsageUpdate(_)
     )
@@ -1031,9 +1034,15 @@ fn apply_update(
                 tc.meta.clone().map(serde_json::Value::Object),
             );
         }
-        SessionUpdate::ToolCallUpdate(tcu) => {
-            let id = tcu.tool_call_id.to_string();
-            let status = tcu.fields.status.map(|s| format!("{s:?}").to_lowercase());
+        update @ (SessionUpdate::ToolCallUpdate(_)
+        | SessionUpdate::CompactionUpdate(_)
+        | SessionUpdate::CompactionSummaryChunk(_)) => {
+            let id = match &update {
+                SessionUpdate::ToolCallUpdate(call) => call.tool_call_id.to_string(),
+                SessionUpdate::CompactionUpdate(compaction) => compaction.compaction_id.to_string(),
+                SessionUpdate::CompactionSummaryChunk(chunk) => chunk.compaction_id.to_string(),
+                _ => return,
+            };
             // An update for a call the open part of the turn did not start can
             // still belong to a card already drawn:
             //
@@ -1068,19 +1077,14 @@ fn apply_update(
                     .rev()
                     .find_map(|turn| closed_tool_card(turn, &id).map(|slots| (turn, slots)));
                 if let Some((turn, (mut uses, mut results))) = closed {
-                    upsert_tool_call(
+                    patch_card(
                         ToolCards {
                             blocks: &mut turn.blocks,
                             tool_use_index: &mut uses,
                             tool_result_index: &mut results,
                         },
                         &id,
-                        tcu.fields.title.clone(),
-                        tcu.fields.raw_input.as_ref(),
-                        tcu.fields.content.as_deref().unwrap_or(&[]),
-                        tcu.fields.raw_output.as_ref(),
-                        status.as_deref(),
-                        tcu.meta.clone().map(serde_json::Value::Object),
+                        &update,
                     );
                     return;
                 }
@@ -1088,16 +1092,7 @@ fn apply_update(
             *prompt_just_recorded = false;
             let p = open_turn!();
             p.last_at_ms = at_ms;
-            upsert_tool_call(
-                p.tool_cards(),
-                &id,
-                tcu.fields.title.clone(),
-                tcu.fields.raw_input.as_ref(),
-                tcu.fields.content.as_deref().unwrap_or(&[]),
-                tcu.fields.raw_output.as_ref(),
-                status.as_deref(),
-                tcu.meta.clone().map(serde_json::Value::Object),
-            );
+            patch_card(p.tool_cards(), &id, &update);
         }
         SessionUpdate::Plan(plan) => {
             *prompt_just_recorded = false;
@@ -1158,6 +1153,111 @@ fn closed_tool_card(
         }
     }
     (!uses.is_empty()).then_some((uses, results))
+}
+
+/// Apply an update of a call, or of a compaction, to its card.
+fn patch_card(cards: ToolCards<'_>, id: &str, update: &SessionUpdate) {
+    match update {
+        SessionUpdate::ToolCallUpdate(call) => {
+            let status = call.fields.status.map(|s| format!("{s:?}").to_lowercase());
+            upsert_tool_call(
+                cards,
+                id,
+                call.fields.title.clone(),
+                call.fields.raw_input.as_ref(),
+                call.fields.content.as_deref().unwrap_or(&[]),
+                call.fields.raw_output.as_ref(),
+                status.as_deref(),
+                call.meta.clone().map(serde_json::Value::Object),
+            );
+        }
+        SessionUpdate::CompactionUpdate(compaction) => {
+            let frame = serde_json::to_value(compaction).unwrap_or_default();
+            upsert_compaction(cards, id, &frame);
+        }
+        SessionUpdate::CompactionSummaryChunk(chunk) => {
+            let content = serde_json::to_value(&chunk.content).unwrap_or_default();
+            append_compaction_summary(cards, id, compaction_summary_text(Some(&content)));
+        }
+        _ => {}
+    }
+}
+
+/// The name every parser gives a compaction's `ToolUse`; the card itself is
+/// known by its `_meta`.
+const COMPACTION_TOOL_NAME: &str = "context_compaction";
+
+/// The card of an ACP `compaction_update`, as the live connection draws it: a
+/// call whose output is the summary the agent kept.
+fn upsert_compaction(cards: ToolCards<'_>, id: &str, frame: &serde_json::Value) {
+    let ToolCards {
+        blocks,
+        tool_use_index,
+        tool_result_index,
+    } = cards;
+    let status = frame.get("status").and_then(|status| status.as_str());
+    let summary = compaction_summary_patch(frame).map(serde_json::Value::String);
+    upsert_tool_call(
+        ToolCards {
+            blocks: &mut *blocks,
+            tool_use_index: &mut *tool_use_index,
+            tool_result_index: &mut *tool_result_index,
+        },
+        id,
+        Some(COMPACTION_TOOL_NAME.to_string()),
+        None,
+        &[],
+        summary.as_ref(),
+        status,
+        Some(serde_json::Value::Object(compaction_card_meta(frame))),
+    );
+    // Its status is on the call, as live: a result alone cannot say cancelled.
+    if let Some(ContentBlock::ToolUse { status: known, .. }) =
+        tool_use_index.get(id).and_then(|index| blocks.get_mut(*index))
+    {
+        if status.is_some() {
+            *known = status.map(str::to_string);
+        }
+    }
+    // Over without a summary: the pair says so, as in every other parser.
+    let over = matches!(status, Some("completed" | "failed" | "cancelled"));
+    if over && !tool_result_index.contains_key(id) {
+        tool_result_index.insert(id.to_string(), blocks.len());
+        blocks.push(compaction_result(id, None));
+    }
+}
+
+/// A `compaction_summary_chunk`: one more piece of the summary.
+fn append_compaction_summary(cards: ToolCards<'_>, id: &str, text: Option<String>) {
+    if !cards.tool_use_index.contains_key(id) {
+        let reborrowed = ToolCards {
+            blocks: &mut *cards.blocks,
+            tool_use_index: &mut *cards.tool_use_index,
+            tool_result_index: &mut *cards.tool_result_index,
+        };
+        upsert_compaction(reborrowed, id, &serde_json::json!({"status": "in_progress"}));
+    }
+    let Some(text) = text else { return };
+    let result = cards.tool_result_index.get(id).copied();
+    if let Some(ContentBlock::ToolResult { output_preview, .. }) =
+        result.and_then(|index| cards.blocks.get_mut(index))
+    {
+        output_preview.get_or_insert_with(String::new).push_str(&text);
+        return;
+    }
+    cards.tool_result_index.insert(id.to_string(), cards.blocks.len());
+    cards.blocks.push(compaction_result(id, Some(text)));
+}
+
+fn compaction_result(id: &str, summary: Option<String>) -> ContentBlock {
+    ContentBlock::ToolResult {
+        tool_use_id: Some(id.to_string()),
+        output_preview: summary,
+        is_error: false,
+        agent_stats: None,
+        images: Vec::new(),
+        exit_code: None,
+    }
 }
 
 /// Insert or patch one tool call's `ToolUse` / `ToolResult` pair.
@@ -3126,6 +3226,13 @@ mod tests {
                 "entries": [{"content": "step", "priority": "high", "status": "pending"}]
             }),
             serde_json::json!({"sessionUpdate": "usage_update", "used": 1, "size": 2}),
+            serde_json::json!({
+                "sessionUpdate": "compaction_update", "compactionId": "cmp", "status": "in_progress"
+            }),
+            serde_json::json!({
+                "sessionUpdate": "compaction_summary_chunk", "compactionId": "cmp",
+                "content": {"type": "text", "text": "kept"}
+            }),
             // Not conversation content — the ones the filter exists for.
             serde_json::json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
             serde_json::json!({"sessionUpdate": "current_mode_update", "currentModeId": "ask"}),
@@ -3147,6 +3254,87 @@ mod tests {
                 "whitelist and projection disagree about {payload}"
             );
         }
+    }
+
+    /// A compaction keeps its card on reopen: one per compaction, with the
+    /// summary however it came, and how it ended.
+    #[test]
+    fn a_compaction_is_one_card_with_its_summary_and_outcome() {
+        let frame = |status: &str| {
+            serde_json::json!({
+                "sessionUpdate": "compaction_update", "compactionId": "cmp", "status": status
+            })
+        };
+        let chunk = |text: &str| {
+            serde_json::json!({
+                "sessionUpdate": "compaction_summary_chunk", "compactionId": "cmp",
+                "content": {"type": "text", "text": text}
+            })
+        };
+        let card = |frames: Vec<serde_json::Value>| {
+            let mut entries = vec![prompt(1, "/compact")];
+            entries.extend(frames.into_iter().map(|frame| update(2, frame)));
+            let turns = project_turns(&entries);
+            let [ContentBlock::ToolUse {
+                tool_name,
+                status: Some(status),
+                meta: Some(meta),
+                ..
+            }, ContentBlock::ToolResult { output_preview, .. }] = turns[1].blocks.as_slice()
+            else {
+                panic!("expected one card, got {:?}", turns[1].blocks);
+            };
+            assert_eq!(tool_name, "context_compaction");
+            (
+                status.clone(),
+                meta["contextCompaction"].clone(),
+                output_preview.clone(),
+            )
+        };
+
+        let version_1 = serde_json::json!({"version": 1});
+        assert_eq!(
+            card(vec![frame("in_progress"), chunk("kept "), chunk("this"), frame("completed")]),
+            ("completed".into(), version_1.clone(), Some("kept this".into()))
+        );
+        assert_eq!(
+            card(vec![chunk("first word")]),
+            ("in_progress".into(), version_1.clone(), Some("first word".into()))
+        );
+        let mut cleared = frame("completed");
+        cleared["summary"] = serde_json::Value::Null;
+        assert_eq!(
+            card(vec![frame("in_progress"), chunk("draft"), cleared]),
+            ("completed".into(), version_1.clone(), Some(String::new()))
+        );
+        let mut whole = frame("completed");
+        whole["summary"] = serde_json::json!([{"type": "text", "text": "all of it"}]);
+        assert_eq!(
+            card(vec![whole]),
+            ("completed".into(), version_1.clone(), Some("all of it".into()))
+        );
+        assert_eq!(
+            card(vec![frame("in_progress"), frame("completed")]),
+            ("completed".into(), version_1, None)
+        );
+        assert_eq!(
+            card(vec![frame("cancelled")]),
+            (
+                "cancelled".into(),
+                serde_json::json!({"version": 1, "cancelled": true}),
+                None
+            )
+        );
+        let mut failed = frame("failed");
+        failed["error"] = "no room".into();
+        assert_eq!(
+            card(vec![failed]),
+            (
+                "failed".into(),
+                serde_json::json!({"version": 1, "error": "no room"}),
+                None
+            )
+        );
     }
 
     #[test]

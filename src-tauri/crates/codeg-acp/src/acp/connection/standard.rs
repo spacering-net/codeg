@@ -17,6 +17,8 @@ use codeg_protocol::agent::{
 use serde_json::{json, Map, Value};
 
 use super::*;
+use crate::acp::client_capability::ClientCapability;
+use crate::acp::client_claims::claimed;
 use crate::usage_limits::evidence::acp_quota_reset;
 use crate::usage_limits::Allowance;
 
@@ -157,8 +159,11 @@ pub struct StandardSession {
 ///   `SessionState::wants_prompt_suggestions`), the rule
 ///   `apply_prompt_suggestion_env_policy` keeps for the adapters with a
 ///   switch of their own.
+///
+/// A custom agent's settings can turn each off (`crate::acp::client_claims`).
 pub(super) fn initialize_params(
     request: &InitializeRequest,
+    agent_type: AgentType,
     composes: bool,
 ) -> Result<Value, agent_client_protocol::Error> {
     let mut params = serde_json::to_value(request).map_err(|e| {
@@ -166,15 +171,25 @@ pub(super) fn initialize_params(
             "Failed to build initialize request: {e}"
         ))
     })?;
+    let members: Vec<&str> = [
+        ("notices", ClientCapability::Notices, true),
+        ("tokenUsage", ClientCapability::TokenUsage, true),
+        ("promptSuggestions", ClientCapability::PromptSuggestions, composes),
+    ]
+    .into_iter()
+    .filter(|(_, capability, wanted)| *wanted && claimed(agent_type, *capability))
+    .map(|(member, ..)| member)
+    .collect();
+    if members.is_empty() {
+        return Ok(params);
+    }
     let session = params
         .as_object_mut()
         .and_then(|params| object_entry(params, "clientCapabilities"))
         .and_then(|capabilities| object_entry(capabilities, "session"));
     if let Some(session) = session {
-        session.insert("notices".to_string(), json!({}));
-        session.insert("tokenUsage".to_string(), json!({}));
-        if composes {
-            session.insert("promptSuggestions".to_string(), json!({}));
+        for member in members {
+            session.insert(member.to_string(), json!({}));
         }
     }
     Ok(params)
@@ -192,9 +207,10 @@ fn object_entry<'a>(
 pub(super) async fn send_initialize(
     cx: &ConnectionTo<Agent>,
     request: &InitializeRequest,
+    agent_type: AgentType,
     composes: bool,
 ) -> Result<(InitializeResponse, StandardCapabilities), agent_client_protocol::Error> {
-    let params = initialize_params(request, composes)?;
+    let params = initialize_params(request, agent_type, composes)?;
     let raw = send_raw_request(cx, AGENT_METHOD_NAMES.initialize, params).await?;
     let capabilities = StandardCapabilities::read(&raw);
     let response = serde_json::from_value(raw).map_err(|e| {
@@ -472,6 +488,11 @@ pub(super) async fn prepare_initial_options(
 /// as it always has: an option the agent doesn't list (its kind is not known),
 /// one this launch never replays, and a model the agent no longer offers.
 ///
+/// They end before an on/off value saved in another spelling than the option
+/// has here: the model picked before it can bring that spelling back, which
+/// only the replay sees. What follows goes with it, since setting the option
+/// can change those.
+///
 /// Another option's value is not checked against the list: what an option
 /// offers can depend on the model picked before it, and the agent leaves out
 /// what doesn't apply.
@@ -484,6 +505,10 @@ pub(super) fn initial_config_options(
     order_preferred_config_values(fresh, preferred)
         .into_iter()
         .filter(|(id, _)| !config_option_never_replayed(agent_type, pinned, id.as_str()))
+        .take_while(|(id, value)| {
+            let option = fresh.iter().find(|option| option.id.to_string() == **id);
+            respell_switch_value(option, value) == **value
+        })
         .filter_map(|(id, value)| {
             let option = fresh.iter().find(|option| option.id.to_string() == *id)?;
             if is_model_config_option(option) && config_option_rejects_value(option, value) {

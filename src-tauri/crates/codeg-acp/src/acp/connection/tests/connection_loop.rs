@@ -168,6 +168,7 @@ fn the_family_never_rewrites_the_agent_identity() {
         source: Default::default(),
         version_probe: None,
         supports_mcp: true,
+        client_capabilities: Default::default(),
     };
     assert!(hydrate(&[def]).is_empty());
     // A CLI that still speaks ACP (codex-acp is driven natively now, so the
