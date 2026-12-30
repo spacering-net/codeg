@@ -90,7 +90,14 @@
 //! - A reply, reasoning or a plan that a stop or a failure cut off: streamed
 //!   live, never completed, not in the rollout (`interrupted-stream`).
 //!   Live-only: it stays on the screen, and is gone once the conversation is
-//!   opened again. A reply is the turn's last message, so no later id shifts.
+//!   opened again. A reply is the turn's last message, so no later id shifts,
+//!   unless the turn had gone on without it (next rule) before it was cut off:
+//!   the messages after it are then one higher than in the rollout until the
+//!   conversation is opened again.
+//! - A reply the turn went on without: the answer to an async question can
+//!   interrupt one, and Codex neither completes it nor writes it down. Once the
+//!   turn ends well the driver retracts it and gives its number back, so until
+//!   then the messages after it are numbered one higher than in the rollout.
 //! - A turn reverted after it ran: live-only until `thread.truncate`.
 //! - A reply a `willRetry` supersedes: the driver retracts it and
 //!   [`LiveOrdinals::retract`] gives its number back, or the retried reply would
