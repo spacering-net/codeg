@@ -2317,6 +2317,18 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
             continue;
         }
 
+        // A renamed file is only at its new path once the patch has been
+        // applied, so read it there when the old path is gone.
+        if let Some(path) = line.strip_prefix("*** Move to: ") {
+            if current_file_path.is_some() && file_lines.is_none() {
+                file_lines = load_file_lines(path.trim(), cwd);
+            }
+            output.push_str(line);
+            output.push('\n');
+            i += 1;
+            continue;
+        }
+
         // Detect bare @@ hunk header (no line numbers)
         if line == "@@" {
             if let (Some(ref fl), true) = (&file_lines, current_file_path.is_some()) {
@@ -3749,6 +3761,45 @@ mod tests {
         assert_eq!(merged_existing.total_tokens, Some(10));
         assert_eq!(merged_existing.context_window_used_tokens, Some(200));
         assert_eq!(merged_existing.context_window_max_tokens, Some(1000));
+    }
+
+    #[test]
+    fn bare_hunks_of_a_moved_file_are_numbered_from_where_it_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        // After the patch only the new path exists.
+        std::fs::write(dir.path().join("new.txt"), "a\nb\nc 2\nd\n").unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: old.txt\n\
+                     *** Move to: new.txt\n\
+                     @@\n b\n-c\n+c 2\n d\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        assert!(
+            resolved.contains("*** Move to: new.txt\n@@ -2,3 +2,3 @@\n"),
+            "{resolved}"
+        );
+    }
+
+    #[test]
+    fn bare_hunks_of_a_file_not_moved_yet_are_numbered_from_the_old_path() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("old.txt"), "a\nb\nc\nd\n").unwrap();
+        // The move will overwrite this file, where the hunk would sit lower.
+        std::fs::write(dir.path().join("new.txt"), "x\ny\nz\nb\nc\nd\n").unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: old.txt\n\
+                     *** Move to: new.txt\n\
+                     @@\n b\n-c\n+c 2\n d\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        assert!(
+            resolved.contains("*** Move to: new.txt\n@@ -2,3 +2,3 @@\n"),
+            "{resolved}"
+        );
     }
 
     #[test]
