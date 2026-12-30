@@ -45,6 +45,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
 } from "react"
 import { useTranslations } from "next-intl"
 import type { JSONContent } from "@tiptap/core"
@@ -695,7 +696,11 @@ export function PersonalAgentComposer({
 
   return (
     <div data-bottom-dock="" className="shrink-0 pt-1 pb-4">
-      <div className="mx-auto w-full chat-content-w px-4">
+      <div
+        className="relative mx-auto w-full chat-content-w px-4"
+        data-decor-part="composer-box"
+        style={{ "--decor-box-inset": "1rem" } as CSSProperties}
+      >
         <div
           ref={containerRef}
           {...chromeFocus}

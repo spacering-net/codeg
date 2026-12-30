@@ -3,11 +3,15 @@ import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import { resetClock } from "@/lib/usage-limits/format"
 import {
   DelegationStatusWord,
   delegationStepStatus,
   StatusBadge,
 } from "./delegation-status-badge"
+
+const UNTIL = "2099-12-28T09:00:00Z"
+const clock = () => resetClock(Date.parse(UNTIL), Date.now(), "en")
 
 function renderBadge(props: Parameters<typeof StatusBadge>[0]) {
   return render(
@@ -39,6 +43,21 @@ describe("StatusBadge", () => {
       expect(container.querySelector("svg.animate-spin")).toBeNull()
       unmount()
     }
+  })
+
+  it("says of one that has replied that its command still runs", () => {
+    const { container } = renderBadge({ status: "replied" })
+    expect(container).toHaveTextContent("replied, command still running")
+    expect(container.querySelector(".animate-spin")).not.toBeNull()
+  })
+
+  it("shows when one at its usage limit goes on, and why in the tooltip", () => {
+    const { container } = renderBadge({ status: "running", pausedUntil: UNTIL })
+    const words = `usage limit, continues ${clock()}`
+    expect(container.querySelector("[title]")).toHaveAttribute("title", words)
+    expect(container.querySelector("[title] > span")?.textContent).toBe(clock())
+    // It stands still.
+    expect(container.querySelector(".animate-spin")).toBeNull()
   })
 })
 
@@ -78,12 +97,27 @@ describe("DelegationStatusWord", () => {
     renderWord({ status: "running" })
     expect(screen.getByTestId("word")).toHaveTextContent(/^running$/)
   })
+
+  it("keeps the clock of one that has replied: its command still runs", () => {
+    renderWord({ status: "replied", clock: "1:05" })
+    expect(screen.getByTestId("word")).toHaveTextContent(
+      "replied, command still running 1:05"
+    )
+  })
+
+  it("says until when a usage limit holds it, and no clock", () => {
+    renderWord({ status: "running", clock: "1:05", pausedUntil: UNTIL })
+    expect(screen.getByTestId("word").textContent).toBe(
+      `usage limit, continues ${clock()}`
+    )
+  })
 })
 
 describe("delegationStepStatus", () => {
   it("reads a delegation's status as its ring shows a step's", () => {
     expect(delegationStepStatus("starting")).toBe("running")
     expect(delegationStepStatus("running")).toBe("running")
+    expect(delegationStepStatus("replied")).toBe("running")
     expect(delegationStepStatus("waiting")).toBe("awaiting")
     expect(delegationStepStatus("ok")).toBe("succeeded")
     expect(delegationStepStatus("err")).toBe("failed")

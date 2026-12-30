@@ -41,7 +41,8 @@ import { getCurrentWindowLabel } from "@/lib/browser/window-label"
 import { closeCurrentWindow } from "@/lib/platform"
 import { getShellTransport, isDesktop } from "@/lib/transport"
 import { SearchCommandDialog } from "@/components/conversations/search-command-dialog"
-import { useVisibleConversationTabs } from "@/stores/tab-store"
+import { dropDraftSource, setDraftSource } from "@/stores/draft-sources-store"
+import { isBlankDraftTab, useVisibleConversationTabs } from "@/stores/tab-store"
 import { WorkspaceFolderDialog } from "@/components/layout/workspace-folder-dialog"
 
 /**
@@ -394,9 +395,16 @@ export function WorkspaceChromeController() {
           const workingDir = closed.workingDir ?? folder?.path
           if (!workingDir) continue
           openConversations()
-          openNewConversationTab(closed.folderId, workingDir, {
+          const draft = openNewConversationTab(closed.folderId, workingDir, {
             index: closed.index,
+            forceAgent: closed.agentType,
           })
+          // It may be the group's own draft, moved. With something in it, it
+          // keeps its pick too; else the one closed had its own, or none.
+          if (isBlankDraftTab(draft.tabId)) {
+            if (closed.source) setDraftSource(draft.tabId, closed.source)
+            else dropDraftSource(draft.tabId)
+          }
           return
         }
       }

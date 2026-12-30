@@ -1,0 +1,12 @@
+id: c3f860fd-4fcb-4fb4-9365-01ab178f1fe9
+cwd: /NDLIVE/ws/background-agent
+git_root: /NDLIVE/ws/background-agent
+branch: master
+client_name: probe
+last_client_name: probe
+name: 'TOOL task {"description": "look", "prompt": "RUN sleep 6 && echo sub", "agent_type": "general-purpose", "name": "helper", "mode": "background"}'
+user_named: false
+summary_count: 0
+fork_count: 0
+created_at: 2026-12-28T05:07:05.219Z
+updated_at: 2026-12-28T05:07:05.274Z

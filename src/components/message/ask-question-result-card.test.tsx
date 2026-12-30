@@ -259,6 +259,46 @@ describe("AskQuestionResultCard", () => {
     expect(within(tabs[1]).getByText("Second")).toBeInTheDocument()
   })
 
+  it("labels the tabs of a Codex async answer with its questions", () => {
+    const input = JSON.stringify({
+      questions: [
+        {
+          id: "question_0",
+          header: "",
+          question: "Which environment?",
+          options: [{ label: "Staging" }, { label: "Production" }],
+        },
+        { id: "question_1", header: "", question: "Any notes?", options: [] },
+      ],
+    })
+    const output = JSON.stringify({
+      answers: {
+        question_0: { answers: ["Staging"] },
+        question_1: { answers: ["user_note: After lunch"] },
+      },
+    })
+    renderWithIntl(
+      <AskQuestionResultCard
+        input={input}
+        output={output}
+        state="output-available"
+      />
+    )
+    const summary = screen.getByTestId("ask-question-result-card")
+    expect(summary).toHaveTextContent("Staging, After lunch")
+    expect(summary).not.toHaveTextContent("user_note:")
+    expand()
+    const first = screen.getByRole("tab", { name: "Which environment?" })
+    expect(first).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("radio", { name: "Staging" })).toBeChecked()
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Any notes?" }), {
+      key: "Enter",
+    })
+    expect(screen.getByRole("textbox", { name: "Any notes?" })).toHaveValue(
+      "After lunch"
+    )
+  })
+
   it("shows an awaiting state with question chips while in flight", () => {
     renderWithIntl(
       <AskQuestionResultCard input={SINGLE_INPUT} state="input-available" />

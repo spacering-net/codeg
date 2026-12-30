@@ -496,31 +496,14 @@ const PROCESS_EXITED_RE = /^process exited with code\s+(-?\d+)\s*$/i
  * moves a foreground command that outlives its timeout to the background
  * instead, so its call carries no such notice). OpenCode completes such a
  * command successfully. A numeric code also reaches the
- * card as a field (see {@link EXIT_CODE_META_KEY}); a signal, which OpenCode
- * keeps in `metadata.signal`, is not lifted, so for a killed command the
- * notice is what the card reads. 2.2.7's plain `Exit code: 1` is not read
+ * card as a field (`ToolCall.exit_code`); a signal is not, so for a killed
+ * command the notice is what the card reads. 2.2.7's plain `Exit code: 1` is not read
  * here: Claude Code's framing looks the same, and on a call that succeeded
  * those words are the program's own.
  */
 const OPENCODE_EXITED_RE = /^exited with code\s+(-?\d+)\s*$/i
 const OPENCODE_KILLED_RE = /^killed by\s+(SIG[A-Z0-9]+)\s*$/i
 const OPENCODE_SIGNAL_EXIT_RE = /^exit code:\s*-?\d+\s+\((SIG[A-Z0-9]+)\)\s*$/i
-
-/**
- * `_meta` key carrying a command's exit code where the agent reports it as a
- * field (OpenCode 2's `rawOutput.metadata.exit`, lifted by the backend).
- * Backend twin: `EXIT_CODE_META_KEY` in `src-tauri/src/acp/connection.rs`.
- */
-export const EXIT_CODE_META_KEY = "codeg.exitCode"
-
-/** The exit code a call's `_meta` reports (see {@link EXIT_CODE_META_KEY}). */
-export function exitFromMeta(meta: unknown): CommandExit | null {
-  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return null
-  const code = (meta as Record<string, unknown>)[EXIT_CODE_META_KEY]
-  return typeof code === "number" && Number.isInteger(code)
-    ? { code, signal: null }
-    : null
-}
 
 /**
  * The exit the AGENT reported in its framing of a command's result, as

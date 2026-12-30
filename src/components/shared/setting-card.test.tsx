@@ -2,7 +2,11 @@ import { render, screen } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { describe, expect, it } from "vitest"
 
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import {
+  SettingCard,
+  SettingGroup,
+  SettingRow,
+} from "@/components/shared/setting-card"
 import { SettingsSection } from "@/components/shared/settings-section"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 
@@ -126,5 +130,61 @@ describe("SettingsSection", () => {
     renderSection(phone, true)
     expectPhoneStacking("section-control")
     expect(controlWrapperOf("section-control")).toHaveClass("relative")
+  })
+})
+
+describe("SettingGroup", () => {
+  it("has its title, explanation and control over what is in it", () => {
+    render(
+      <SettingGroup
+        title="Rules"
+        description="How one is picked"
+        control={<button type="button">Reset</button>}
+      >
+        <p>Content</p>
+      </SettingGroup>
+    )
+    const heading = screen.getByRole("heading", { level: 3, name: "Rules" })
+    const head = heading.parentElement!.parentElement!
+    expect(head).toContainElement(screen.getByText("How one is picked"))
+    expect(head).toContainElement(screen.getByRole("button", { name: "Reset" }))
+    expect(head.nextElementSibling).toBe(screen.getByText("Content"))
+  })
+
+  it("starts with the explanation where there is no title", () => {
+    render(
+      <SettingGroup
+        description="What it needs"
+        control={<button type="button">Diagnose</button>}
+      />
+    )
+    expect(screen.queryByRole("heading")).toBeNull()
+    expect(screen.getByText("What it needs").parentElement).toContainElement(
+      screen.getByRole("button", { name: "Diagnose" })
+    )
+  })
+})
+
+describe("an explanation below", () => {
+  const row = (
+    <SettingRow
+      title="Theme"
+      description="How the app looks"
+      descriptionBelow
+      control={<input data-testid="row-control" />}
+    />
+  )
+
+  it("has the row's whole width on the desktop", () => {
+    render(row)
+    expect(rowOf("row-control")).not.toHaveTextContent("How the app looks")
+    expect(rowOf("row-control").nextElementSibling).toHaveTextContent(
+      "How the app looks"
+    )
+  })
+
+  it("stays with the title on the phone, over the control", () => {
+    render(phone(row))
+    expect(textOf("row-control")).toHaveTextContent("How the app looks")
   })
 })

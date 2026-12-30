@@ -13,6 +13,7 @@
  */
 
 import { ChromeReserve } from "@/components/layout/chrome-reserve"
+import { IslandSeam } from "@/components/layout/island-seam"
 import {
   ExtensionPages,
   useExtensionPages,
@@ -59,6 +60,7 @@ export function WorkbenchOverlay({
               <ChromeReserve width={leftCornerWidth} />
               <WorkbenchRouteStrip />
               <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+              <IslandSeam />
             </>
           )}
         </div>

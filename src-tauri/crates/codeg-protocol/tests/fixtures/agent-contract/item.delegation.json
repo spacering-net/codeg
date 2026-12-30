@@ -1,0 +1,14 @@
+{
+  "id": "seg0:deleg:t42",
+  "turn_id": "turn-1",
+  "parent_id": "seg0:tool:toolu_03",
+  "status": "in_progress",
+  "type": "delegation",
+  "task_id": "t42",
+  "child_conversation_id": 812,
+  "child_connection_id": "conn-9",
+  "agent": "codex@work",
+  "preview": "Review the migration",
+  "assistant_id": 3,
+  "assistant_name": "Reviewer"
+}

@@ -136,6 +136,30 @@ pub struct Model {
     /// mark_read`). Unread ⟺ `turn_ended_at` is set and this is unset or
     /// behind it.
     pub read_through_at: Option<i64>,
+    /// The instance it runs on (`AgentInstanceId`, `<agent_type>@<slug>`);
+    /// `None` = the agent's own settings (`<agent_type>`), as every
+    /// conversation from before instances. Changes only when the
+    /// conversation is switched or moved. See
+    /// `m20261222_000001_agent_instances`.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub agent_instance: Option<String>,
+    /// "Stay on this account": a usage limit never moves it on its own.
+    pub instance_pinned: bool,
+    /// When codeg went away in the middle of this conversation's turn (a quit
+    /// or a crash). Set means "offer to continue": the next message to the
+    /// conversation clears it. Never bumps `updated_at`. See
+    /// `m20261225_000001_conversation_cut_off`.
+    pub cut_off_at: Option<DateTimeUtc>,
+    /// What still runs behind the conversation, as JSON (`models::
+    /// BackgroundWork`): sub-agents, workflows, commands the agent left
+    /// running. With `cut_off_at` set, what was lost when codeg went away.
+    /// Never bumps `updated_at`. See
+    /// `m20261227_000001_conversation_background_work`.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub background_work: Option<String>,
+    /// The last turn ended in a failure, and `status` is `cancelled` for it:
+    /// told apart from a turn the user stopped.
+    pub turn_failed: bool,
 }
 
 /// [`Model::source`] of a conversation a `codeg-cli` run started.

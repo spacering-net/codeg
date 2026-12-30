@@ -8,7 +8,7 @@
  * thread) and the overlays themselves are stubbed — the list stub exposes the
  * scroll handle so a navigator jump is observable.
  */
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import type { ReactNode, RefObject } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -17,11 +17,20 @@ import type {
   DbConversationDetail,
   MessageTurn,
 } from "@/lib/types"
+import type { TranscriptPage } from "@/lib/agent-contract"
 import {
   resetConversationRuntimeStore,
   useConversationRuntimeStore,
-  type ConversationRuntimeSession,
 } from "@/stores/conversation-runtime-store"
+import { itemsOfLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
+import {
+  FIXTURE_CONNECTION,
+  fixtureTranscript,
+  replyItem,
+  runtimeSession,
+  seedRuntimeSessions,
+  userItem,
+} from "./__fixtures__/runtime-session"
 import {
   demandTranscriptNav,
   useTranscriptInsightsStore,
@@ -29,7 +38,8 @@ import {
 } from "@/stores/transcript-insights-store"
 import type { MessageScrollContextValue } from "./message-scroll-context"
 
-const { stableT, scrollToIndex, viewport } = vi.hoisted(() => ({
+const { api, stableT, scrollToIndex, viewport } = vi.hoisted(() => ({
+  api: { getTranscriptOutline: vi.fn(), getTranscriptPage: vi.fn() },
   stableT: (key: string) => key,
   scrollToIndex: vi.fn(),
   // What the list was last told to report its top row to.
@@ -51,11 +61,14 @@ vi.mock("@/stores/personal-agent-roster-store", async (importOriginal) => ({
 }))
 vi.mock("@/lib/api", () => ({
   getFolderConversation: vi.fn(),
-  getFolderConversationTurns: vi.fn(),
-  getFolderConversationOutline: vi.fn(() => new Promise(() => {})),
   // The transcript's image scope holds them even without a folder.
   readFileBase64: vi.fn(),
   readWorkspaceFileBase64: vi.fn(),
+}))
+vi.mock("@/lib/api/transcript", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/transcript")>()),
+  getTranscriptOutline: api.getTranscriptOutline,
+  getTranscriptPage: api.getTranscriptPage,
 }))
 vi.mock("@/components/message/virtualized-message-thread", () => ({
   VirtualizedMessageThread: ({
@@ -165,9 +178,7 @@ const TURNS: MessageTurn[] = [
   ),
 ]
 
-function detail(
-  over: Partial<DbConversationDetail> = {}
-): DbConversationDetail {
+function detail(): DbConversationDetail {
   return {
     summary: {
       id: CID,
@@ -188,42 +199,32 @@ function detail(
     },
     turns: TURNS,
     session_stats: null,
-    ...over,
   }
 }
 
-function seed(over: Partial<DbConversationDetail> = {}): void {
-  const session: ConversationRuntimeSession = {
-    conversationId: CID,
-    externalId: "ext-1",
-    dbConversationId: CID,
-    detail: detail(over),
-    detailLoading: false,
-    detailError: null,
-    acpLoadError: null,
-    localTurns: [],
-    backgroundTurns: [],
-    pendingBackgroundSettlements: [],
-    pendingCancelledTurnReports: null,
-    optimisticTurns: [],
-    liveMessage: null,
-    syncState: "idle",
-    activeTurnToken: null,
-    lastTurnOwned: false,
-    liveOwnsActiveTurn: false,
-    delegationKickoffText: null,
-    sessionStats: null,
-    historyAssistantBaseline: null,
-    batchBoundaryIndex: null,
-    batchBoundaryPrefixHash: null,
-    loadingOlderTurns: false,
-    olderTurnsPrependEpoch: 0,
-    pendingOutOfTurnContent: false,
-    pendingCleanup: false,
-  }
-  useConversationRuntimeStore.setState({
-    byConversationId: new Map([[CID, session]]),
-  })
+/** Each round (a user message and its reply) is a finished turn. */
+const ROUNDS = [
+  { turnId: "t1", turns: TURNS.slice(0, 2) },
+  { turnId: "t2", turns: TURNS.slice(2) },
+]
+
+function seed(): void {
+  seedRuntimeSessions(
+    runtimeSession(CID, {
+      externalId: "ext-1",
+      detail: detail(),
+      transcript: fixtureTranscript(
+        ROUNDS.map(({ turnId }) => ({
+          turn_id: turnId,
+          attempt: 1,
+          stop_reason: "end_turn" as const,
+        })),
+        ROUNDS.flatMap(({ turnId, turns }) =>
+          turns.flatMap((turn) => itemsOfLegacyTurn(turn, { turnId }))
+        )
+      ),
+    })
+  )
 }
 
 function renderTranscript(insightsInSidebar: boolean) {
@@ -247,6 +248,8 @@ function published(): TranscriptInsights | undefined {
 beforeEach(() => {
   resetConversationRuntimeStore()
   scrollToIndex.mockClear()
+  api.getTranscriptOutline.mockReset()
+  api.getTranscriptPage.mockReset()
   viewport.listener = undefined
 })
 
@@ -331,15 +334,90 @@ describe("MessageListView insights", () => {
     expect(published()?.nav.running).toEqual({ turnId: "u2" })
   })
 
-  it("counts the messages above a loaded window", () => {
-    seed({
-      turns_offset: 6,
-      turns_total: 10,
-      prefix_hash: "0123456789abcdef",
-      user_turns_before_offset: 3,
+  /** The seeded rounds under two older ones: the window's cursor. */
+  function seedWindow(): void {
+    seed()
+    useConversationRuntimeStore.setState((state) => {
+      const session = state.byConversationId.get(CID)!
+      const older = { before: 2, prefix_hash: "h2", user_messages: 2 }
+      const transcript = { ...session.transcript!, older }
+      return {
+        byConversationId: new Map([[CID, { ...session, transcript }]]),
+      }
     })
+  }
+  const olderPage = (): TranscriptPage => ({
+    seq: 1,
+    turns: ["t-2", "t-1"].map((turn_id) => ({
+      turn_id,
+      attempt: 1,
+      stop_reason: "end_turn" as const,
+    })),
+    items: [
+      userItem("u-2", "t-2", "the oldest"),
+      userItem("u-1", "t-1", "an older one"),
+    ],
+  })
+
+  it("counts the messages above a loaded window, unread until wanted", () => {
+    seedWindow()
     renderTranscript(true)
-    expect(published()?.nav.count).toBe(5)
+    expect(published()?.nav.count).toBe(4)
+    expect(published()?.nav.earlier).toBeNull()
+    expect(api.getTranscriptOutline).not.toHaveBeenCalled()
+  })
+
+  it("lists the messages above the window, and pages one in to jump to it", async () => {
+    const landing: { land?: (outline: TranscriptPage) => void } = {}
+    api.getTranscriptOutline.mockReturnValue(
+      new Promise<TranscriptPage>((resolve) => {
+        landing.land = resolve
+      })
+    )
+    seedWindow()
+    renderTranscript(true)
+    act(() => {
+      demandTranscriptNav(CID)
+    })
+    const cursor = { before: 2, prefix_hash: "h2", user_messages: 2 }
+    expect(api.getTranscriptOutline).toHaveBeenCalledWith(
+      FIXTURE_CONNECTION,
+      cursor
+    )
+    // The loaded messages have their numbers before the rest is listed.
+    expect(published()?.nav.earlier).toBe("loading")
+    expect(published()?.nav.entries.map((entry) => entry.ordinal)).toEqual([
+      3, 4,
+    ])
+
+    await act(async () => landing.land?.(olderPage()))
+    await waitFor(() => expect(published()?.nav.earlier).toBeNull())
+    const entries = published()?.nav.entries ?? []
+    expect(
+      entries.map((entry) => [entry.ordinal, entry.turnId, entry.turnIndex])
+    ).toEqual([
+      [1, "u-2", 0],
+      [2, "u-1", 1],
+      [3, "u1", null],
+      [4, "u2", null],
+    ])
+
+    const whole = olderPage()
+    whole.items!.push(replyItem("a-1", "t-1", "done", "completed"))
+    api.getTranscriptPage.mockResolvedValue(whole)
+    await act(async () => published()?.actions.selectNavEntry(entries[1]))
+    expect(api.getTranscriptPage).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(scrollToIndex).toHaveBeenCalledWith(1, {
+        align: "start",
+        smooth: false,
+      })
+    )
+    // Everything is loaded now: the same messages, all in the thread.
+    const nav = published()?.nav
+    expect(nav?.count).toBe(4)
+    expect(nav?.entries.map((entry) => entry.threadIndex)).toEqual([0, 1, 3, 5])
+    expect(api.getTranscriptOutline).toHaveBeenCalledTimes(1)
   })
 
   it("follows the message the transcript shows while the rows are wanted", () => {

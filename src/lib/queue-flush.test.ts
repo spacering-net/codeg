@@ -38,17 +38,21 @@ describe("flushRetryDelayMs", () => {
 
 describe("shouldQueueDirectSend", () => {
   it("tail-routes a direct send when the queue is non-empty (preserve FIFO)", () => {
-    expect(shouldQueueDirectSend(false, 2)).toBe(true)
-    expect(shouldQueueDirectSend(false, 1)).toBe(true)
+    expect(shouldQueueDirectSend(false, 2, false)).toBe(true)
+    expect(shouldQueueDirectSend(false, 1, false)).toBe(true)
   })
 
   it("sends a direct send immediately when the queue is empty", () => {
-    expect(shouldQueueDirectSend(false, 0)).toBe(false)
+    expect(shouldQueueDirectSend(false, 0, false)).toBe(false)
+  })
+
+  it("puts one behind a message that is out without an answer", () => {
+    expect(shouldQueueDirectSend(false, 0, true)).toBe(true)
   })
 
   it("never tail-routes the auto-flush itself (it is draining the queue)", () => {
-    expect(shouldQueueDirectSend(true, 5)).toBe(false)
-    expect(shouldQueueDirectSend(true, 0)).toBe(false)
+    expect(shouldQueueDirectSend(true, 5, false)).toBe(false)
+    expect(shouldQueueDirectSend(true, 0, true)).toBe(false)
   })
 })
 

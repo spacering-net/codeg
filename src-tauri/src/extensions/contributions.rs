@@ -44,7 +44,6 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::convert::Infallible;
-use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -1426,6 +1425,35 @@ fn load_contributions(active: &ActiveExtension, logs: &dyn LogSink) -> Extension
         }
     }
 
+    let mut drawings = BTreeMap::new();
+    for theme in &manifest.contributes.themes {
+        let Some(decor) = &theme.decor else {
+            continue;
+        };
+        for place in decor.ignored() {
+            note(format!(
+                "the theme {}: decor{place} is left out, this Codeg does not know it",
+                theme.id
+            ));
+        }
+        match decor.read_drawings(&active.package_dir) {
+            Ok(read) => {
+                for (_, place) in read.ignored {
+                    note(format!(
+                        "the theme {}: {place} is left out, this Codeg does not know it",
+                        theme.id
+                    ));
+                }
+                drawings.extend(read.files);
+            }
+            // The frontend finds its drawings missing and shows the colors.
+            Err(problem) => note(format!(
+                "the theme {} shows its colors only: {problem}",
+                theme.id
+            )),
+        }
+    }
+
     let status_bar = manifest
         .contributes
         .status_bar
@@ -1448,6 +1476,7 @@ fn load_contributions(active: &ActiveExtension, logs: &dyn LogSink) -> Extension
         icon: manifest.icon.clone(),
         media,
         themes: manifest.contributes.themes.clone(),
+        drawings,
         terminal_themes: manifest.contributes.terminal_themes.clone(),
         quick_messages: manifest.contributes.quick_messages.clone(),
         automation_templates: manifest.contributes.automation_templates.clone(),
@@ -1514,7 +1543,7 @@ fn media_data_url(package_dir: &Path, path: &str) -> Result<String, String> {
         Some("svg") => "image/svg+xml",
         _ => return Err("not a png, jpg, webp, gif or svg image".to_owned()),
     };
-    let bytes = read_package_file(package_dir, &path, MAX_MEDIA_BYTES)?;
+    let bytes = path.read(package_dir, MAX_MEDIA_BYTES)?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(format!("data:{mime};base64,{encoded}"))
 }
@@ -1522,7 +1551,7 @@ fn media_data_url(package_dir: &Path, path: &str) -> Result<String, String> {
 /// A declarative panel's `entry` spec, checked like a pushed one.
 fn read_entry_spec(package_dir: &Path, entry: &PackagePath) -> Result<PanelSpec, String> {
     let limit = u64::try_from(MAX_PANEL_SPEC_BYTES).unwrap_or(u64::MAX);
-    let bytes = read_package_file(package_dir, entry, limit)?;
+    let bytes = entry.read(package_dir, limit)?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     if let Some(at) = find_forbidden_key(&value) {
         return Err(format!("it has a forbidden key at {at:?}"));
@@ -1538,41 +1567,6 @@ fn read_entry_spec(package_dir: &Path, entry: &PackagePath) -> Result<PanelSpec,
         ));
     }
     Ok(spec)
-}
-
-/// The bytes of a package file, at most `limit` of them. Only files inside
-/// the package: the path has no `..` (a [`PackagePath`]), and a symbolic
-/// link resolving outside the package is refused.
-fn read_package_file(
-    package_dir: &Path,
-    path: &PackagePath,
-    limit: u64,
-) -> Result<Vec<u8>, String> {
-    let root = std::fs::canonicalize(package_dir)
-        .map_err(|error| format!("{}: {error}", package_dir.display()))?;
-    let file = std::fs::canonicalize(path.to_path(package_dir))
-        .map_err(|error| format!("{path}: {error}"))?;
-    if !file.starts_with(&root) {
-        return Err(format!("{path} leads outside the package"));
-    }
-    let metadata = std::fs::metadata(&file).map_err(|error| format!("{path}: {error}"))?;
-    if !metadata.is_file() {
-        return Err(format!("{path} is not a file"));
-    }
-    if metadata.len() > limit {
-        return Err(format!(
-            "{path} is {} bytes, more than {limit}",
-            metadata.len()
-        ));
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(&file)
-        .and_then(|handle| handle.take(limit.saturating_add(1)).read_to_end(&mut bytes))
-        .map_err(|error| format!("{path}: {error}"))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
-        return Err(format!("{path} is more than {limit} bytes"));
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -1928,6 +1922,48 @@ mod tests {
         assert!(!extension.media.contains_key("kanban"));
         assert!(!extension.media.contains_key("plus"));
         assert!(f.logs.lines().is_empty(), "{:?}", f.logs.lines());
+    }
+
+    /// A theme's drawings go out with it, read at load; ones that cannot be
+    /// used are left out and told in the extension's log.
+    #[tokio::test]
+    async fn contributions_carry_the_drawings_of_themes() {
+        let snow = json!({ "box": [8, 8], "shapes": [{ "d": "M0 0L8 8" }] });
+        for (text, expected, logged) in [
+            (snow.to_string(), Some(snow), 0),
+            ("<svg/>".to_owned(), None, 1),
+        ] {
+            let package = tempfile::tempdir().expect("package dir");
+            std::fs::write(package.path().join("snow.json"), text).expect("drawing");
+            let manifest: Arc<Manifest> = Arc::new(
+                serde_json::from_value(json!({
+                    "format": 1,
+                    "id": "acme.dusk",
+                    "version": "1.0.0",
+                    "codeg": ">=0.0.0",
+                    "api": 1,
+                    "title": { "en": "Dusk" },
+                    "contributes": {
+                        "themes": [{
+                            "id": "dusk",
+                            "title": { "en": "Dusk" },
+                            "decor": { "art": { "snow": "snow.json" } }
+                        }]
+                    }
+                }))
+                .expect("manifest"),
+            );
+            let mut active = active_extension(activation("acme.dusk", "d1"), manifest);
+            active.package_dir = package.path().to_path_buf();
+            let f = fixture();
+            activate(&f, active).await;
+
+            let snapshot = f.store.snapshot();
+            let extension = extension_of(&snapshot, "acme.dusk");
+            assert_eq!(extension.themes.len(), 1);
+            assert_eq!(extension.drawings.get("snow.json"), expected.as_ref());
+            assert_eq!(f.logs.lines().len(), logged, "{:?}", f.logs.lines());
+        }
     }
 
     #[tokio::test]

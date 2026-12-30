@@ -1,0 +1,33 @@
+{
+  "conversation_id": 12,
+  "attempt_id": "t-1/1",
+  "instance": "claude_code",
+  "reason": "usage_limit",
+  "until": "2026-12-26T06:30:00Z",
+  "phase": "asking",
+  "failure": {
+    "class": "usage_limit",
+    "message": "You've hit your limit",
+    "reset_at": "2026-12-26T06:30:00Z"
+  },
+  "offers": [
+    {
+      "instance": "claude_code@personal",
+      "carried": "native",
+      "others": [
+        {
+          "conversation_id": 13,
+          "attempt_id": "t-9/1"
+        }
+      ]
+    },
+    {
+      "instance": "claude_code@zhipu",
+      "carried": "native",
+      "model": "glm-5.2"
+    }
+  ],
+  "running_tasks": [
+    "Run the tests"
+  ]
+}

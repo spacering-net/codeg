@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "sequence": 4,
+  "updated_at": "2026-12-29T00:00:00Z",
+  "agents": {
+    "claude_code": [{ "tested": "2.1.358", "broken": [] }],
+    "codex": [
+      {
+        "tested": "0.180.0",
+        "supported": ">=0.166.0, <=0.180.0",
+        "broken": []
+      }
+    ],
+    "pi": [{ "tested": "1.12.0", "broken": [] }],
+    "open_code": [
+      {
+        "tested": "2.7.0",
+        "supported": ">=2.6.6, <=2.7.0",
+        "broken": []
+      }
+    ]
+  }
+}

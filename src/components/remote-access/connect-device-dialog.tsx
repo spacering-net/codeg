@@ -32,7 +32,14 @@
  * scanned with it (a relay's also opens in the browser from the camera).
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import { useLocale, useTranslations } from "next-intl"
 import {
   Check,
@@ -993,7 +1000,8 @@ function useDirectPairing(active: boolean, confirm: SharedTokenConfirm["run"]) {
   const [busy, setBusy] = useState(false)
   const sessionRef = useRef({ alive: false })
   const shownRef = useRef<ShownCode | null>(null)
-  useEffect(() => {
+  // Before anyone can see the code, and scan it.
+  useLayoutEffect(() => {
     shownRef.current = shown
   })
 

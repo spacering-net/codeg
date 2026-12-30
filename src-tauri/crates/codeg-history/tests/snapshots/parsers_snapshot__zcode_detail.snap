@@ -1,0 +1,92 @@
+---
+source: tests/parsers_snapshot.rs
+expression: detail
+---
+{
+  "summary": {
+    "id": "sess_001",
+    "agent_type": "zcode",
+    "folder_path": "/tmp/demo",
+    "folder_name": "demo",
+    "title": "ZCode demo session",
+    "started_at": "[ts]",
+    "ended_at": "[ts]",
+    "message_count": 3,
+    "model": "glm-5",
+    "git_branch": null
+  },
+  "turns": [
+    {
+      "id": "turn-0",
+      "role": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "what is here"
+        }
+      ],
+      "timestamp": "[ts]",
+      "completed_at": "[ts]"
+    },
+    {
+      "id": "turn-1",
+      "role": "assistant",
+      "blocks": [
+        {
+          "type": "tool_use",
+          "tool_use_id": "call_1",
+          "tool_name": "Bash",
+          "input_preview": "{\"command\":\"ls\"}",
+          "status": "completed"
+        },
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_1",
+          "output_preview": "a.txt",
+          "is_error": false
+        }
+      ],
+      "timestamp": "[ts]",
+      "usage": {
+        "input_tokens": 12,
+        "output_tokens": 15,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      },
+      "duration_ms": 1000,
+      "model": "glm-5",
+      "completed_at": "[ts]"
+    },
+    {
+      "id": "turn-2",
+      "role": "assistant",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "One file."
+        }
+      ],
+      "timestamp": "[ts]",
+      "usage": {
+        "input_tokens": 12,
+        "output_tokens": 15,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      },
+      "duration_ms": 1500,
+      "model": "glm-5",
+      "completed_at": "[ts]"
+    }
+  ],
+  "session_stats": {
+    "total_usage": {
+      "input_tokens": 24,
+      "output_tokens": 30,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0
+    },
+    "total_tokens": 54,
+    "total_duration_ms": 2500,
+    "context_window_used_tokens": 12
+  }
+}

@@ -7,6 +7,7 @@ import {
   applyHostName,
   cryptoSupported,
   isIosSafari,
+  offersApp,
   offersInstall,
   type KeyGenerator,
 } from "./install.ts"
@@ -50,6 +51,31 @@ describe("add to Home Screen offer", () => {
       standalone: true,
     }
     expect(offersInstall(app)).toBe(false)
+  })
+})
+
+describe("open in the app offer", () => {
+  const platform = (userAgent: string, maxTouchPoints = 5) => ({
+    userAgent,
+    maxTouchPoints,
+    standalone: false,
+  })
+
+  it("shows on phones and tablets, in any browser", () => {
+    for (const ua of [
+      UA.iphoneSafari,
+      UA.iphoneChrome,
+      UA.ipadDesktop,
+      UA.android,
+    ]) {
+      expect(offersApp(platform(ua))).toBe(true)
+    }
+  })
+
+  it("does not show on a computer or from the Home Screen", () => {
+    expect(offersApp(platform(UA.macSafari, 0))).toBe(false)
+    const app = { ...platform(UA.android), standalone: true }
+    expect(offersApp(app)).toBe(false)
   })
 })
 

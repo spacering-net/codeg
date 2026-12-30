@@ -10,6 +10,9 @@
 #[cfg(feature = "tauri-runtime")]
 use tauri::State;
 
+use std::collections::BTreeMap;
+
+use codeg_acp::sources::mask::{mask_env, unmask_env};
 use serde::{Deserialize, Serialize};
 
 use crate::acp::custom_registry::{
@@ -59,6 +62,47 @@ pub struct CustomAgentInfo {
     pub problem: Option<String>,
 }
 
+/// The environments `spec` starts its agent with, each with the channel or the
+/// platform it is for.
+fn envs_of(spec: &mut CustomAgentSpec) -> Vec<(String, &mut BTreeMap<String, String>)> {
+    let CustomAgentSpec { npx, uvx, binary } = spec;
+    let mut envs = Vec::new();
+    if let Some(npx) = npx {
+        envs.push(("npx".to_string(), &mut npx.env));
+    }
+    if let Some(uvx) = uvx {
+        envs.push(("uvx".to_string(), &mut uvx.env));
+    }
+    for (platform, release) in binary {
+        envs.push((platform.clone(), &mut release.env));
+    }
+    envs
+}
+
+/// `spec` as the interface gets it: the keys in its environments masked.
+fn mask_spec(mut spec: CustomAgentSpec) -> CustomAgentSpec {
+    for (_, env) in envs_of(&mut spec) {
+        *env = mask_env(env);
+    }
+    spec
+}
+
+/// `spec` as it is to be stored: a masked key is the one `stored` has there.
+fn unmask_spec(
+    mut spec: CustomAgentSpec,
+    mut stored: CustomAgentSpec,
+) -> Result<CustomAgentSpec, AcpError> {
+    let kept: BTreeMap<String, BTreeMap<String, String>> = envs_of(&mut stored)
+        .into_iter()
+        .map(|(of, env)| (of, std::mem::take(env)))
+        .collect();
+    for (of, env) in envs_of(&mut spec) {
+        *env = unmask_env(env, kept.get(&of).unwrap_or(&BTreeMap::new()))
+            .map_err(|e| AcpError::protocol(e.message))?;
+    }
+    Ok(spec)
+}
+
 fn info_from_def(def: &CustomAgentDef) -> CustomAgentInfo {
     // `validate`, not `build_meta`: the settings list re-renders on every
     // refresh and this result is thrown away, while building metadata leaks the
@@ -77,7 +121,7 @@ fn info_from_def(def: &CustomAgentDef) -> CustomAgentInfo {
         description: def.description.clone(),
         version: def.version.clone(),
         distribution_kind: def.distribution_kind.as_str().to_string(),
-        spec: def.spec.clone(),
+        spec: mask_spec(def.spec.clone()),
         icon_url: def.icon_url.clone(),
         skills_shared_store: def.skills_shared_store,
         skills_dir: def.skills_dir.clone(),
@@ -545,13 +589,13 @@ impl SaveCustomAgentParams {
 
 /// Save through the params surface (both runtimes' `acp_save_custom_agent`).
 ///
-/// Split from [`acp_save_custom_agent_core`] because two fields resolve against
-/// the DB rather than against the payload: an absent `params.source` keeps the
-/// stored row's provenance (a registry-added agent edited through a partial
-/// caller must not silently become "manual") and only a genuinely new row
-/// defaults to `Manual` — the params surface is the manual form; an absent
+/// Split from [`acp_save_custom_agent_core`] because three fields resolve
+/// against the DB rather than against the payload: an absent `params.source`
+/// keeps the stored row's provenance (a registry-added agent edited through a
+/// partial caller must not silently become "manual") and only a genuinely new
+/// row defaults to `Manual` — the params surface is the manual form; an absent
 /// `params.supports_mcp` likewise keeps the stored declaration, defaulting to
-/// on for a new row.
+/// on for a new row; and a masked key in `params.spec` is the stored one.
 pub async fn acp_save_custom_agent_params_core(
     params: SaveCustomAgentParams,
     db: &AppDatabase,
@@ -563,15 +607,9 @@ pub async fn acp_save_custom_agent_params_core(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(custom_registry::CustomAgentSource::parse);
-    // One read backs both fallbacks, and is skipped entirely when the caller
-    // stated everything that could need it.
-    let stored = if explicit_source.is_none() || params.supports_mcp.is_none() {
-        custom_agent_service::get(&db.conn, params.registry_id.trim())
-            .await
-            .map_err(|e| AcpError::protocol(e.to_string()))?
-    } else {
-        None
-    };
+    let stored = custom_agent_service::get(&db.conn, params.registry_id.trim())
+        .await
+        .map_err(|e| AcpError::protocol(e.to_string()))?;
     let source = explicit_source.unwrap_or_else(|| {
         stored
             .as_ref()
@@ -584,6 +622,12 @@ pub async fn acp_save_custom_agent_params_core(
     let mut def = params.into_def()?;
     def.source = source;
     def.supports_mcp = supports_mcp;
+    let stored_spec = stored
+        .as_ref()
+        .and_then(custom_agent_service::def_from_model)
+        .map(|stored| stored.spec)
+        .unwrap_or_default();
+    def.spec = unmask_spec(def.spec, stored_spec)?;
     acp_save_custom_agent_core(def, db, emitter).await
 }
 
@@ -648,7 +692,6 @@ pub async fn acp_add_registry_agent(
 mod tests {
     use super::*;
     use crate::acp::custom_registry::{BinaryPlatformSpec, NpxSpec};
-    use std::collections::BTreeMap;
 
     #[test]
     fn npm_specs_split_into_name_and_version() {
@@ -773,6 +816,57 @@ mod tests {
             .await
             .expect("saves");
         assert!(stored(&db).await.supports_mcp);
+
+        custom_registry::hydrate(&[]);
+    }
+
+    #[tokio::test]
+    // See `an_omitted_mcp_declaration_keeps_the_stored_one`.
+    #[allow(clippy::await_holding_lock)]
+    async fn a_key_in_a_definition_is_shown_masked_and_saved_whole() {
+        let _guard = custom_registry::hydrate_test_guard();
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let emitter = EventEmitter::Noop;
+        let env_of = |spec: &CustomAgentSpec| spec.npx.as_ref().unwrap().env.clone();
+
+        let mut typed = npx_params("masked-env");
+        let env = BTreeMap::from([
+            ("QWEN_API_KEY".to_string(), "sk-test-0000a1b2".to_string()),
+            ("QWEN_BASE_URL".to_string(), "https://gw.example".to_string()),
+        ]);
+        typed.spec.npx.as_mut().unwrap().env = env.clone();
+        acp_save_custom_agent_params_core(typed, &db, &emitter)
+            .await
+            .expect("saves");
+
+        let listed = acp_list_custom_agents_core(&db).await.expect("lists");
+        let shown = listed[0].spec.clone();
+        assert!(!serde_json::to_string(&listed).unwrap().contains("sk-test"));
+        assert_eq!(env_of(&shown)["QWEN_BASE_URL"], "https://gw.example");
+
+        // The form sends back what it was shown.
+        let mut saved_again = npx_params("masked-env");
+        saved_again.name = "Renamed".into();
+        saved_again.spec = shown;
+        acp_save_custom_agent_params_core(saved_again, &db, &emitter)
+            .await
+            .expect("saves");
+        let defs = custom_agent_service::list_defs(&db.conn).await.unwrap();
+        assert_eq!(defs[0].name, "Renamed");
+        assert_eq!(env_of(&defs[0].spec), env);
+
+        // Under another name it isn't the stored one: nothing is saved.
+        let mut moved = npx_params("masked-env");
+        moved.spec = mask_spec(defs[0].spec.clone());
+        let moved_env = &mut moved.spec.npx.as_mut().unwrap().env;
+        let key = moved_env.remove("QWEN_API_KEY").unwrap();
+        moved_env.insert("QWEN_BASE_URL".to_string(), key);
+        let error = acp_save_custom_agent_params_core(moved, &db, &emitter)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Enter the value again"), "{error}");
+        let defs = custom_agent_service::list_defs(&db.conn).await.unwrap();
+        assert_eq!(env_of(&defs[0].spec), env);
 
         custom_registry::hydrate(&[]);
     }

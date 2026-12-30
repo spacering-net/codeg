@@ -1,0 +1,5 @@
+{
+  "class": "context",
+  "message": "Prompt is too long",
+  "native_code": "blocking_limit"
+}

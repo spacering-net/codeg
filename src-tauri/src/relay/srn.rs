@@ -2,12 +2,11 @@
 //! SpaceRing account and getting the relay tokens its relay logins carry
 //! (protocol §8.2, §8.3).
 //!
-//! A token only ever goes to a relay whose host ends with SpaceRing's relay
-//! suffix (`codeg_relay_proto::SRN_RELAY_HOST_SUFFIX`, `.relay.codeg.app`;
-//! [`srn_relay_allowed`]; a debug build may change the suffix with
-//! `CODEG_SRN_RELAY_SUFFIX`) and that the relay region config lists
-//! (`srn_regions`): the link checks the first, the runtime only dials nodes
-//! of the second.
+//! A token only ever goes to a relay reached over HTTPS, whatever its
+//! domain ([`srn_relay_allowed`]; a debug build may also allow loopback
+//! relays with `CODEG_SRN_RELAY_LOOPBACK`), and that the relay region config
+//! lists (`srn_regions`): the link checks the first, the runtime only dials
+//! nodes of the second.
 //!
 //! The two SpaceRing requests go through the selected region's entry first
 //! ([`SrnTokenSource::set_region`]) and to the main site when that entry
@@ -46,8 +45,9 @@ use crate::srn::{
 /// ([`SrnToken::refresh_at`]).
 pub const TOKEN_REFRESH_LEAD_SECS: i64 = codeg_relay_proto::AUTH_REFRESH_LEAD_SECS;
 
-/// Overrides the relay host suffix in debug builds (local relays).
-pub const RELAY_SUFFIX_ENV: &str = "CODEG_SRN_RELAY_SUFFIX";
+/// Set (to anything) in debug builds: SpaceRing relays may also be plain
+/// HTTP ones on this machine.
+pub const RELAY_LOOPBACK_ENV: &str = "CODEG_SRN_RELAY_LOOPBACK";
 
 /// A clock this far from SpaceRing's (either way) is flagged in the status.
 pub const CLOCK_SKEW_WARN_SECS: i64 = 300;
@@ -232,7 +232,8 @@ struct Inflight {
 /// SpaceRing relay tokens for one Host identity.
 pub struct SrnTokenSource {
     inner: Arc<Inner>,
-    relay_suffix: String,
+    /// Plain HTTP relays on loopback may have a token too.
+    allow_loopback: bool,
 }
 
 /// What a request in flight works with: shared with the task that makes it,
@@ -285,14 +286,14 @@ impl SrnTokenSource {
                 inflight: Mutex::new(None),
                 next_request: AtomicU64::new(0),
             }),
-            relay_suffix: configured_relay_suffix(),
+            allow_loopback: loopback_relays_allowed(),
         }
     }
 
-    /// Accept relays under `suffix` instead (tests run relays on loopback).
+    /// Accept relays on loopback too (tests run them there).
     #[cfg(any(test, feature = "test-utils"))]
-    pub fn with_relay_suffix(mut self, suffix: &str) -> Self {
-        self.relay_suffix = suffix.to_string();
+    pub fn with_loopback_relays(mut self) -> Self {
+        self.allow_loopback = true;
         self
     }
 
@@ -334,10 +335,10 @@ impl SrnTokenSource {
         *lock(&self.inner.region) = region;
     }
 
-    /// Whether a token may go to the relay at `origin` (normalized), by this
-    /// source's suffix ([`srn_relay_allowed`]).
+    /// Whether a token may go to the relay at `origin` (normalized)
+    /// ([`srn_relay_allowed`]).
     pub fn relay_allowed(&self, origin: &str) -> bool {
-        srn_relay_allowed(origin, &self.relay_suffix)
+        srn_relay_allowed(origin, self.allow_loopback)
     }
 
     /// The last token SpaceRing gave the sign-in in effect now (it may have
@@ -640,62 +641,20 @@ pub fn relay_api_error(error: &RelayApiError) -> LinkError {
     }
 }
 
-/// Whether an SRN token may go to the relay at `origin` (normalized): HTTPS
-/// and a host ending with `suffix`. Plain HTTP only for a loopback relay,
-/// which the production suffix never matches.
-pub fn srn_relay_allowed(origin: &str, suffix: &str) -> bool {
-    let Some((scheme, authority)) = origin.split_once("://") else {
-        return false;
-    };
-    let host = host_of(authority);
-    if host.is_empty() || suffix.is_empty() || !host.ends_with(suffix) {
-        return false;
-    }
-    // A suffix with a leading dot names subdomains only; without one (a
-    // debug override such as `127.0.0.1`) it must match the whole host or a
-    // whole label.
-    if !suffix.starts_with('.') && host != suffix && !host.ends_with(&format!(".{suffix}")) {
-        return false;
-    }
-    match scheme {
-        "https" => true,
-        "http" => is_loopback_origin(origin),
-        _ => false,
-    }
+/// Whether an SRN token may go to the relay at `origin` (normalized): over
+/// HTTPS, whatever the domain (which relays are SpaceRing's is the region
+/// config's say). Plain HTTP only to a loopback relay, when `allow_loopback`.
+pub fn srn_relay_allowed(origin: &str, allow_loopback: bool) -> bool {
+    origin.starts_with("https://")
+        || (allow_loopback && origin.starts_with("http://") && is_loopback_origin(origin))
 }
 
-/// The host of a normalized origin's authority (IPv6 keeps its brackets).
-fn host_of(authority: &str) -> &str {
-    if authority.starts_with('[') {
-        return match authority.find(']') {
-            Some(end) => &authority[..=end],
-            None => authority,
-        };
-    }
-    match authority.rsplit_once(':') {
-        Some((host, _port)) => host,
-        None => authority,
-    }
-}
-
-/// The relay host suffix `CODEG_SRN_RELAY_SUFFIX` names, in a debug build
-/// that sets it; never in a release build. The region config's rules follow
-/// it too (`srn_regions::configured_rules`).
-pub(crate) fn relay_suffix_override() -> Option<String> {
-    #[cfg(debug_assertions)]
-    {
-        if let Ok(value) = std::env::var(RELAY_SUFFIX_ENV) {
-            let value = value.trim().to_ascii_lowercase();
-            if !value.is_empty() {
-                return Some(value);
-            }
-        }
-    }
-    None
-}
-
-fn configured_relay_suffix() -> String {
-    relay_suffix_override().unwrap_or_else(|| codeg_relay_proto::SRN_RELAY_HOST_SUFFIX.to_string())
+/// Whether SpaceRing's relays may be plain HTTP ones on this machine: only
+/// in a debug build with [`RELAY_LOOPBACK_ENV`] set. The region config's
+/// rules follow it too (`srn_regions::configured_rules`).
+pub(crate) fn loopback_relays_allowed() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var(RELAY_LOOPBACK_ENV).is_ok_and(|value| !value.trim().is_empty())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -970,7 +929,6 @@ mod tests {
     fn source(account: Arc<FakeAccount>, register_allowed: bool) -> SrnTokenSource {
         let identity = Arc::new(HostIdentity::generate().unwrap());
         SrnTokenSource::with_account(account, identity, "My Mac", register_allowed)
-            .with_relay_suffix(".relay.codeg.app")
     }
 
     fn token_at(expires_at: i64, received_at: i64, jitter: i64) -> SrnToken {
@@ -978,39 +936,34 @@ mod tests {
     }
 
     #[test]
-    fn tokens_go_only_to_spacering_relays() {
-        let suffix = ".relay.codeg.app";
-        assert!(srn_relay_allowed("https://kr-1.relay.codeg.app", suffix));
-        assert!(srn_relay_allowed("https://ap-1.relay.codeg.app", suffix));
-        assert!(srn_relay_allowed("https://kr-1.relay.codeg.app:8443", suffix));
-        assert!(!srn_relay_allowed("https://relay.codeg.app", suffix));
-        assert!(!srn_relay_allowed("https://codeg.app", suffix));
-        assert!(!srn_relay_allowed("https://evilrelay.codeg.app", suffix));
-        assert!(!srn_relay_allowed(
-            "https://kr-1.relay.codeg.app.evil.com",
-            suffix
-        ));
-        assert!(!srn_relay_allowed("http://kr-1.relay.codeg.app", suffix));
-        // The API's domain is not a relay's.
-        assert!(!srn_relay_allowed("https://cn.spacering.net", suffix));
-        assert!(!srn_relay_allowed("https://relay.example.com", suffix));
-        assert!(!srn_relay_allowed("https://relay.example.com", ""));
-        // A debug override naming a loopback relay.
-        assert!(srn_relay_allowed("http://127.0.0.1:9000", "127.0.0.1"));
-        assert!(srn_relay_allowed("http://localhost:9000", "localhost"));
-        assert!(!srn_relay_allowed("http://notlocalhost:9000", "localhost"));
-        assert!(!srn_relay_allowed("http://relay.test:9000", "relay.test"));
-        assert!(srn_relay_allowed("https://relay.test", "relay.test"));
+    fn tokens_go_to_any_domain_over_https_only() {
+        for origin in [
+            "https://kr-1.relay.codeg.app",
+            "https://relay.example.com",
+            "https://relay.example.com:8443",
+        ] {
+            assert!(srn_relay_allowed(origin, false), "{origin}");
+        }
+        for origin in [
+            "http://kr-1.relay.codeg.app",
+            "http://relay.example.com",
+            "http://notlocalhost:9000",
+            "ws://127.0.0.1:9000",
+            "relay.example.com",
+            "",
+        ] {
+            assert!(!srn_relay_allowed(origin, true), "{origin}");
+        }
+        // Relays on this machine: a debug build that allows them.
+        for origin in ["http://127.0.0.1:9000", "http://localhost:9000"] {
+            assert!(srn_relay_allowed(origin, true), "{origin}");
+            assert!(!srn_relay_allowed(origin, false), "{origin}");
+        }
 
         let account = Arc::new(FakeAccount::signed_in(SRN));
         let source = source(account, false);
-        assert!(source.relay_allowed("https://jp-1.relay.codeg.app"));
-        assert!(!source.relay_allowed("https://relay.example.com"));
-    }
-
-    #[test]
-    fn the_production_suffix_is_spacerings_relay_domain() {
-        assert_eq!(codeg_relay_proto::SRN_RELAY_HOST_SUFFIX, ".relay.codeg.app");
+        assert!(source.relay_allowed("https://relay.example.com"));
+        assert!(!source.relay_allowed("http://relay.example.com"));
     }
 
     #[test]

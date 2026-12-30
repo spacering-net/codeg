@@ -1,0 +1,13 @@
+{
+  "id": "seg1:boundary",
+  "status": "completed",
+  "at": "2026-12-21T10:30:00Z",
+  "type": "segment_boundary",
+  "from_instance": "codex",
+  "to_instance": "codex@backup",
+  "method": "fresh_with_handoff",
+  "reason": "switched",
+  "because": "usage_limit",
+  "window": "five_hour",
+  "model": "glm-5.2"
+}

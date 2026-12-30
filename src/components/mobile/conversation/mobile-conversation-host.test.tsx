@@ -219,6 +219,15 @@ describe("MobileConversationHost", () => {
     expect(screen.queryByTestId("read-marker")).toBeNull()
   })
 
+  it("leaves no caret in a conversation out of sight", () => {
+    // With one there, iOS scrolls no list on the screens after it.
+    renderHost()
+    go("?tab=conversations&v=conv&id=5")
+    document.getSelection()?.collapse(screen.getByTestId("tab-view"), 0)
+    go("?tab=conversations")
+    expect(document.getSelection()?.rangeCount).toBe(0)
+  })
+
   it(`keeps the ${MOBILE_KEPT_CONVERSATIONS} most recently shown`, async () => {
     renderHost()
     for (const id of [5, 6, 7, 8]) go(`?tab=conversations&v=conv&id=${id}`)

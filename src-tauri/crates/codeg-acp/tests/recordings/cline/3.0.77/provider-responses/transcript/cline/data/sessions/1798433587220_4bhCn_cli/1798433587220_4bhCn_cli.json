@@ -1,0 +1,50 @@
+{
+ "version": 1,
+ "session_id": "1798433587220_4bhCn_cli",
+ "source": "cli",
+ "pid": 88616,
+ "started_at": "2026-12-28T04:53:07.397Z",
+ "ended_at": "2026-12-28T04:53:09.117Z",
+ "exit_code": 0,
+ "status": "completed",
+ "interactive": true,
+ "provider": "codeg-7",
+ "model": "fake-1",
+ "cwd": "/NDLIVE/ws/provider-responses",
+ "workspace_root": "/NDLIVE/ws/provider-responses",
+ "enable_tools": true,
+ "enable_spawn": true,
+ "enable_teams": false,
+ "prompt": "<user_input mode=\"act\">SAY hello</user_input>",
+ "metadata": {
+  "sessionHistoryOrigin": {
+   "mode": "user",
+   "version": "3.0.77"
+  },
+  "git": {
+   "branch": "master"
+  },
+  "title": "SAY hello",
+  "totalCost": 0,
+  "aggregatedAgentsCost": 0,
+  "usage": {
+   "inputTokens": 40,
+   "outputTokens": 20,
+   "cacheReadTokens": 0,
+   "cacheWriteTokens": 0,
+   "totalCost": 0
+  },
+  "aggregateUsage": {
+   "inputTokens": 40,
+   "outputTokens": 20,
+   "cacheReadTokens": 0,
+   "cacheWriteTokens": 0,
+   "totalCost": 0
+  },
+  "terminal_marker": "failed_external_process_exit",
+  "terminal_marker_at": "2026-12-28T04:53:08.609Z",
+  "terminal_marker_pid": 88616,
+  "terminal_marker_source": "stale_session_reconciler"
+ },
+ "messages_path": "/NDLIVE/home-provider-responses/cline/data/sessions/1798433587220_4bhCn_cli/1798433587220_4bhCn_cli.messages.json"
+}

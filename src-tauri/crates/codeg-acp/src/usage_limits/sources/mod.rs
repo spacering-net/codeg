@@ -76,6 +76,30 @@ pub struct Attempt {
     pub result: Result<Fetched, Failure>,
 }
 
+impl Attempt {
+    /// This read, unless the login is another one by `now`, its fingerprint
+    /// once the read was over: whatever came back then — figures or a
+    /// failure — is the old login's, and is not kept under the new one.
+    pub fn unless_signed_in_anew(self, now: Option<String>) -> Self {
+        if now == self.fingerprint {
+            return self;
+        }
+        // The endpoint's wait is the location's, whoever is signed in.
+        let (retry_after_secs, claude_rate_limited) = match &self.result {
+            Err(failure) => (failure.retry_after_secs, failure.claude_rate_limited),
+            Ok(_) => (0, false),
+        };
+        Self {
+            fingerprint: now,
+            result: Err(Failure {
+                retry_after_secs,
+                claude_rate_limited,
+                ..Failure::failed("the sign-in changed during the read")
+            }),
+        }
+    }
+}
+
 /// Hex SHA-256 over `parts`, each closed by a NUL so `["ab","c"]` and
 /// `["a","bc"]` differ.
 pub fn digest(parts: &[&str]) -> String {
@@ -142,6 +166,17 @@ pub fn time(value: Option<&Value>) -> Option<DateTime<Utc>> {
         }
         _ => None,
     }
+}
+
+/// The claims of a JWT. Read locally, never verified: they only label an
+/// account and key its figures.
+pub(crate) fn jwt_claims(token: &str) -> Option<Value> {
+    use base64::Engine;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Capitalized plan id: `plus` → `Plus`, `pro` → `Pro`.

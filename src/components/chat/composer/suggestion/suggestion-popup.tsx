@@ -567,6 +567,7 @@ export const SuggestionPopup = forwardRef<
       <div
         ref={listRef}
         data-testid="mention-popup"
+        data-decor-part="menu"
         style={{
           // Match the composer box when one was named; `w-80` below is the
           // no-anchor fallback (and covers the pre-measure frame, which is
@@ -657,6 +658,7 @@ export const SuggestionPopup = forwardRef<
                     role="option"
                     aria-selected={active}
                     data-active={active}
+                    data-decor-part="menuItem"
                     className={cn(
                       // `text-start`, not `text-left`: the panel portals to
                       // `body`, so under Arabic (`dir="rtl"`) a physical

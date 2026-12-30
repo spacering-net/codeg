@@ -1,0 +1,201 @@
+"""ZCode scenes. usage: zc.py <scene>"""
+import json, os, shutil, sys, time
+sys.path.insert(0, "/NDLIVE/tools")
+from live import *
+
+ROOT = LIVE + "/zcode"
+RES = ROOT + "/cli-4.2.1/ZCode.app/Contents/Resources"
+CLI = RES + "/glm/zcode.cjs"
+NODE = TOOLS + "/bin/node"
+
+
+def home_for(name, model, api="anthropic-messages", fresh=True, key="sk-fake-zcode-1"):
+    h = f"{ROOT}/homes/{name}"
+    if fresh and os.path.isdir(h):
+        shutil.rmtree(h)
+    os.makedirs(h + "/tmp", exist_ok=True)
+    base = {"anthropic-messages": "/v1", "openai-chat-completions": "/v1", "openai-responses": "/v1"}[api]
+    cfg = {"schemaVersion": 1, "config": {
+        "providerConfigRules": {"providerRules": [{"providerId": "custom:codeg", "providerName": "Codeg", "config": {
+            "group": "standard-personal", "access": {"type": "api-key", "apiKey": key},
+            "api": {"type": api, "baseUrl": model.url + base, "headers": {}},
+            "personalModelIds": ["fake-1", "fake-2"]}}]},
+        "modelConfigRules": {"providerModelRules": [], "manualProviderModelRules": []},
+        "defaultModelSelection": {"providerId": "custom:codeg", "modelId": "fake-1"}}}
+    with open(h + "/provider.json", "w") as f:
+        json.dump(cfg, f, indent=1)
+    os.chmod(h + "/provider.json", 0o600)
+    return h
+
+
+def env_for(h, extra=None):
+    return {"HOME": h, "PATH": f"{TOOLS}/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": LIVE + "/tmp/", "LANG": "en_US.UTF-8",
+            "TERM": "xterm-256color", "SHELL": "/bin/zsh", "NO_PROXY": "127.0.0.1,localhost",
+            "HTTPS_PROXY": "https://gateway.invalid", "HTTP_PROXY": "https://gateway.invalid",
+            "ZCODE_STORAGE_DIR": h + "/.zcode", "ZCODE_DATA_BASE_DIR": h,
+            "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE": RES + "/config/provider/zcode-builtin.json",
+            "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE": h + "/provider.json", **(extra or {})}
+
+
+asked = []
+
+
+def answer(method, params):
+    asked.append((method, params))
+    if method == "session/requestRuntimePreferences":
+        return {"askUserQuestionAutoResolutionEnabled": False, "memoryEnabled": False,
+                "nativeSearchEnhancementsEnabled": False, "toolSearchMode": "off",
+                "totalTokensReminderEnabled": False, "agentAlwaysBackgroundEnabled": False}
+    if method == "session/readReplyLanguage":
+        return {"language": "en"}
+    if method == "interaction/requestProviderRuntimeHeaders":
+        return ("error", -32000, "none")
+    if method in ("interaction/requestPermission", "interaction/requestUserInput"):
+        return None
+    return ("error", -32601, "not here")
+
+
+class S:
+    def __init__(self, scene, api="anthropic-messages", home=None, wire="wire.ndjson", out=None, model=None, rec=None, extra=None, ws=None):
+        self.out = out or f"{ROOT}/runs/{scene}"
+        if out is None:
+            shutil.rmtree(self.out, ignore_errors=True); os.makedirs(self.out)
+        self.rec = rec or Rec(self.out)
+        self.model = model or Model(self.out)
+        self.home = home or home_for(scene, self.model, api)
+        self.ws = ws or f"{ROOT}/ws/{scene}"
+        if home is None:
+            shutil.rmtree(self.ws, ignore_errors=True)
+        project(self.ws)
+        self.c = Child(self.rec, wire, [NODE, CLI, "app-server", "--stdio"], env_for(self.home, extra), self.ws, answer, version="")
+        self.workspace = {"workspacePath": self.ws, "workspaceKey": self.ws}
+        self.sid, self.n, self.rev, self.epoch, self.rows = None, 0, None, None, {}
+
+    def done(self):
+        rc = self.c.close(); print("exit", rc); self.model.stop()
+
+    def cmd(self, type, payload, base=False, sid="", timeout=30, start=False):
+        self.n += 1
+        env = {"workspace": self.workspace, "commandId": f"cmd-{self.n}", "clientId": "codeg",
+               "sessionId": self.sid if sid == "" else sid, "type": type, "payload": payload, "issuedAt": int(time.time() * 1000)}
+        if base:
+            self.sync(); env["baseRevision"], env["baseLogEpoch"] = self.rev, self.epoch
+        i = self.c.start("v4/command", env)
+        if start:
+            return i
+        r = self.c.wait(i, timeout)
+        return r.get("result", r)
+
+    def sync(self):
+        r = self.c.call("v4/conversation/rowsRange", {"workspace": self.workspace, "sessionId": self.sid, "limit": 100})
+        r = r.get("result", r)
+        if "rows" in r:
+            self.rev, self.epoch, self.rows = r["atRevision"], r["atLogEpoch"], r["rows"]
+        return r
+
+    def subscribe(self):
+        return self.c.call("v4/conversation/subscribe", {"topic": "conversation/" + self.sid, "connectionId": "conn-1",
+                           "clientMode": "desktop-continuous", "workspace": self.workspace})
+
+
+class View:
+    """What the frames of one subscription say: state, rows in order."""
+    def __init__(self, s, sid=None):
+        self.s, self.sid, self.st, self.rows, self.i = s, sid or s.sid, {}, {}, 0
+
+    def pull(self):
+        fr = self.s.c.frames
+        while self.i < len(fr):
+            m = fr[self.i][1]; self.i += 1
+            if m.get("method") != "v4/conversation/frame" or m["params"]["topic"] != "conversation/" + self.sid or "frame" not in m["params"]:
+                continue
+            p = m["params"]["frame"]["payload"]
+            if p["kind"] == "snapshot":
+                self.st = {k: v for k, v in p["snapshot"].items() if k != "rows"}
+                rows = p["snapshot"].get("rows") or {}
+                self.rows = {r["rowId"]: r for r in (rows.get("items") or rows.get("window") or rows.get("rows") or []) } if isinstance(rows, dict) else {r["rowId"]: r for r in rows}
+            for d in p.get("deltas") or []:
+                if d["op"] in ("row.appended", "row.upserted"):
+                    self.rows[d["row"]["rowId"]] = d["row"]
+                elif d["op"] == "row.removed":
+                    self.rows = {k: v for k, v in self.rows.items() if k < d["fromRowId"]}
+                elif d["op"] == "row.delta":
+                    r = self.rows.get(d["rowId"], {})
+                    if d["path"] == "output.text":
+                        r.setdefault("output", {})["text"] = r.get("output", {}).get("text", "") + d["append"]
+                    else:
+                        r[d["path"]] = r.get(d["path"], "") + d["append"]
+                elif d["op"] == "state.updated":
+                    self.st.update(d["patch"])
+        return self
+
+    def until(self, test, timeout=25):
+        end = time.time() + timeout
+        while time.time() < end:
+            if test(self.pull()):
+                return True
+            time.sleep(0.03)
+        return False
+
+    phase = property(lambda v: (v.st.get("control") or {}).get("phase"))
+    asks = property(lambda v: v.st.get("pendingInteractions") or [])
+
+    def idle(self, timeout=25):
+        ok = self.until(lambda v: v.phase in ("completedSuccess", "completedInterrupted", "failed", "error"), timeout)
+        return self.phase if ok else "TIMEOUT " + str(self.phase)
+
+    def running(self, timeout=10):
+        return self.until(lambda v: v.phase == "running", timeout)
+
+    def ask(self, timeout=20):
+        return self.asks[0] if self.until(lambda v: v.asks, timeout) else None
+
+    def show(self, w=230):
+        for r in self.pull().rows.values():
+            x = {k: v for k, v in r.items() if k not in ("turnId", "entityId", "productTurnId", "visibility", "createdAt", "createdAtSeq", "assistantResponseId", "startedAt", "endedAt", "modelSelection", "clientId", "rootSourceCommandId", "planEnabled", "mode", "display", "input")}
+            print("  ", json.dumps(x, ensure_ascii=False)[:w])
+
+
+def begin(scene, mode="yolo", mcp=None, api="anthropic-messages", **k):
+    s = S(scene, api=api, **k)
+    p = {"workspaceId": s.ws, "config": {"mode": mode, "modelSelection": {"providerId": "custom:codeg", "modelId": "fake-1"}}}
+    if mcp:
+        p["mcpServers"] = mcp
+    r = s.cmd("createSession", p, sid=None, timeout=40)
+    s.sid = r["result"]["sessionId"]; s.subscribe(); s.v = View(s)
+    return s
+
+
+def again(s, wire, how="subscribe", mcp=None, sid=None, **k):
+    """A second program on the same home; the session opened there again."""
+    n = S(None, home=s.home, wire=wire, out=s.out, model=s.model, rec=s.rec, ws=s.ws, **k)
+    n.sid, n.n = sid or s.sid, 100
+    if how == "resume":
+        r = n.c.call("session/resume", {"sessionId": n.sid, "workspace": n.workspace, **({"mcpServers": mcp} if mcp else {})}, 40)
+        print("session/resume", short({k: v for k, v in (r.get("result") or r).items() if k != "snapshot"}, 700))
+    r = n.subscribe(); print("subscribe", short(r, 400)); n.v = View(n); n.v.until(lambda v: v.st, 5)
+    return n
+
+
+def say(s, text, **k):
+    s.v.pull(); n = s.v.st.get("seq")
+    r = s.cmd("sendText", {"text": text, **k})
+    return r
+
+
+def ended(s, timeout=25, cmd=None):
+    """Waits for the end of the turn the last command began; its state."""
+    cmd = cmd or f"cmd-{s.n}"
+    head = lambda v: [r for r in v.rows.values() if r["kind"] == "turnHeader" and r.get("sourceCommandId") == cmd]
+    ok = s.v.until(lambda v: head(v) and head(v)[0]["state"] != "running", timeout)
+    s.v.idle(3)
+    return head(s.v)[0]["state"] if ok else "TIMEOUT"
+
+
+def turn(s, text, timeout=25, **k):
+    r = say(s, text, **k)
+    return ended(s, timeout, r["commandId"]), r
+
+
+def short(o, n=400):
+    return json.dumps(o, ensure_ascii=False)[:n]

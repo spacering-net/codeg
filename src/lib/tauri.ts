@@ -186,10 +186,6 @@ export async function acpGetAgentStatus(
   return invoke("acp_get_agent_status", { agentType })
 }
 
-export async function acpClearBinaryCache(agentType: AgentType): Promise<void> {
-  return invoke("acp_clear_binary_cache", { agentType })
-}
-
 export async function acpDownloadAgentBinary(
   agentType: AgentType,
   taskId: string,
@@ -233,26 +229,6 @@ export async function acpUninstallAgent(
   taskId: string
 ): Promise<void> {
   return invoke("acp_uninstall_agent", { agentType, taskId })
-}
-
-export async function acpUpdateAgentPreferences(
-  agentType: AgentType,
-  params: {
-    enabled: boolean
-    env: Record<string, string>
-    config_json?: string | null
-    codex_auth_json?: string | null
-    codex_config_toml?: string | null
-  }
-): Promise<void> {
-  return invoke("acp_update_agent_preferences", {
-    agentType,
-    enabled: params.enabled,
-    env: params.env,
-    configJson: params.config_json ?? null,
-    codexAuthJson: params.codex_auth_json ?? null,
-    codexConfigToml: params.codex_config_toml ?? null,
-  })
 }
 
 export async function acpReorderAgents(agentTypes: AgentType[]): Promise<void> {

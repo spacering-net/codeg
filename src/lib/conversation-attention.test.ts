@@ -1,15 +1,26 @@
 import { describe, expect, it } from "vitest"
 
+import type { AgentRequest, ConversationStop } from "@/lib/agent-contract"
 import type { BlockingPrompts } from "@/lib/blocking-prompts"
 import {
   buildAttentionIndex,
   EMPTY_ATTENTION_INDEX,
   sameAttentionIndex,
+  withStops,
 } from "@/lib/conversation-attention"
 
-const PERMISSION = { request_id: "r", tool_call: {}, options: [] }
-const QUESTION = {
-  question_id: "q",
+const PERMISSION: AgentRequest = {
+  request_id: "r",
+  response_route: "live",
+  type: "approval",
+  subject: "tool",
+  title: "Run bash",
+  options: [],
+}
+const QUESTION: AgentRequest = {
+  request_id: "q",
+  response_route: "live",
+  type: "question",
   questions: [
     {
       id: "q",
@@ -19,20 +30,26 @@ const QUESTION = {
       options: [],
     },
   ],
-  created_at: "2026-10-18T00:00:00Z",
 }
-const PLAN = {
-  approval_id: "p",
-  tool_call_id: "tc",
-  plan_markdown: "1. go",
-  created_at: "2026-10-18T00:00:00Z",
+const PLAN: AgentRequest = {
+  request_id: "p",
+  response_route: "live",
+  type: "approval",
+  subject: "plan",
+  title: "Plan",
+  detail: "1. go",
+  options: [],
 }
 
 function prompts(overrides: Partial<BlockingPrompts>): BlockingPrompts {
   return {
+    conversationId: null,
+    requests: [],
     permission: null,
-    askQuestion: null,
-    planApproval: null,
+    queued: 0,
+    question: null,
+    plan: null,
+    form: null,
     ids: [],
     ...overrides,
   }
@@ -62,11 +79,11 @@ describe("buildAttentionIndex", () => {
       { conversationId: null, prompts: prompts({ permission: PERMISSION }) },
       {
         conversationId: undefined,
-        prompts: prompts({ askQuestion: QUESTION }),
+        prompts: prompts({ question: QUESTION }),
       },
       // A client-side draft key: never a real row id.
-      { conversationId: -9, prompts: prompts({ planApproval: PLAN }) },
-      { conversationId: 0, prompts: prompts({ planApproval: PLAN }) },
+      { conversationId: -9, prompts: prompts({ plan: PLAN }) },
+      { conversationId: 0, prompts: prompts({ plan: PLAN }) },
     ])
     expect(index).toBe(EMPTY_ATTENTION_INDEX)
   })
@@ -76,8 +93,8 @@ describe("buildAttentionIndex", () => {
     // entry the idle sweep has not reclaimed. Reporting either is honest; the
     // harder block is the more useful of the two.
     const index = buildAttentionIndex([
-      { conversationId: 4, prompts: prompts({ planApproval: PLAN }) },
-      { conversationId: 4, prompts: prompts({ askQuestion: QUESTION }) },
+      { conversationId: 4, prompts: prompts({ plan: PLAN }) },
+      { conversationId: 4, prompts: prompts({ question: QUESTION }) },
       { conversationId: 4, prompts: prompts({ permission: PERMISSION }) },
     ])
     expect(index.get(4)).toBe("permission")
@@ -87,7 +104,7 @@ describe("buildAttentionIndex", () => {
   it("does not downgrade a mark from a later connection", () => {
     const index = buildAttentionIndex([
       { conversationId: 4, prompts: prompts({ permission: PERMISSION }) },
-      { conversationId: 4, prompts: prompts({ planApproval: PLAN }) },
+      { conversationId: 4, prompts: prompts({ plan: PLAN }) },
     ])
     expect(index.get(4)).toBe("permission")
   })
@@ -96,9 +113,49 @@ describe("buildAttentionIndex", () => {
     const index = buildAttentionIndex([
       { conversationId: 1, prompts: prompts({ permission: PERMISSION }) },
       { conversationId: 2, prompts: null },
-      { conversationId: 3, prompts: prompts({ askQuestion: QUESTION }) },
+      { conversationId: 3, prompts: prompts({ question: QUESTION }) },
     ])
     expect([...index.keys()].sort()).toEqual([1, 3])
+  })
+})
+
+describe("withStops", () => {
+  const stop = (
+    conversationId: number,
+    phase: ConversationStop["phase"]
+  ): Record<number, ConversationStop> => ({
+    [conversationId]: {
+      conversation_id: conversationId,
+      attempt_id: "a1",
+      instance: "codex@work",
+      reason: "usage_limit",
+      phase,
+    },
+  })
+
+  it("marks a stopped conversation that asks, with no connection known", () => {
+    const index = withStops(null, stop(3, "asking"))
+    expect(index && [...index]).toEqual([[3, "source"]])
+  })
+
+  it("leaves out one that waits by itself, or goes on already", () => {
+    const stops = { ...stop(3, "waiting"), ...stop(4, "taken") }
+    expect(withStops(EMPTY_ATTENTION_INDEX, stops)).toBe(EMPTY_ATTENTION_INDEX)
+    expect(withStops(null, stops)).toBeNull()
+  })
+
+  it("keeps the marks of the agents' own requests", () => {
+    const requests = buildAttentionIndex([
+      { conversationId: 1, prompts: prompts({ plan: PLAN }) },
+      { conversationId: 3, prompts: prompts({ question: QUESTION }) },
+    ])
+    const index = withStops(requests, {
+      ...stop(3, "asking"),
+      ...stop(5, "asking"),
+    })
+    expect(index?.get(1)).toBe("plan")
+    expect(index?.get(3)).toBe("question")
+    expect(index?.get(5)).toBe("source")
   })
 })
 
@@ -123,7 +180,7 @@ describe("sameAttentionIndex", () => {
       sameAttentionIndex(
         a,
         buildAttentionIndex([
-          { conversationId: 1, prompts: prompts({ askQuestion: QUESTION }) },
+          { conversationId: 1, prompts: prompts({ question: QUESTION }) },
         ])
       )
     ).toBe(false)

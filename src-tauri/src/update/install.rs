@@ -198,7 +198,7 @@ fn cli_is_ours_to_replace(target: &Path) -> bool {
 
 // ─── staged-upgrade marker ────────────────────────────────────────────────
 //
-// A completed swap drops this marker next to the server binary. It does two
+// A completed swap drops this marker next to the server binary. It does three
 // jobs:
 //   1. Tells the supervisor that the *next* worker launch is the trial of a
 //      newly-swapped version (so it is put on probation and auto-rolled-back
@@ -207,8 +207,10 @@ fn cli_is_ours_to_replace(target: &Path) -> bool {
 //   2. Makes a second `perform_update` refuse before the first has been
 //      applied by a restart; re-swapping would overwrite the `.bak` with the
 //      already-new files and destroy rollback to the original version.
+//   3. Names the copy of the database this very upgrade made before it changed
+//      the database, on its second line: what a failed trial puts back.
 
-fn upgrade_marker_path() -> Option<PathBuf> {
+pub(crate) fn upgrade_marker_path() -> Option<PathBuf> {
     crate::update::runtime::self_exe()
         .parent()
         .map(|d| d.join(".codeg-upgrade-staged"))
@@ -225,22 +227,26 @@ pub fn upgrade_staged() -> bool {
 /// swap is not safely committed, so the caller must undo the swap rather than
 /// report success.
 fn mark_upgrade_staged() -> Result<(), AppCommandError> {
-    use std::io::Write;
-    let p = upgrade_marker_path()
+    let marker = upgrade_marker_path()
         .ok_or_else(|| AppCommandError::io_error("Cannot resolve upgrade marker path"))?;
+    write_upgrade_marker(&marker, "staged\n").map_err(AppCommandError::io)
+}
+
+fn write_upgrade_marker(p: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
     // Write to a temp file, fsync it, then atomically rename it into place.
     // A failed/partial write must never leave the *real* marker visible — a
     // stray marker would refuse every future update as "already staged" until
     // a restart consumed it.
-    let mut tmp = p.clone().into_os_string();
+    let mut tmp = p.to_path_buf().into_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_file(&tmp);
     let write = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(b"staged\n")?;
+        f.write_all(content.as_bytes())?;
         f.sync_all()?;
-        std::fs::rename(&tmp, &p)?;
+        std::fs::rename(&tmp, p)?;
         // fsync the directory so the marker's rename survives power loss — the
         // marker is what makes a return of success mean "durably staged".
         if let Some(parent) = p.parent() {
@@ -248,11 +254,38 @@ fn mark_upgrade_staged() -> Result<(), AppCommandError> {
         }
         Ok(())
     })();
-    if let Err(e) = write {
+    if write.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(AppCommandError::io(e));
     }
-    Ok(())
+    write
+}
+
+/// The upgrade on trial, if this is one, copied the database to `copy` and is
+/// about to change it. A copy that another program on the same data directory
+/// made, or an earlier upgrade, is never noted, and so never put back. If it
+/// can't be noted, the upgrade must fail before it changes anything.
+pub fn note_database_copy(copy: &Path) -> std::io::Result<()> {
+    match upgrade_marker_path() {
+        Some(marker) => note_copy_in(&marker, copy),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn note_copy_in(marker: &Path, copy: &Path) -> std::io::Result<()> {
+    if !marker.exists() {
+        return Ok(());
+    }
+    write_upgrade_marker(marker, &format!("staged\n{}\n", copy.display()))
+}
+
+/// What [`note_database_copy`] noted for the upgrade that is on trial.
+pub fn noted_database_copy() -> Option<PathBuf> {
+    copy_noted_in(&upgrade_marker_path()?)
+}
+
+pub(crate) fn copy_noted_in(marker: &Path) -> Option<PathBuf> {
+    let marker = std::fs::read_to_string(marker).ok()?;
+    marker.lines().nth(1).map(PathBuf::from)
 }
 
 /// Consume the staged-upgrade marker, returning whether it was present.
@@ -2392,8 +2425,8 @@ mod tests {
                 "{kind:?}"
             );
             assert_eq!(
-                err.i18n_params,
-                Some(BTreeMap::from([(
+                err.i18n_params.as_deref(),
+                Some(&BTreeMap::from([(
                     "path".to_string(),
                     "/usr/local/bin".to_string()
                 )])),
@@ -2417,8 +2450,8 @@ mod tests {
             Some("SystemSettings.updateErrors.targetWriteFailed")
         );
         assert_eq!(
-            err.i18n_params,
-            Some(BTreeMap::from([
+            err.i18n_params.as_deref(),
+            Some(&BTreeMap::from([
                 ("path".to_string(), "/usr/local/bin".to_string()),
                 ("reason".to_string(), os_err.to_string()),
             ]))
@@ -3382,15 +3415,16 @@ mod tests {
     }
 
     /// macOS holds what a person grants the server — Full Disk Access and the
-    /// other privacy permissions — to the designated requirement of the
-    /// executable at the path it was granted to, and an update puts another
-    /// build at that path. Ad-hoc signed, the requirement is the build's own
-    /// cdhash, so every update took the grant back (#1035). The release signs
-    /// the server's macOS executables with its Developer ID under fixed
-    /// identifiers — before they are archived, as the update installs the
-    /// archive — and leaves the computer-use helper out: one carrying a Team
-    /// ID without codeg's designated requirement compiled in refuses to
-    /// start, and the server build pins none.
+    /// other privacy permissions — and its computer-use helper to the
+    /// designated requirement of the executable at the path it was granted
+    /// to, and an update puts another build at that path. Ad-hoc signed, the
+    /// requirement is the build's own cdhash, so every update took the grant
+    /// back (#1035, #1590). The release signs the server's macOS executables
+    /// with its Developer ID under fixed identifiers — before they are
+    /// archived, as the update installs the archive. The server and the
+    /// helper check each other's signature, so what each is signed as is
+    /// compiled into the other: a helper carrying a Team ID without it
+    /// refuses to start.
     #[test]
     fn the_release_signs_the_macos_server_with_its_developer_id_before_archiving_it() {
         fn run_of(step: &serde_yaml::Value) -> &str {
@@ -3431,11 +3465,26 @@ mod tests {
             .trim_end_matches("; do")
             .split_whitespace()
             .collect();
-        assert_eq!(signed, ["codeg-server", "codeg-mcp", "codeg-cli"]);
-        assert!(
-            !script.contains("codeg-computer-helper"),
-            "the helper refuses to start with a Team ID and no peer requirement"
-        );
+        let helper = crate::computer::local::SERVER_HELPER_SIGNING_ID;
+        assert_eq!(signed, ["codeg-server", "codeg-mcp", "codeg-cli", helper]);
+
+        let pin = steps
+            .iter()
+            .position(|step| run_of(step).contains("CODEG_COMPUTER_PEER_REQUIREMENT="))
+            .expect("build-server pins no requirement for the helper to check");
+        for pinned in [
+            "CODEG_COMPUTER_PEER_REQUIREMENT=identifier \\\"codeg-server\\\" and ".to_string(),
+            format!("CODEG_COMPUTER_HELPER_REQUIREMENT=identifier \\\"{helper}\\\" and "),
+            "CODEG_COMPUTER_TEAM_ID=${APPLE_TEAM_ID}".to_string(),
+        ] {
+            assert!(run_of(&steps[pin]).contains(&pinned), "not set: {pinned}");
+        }
+        assert_eq!(steps[pin]["if"], steps[sign]["if"]);
+        let build = steps
+            .iter()
+            .position(|step| run_of(step).contains("cargo build"))
+            .expect("build-server builds nothing");
+        assert!(pin < build, "the requirements are set after the build");
 
         let archive = steps
             .iter()

@@ -58,15 +58,18 @@ export function TasksSkeleton({
       </div>
 
       {mode === "list" && stacked ? (
-        GHOST_ROWS.map((width, i) => (
-          <div key={i} className="flex gap-2.5 px-4 py-3">
-            <Skeleton className="size-4 shrink-0 rounded" />
-            <div className="flex min-w-0 flex-1 flex-col gap-2">
-              <Skeleton className={cn("h-4 rounded", width)} />
-              <Skeleton className="h-3 w-3/5 rounded" />
+        // Below where the first heading comes.
+        <div className="pt-10">
+          {GHOST_ROWS.map((width, i) => (
+            <div key={i} className="flex gap-2.5 px-4 py-2.5">
+              <Skeleton className="size-4 shrink-0 rounded" />
+              <div className="flex min-w-0 flex-1 flex-col gap-2">
+                <Skeleton className={cn("h-4 rounded", width)} />
+                <Skeleton className="h-3 w-3/5 rounded" />
+              </div>
             </div>
-          </div>
-        ))
+          ))}
+        </div>
       ) : mode === "list" ? (
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4 pt-2">
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-foreground/15 bg-card ws-msg-card">

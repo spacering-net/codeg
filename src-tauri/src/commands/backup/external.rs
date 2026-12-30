@@ -51,13 +51,15 @@ pub struct ExternalPack {
 
 /// A SQLite main database file inside a `sqlite: true` source.
 fn is_sqlite_main(name: &str) -> bool {
-    name.ends_with(".db")
+    name.ends_with(".db") || name.ends_with(".sqlite")
 }
 
 /// Its WAL/SHM sidecars. Never archived and never published — see
 /// [`ExternalSource::sqlite`].
 fn is_sqlite_sidecar(name: &str) -> bool {
-    name.ends_with(".db-wal") || name.ends_with(".db-shm")
+    [".db-wal", ".db-shm", ".sqlite-wal", ".sqlite-shm"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
 }
 
 fn sidecar_of(db: &Path, suffix: &str) -> PathBuf {
@@ -1838,6 +1840,36 @@ mod tests {
             ]
         );
         drop(conn);
+    }
+
+    /// ZCode's is called `db.sqlite`.
+    #[test]
+    fn a_database_by_its_other_name_is_one_archive_entry_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db.sqlite");
+        let conn = seed_store(&db);
+        assert!(sidecar_of(&db, "-wal").exists());
+        let source = sqlite_file_source("zcode", db);
+        let (entries, degraded) = pack_one(&source, dir.path());
+        assert_eq!(entries, ["external/zcode/db.sqlite"]);
+        assert!(degraded.is_empty());
+        let sources = std::slice::from_ref(&source);
+        assert!(map_external_to_target("external/zcode/db.sqlite", sources).is_some());
+        assert!(map_external_to_target("external/zcode/db.sqlite-wal", sources).is_none());
+        drop(conn);
+    }
+
+    /// The conversations and the long texts of ZCode, and nothing of its accounts
+    /// and settings.
+    #[test]
+    fn zcode_is_backed_up_without_its_configuration() {
+        let sources = external_transcript_sources();
+        let of = |agent: &str| sources.iter().find(|source| source.agent == agent).unwrap();
+        let (database, artifacts) = (of("zcode"), of("zcode-artifacts"));
+        assert!(database.is_file && database.sqlite);
+        assert!(database.root.ends_with(".zcode/cli/db/db.sqlite"));
+        assert!(artifacts.root.ends_with(".zcode/cli/artifacts"));
+        assert!(map_external_to_target("external/zcode/config.json", &sources).is_none());
     }
 
     /// The frames that live only in the WAL have to survive, and the archived

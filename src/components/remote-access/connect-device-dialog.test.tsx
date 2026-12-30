@@ -132,6 +132,7 @@ function relayStatus(overrides: Partial<RelayStatus> = {}): RelayStatus {
     srn: { signedIn: true, needsScope: false, displayName: "me" },
     links: [link()],
     maxOwnRelays: 5,
+    useProxy: true,
     clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,
@@ -785,9 +786,6 @@ describe("ConnectDeviceDialog", () => {
       const view = mount()
       await waitFor(() => expect(qrValue()).toContain("codeg.app/add"))
       const holder = relayApi.startDirectPairing.mock.calls[0][0]
-      // The code shown is noted in a passive effect: flush it, or the renewal
-      // can still go out without one.
-      await act(async () => {})
       await act(async () => {
         vi.advanceTimersByTime(120_000)
       })
@@ -828,8 +826,6 @@ describe("ConnectDeviceDialog", () => {
         null,
         { authToken: "shared-secret" }
       )
-      // As above: the code shown is noted in a passive effect.
-      await act(async () => {})
       await act(async () => {
         vi.advanceTimersByTime(120_000)
       })
@@ -853,7 +849,9 @@ describe("ConnectDeviceDialog", () => {
       await act(async () =>
         emit("direct-pairing://approval-requested", directApproval("d"))
       )
-      expect(relayApi.startDirectPairing).toHaveBeenLastCalledWith(holder, 1)
+      await waitFor(() =>
+        expect(relayApi.startDirectPairing).toHaveBeenLastCalledWith(holder, 1)
+      )
     })
 
     it("does not hold a code while direct access is off", async () => {

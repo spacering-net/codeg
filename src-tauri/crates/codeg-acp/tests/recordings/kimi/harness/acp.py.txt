@@ -1,0 +1,65 @@
+"""An ACP client for one program: prompts, updates in order, answers to its requests."""
+import shutil, sys
+sys.path.insert(0, "/NDLIVE/tools")
+from live import *
+
+short = lambda o, n=500: json.dumps(o, ensure_ascii=False)[:n]
+
+
+class Acp:
+    def __init__(self, rec, wire, argv, env, cwd, caps=None, pick="allow_once", answers=None):
+        self.asked, self.pick, self.answers = [], pick, answers or {}
+        self.c = Child(rec, wire, argv, env, cwd, self._answer); self.cwd = cwd
+        self.init = self.c.call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False, **(caps or {})}, "clientInfo": {"name": "probe", "version": "0.0.0"}}, 40)
+
+    def _answer(self, m, p):
+        self.asked.append((m, p))
+        if m in self.answers:
+            a = self.answers[m]; return a(p) if callable(a) else a
+        if m == "session/request_permission":
+            o = p.get("options") or []; x = next((y for y in o if y.get("kind") == self.pick), o[0] if o else None)
+            return {"outcome": {"outcome": "selected", "optionId": x["optionId"]}} if x else {"outcome": {"outcome": "cancelled"}}
+        return ("error", -32601, "Method not found")
+
+    def call(self, m, p, t=40): r = self.c.call(m, p, t); return r.get("result") if "result" in r else {"ERROR": r["error"]}
+
+    def new(self, mcp=(), **k): self.opened = self.call("session/new", {"cwd": self.cwd, "mcpServers": list(mcp), **k}); return self.opened.get("sessionId") if self.opened else None
+
+    def start(self, sid, text, **k): return self.c.start("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text}], **k})
+
+    def prompt(self, sid, text, t=40, **k): return self.end(self.start(sid, text, **k), t)
+
+    def end(self, i, t=40): r = self.c.wait(i, t); return r.get("result") if "result" in r else {"ERROR": r["error"]}
+
+    def updates(self, since=0): return [m["params"].get("update") for _, m in self.c.frames[since:] if m.get("method") == "session/update"]
+
+    def text(self, since=0, kind="agent_message_chunk"): return "".join((u.get("content") or {}).get("text", "") for u in self.updates(since) if u and u.get("sessionUpdate") == kind)
+
+    def kinds(self, since=0):
+        out = []
+        for u in self.updates(since):
+            k = u.get("sessionUpdate"); k += f":{u.get('status')}" if k.startswith("tool") else ""
+            if not out or out[-1] != k: out.append(k)
+        return out
+
+    def others(self, since=0): return [(m.get("method"), short(m.get("params"), 300)) for _, m in self.c.frames[since:] if m.get("method") and m["method"] != "session/update"]
+
+    def close(self): return self.c.close()
+
+
+def base_env(home, extra=None):
+    return {"HOME": home, "PATH": f"{TOOLS}/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": LIVE + "/tmp/", "LANG": "en_US.UTF-8", "TERM": "xterm-256color", "SHELL": "/bin/zsh",
+            "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost", "HTTPS_PROXY": "https://gateway.invalid", "HTTP_PROXY": "https://gateway.invalid", **(extra or {})}
+
+
+class Case:
+    """Folders and the fake model of one case of one agent."""
+    def __init__(self, agent, name, keep_home=False):
+        self.root = f"{LIVE}/{agent}"; self.out, self.home, self.ws = f"{self.root}/runs/{name}", f"{self.root}/homes/{name}", f"{self.root}/ws/{name}"
+        for d in (self.out, self.ws) + (() if keep_home else (self.home,)): shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(self.out); os.makedirs(self.home, exist_ok=True); project(self.ws); self.model, self.rec = Model(self.out), Rec(self.out)
+
+    def sent(self, since=0):
+        return [(b["path"], b["body"].get("model"), b["headers"].get("authorization") or b["headers"].get("Authorization") or b["headers"].get("x-api-key") or b["headers"].get("X-Api-Key") or b["headers"].get("x-goog-api-key"), len(b["body"].get("messages") or b["body"].get("input") or b["body"].get("contents") or [])) for b in self.model.bodies()[since:]]
+
+    def done(self): self.model.stop()

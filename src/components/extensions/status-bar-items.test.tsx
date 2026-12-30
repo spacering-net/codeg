@@ -36,6 +36,9 @@ vi.mock("@/components/layout/status-bar-computer", () => ({
 vi.mock("@/components/layout/status-bar-update", () => ({
   StatusBarUpdate: () => <span data-testid="update" />,
 }))
+vi.mock("@/components/layout/status-bar-agent-updates", () => ({
+  StatusBarAgentUpdates: () => null,
+}))
 vi.mock("@/components/layout/command-dropdown", () => ({
   CommandDropdown: () => null,
 }))

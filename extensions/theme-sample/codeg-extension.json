@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "id": "codeg.theme-sample",
+  "version": "0.1.0",
+  "codeg": ">=0.61.0",
+  "api": 1,
+  "title": { "en": "Fireflies (sample)" },
+  "description": {
+    "en": "The smallest theme with a scene and component looks."
+  },
+  "contributes": {
+    "themes": [
+      {
+        "id": "fireflies",
+        "title": { "en": "Fireflies (sample)" },
+        "dark": {
+          "primary": "#e8d06a",
+          "primary-foreground": "#1c2118",
+          "background": "#141a14"
+        },
+        "decor": {
+          "art": { "firefly": "drawings/firefly.json" },
+          "dark": {
+            "scene": {
+              "islandOpacity": 0.85,
+              "layers": [
+                {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        { "color": "#0e1a1c", "at": 0 },
+                        { "color": "#24361f", "at": 100 }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "particles": [
+                {
+                  "art": ["firefly"],
+                  "count": 24,
+                  "size": [6, 14],
+                  "speed": [4, 12],
+                  "sway": 60,
+                  "opacity": [0.4, 1]
+                }
+              ]
+            },
+            "parts": {
+              "menu": {
+                "shadow": [{ "y": 8, "blur": 24, "color": "#e8d06a33" }]
+              },
+              "buttonPrimary": {
+                "hover": { "shadow": [{ "blur": 14, "color": "#e8d06a88" }] }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

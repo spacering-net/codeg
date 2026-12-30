@@ -17,7 +17,9 @@ import {
 import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useTabStore } from "@/contexts/tab-context"
 import { useLinkedConversations } from "@/hooks/use-ask-conversations"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { createAskConversation } from "@/lib/api"
+import { conversationOutcome } from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { subscribe } from "@/lib/platform"
 import {
@@ -213,12 +215,17 @@ function AskDrawerBody({ target }: { target: AskConversationDrawerTarget }) {
     // conversation than the one passed (asked from an ask, it goes under
     // that ask's main conversation): the drawer follows it there, so its
     // header finds the row in the right ask list.
-    async (agent: AgentType, seed: string | undefined) => {
+    async (
+      agent: AgentType,
+      seed: string | undefined,
+      agentInstance?: AgentInstanceId
+    ) => {
       const created = await createAskConversation(
         parentConversationId,
         runFolderId,
         agent,
-        seed
+        seed,
+        agentInstance
       )
       setCreated(
         contextKey,
@@ -250,9 +257,10 @@ function AskDrawerBody({ target }: { target: AskConversationDrawerTarget }) {
           it, so the two read as one cluster. */}
       <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 pr-12">
         <AgentIcon agentType={agentType} className="size-4 shrink-0" />
-        {status && (
+        {summary && (
           <ConversationStatusDot
             status={status}
+            stopped={conversationOutcome(summary) === "stopped"}
             size="sm"
             className={cn(
               status === "in_progress" && "motion-safe:animate-pulse"
@@ -290,6 +298,7 @@ function AskDrawerBody({ target }: { target: AskConversationDrawerTarget }) {
         onCreatingChange={handleCreatingChange}
         folderPickerOverride={folderPickerOverride}
         checksOpenInDrawer
+        takesJumps
         isActive
         className="min-h-0 flex-1"
       />

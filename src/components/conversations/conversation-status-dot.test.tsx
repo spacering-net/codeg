@@ -25,6 +25,16 @@ describe("ConversationStatusDot", () => {
     expect(dot.getAttribute("data-attention")).toBeNull()
   })
 
+  it("keeps the red for a failure: what the user stopped is grey", () => {
+    const failed = render(<ConversationStatusDot status="cancelled" />)
+    expect(dotOf(failed.container).className).toContain(STATUS_COLORS.cancelled)
+    failed.unmount()
+    const stopped = render(<ConversationStatusDot status="cancelled" stopped />)
+    const dot = dotOf(stopped.container)
+    expect(dot.className).toContain("bg-gray-400")
+    expect(dot.className).not.toContain(STATUS_COLORS.cancelled)
+  })
+
   it("lets attention outrank a status that would otherwise read as busy", () => {
     // 这个标记的全部意义：等待中的会话本身就是 in_progress，用运行色会把
     // 一个被卡住的会话画成忙碌的。

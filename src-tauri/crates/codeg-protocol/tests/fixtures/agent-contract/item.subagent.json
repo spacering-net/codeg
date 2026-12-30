@@ -1,0 +1,16 @@
+{
+  "id": "seg0:sub:1",
+  "turn_id": "turn-1",
+  "parent_id": "seg0:tool:toolu_00",
+  "status": "in_progress",
+  "type": "subagent",
+  "child_session_id": "agent-a1b2",
+  "title": "Find the loader",
+  "agent": "Explore",
+  "progress": {
+    "tool_calls": 7,
+    "turns": 2,
+    "duration_ms": 4200,
+    "context_percent": 12.5
+  }
+}

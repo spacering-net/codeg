@@ -2,6 +2,7 @@
 
 import type { JSONContent } from "@tiptap/core"
 
+import { backendScopedKey } from "./backend-storage-key"
 import { sanitizeComposerDraftDoc } from "./composer-draft-sanitize"
 
 interface PersistedDraftState {
@@ -23,12 +24,14 @@ const pendingPersistDocs = new Map<string, JSONContent>()
 let idlePersistHandle: number | null = null
 let persistenceListenersBound = false
 
+// Draft keys carry conversation, assistant and tab ids, which mean nothing to
+// another backend: a remote window stores its drafts apart.
 function storageKeyForDraftKey(draftKey: string): string {
-  return `${STORAGE_PREFIX}:${draftKey}`
+  return `${backendScopedKey(STORAGE_PREFIX)}:${draftKey}`
 }
 
 function storageKeyForDraftKeyV2(draftKey: string): string {
-  return `${STORAGE_PREFIX_V2}:${draftKey}`
+  return `${backendScopedKey(STORAGE_PREFIX_V2)}:${draftKey}`
 }
 
 /** A persisted v2 payload's `doc` is only trusted when it is a ProseMirror doc
@@ -199,7 +202,8 @@ export function resetLegacyDraftAdoptionForTests(): void {
 /**
  * Drop persisted per-tab drafts whose tab no longer exists — a crash (or an
  * older build) can leave keys behind that nothing will ever clear. Scheduled on
- * idle and run once per launch by the tab store, right after hydration.
+ * idle and run once per launch by the tab store, right after hydration. Only
+ * this window's backend's: the tabs of the others aren't known here.
  *
  * The live set is a THUNK, read when the sweep actually runs: idle can land well
  * after the call, and a draft created in between (post-hydration recovery, the
@@ -220,7 +224,7 @@ export function sweepOrphanDraftKeys(
         const key = localStorage.key(i)
         if (!key) continue
         for (const prefix of [STORAGE_PREFIX, STORAGE_PREFIX_V2]) {
-          const head = `${prefix}:${NEW_CONVERSATION_DRAFT_PREFIX}`
+          const head = `${backendScopedKey(prefix)}:${NEW_CONVERSATION_DRAFT_PREFIX}`
           if (!key.startsWith(head)) continue
           const tabId = key.slice(head.length)
           if (liveDraftTabIds.has(tabId)) continue

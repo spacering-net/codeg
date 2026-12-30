@@ -340,14 +340,18 @@ describe("sending a page to the chat", () => {
 
   it("reports a failure instead of quietly dropping the page", async () => {
     const seen = captureAttachEvents()
-    mocks.capture.mockRejectedValue(new Error("no pixels"))
+    // What a command rejects with: an object, not an `Error`.
+    mocks.capture.mockRejectedValue({
+      code: "window_operation_failed",
+      message: "no pixels",
+    })
     wrap()
     await openMenu()
     await choose("Send a screenshot")
     expect(seen).toHaveLength(0)
     expect(mocks.error).toHaveBeenCalledWith(
       "This page could not be sent to the chat",
-      { description: "Error: no pixels" }
+      { description: "no pixels" }
     )
   })
 })
@@ -555,7 +559,7 @@ describe("marking up a screenshot", () => {
     expect(seen).toHaveLength(0)
     expect(mocks.error).toHaveBeenCalledWith(
       "This page could not be sent to the chat",
-      { description: "Error: no pixels" }
+      { description: "no pixels" }
     )
   })
 })

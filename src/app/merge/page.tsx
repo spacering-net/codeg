@@ -12,6 +12,7 @@ import { MergeWorkspace } from "@/components/merge/merge-workspace"
 import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { getFolder } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 import type { FolderDetail } from "@/lib/types"
 import { RemoteConnectionGate } from "@/contexts/remote-connection-context"
 
@@ -70,7 +71,7 @@ function MergePageInner() {
           setState({
             loadedId: normalizedFolderId,
             folder: null,
-            error: String(err),
+            error: toErrorMessage(err),
           })
         }
       })

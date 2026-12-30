@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { onTransportReady, subscribe } from "@/lib/platform"
 import {
+  getSystemTerminalSettings,
   terminalSpawn,
   terminalSnapshot,
   terminalWrite,
@@ -79,10 +80,28 @@ function disableTerminalLigatures(ref: { current: DisposableAddon | null }) {
   ref.current = null
 }
 
+/** The default shell picked in Settings; undefined means the system's own. */
+async function readDefaultShell(): Promise<string | undefined> {
+  try {
+    return (await getSystemTerminalSettings()).default_shell ?? undefined
+  } catch (err) {
+    // A shell that isn't the preferred one beats no terminal at all.
+    console.error("[terminal] load terminal settings failed:", err)
+    return undefined
+  }
+}
+
 interface TerminalViewProps {
   terminalId: string
   workingDir: string
   shell?: string
+  /**
+   * With no `shell` given, launch the default one picked in Settings, looked up
+   * right before the spawn. For canvas cards: a panel tab is handed its shell
+   * when it is created, and must not wait between learning that its process is
+   * missing and launching it, or a command that ran meanwhile runs twice.
+   */
+  lookUpDefaultShell?: boolean
   initialCommand?: string
   isActive: boolean
   isVisible: boolean
@@ -121,6 +140,7 @@ export function TerminalView({
   terminalId,
   workingDir,
   shell,
+  lookUpDefaultShell = false,
   initialCommand,
   isActive,
   isVisible,
@@ -769,8 +789,21 @@ export function TerminalView({
 
       // A new panel tab and canvas card can spawn. Restored panel tabs cannot.
       if (!attached && spawnOnMissing) {
+        let launchShell = shell
+        if (!launchShell && lookUpDefaultShell) {
+          // Asked now rather than handed down: a board restored at start-up can
+          // get here before anything else has loaded the setting, and the
+          // backend's own fallback is the system shell, not the user's choice.
+          launchShell = await readDefaultShell()
+          if (cancelled) return
+        }
         try {
-          await terminalSpawn(workingDir, shell, initialCommand, terminalId)
+          await terminalSpawn(
+            workingDir,
+            launchShell,
+            initialCommand,
+            terminalId
+          )
           // Reported before anything that bails out on unmount: the tab
           // outlives this view (a drawer swiped shut mid-spawn), and whichever
           // view mounts for it next must attach, never launch the command twice.
@@ -858,7 +891,14 @@ export function TerminalView({
       // menu must not outlive it and open the old terminal's link.
       setLinkClick(null)
     }
-  }, [terminalId, workingDir, shell, initialCommand, attach])
+  }, [
+    terminalId,
+    workingDir,
+    shell,
+    lookUpDefaultShell,
+    initialCommand,
+    attach,
+  ])
 
   // Refit and focus when becoming active or panel becomes visible
   useEffect(() => {

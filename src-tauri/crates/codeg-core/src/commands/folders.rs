@@ -363,24 +363,32 @@ pub fn git_command_error(operation: &str, stderr: &[u8]) -> AppCommandError {
 
 use crate::git_repo::ensure_git_repo;
 
-pub async fn detect_conflicts(path: &str) -> Result<Vec<String>, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+async fn run_git_conflict_diff(path: &str) -> Result<std::process::Output, AppCommandError> {
+    crate::process::tokio_command("git")
         .args(["-c", "core.quotePath=false"])
         .args(["diff", "--name-only", "--diff-filter=U"])
         .current_dir(path)
         .output()
         .await
-        .map_err(AppCommandError::io)?;
+        .map_err(AppCommandError::io)
+}
 
-    if !output.status.success() {
-        return Ok(vec![]);
-    }
-
-    Ok(String::from_utf8_lossy(&output.stdout)
+fn parse_conflicted_files(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout)
         .lines()
         .map(unquote_git_path)
         .filter(|l| !l.is_empty())
-        .collect())
+        .collect()
+}
+
+/// The conflicted files after a git command failed. When git cannot list them
+/// there are none to report, and the caller goes on to report that command.
+pub async fn detect_conflicts(path: &str) -> Result<Vec<String>, AppCommandError> {
+    let output = run_git_conflict_diff(path).await?;
+    if !output.status.success() {
+        return Ok(vec![]);
+    }
+    Ok(parse_conflicted_files(&output.stdout))
 }
 
 async fn get_head_hash(path: &str) -> Result<Option<String>, AppCommandError> {
@@ -592,15 +600,18 @@ pub async fn get_folder_core(db: &AppDatabase, folder_id: i32) -> Result<FolderD
 }
 
 /// Emit a `folder://changed` Upsert so every client inserts-or-replaces the
-/// folder in its workspace list in real time. Used by headless producers — the
-/// automation engine minting a per-run worktree — whose folders no client would
-/// otherwise learn about until the next full `fetchFolders` (leaving any
-/// conversation produced inside them unplaceable in the sidebar). Best-effort:
-/// the folder is already persisted, so a dropped event reconciles on the next
-/// refresh / WS reconnect.
+/// folder in its workspace list in real time. Used both when an interactive
+/// client opens/creates a folder (`open_folder`, `open_worktree_folder`,
+/// `open_folder_by_id`, `create_chat_conversation`) and by headless producers
+/// (the automation and work-task engines minting per-run worktrees) — without
+/// it, peer clients wouldn't learn about the folder until the next full
+/// `fetchFolders` (leaving conversations inside it unplaceable in the sidebar
+/// or missing a working directory). Best-effort: the folder is already
+/// persisted, so a dropped event reconciles on the next refresh / WS reconnect.
 ///
 /// Unlike [`open_folder_in_workspace_core`], this ONLY syncs the folder list — it
-/// never opens or focuses a tab — so a background emitter can't steal focus.
+/// never opens or focuses a tab — so a peer client or background emitter can't
+/// steal focus.
 pub fn emit_folder_upsert(emitter: &EventEmitter, detail: FolderDetail) {
     crate::web::event_bridge::emit_event(
         emitter,
@@ -636,11 +647,20 @@ pub async fn load_folder_history_core(
         .map_err(AppCommandError::from)
 }
 
+/// Adding a folder to the history also opens it (`add_folder` sets
+/// `is_open`), so it is announced like every other way of opening one.
+#[codeg_macros::boxed_async]
 pub async fn add_folder_to_history_core(
+    emitter: &EventEmitter,
     db: &AppDatabase,
     path: String,
 ) -> Result<FolderHistoryEntry, DbError> {
-    folder_service::add_folder(&db.conn, &path).await
+    let entry = folder_service::add_folder(&db.conn, &path).await?;
+    // Best-effort: the folder is stored, whether or not it can be read back.
+    if let Ok(Some(detail)) = folder_service::get_folder_by_id(&db.conn, entry.id).await {
+        emit_folder_upsert(emitter, detail);
+    }
+    Ok(entry)
 }
 
 pub async fn remove_folder_from_history_core(
@@ -690,7 +710,9 @@ pub async fn list_all_folder_details_core(
         .map_err(AppCommandError::from)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn open_folder_core(
+    emitter: &EventEmitter,
     db: &AppDatabase,
     path: String,
 ) -> Result<FolderDetail, AppCommandError> {
@@ -708,6 +730,7 @@ pub async fn open_folder_core(
         .map_err(AppCommandError::from)?
         .ok_or_else(|| AppCommandError::not_found("Folder not found after add"))?;
     emit_workspace_opened(&detail);
+    emit_folder_upsert(emitter, detail.clone());
     Ok(detail)
 }
 
@@ -739,7 +762,9 @@ fn emit_workspace_opened(detail: &FolderDetail) {
 /// dropdown's "new worktree", switch-to-branch landing on an unregistered
 /// checkout, the automation engine's per-run worktree, and the work-task
 /// engine's per-task worktree (fresh mint and re-create-from-branch alike).
+#[codeg_macros::boxed_async]
 pub async fn open_worktree_folder_core(
+    emitter: &EventEmitter,
     db: &AppDatabase,
     path: String,
     source_folder_id: i32,
@@ -759,10 +784,12 @@ pub async fn open_worktree_folder_core(
     // A worktree the branch menu just created (`git_worktree_add`) is
     // announced now that it has a folder (plan §6.4, §7.6).
     announce_registered_worktree(&path, entry.id, parent_id);
-    folder_service::get_folder_by_id(&db.conn, entry.id)
+    let detail = folder_service::get_folder_by_id(&db.conn, entry.id)
         .await
         .map_err(AppCommandError::from)?
-        .ok_or_else(|| AppCommandError::not_found("Folder not found after add"))
+        .ok_or_else(|| AppCommandError::not_found("Folder not found after add"))?;
+    emit_folder_upsert(emitter, detail.clone());
+    Ok(detail)
 }
 
 /// Default a worktree folder's alias to the branch checked out at `path`.
@@ -849,17 +876,20 @@ pub async fn backfill_worktree_folder_aliases(emitter: &EventEmitter, db: &AppDa
 /// runtime — Tauri events (desktop), the WebSocket broadcaster (server), and
 /// the remote server's broadcaster (remote desktop) — so only windows talking
 /// to this same backend react.
+#[codeg_macros::boxed_async]
 pub async fn open_folder_in_workspace_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
     path: String,
 ) -> Result<FolderDetail, AppCommandError> {
-    let detail = open_folder_core(db, path).await?;
+    let detail = open_folder_core(emitter, db, path).await?;
     crate::web::event_bridge::emit_event(emitter, "folder://open-in-workspace", &detail);
     Ok(detail)
 }
 
+#[codeg_macros::boxed_async]
 pub async fn open_folder_by_id_core(
+    emitter: &EventEmitter,
     db: &AppDatabase,
     folder_id: i32,
 ) -> Result<FolderDetail, AppCommandError> {
@@ -871,6 +901,7 @@ pub async fn open_folder_by_id_core(
         .map_err(AppCommandError::from)?
         .ok_or_else(|| AppCommandError::not_found(format!("Folder {folder_id} not found")))?;
     emit_workspace_opened(&detail);
+    emit_folder_upsert(emitter, detail.clone());
     Ok(detail)
 }
 
@@ -1109,6 +1140,36 @@ pub async fn update_folder_default_agent_core(
     Ok(detail)
 }
 
+/// Limit a folder to `ids` of an agent's sources; none = no limit. Returns the
+/// folder the limits are kept on: the repository, for a worktree.
+#[codeg_macros::boxed_async]
+pub async fn folder_set_source_limits_core(
+    emitter: &EventEmitter,
+    db: &AppDatabase,
+    folder_id: i32,
+    kind: crate::models::agent::AgentType,
+    ids: Vec<codeg_protocol::agent::AgentInstanceId>,
+) -> Result<FolderDetail, AppCommandError> {
+    let detail = folder_service::set_source_limits(&db.conn, folder_id, kind, &ids)
+        .await
+        .map_err(|err| match err {
+            DbError::Validation(message) => AppCommandError::invalid_input(message),
+            err => err.into(),
+        })?
+        .ok_or_else(|| AppCommandError::not_found("Folder not found"))?;
+    // Only one in the workspace: an upsert puts a closed folder back in the
+    // sidebar.
+    if let Some(open) = folder_service::get_open_folder_by_id(&db.conn, detail.id)
+        .await
+        .map_err(AppCommandError::from)?
+    {
+        emit_folder_upsert(emitter, open);
+    }
+    // Which source a conversation opens on here is another one now.
+    crate::web::event_bridge::emit_sources_changed(emitter, kind);
+    Ok(detail)
+}
+
 // ---------------------------------------------------------------------------
 // Tauri command wrappers (thin shims over _core)
 // ---------------------------------------------------------------------------
@@ -1133,10 +1194,11 @@ pub async fn load_folder_history(
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn add_folder_to_history(
+    app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
     path: String,
 ) -> Result<FolderHistoryEntry, DbError> {
-    add_folder_to_history_core(&db, path).await
+    add_folder_to_history_core(&EventEmitter::from_app(&app), &db, path).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1167,20 +1229,22 @@ pub async fn list_all_folder_details(
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn open_folder(
+    app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
     path: String,
 ) -> Result<FolderDetail, AppCommandError> {
-    open_folder_core(&db, path).await
+    open_folder_core(&EventEmitter::from_app(&app), &db, path).await
 }
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn open_worktree_folder(
+    app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
     path: String,
     source_folder_id: i32,
 ) -> Result<FolderDetail, AppCommandError> {
-    open_worktree_folder_core(&db, path, source_folder_id).await
+    open_worktree_folder_core(&EventEmitter::from_app(&app), &db, path, source_folder_id).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1197,10 +1261,11 @@ pub async fn open_folder_in_workspace(
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn open_folder_by_id(
+    app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
     folder_id: i32,
 ) -> Result<FolderDetail, AppCommandError> {
-    open_folder_by_id_core(&db, folder_id).await
+    open_folder_by_id_core(&EventEmitter::from_app(&app), &db, folder_id).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1310,6 +1375,18 @@ pub async fn update_folder_default_agent(
         default_agent_type,
     )
     .await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn folder_set_source_limits(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
+    folder_id: i32,
+    kind: crate::models::agent::AgentType,
+    ids: Vec<codeg_protocol::agent::AgentInstanceId>,
+) -> Result<FolderDetail, AppCommandError> {
+    folder_set_source_limits_core(&EventEmitter::from_app(&app), &db, folder_id, kind, ids).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -4218,7 +4295,55 @@ pub async fn git_delete_remote_branch(
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_list_conflicts(path: String) -> Result<Vec<String>, AppCommandError> {
-    detect_conflicts(&path).await
+    let output = run_git_conflict_diff(&path).await?;
+    // Unlike `detect_conflicts`: an empty list here means every file is
+    // resolved, and git failing to look is not that.
+    if !output.status.success() {
+        return Err(git_command_error("diff", &output.stderr));
+    }
+    Ok(parse_conflicted_files(&output.stdout))
+}
+
+/// One version of a conflicted file, as text the merge editor can write back.
+///
+/// The resolved text replaces the whole file, so a lossy read would turn every
+/// character of a GBK file into U+FFFD. The reason goes in the message, not the
+/// detail: the merge window shows a detail in place of the message.
+fn mergeable_text(bytes: Vec<u8>, file: &str) -> Result<String, AppCommandError> {
+    if bytes.iter().take(2048).any(|b| *b == 0) {
+        return Err(cannot_merge("Binary files cannot be merged here", file));
+    }
+    String::from_utf8(bytes).map_err(|_| cannot_merge(ONLY_UTF8_MERGES, file))
+}
+
+const ONLY_UTF8_MERGES: &str = "Only UTF-8 files can be merged here";
+
+fn cannot_merge(what: &str, file: &str) -> AppCommandError {
+    AppCommandError::invalid_input(format!(
+        "{what}: {file}. Resolve it in another editor, then stage it with git add."
+    ))
+}
+
+/// Whether a `working-tree-encoding` attribute keeps `file` in an encoding
+/// other than UTF-8 on disk. Git then stores it as UTF-8 and decodes what is
+/// on disk when staging, so UTF-8 text written there is staged as mojibake.
+/// The bytes alone do not tell: "水位" in GBK is also valid UTF-8.
+async fn has_other_worktree_encoding(path: &str, file: &str) -> Result<bool, AppCommandError> {
+    let output = crate::process::tokio_command("git")
+        .args(["check-attr", "-z", "working-tree-encoding", "--", file])
+        .current_dir(path)
+        .output()
+        .await
+        .map_err(AppCommandError::io)?;
+    if !output.status.success() {
+        return Err(git_command_error("check-attr", &output.stderr));
+    }
+    // `<path> NUL <attribute> NUL <value> NUL`
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value = stdout.split('\0').nth(2).unwrap_or("unspecified");
+    Ok(!["unspecified", "unset", "utf-8", "utf8"]
+        .iter()
+        .any(|v| value.eq_ignore_ascii_case(v)))
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -4228,6 +4353,7 @@ pub async fn git_conflict_file_versions(
 ) -> Result<GitConflictFileVersions, AppCommandError> {
     // :1: = base (common ancestor), :2: = ours (HEAD), :3: = theirs (incoming)
     let mut versions = Vec::with_capacity(3);
+    let mut in_conflict = false;
     for stage in ["1", "2", "3"] {
         let file_spec = format!(":{}:{}", stage, file);
         let output = crate::process::tokio_command("git")
@@ -4241,20 +4367,31 @@ pub async fn git_conflict_file_versions(
             // File may not exist at this stage (e.g. newly added on one side)
             versions.push(String::new());
         } else {
-            let bytes = &output.stdout;
-            if bytes.iter().take(2048).any(|b| *b == 0) {
-                return Err(
-                    AppCommandError::invalid_input("Binary files are not supported")
-                        .with_detail(file_spec),
-                );
-            }
-            versions.push(String::from_utf8_lossy(bytes).to_string());
+            in_conflict = true;
+            versions.push(mergeable_text(output.stdout, &file)?);
         }
     }
 
-    // Read the working tree file (contains conflict markers)
+    // Resolved and staged elsewhere: three empty versions would open as an
+    // empty file, and marking that resolved would empty the real one.
+    if !in_conflict {
+        return Err(AppCommandError::invalid_input(format!(
+            "This file is no longer in conflict: {file}"
+        )));
+    }
+
+    if has_other_worktree_encoding(&path, &file).await? {
+        return Err(cannot_merge(ONLY_UTF8_MERGES, &file));
+    }
+
+    // Read the working tree file (contains conflict markers). It is checked
+    // too: a filter can store UTF-8 for a file that is not, and the result
+    // overwrites the file.
     let file_path = Path::new(&path).join(&file);
-    let merged = std::fs::read_to_string(&file_path).unwrap_or_default();
+    let merged = match std::fs::read(&file_path) {
+        Ok(bytes) => mergeable_text(bytes, &file)?,
+        Err(_) => String::new(),
+    };
 
     Ok(GitConflictFileVersions {
         base: versions.remove(0),
@@ -7174,6 +7311,7 @@ mod tests {
                 path: "/home/me/repo-automation-3-run-9".to_string(),
                 git_branch: Some("automation/3/run-9".to_string()),
                 default_agent_type: None,
+                source_limits: Default::default(),
                 last_opened_at: chrono::Utc::now(),
                 sort_order: 0,
                 color: "inherit".to_string(),
@@ -7288,6 +7426,78 @@ mod tests {
             "git {args:?} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// What the merge editor shows is written back as the whole file, so it must
+    /// not open a file it cannot decode: a lossy read of GBK text loses it.
+    #[tokio::test]
+    async fn conflict_versions_refuse_a_file_that_is_not_utf8() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        // "注释" in GBK and in UTF-8, each followed by a line that conflicts.
+        let write = |line: &str| {
+            let gbk = [b"\xD7\xA2\xCA\xCD\n", line.as_bytes()].concat();
+            std::fs::write(root.join("gbk.txt"), gbk).expect("write");
+            // Stored as UTF-8 by git, but GBK on disk: "水位", whose GBK bytes
+            // are valid UTF-8 too.
+            let encoded = [b"\xCB\xAE\xCE\xBB\n", line.as_bytes()].concat();
+            std::fs::write(root.join("encoded.txt"), encoded).expect("write");
+            std::fs::write(root.join("utf8.txt"), format!("注释\n{line}")).expect("write");
+        };
+        std::fs::write(
+            root.join(".gitattributes"),
+            "encoded.txt working-tree-encoding=GBK\n",
+        )
+        .expect("write");
+        git_run(root, &["init", "-q", "-b", "main"]);
+        write("base\n");
+        git_run(root, &["add", "."]);
+        git_run(root, &["commit", "-q", "-m", "base"]);
+        git_run(root, &["checkout", "-q", "-b", "feature"]);
+        write("theirs\n");
+        git_run(root, &["commit", "-q", "-am", "theirs"]);
+        git_run(root, &["checkout", "-q", "main"]);
+        write("ours\n");
+        git_run(root, &["commit", "-q", "-am", "ours"]);
+        let merge = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["merge", "feature"])
+            .current_dir(root)
+            .output()
+            .expect("spawn git");
+        assert!(!merge.status.success(), "the merge should conflict");
+
+        let path = root.to_string_lossy().to_string();
+        let utf8 = git_conflict_file_versions(path.clone(), "utf8.txt".into())
+            .await
+            .expect("a UTF-8 file opens");
+        assert_eq!(utf8.ours, "注释\nours\n");
+        assert_eq!(utf8.theirs, "注释\ntheirs\n");
+        for file in ["gbk.txt", "encoded.txt"] {
+            let err = git_conflict_file_versions(path.clone(), file.into())
+                .await
+                .expect_err("a GBK file is refused");
+            assert!(err.message.contains("Only UTF-8 files"), "{err:?}");
+            // The merge window would show a detail instead of the message.
+            assert_eq!(err.detail, None);
+        }
+
+        // Staged elsewhere, it has no versions left to open.
+        git_run(root, &["add", "gbk.txt"]);
+        let listed = git_list_conflicts(path.clone()).await.expect("listed");
+        assert_eq!(listed, ["encoded.txt", "utf8.txt"]);
+        let err = git_conflict_file_versions(path, "gbk.txt".into())
+            .await
+            .expect_err("a resolved file is refused");
+        assert!(err.message.contains("no longer in conflict"), "{err:?}");
+    }
+
+    /// The merge window takes a file missing from the list for a resolved one.
+    #[tokio::test]
+    async fn listing_conflicts_fails_when_git_does() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().to_string_lossy().to_string();
+        assert!(git_list_conflicts(path).await.is_err());
     }
 
     #[tokio::test]
@@ -8011,7 +8221,7 @@ mod tests {
     #[tokio::test]
     async fn add_folder_to_history_core_derives_name_from_path() {
         let db = fresh_in_memory_db().await;
-        let entry = add_folder_to_history_core(&db, "/tmp/codeg-test-project".into())
+        let entry = add_folder_to_history_core(&EventEmitter::Noop, &db, "/tmp/codeg-test-project".into())
             .await
             .expect("add folder");
         assert_eq!(entry.name, "codeg-test-project");
@@ -8022,10 +8232,10 @@ mod tests {
     async fn add_folder_to_history_core_upserts_on_duplicate_path() {
         let db = fresh_in_memory_db().await;
         let path = "/tmp/codeg-dup-test".to_string();
-        let first = add_folder_to_history_core(&db, path.clone())
+        let first = add_folder_to_history_core(&EventEmitter::Noop, &db, path.clone())
             .await
             .expect("add 1st");
-        let second = add_folder_to_history_core(&db, path.clone())
+        let second = add_folder_to_history_core(&EventEmitter::Noop, &db, path.clone())
             .await
             .expect("add 2nd");
         assert_eq!(first.id, second.id, "duplicate path must reuse id");
@@ -8042,7 +8252,7 @@ mod tests {
     async fn remove_folder_from_history_core_soft_deletes() {
         let db = fresh_in_memory_db().await;
         let path = "/tmp/codeg-remove-test".to_string();
-        add_folder_to_history_core(&db, path.clone())
+        add_folder_to_history_core(&EventEmitter::Noop, &db, path.clone())
             .await
             .expect("add");
         remove_folder_from_history_core(&db, path.clone())
@@ -8058,7 +8268,7 @@ mod tests {
     #[tokio::test]
     async fn open_folder_by_id_core_errors_when_missing() {
         let db = fresh_in_memory_db().await;
-        let err = open_folder_by_id_core(&db, 99_999)
+        let err = open_folder_by_id_core(&EventEmitter::Noop, &db, 99_999)
             .await
             .expect_err("missing id should error");
         // Either the not_found wrapper (when set_folder_open returns Ok(()) on no-op)
@@ -8068,6 +8278,161 @@ mod tests {
             msg.to_lowercase().contains("not found") || msg.to_lowercase().contains("99999"),
             "expected not-found-ish error, got: {msg}"
         );
+    }
+
+    #[tokio::test]
+    async fn open_folder_core_broadcasts_folder_upsert() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let db = fresh_in_memory_db().await;
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let opened = open_folder_core(&emitter, &db, "/tmp/codeg-open-broadcast".into())
+            .await
+            .expect("open folder");
+
+        let evt = rx
+            .try_recv()
+            .expect("open_folder_core must broadcast folder://changed");
+        assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(evt.payload["kind"], "upsert");
+        assert_eq!(evt.payload["folder"]["id"], opened.id);
+        assert_eq!(evt.payload["folder"]["path"], opened.path);
+        assert_eq!(evt.payload["folder"]["kind"], "regular");
+        assert!(rx.try_recv().is_err(), "exactly one broadcast expected");
+    }
+
+    #[tokio::test]
+    async fn add_folder_to_history_core_broadcasts_folder_upsert() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let db = fresh_in_memory_db().await;
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let entry = add_folder_to_history_core(&emitter, &db, "/tmp/codeg-history-add".into())
+            .await
+            .expect("add folder");
+
+        let evt = rx
+            .try_recv()
+            .expect("add_folder_to_history_core must broadcast folder://changed");
+        assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(evt.payload["kind"], "upsert");
+        assert_eq!(evt.payload["folder"]["id"], entry.id);
+        assert!(rx.try_recv().is_err(), "exactly one broadcast expected");
+    }
+
+    #[tokio::test]
+    async fn open_worktree_folder_core_broadcasts_folder_upsert_with_parent_and_alias() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let db = fresh_in_memory_db().await;
+        let (_dir, repo, wt_path) = repo_with_worktree();
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo)
+            .await
+            .expect("root");
+
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let wt = open_worktree_folder_core(&emitter, &db, wt_path, root.id)
+            .await
+            .expect("worktree folder");
+
+        let evt = rx
+            .try_recv()
+            .expect("open_worktree_folder_core must broadcast folder://changed");
+        assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(evt.payload["kind"], "upsert");
+        assert_eq!(evt.payload["folder"]["id"], wt.id);
+        assert_eq!(evt.payload["folder"]["parent_id"], root.id);
+        assert_eq!(evt.payload["folder"]["alias"], "wt");
+        assert!(rx.try_recv().is_err(), "exactly one broadcast expected");
+    }
+
+    #[tokio::test]
+    async fn open_folder_by_id_core_broadcasts_folder_upsert() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let db = fresh_in_memory_db().await;
+        let opened = open_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-reopen-by-id".into())
+            .await
+            .expect("open folder");
+        remove_folder_from_workspace_core(&EventEmitter::Noop, &db, opened.id)
+            .await
+            .expect("close folder");
+
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let reopened = open_folder_by_id_core(&emitter, &db, opened.id)
+            .await
+            .expect("reopen folder");
+
+        let evt = rx
+            .try_recv()
+            .expect("open_folder_by_id_core must broadcast folder://changed");
+        assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(evt.payload["kind"], "upsert");
+        assert_eq!(evt.payload["folder"]["id"], reopened.id);
+        assert_eq!(evt.payload["folder"]["path"], reopened.path);
+        assert!(rx.try_recv().is_err(), "exactly one broadcast expected");
+    }
+
+    #[tokio::test]
+    async fn open_folder_by_id_core_missing_does_not_broadcast() {
+        use crate::web::event_bridge::WebEventBroadcaster;
+
+        let db = fresh_in_memory_db().await;
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let err = open_folder_by_id_core(&emitter, &db, 99_999).await;
+        assert!(err.is_err(), "missing folder id must fail");
+        assert!(
+            rx.try_recv().is_err(),
+            "failed open_folder_by_id_core must not broadcast folder://changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn open_folder_in_workspace_core_emits_folder_changed_then_open_in_workspace() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let db = fresh_in_memory_db().await;
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let opened = open_folder_in_workspace_core(
+            &emitter,
+            &db,
+            "/tmp/codeg-open-in-workspace-order".into(),
+        )
+        .await
+        .expect("open in workspace");
+
+        let first = rx
+            .try_recv()
+            .expect("folder://changed must broadcast first");
+        assert_eq!(first.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(first.payload["kind"], "upsert");
+        assert_eq!(first.payload["folder"]["id"], opened.id);
+
+        let second = rx
+            .try_recv()
+            .expect("folder://open-in-workspace must follow");
+        assert_eq!(second.channel, "folder://open-in-workspace");
+        assert_eq!(second.payload["id"], opened.id);
+
+        assert!(rx.try_recv().is_err(), "no extra events expected");
     }
 
     /// A delegated child's `working_dir` is whatever the agent picked — a PR
@@ -8124,7 +8489,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_folder_for_path_leaves_an_open_folder_untouched() {
         let db = fresh_in_memory_db().await;
-        let opened = open_folder_core(&db, "/tmp/codeg-ensure-open".into())
+        let opened = open_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-ensure-open".into())
             .await
             .expect("open folder");
 
@@ -8150,7 +8515,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_folder_for_path_does_not_reopen_a_closed_folder() {
         let db = fresh_in_memory_db().await;
-        let opened = open_folder_core(&db, "/tmp/codeg-ensure-closed".into())
+        let opened = open_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-ensure-closed".into())
             .await
             .expect("open folder");
         folder_service::set_folder_open(&db.conn, opened.id, false)
@@ -8174,7 +8539,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_folder_for_path_revives_a_soft_deleted_row_but_leaves_it_closed() {
         let db = fresh_in_memory_db().await;
-        let opened = open_folder_core(&db, "/tmp/codeg-ensure-deleted".into())
+        let opened = open_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-ensure-deleted".into())
             .await
             .expect("open folder");
         remove_folder_from_history_core(&db, "/tmp/codeg-ensure-deleted".into())
@@ -8210,12 +8575,12 @@ mod tests {
     #[tokio::test]
     async fn open_worktree_folder_core_records_parent_as_root() {
         let db = fresh_in_memory_db().await;
-        let root = open_folder_core(&db, "/tmp/codeg-wt-root".into())
+        let root = open_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-wt-root".into())
             .await
             .expect("open root");
         assert_eq!(root.parent_id, None, "root folder has no parent");
 
-        let wt = open_worktree_folder_core(&db, "/tmp/codeg-wt-a".into(), root.id)
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-wt-a".into(), root.id)
             .await
             .expect("open worktree");
         assert_eq!(
@@ -8228,15 +8593,15 @@ mod tests {
     #[tokio::test]
     async fn open_worktree_folder_core_flattens_nested_worktrees() {
         let db = fresh_in_memory_db().await;
-        let root = open_folder_core(&db, "/tmp/codeg-wt-flat-root".into())
+        let root = open_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-wt-flat-root".into())
             .await
             .expect("open root");
-        let child = open_worktree_folder_core(&db, "/tmp/codeg-wt-flat-1".into(), root.id)
+        let child = open_worktree_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-wt-flat-1".into(), root.id)
             .await
             .expect("open child worktree");
         // A worktree created *from* the child must still point at the root, not
         // the intermediate child.
-        let grandchild = open_worktree_folder_core(&db, "/tmp/codeg-wt-flat-2".into(), child.id)
+        let grandchild = open_worktree_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-wt-flat-2".into(), child.id)
             .await
             .expect("open grandchild worktree");
         assert_eq!(child.parent_id, Some(root.id));
@@ -8250,7 +8615,7 @@ mod tests {
     #[tokio::test]
     async fn open_worktree_folder_core_unknown_source_is_root() {
         let db = fresh_in_memory_db().await;
-        let wt = open_worktree_folder_core(&db, "/tmp/codeg-wt-orphan".into(), 0)
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-wt-orphan".into(), 0)
             .await
             .expect("open worktree with no source");
         assert_eq!(
@@ -8265,9 +8630,9 @@ mod tests {
     async fn open_worktree_folder_core_labels_the_folder_with_its_branch() {
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo).await.expect("root");
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo).await.expect("root");
 
-        let wt = open_worktree_folder_core(&db, wt_path, root.id)
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path, root.id)
             .await
             .expect("worktree folder");
 
@@ -8285,15 +8650,15 @@ mod tests {
     async fn open_worktree_folder_core_keeps_a_user_alias_on_re_register() {
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo).await.expect("root");
-        let wt = open_worktree_folder_core(&db, wt_path.clone(), root.id)
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo).await.expect("root");
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path.clone(), root.id)
             .await
             .expect("worktree folder");
         update_folder_alias_core(&db, wt.id, Some("Payment rewrite".into()))
             .await
             .expect("user renames it");
 
-        let again = open_worktree_folder_core(&db, wt_path, root.id)
+        let again = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path, root.id)
             .await
             .expect("re-register the same worktree");
 
@@ -8320,7 +8685,7 @@ mod tests {
             .to_string();
         std::fs::create_dir_all(&plain).expect("mkdir");
 
-        let wt = open_worktree_folder_core(&db, plain, 0)
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, plain, 0)
             .await
             .expect("registers anyway");
 
@@ -8333,8 +8698,8 @@ mod tests {
     async fn backfill_labels_an_already_registered_worktree() {
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo).await.expect("root");
-        let wt = open_worktree_folder_core(&db, wt_path, root.id)
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo).await.expect("root");
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path, root.id)
             .await
             .expect("worktree folder");
         // Back to the pre-seeding state: a worktree folder row with no alias.
@@ -8370,13 +8735,13 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo.clone()).await.expect("root");
-        let open_wt = open_worktree_folder_core(&db, wt_path, root.id)
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo.clone()).await.expect("root");
+        let open_wt = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path, root.id)
             .await
             .expect("open worktree folder");
         let (_dir2, repo2, wt_path2) = repo_with_worktree();
-        let root2 = open_folder_core(&db, repo2).await.expect("second root");
-        let closed_wt = open_worktree_folder_core(&db, wt_path2, root2.id)
+        let root2 = open_folder_core(&EventEmitter::Noop, &db, repo2).await.expect("second root");
+        let closed_wt = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path2, root2.id)
             .await
             .expect("worktree folder to close");
         // Back to the pre-seeding state for both, then close the second one the
@@ -8431,8 +8796,8 @@ mod tests {
     async fn a_folder_closed_after_enumeration_is_no_longer_announceable() {
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo).await.expect("root");
-        let wt = open_worktree_folder_core(&db, wt_path, root.id)
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo).await.expect("root");
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path, root.id)
             .await
             .expect("worktree folder");
 
@@ -8464,8 +8829,8 @@ mod tests {
     async fn backfill_skips_folders_that_already_have_a_label() {
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo).await.expect("root");
-        let wt = open_worktree_folder_core(&db, wt_path, root.id)
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo).await.expect("root");
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path, root.id)
             .await
             .expect("worktree folder");
         update_folder_alias_core(&db, wt.id, Some("Payment rewrite".into()))
@@ -8569,8 +8934,8 @@ mod tests {
     async fn remove_worktree_without_branch_keeps_branch_and_folder() {
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo.clone()).await.expect("root");
-        let wt_folder = open_worktree_folder_core(&db, wt_path.clone(), root.id)
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo.clone()).await.expect("root");
+        let wt_folder = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path.clone(), root.id)
             .await
             .expect("worktree folder");
 
@@ -8613,8 +8978,8 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo.clone()).await.expect("root");
-        let wt_folder = open_worktree_folder_core(&db, wt_path.clone(), root.id)
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo.clone()).await.expect("root");
+        let wt_folder = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path.clone(), root.id)
             .await
             .expect("worktree folder");
         let conv =
@@ -8668,8 +9033,8 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo.clone()).await.expect("root");
-        let wt_folder = open_worktree_folder_core(&db, wt_path.clone(), root.id)
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo.clone()).await.expect("root");
+        let wt_folder = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path.clone(), root.id)
             .await
             .expect("worktree folder");
         let conv =
@@ -8683,6 +9048,7 @@ mod tests {
                 folder_id: wt_folder.id,
                 conversation_id: Some(conv.id),
                 agent_type: AgentType::ClaudeCode,
+                agent_instance: None,
                 position: 0,
                 is_active: true,
                 is_pinned: false,
@@ -8761,8 +9127,8 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo.clone()).await.expect("root");
-        let wt_folder = open_worktree_folder_core(&db, wt_path.clone(), root.id)
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo.clone()).await.expect("root");
+        let wt_folder = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path.clone(), root.id)
             .await
             .expect("worktree folder");
         let task_id = seed_task_on_worktree(&db, root.id, wt_folder.id).await;
@@ -8795,8 +9161,8 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let (_dir, repo, wt_path) = repo_with_worktree();
-        let root = open_folder_core(&db, repo.clone()).await.expect("root");
-        let wt_folder = open_worktree_folder_core(&db, wt_path.clone(), root.id)
+        let root = open_folder_core(&EventEmitter::Noop, &db, repo.clone()).await.expect("root");
+        let wt_folder = open_worktree_folder_core(&EventEmitter::Noop, &db, wt_path.clone(), root.id)
             .await
             .expect("worktree folder");
         let task_id = seed_task_on_worktree(&db, root.id, wt_folder.id).await;
@@ -8942,15 +9308,15 @@ branch refs/heads/main";
     #[tokio::test]
     async fn open_folder_core_preserves_existing_worktree_parent() {
         let db = fresh_in_memory_db().await;
-        let root = open_folder_core(&db, "/tmp/codeg-wt-preserve-root".into())
+        let root = open_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-wt-preserve-root".into())
             .await
             .expect("open root");
-        let wt = open_worktree_folder_core(&db, "/tmp/codeg-wt-preserve".into(), root.id)
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-wt-preserve".into(), root.id)
             .await
             .expect("open worktree");
         assert_eq!(wt.parent_id, Some(root.id));
         // A plain reopen of the same path must not clear the recorded parent.
-        let reopened = open_folder_core(&db, "/tmp/codeg-wt-preserve".into())
+        let reopened = open_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-wt-preserve".into())
             .await
             .expect("reopen plain");
         assert_eq!(
@@ -8963,17 +9329,17 @@ branch refs/heads/main";
     #[tokio::test]
     async fn open_worktree_folder_core_unknown_source_demotes_existing_to_root() {
         let db = fresh_in_memory_db().await;
-        let root = open_folder_core(&db, "/tmp/codeg-wt-demote-root".into())
+        let root = open_folder_core(&EventEmitter::Noop, &db, "/tmp/codeg-wt-demote-root".into())
             .await
             .expect("open root");
         let path = "/tmp/codeg-wt-demote".to_string();
-        let wt = open_worktree_folder_core(&db, path.clone(), root.id)
+        let wt = open_worktree_folder_core(&EventEmitter::Noop, &db, path.clone(), root.id)
             .await
             .expect("open worktree");
         assert_eq!(wt.parent_id, Some(root.id));
         // Reopening the same path as a worktree with an unknown source writes the
         // authoritative value (top-level) rather than keeping the stale parent.
-        let demoted = open_worktree_folder_core(&db, path, 0)
+        let demoted = open_worktree_folder_core(&EventEmitter::Noop, &db, path, 0)
             .await
             .expect("reopen worktree with no source");
         assert_eq!(
@@ -8985,7 +9351,7 @@ branch refs/heads/main";
     #[tokio::test]
     async fn update_folder_color_core_roundtrips() {
         let db = fresh_in_memory_db().await;
-        let entry = add_folder_to_history_core(&db, "/tmp/codeg-color-test".into())
+        let entry = add_folder_to_history_core(&EventEmitter::Noop, &db, "/tmp/codeg-color-test".into())
             .await
             .expect("add");
         let updated = update_folder_color_core(&db, entry.id, "#ff8800".into())
@@ -9002,17 +9368,21 @@ branch refs/heads/main";
         use std::sync::Arc;
 
         let db = fresh_in_memory_db().await;
-        let entry = add_folder_to_history_core(&db, "/tmp/codeg-agent-test".into())
+        let entry = add_folder_to_history_core(&EventEmitter::Noop, &db, "/tmp/codeg-agent-test".into())
             .await
             .expect("add");
         let broadcaster = Arc::new(WebEventBroadcaster::new());
         let mut rx = broadcaster.subscribe();
         let emitter = EventEmitter::test_web_only(broadcaster.clone());
 
-        let set =
-            update_folder_default_agent_core(&emitter, &db, entry.id, Some(AgentType::ClaudeCode))
-                .await
-                .expect("set agent");
+        let set = update_folder_default_agent_core(
+            &emitter,
+            &db,
+            entry.id,
+            Some(AgentType::ClaudeCode),
+        )
+        .await
+        .expect("set agent");
         assert_eq!(set.default_agent_type, Some(AgentType::ClaudeCode));
         // The default is the last layer a work task inherits, and the boards
         // resolve it live — so the change has to reach them (web clients
@@ -9032,6 +9402,139 @@ branch refs/heads/main";
                 .expect("clearing should nudge too")
                 .payload["kind"],
             "settings"
+        );
+    }
+
+    fn sources(ids: &[&str]) -> Vec<codeg_protocol::agent::AgentInstanceId> {
+        ids.iter()
+            .map(|id| id.parse().expect("a valid instance id"))
+            .collect()
+    }
+
+    /// A limit names one agent's sources; the others stay free, and an empty
+    /// list lifts it.
+    #[tokio::test]
+    async fn a_folders_source_limits_are_set_and_lifted() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let db = fresh_in_memory_db().await;
+        let folder = add_folder_to_history_core(&EventEmitter::Noop, &db, "/work/limited".into())
+            .await
+            .expect("add")
+            .id;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+        assert!(get_folder_core(&db, folder)
+            .await
+            .unwrap()
+            .source_limits
+            .is_empty());
+
+        // The agent's own settings are one of its sources; a repeat is one.
+        let set = folder_set_source_limits_core(
+            &emitter,
+            &db,
+            folder,
+            AgentType::Codex,
+            sources(&["codex@work", "codex", "codex@work"]),
+        )
+        .await
+        .expect("set limits");
+        assert_eq!(
+            set.source_limits,
+            std::collections::BTreeMap::from([(
+                AgentType::Codex,
+                sources(&["codex@work", "codex"])
+            )])
+        );
+        let evt = rx.try_recv().expect("the limits should reach every client");
+        assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(
+            evt.payload["folder"]["source_limits"],
+            serde_json::json!({ "codex": ["codex@work", "codex"] })
+        );
+        let evt = rx.try_recv().expect("what is picked here is another one");
+        assert_eq!(evt.channel, crate::web::event_bridge::SOURCES_CHANGED_EVENT);
+        assert_eq!(evt.payload["kind"], "codex");
+        assert_eq!(
+            folder_service::source_limits_for(&db.conn, folder, AgentType::Codex)
+                .await
+                .unwrap(),
+            Some(sources(&["codex@work", "codex"]))
+        );
+        assert_eq!(
+            folder_service::source_limits_for(&db.conn, folder, AgentType::ClaudeCode)
+                .await
+                .unwrap(),
+            None
+        );
+
+        let lifted =
+            folder_set_source_limits_core(&emitter, &db, folder, AgentType::Codex, Vec::new())
+                .await
+                .expect("lift limits");
+        assert!(lifted.source_limits.is_empty());
+        assert_eq!(
+            folder_service::source_limits_for(&db.conn, folder, AgentType::Codex)
+                .await
+                .unwrap(),
+            None
+        );
+
+        // A source of another agent is refused.
+        assert!(folder_set_source_limits_core(
+            &emitter,
+            &db,
+            folder,
+            AgentType::Codex,
+            sources(&["claude_code@team"]),
+        )
+        .await
+        .is_err());
+    }
+
+    /// A worktree goes by its repository's limits, set through either folder,
+    /// also once the repository itself is out of the workspace.
+    #[tokio::test]
+    async fn a_worktree_uses_its_repositorys_source_limits() {
+        let db = fresh_in_memory_db().await;
+        let repo = add_folder_to_history_core(&EventEmitter::Noop, &db, "/work/repo".into())
+            .await
+            .expect("add")
+            .id;
+        let worktree = folder_service::add_folder_with_parent(&db.conn, "/work/repo-wt", Some(repo))
+            .await
+            .expect("add worktree")
+            .id;
+        let emitter = EventEmitter::test_web_only(Arc::new(
+            crate::web::event_bridge::WebEventBroadcaster::new(),
+        ));
+
+        let set = folder_set_source_limits_core(
+            &emitter,
+            &db,
+            worktree,
+            AgentType::Codex,
+            sources(&["codex@work"]),
+        )
+        .await
+        .expect("set limits");
+        assert_eq!(set.id, repo);
+        assert!(get_folder_core(&db, worktree)
+            .await
+            .unwrap()
+            .source_limits
+            .is_empty());
+
+        folder_service::soft_delete_folder(&db.conn, repo)
+            .await
+            .expect("remove the repository");
+        assert_eq!(
+            folder_service::source_limits_for(&db.conn, worktree, AgentType::Codex)
+                .await
+                .unwrap(),
+            Some(sources(&["codex@work"]))
         );
     }
 

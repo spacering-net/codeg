@@ -30,15 +30,16 @@ use std::path::Path;
 use crate::app_error::AppCommandError;
 use crate::db::AppDatabase;
 use crate::harness::plugins::guard::launch_envs;
-use crate::harness::plugins::hosts::{HookTrust, HostId};
+use crate::harness::plugins::hosts::{claude, HookTrust, HostId};
 use crate::harness::plugins::install::{self, PluginsLocal};
 use crate::harness::plugins::listing;
 use crate::harness::plugins::model::{
     HarnessPluginInstallRequest, HarnessPluginInstallResult, HarnessPluginPlan,
     HarnessPluginRepairRequest, HarnessPluginSetEnabledRequest, HarnessPluginSetHostRequest,
     HarnessPluginUninstallRequest, HarnessPluginUninstallResult, HarnessPluginUpdatePlan,
-    HarnessPluginUpdateRequest, PlanMode,
+    HarnessPluginUpdateRequest, PlanMode, PluginInstallOutcome,
 };
+use crate::harness::plugins::record::HostMode;
 use crate::harness::plugins::update;
 use crate::harness::skills::Local as SkillsLocal;
 use crate::harness::{Harness, HarnessError};
@@ -79,6 +80,27 @@ pub async fn plugins_local(
     PluginsLocal::here(skills, envs)
 }
 
+/// Have open conversations take in what an operation changed. An agent that
+/// has the plugin's skills only reads them as they are, without being told;
+/// one whose mode changed may have had all of it.
+async fn taken_in(
+    local: &PluginsLocal,
+    mut result: HarnessPluginInstallResult,
+) -> HarnessPluginInstallResult {
+    use PluginInstallOutcome::{Changed, Installed, Repaired, Updated};
+    let native = |mode: HostMode| mode == HostMode::Native || result.outcome == Changed;
+    let claude_changed = matches!(result.outcome, Changed | Installed | Repaired | Updated)
+        && result
+            .hosts
+            .iter()
+            .any(|host| host.agent == AgentType::ClaudeCode && native(host.mode));
+    if claude_changed {
+        let env = local.env(AgentType::ClaudeCode);
+        claude::reload_conversations(&env, &mut result.hosts).await;
+    }
+    result
+}
+
 #[codeg_macros::boxed_async]
 pub async fn harness_plugin_plan_core(
     db: &AppDatabase,
@@ -103,7 +125,8 @@ pub async fn harness_plugin_install_core(
 ) -> Result<HarnessPluginInstallResult, AppCommandError> {
     ensure_enabled(harness)?;
     let local = plugins_local(db, data_dir, false).await;
-    install::install(&local, harness, emitter, request).await
+    let done = install::install(&local, harness, emitter, request).await?;
+    Ok(taken_in(&local, done).await)
 }
 
 #[codeg_macros::boxed_async]
@@ -114,7 +137,10 @@ pub async fn harness_plugin_uninstall_core(
     request: HarnessPluginUninstallRequest,
 ) -> Result<HarnessPluginUninstallResult, AppCommandError> {
     let local = plugins_local(db, data_dir, false).await;
-    install::uninstall(&local, emitter, request).await
+    let mut done = install::uninstall(&local, emitter, request).await?;
+    let env = local.env(AgentType::ClaudeCode);
+    claude::reload_conversations(&env, &mut done.hosts).await;
+    Ok(done)
 }
 
 #[codeg_macros::boxed_async]
@@ -139,7 +165,8 @@ pub async fn harness_plugin_update_core(
 ) -> Result<HarnessPluginInstallResult, AppCommandError> {
     ensure_enabled(harness)?;
     let local = plugins_local(db, data_dir, false).await;
-    update::update(&local, harness, emitter, request).await
+    let done = update::update(&local, harness, emitter, request).await?;
+    Ok(taken_in(&local, done).await)
 }
 
 #[codeg_macros::boxed_async]
@@ -151,7 +178,8 @@ pub async fn harness_plugin_set_host_core(
     request: HarnessPluginSetHostRequest,
 ) -> Result<HarnessPluginInstallResult, AppCommandError> {
     let local = plugins_local(db, data_dir, false).await;
-    update::set_host_mode(&local, harness, emitter, request).await
+    let done = update::set_host_mode(&local, harness, emitter, request).await?;
+    Ok(taken_in(&local, done).await)
 }
 
 #[codeg_macros::boxed_async]
@@ -163,7 +191,8 @@ pub async fn harness_plugin_set_enabled_core(
     request: HarnessPluginSetEnabledRequest,
 ) -> Result<HarnessPluginInstallResult, AppCommandError> {
     let local = plugins_local(db, data_dir, false).await;
-    update::set_enabled(&local, harness, emitter, request).await
+    let done = update::set_enabled(&local, harness, emitter, request).await?;
+    Ok(taken_in(&local, done).await)
 }
 
 #[codeg_macros::boxed_async]
@@ -175,7 +204,8 @@ pub async fn harness_plugin_repair_core(
     request: HarnessPluginRepairRequest,
 ) -> Result<HarnessPluginInstallResult, AppCommandError> {
     let local = plugins_local(db, data_dir, false).await;
-    update::repair(&local, harness, emitter, request).await
+    let done = update::repair(&local, harness, emitter, request).await?;
+    Ok(taken_in(&local, done).await)
 }
 
 #[codeg_macros::boxed_async]

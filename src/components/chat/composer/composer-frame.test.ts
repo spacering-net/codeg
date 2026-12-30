@@ -1,4 +1,5 @@
 import { act, renderHook } from "@testing-library/react"
+import { Editor } from "@tiptap/core"
 import { afterEach, describe, expect, it } from "vitest"
 
 import {
@@ -8,6 +9,7 @@ import {
   textWraps,
   useTextWrapped,
 } from "./composer-frame"
+import { buildComposerExtensions } from "./editor-config"
 
 it("starts the open text where the voice bar's words start", () => {
   expect(COMPOSER_TEXT_OPEN.split(" ")).toContain(
@@ -129,5 +131,48 @@ describe("useTextWrapped, a line with less room while blank", () => {
     box.type()
     box.redraw()
     expect(box.wrapped()).toBe(true)
+  })
+})
+
+describe("useTextWrapped, blank paragraphs only", () => {
+  let editor: Editor | null = null
+  afterEach(() => {
+    editor?.destroy()
+    editor = null
+    document.body.innerHTML = ""
+  })
+
+  /** The composer's own editor, blank: Tiptap calls it empty however many
+   *  blank paragraphs it holds (Enter on an Android keyboard makes them). */
+  function renderEditor(blank?: { drawn: boolean; now: () => boolean }) {
+    const element = document.createElement("div")
+    document.body.appendChild(element)
+    const ed = new Editor({ element, extensions: buildComposerExtensions() })
+    editor = ed
+    const ref = { current: { getEditor: () => ed } }
+    const view = renderHook(() => useTextWrapped(ref, true, false, blank))
+    return { ed, wrapped: () => view.result.current }
+  }
+
+  it.each([
+    ["a line of one width", undefined],
+    ["a line drawn blank", { drawn: true, now: () => true }],
+  ])("opens for them and folds once they are gone, on %s", (_, blank) => {
+    const { ed, wrapped } = renderEditor(blank)
+    expect(wrapped()).toBe(false)
+
+    act(() => void ed.chain().splitBlock().splitBlock().run())
+    expect(ed.state.doc.childCount).toBe(3)
+    expect(ed.isEmpty).toBe(true)
+    expect(wrapped()).toBe(true)
+
+    // Down to two: still more than one line.
+    act(() => void ed.commands.joinBackward())
+    expect(ed.state.doc.childCount).toBe(2)
+    expect(wrapped()).toBe(true)
+
+    act(() => void ed.commands.joinBackward())
+    expect(ed.state.doc.childCount).toBe(1)
+    expect(wrapped()).toBe(false)
   })
 })

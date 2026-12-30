@@ -1,0 +1,234 @@
+{
+ "session_v2": [
+  {
+   "id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "parent_id": null,
+   "fork_session_id": null,
+   "fork_boundary": null,
+   "directory": "/NDLIVE/ws/service-closed",
+   "title": "ready",
+   "version": "2.6.7",
+   "agent": null,
+   "model": null,
+   "time_created": 1798432784274,
+   "time_updated": 1798432792580
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_2baf27fc7001zahaCSUbzJ9Yw4",
+   "session_id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "type": "user",
+   "seq": 4,
+   "time_created": 1798432784587,
+   "time_updated": 1798432784590,
+   "data": {
+    "time": {
+     "created": 1798432784587
+    },
+    "text": "SAY ready"
+   }
+  },
+  {
+   "id": "msg_2baf280d5001DugA74sUZ0g9la",
+   "session_id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "type": "assistant",
+   "seq": 7,
+   "time_created": 1798432784599,
+   "time_updated": 1798432784659,
+   "data": {
+    "time": {
+     "created": 1798432784599,
+     "firstToken": 1798432784645,
+     "streamed": 1798432784648,
+     "completed": 1798432784658
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_2"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf28115001BlK5zFhHT6IgYU",
+   "session_id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "type": "idle",
+   "seq": 13,
+   "time_created": 1798432784661,
+   "time_updated": 1798432784661,
+   "data": {
+    "time": {
+     "created": 1798432784661
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf28118001KCt2H4UR1QukyE",
+   "session_id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "type": "user",
+   "seq": 16,
+   "time_created": 1798432784669,
+   "time_updated": 1798432784669,
+   "data": {
+    "time": {
+     "created": 1798432784669
+    },
+    "text": "SLOW 200"
+   }
+  },
+  {
+   "id": "msg_2baf2811e001KYDMJNqHSn53j2",
+   "session_id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "type": "assistant",
+   "seq": 17,
+   "time_created": 1798432784671,
+   "time_updated": 1798432787230,
+   "data": {
+    "time": {
+     "created": 1798432784671,
+     "firstToken": 1798432784683,
+     "streamed": 1798432787217,
+     "completed": 1798432787229
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   }
+  },
+  {
+   "id": "msg_2baf28c41001R2tg3IPgNS52MS",
+   "session_id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "type": "synthetic",
+   "seq": 24,
+   "time_created": 1798432787521,
+   "time_updated": 1798432787522,
+   "data": {
+    "metadata": {
+     "notice": "restart"
+    },
+    "time": {
+     "created": 1798432787521
+    },
+    "text": "The server restarted while you were working. Continue from where you left off without repeating completed work.",
+    "description": "Continuing after restart"
+   }
+  },
+  {
+   "id": "msg_2baf28d52001VbUWY5CDfCOyg3",
+   "session_id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "type": "assistant",
+   "seq": 26,
+   "time_created": 1798432787796,
+   "time_updated": 1798432792581,
+   "data": {
+    "time": {
+     "created": 1798432787796,
+     "firstToken": 1798432787826,
+     "streamed": 1798432792568,
+     "completed": 1798432792580
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   }
+  }
+ ],
+ "session_part": [
+  {
+   "message_id": "msg_2baf280d5001DugA74sUZ0g9la",
+   "session_id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432784646,
+   "time_updated": 1798432784647,
+   "data": {
+    "type": "text",
+    "text": "ready",
+    "native": {
+     "itemId": "item_2"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf2811e001KYDMJNqHSn53j2",
+   "session_id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432784684,
+   "time_updated": 1798432787216,
+   "data": {
+    "type": "text",
+    "text": "w0 w1 w2 w3 w4 w5 ",
+    "native": {
+     "itemId": "item_3"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf28d52001VbUWY5CDfCOyg3",
+   "session_id": "ses_d450d8085ffeeASig2uqs5OF8Q",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432787826,
+   "time_updated": 1798432792567,
+   "data": {
+    "type": "text",
+    "text": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 ",
+    "native": {
+     "itemId": "item_4"
+    }
+   }
+  }
+ ]
+}

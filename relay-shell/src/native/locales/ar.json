@@ -7,6 +7,7 @@
   "list.empty.step2": "امسح الرمز الذي يظهر، أو أدخل العنوان ورمز الوصول.",
   "list.plaintext": "غير مشفّر",
   "list.version": "Codeg {version}",
+  "list.privacy": "سياسة الخصوصية",
   "list.more": "المزيد لـ {name}",
   "list.rename": "إعادة التسمية",
   "list.remove": "إزالة",

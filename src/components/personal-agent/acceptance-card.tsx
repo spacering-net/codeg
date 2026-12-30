@@ -38,6 +38,7 @@ import { cn } from "@/lib/utils"
 import { asVerdict, VerdictChip } from "./acceptance-bits"
 import { splitLine } from "./list-row"
 import { CollapsedText } from "./event-card"
+import { useMatterError } from "./matter-text"
 import type { MessageItem } from "./message-items"
 import { MessageRow } from "./message-row"
 import { CardActions } from "./ignored-actions"
@@ -155,6 +156,7 @@ function HistoryLine({ text }: { text: string }) {
 export function AcceptanceCard({ item }: { item: NoticeItem }) {
   const t = useTranslations("PersonalAgent.acceptance")
   const tn = useTranslations("PersonalAgent.notice")
+  const errorText = useMatterError()
   const botId = useBotId()
   const { dispatchById } = usePersonalAgent()
   const { readOnly } = usePageScope()
@@ -204,7 +206,7 @@ export function AcceptanceCard({ item }: { item: NoticeItem }) {
     try {
       await personalAgentNoticeAct(noticeId, action, botId)
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      setFailed(errorText(e))
     } finally {
       setBusy(null)
     }

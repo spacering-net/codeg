@@ -5,6 +5,7 @@
 //! fingerprint a report's data belongs to is kept beside it, in the service.
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::AgentInstanceId;
 use serde::{Deserialize, Serialize};
 
 use crate::models::agent::AgentType;
@@ -35,6 +36,10 @@ pub struct UsageReport {
     pub plan_label: Option<String>,
     /// The agents that use this credential location.
     pub agents: Vec<AgentType>,
+    /// The sources whose credential this is: more than one when two lead to
+    /// the same. A source no report names has no known usage.
+    #[serde(default)]
+    pub sources: Vec<AgentInstanceId>,
     pub state: UsageState,
     /// Last attempt, successful or not.
     pub checked_at: Option<DateTime<Utc>>,
@@ -266,7 +271,8 @@ pub enum UsageProblem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NotApplicable {
-    /// Its env sends it through an API key or a gateway (`var` names it).
+    /// Its env sends it through an API key or a gateway (`var` names it), or
+    /// a file of its CLI does (`var` is the file).
     ApiKey { var: String },
     /// Bound to a model provider codeg has no balance endpoint for.
     ProviderWithoutBalance { provider_name: String },

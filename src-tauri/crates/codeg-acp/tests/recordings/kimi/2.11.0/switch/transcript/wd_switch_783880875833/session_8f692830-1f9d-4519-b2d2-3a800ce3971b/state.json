@@ -1,0 +1,27 @@
+{
+ "id": "session_8f692830-1f9d-4519-b2d2-3a800ce3971b",
+ "version": 2,
+ "cwd": "/NDLIVE/ws/switch",
+ "archived": false,
+ "agents": {
+  "main": {
+   "homedir": "/NDLIVE/home-switch/kimi/sessions/wd_switch_783880875833/session_8f692830-1f9d-4519-b2d2-3a800ce3971b/agents/main",
+   "type": "main"
+  }
+ },
+ "custom": {},
+ "clientKind": "acp",
+ "visibility": [
+  "acp"
+ ],
+ "title": "SAY one",
+ "titleKind": "replaceable",
+ "snapshot": {
+  "organizationInstructions": null
+ },
+ "lastPrompt": "SAY two",
+ "lastTurnReason": "completed",
+ "createdAt": 1798433384418,
+ "updatedAt": 1798433386031,
+ "isCustomTitle": false
+}

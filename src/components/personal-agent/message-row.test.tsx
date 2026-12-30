@@ -1190,12 +1190,15 @@ describe("the bubbles", () => {
     )
   })
 
-  it("says a reply made way for the owner's message without an alarm", () => {
+  it.each([
+    ["preempted", "Stopped to make way for your message"],
+    ["switch", "Stopped to start over with your new settings"],
+  ])("says a reply gave way (%s) without an alarm", (why, said) => {
     const item = itemOf(
       [
         row(3, "reply", {
           batch_id: 7,
-          data: { state: "interrupted", why: "preempted" },
+          data: { state: "interrupted", why },
         }),
       ],
       "reply"
@@ -1203,7 +1206,7 @@ describe("the bubbles", () => {
     const { container } = draw(<ReplyBubble item={item} />)
     const ending = container.querySelector("[data-bubble]")!
       .firstElementChild as HTMLElement
-    expect(ending.textContent).toBe("Stopped to make way for your message")
+    expect(ending.textContent).toBe(said)
     expect(ending.className).toContain("text-muted-foreground")
     expect(ending.className).not.toContain("text-amber-700")
   })

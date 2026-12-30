@@ -1,0 +1,27 @@
+{
+ "info": {
+  "id": "01a2bb04-6529-75d1-b3e9-a80095ee8bfe",
+  "cwd": "/NDLIVE/ws/provider-key"
+ },
+ "agent_id": "ag1.7f51db5914ca4f9296edeba31a8d3325",
+ "attempt_id": "at1.29e8539f6b4a40098393f99028a4f4be",
+ "session_summary": "moved",
+ "created_at": "2026-12-28T04:59:17.184514Z",
+ "updated_at": "2026-12-28T04:59:25.368129Z",
+ "num_messages": 7,
+ "num_chat_messages": 7,
+ "current_model_id": "fake-1",
+ "next_trace_turn": 2,
+ "chat_format_version": 1,
+ "git_root_dir": "/NDLIVE/ws/provider-key/",
+ "head_commit": "1f72355910a98e371309ba7371f7bac028187845",
+ "head_branch": "master",
+ "request_id": "17a0cbbd-b1b9-44ee-8a47-49cf0831555d",
+ "grok_home": "/NDLIVE/home-provider-key/grok",
+ "last_active_at": "2026-12-28T04:59:25.278103Z",
+ "generated_title": "moved",
+ "agent_name": "grok-build-plan",
+ "sandbox_profile": "off",
+ "last_turn_summary": "moved",
+ "last_turn_summary_prompt_id": "17a0cbbd-b1b9-44ee-8a47-49cf0831555d"
+}

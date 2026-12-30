@@ -1,0 +1,18 @@
+{"seq": 1, "ts_ms": 5515, "dir": "c2a", "line": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}, "clientInfo": {"name": "probe", "version": "0.0.0"}}}}
+{"seq": 2, "ts_ms": 5885, "dir": "stderr", "line": "[acp] starting ACP mode over stdio…"}
+{"seq": 3, "ts_ms": 5922, "dir": "a2c", "line": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true, "audio": false, "embeddedContext": false}}, "agentInfo": {"name": "cline", "version": "3.0.77"}, "authMethods": [{"id": "cline", "name": "Sign in with Cline"}, {"id": "cline-pass", "name": "Sign in with ClinePass"}, {"id": "openai-codex", "name": "Sign in with ChatGPT Subscription"}]}}}
+{"seq": 4, "ts_ms": 5922, "dir": "c2a", "line": {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/NDLIVE/ws/variants", "mcpServers": []}}}
+{"seq": 5, "ts_ms": 5923, "dir": "stderr", "line": "Error handling request {"}
+{"seq": 6, "ts_ms": 5923, "dir": "stderr", "line": "  jsonrpc: \"2.0\","}
+{"seq": 7, "ts_ms": 5923, "dir": "stderr", "line": "  id: 2,"}
+{"seq": 8, "ts_ms": 5923, "dir": "stderr", "line": "  method: \"session/new\","}
+{"seq": 9, "ts_ms": 5923, "dir": "stderr", "line": "  params: {"}
+{"seq": 10, "ts_ms": 5923, "dir": "stderr", "line": "    cwd: \"/NDLIVE/ws/variants\","}
+{"seq": 11, "ts_ms": 5923, "dir": "stderr", "line": "    mcpServers: [],"}
+{"seq": 12, "ts_ms": 5923, "dir": "stderr", "line": "  },"}
+{"seq": 13, "ts_ms": 5923, "dir": "stderr", "line": "} {"}
+{"seq": 14, "ts_ms": 5923, "dir": "stderr", "line": "  code: -32000,"}
+{"seq": 15, "ts_ms": 5923, "dir": "stderr", "line": "  message: \"Authentication required: Call authenticate before starting a session\","}
+{"seq": 16, "ts_ms": 5923, "dir": "stderr", "line": "  data: undefined,"}
+{"seq": 17, "ts_ms": 5923, "dir": "stderr", "line": "}"}
+{"seq": 18, "ts_ms": 5923, "dir": "a2c", "line": {"jsonrpc": "2.0", "id": 2, "error": {"code": -32000, "message": "Authentication required: Call authenticate before starting a session"}}}

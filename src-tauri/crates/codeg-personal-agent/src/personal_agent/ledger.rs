@@ -580,22 +580,25 @@ impl PersonalAgentEngine {
         self.outcome_now(op_id).await
     }
 
-    /// Whether the executor's own record of the dispatched session holds
-    /// `op_id` (`None`: it keeps none codeg can read).
+    /// Whether the executor's own record of the dispatched conversation holds
+    /// `op_id`, read where the account it runs on keeps it (`None`: it keeps
+    /// none codeg can read). A conversation that changed accounts since may
+    /// have it in a session it left.
     async fn own_record_has(&self, d: &dispatch_entity::Model, op_id: &str) -> Option<bool> {
         let cid = d.conversation_id?;
-        let conv = crate::db::service::conversation_service::get_by_id(&self.db.conn, cid)
+        let read = crate::commands::conversation_ops::conversation_segments(&self.db.conn, cid)
             .await
             .ok()?;
-        let session = conv.external_id?;
-        let agent_type = work_of(d).agent_type;
-        let env =
-            crate::db::service::agent_setting_service::load_agent_env(&self.db.conn, agent_type)
-                .await;
         let needle = op_id.to_string();
         tokio::task::spawn_blocking(move || {
-            crate::parsers::build_agent_parser(agent_type, &env)
-                .own_record_contains(&session, &needle)
+            read.segments
+                .iter()
+                .filter_map(|segment| {
+                    let session = segment.external_id.as_deref()?;
+                    crate::parsers::build_agent_parser(segment.kind, segment.env.as_ref()?)
+                        .own_record_contains(session, &needle)
+                })
+                .max()
         })
         .await
         .ok()

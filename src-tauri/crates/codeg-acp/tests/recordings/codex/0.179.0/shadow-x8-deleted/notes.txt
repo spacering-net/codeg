@@ -1,0 +1,9 @@
+S exists False
+after delete: resume by id err {"code": -32600, "message": "no rollout found for thread id 01a29869-5907-7491-b1f4-e97f8a3e7e5b"}
+after delete: resume by real base path err {"code": -32600, "message": "cannot resume paginated thread 01a29869-5907-7491-b1f4-e97f8a3e7e5b with stale path: requested /NDLIVE/home-shadow/codex-home/sessions/2026/12/21/rollout-2026-12-21T19-42-50-01a29869-5907-7491-b1f4-e97f8a3e7e5b.jsonl, current /NDLIVE/home-shadow/shadow-S/sessions/2026/12/21/rollout-2026-12-21T19-42-50-01a29869-5907-7491-b1f4-e97f8a3e7e5b.jsonl; omit path and resume by thread id"}
+husk created: only S/sessions -> base/sessions
+husk: resume by id ok {"thread": {"id": "01a29869-5907-7491-b1f4-e97f8a3e7e5b", "environments": [{"environmentId": "local", "cwd": "/NDLIVE/home-shadow/ws", "runtimeWorkspaceRoots": ["/NDLIVE/home-shadow/ws"]}], "extra": null, "sessionId": "01a29869-5907-7491-b1f4-e97f8a3e7e5
+husk: turn completed 'OLIVE'
+base file grew 37309 -> 46493
+row rollout_path after ['/NDLIVE/home-shadow/codex-home/sessions/2026/12/21/rollout-2026-12-21T19-42-50-01a29869-5907-7491-b1f4-e97f8a3e7e5b.jsonl']
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-42-50-01a29869-5907-7491-b1f4-e97f8a3e7e5b.jsonl']

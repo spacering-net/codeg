@@ -55,7 +55,8 @@ vi.mock("virtua", () => ({
 
 import { TaskList } from "./task-list"
 
-const task = (id: number) => ({ id, folder_id: 1, title: `t${id}` }) as WorkTask
+const task = (id: number, status: WorkTask["status"] = "todo") =>
+  ({ id, folder_id: 1, title: `t${id}`, status }) as WorkTask
 const stable = {
   folderNames: new Map([[1, "repo"]]),
   now: 0,
@@ -87,7 +88,8 @@ describe("TaskList", () => {
       drawn.ids = []
       const tasks = Array.from({ length: 500 }, (_, i) => task(i + 1))
       render(tree(tasks, stacked))
-      expect(new Set(drawn.ids).size).toBe(MOUNTED)
+      // A phone's first item is its section's heading.
+      expect(new Set(drawn.ids).size).toBe(stacked ? MOUNTED - 1 : MOUNTED)
       expect(screen.getByText("t1")).toBeInTheDocument()
       expect(screen.queryByText("t500")).toBeNull()
     }
@@ -104,6 +106,21 @@ describe("TaskList", () => {
     rerender(tree(tasks, true))
     expect(rules()).toEqual([false, false, false])
     expect(container.querySelector(".divide-y")).toBeNull()
+  })
+
+  it("sets a phone's rows under their statuses, what waits on you first", () => {
+    const all = [task(1, "done"), task(2), task(3, "review"), task(4, "failed")]
+    const { container, rerender } = render(tree(all, true))
+    const lines = () => container.textContent
+    const { colAttention, colTodo, colInProgress, colDone } = enMessages.Tasks
+    expect(lines()).toBe(`${colAttention}2t3t4${colTodo}1t2${colDone}1t1`)
+    // One that moves on goes to the next section, and an emptied one goes.
+    const next = [task(1, "done"), task(2, "running"), task(3, "review")]
+    rerender(tree(next, true))
+    expect(lines()).toBe(`${colAttention}1t3${colInProgress}1t2${colDone}1t1`)
+    // The table has a column for it.
+    rerender(tree(next, false))
+    expect(screen.queryByRole("heading")).toBeNull()
   })
 
   it("has a card and a column header, but not on a phone", () => {

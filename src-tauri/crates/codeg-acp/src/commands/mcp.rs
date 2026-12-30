@@ -83,6 +83,8 @@ pub enum McpAppType {
     CommandCode,
     #[serde(rename = "minimax_code")]
     MiniMaxCode,
+    /// Serializes as `copilot`, matching `AgentType::as_wire`.
+    Copilot,
     /// Serializes as `pi`, matching `AgentType::as_wire`. Scan-only: codeg
     /// reads and round-trips the pi MCP EXTENSION's config, but pi is not an
     /// assignable target and gets no MCP over the ACP wire. See the pi section
@@ -100,7 +102,7 @@ pub enum McpAppType {
 /// server come back on the next refresh. Both used to keep their own hand-typed
 /// copy of this list; one shared constant plus [`tests::all_mcp_apps_is_exhaustive`]
 /// (which fails to compile when a variant is added) is what keeps them honest.
-pub const ALL_MCP_APPS: [McpAppType; 20] = [
+pub const ALL_MCP_APPS: [McpAppType; 21] = [
     McpAppType::ClaudeCode,
     McpAppType::Codex,
     McpAppType::Gemini,
@@ -121,6 +123,7 @@ pub const ALL_MCP_APPS: [McpAppType; 20] = [
     McpAppType::Trae,
     McpAppType::CommandCode,
     McpAppType::MiniMaxCode,
+    McpAppType::Copilot,
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -744,8 +747,7 @@ fn normalize_apps(apps: Vec<McpAppType>) -> Vec<McpAppType> {
 /// spec) pairs instead of writing a misrepresented entry or aborting the whole
 /// multi-agent operation. See issue #325.
 fn app_can_host_spec(app: McpAppType, canonical_spec: &Value) -> bool {
-    // ZCode's first integration validates stdio only. Do not offer remote
-    // transports merely because the bridge advertises them.
+    // Only stdio servers were tried with ZCode: the others aren't offered for it.
     if app == McpAppType::ZCode {
         return canonical_spec.get("type").and_then(Value::as_str) == Some("stdio");
     }
@@ -1059,7 +1061,8 @@ fn read_codex_root_toml() -> Result<toml::Value, AppCommandError> {
         return Ok(toml::Value::Table(toml::map::Map::new()));
     };
     let parsed = raw.parse::<toml::Value>().map_err(|e| {
-        mcp_configuration_invalid(format!("invalid TOML at {}: {e}", path.display()))
+        let fault = crate::commands::acp::toml_fault(&raw, e.span(), e.message());
+        mcp_configuration_invalid(format!("invalid TOML at {}: {fault}", path.display()))
     })?;
 
     if !parsed.is_table() {
@@ -3514,7 +3517,7 @@ impl LocalMcpReader {
     }
 }
 
-fn local_mcp_readers() -> [LocalMcpReader; 20] {
+fn local_mcp_readers() -> [LocalMcpReader; 21] {
     [
         LocalMcpReader::new("Claude Code", McpAppType::ClaudeCode, read_claude_servers),
         LocalMcpReader::new("Codex", McpAppType::Codex, read_codex_servers),
@@ -3547,6 +3550,7 @@ fn local_mcp_readers() -> [LocalMcpReader; 20] {
             McpAppType::MiniMaxCode,
             read_minimax_code_servers,
         ),
+        LocalMcpReader::new("GitHub Copilot", McpAppType::Copilot, read_copilot_servers),
         // Scan-only, so it reads last: the merge below is first-writer-wins,
         // and a pi entry that won would decide the transport every save of
         // that id is checked against — dropping an assignable agent that
@@ -3714,6 +3718,7 @@ fn upsert_server_for_app(app: McpAppType, id: &str, spec: &Value) -> Result<(), 
         McpAppType::MiniMaxCode => {
             upsert_deepseek_server_at(&crate::acp::minimax_code::mcp_json_path(), id, spec)
         }
+        McpAppType::Copilot => upsert_copilot_server_at(&copilot_mcp_json_path(), id, spec),
     }
 }
 
@@ -4119,7 +4124,8 @@ fn read_grok_root_toml_at(path: &Path) -> Result<toml::Value, AppCommandError> {
         return Ok(toml::Value::Table(toml::map::Map::new()));
     };
     let parsed = raw.parse::<toml::Value>().map_err(|e| {
-        mcp_configuration_invalid(format!("invalid TOML at {}: {e}", path.display()))
+        let fault = crate::commands::acp::toml_fault(&raw, e.span(), e.message());
+        mcp_configuration_invalid(format!("invalid TOML at {}: {fault}", path.display()))
     })?;
     if !parsed.is_table() {
         return Err(mcp_configuration_invalid(format!(
@@ -4719,6 +4725,98 @@ fn remove_command_code_server_at(path: &Path, id: &str) -> Result<bool, AppComma
 }
 
 // ---------------------------------------------------------------------------
+// GitHub Copilot  (<COPILOT_HOME|~/.copilot>/mcp-config.json  →  `mcpServers`)
+//
+// The CLI's own file, shared with its terminal sessions, which `copilot --acp`
+// loads itself: `Copilot` is on the ACP forward skip list. An entry is Claude
+// Code's shape, except that a stdio server's `type` is usually `local` (what
+// the docs show; `stdio` is accepted for compatibility), and carries fields of
+// Copilot's own (`tools`, `timeout`, …), which a save keeps and the scan leaves
+// out, so they never reach another agent's file. The CLI records a disabled
+// server in its settings, not on the entry.
+// ---------------------------------------------------------------------------
+
+/// The fields of a Copilot entry that say what the server is.
+const COPILOT_MCP_KEYS: &[&str] = &["type", "command", "args", "env", "url", "headers"];
+
+fn copilot_mcp_json_path() -> PathBuf {
+    crate::parsers::copilot::resolve_copilot_home_dir().join("mcp-config.json")
+}
+
+fn read_copilot_servers() -> Result<BTreeMap<String, Value>, AppCommandError> {
+    read_copilot_servers_at(&copilot_mcp_json_path())
+}
+
+fn copilot_entry_to_canonical(spec: &Value, id: &str) -> Result<Value, AppCommandError> {
+    let source = format!("GitHub Copilot config '{id}'");
+    let Some(obj) = spec.as_object() else {
+        return canonicalize_spec(spec, &source);
+    };
+    let mut obj = obj.clone();
+    obj.retain(|key, _| COPILOT_MCP_KEYS.contains(&key.as_str()));
+    if obj.get("type").and_then(Value::as_str) == Some("local") {
+        obj.insert("type".to_string(), Value::String("stdio".to_string()));
+    }
+    canonicalize_spec(&Value::Object(obj), &source)
+}
+
+fn read_copilot_servers_at(path: &Path) -> Result<BTreeMap<String, Value>, AppCommandError> {
+    let root = read_json_file(path)?;
+    let mut out = BTreeMap::new();
+
+    let Some(servers) = root.get("mcpServers").and_then(Value::as_object) else {
+        return Ok(out);
+    };
+
+    for (id, spec) in servers {
+        match copilot_entry_to_canonical(spec, id) {
+            Ok(normalized) => {
+                out.insert(id.to_string(), normalized);
+            }
+            Err(err) => {
+                tracing::warn!(target: "codeg_lib::commands::mcp", "[MCP] skip invalid GitHub Copilot MCP entry id={id}: {err}");
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+/// A file of another shape than Copilot's is the user's to repair: it is left
+/// as it is.
+fn upsert_copilot_server_at(path: &Path, id: &str, spec: &Value) -> Result<(), AppCommandError> {
+    let mut root = read_json_file(path)?;
+    let mut canonical = canonicalize_spec(spec, "GitHub Copilot write")?;
+    if let Some(entry) = canonical.as_object_mut() {
+        entry.retain(|key, _| COPILOT_MCP_KEYS.contains(&key.as_str()));
+    }
+
+    let obj = root.as_object_mut().ok_or_else(|| {
+        mcp_configuration_invalid(format!("invalid JSON root in {}", path.display()))
+    })?;
+    let map = obj
+        .entry("mcpServers")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| {
+            mcp_configuration_invalid(format!("invalid mcpServers in {}", path.display()))
+        })?;
+    if let (Some(entry), Some(existing)) = (
+        canonical.as_object_mut(),
+        map.get(id).and_then(Value::as_object),
+    ) {
+        for (key, value) in existing {
+            if !COPILOT_MCP_KEYS.contains(&key.as_str()) {
+                entry.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    map.insert(id.to_string(), canonical);
+
+    write_json_file(path, &root)
+}
+
+// ---------------------------------------------------------------------------
 // Cursor  (~/.cursor/mcp.json  →  top-level `mcpServers`)
 //
 // Cursor's CLI (and IDE — the file is shared) reads its user-global MCP config
@@ -4726,35 +4824,41 @@ fn remove_command_code_server_at(path: &Path, id: &str) -> Result<bool, AppComma
 // object. The CLI (checked against 2026.10.22-27dcf5f; 2026.11.05-86047df,
 // 2026.11.11-b912975, 2026.11.13-eacade1, 2026.11.22-e9042b2,
 // 2026.11.30-6facbbb, 2026.12.02-5c6ebdc, 2026.12.04-3564be9,
-// 2026.12.10-bbb5732, 2026.12.14-b001b4d and 2026.12.15-99da7c2 start, list
-// and reject the same entries, but for `executionTarget` and the secret-key
-// fields below) parses each entry with a Zod union: stdio when it has a
+// 2026.12.10-bbb5732, 2026.12.14-b001b4d, 2026.12.15-99da7c2 and
+// 2026.12.23-045d656 start and list the same entries, but for the changes
+// named below) parses each entry with a Zod union: stdio when it has a
 // `command` and its optional
 // `type` is `"stdio"`, otherwise remote when it has a `url` and its optional
-// `type` is `"http"` or `"sse"`. A remote entry tries
+// `type` is `"http"` or `"sse"`. From 045d656 an entry with a `url` and no
+// `command` may also carry any other `type` (`"streamable-http"`, say), which
+// Cursor ignores. A remote entry tries
 // streamable HTTP first and falls back to SSE unless it says `type: "sse"`,
 // which goes straight to SSE.
-// Unknown keys are stripped, but an entry that fits neither branch, or a
-// field Cursor knows with the wrong shape, fails the WHOLE file, and Cursor
-// then loads none of its servers.
+// Unknown keys are stripped, but an entry that fits neither branch, or that
+// has a field Cursor knows with the wrong shape, is refused: 045d656 leaves
+// that one server out and `cursor-agent mcp list` names the field, where
+// every build before it (and an IDE that shares the file may be one) loaded
+// NONE of the file's servers.
 //
 // Besides the canonical fields, Cursor models `envFile` and `envSecretKeys`
 // (stdio), `auth`, `tls`, `placement`, `headerSecretKeys` and `connectFrom`
-// (remote), and `enabledTools`, `startupTimeoutSec`, `executionTarget` and
-// `skills` (both). `skills` is one of `"approve"`, `"auto"` or `"disabled"`,
+// (remote), and `enabledTools`, `startupTimeoutSec`, `executionTarget`,
+// `machineId` and `skills` (both). `skills` is one of `"approve"`, `"auto"` or `"disabled"`,
 // `executionTarget` one of `"box"` or `"desktop"`, `envSecretKeys` and
-// `headerSecretKeys` are string arrays and `connectFrom` is only `"worker"`;
-// the 2026.12.15-99da7c2 CLI validates all five but reads none of them from
+// `headerSecretKeys` are string arrays, `machineId` is a string and
+// `connectFrom` is only `"worker"`;
+// the 2026.12.23-045d656 CLI validates all six but reads none of them from
 // this file (likely the IDE's, which shares it), and reads
 // `startupTimeoutSec` only for a stdio server. `executionTarget`, and
 // `startupTimeoutSec` on a remote entry, are new in 3564be9: 5c6ebdc stripped
 // them as unknown keys; `envSecretKeys`, `headerSecretKeys` and `connectFrom`
-// are new in 99da7c2, and b001b4d stripped them.
+// are new in 99da7c2, and b001b4d stripped them; `machineId` is new in
+// 045d656, and 99da7c2 stripped it.
 // The writer emits the canonical fields plus those, each validated to the
 // shape Cursor takes (`is_cursor_extension_field`), and writes `type` only
-// for SSE. A field Cursor knows with the wrong shape fails the whole file,
-// `skills`, `executionTarget` and the three 99da7c2 keys included (an unknown
-// value, or `null`). The
+// for SSE. A field Cursor knows with the wrong shape is refused as above,
+// `skills`, `executionTarget`, `machineId` and the three 99da7c2 keys
+// included (an unknown value, or `null`). The
 // scan folds Cursor's own copies back into a server another agent claimed
 // first (`merge_cursor_extension_fields`), a
 // save from the editor keeps Cursor's value for every field the user left
@@ -4807,7 +4911,8 @@ fn read_cursor_servers_at(path: &Path) -> Result<BTreeMap<String, Value>, AppCom
 ///
 /// The transport is the branch of Cursor's union the entry lands in: stdio
 /// when it passes [`fits_cursor_stdio`], otherwise remote when it passes
-/// [`fits_cursor_remote`], with its `type` (none meaning `http`). So an entry
+/// [`fits_cursor_remote`], as SSE when its `type` says so and as HTTP
+/// otherwise. So an entry
 /// with both a `command` and a `url` is remote when a stdio field is
 /// malformed, as it is for Cursor. An entry that lands in neither is one
 /// Cursor rejects; its `type` is dropped and canonicalize infers the
@@ -4824,7 +4929,10 @@ fn cursor_entry_to_canonical(spec: &Value, id: &str) -> Result<Value, AppCommand
     let transport = if fits_cursor_stdio(obj) {
         Some("stdio")
     } else if fits_cursor_remote(obj) {
-        Some(obj.get("type").and_then(Value::as_str).unwrap_or("http"))
+        Some(match obj.get("type").and_then(Value::as_str) {
+            Some("sse") => "sse",
+            _ => "http",
+        })
     } else {
         None
     };
@@ -4839,7 +4947,12 @@ fn cursor_entry_to_canonical(spec: &Value, id: &str) -> Result<Value, AppCommand
     }
     if obj.get("auth").is_some_and(is_cursor_auth) {
         if let Some(Value::Object(auth)) = obj.get_mut("auth") {
-            auth.retain(|key, _| matches!(key.as_str(), "CLIENT_ID" | "CLIENT_SECRET" | "scopes"));
+            auth.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "CLIENT_ID" | "CLIENT_SECRET" | "scopes" | "redirectUris"
+                )
+            });
         }
     }
     canonicalize_spec(&Value::Object(obj), &source)
@@ -4861,15 +4974,21 @@ pub fn fits_cursor_stdio(entry: &Map<String, Value>) -> bool {
         && absent_or("cwd", Value::is_string)
         && absent_or("enabledTools", is_string_array)
         && absent_or("executionTarget", is_cursor_execution_target)
+        && absent_or("machineId", Value::is_string)
         && absent_or("skills", is_cursor_skills_mode)
 }
 
 /// Whether `entry` passes the remote branch of Cursor's union: a string
-/// `url`, and every other remote field it has well-formed.
+/// `url`, and every other remote field it has well-formed. An entry without a
+/// string `command` may carry any `type`: Cursor (from 2026.12.23-045d656)
+/// drops one other than `"http"` and `"sse"` before it looks at the entry.
 pub fn fits_cursor_remote(entry: &Map<String, Value>) -> bool {
     let absent_or = |key: &str, check: fn(&Value) -> bool| entry.get(key).is_none_or(check);
     entry.get("url").is_some_and(Value::is_string)
-        && absent_or("type", |value| matches!(value.as_str(), Some("http" | "sse")))
+        && (!entry.get("command").is_some_and(Value::is_string)
+            || absent_or("type", |value| {
+                matches!(value.as_str(), Some("http" | "sse"))
+            }))
         && absent_or("headers", is_string_map)
         && absent_or("auth", is_cursor_auth)
         && absent_or("tls", is_cursor_tls)
@@ -4880,6 +4999,7 @@ pub fn fits_cursor_remote(entry: &Map<String, Value>) -> bool {
         && absent_or("connectFrom", |value| value.as_str() == Some("worker"))
         && absent_or("enabledTools", is_string_array)
         && absent_or("executionTarget", is_cursor_execution_target)
+        && absent_or("machineId", Value::is_string)
         && absent_or("skills", is_cursor_skills_mode)
 }
 
@@ -4912,13 +5032,15 @@ const CURSOR_EXTENSION_KEYS: &[&str] = &[
     "envSecretKeys",
     "headerSecretKeys",
     "connectFrom",
+    "machineId",
 ];
 
 /// A Cursor field, validated to the shape Cursor's schema takes for this
 /// transport.
 ///
 /// A wrong-shaped value is dropped rather than written: one would cost the
-/// user every server in the file. Only `startupTimeoutSec` is forgiving —
+/// user the server, and with a Cursor before 2026.12.23-045d656 every server
+/// in the file. Only `startupTimeoutSec` is forgiving —
 /// Cursor discards a bad value and waits the default 60 s (it caps a good one
 /// at 300 s) — but codeg still writes only a value Cursor would use. An
 /// `auth` must also be recognizably Cursor's: pi's object is one Cursor
@@ -4936,13 +5058,14 @@ fn is_cursor_extension_field(key: &str, value: &Value, stdio: bool) -> bool {
         "envSecretKeys" => stdio && is_string_array(value),
         "headerSecretKeys" => !stdio && is_string_array(value),
         "connectFrom" => !stdio && value.as_str() == Some("worker"),
+        "machineId" => value.is_string(),
         _ => false,
     }
 }
 
 /// Cursor's `auth`, the static OAuth client of a server that has no dynamic
-/// registration: a string `CLIENT_ID`, optionally a string `CLIENT_SECRET`
-/// and string `scopes`. Cursor drops any other key in it.
+/// registration: a string `CLIENT_ID`, optionally a string `CLIENT_SECRET`,
+/// string `scopes` and string `redirectUris`. Cursor drops any other key in it.
 fn is_cursor_auth(value: &Value) -> bool {
     let Some(obj) = value.as_object() else {
         return false;
@@ -4950,6 +5073,7 @@ fn is_cursor_auth(value: &Value) -> bool {
     obj.get("CLIENT_ID").is_some_and(Value::is_string)
         && obj.get("CLIENT_SECRET").is_none_or(Value::is_string)
         && obj.get("scopes").is_none_or(is_string_array)
+        && obj.get("redirectUris").is_none_or(is_string_array)
 }
 
 /// Whether `value` is meant as Cursor's `auth`, valid or not: an object naming
@@ -5049,7 +5173,8 @@ fn without_cursor_only_fields(app: McpAppType, spec: &Value) -> Value {
     if let Some(obj) = spec.as_object_mut() {
         obj.retain(|key, value| match key.as_str() {
             "envFile" | "startupTimeoutSec" | "tls" | "placement" | "skills"
-            | "executionTarget" | "envSecretKeys" | "headerSecretKeys" | "connectFrom" => false,
+            | "executionTarget" | "envSecretKeys" | "headerSecretKeys" | "connectFrom"
+            | "machineId" => false,
             "enabledTools" => app == McpAppType::KimiCode,
             "auth" => !is_cursor_style_auth(value),
             _ => true,
@@ -5679,8 +5804,9 @@ fn upsert_hermes_server(id: &str, spec: &Value) -> Result<(), AppCommandError> {
     // A permission / invalid-UTF-8 read error must NOT silently discard the
     // user's real config.yaml by overwriting it with a near-empty document.
     let mut root: Yaml = match fs::read_to_string(&path) {
-        Ok(raw) if !raw.trim().is_empty() => serde_yaml::from_str(&raw)
-            .map_err(|e| mcp_configuration_invalid(format!("invalid hermes config.yaml: {e}")))?,
+        Ok(raw) if !raw.trim().is_empty() => serde_yaml::from_str(&raw).map_err(|e| {
+            mcp_configuration_invalid(format!("invalid YAML at {}: {e}", path.display()))
+        })?,
         Ok(_) => Yaml::Mapping(Mapping::new()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Yaml::Mapping(Mapping::new()),
         Err(e) => {
@@ -5689,10 +5815,16 @@ fn upsert_hermes_server(id: &str, spec: &Value) -> Result<(), AppCommandError> {
             )));
         }
     };
-    if !root.is_mapping() {
+    // Nothing but comments.
+    if root.is_null() {
         root = Yaml::Mapping(Mapping::new());
     }
-    let root_map = root.as_mapping_mut().expect("root is a mapping");
+    let root_map = root.as_mapping_mut().ok_or_else(|| {
+        mcp_configuration_invalid(format!(
+            "invalid YAML root at {}: expected mapping",
+            path.display()
+        ))
+    })?;
     let servers_key = Yaml::String("mcp_servers".to_string());
     if !root_map
         .get(&servers_key)
@@ -5781,6 +5913,8 @@ fn remove_server_for_app(app: McpAppType, id: &str) -> Result<bool, AppCommandEr
         McpAppType::MiniMaxCode => {
             remove_deepseek_server_at(&crate::acp::minimax_code::mcp_json_path(), id)
         }
+        // The same `mcpServers` object in a JSON file of the agent's own.
+        McpAppType::Copilot => remove_command_code_server_at(&copilot_mcp_json_path(), id),
     }
 }
 
@@ -8029,6 +8163,7 @@ mod tests {
             "enabledTools": ["resolve", "get-docs"],
             "startupTimeoutSec": 90,
             "executionTarget": "desktop",
+            "machineId": "m1",
             "skills": "disabled",
             "envSecretKeys": ["TOKEN"]
         });
@@ -8036,12 +8171,16 @@ mod tests {
             "type": "sse",
             "url": "https://mcp.example.com/sse",
             "headers": {"X-Team": "a"},
-            "auth": {"CLIENT_ID": "${env:ID}", "CLIENT_SECRET": "s", "scopes": ["read"]},
+            "auth": {
+                "CLIENT_ID": "${env:ID}", "CLIENT_SECRET": "s", "scopes": ["read"],
+                "redirectUris": ["http://localhost:8765/callback"]
+            },
             "tls": {"caBundle": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----"},
             "placement": "client",
             "enabledTools": [],
             "startupTimeoutSec": 45,
             "executionTarget": "box",
+            "machineId": "m2",
             "skills": "auto",
             "headerSecretKeys": ["X-Team"],
             "connectFrom": "worker"
@@ -8126,15 +8265,21 @@ mod tests {
             ("enabledTools", json!("all")),
             ("skills", json!("Auto")),
             ("executionTarget", json!("cloud")),
+            ("machineId", json!(7)),
         ] {
             let mut entry = json!({"command": "node", "url": "https://h/mcp"});
             entry[key] = broken;
             assert_eq!(classify(entry), json!("stdio"), "{key}");
         }
-        assert_eq!(
-            classify(json!({"type": "streamableHttp", "url": "https://h/mcp"})),
-            json!("http")
-        );
+        // Without a `command`, Cursor ignores a `type` it does not know.
+        for other in [json!("streamable-http"), json!("stdio"), json!(null)] {
+            let entry = json!({"type": other, "url": "https://h/mcp"});
+            assert!(fits_cursor_remote(entry.as_object().unwrap()), "{entry}");
+            assert_eq!(classify(entry), json!("http"));
+        }
+        let both = json!({"type": "streamable-http", "command": "x", "url": "https://h/mcp"});
+        assert!(!fits_cursor_stdio(both.as_object().unwrap()));
+        assert!(!fits_cursor_remote(both.as_object().unwrap()));
         assert_eq!(
             classify(json!({"type": "http", "command": "x"})),
             json!("stdio")
@@ -8164,9 +8309,9 @@ mod tests {
         );
     }
 
-    // Cursor validates the whole file at once, so a field it knows with the
-    // wrong shape would cost every server in it. Such a value is dropped, as
-    // is anything Cursor does not model.
+    // Cursor refuses an entry that has a field it knows with the wrong shape,
+    // and before 2026.12.23-045d656 every other server in the file with it.
+    // Such a value is dropped, as is anything Cursor does not model.
     #[test]
     fn cursor_writer_drops_what_cursor_would_reject() {
         let write = |spec: Value| canonical_to_cursor_entry(&spec).expect("entry");
@@ -8180,6 +8325,7 @@ mod tests {
             "placement": "client",
             "skills": "Auto",
             "executionTarget": "Desktop",
+            "machineId": 7,
             "envSecretKeys": "TOKEN",
             "connectFrom": "worker",
             "disabled": true
@@ -8194,6 +8340,7 @@ mod tests {
             "placement": "edge",
             "skills": null,
             "executionTarget": null,
+            "machineId": null,
             "envFile": ".env",
             "startupTimeoutSec": 0,
             "headerSecretKeys": 7,
@@ -8211,6 +8358,8 @@ mod tests {
         assert!(!auth(json!({"CLIENT_SECRET": "s"})));
         assert!(!auth(json!({"CLIENT_ID": "id", "CLIENT_SECRET": null})));
         assert!(!auth(json!({"CLIENT_ID": "id", "scopes": "read"})));
+        assert!(auth(json!({"CLIENT_ID": "id", "redirectUris": ["cb"]})));
+        assert!(!auth(json!({"CLIENT_ID": "id", "redirectUris": "cb"})));
         assert!(!is_cursor_extension_field(
             "auth",
             &json!({"CLIENT_ID": "id"}),
@@ -8593,7 +8742,8 @@ mod tests {
             "auth": {"CLIENT_ID": "id"}, "tls": {"caBundle": "PEM"}, "placement": "client",
             "enabledTools": ["read"], "envFile": ".env", "startupTimeoutSec": 30,
             "skills": "approve", "executionTarget": "box", "headersHelper": "/bin/headers",
-            "envSecretKeys": ["B"], "headerSecretKeys": ["A"], "connectFrom": "worker"
+            "envSecretKeys": ["B"], "headerSecretKeys": ["A"], "connectFrom": "worker",
+            "machineId": "m1"
         });
         let plain = json!({
             "type": "http", "url": "https://h/mcp", "headers": {"A": "b"},
@@ -8644,6 +8794,7 @@ mod tests {
                 "envSecretKeys" => (json!(["A"]), true),
                 "headerSecretKeys" => (json!(["A"]), false),
                 "connectFrom" => (json!("worker"), false),
+                "machineId" => (json!("m1"), true),
                 other => panic!("{other:?} was listed with no sample value here"),
             };
             assert!(
@@ -9132,6 +9283,32 @@ mod tests {
     }
 
     #[test]
+    fn a_hermes_server_is_not_written_over_a_config_that_is_no_mapping() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("config.yaml");
+        let add = || {
+            temp_env::with_var("HERMES_HOME", Some(dir.path()), || {
+                upsert_hermes_server("ctx7", &json!({"type": "stdio", "command": "npx"}))
+            })
+        };
+        for kept in ["- kept\n", "mcp_servers: [kept\n"] {
+            std::fs::write(&config, kept).expect("seed");
+            let err = add().expect_err("refused");
+            assert!(
+                err.message.contains(&config.display().to_string()),
+                "{:?}",
+                err.message
+            );
+            assert_eq!(std::fs::read_to_string(&config).expect("read"), kept);
+        }
+
+        std::fs::write(&config, "# nothing set yet\n").expect("seed");
+        add().expect("only a comment");
+        let servers = read_hermes_servers_at(&config).expect("valid");
+        assert!(servers.contains_key("ctx7"), "{servers:?}");
+    }
+
+    #[test]
     fn the_write_guard_accepts_a_clean_scan_and_refuses_a_degraded_one() {
         // Reading past an unreadable source is the whole point of #632. WRITING
         // past one is not: the app list a save is handed comes from the scan,
@@ -9502,7 +9679,8 @@ mod tests {
                 | McpAppType::ZCode
                 | McpAppType::Trae
                 | McpAppType::CommandCode
-                | McpAppType::MiniMaxCode => {}
+                | McpAppType::MiniMaxCode
+                | McpAppType::Copilot => {}
             }
         }
 
@@ -9562,6 +9740,7 @@ mod tests {
             (McpAppType::Trae, AgentType::Trae),
             (McpAppType::CommandCode, AgentType::CommandCode),
             (McpAppType::MiniMaxCode, AgentType::MiniMaxCode),
+            (McpAppType::Copilot, AgentType::Copilot),
         ] {
             let wire = serde_json::to_value(app).expect("serialize app type");
             assert_eq!(
@@ -9847,6 +10026,92 @@ mod tests {
         let after = read_trae_servers_at(&path).expect("read after remove");
         assert_eq!(after.len(), 2);
         assert!(after.contains_key("remote") && after.contains_key("http-one"));
+    }
+
+    #[test]
+    fn copilot_mcp_config_keeps_copilots_own_fields_and_lends_them_to_nobody() {
+        // As the docs write a server down, and as `copilot mcp add` does.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mcp-config.json");
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "playwright": {
+                        "type": "local",
+                        "command": "npx",
+                        "args": ["@playwright/mcp@latest"],
+                        "env": {},
+                        "tools": ["browser_click"],
+                        "timeout": 30000
+                    },
+                    "context7": {
+                        "type": "http",
+                        "url": "https://mcp.context7.com/mcp",
+                        "headers": {"X-Key": "v"},
+                        "tools": ["*"]
+                    }
+                }
+            }))
+            .expect("json"),
+        )
+        .expect("write");
+
+        let read = read_copilot_servers_at(&path).expect("read");
+        assert_eq!(read["playwright"]["type"], "stdio");
+        assert_eq!(read["playwright"]["command"], "npx");
+        assert_eq!(read["context7"]["type"], "http");
+        for spec in read.values() {
+            assert!(spec.get("tools").is_none(), "{spec}");
+            assert!(spec.get("timeout").is_none(), "{spec}");
+        }
+
+        upsert_copilot_server_at(
+            &path,
+            "playwright",
+            &json!({"type": "stdio", "command": "npx", "args": ["@playwright/mcp@1"]}),
+        )
+        .expect("upsert");
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("file")).expect("json");
+        assert_eq!(
+            saved["mcpServers"]["playwright"],
+            json!({
+                "type": "stdio",
+                "command": "npx",
+                "args": ["@playwright/mcp@1"],
+                "tools": ["browser_click"],
+                "timeout": 30000
+            })
+        );
+        assert_eq!(saved["mcpServers"]["context7"]["tools"], json!(["*"]));
+    }
+
+    #[test]
+    fn a_copilot_mcp_file_of_another_shape_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mcp-config.json");
+        let server = json!({"type": "stdio", "command": "npx"});
+        for content in [
+            r#"["playwright"]"#,
+            r#"{"mcpServers": ["playwright"], "other": 1}"#,
+            r#"{"mcpServers": null}"#,
+            "{not json",
+        ] {
+            std::fs::write(&path, content).expect("write");
+            upsert_copilot_server_at(&path, "fs", &server).expect_err(content);
+            assert!(!matches!(
+                remove_command_code_server_at(&path, "playwright"),
+                Ok(true)
+            ));
+            assert_eq!(std::fs::read_to_string(&path).expect("file"), content);
+        }
+        // Nothing in it, or nothing of MCP yet.
+        for content in ["", r#"{"other": 1}"#] {
+            std::fs::write(&path, content).expect("write");
+            upsert_copilot_server_at(&path, "fs", &server).expect("upsert");
+            assert!(read_copilot_servers_at(&path).expect("read").contains_key("fs"));
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! codeg sends `session/new`, `session/load` and `session/resume` itself —
 //! partly untyped, so it can read fields the typed responses drop (see
-//! `send_new_session_capturing_models`) — and then needs the session's updates
+//! `send_capturing_models`) — and then needs the session's updates
 //! routed to it. The official runtime only routes updates for sessions it
 //! started itself: `ConnectionTo::attach_session` is crate-private since
 //! `agent-client-protocol` 2.0. This is the same routing that method installs —
@@ -19,6 +19,8 @@
 //! newly added dynamic handler. That is how a `session/load` replay, or the
 //! `available_commands_update` an agent sends right after `session/new`, reaches
 //! the session even though it raced the response.
+
+use std::sync::{Mutex, PoisonError};
 
 use agent_client_protocol::schema::v1::{NewSessionResponse, SessionId, SessionModeState};
 use agent_client_protocol::util::MatchDispatchFrom;
@@ -37,6 +39,9 @@ pub struct AgentSession {
     modes: Option<SessionModeState>,
     connection: ConnectionTo<Agent>,
     update_rx: mpsc::UnboundedReceiver<Dispatch>,
+    /// See [`Self::put_back`]. Behind a mutex nobody waits for: a `Dispatch` can't
+    /// be shared between threads by itself, and the session is.
+    put_back: Mutex<Option<Dispatch>>,
     _routing: DynamicHandlerGuard<Agent>,
 }
 
@@ -59,6 +64,7 @@ impl AgentSession {
             modes,
             connection: connection.clone(),
             update_rx,
+            put_back: Mutex::default(),
             _routing: routing,
         })
     }
@@ -85,9 +91,22 @@ impl AgentSession {
     /// mean one unreadable message — it means the router itself is gone, i.e.
     /// the connection is, and a caller must stop reading rather than retry.
     pub async fn read_update(&mut self) -> Result<Dispatch, agent_client_protocol::Error> {
+        if let Some(dispatch) = self.back().take() {
+            return Ok(dispatch);
+        }
         self.update_rx.next().await.ok_or_else(|| {
             agent_client_protocol::util::internal_error("session channel closed unexpectedly")
         })
+    }
+
+    /// Have the next [`Self::read_update`] give `dispatch`, the last one read,
+    /// again.
+    pub fn put_back(&mut self, dispatch: Dispatch) {
+        *self.back() = Some(dispatch);
+    }
+
+    fn back(&mut self) -> &mut Option<Dispatch> {
+        self.put_back.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -165,7 +184,7 @@ mod tests {
     }
 
     /// The whole contract, against the real runtime over an in-memory pipe:
-    /// codeg creates the session UNTYPED (as `send_new_session_capturing_models`
+    /// codeg creates the session UNTYPED (as `send_capturing_models`
     /// does), attaches afterwards, and still receives the update the agent sent
     /// BEFORE its `session/new` response — parked by the runtime because it
     /// carries a `sessionId`, and replayed into the router the moment it is

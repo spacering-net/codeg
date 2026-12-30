@@ -13,7 +13,8 @@
 //! Failed-upgrade self-heal: a worker we just relaunched *because of* an
 //! upgrade is on probation. If it exits abnormally within
 //! `CODEG_UPGRADE_TRIAL_SECS` (the new binary can't even boot), we restore
-//! the previous bundle from its `.bak` artifacts and relaunch that — once.
+//! the previous bundle from its `.bak` artifacts, and the database if the new
+//! version had changed it, and relaunch that — once.
 //! This is the one recovery path that does **not** depend on the (now dead)
 //! HTTP rollback endpoint. Any other exit is propagated as-is — a fatal
 //! config error or a crash after the trial window should stop the process
@@ -37,8 +38,16 @@ fn worker_args() -> Vec<String> {
 /// the caller propagates the original failure.
 fn attempt_rollback(reason: &str) -> bool {
     tracing::info!("[supervise] {reason}; rolling back to the previous version");
+    // Read first: the rollback takes the marker away.
+    let copy = crate::update::install::noted_database_copy();
     match crate::update::install::rollback() {
         Ok(()) => {
+            // The worker puts the database back itself unless it was killed.
+            // Its directory was pinned by `main` (see `pin_data_dir`).
+            let data_dir = std::env::var_os("CODEG_DATA_DIR");
+            if let (Some(copy), Some(data_dir)) = (copy, data_dir) {
+                crate::update::database::put_back(std::path::Path::new(&data_dir), &copy);
+            }
             tracing::info!("[supervise] rollback complete; relaunching previous version");
             true
         }

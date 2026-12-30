@@ -11,6 +11,8 @@ import {
   X,
 } from "lucide-react"
 import {
+  COLUMN_LABEL_KEYS,
+  SECTION_COLUMN_IDS,
   groupTasksByColumn,
   type BoardColumnId,
 } from "@/components/tasks/board-columns"
@@ -44,28 +46,7 @@ import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "./git-toolbar-controls"
 import { AuxPanelNoFolderEmpty } from "./aux-panel-no-folder-empty"
 
-/**
- * The board's four columns, stacked — in the order a glance down a sidebar
- * wants them: what is waiting on you, what is running, what is queued, and
- * what is finished. (The board reads them left to right in workflow order; a
- * column of sections reads top-down, and the top is what gets seen.)
- */
-const SECTION_ORDER: readonly BoardColumnId[] = [
-  "attention",
-  "inProgress",
-  "todo",
-  "done",
-]
-
-/** The board's own column names and marker tones, so a section reads as the
- *  column it is. */
-const SECTION_LABEL_KEYS = {
-  todo: "colTodo",
-  inProgress: "colInProgress",
-  attention: "colAttention",
-  done: "colDone",
-} as const satisfies Record<BoardColumnId, string>
-
+/** The board's own marker tones, so a section reads as the column it is. */
 const SECTION_TONE: Record<BoardColumnId, string> = {
   todo: "bg-muted-foreground/50",
   inProgress: "bg-primary",
@@ -178,7 +159,7 @@ export function TasksAuxTab() {
     return <AuxPanelNoFolderEmpty />
   }
 
-  const shownSections = SECTION_ORDER.filter(
+  const shownSections = SECTION_COLUMN_IDS.filter(
     (column) => columns[column].length > 0
   )
   const hasAnyTask = projectTasks.length > 0
@@ -340,7 +321,7 @@ export function TasksAuxTab() {
                       aria-hidden="true"
                     />
                     <span className="text-xs font-semibold">
-                      {t(SECTION_LABEL_KEYS[column])}
+                      {t(COLUMN_LABEL_KEYS[column])}
                     </span>
                     <span
                       className={cn(

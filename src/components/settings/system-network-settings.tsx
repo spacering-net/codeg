@@ -157,6 +157,7 @@ export function SystemNetworkSettings() {
     liveProgress: serverLiveProgress,
     runtime: serverRuntime,
     rollbackAvailable: serverRollbackAvailable,
+    rollbackBlocked: serverRollbackBlocked,
     selfUpdateBlocker,
     canInstallInPlace,
     checkNow,
@@ -175,13 +176,13 @@ export function SystemNetworkSettings() {
   // rollback renames within the same directories as an update: one the server
   // refuses to write rules it out, while a full disk (which only stops the
   // update from creating files) does not.
-  const canRollback =
+  const rollbackSettled =
     serverSelfUpdate &&
-    serverRollbackAvailable &&
     selfUpdateBlocker?.code !== "permission_denied" &&
     !usesTauriUpdater() &&
     (updateState.status === "idle" || updateState.status === "error") &&
     (updateHydrated || !serverLiveProgress)
+  const canRollback = rollbackSettled && serverRollbackAvailable
   // A determinate bar needs a known content length; the install phase (and a
   // length-less download) fall back to an indeterminate pulse.
   const downloadDeterminate =
@@ -642,6 +643,12 @@ export function SystemNetworkSettings() {
                   )}
                 </Button>
               </div>
+            )}
+
+            {rollbackSettled && serverRollbackBlocked && (
+              <p className="pt-1 text-muted-foreground/80 text-2xs leading-5">
+                {t("rollbackDatabaseChanged")}
+              </p>
             )}
 
             {blockerHint && (

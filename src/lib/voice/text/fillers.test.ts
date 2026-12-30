@@ -5,7 +5,6 @@ import { removeFillerWords } from "./fillers"
 describe("removeFillerWords", () => {
   it.each<[language: string | null, text: string, expected: string]>([
     ["ar", "إممم، افتح الملف", "افتح الملف"],
-    // From t3code's cases.
     ["en", "Uh, Make it red, um, blue.", "Make it red, blue."],
     [
       "de",

@@ -1,0 +1,5 @@
+parent 01a29863-d733-7eb2-8df5-e2cb0054e462 fork 01a29863-eb18-73d1-afae-1a1087c41339 {"forkedFromId": "01a29863-d733-7eb2-8df5-e2cb0054e462", "path": "/NDLIVE/home-fork/codex-home/sessions/2026/12/21/rollout-2026-12-21T19-36-54-01a29863-eb18-73d1-afae-1a1087c41339.jsonl", "status": {"type": "idle"}}
+fork turn completed 'PLUM'
+turns/list 01a29863-d733-7eb2-8df5-e2cb0054e462 1
+turns/list 01a29863-eb18-73d1-afae-1a1087c41339 2
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-36-49-01a29863-d733-7eb2-8df5-e2cb0054e462.jsonl', 'sessions/2026/12/21/rollout-2026-12-21T19-36-54-01a29863-eb18-73d1-afae-1a1087c41339.jsonl']

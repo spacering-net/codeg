@@ -17,9 +17,10 @@
 //! - [`gateway`] — posting to Codeg's push gateway.
 //! - [`ways`] — the two kinds of subscription and whether the way to the
 //!   device is open.
-//! - `notifier` — the `PushNotifier`: agent events off the ACP bus, gated by
-//!   the way to each device being open, the kind of conversation, page
-//!   visibility and the send gaps.
+//! - `notifier` — the `PushNotifier`: agent events off the ACP bus and the
+//!   conversations that stop and ask what to go on with, gated by the way to
+//!   each device being open, the kind of conversation, page visibility and the
+//!   send gaps.
 //!
 //! Web Push is managed only by requests that came through a relay tunnel
 //! (`web::handlers::push`); the Codeg app's devices, relay or direct-access,
@@ -37,6 +38,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use codeg_acp::sources::stops;
+use codeg_protocol::agent::OutReason;
 use sea_orm::DatabaseConnection;
 use serde::Serialize;
 
@@ -50,6 +53,7 @@ pub const PAYLOAD_MAX_BYTES: usize = 1024;
 /// A title longer than this many characters is cut.
 const TITLE_MAX_CHARS: usize = 120;
 const AGENT_MAX_CHARS: usize = 64;
+const SOURCE_MAX_CHARS: usize = 64;
 /// One test push per subscription in this window.
 pub const TEST_GAP: Duration = Duration::from_secs(10);
 /// `sub` of the request token when no relay in use has an `https` origin
@@ -153,6 +157,23 @@ pub(crate) async fn subject(db: &DatabaseConnection, page_origin: Option<String>
     subject_of(page_origin, srn_enabled, &own)
 }
 
+/// What a push says about its conversation.
+#[derive(Debug, Clone, Default)]
+pub struct About {
+    pub title: Option<String>,
+    pub agent: Option<String>,
+    /// Set when what is asked is what a stopped conversation goes on with.
+    pub stopped: Option<Stopped>,
+}
+
+/// Why a conversation can't go on with what it ran on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stopped {
+    pub reason: OutReason,
+    /// The name of what it ran on, when it has one.
+    pub source: Option<String>,
+}
+
 #[derive(Serialize)]
 struct Payload<'a> {
     v: u8,
@@ -165,28 +186,34 @@ struct Payload<'a> {
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<OutReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
     /// Unix seconds (the relay protocol's convention for the Shell).
     at: i64,
 }
 
-/// The push payload: `{v:1, hostId?, kind, conversationId?, title?,
-/// agent?, at}` (`at` in Unix seconds), at most [`PAYLOAD_MAX_BYTES`].
+/// The push payload: `{v:1, hostId?, kind, conversationId?, title?, agent?,
+/// reason?, source?, at}` (`at` in Unix seconds), at most
+/// [`PAYLOAD_MAX_BYTES`].
 /// `hostId` is this Host's relay identity: always there for Web Push; a
 /// native push carries it when this Host has one (the app tells the Host by
 /// the key that opens the message, so a Host with direct access only, and
-/// no relay identity, leaves it out). With `hide_content` the title and
-/// agent stay on this Host; otherwise a title too long to fit is cut.
+/// no relay identity, leaves it out). With `hide_content` the title, the
+/// agent and the source stay on this Host; otherwise a title too long to fit
+/// is cut.
 pub fn build_payload(
     host_id: Option<&str>,
     kind: PushKind,
     conversation_id: Option<i32>,
-    title: Option<&str>,
-    agent: Option<&str>,
+    about: &About,
     hide_content: bool,
     at: i64,
 ) -> Vec<u8> {
-    let shown = |text: Option<&str>, max: usize| {
-        text.filter(|_| !hide_content)
+    let shown = |text: &Option<String>, max: usize| {
+        text.as_deref()
+            .filter(|_| !hide_content)
             .map(|text| text.trim().chars().take(max).collect::<String>())
             .filter(|text| !text.is_empty())
     };
@@ -195,8 +222,13 @@ pub fn build_payload(
         host_id,
         kind: kind.as_str(),
         conversation_id,
-        title: shown(title, TITLE_MAX_CHARS),
-        agent: shown(agent, AGENT_MAX_CHARS),
+        title: shown(&about.title, TITLE_MAX_CHARS),
+        agent: shown(&about.agent, AGENT_MAX_CHARS),
+        reason: about.stopped.as_ref().map(|stopped| stopped.reason),
+        source: about
+            .stopped
+            .as_ref()
+            .and_then(|stopped| shown(&stopped.source, SOURCE_MAX_CHARS)),
         at,
     };
     loop {
@@ -205,13 +237,13 @@ pub fn build_payload(
             return bytes;
         }
         // Escaped control characters can make even a short title long:
-        // halve it, then drop it, then the agent.
+        // halve it, then drop it, then the agent and the source.
         if let Some(title) = payload.title.take() {
             let keep = title.chars().count() / 2;
             if keep > 0 {
                 payload.title = Some(title.chars().take(keep).collect());
             }
-        } else if payload.agent.take().is_none() {
+        } else if payload.agent.take().is_none() && payload.source.take().is_none() {
             return bytes;
         }
     }
@@ -391,7 +423,8 @@ pub fn start(runtime: Weak<RelayRuntime>, db: DatabaseConnection) {
         return;
     };
     let events = bus.subscribe();
-    tokio::spawn(notifier::run(PushEnv::live(runtime), db, events));
+    let env = PushEnv::live(runtime);
+    tokio::spawn(notifier::run(env, db, events, stops::asks()));
 }
 
 #[cfg(test)]
@@ -405,14 +438,21 @@ mod tests {
         serde_json::from_slice(bytes).unwrap()
     }
 
+    fn about(title: &str, agent: &str) -> About {
+        About {
+            title: Some(title.to_string()),
+            agent: Some(agent.to_string()),
+            stopped: None,
+        }
+    }
+
     #[test]
     fn the_payload_carries_host_kind_and_conversation() {
         let bytes = build_payload(
             Some("h0st"),
             PushKind::PermissionRequest,
             Some(7),
-            Some("  Fix the build  "),
-            Some("Claude Code"),
+            &about("  Fix the build  ", "Claude Code"),
             false,
             1_765_000_000,
         );
@@ -430,8 +470,7 @@ mod tests {
             Some("h0st"),
             PushKind::TurnComplete,
             Some(7),
-            Some("secret plans"),
-            Some("Codex"),
+            &about("secret plans", "Codex"),
             true,
             1,
         );
@@ -440,7 +479,8 @@ mod tests {
             json!({"v": 1, "hostId": "h0st", "kind": "turn_complete",
                    "conversationId": 7, "at": 1})
         );
-        let test = build_payload(Some("h0st"), PushKind::Test, None, None, None, true, 1);
+        let nothing = About::default();
+        let test = build_payload(Some("h0st"), PushKind::Test, None, &nothing, true, 1);
         assert_eq!(
             parse(&test),
             json!({"v": 1, "hostId": "h0st", "kind": "test", "at": 1})
@@ -455,8 +495,7 @@ mod tests {
             None,
             PushKind::QuestionRequest,
             Some(7),
-            Some("Fix the build"),
-            Some("Codex"),
+            &about("Fix the build", "Codex"),
             false,
             1_765_000_000,
         );
@@ -468,6 +507,33 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_conversation_says_why_and_what_it_ran_on() {
+        let stopped = About {
+            stopped: Some(Stopped {
+                reason: OutReason::UsageLimit,
+                source: Some(" Work ".to_string()),
+            }),
+            ..about("Fix the build", "Codex")
+        };
+        let payload = |hide| {
+            let kind = PushKind::QuestionRequest;
+            parse(&build_payload(None, kind, Some(7), &stopped, hide, 1))
+        };
+        assert_eq!(
+            payload(false),
+            json!({"v": 1, "kind": "question_request", "conversationId": 7,
+                   "title": "Fix the build", "agent": "Codex",
+                   "reason": "usage_limit", "source": "Work", "at": 1})
+        );
+        // Why says nothing of what is worked on or with whom.
+        assert_eq!(
+            payload(true),
+            json!({"v": 1, "kind": "question_request", "conversationId": 7,
+                   "reason": "usage_limit", "at": 1})
+        );
+    }
+
+    #[test]
     fn the_payload_stays_within_a_kibibyte() {
         let host = "a".repeat(52);
         let long = "题".repeat(5_000);
@@ -475,8 +541,7 @@ mod tests {
             Some(&host),
             PushKind::Error,
             Some(i32::MAX),
-            Some(&long),
-            Some(&long),
+            &about(&long, &long),
             false,
             i64::MAX,
         );
@@ -498,8 +563,7 @@ mod tests {
             Some(&host),
             PushKind::Error,
             Some(1),
-            Some(&control),
-            Some("Codex"),
+            &about(&control, "Codex"),
             false,
             1,
         );
@@ -508,6 +572,18 @@ mod tests {
         assert_eq!(value["hostId"], json!(host));
         assert_eq!(value["agent"], json!("Codex"));
         assert!(value["title"].as_str().unwrap().chars().count() < TITLE_MAX_CHARS);
+
+        let stopped = About {
+            stopped: Some(Stopped {
+                reason: OutReason::NoBalance,
+                source: Some(control.clone()),
+            }),
+            ..about(&control, &control)
+        };
+        let kind = PushKind::QuestionRequest;
+        let bytes = build_payload(Some(&host), kind, Some(1), &stopped, false, 1);
+        assert!(bytes.len() <= PAYLOAD_MAX_BYTES, "{}", bytes.len());
+        assert_eq!(parse(&bytes)["reason"], json!("no_balance"));
     }
 
     #[test]

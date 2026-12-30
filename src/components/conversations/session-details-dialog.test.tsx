@@ -1,10 +1,15 @@
 import { type ReactElement } from "react"
-import { fireEvent, render } from "@testing-library/react"
+import { fireEvent, render, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it, vi, beforeEach } from "vitest"
 
 import { SessionDetailsDialog } from "./session-details-dialog"
-import type { DbConversationSummary, SessionStats } from "@/lib/types"
+import type {
+  AgentSessionStats,
+  DbConversationSummary,
+  MessageTurn,
+  SessionStats,
+} from "@/lib/types"
 import enMessages from "@/i18n/messages/en.json"
 
 // The agent icon renders inline SVG with a <title> that would duplicate the
@@ -67,6 +72,35 @@ const fullStats: SessionStats = {
   context_window_usage_percent: 25,
 }
 
+const statsByAgent: AgentSessionStats[] = [
+  {
+    agent_type: "claude_code",
+    stats: {
+      total_usage: {
+        input_tokens: 600,
+        output_tokens: 1200,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 500,
+      },
+      total_duration_ms: 3000,
+    },
+  },
+  { agent_type: "codex", stats: null },
+]
+
+/** The cells of the table of agents, a row each. */
+function agentRows(table: HTMLElement): (string | null)[][] {
+  return within(table)
+    .getAllByRole("row")
+    .map((row) => [...row.children].map((cell) => cell.textContent))
+}
+
+const AGENT_ROWS = [
+  ["Agent", "Total", "Input", "Output"],
+  ["Claude Code", "2.3K", "600", "1.2K"],
+  ["Codex", "—", "—", "—"],
+]
+
 function renderWithIntl(ui: ReactElement) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
@@ -108,6 +142,18 @@ describe("SessionDetailsDialog", () => {
     expect(getByText("Token Usage")).toBeTruthy()
     expect(getByText("Timestamps")).toBeTruthy()
     expect(mockGet).not.toHaveBeenCalled()
+  })
+
+  it("counts no agent apart when there was only one", () => {
+    const { queryByRole } = renderWithIntl(
+      <SessionDetailsDialog
+        open
+        onOpenChange={() => {}}
+        summary={summary()}
+        stats={fullStats}
+      />
+    )
+    expect(queryByRole("table")).toBeNull()
   })
 
   it("names the assistant a delegation sub-session ran as", () => {
@@ -221,6 +267,22 @@ describe("SessionDetailsDialog", () => {
     expect(getByText("In Progress")).toBeTruthy()
   })
 
+  it.each<[string, Partial<DbConversationSummary>]>([
+    ["Failed", { turn_failed: true }],
+    ["Interrupted", { cut_off_at: "2026-06-12T12:00:00.000Z" }],
+    ["Cancelled", {}],
+  ])("names how a turn that didn't finish ended: %s", (label, how) => {
+    const { getByText } = renderWithIntl(
+      <SessionDetailsDialog
+        open
+        onOpenChange={() => {}}
+        summary={summary({ status: "cancelled", ...how })}
+        stats={fullStats}
+      />
+    )
+    expect(getByText(label)).toBeTruthy()
+  })
+
   it("shows an em dash for an unknown used token count, never 0 / max", () => {
     const maxOnly: SessionStats = {
       total_usage: null,
@@ -324,7 +386,58 @@ describe("SessionDetailsDialog", () => {
     )
     expect(getByText(/Loading token usage/)).toBeTruthy()
     expect(await findByText("50K / 200K (25.0%)")).toBeTruthy()
-    expect(mockGet).toHaveBeenCalledWith(7)
+    // The last turns only: the totals cover the conversation all the same.
+    expect(mockGet).toHaveBeenCalledWith(7, { tailTurns: 2 })
+  })
+
+  it("counts each agent when several took part, read anew each time", async () => {
+    mockGet.mockResolvedValue({
+      summary: summary(),
+      turns: [],
+      session_stats: fullStats,
+      agent_stats: statsByAgent,
+    })
+    const dialog = (open: boolean) =>
+      wrap(
+        <SessionDetailsDialog
+          open={open}
+          onOpenChange={() => {}}
+          summary={summary()}
+        />
+      )
+    const { findByRole, rerender } = render(dialog(false))
+    expect(mockGet).not.toHaveBeenCalled()
+    rerender(dialog(true))
+    expect(agentRows(await findByRole("table"))).toEqual(AGENT_ROWS)
+    rerender(dialog(false))
+    rerender(dialog(true))
+    await findByRole("table")
+    expect(mockGet).toHaveBeenCalledTimes(2)
+  })
+
+  it("doesn't take another agent's model for the one it is on", async () => {
+    const reply = (id: string, model: string): MessageTurn => ({
+      id,
+      role: "assistant",
+      blocks: [],
+      timestamp: "2026-06-10T10:00:00.000Z",
+      model,
+    })
+    mockGet.mockResolvedValue({
+      summary: summary({ agent_type: "codex", model: null }),
+      turns: [reply("t1", "gpt-5"), reply("t2", "claude-sonnet-4-6")],
+      turn_agents: ["codex", "claude_code"],
+      session_stats: fullStats,
+    })
+    const { findByText, queryByText } = renderWithIntl(
+      <SessionDetailsDialog
+        open
+        onOpenChange={() => {}}
+        summary={summary({ agent_type: "codex", model: null })}
+      />
+    )
+    expect(await findByText("gpt-5")).toBeTruthy()
+    expect(queryByText("claude-sonnet-4-6")).toBeNull()
   })
 
   it("derives the model from the fetched turns when the summary has none", async () => {

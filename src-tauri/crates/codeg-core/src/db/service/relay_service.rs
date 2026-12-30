@@ -2,9 +2,10 @@
 //! (`relay_endpoint`), the devices paired through a relay (`relay_device`),
 //! their Web Push subscriptions (`relay_push_subscription`) and the
 //! settings in `app_metadata` (`relay_srn_enabled`, `relay_srn_region`,
-//! `relay_srn_account_auto_approve`, the cached region list). Keys and tokens never come
-//! here in the clear: a relay's access key lives in the system keyring, a
-//! device's reconnect token arrives already hashed.
+//! `relay_srn_account_auto_approve`, `relay_use_proxy`, the cached region
+//! list). Keys and tokens never come here in the clear: a relay's access key
+//! lives in the system keyring, a device's reconnect token arrives already
+//! hashed.
 
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::sea_query::{Expr, OnConflict};
@@ -28,6 +29,9 @@ pub const RELAY_SRN_REGIONS_KEY: &str = "relay_srn_regions";
 /// `app_metadata` key of the switch letting devices of this computer's
 /// SpaceRing account pair without asking the person at it.
 pub const RELAY_SRN_ACCOUNT_AUTO_APPROVE_KEY: &str = "relay_srn_account_auto_approve";
+/// `app_metadata` key of whether relays are reached through this computer's
+/// proxy settings.
+pub const RELAY_USE_PROXY_KEY: &str = "relay_use_proxy";
 /// A device that stayed away this many counted hours (90 days of this
 /// computer running with the access method on) is removed.
 pub const INACTIVE_LIMIT_HOURS: i32 = 2160;
@@ -106,6 +110,22 @@ pub async fn set_relay_srn_account_auto_approve(
     on: bool,
 ) -> Result<(), DbError> {
     set_switch(conn, RELAY_SRN_ACCOUNT_AUTO_APPROVE_KEY, on).await
+}
+
+/// Whether this computer's connections to its relays follow its proxy
+/// settings. On until the person turns it off.
+#[codeg_macros::boxed_async]
+pub async fn get_relay_use_proxy(conn: &DatabaseConnection) -> Result<bool, DbError> {
+    let value = app_metadata_service::get_value(conn, RELAY_USE_PROXY_KEY).await?;
+    Ok(!matches!(
+        value.as_deref().map(str::trim),
+        Some("false" | "0" | "no")
+    ))
+}
+
+#[codeg_macros::boxed_async]
+pub async fn set_relay_use_proxy(conn: &DatabaseConnection, on: bool) -> Result<(), DbError> {
+    set_switch(conn, RELAY_USE_PROXY_KEY, on).await
 }
 
 /// The selected SpaceRing region; none until the person picks one.
@@ -1020,6 +1040,16 @@ mod tests {
             .await
             .unwrap();
         assert!(!get_relay_srn_account_auto_approve(&db.conn).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn relays_follow_the_proxy_settings_until_told_not_to() {
+        let db = fresh_in_memory_db().await;
+        assert!(get_relay_use_proxy(&db.conn).await.unwrap());
+        set_relay_use_proxy(&db.conn, false).await.unwrap();
+        assert!(!get_relay_use_proxy(&db.conn).await.unwrap());
+        set_relay_use_proxy(&db.conn, true).await.unwrap();
+        assert!(get_relay_use_proxy(&db.conn).await.unwrap());
     }
 
     #[tokio::test]

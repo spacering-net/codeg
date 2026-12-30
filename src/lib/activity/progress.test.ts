@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest"
 
+import type { Item, ItemStatus } from "@/lib/agent-contract"
 import {
   MAX_STEP_MARKS,
-  progressFromLiveContent,
+  progressFromItems,
   progressFromReport,
   progressKey,
   tallySteps,
@@ -33,20 +34,35 @@ describe("progressFromReport", () => {
   })
 })
 
-describe("progressFromLiveContent", () => {
-  const call = (status: string, title: string) => ({
+describe("progressFromItems", () => {
+  const call = (
+    id: string,
+    status: ItemStatus,
+    title: string,
+    parent?: string
+  ): Item => ({
+    id,
     type: "tool_call",
-    info: { status, title },
+    status,
+    name: "Bash",
+    canonical: "shell",
+    title,
+    ...(parent ? { parent_id: parent } : {}),
+  })
+  const text = (id: string): Item => ({
+    id,
+    type: "assistant_text",
+    status: "completed",
+    text: "…",
   })
 
   it("tallies a live turn's finished calls in the order they started", () => {
     expect(
-      progressFromLiveContent([
-        { type: "text" },
-        call("completed", "Read a.ts"),
-        call("failed", "pnpm test"),
-        { type: "thinking" },
-        call("in_progress", "Edit a.ts"),
+      progressFromItems([
+        text("t1"),
+        call("a", "completed", "Read a.ts"),
+        call("b", "failed", "pnpm test"),
+        call("c", "in_progress", "Edit a.ts"),
       ])
     ).toEqual({
       steps: 2,
@@ -55,8 +71,18 @@ describe("progressFromLiveContent", () => {
     })
   })
 
+  it("leaves out a sub-agent's calls and retracted ones", () => {
+    expect(
+      progressFromItems([
+        call("a", "completed", "Read a.ts"),
+        call("b", "completed", "child step", "a"),
+        call("c", "retracted", "gone"),
+      ])
+    ).toEqual({ steps: 1, marks: ["ok"], lastStep: "Read a.ts" })
+  })
+
   it("has nothing for a turn that called no tool", () => {
-    expect(progressFromLiveContent([{ type: "text" }])).toBeNull()
+    expect(progressFromItems([text("t1")])).toBeNull()
   })
 })
 

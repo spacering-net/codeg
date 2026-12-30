@@ -28,6 +28,8 @@ enum Family {
     /// `type` + `command`/`args`/`env` | `url`/`headers`, the type inferred
     /// when absent: Claude Code and everything shaped after it.
     Generic,
+    /// The same, with `local` as another word for `stdio`.
+    Copilot,
     /// The same, plus `httpUrl` for streamable HTTP (Gemini CLI, Qoder).
     Gemini,
     /// `type` is `stdio` | `sse` | `streamableHttp`; a url with no type is
@@ -62,6 +64,7 @@ fn family(app: McpAppType) -> Family {
         | McpAppType::ZCode
         | McpAppType::MiniMaxCode
         | McpAppType::Antigravity => Family::Generic,
+        McpAppType::Copilot => Family::Copilot,
         McpAppType::Gemini | McpAppType::Qoder => Family::Gemini,
         McpAppType::Cline => Family::Cline,
         McpAppType::Cursor => Family::Cursor,
@@ -89,6 +92,14 @@ pub fn normalize_type(raw: &str) -> Option<McpTransport> {
             (collapsed == "streamablehttp").then_some(McpTransport::Http)
         }
     }
+}
+
+/// The transport `app` means by `raw` in `type`.
+fn named_transport(app: McpAppType, raw: &str) -> Option<McpTransport> {
+    if family(app) == Family::Copilot && raw == "local" {
+        return Some(McpTransport::Stdio);
+    }
+    normalize_type(raw)
 }
 
 fn non_blank<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -211,11 +222,11 @@ fn classify(
     problems: &mut Vec<McpIssue>,
 ) -> Result<McpTransport, McpIssue> {
     let by_type_then_shape = |obj: &Map<String, Value>| match declared_type(obj, "type") {
-        Some(raw) => normalize_type(&raw).ok_or_else(|| unsupported_type(&raw)),
+        Some(raw) => named_transport(app, &raw).ok_or_else(|| unsupported_type(&raw)),
         None => infer_from_shape(obj),
     };
     match family(app) {
-        Family::Generic | Family::Kiro => by_type_then_shape(obj),
+        Family::Generic | Family::Copilot | Family::Kiro => by_type_then_shape(obj),
         Family::Gemini => {
             // `httpUrl` is looked at first, whatever else the entry says.
             if non_blank(obj, "httpUrl").is_some() {
@@ -261,8 +272,9 @@ fn classify(
                     _ => McpTransport::Http,
                 })
             } else {
-                // Cursor refuses an entry that fits neither shape — and with
-                // it the whole file. Still say what the entry is trying to be.
+                // Cursor refuses an entry that fits neither shape (before
+                // 2026.12.23-045d656, the whole file with it). Still say what
+                // the entry is trying to be.
                 let shape = infer_from_shape(obj)?;
                 problems.push(McpIssue::new(codes::REJECTED_BY_AGENT));
                 Ok(shape)
@@ -349,7 +361,7 @@ fn classify(
 /// transport: everything else on the entry is the agent's own.
 fn definition_keys(app: McpAppType) -> &'static [&'static str] {
     match family(app) {
-        Family::Generic | Family::Cursor | Family::Kiro | Family::Grok => {
+        Family::Generic | Family::Copilot | Family::Cursor | Family::Kiro | Family::Grok => {
             &["type", "command", "args", "env", "url", "headers"]
         }
         Family::Gemini => &[
@@ -577,7 +589,11 @@ pub fn fresh_fields(app: McpAppType, definition: &McpDefinition) -> Vec<(String,
 
     // The discriminator, where the agent has one for this transport.
     match family {
-        Family::Generic | Family::Gemini | Family::Cline | Family::OpenCode => push("type", word()),
+        Family::Generic
+        | Family::Copilot
+        | Family::Gemini
+        | Family::Cline
+        | Family::OpenCode => push("type", word()),
         Family::Kimi if transport.is_remote() => push("transport", word()),
         Family::CommandCode => push("transport", word()),
         Family::Cursor | Family::Grok if transport == McpTransport::Sse => push("type", word()),
@@ -743,12 +759,12 @@ pub fn patch_for(
     // 1. The discriminator.
     let word = type_word(app, transport);
     match family {
-        Family::Generic | Family::Gemini => {
+        Family::Generic | Family::Copilot | Family::Gemini => {
             if !keeps_http_url {
                 let says_so = existing
                     .get("type")
                     .and_then(Value::as_str)
-                    .and_then(normalize_type)
+                    .and_then(|raw| named_transport(app, raw))
                     == Some(transport);
                 // With no `type` the agent infers one, which holds for as
                 // long as the transport does not change; SSE always has to be
@@ -1064,6 +1080,34 @@ mod tests {
     }
 
     #[test]
+    fn copilots_local_server_is_a_stdio_one_and_stays_written_that_way() {
+        let entry = json!({
+            "type": "local",
+            "command": "npx",
+            "args": ["server"],
+            "tools": ["*"]
+        });
+        let back = read(McpAppType::Copilot, entry.clone());
+        assert_eq!(back.definition, Some(stdio("npx", &["server"], &[])));
+        assert_eq!(Value::Object(back.extra.clone()), json!({"tools": ["*"]}));
+        assert!(back.problems.is_empty(), "{:?}", back.problems);
+
+        let existing = entry.as_object().expect("an object");
+        let patch = patch_for(
+            McpAppType::Copilot,
+            existing,
+            back.definition.as_ref(),
+            &stdio("npx", &["other"], &[]),
+        );
+        assert_eq!(
+            patch.ops,
+            vec![FieldOp::Set("args".to_string(), json!(["other"]))]
+        );
+        // No other agent takes the word.
+        assert_eq!(read(McpAppType::ClaudeCode, entry).definition, None);
+    }
+
+    #[test]
     fn each_agent_gets_its_own_spelling() {
         let remote = http("https://example.test/mcp", &[("X-Key", "v")]);
         let fields = |app, definition: &McpDefinition| -> Value {
@@ -1140,7 +1184,8 @@ mod tests {
         assert_eq!(codes_of(&refused), [codes::REJECTED_BY_AGENT]);
 
         // Cursor: from 2026.12.04-3564be9 a bad `executionTarget` fails both
-        // branches, and with them the whole file.
+        // branches, and from 2026.12.23-045d656 a `type` it does not know is
+        // ignored on an entry with only a url.
         let cursor = read(
             McpAppType::Cursor,
             json!({"command": "x", "executionTarget": "desktop"}),
@@ -1152,6 +1197,12 @@ mod tests {
             json!({"command": "x", "executionTarget": "cloud"}),
         );
         assert_eq!(codes_of(&cursor_bad), [codes::REJECTED_BY_AGENT]);
+        let cursor_type = read(
+            McpAppType::Cursor,
+            json!({"type": "streamable-http", "url": "https://x.test"}),
+        );
+        assert_eq!(cursor_type.definition, Some(http("https://x.test", &[])));
+        assert!(codes_of(&cursor_type).is_empty());
 
         // Gemini: `httpUrl` is streamable HTTP and wins.
         let gemini = read(

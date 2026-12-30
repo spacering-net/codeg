@@ -40,6 +40,22 @@ const BACKGROUND: ReadonlySet<string> = new Set([
   "work_task_list",
 ])
 
+/** Asked as a conversation opens, or as the window comes back, for what is
+ *  beside it: never held, but sent after what the conversation is made of. */
+const BESIDE: ReadonlySet<string> = new Set([
+  "check_app_update",
+  "conversation_reply_stats",
+  "experts_list",
+  "extensions_timeline_items",
+  "get_feedback_settings",
+  "harness_installed",
+  "science_list",
+  "skills_inventory",
+  "usage_limits_snapshot",
+  "voice_get_settings",
+  "voice_get_status",
+])
+
 /** The background waits no longer than this, whatever becomes of the list. */
 const LANE_MAX_MS = 3_000
 
@@ -74,6 +90,12 @@ export function openStartUpLane(): void {
 /** What `command` has to wait for, or null when it can go. */
 export function startUpHold(command: string): Promise<void> | null {
   return lane && BACKGROUND.has(command) ? lane.over : null
+}
+
+/** Nothing on screen waits for it: among the calls waiting for one of the six
+ *  connections, the others go first. */
+export function isBackgroundCall(command: string): boolean {
+  return BACKGROUND.has(command) || BESIDE.has(command)
 }
 
 /** `command` was answered (or failed): the lane is over with the last of

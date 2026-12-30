@@ -1,0 +1,12 @@
+id: 65fcdeae-a639-4874-bd02-3ff6d9f178e1
+cwd: /NDLIVE/ws/background-detached
+git_root: /NDLIVE/ws/background-detached
+branch: master
+client_name: probe
+last_client_name: probe
+name: 'TOOL bash {"command": "sleep 7; echo woke", "description": "wait", "mode": "async", "detach": true}'
+user_named: false
+summary_count: 0
+fork_count: 0
+created_at: 2026-12-28T05:06:52.596Z
+updated_at: 2026-12-28T05:06:52.640Z

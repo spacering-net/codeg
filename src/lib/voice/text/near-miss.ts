@@ -1,6 +1,5 @@
-// Ported from orca's `dictation-near-miss.ts` (MIT, Copyright (c) 2026
-// Lovecast Inc.): finds the English words that are a misheard term
-// ("Superbase" for "Supabase").
+// Finds the English words that are a misheard term ("Superbase" for
+// "Supabase"). Adapted code: see src-tauri/apps/codeg-speech/NOTICE.md.
 
 import { createWordFilterLookup } from "./word-filter"
 

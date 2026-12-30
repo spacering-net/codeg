@@ -1,10 +1,8 @@
 /**
- * Which conversation tabs hold messages queued to send, or one being sent —
- * kept outside React
- * because the queue itself is only the tab view's component state
- * (`useMessageQueue`), and a host that closes tabs on its own (the phone's
- * "keep the last few open") must not close one with work still waiting in
- * it: the queue would go with the view.
+ * Which conversation tabs hold messages queued to send, or one being sent. A
+ * host that closes tabs on its own (the phone's "keep the last few open") must
+ * not close one with work still waiting in it: the queue goes out only from
+ * its tab, and closing that sets the messages aside as "Not sent".
  */
 
 const queued = new Map<string, number>()

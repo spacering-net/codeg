@@ -42,6 +42,7 @@ import {
   personalAgentCheckMessage,
   personalAgentChecks,
 } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 import { messageFingerprint } from "@/lib/message-check"
 import { useDocumentVisible } from "@/lib/document-visibility"
 import { followPersonalAgentLink } from "@/lib/personal-agent-notify"
@@ -275,11 +276,7 @@ function ChecksOf({
           }
         })
         .catch((e) =>
-          toast.error(
-            t("startFailed", {
-              message: e instanceof Error ? e.message : String(e),
-            })
-          )
+          toast.error(t("startFailed", { message: toErrorMessage(e) }))
         )
         .finally(() => setAsking(false))
     },

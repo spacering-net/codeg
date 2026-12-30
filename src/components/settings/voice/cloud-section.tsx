@@ -19,7 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { listModelProviders } from "@/lib/api"
+import { listModelProviders } from "@/lib/api/model-providers"
 import { toErrorMessage } from "@/lib/app-error"
 import { endpointUrl } from "@/lib/provider-binding"
 import type { ModelProviderInfo } from "@/lib/types"

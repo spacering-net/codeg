@@ -5,7 +5,7 @@ import { HERMES_PROVIDERS } from "./types"
 
 /**
  * The Hermes provider table is mirrored in two languages: the Rust source of
- * truth (`src-tauri/src/commands/acp.rs`, derived from Hermes' own auth.py
+ * truth (`commands/acp/config_paths_hermes.rs`, derived from Hermes' own auth.py
  * PROVIDER_REGISTRY) and this TS table the settings UI binds to. They must stay
  * in lockstep — a drift would let the panel offer a provider the backend rejects,
  * or map a key to the wrong `.env` variable. This test parses the Rust table and
@@ -16,7 +16,7 @@ describe("HERMES_PROVIDERS Rust↔TS parity", () => {
     // vitest runs from the project root.
     const rustPath = join(
       process.cwd(),
-      "src-tauri/crates/codeg-acp/src/commands/acp.rs"
+      "src-tauri/crates/codeg-acp/src/commands/acp/config_paths_hermes.rs"
     )
     const rust = readFileSync(rustPath, "utf8")
     const start = rust.indexOf("const HERMES_PROVIDERS: &[HermesProvider] = &[")

@@ -6,6 +6,8 @@ import {
   columnForTask,
   filterTasksForList,
   groupTasksByColumn,
+  SECTION_COLUMN_IDS,
+  sectionTasks,
   STATUSES_BY_COLUMN,
   type BoardColumnId,
 } from "./board-columns"
@@ -265,5 +267,29 @@ describe("handle later (以后处理)", () => {
     expect(
       filterTasksForList(tasks, "done", false, false).map((t) => t.id)
     ).toEqual([2, 3])
+  })
+})
+
+describe("sectionTasks", () => {
+  it("has every column a section", () => {
+    expect([...SECTION_COLUMN_IDS].sort()).toEqual([...BOARD_COLUMN_IDS].sort())
+  })
+
+  it("puts what waits on the user first, and leaves the empty ones out", () => {
+    const tasks = [
+      task(1, "done"),
+      task(2, "todo"),
+      task(3, "failed"),
+      task(4, "queued"),
+      // Put aside: under Done, as on the board.
+      task(5, "review", { deferred_at: "2026-08-01T00:00:00Z" }),
+    ]
+    expect(
+      sectionTasks(tasks).map((s) => [s.column, ...s.tasks.map((t) => t.id)])
+    ).toEqual([
+      ["attention", 3],
+      ["todo", 2, 4],
+      ["done", 1, 5],
+    ])
   })
 })

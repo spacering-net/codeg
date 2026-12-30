@@ -10,7 +10,7 @@ import {
   screen,
 } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { createElement } from "react"
+import { createElement, type ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/lib/transport", async () =>
@@ -18,6 +18,8 @@ vi.mock("@/lib/transport", async () =>
 )
 
 import { AppearanceProvider } from "@/components/appearance-provider"
+import { ThemeDecorBoundary } from "@/components/theme-decor-boundary"
+import { ThemeScene } from "@/components/theme-scene"
 import {
   AUTOMATION_TEMPLATES,
   extensionAutomationTemplates,
@@ -25,7 +27,12 @@ import {
   type AutomationTemplate,
 } from "@/components/automations/automation-templates"
 import { TemplateGallery } from "@/components/automations/template-gallery"
-import { useAppearance } from "@/hooks/use-appearance"
+import {
+  useAppearance,
+  useThemeDecorFailed,
+  useThemeDecorSettings,
+  useThemeScene,
+} from "@/hooks/use-appearance"
 import fragment from "@/i18n/extensions/U6.json"
 import enMessages from "@/i18n/messages/en.json"
 import {
@@ -34,8 +41,12 @@ import {
   STORAGE_KEY_EXTENSION_THEME,
   STORAGE_KEY_EXTENSION_THEME_CACHE,
   STORAGE_KEY_TERMINAL_COLORS,
+  STORAGE_KEY_THEME_MOTION,
+  STORAGE_KEY_THEME_SCENE,
+  STORAGE_KEY_WORKSPACE_BG_ENABLED,
 } from "@/lib/appearance-script"
 import { getTerminalTheme } from "@/lib/terminal/theme"
+import { THEME_DECOR_ELEMENT_ID, type ThemeDecor } from "@/lib/theme-decor"
 import { THEME_COLORS } from "@/lib/theme-presets"
 import type { QuickMessage } from "@/lib/types"
 import {
@@ -49,6 +60,7 @@ import {
   isExtensionQuickMessage,
   isExtensionThemeValue,
   lookupExtensionTheme,
+  readExtensionThemeLookup,
   mergeTokenOverrides,
   notifyExtensionThemeApplied,
   offeredQuickMessages,
@@ -92,6 +104,27 @@ const sample = JSON.parse(
 }
 
 const THEME_KEY = "ext:acme.dusk:dusk"
+const DECOR: Omit<ThemeDecor, "art"> = {
+  light: {
+    scene: {
+      layers: [
+        {
+          paint: [
+            {
+              type: "linear",
+              angle: 180,
+              stops: [
+                { color: "#ffffff", at: 0 },
+                { color: "#ddeeff", at: 100 },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    parts: { menu: { shadow: [{ color: "#88aaff", blur: 12 }] } },
+  },
+}
 const PNG = "data:image/png;base64,iVBORw0KGgo="
 
 function dusk(
@@ -229,6 +262,224 @@ describe("declarative contributions", () => {
     const [both] = offeredThemes(useExtensionsStore.getState(), "en")
     expect(both.swatch.light).toBeNull()
     expect(both.styles).toEqual({ light: true, dark: true })
+
+    // A theme of nothing but a decor styles the modes the decor has.
+    showExtensions(
+      dusk({
+        themes: [{ id: theme.id, title: theme.title, decor: DECOR }],
+      })
+    )
+    const [decorOnly] = offeredThemes(useExtensionsStore.getState(), "en")
+    expect(decorOnly.styles).toEqual({ light: true, dark: false })
+  })
+
+  it("puts a theme's decor on the page and takes all of it off again", () => {
+    const root = document.documentElement
+    const sheet = () => document.getElementById(THEME_DECOR_ELEMENT_ID)
+    const [theme] = sample.contributes.themes!
+    showExtensions(dusk({ themes: [{ ...theme, decor: DECOR }] }))
+    render(
+      createElement(
+        AppearanceProvider,
+        null,
+        createElement(Probe),
+        createElement(ThemeScene)
+      )
+    )
+    expect(sheet()).toBeNull()
+    expect(document.querySelector(".theme-scene")).toBeNull()
+
+    fireEvent.click(screen.getByRole("button"))
+    expect(sheet()?.textContent).toContain("dropdown-menu-content")
+    expect(document.querySelectorAll("[data-theme-scene-layer]")).toHaveLength(
+      1
+    )
+    expect(root.hasAttribute("data-theme-scene")).toBe(true)
+    expect(root.getAttribute("data-workspace-bg")).toBe("on")
+    // Kept for the next launch, before the extensions are read.
+    expect(readExtensionThemeCache("local")?.decor).toEqual(DECOR)
+
+    // Its extension switched off or removed.
+    act(() => {
+      useExtensionsStore.setState({ extensions: new Map() })
+    })
+    expect(sheet()).toBeNull()
+    expect(document.querySelector(".theme-scene")).toBeNull()
+    expect(root.hasAttribute("data-theme-decor")).toBe(false)
+    expect(root.hasAttribute("data-theme-scene")).toBe(false)
+    expect(root.hasAttribute("data-fixed-bg")).toBe(false)
+    expect(root.getAttribute("data-workspace-bg")).toBe("off")
+  })
+
+  it("shows a theme without its scene, or without motion, on request", () => {
+    const root = document.documentElement
+    const [theme] = sample.contributes.themes!
+    showExtensions(dusk({ themes: [{ ...theme, decor: DECOR }] }))
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        AppearanceProvider,
+        null,
+        createElement(Probe),
+        createElement(ThemeScene),
+        children
+      )
+    const first = renderHook(useThemeDecorSettings, { wrapper })
+    expect(first.result.current.themeHasScene).toBe(false)
+    fireEvent.click(screen.getByRole("button"))
+    expect(first.result.current).toMatchObject({
+      themeHasScene: true,
+      themeSceneEnabled: true,
+      themeMotion: true,
+    })
+
+    act(() => first.result.current.setThemeMotion(false))
+    expect(root.getAttribute("data-theme-motion")).toBe("off")
+    expect(document.querySelector(".theme-scene")).not.toBeNull()
+
+    act(() => first.result.current.setThemeSceneEnabled(false))
+    expect(document.querySelector(".theme-scene")).toBeNull()
+    expect(root.hasAttribute("data-theme-scene")).toBe(false)
+    expect(root.getAttribute("data-workspace-bg")).toBe("off")
+    // The looks of the components stay, and the switch is still offered.
+    expect(document.getElementById(THEME_DECOR_ELEMENT_ID)).not.toBeNull()
+    expect(first.result.current.themeHasScene).toBe(true)
+
+    // Kept for the next launch, and followed when another window changes it.
+    first.unmount()
+    const { result } = renderHook(useThemeDecorSettings, { wrapper })
+    expect(result.current.themeSceneEnabled).toBe(false)
+    act(() => {
+      localStorage.setItem(STORAGE_KEY_THEME_SCENE, "1")
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: STORAGE_KEY_THEME_SCENE })
+      )
+      localStorage.removeItem(STORAGE_KEY_THEME_MOTION)
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: STORAGE_KEY_THEME_MOTION })
+      )
+    })
+    expect(document.querySelector(".theme-scene")).not.toBeNull()
+    expect(root.hasAttribute("data-theme-motion")).toBe(false)
+  })
+
+  it.each([
+    ["while it is rendered", { during: "render" }],
+    ["in a frame", { during: "frame" }],
+  ])("keeps a theme's colors when its decor fails %s", (_, { during }) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    const wrong = new Error("no such color")
+    let broken = true
+    function Painted() {
+      const failed = useThemeDecorFailed()
+      const { themeScene } = useThemeScene()
+      if (themeScene && broken && during === "render") throw wrong
+      return createElement("i", {
+        id: "painted",
+        onClick: () => failed(wrong),
+      })
+    }
+    const [theme] = sample.contributes.themes!
+    showExtensions(dusk({ themes: [{ ...theme, decor: DECOR }] }))
+    render(
+      createElement(
+        AppearanceProvider,
+        null,
+        createElement(Probe),
+        createElement(ThemeScene),
+        createElement(ThemeDecorBoundary, null, createElement(Painted))
+      )
+    )
+    const sheet = () => document.getElementById(THEME_DECOR_ELEMENT_ID)
+    fireEvent.click(screen.getByRole("button"))
+    if (during === "frame") {
+      expect(sheet()).not.toBeNull()
+      fireEvent.click(document.getElementById("painted")!)
+    }
+    expect(cssVar("background")).toBe("#fafafa")
+    expect(sheet()).toBeNull()
+    expect(document.querySelector(".theme-scene")).toBeNull()
+    expect(logged).toHaveBeenCalledWith(
+      expect.stringContaining("[Theme]"),
+      wrong
+    )
+
+    // Another decor is not to blame for it.
+    broken = false
+    act(() =>
+      showExtensions(
+        dusk({ themes: [{ ...theme, decor: { ...DECOR, dark: {} } }] })
+      )
+    )
+    expect(sheet()).not.toBeNull()
+    expect(document.getElementById("painted")).not.toBeNull()
+  })
+
+  it("leaves the user's own background image in place of a theme's scene", () => {
+    localStorage.setItem(STORAGE_KEY_WORKSPACE_BG_ENABLED, "1")
+    const [theme] = sample.contributes.themes!
+    showExtensions(dusk({ themes: [{ ...theme, decor: DECOR }] }))
+    render(
+      createElement(
+        AppearanceProvider,
+        null,
+        createElement(Probe),
+        createElement(ThemeScene)
+      )
+    )
+    fireEvent.click(screen.getByRole("button"))
+    expect(document.getElementById(THEME_DECOR_ELEMENT_ID)).not.toBeNull()
+    expect(document.querySelector(".theme-scene")).toBeNull()
+    expect(document.documentElement.hasAttribute("data-theme-scene")).toBe(
+      false
+    )
+  })
+
+  it("puts a theme's drawings in from the files its decor names", () => {
+    const [theme] = sample.contributes.themes!
+    const decor = {
+      art: { snow: "drawings/snow.json" },
+      light: {
+        parts: {
+          menu: {
+            paint: [{ type: "art", art: "snow", at: [0, 0], size: [8, 8] }],
+          },
+        },
+      },
+    } as NonNullable<typeof theme.decor>
+    const snow = { box: [8, 8], shapes: [{ d: "M0 0L8 8" }] }
+    const applied = (drawings?: ExtensionContributions["drawings"]) => {
+      showExtensions(dusk({ themes: [{ ...theme, decor }], drawings }))
+      const lookup = lookupExtensionTheme(
+        useExtensionsStore.getState(),
+        THEME_KEY,
+        false
+      )
+      const resolution = readExtensionThemeLookup(lookup)
+      return resolution.settled ? resolution.entry : null
+    }
+    expect(applied({ "drawings/snow.json": snow })?.decor).toEqual({
+      ...decor,
+      art: { snow },
+    })
+    // One the backend could not read: the colors are left.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const without = applied()
+    expect(without).not.toBeNull()
+    expect(without?.decor).toBeUndefined()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it("skips a decor outside the rules and keeps the theme's colors", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const [theme] = sample.contributes.themes!
+    const decor = { light: { parts: { menu: { paint: "x" } } } } as never
+    showExtensions(dusk({ themes: [{ ...theme, decor }] }))
+    renderAppearance()
+    fireEvent.click(screen.getByRole("button"))
+    expect(cssVar("background")).toBe("#fafafa")
+    expect(document.getElementById(THEME_DECOR_ELEMENT_ID)).toBeNull()
+    warn.mockRestore()
   })
 
   it("names the shown extension theme as the current one, while it is offered", () => {

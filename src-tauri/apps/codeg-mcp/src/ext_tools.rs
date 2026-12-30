@@ -182,6 +182,7 @@ mod tests {
             features: CompanionFeatures::parse(Some(features)),
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
+            agent_instances: Vec::new(),
             assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         }

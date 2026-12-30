@@ -49,7 +49,7 @@ import { useDisclosure } from "../disclosure-store"
 import { ProgressLine } from "../progress-line"
 import { RailDot, RailIcon } from "../rail-icon"
 import { useStatusText } from "../step-visuals"
-import { useChildProgress } from "../use-child-progress"
+import { useChildProgress, useChildWords } from "../use-child-progress"
 import {
   formatClock,
   LIVE_CLOCK_AFTER_MS,
@@ -76,10 +76,11 @@ function useLatestTaskRow(
  * One delegation, start to finish: `Codex  #14be49e7  Update the stale
  * snapshot…  done · 1m 34s` — the task it was handed on the title line — and,
  * once it reports back, the first line of its result beside "Open
- * conversation ↗" (usable while it still runs; until it has something to
- * show, a skeleton holds that line). The panel holds the whole task, when the
- * title line cuts it short. The agent's `get_delegation_status` checks are
- * rows of their own (`DelegationPollsRow`); the newest says how it ended.
+ * conversation ↗" (usable while it still runs, beside what it is doing now;
+ * a skeleton holds that line only while it starts). The panel holds the whole
+ * task, when the title line cuts it short. The agent's
+ * `get_delegation_status` checks are rows of their own
+ * (`DelegationPollsRow`); the newest says how it ended.
  */
 export const DelegationRow = memo(function DelegationRow({
   step,
@@ -208,6 +209,11 @@ function DelegationStepRow({
     working ? model.childConnectionId : null
   )
   const progress = liveProgress ?? latest?.report.progress ?? null
+  // Until it calls a tool there are no steps to show: what it says is, or
+  // that it is thinking.
+  const words = useChildWords(
+    working && !progress ? model.childConnectionId : null
+  )
   const [open, setOpen] = useDisclosure(step.key, { defaultOpen: false })
   // The task on the title line, as one line; the panel repeats it only when
   // that line cuts it short (and holds it while open, whatever the width).
@@ -221,7 +227,8 @@ function DelegationStepRow({
       ? previewLine(latest?.report.text, RESULT_PREVIEW_CHARS)
       : null
   // While it works, what it is doing now stands where the result will be.
-  const current = working && status !== "awaiting" ? progress?.lastStep : null
+  const doing = progress?.lastStep ?? (words === "" ? t("row.thinking") : words)
+  const current = working && status !== "awaiting" ? doing : null
   const summary = result ?? current ?? null
   const openSession =
     model.childConversationId != null
@@ -268,6 +275,7 @@ function DelegationStepRow({
           <DelegationStatusWord
             status={model.status}
             errorCode={model.errorCode}
+            pausedUntil={model.pausedUntil}
             durationMs={latest?.report.durationMs ?? null}
             clock={
               elapsed !== null && elapsed >= LIVE_CLOCK_AFTER_MS
@@ -359,7 +367,6 @@ function DelegationStepRow({
           childConversationId={model.childConversationId}
           childConnectionId={model.childConnectionId}
           identity={model.identity}
-          kickoffTask={model.task}
         />
       ) : null}
     </>

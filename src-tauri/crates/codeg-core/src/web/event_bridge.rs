@@ -4,6 +4,7 @@ use serde::{ser::SerializeStruct, Serialize, Serializer};
 use tokio::sync::broadcast;
 
 use crate::acp::internal_bus::{EventBusMetrics, InternalEventBus};
+use crate::models::agent::AgentType;
 
 /// Broadcast-delivered event.
 ///
@@ -250,6 +251,10 @@ pub const QUESTION_SETTINGS_CHANGED_EVENT: &str = "question-settings://changed";
 /// backend broadcast. Payload: `SessionInfoSettings` (`{ "enabled": bool }`).
 pub const SESSION_INFO_SETTINGS_CHANGED_EVENT: &str = "session-info-settings://changed";
 
+/// How far the search over conversations has read them, and whether it is on;
+/// at most once a second. Payload: `ConversationSearchStatus`.
+pub const CONVERSATION_SEARCH_STATUS_EVENT: &str = "conversation-search://status";
+
 /// Global side-channel announcing a browser-tools enable/disable
 /// (`browser_list_tabs` / `browser_snapshot`). Same cross-window rationale as
 /// [`SESSION_INFO_SETTINGS_CHANGED_EVENT`]. Payload: `BrowserToolsSettings`
@@ -331,16 +336,17 @@ pub enum ConversationChange {
 
 /// Global side-channel for cross-client folder list sync. Mirrors
 /// [`CONVERSATION_CHANGED_EVENT`]: a single [`emit_event`] reaches the Tauri
-/// webview and every WebSocket client. A folder created headlessly (e.g. the
-/// automation engine minting a per-run worktree) is otherwise invisible to every
-/// client until the next full `fetchFolders` — so without this broadcast a
-/// conversation produced in that worktree can't be placed in the sidebar
-/// (grouping renders rows only under known/open folders).
+/// webview and every WebSocket client. A folder opened on another client (e.g.
+/// mobile/web opening a folder or creating a chat-mode conversation) or created
+/// headlessly (e.g. the automation engine minting a per-run worktree) is
+/// otherwise invisible to peer clients until the next full `fetchFolders` — so
+/// without this broadcast conversations in that folder can't be placed in the
+/// sidebar or resolve their working directory.
 ///
 /// Distinct from [`"folder://open-in-workspace"`] (the project launcher's
 /// hand-off, whose listener also opens + focuses a new conversation tab): this
 /// channel ONLY upserts the folder into the workspace list, so a background
-/// emitter never steals the user's focus.
+/// emitter or peer client never steals the user's focus.
 pub const FOLDER_CHANGED_EVENT: &str = "folder://changed";
 
 /// Payload for [`FOLDER_CHANGED_EVENT`]. The full [`FolderDetail`] rides on the
@@ -571,6 +577,29 @@ pub enum WorkTaskChange {
 /// broadcast — clients not showing the dashboard simply ignore it.
 pub const TOKEN_USAGE_SYNC_PROGRESS_EVENT: &str = "token-usage-sync://progress";
 
+/// Emitted after what a kind of agent can run on changed: its sources, how they
+/// are picked, what its own settings hold, or which of them a folder allows;
+/// payload [`SourcesChanged`]. The frontend's name of it is in
+/// `src/lib/api/sources.ts`.
+pub const SOURCES_CHANGED_EVENT: &str = "sources-changed";
+
+/// Payload for [`SOURCES_CHANGED_EVENT`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourcesChanged {
+    /// The kind, its `AgentType` wire form.
+    pub kind: String,
+}
+
+pub fn emit_sources_changed(emitter: &EventEmitter, kind: AgentType) {
+    emit_event(
+        emitter,
+        SOURCES_CHANGED_EVENT,
+        SourcesChanged {
+            kind: kind.as_wire().into_owned(),
+        },
+    );
+}
+
 /// Unified event emission: serializes the payload exactly once and dispatches
 /// the shared `Arc<Value>` to both the Tauri webview and the web broadcaster.
 pub fn emit_event(emitter: &EventEmitter, event: &str, payload: impl Serialize) {
@@ -678,6 +707,7 @@ mod tests {
                     path: "/home/me/repo".to_string(),
                     git_branch: Some("main".to_string()),
                     default_agent_type: None,
+                    source_limits: Default::default(),
                     last_opened_at: chrono::Utc::now(),
                     sort_order: 0,
                     color: "inherit".to_string(),
@@ -792,6 +822,7 @@ mod tests {
                 color: "teal".to_string(),
             },
             agent_type: AgentType::Codex,
+            agent_instance: None,
             agent_options: selection(None, &[]),
             label_snapshot: AssistantLabelSnapshot::default(),
             instructions: String::new(),

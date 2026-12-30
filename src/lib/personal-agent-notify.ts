@@ -19,7 +19,9 @@
  *
  * Following the news — a toast's [Open], a click on a browser notification
  * — is a window event the workspace takes (`listenPersonalAgentFollow`): it
- * opens the assistant on its card, or the conversation.
+ * opens the assistant on its card, or the conversation. Where only the
+ * service worker can post (Chrome on Android), the worker takes the click
+ * and sends the link back to the window it focuses.
  */
 
 import { toast } from "sonner"
@@ -28,6 +30,8 @@ import { getDesktopNotificationPrefs } from "@/lib/desktop-notification-prefs"
 import {
   deliverSystemNotification,
   getNotificationPermission,
+  postThroughServiceWorker,
+  type NotificationClickData,
 } from "@/lib/notification"
 import { isMobileUiPath } from "@/lib/mobile-ui-path"
 import { avatarPngDataUrl } from "@/lib/personal-agent-avatar-png"
@@ -39,6 +43,8 @@ import { requestWindowAttention } from "@/lib/window-attention"
 export const PERSONAL_AGENT_FOLLOW_EVENT = "codeg:personal-agent-follow"
 /** The desktop's event an assistant picked in the menu bar raises. */
 export const TRAY_FOLLOW_EVENT = "workspace://follow-personal-agent"
+/** The service worker's message with the link of a clicked notification. */
+const WORKER_FOLLOW_MESSAGE = "codeg:personal-agent-follow"
 
 const CLAIM_PREFIX = "codeg:pa-notify:"
 /** A claim is read back this long after it is written: the last writer of
@@ -63,6 +69,20 @@ export function followPersonalAgentLink(link: PersonalAgentNotifyLink): void {
   )
 }
 
+/** What the service worker does with a click on a notification with `link`. */
+function clickDataOf(link: PersonalAgentNotifyLink): NotificationClickData {
+  let url = "/"
+  // An assistant has no address the workspace and the phone UI share: with no
+  // window left, its notification opens the app.
+  if (link.kind === "conversation") {
+    const params = new URLSearchParams()
+    if (link.folder_id != null) params.set("folderId", String(link.folder_id))
+    params.set("conversationId", String(link.conversation_id))
+    url = `/?${params}`
+  }
+  return { message: { type: WORKER_FOLLOW_MESSAGE, link }, url }
+}
+
 /** Take the links followed in this window. */
 export function listenPersonalAgentFollow(
   onLink: (link: PersonalAgentNotifyLink) => void
@@ -72,6 +92,14 @@ export function listenPersonalAgentFollow(
     if (link && typeof link === "object") onLink(link)
   }
   window.addEventListener(PERSONAL_AGENT_FOLLOW_EVENT, handler)
+  // A click the service worker took (`clickDataOf`).
+  const worker = isDesktop() ? undefined : navigator.serviceWorker
+  const onWorkerMessage = (e: MessageEvent) => {
+    if (e.data?.type === WORKER_FOLLOW_MESSAGE && e.data.link) {
+      onLink(e.data.link as PersonalAgentNotifyLink)
+    }
+  }
+  worker?.addEventListener("message", onWorkerMessage)
   // The desktop's menu bar opens an assistant the same way (10.10).
   let cancelled = false
   let off: (() => void) | null = null
@@ -92,6 +120,7 @@ export function listenPersonalAgentFollow(
     cancelled = true
     off?.()
     window.removeEventListener(PERSONAL_AGENT_FOLLOW_EVENT, handler)
+    worker?.removeEventListener("message", onWorkerMessage)
   }
 }
 
@@ -184,9 +213,17 @@ async function postHere(n: PersonalAgentNotify): Promise<boolean> {
   if (typeof Ctor !== "function") return false
   if (!(await claimNotification(n.id))) return false
   const icon = (await avatarPngDataUrl(n.avatar).catch(() => null)) ?? undefined
+  const link = n.link
+  const options: NotificationOptions = { body, tag: n.id, icon }
   try {
-    const note = new Ctor(n.title, { body, tag: n.id, icon })
-    const link = n.link
+    let note: Notification
+    try {
+      note = new Ctor(n.title, options)
+    } catch (error) {
+      const data = link ? clickDataOf(link) : undefined
+      await postThroughServiceWorker(n.title, { ...options, data }, error)
+      return true
+    }
     note.onclick = () => {
       try {
         window.focus()

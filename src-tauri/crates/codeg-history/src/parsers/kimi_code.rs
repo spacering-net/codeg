@@ -2,13 +2,19 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::{Failure, FailureClass, Item, ItemBody, StopReason, UserMessageSource};
 use serde_json::Value;
 
 use crate::acp::js_text::is_js_whitespace;
 use crate::acp::types::PromptInputBlock;
+use crate::history_events::{
+    events_from_messages, AgentEvent, BlockCtx, ConvertHooks, ItemId, ItemIdScheme, NativeIds,
+    TurnCtx, TurnId,
+};
 use crate::models::{
     AgentExecutionStats, AgentToolCall, AgentType, ContentBlock, ConversationDetail,
     ConversationSummary, MessageRole, MessageTurn, TurnRole, TurnUsage, UnifiedMessage,
@@ -86,6 +92,8 @@ fn resolve_kimi_code_home_from(
 /// - `usage.record` — **per-step** token usage (`inputOther` / `output` /
 ///   `inputCacheRead` / `inputCacheCreation`); a turn's total is the sum of its
 ///   steps' records.
+///
+/// What `/undo` took back stays in the log and is left out ([`UndoLog`]).
 ///
 /// `context.append_message` records merely echo the prompt into the model context
 /// (and carry `origin.kind == "injection"` system reminders), so they are skipped
@@ -311,6 +319,119 @@ impl AgentParser for KimiCodeParser {
         let cwd = self.load_work_dir_index().get(conversation_id).cloned();
         Ok(self.build_detail(&session_dir, conversation_id, cwd))
     }
+
+    /// The main wire's messages, read as `get_conversation` reads them, as
+    /// items — plus an opener for each turn Kimi opened itself
+    /// ([`WireParse::event_messages`]). The session is the session
+    /// directory's name, which is the conversation id.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let Some(session_dir) = self.find_session_dir(conversation_id) else {
+            return Err(ParseError::ConversationNotFound(
+                conversation_id.to_string(),
+            ));
+        };
+        let mut parsed = parse_wire(
+            &main_wire_path(&session_dir),
+            Some(&session_dir.join("agents")),
+        );
+        let turn_ends = std::mem::take(&mut parsed.turn_ends);
+        Ok(events_from_messages(
+            AgentType::KimiCode,
+            segment,
+            conversation_id,
+            &parsed.event_messages(),
+            &KimiIds(NativeIds {
+                kind: AgentType::KimiCode,
+            }),
+            &KimiHooks {
+                turn_ends: &turn_ends,
+            },
+        ))
+    }
+}
+
+/// How a steer (`turn.steer`) is keyed: `kc-steer-<line>`.
+const STEER_KEY: &str = "kc-steer-";
+
+/// How the opener of a turn Kimi opened itself is keyed: `kc-turn-<line>`
+/// (only in [`WireParse::event_messages`]).
+const AGENT_TURN_KEY: &str = "kc-turn-";
+
+/// Item and turn ids for Kimi Code's `read_events`.
+///
+/// The parser keys every message by the wire line of the record it came from
+/// (`kc-<kind>-<line>`): `wire.jsonl` is append-only and each record makes at
+/// most one message, so the line is the record's stable reference. Items are
+/// `m:<key>:<block>`, as [`NativeIds`] spells a block's id, and so is a tool
+/// call, rather than [`NativeIds`]' `tool:<toolCallId>`: Kimi's call ids are
+/// the model's numbering (`Bash_0`, `Agent_1`), not a session-wide unique id.
+/// A turn is named by the key of the record that opened it. The opener of a
+/// turn Kimi opened itself makes no item.
+struct KimiIds(NativeIds);
+
+impl ItemIdScheme for KimiIds {
+    fn block_id(&self, cx: &BlockCtx<'_>) -> Option<ItemId> {
+        if cx.message.id.starts_with(AGENT_TURN_KEY) {
+            return None;
+        }
+        match cx.block {
+            ContentBlock::ToolUse { .. } => Some(ItemId::new(format!(
+                "{}:{}:{}:m:{}:{}",
+                cx.segment,
+                AgentType::KimiCode.as_wire(),
+                cx.session,
+                cx.message.id,
+                cx.block_index
+            ))),
+            _ => self.0.block_id(cx),
+        }
+    }
+
+    fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
+        match cx.opener {
+            Some(opener) => TurnId::new(opener.id.clone()),
+            None => self.0.turn_id(cx),
+        }
+    }
+}
+
+/// What the wire tells apart that the shared mapping cannot.
+struct KimiHooks<'a> {
+    /// How each turn that did not end normally ended, by its opener's key
+    /// ([`WireParse::turn_ends`]).
+    turn_ends: &'a HashMap<String, TurnEnd>,
+}
+
+impl ConvertHooks for KimiHooks<'_> {
+    /// The outcome the turn's `turn.ended` recorded; a completed turn ends
+    /// `end_turn`, or `max_tokens` when its last reply was cut off.
+    fn turn_end(
+        &self,
+        cx: &TurnCtx<'_>,
+        _messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        self.turn_ends.get(&cx.opener?.id).cloned()
+    }
+
+    /// A steer is a message the user sent into the running turn.
+    fn refine(&self, cx: &BlockCtx<'_>, mut item: Item) -> Option<Item> {
+        if cx.message.id.starts_with(STEER_KEY) {
+            if let ItemBody::UserMessage { source, .. } = &mut item.body {
+                *source = UserMessageSource::Steer;
+            }
+        }
+        Some(item)
+    }
+
+    /// A background task's `<notification>`, a cron fire, a goal
+    /// continuation, a retry: a turn Kimi opened itself.
+    fn agent_turn(&self, message: &UnifiedMessage) -> bool {
+        message.id.starts_with(AGENT_TURN_KEY)
+    }
 }
 
 /// The accumulated result of scanning one agent's `wire.jsonl`.
@@ -337,6 +458,100 @@ struct WireParse {
     /// times over. The context window's current occupancy is the input side of the
     /// latest step alone (see `kimi_context_window_used_tokens_from_usage`).
     last_step_usage: Option<TurnUsage>,
+    /// The turns Kimi opened itself, which get no user bubble
+    /// ([`prompt_display`]): each one's opener (keyed [`AGENT_TURN_KEY`]) and
+    /// how many of [`Self::messages`] came before it. Only `read_events` reads
+    /// them ([`Self::event_messages`]).
+    agent_turns: Vec<(usize, UnifiedMessage)>,
+    /// How each turn that did not complete ended ([`turn_outcome`]), or that
+    /// ended on a reply cut off at the output token limit, by the
+    /// key of the message that opened it in [`Self::event_messages`]: its
+    /// prompt, the last steer into it (which opens a turn of its own there),
+    /// or its [`AGENT_TURN_KEY`] opener. Only `read_events` reads it.
+    turn_ends: HashMap<String, TurnEnd>,
+}
+
+/// A turn's stop reason and, when it failed, why.
+type TurnEnd = (StopReason, Option<Failure>);
+
+/// How a `turn.ended` record says its turn ended. Kimi Code (2.10.1) writes
+/// `reason` `completed`, `cancelled`, `failed` or `blocked` (a hook refused the
+/// prompt), with the `error` (`{code, message, retryable, …}`) when there is
+/// one. `None`: it completed, or a reason this version doesn't know.
+fn turn_outcome(record: &Value) -> Option<TurnEnd> {
+    let error = record.get("error");
+    match record.get("reason").and_then(Value::as_str)? {
+        "cancelled" => Some((StopReason::Cancelled, None)),
+        "failed" => Some((
+            StopReason::Error,
+            Some(turn_failure(error, FailureClass::Other, "The turn failed.")),
+        )),
+        "blocked" => Some((
+            StopReason::Error,
+            Some(turn_failure(error, FailureClass::Policy, "A hook blocked the prompt.")),
+        )),
+        _ => None,
+    }
+}
+
+/// The failure a `turn.ended` `error` describes: its `message` (else
+/// `fallback`), its `code` as the native code and its `retryable`. A failed
+/// turn's `provider.rate_limit` is [`FailureClass::RateLimited`].
+fn turn_failure(error: Option<&Value>, class: FailureClass, fallback: &str) -> Failure {
+    let field = |key: &str| {
+        error
+            .and_then(|error| error.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let code = field("code");
+    let class = match (class, code) {
+        (FailureClass::Other, Some("provider.rate_limit")) => FailureClass::RateLimited,
+        _ => class,
+    };
+    let message = field("message").unwrap_or(fallback).to_string();
+    Failure {
+        native_code: code.map(String::from),
+        retryable: error
+            .and_then(|error| error.get("retryable"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        ..Failure::new(class, message)
+    }
+}
+
+impl WireParse {
+    /// [`Self::messages`] with the opener of each turn Kimi opened itself put
+    /// back where that turn began, so the turn's reply starts a turn of its
+    /// own (see [`KimiHooks`]) instead of joining the one before it.
+    /// The conversation view never sees an opener, and none makes an item.
+    fn event_messages(self) -> Vec<UnifiedMessage> {
+        let mut messages = Vec::with_capacity(self.messages.len() + self.agent_turns.len());
+        let mut openers = self.agent_turns.into_iter().peekable();
+        for (at, message) in self.messages.into_iter().enumerate() {
+            while let Some((_, opener)) = openers.next_if(|(before, _)| *before <= at) {
+                messages.push(opener);
+            }
+            messages.push(message);
+        }
+        messages.extend(openers.map(|(_, opener)| opener));
+        messages
+    }
+}
+
+/// The opener of a turn Kimi opened itself (the `turn.prompt` at wire line
+/// `line`), holding what Kimi opened it with. It makes no item (see
+/// [`KimiIds`]); it only marks where the turn begins.
+fn agent_turn_opener(record: &Value, line: usize, at: DateTime<Utc>) -> UnifiedMessage {
+    let text: String = record
+        .get("input")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect();
+    text_message(format!("{AGENT_TURN_KEY}{line}"), MessageRole::User, text, at)
 }
 
 fn main_wire_path(session_dir: &Path) -> PathBuf {
@@ -393,9 +608,258 @@ pub fn newest_turn_was_cut_off(
     )
 }
 
+/// A message `/undo` counts.
+struct SentMessage {
+    /// Its line in the log, from 0.
+    line: usize,
+    id: Option<String>,
+}
+
+/// What `/undo` took back, and what it can still take back.
+///
+/// Kimi 2.12.0 leaves the removed lines in place and opens a branch of the log:
+/// `agent.switched` names it and the line of an earlier branch it goes on from
+/// (lines count from 1, and the first branch is `main`), so the conversation is
+/// what the newest branch goes back to. The `context.undo` right after it
+/// (`legacyUndoLine`) is for older versions, which wrote only that: it takes
+/// back the last `count` messages before it.
+struct UndoLog {
+    /// The lines, from 0, the newest branch goes back to.
+    kept: Vec<Range<usize>>,
+    /// Those of them a `context.undo` of its own took back.
+    cut: Vec<Range<usize>>,
+    /// The messages since the context was last emptied, as `/undo` counts them:
+    /// one a hook blocked before it became a turn counts too.
+    sent: Vec<SentMessage>,
+    /// What emptied the context, as the word for why nothing before it can be
+    /// taken back (`RewindOutcome::reason`).
+    emptied_by: Option<&'static str>,
+}
+
+impl UndoLog {
+    /// The undo log of a wire that has one: most have none, and are only
+    /// searched for the two records' names.
+    fn of(wire: &Path) -> Option<Self> {
+        for line in BufReader::new(fs::File::open(wire).ok()?).lines() {
+            let Ok(line) = line else { continue };
+            if line.contains("\"agent.switched\"") || line.contains("\"context.undo\"") {
+                return Self::read(wire);
+            }
+        }
+        None
+    }
+
+    fn read(wire: &Path) -> Option<Self> {
+        struct Branch<'a> {
+            name: &'a str,
+            from: usize,
+            /// The branch it goes on from and how many of its lines it keeps.
+            base: Option<(&'a str, usize)>,
+        }
+        let mut records: Vec<(usize, Value)> = Vec::new();
+        let lines = BufReader::new(fs::File::open(wire).ok()?).lines();
+        for (line, text) in lines.enumerate() {
+            let Some(record) = text
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            else {
+                continue;
+            };
+            if matches!(
+                record_type(&record),
+                "agent.switched"
+                    | "context.undo"
+                    | "context.clear"
+                    | "context.apply_compaction"
+                    | "turn.prompt"
+                    | "turn.steer"
+                    | "turn.ended"
+            ) {
+                records.push((line, record));
+            }
+        }
+
+        let number = |record: &Value, at: &str| {
+            record
+                .pointer(at)
+                .and_then(Value::as_u64)
+                .and_then(|number| usize::try_from(number).ok())
+        };
+        let mut branches = vec![Branch {
+            name: "main",
+            from: 0,
+            base: None,
+        }];
+        let mut switched_too: HashSet<usize> = HashSet::new();
+        for (line, record) in &records {
+            if record_type(record) != "agent.switched" {
+                continue;
+            }
+            let name = record.get("branch").and_then(Value::as_str);
+            let base = record.pointer("/base/branch").and_then(Value::as_str);
+            let (Some(name), Some(base), Some(last)) = (name, base, number(record, "/base/line"))
+            else {
+                continue;
+            };
+            branches.push(Branch {
+                name,
+                from: line + 1,
+                base: Some((base, last)),
+            });
+            switched_too.extend(number(record, "/legacyUndoLine"));
+        }
+        let mut kept = Vec::new();
+        let (mut at, mut end) = (branches.len() - 1, usize::MAX);
+        loop {
+            let branch = &branches[at];
+            kept.push(branch.from..end);
+            let Some((base, last)) = branch.base else {
+                break;
+            };
+            at = branches[..at]
+                .iter()
+                .rposition(|earlier| earlier.name == base)?;
+            end = last;
+        }
+
+        let mut cut = Vec::new();
+        let mut sent: Vec<SentMessage> = Vec::new();
+        let mut blocked: Vec<SentMessage> = Vec::new();
+        let mut started: HashSet<&str> = HashSet::new();
+        let mut emptied_by = None;
+        for (line, record) in &records {
+            if !kept.iter().any(|lines| lines.contains(line)) {
+                continue;
+            }
+            match record_type(record) {
+                kind @ ("context.clear" | "context.apply_compaction") => {
+                    sent.clear();
+                    blocked.clear();
+                    emptied_by = Some(match kind {
+                        "context.clear" => "clearedContext",
+                        _ => "beforeCompaction",
+                    });
+                }
+                "context.undo" if !switched_too.contains(&(line + 1)) => {
+                    let first = number(record, "/count")
+                        .filter(|count| *count > 0)
+                        .and_then(|count| sent.len().checked_sub(count));
+                    if let Some(first) = first {
+                        cut.push(sent[first].line..line + 1);
+                        sent.truncate(first);
+                    }
+                }
+                "turn.prompt" | "turn.steer" => {
+                    let id = sent_message_id(record);
+                    started.extend(id);
+                    if is_sent_message(record) {
+                        sent.push(SentMessage {
+                            line: *line,
+                            id: id.map(String::from),
+                        });
+                    }
+                }
+                "turn.ended" if record.get("reason").and_then(Value::as_str) == Some("blocked") => {
+                    let id = record.pointer("/promptIds/0").and_then(Value::as_str);
+                    if let Some(id) = id.filter(|id| !started.contains(id)) {
+                        blocked.push(SentMessage {
+                            line: *line,
+                            id: Some(id.to_string()),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        sent.append(&mut blocked);
+        sent.sort_by_key(|message| message.line);
+        Some(Self {
+            kept,
+            cut,
+            sent,
+            emptied_by,
+        })
+    }
+
+    fn took_back(&self, line: usize) -> bool {
+        let holds = |ranges: &[Range<usize>]| ranges.iter().any(|lines| lines.contains(&line));
+        !holds(&self.kept) || holds(&self.cut)
+    }
+}
+
+fn record_type(record: &Value) -> &str {
+    record.get("type").and_then(Value::as_str).unwrap_or("")
+}
+
+/// Whether a `turn.prompt` / `turn.steer` is a message the user sent, which is
+/// what `/undo` counts: neither a turn Kimi opened itself nor one it went on
+/// with.
+fn is_sent_message(record: &Value) -> bool {
+    if record_type(record) == "turn.prompt" {
+        let trigger = record.get("trigger").and_then(Value::as_str);
+        let no_input = record
+            .get("input")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty);
+        if trigger == Some("continue")
+            || (trigger.is_none() && record.get("promptId").is_none() && no_input)
+        {
+            return false;
+        }
+    }
+    let Some(origin) = record.get("origin") else {
+        return true;
+    };
+    match origin.get("kind").and_then(Value::as_str) {
+        Some("user") => true,
+        Some("skill_activation" | "plugin_command") => {
+            origin.get("trigger").and_then(Value::as_str) == Some("user-slash")
+        }
+        _ => false,
+    }
+}
+
+/// The id Kimi knows a `turn.prompt` / `turn.steer` by.
+fn sent_message_id(record: &Value) -> Option<&str> {
+    let id = if record_type(record) == "turn.steer" {
+        record
+            .get("messageId")
+            .filter(|id| id.is_string())
+            .or_else(|| record.pointer("/promptIds/0"))
+    } else {
+        record.get("promptId")
+    };
+    id.and_then(Value::as_str)
+}
+
+/// The number to give Kimi's `/undo` so that a session goes back to just before
+/// the user's message `message_id` ([`MessageTurn::agent_message_id`]): how many
+/// messages were sent since, with it. The error is the word for why it can't
+/// (`RewindOutcome::reason`).
+pub fn messages_to_take_back(
+    sessions_dir: &Path,
+    session_id: &str,
+    message_id: &str,
+) -> Result<usize, &'static str> {
+    let parser = KimiCodeParser {
+        base_dir: sessions_dir.to_path_buf(),
+    };
+    let log = parser
+        .find_session_dir(session_id)
+        .and_then(|dir| UndoLog::read(&main_wire_path(&dir)))
+        .ok_or("unavailable")?;
+    let at = log
+        .sent
+        .iter()
+        .position(|message| message.id.as_deref() == Some(message_id))
+        .ok_or(log.emptied_by.unwrap_or("unavailable"))?;
+    Ok(log.sent.len() - at)
+}
+
 /// Parse a `wire.jsonl` event stream into a flat, chronologically-ordered list of
 /// `UnifiedMessage`s plus session metadata. Unknown / malformed lines are skipped
 /// (`continue`) so a forward-compatible or partially-written log never panics.
+/// The lines `/undo` took back are skipped too ([`UndoLog`]).
 ///
 /// When `agents_dir` is `Some` (the conversation-detail path), an `Agent`
 /// delegation's tool result loads the sub-agent's own `wire.jsonl` from
@@ -423,6 +887,9 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
     // `promptId` of the turn in progress, to recognize a `turn.steer` that only
     // repeats it (see `steer_repeats_turn_prompt`).
     let mut turn_prompt_id: Option<String> = None;
+    // The key of the message that opened the turn in progress, in
+    // `WireParse::event_messages` (see `WireParse::turn_ends`).
+    let mut turn_opener: Option<String> = None;
     // The line for a reply cut off at the output token limit, held until the
     // turn is known to end there: Kimi goes on after one that called tools. The
     // step is the only record of it — the turn ends as `completed`, and over ACP
@@ -448,16 +915,17 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
         (Some(_), Some(dir)) => MediaFiles::Read(dir),
         _ => MediaFiles::Count,
     };
+    let undo = UndoLog::of(path);
 
     for (idx, line) in BufReader::new(file).lines().enumerate() {
         let Ok(line) = line else { continue };
-        if line.trim().is_empty() {
+        if line.trim().is_empty() || undo.as_ref().is_some_and(|undo| undo.took_back(idx)) {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let record_type = value.get("type").and_then(Value::as_str).unwrap_or("");
+        let record_type = record_type(&value);
         let ts_raw = event_millis(&value);
 
         match record_type {
@@ -490,10 +958,18 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
                         .get("promptId")
                         .and_then(Value::as_str)
                         .map(String::from);
+                    turn_opener = None;
                 }
                 // A turn Kimi opened itself still flushed the usage above; its
                 // reply stays, only the user bubble is not made up.
                 let Some(PromptDisplay { blocks, prose }) = prompt_display(&value, media) else {
+                    if !is_steer {
+                        // Its time is not the session's content span either.
+                        let at = ts_raw.or(wp.last_ts).unwrap_or_default();
+                        let opener = agent_turn_opener(&value, idx, at);
+                        turn_opener = Some(opener.id.clone());
+                        wp.agent_turns.push((wp.messages.len(), opener));
+                    }
                     continue;
                 };
                 if blocks.is_empty() {
@@ -509,12 +985,29 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
                 wp.content_events += 1;
                 wp.message_count += 1;
                 let id = if is_steer {
-                    format!("kc-steer-{idx}")
+                    format!("{STEER_KEY}{idx}")
                 } else {
                     format!("kc-user-{idx}")
                 };
-                wp.messages
-                    .push(content_message(id, MessageRole::User, blocks, ts));
+                turn_opener = Some(id.clone());
+                let agent_message_id = sent_message_id(&value)
+                    .filter(|_| is_sent_message(&value))
+                    .map(String::from);
+                wp.messages.push(UnifiedMessage {
+                    agent_message_id,
+                    ..content_message(id, MessageRole::User, blocks, ts)
+                });
+            }
+            "turn.ended" => {
+                // Stopped or failed: that is why it ended, not the cut-off.
+                if !turn_ran_to_its_end(&value) {
+                    truncated = None;
+                }
+                let cut_off = truncated.is_some().then_some((StopReason::MaxTokens, None));
+                let end = turn_outcome(&value).or(cut_off);
+                if let (Some(opener), Some(end)) = (turn_opener.take(), end) {
+                    wp.turn_ends.insert(opener, end);
+                }
             }
             "context.append_loop_event" => {
                 let Some(event) = value.get("event") else {
@@ -661,8 +1154,6 @@ fn parse_wire(path: &Path, agents_dir: Option<&Path>) -> WireParse {
                     _ => {} // step.begin / step.end carry no renderable content
                 }
             }
-            // Stopped or failed: that is why it ended, not the cut-off.
-            "turn.ended" if !turn_ran_to_its_end(&value) => truncated = None,
             "usage.record" => {
                 if let Some(usage) = usage_from_record(value.get("usage")) {
                     // Snapshot the latest step for the context-window occupancy
@@ -1618,7 +2109,7 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
                 duration_ms: None,
                 model: None,
                 completed_at: msg.completed_at,
-            agent_message_id: None,
+                agent_message_id: msg.agent_message_id.clone(),
             });
             i += 1;
         } else if matches!(msg.role, MessageRole::System) {
@@ -1685,6 +2176,7 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeg_protocol::agent::{ItemStatus, TurnOrigin};
     use serde_json::json;
     use std::io::Write;
 
@@ -2711,6 +3203,155 @@ mod tests {
         assert_eq!(reply.usage.as_ref().map(|u| u.output_tokens), Some(7 + 5));
     }
 
+    /// A message the user typed, as Kimi 2.12.0 records it.
+    fn typed(id: &str, text: &str, time: i64) -> Value {
+        json!({"type":"turn.prompt","agentId":"main","input":[{"type":"text","text":text}],"origin":{"kind":"user"},"promptId":id,"trigger":"normal","time":time})
+    }
+
+    /// What Kimi 2.12.0 adds to the log when `/undo` takes back `turns`
+    /// messages: the conversation goes on in `branch` after line `kept` of
+    /// `base`, and the first of the three records is line `at` (both from 1).
+    fn undone(branch: &str, base: &str, kept: u64, turns: u64, at: u64) -> [Value; 3] {
+        [
+            json!({"type":"agent.switched","agentId":"main","branch":branch,"reason":"undo","base":{"branch":base,"line":kept},"turns":turns,"legacyUndoLine":at + 1,"time":1798433321863i64}),
+            json!({"type":"context.undo","agentId":"main","count":turns,"time":1798433321863i64}),
+            json!({"type":"context.undone","agentId":"main","turns":turns,"fromTurnId":1,"time":1798433321863i64}),
+        ]
+    }
+
+    /// Three messages, the last taken back, and a fourth: lines 1 to 12.
+    fn undone_once() -> Vec<Value> {
+        let mut wire = vec![
+            json!({"type":"metadata","protocol_version":"1.5","created_at":1798433321502i64}),
+            typed("p1", "SAY one", 1798433321575),
+            assistant_text("one", 1798433321600),
+            typed("p2", "SAY two", 1798433321647),
+            assistant_text("two", 1798433321700),
+            typed("p3", "SAY three", 1798433321779),
+            assistant_text("three", 1798433321800),
+        ];
+        wire.extend(undone("b1", "main", 5, 1, 8));
+        wire.push(typed("p4", "SAY four", 1798433321953));
+        wire.push(assistant_text("four", 1798433321970));
+        wire
+    }
+
+    /// The log keeps what `/undo` took back; the conversation doesn't have it,
+    /// and what is left keeps its item ids.
+    #[test]
+    fn what_undo_took_back_is_no_part_of_the_conversation() {
+        let shown = |tag: &str, wire: &[Value]| {
+            let (_, users, detail) = parse_one(tag, wire);
+            let ids: Vec<Option<String>> = detail
+                .turns
+                .into_iter()
+                .filter(|turn| matches!(turn.role, TurnRole::User))
+                .map(|turn| turn.agent_message_id)
+                .collect();
+            (users, ids)
+        };
+        let ids = |ids: &[&str]| -> Vec<Option<String>> {
+            ids.iter().map(|id| Some(id.to_string())).collect()
+        };
+        let once = undone_once();
+        assert_eq!(
+            shown("undo-once", &once),
+            (
+                vec!["SAY one".into(), "SAY two".into(), "SAY four".into()],
+                ids(&["p1", "p2", "p4"])
+            )
+        );
+
+        // Only the fourth goes: the new branch goes on from the one before it.
+        let mut fourth = once.clone();
+        fourth.extend(undone("b2", "b1", 10, 1, 13));
+        fourth.push(typed("p5", "SAY five", 1798433322978));
+        assert_eq!(
+            shown("undo-fourth", &fourth),
+            (
+                vec!["SAY one".into(), "SAY two".into(), "SAY five".into()],
+                ids(&["p1", "p2", "p5"])
+            )
+        );
+
+        // The second goes too, across the branch.
+        let mut second = once.clone();
+        second.extend(undone("b2", "main", 3, 2, 13));
+        second.push(typed("p5", "SAY five", 1798433322978));
+        assert_eq!(
+            shown("undo-second", &second),
+            (vec!["SAY one".into(), "SAY five".into()], ids(&["p1", "p5"]))
+        );
+
+        let item_ids = |wire: &[Value]| -> Vec<ItemId> {
+            event_turns(&read_events_of(wire))
+                .iter()
+                .flat_map(|turn| turn.items.iter().map(|item| item.id.clone()))
+                .collect()
+        };
+        assert_eq!(item_ids(&once)[..4], item_ids(&once[..7])[..4]);
+    }
+
+    /// Kimi before 2.12.0 (its own terminal view's `/undo`) wrote no branch.
+    #[test]
+    fn an_undo_of_an_older_kimi_takes_back_the_last_messages() {
+        let mut wire = vec![
+            typed("p1", "SAY one", 1_000),
+            assistant_text("one", 1_100),
+            typed("p2", "SAY two", 2_000),
+            assistant_text("two", 2_100),
+            json!({"type":"context.undo","count":1,"time":2_200}),
+            typed("p3", "SAY three", 3_000),
+        ];
+        let (_, users, _) = parse_one("undo-older", &wire);
+        assert_eq!(users, ["SAY one", "SAY three"]);
+        // More than there are takes nothing back.
+        wire[4]["count"] = json!(3);
+        let (_, users, _) = parse_one("undo-too-many", &wire);
+        assert_eq!(users, ["SAY one", "SAY two", "SAY three"]);
+    }
+
+    /// `/undo` counts messages, not turns: what the user sent into a running
+    /// turn, a command and a message a hook blocked are messages, a turn Kimi
+    /// opened or went on with isn't.
+    #[test]
+    fn undo_is_given_the_number_of_messages_sent_since() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("sessions");
+        let count = |wire: &[Value], message: &str| {
+            write_session(&root, "wd_app_0f0f", "sess", &json!({}), wire);
+            messages_to_take_back(&root, "sess", message)
+        };
+        let mut wire = vec![
+            typed("p0", "SAY zero", 1_000),
+            json!({"type":"context.apply_compaction","time":1_100}),
+            typed("p1", "SAY one", 2_000),
+            json!({"type":"turn.steer","input":[{"type":"text","text":"louder"}],"origin":{"kind":"user","inTurn":true},"messageId":"s1","promptIds":["s1"],"time":2_100}),
+            json!({"type":"turn.prompt","input":[{"type":"text","text":"<notification>done</notification>"}],"origin":{"kind":"background_task"},"promptId":"bg","trigger":"notify","time":2_200}),
+            json!({"type":"turn.prompt","input":[],"origin":{"kind":"user"},"promptId":"p1","trigger":"continue","time":2_300}),
+            json!({"type":"turn.ended","reason":"blocked","promptIds":["h1"],"time":2_400}),
+            json!({"type":"turn.prompt","input":[{"type":"text","text":"rendered"}],"origin":{"kind":"skill_activation","trigger":"user-slash","skillName":"tidy"},"promptId":"k1","trigger":"normal","time":2_500}),
+            json!({"type":"turn.ended","reason":"blocked","promptIds":["k1"],"time":2_600}),
+        ];
+        for (message, messages) in [("k1", 1), ("s1", 3), ("p1", 4)] {
+            assert_eq!(count(&wire, message), Ok(messages), "{message}");
+        }
+        assert_eq!(count(&wire, "bg"), Err("beforeCompaction"));
+        assert_eq!(count(&wire, "p0"), Err("beforeCompaction"));
+        wire[1] = json!({"type":"context.clear","time":1_100});
+        assert_eq!(count(&wire, "p0"), Err("clearedContext"));
+
+        // After an undo, what it took back is counted no more.
+        let once = undone_once();
+        assert_eq!(count(&once, "p4"), Ok(1));
+        assert_eq!(count(&once, "p1"), Ok(3));
+        assert_eq!(count(&once, "p3"), Err("unavailable"));
+        assert_eq!(
+            messages_to_take_back(&root, "no-such", "p1"),
+            Err("unavailable")
+        );
+    }
+
     #[test]
     fn a_message_steered_over_acp_appears_once_after_the_reply_it_cut() {
         // Records Kimi 2.11.0-canary.20261223020331 wrote for one
@@ -3084,6 +3725,308 @@ mod tests {
         );
     }
 
+    // ── read_events ─────────────────────────────────────────────────────
+
+    /// One turn of a `read_events` stream.
+    struct EventTurn<'a> {
+        id: String,
+        origin: TurnOrigin,
+        items: Vec<&'a Item>,
+        stop: StopReason,
+        failure: Option<Failure>,
+    }
+
+    /// The turns `events` describe, checking the stream's shape on the way:
+    /// every `turn.started` is closed by its own `turn.completed` before the
+    /// next one opens, every item lies inside a turn and names it, and history
+    /// emits nothing else.
+    fn event_turns(events: &[AgentEvent]) -> Vec<EventTurn<'_>> {
+        let mut turns = Vec::new();
+        let mut open: Option<EventTurn<'_>> = None;
+        for event in events {
+            match event {
+                AgentEvent::TurnStarted {
+                    turn_id,
+                    origin,
+                    ..
+                } => {
+                    assert!(open.is_none(), "turn {turn_id} opened inside another");
+                    open = Some(EventTurn {
+                        id: turn_id.to_string(),
+                        origin: *origin,
+                        items: Vec::new(),
+                        stop: StopReason::EndTurn,
+                        failure: None,
+                    });
+                }
+                AgentEvent::ItemUpsert { item } => {
+                    let turn = open.as_mut().expect("an item outside any turn");
+                    assert_eq!(
+                        item.turn_id.as_ref().map(|id| id.as_str()),
+                        Some(turn.id.as_str())
+                    );
+                    turn.items.push(item);
+                }
+                AgentEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason,
+                    failure,
+                    ..
+                } => {
+                    let mut turn = open.take().expect("a turn completed that never started");
+                    assert_eq!(turn_id.as_str(), turn.id);
+                    turn.stop = *stop_reason;
+                    turn.failure = failure.clone();
+                    turns.push(turn);
+                }
+                other => panic!("history emits turns and items only, got {other:?}"),
+            }
+        }
+        assert!(open.is_none(), "a turn never completed");
+        turns
+    }
+
+    /// What an item is, in a word.
+    fn kind(item: &Item) -> &'static str {
+        match &item.body {
+            ItemBody::UserMessage { .. } => "user",
+            ItemBody::AssistantText { .. } => "text",
+            ItemBody::Reasoning { .. } => "reasoning",
+            ItemBody::ToolCall(_) => "tool",
+            _ => "other",
+        }
+    }
+
+    fn kinds(turn: &EventTurn<'_>) -> Vec<&'static str> {
+        turn.items.iter().copied().map(kind).collect()
+    }
+
+    /// `wire` as the main wire of session `sess-events`, read as events —
+    /// twice, checking the second read gives the same.
+    fn read_events_of(wire: &[Value]) -> Vec<AgentEvent> {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join(".kimi-code").join("sessions");
+        write_session(
+            &root,
+            "wd_app_0f0f",
+            "sess-events",
+            &json!({"title":"New Session"}),
+            wire,
+        );
+        let parser = KimiCodeParser::with_base_dir(root);
+        let events = parser.read_events("sess-events", "seg-1").expect("events");
+        assert!(!events.is_empty());
+        assert_eq!(
+            events,
+            parser.read_events("sess-events", "seg-1").expect("events"),
+            "a second read gives the same items"
+        );
+        events
+    }
+
+    #[test]
+    fn read_events_makes_a_turn_per_prompt_and_one_item_per_tool_call() {
+        let events = read_events_of(&sample_wire());
+        let turns = event_turns(&events);
+        assert_eq!(turns.len(), 1);
+        // Named by the wire line of the prompt that opened it.
+        assert_eq!(turns[0].id, "kc-user-3");
+        assert_eq!(turns[0].origin, TurnOrigin::Prompt);
+        // The tool result settles its call and makes no item; nor do the
+        // echoed `append_message`s, the step markers or the usage records.
+        assert_eq!(kinds(&turns[0]), ["user", "reasoning", "tool", "text"]);
+
+        let call = turns[0].items[2];
+        assert_eq!(call.status, ItemStatus::Completed);
+        match &call.body {
+            ItemBody::ToolCall(tool) => {
+                assert_eq!(tool.output.as_deref(), Some("✓ Compiled successfully"))
+            }
+            other => panic!("expected a tool call, got {other:?}"),
+        }
+        // Keyed by the wire line of its record, not the model's call id.
+        assert_eq!(
+            call.id.as_str(),
+            "seg-1:kimi_code:sess-events:m:kc-toolcall-8:0"
+        );
+        let reply = turns[0].items[3].id.as_str();
+        assert!(
+            reply.starts_with("seg-1:") && reply.ends_with(":m:kc-text-12:0"),
+            "{reply}"
+        );
+
+        let ids: Vec<&str> = turns
+            .iter()
+            .flat_map(|turn| &turn.items)
+            .map(|item| item.id.as_str())
+            .collect();
+        let distinct: HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(distinct.len(), ids.len(), "{ids:?}");
+    }
+
+    /// A turn Kimi opened itself is a turn of its own, started by the agent,
+    /// and gets no user item; one that got no reply is still a turn.
+    #[test]
+    fn turns_kimi_opens_itself_are_agent_turns_without_a_user_item() {
+        let events = read_events_of(&[
+            json!({"type":"turn.prompt","input":[{"type":"text","text":"start the build"}],"origin":{"kind":"user"},"promptId":"msg_1","turnId":0,"time":1791994200318i64}),
+            assistant_text("started", 1791994200400),
+            json!({"type":"turn.prompt","input":[{"type":"text","text":"<notification id=\"task:bash-w4kb4gbe:completed\" category=\"task\" type=\"task.completed\">\nbg sleep completed.\n</notification>"}],"origin":{"kind":"task","taskId":"bash-w4kb4gbe","status":"completed"},"turnId":1,"time":1791994202400i64}),
+            assistant_text("the build finished", 1791994202500),
+            json!({"type":"turn.prompt","input":[{"type":"text","text":"nightly check"}],"origin":{"kind":"cron_job","jobId":"j1","cron":"0 3 * * *"},"turnId":2,"time":1791994300000i64}),
+        ]);
+        let turns = event_turns(&events);
+        let shape: Vec<(&str, TurnOrigin, Vec<&str>)> = turns
+            .iter()
+            .map(|turn| (turn.id.as_str(), turn.origin, kinds(turn)))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("kc-user-0", TurnOrigin::Prompt, vec!["user", "text"]),
+                ("kc-turn-2", TurnOrigin::Agent, vec!["text"]),
+                ("kc-turn-4", TurnOrigin::Agent, vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_steer_reads_as_a_steer() {
+        let events = read_events_of(&[
+            json!({"type":"turn.prompt","input":[{"type":"text","text":"refactor the parser"}],"origin":{"kind":"user"},"promptId":"msg_A","turnId":0,"time":1791994600000i64}),
+            json!({"type":"context.append_loop_event","event":{"type":"tool.call","toolCallId":"t1","name":"Read","args":{"path":"a.rs"}},"time":1791994600100i64}),
+            json!({"type":"context.append_loop_event","event":{"type":"tool.result","toolCallId":"t1","result":{"output":"fn a() {}"}},"time":1791994600200i64}),
+            json!({"type":"turn.steer","input":[{"type":"text","text":"also keep the old name"}],"origin":{"kind":"user","inTurn":true},"messageId":"msg_B","promptIds":["msg_B"],"turnId":0,"time":1791994600300i64}),
+            assistant_text("done, old name kept", 1791994600400),
+        ]);
+        let items: Vec<&Item> = event_turns(&events)
+            .into_iter()
+            .flat_map(|turn| turn.items)
+            .collect();
+        let sources: Vec<UserMessageSource> = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage { source, .. } => Some(*source),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [UserMessageSource::Prompt, UserMessageSource::Steer]
+        );
+        let calls: Vec<&Item> = items
+            .iter()
+            .copied()
+            .filter(|item| kind(item) == "tool")
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].status, ItemStatus::Completed);
+    }
+
+    /// Each turn ends as its `turn.ended` says (Kimi Code 2.10.1): completed,
+    /// cancelled, failed with the provider's error, blocked by a hook with no
+    /// error; a turn with no `turn.ended` ends normally.
+    #[test]
+    fn a_turn_ends_as_its_turn_ended_record_says() {
+        let prompt = |text: &str, turn: i64, time: i64| {
+            json!({"type":"turn.prompt","input":[{"type":"text","text":text}],"origin":{"kind":"user"},"promptId":format!("msg_{turn}"),"turnId":turn,"time":time})
+        };
+        let events = read_events_of(&[
+            prompt("one", 0, 1797868600000),
+            assistant_text("done", 1797868600100),
+            json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","durationMs":104,"continuation":"none","time":1797868600200i64}),
+            prompt("two", 1, 1797868601000),
+            assistant_text("starting", 1797868601100),
+            json!({"type":"turn.ended","agentId":"main","turnId":1,"reason":"cancelled","durationMs":4996,"continuation":"none","time":1797868601200i64}),
+            prompt("three", 2, 1797868602000),
+            json!({"type":"turn.ended","agentId":"main","turnId":2,"reason":"failed","error":{"code":"provider.api_error","message":"The server had an error while processing your request. Sorry about that!","name":"APIStatusError","details":{"requestId":"req_fake_ERR500","statusCode":500},"retryable":true},"durationMs":9193,"requestId":"req_fake_ERR500","continuation":"none","time":1797868602200i64}),
+            prompt("four", 3, 1797868603000),
+            json!({"type":"turn.ended","agentId":"main","turnId":3,"reason":"failed","error":{"code":"provider.rate_limit","message":"Rate limit reached for requests per min. Please try again in 1s.","name":"APIProviderRateLimitError","retryable":true},"durationMs":9286,"continuation":"none","time":1797868603200i64}),
+            prompt("five", 4, 1797868604000),
+            json!({"type":"turn.ended","agentId":"main","turnId":4,"reason":"blocked","durationMs":3,"continuation":"none","time":1797868604200i64}),
+            prompt("six", 5, 1797868605000),
+            assistant_text("still going", 1797868605100),
+        ]);
+        let turns = event_turns(&events);
+        let ends: Vec<(&str, StopReason)> = turns
+            .iter()
+            .map(|turn| (turn.id.as_str(), turn.stop))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                ("kc-user-0", StopReason::EndTurn),
+                ("kc-user-3", StopReason::Cancelled),
+                ("kc-user-6", StopReason::Error),
+                ("kc-user-8", StopReason::Error),
+                ("kc-user-10", StopReason::Error),
+                ("kc-user-12", StopReason::EndTurn),
+            ]
+        );
+        assert_eq!(turns[0].failure, None);
+        assert_eq!(turns[1].failure, None);
+        assert_eq!(turns[5].failure, None);
+
+        let failed = turns[2].failure.as_ref().expect("a failed turn's failure");
+        assert_eq!(failed.class, FailureClass::Other);
+        assert_eq!(
+            failed.message,
+            "The server had an error while processing your request. Sorry about that!"
+        );
+        assert_eq!(failed.native_code.as_deref(), Some("provider.api_error"));
+        assert!(failed.retryable);
+
+        let limited = turns[3].failure.as_ref().expect("a rate-limited failure");
+        assert_eq!(limited.class, FailureClass::RateLimited);
+        assert_eq!(limited.native_code.as_deref(), Some("provider.rate_limit"));
+
+        let blocked = turns[4].failure.as_ref().expect("a blocked failure");
+        assert_eq!(blocked.class, FailureClass::Policy);
+        assert_eq!(blocked.message, "A hook blocked the prompt.");
+        assert_eq!(blocked.native_code, None);
+        assert!(!blocked.retryable);
+    }
+
+    /// A turn Kimi opened itself and a turn a steer reopened take the
+    /// `turn.ended` of the Kimi turn they end.
+    #[test]
+    fn an_agent_turn_and_a_steered_turn_take_their_turn_ended() {
+        let events = read_events_of(&[
+            json!({"type":"turn.prompt","input":[{"type":"text","text":"refactor it"}],"origin":{"kind":"user"},"promptId":"msg_A","turnId":0,"time":1791994600000i64}),
+            assistant_text("on it", 1791994600100),
+            json!({"type":"turn.steer","input":[{"type":"text","text":"keep the old name"}],"origin":{"kind":"user","inTurn":true},"messageId":"msg_B","promptIds":["msg_B"],"turnId":0,"time":1791994600200i64}),
+            json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"cancelled","durationMs":12,"continuation":"none","time":1791994600300i64}),
+            json!({"type":"turn.prompt","input":[{"type":"text","text":"nightly check"}],"origin":{"kind":"cron_job","jobId":"j1","cron":"0 3 * * *"},"turnId":1,"time":1791994700000i64}),
+            json!({"type":"turn.ended","agentId":"main","turnId":1,"reason":"failed","error":{"code":"provider.api_error","message":"Invalid request: probe 400 from fake server","retryable":false},"durationMs":33,"continuation":"none","time":1791994700100i64}),
+        ]);
+        let turns = event_turns(&events);
+        let ends: Vec<(&str, TurnOrigin, StopReason)> = turns
+            .iter()
+            .map(|turn| (turn.id.as_str(), turn.origin, turn.stop))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                ("kc-user-0", TurnOrigin::Prompt, StopReason::EndTurn),
+                ("kc-steer-2", TurnOrigin::Prompt, StopReason::Cancelled),
+                ("kc-turn-4", TurnOrigin::Agent, StopReason::Error),
+            ]
+        );
+        let failure = turns[2].failure.as_ref().expect("the failure");
+        assert_eq!(failure.message, "Invalid request: probe 400 from fake server");
+        assert!(!failure.retryable);
+    }
+
+    #[test]
+    fn read_events_of_an_unknown_session_is_not_found() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let parser = KimiCodeParser::with_base_dir(tmp.path().join("sessions"));
+        assert!(matches!(
+            parser.read_events("nope", "seg-1"),
+            Err(ParseError::ConversationNotFound(_))
+        ));
+    }
+
     /// The live view asks the log about the turn that just ended: no answer until
     /// its end is written, and an earlier turn's cut-off is not its own.
     #[test]
@@ -3150,29 +4093,27 @@ mod tests {
                    "usage":{"inputOther":5600,"output":4096,"inputCacheCreation":0}})
         };
         let ended = json!({"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","continuation":"none","time":1798043904126i64});
-        let (_, users, detail) = parse_one(
-            "truncated",
-            &[
-                prompt("do a big task", 1798043904000),
-                step(begin(1), 1798043904010),
-                step(text(1, "The answer so far is"), 1798043904050),
-                step(end(1, "max_tokens"), 1798043904060),
-                ended.clone(),
-                prompt("continue", 1798043904130),
-                step(begin(2), 1798043904131),
-                step(text(2, "cut "), 1798043904132),
-                step(end(2, "max_tokens"), 1798043904133),
-                step(begin(3), 1798043904134),
-                step(text(3, "REPLY OK"), 1798043904135),
-                step(end(3, "end_turn"), 1798043904136),
-                ended,
-                prompt("stopped", 1798043904140),
-                step(begin(4), 1798043904141),
-                step(text(4, "cut "), 1798043904142),
-                step(end(4, "max_tokens"), 1798043904143),
-                json!({"type":"turn.ended","agentId":"main","turnId":2,"reason":"cancelled","time":1798043904144i64}),
-            ],
-        );
+        let wire = [
+            prompt("do a big task", 1798043904000),
+            step(begin(1), 1798043904010),
+            step(text(1, "The answer so far is"), 1798043904050),
+            step(end(1, "max_tokens"), 1798043904060),
+            ended.clone(),
+            prompt("continue", 1798043904130),
+            step(begin(2), 1798043904131),
+            step(text(2, "cut "), 1798043904132),
+            step(end(2, "max_tokens"), 1798043904133),
+            step(begin(3), 1798043904134),
+            step(text(3, "REPLY OK"), 1798043904135),
+            step(end(3, "end_turn"), 1798043904136),
+            ended,
+            prompt("stopped", 1798043904140),
+            step(begin(4), 1798043904141),
+            step(text(4, "cut "), 1798043904142),
+            step(end(4, "max_tokens"), 1798043904143),
+            json!({"type":"turn.ended","agentId":"main","turnId":2,"reason":"cancelled","time":1798043904144i64}),
+        ];
+        let (_, users, detail) = parse_one("truncated", &wire);
         assert_eq!(users, ["do a big task", "continue", "stopped"]);
         assert_eq!(
             crate::parsers::turn_error_lines(&detail.turns),
@@ -3182,6 +4123,31 @@ mod tests {
                  (4096 output tokens)."
                     .to_string()
             )]
+        );
+        let events = read_events_of(&wire);
+        assert_eq!(
+            crate::parsers::error_items(&events),
+            vec![(
+                "Response was truncated: the model reached its output token limit \
+                 (4096 output tokens)."
+                    .to_string(),
+                StopReason::MaxTokens
+            )]
+        );
+        let ends: Vec<StopReason> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnCompleted { stop_reason, .. } => Some(*stop_reason),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                StopReason::MaxTokens,
+                StopReason::EndTurn,
+                StopReason::Cancelled
+            ]
         );
     }
 }

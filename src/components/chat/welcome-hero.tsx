@@ -116,7 +116,12 @@ export function WelcomeHero() {
   const t = useTranslations("Folder.chat.welcomePanel")
 
   return (
-    <h1 className="text-center text-3xl font-semibold tracking-tight text-foreground sm:text-4xl">
+    <h1
+      // Something of a theme's can lie on the letters (`WelcomeStage`), and
+      // on the tip below.
+      data-welcome-ledge="title"
+      className="text-center text-3xl font-semibold tracking-tight text-foreground sm:text-4xl"
+    >
       {t.rich("greeting", { highlight: highlightTitle })}
     </h1>
   )
@@ -147,7 +152,10 @@ export function WelcomeTip() {
 
   return (
     <div className="flex max-w-full justify-center">
-      <div className="flex max-w-full items-start gap-2 rounded-4xl border border-border/40 bg-muted/40 px-4 py-1.5 text-center text-xs text-muted-foreground/90">
+      <div
+        data-welcome-ledge="tip"
+        className="flex max-w-full items-start gap-2 rounded-4xl border border-border/40 bg-muted/40 px-4 py-1.5 text-center text-xs text-muted-foreground/90"
+      >
         <span className="flex h-[1.375em] shrink-0 items-center">
           <Lightbulb aria-hidden className="h-3.5 w-3.5 text-primary" />
         </span>

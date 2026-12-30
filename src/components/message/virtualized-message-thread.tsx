@@ -273,6 +273,20 @@ function VirtualizedMessageThreadImpl<T>({
     },
     [stopScroll]
   )
+  const alignRow = useCallback<MessageScrollContextValue["alignRow"]>(
+    (index, covered) => {
+      const handle = virtualizerHandleRef.current
+      const port = scrollRef.current
+      if (!handle || !port) return true
+      const top = handle.getItemOffset(index + rowOffsetRef.current) - covered
+      const end = port.scrollHeight - port.clientHeight
+      const target = Math.max(0, Math.min(top, end))
+      if (Math.abs(port.scrollTop - target) <= 1) return true
+      port.scrollTop = target
+      return false
+    },
+    [scrollRef]
+  )
   // Up to a part of a row that is above the view — the header of a reply
   // folding from the foot of its steps — with a little room above it. Like
   // the jump above, it leaves the bottom and lets go of the lock first.
@@ -296,8 +310,8 @@ function VirtualizedMessageThreadImpl<T>({
     [scrollRef, stopScroll]
   )
   const scrollContextValue = useMemo<MessageScrollContextValue>(
-    () => ({ scrollToIndex, revealFromAbove }),
-    [scrollToIndex, revealFromAbove]
+    () => ({ scrollToIndex, alignRow, revealFromAbove }),
+    [scrollToIndex, alignRow, revealFromAbove]
   )
 
   // Mirror the (stable) scroll handle into the caller-owned ref so a sibling
@@ -557,9 +571,11 @@ function VirtualizedMessageThreadImpl<T>({
   // the same object references (avoids allocating per-item on each frame).
   const styles = useMemo(() => {
     const halfGap = gap / 2
+    // Below what lies over the upper edge: there the thread can't scroll.
+    const paddingTop = `calc(${padding}px + var(--thread-covered, 0px))`
     return {
-      only: { paddingTop: padding, paddingBottom: padding } as CSSProperties,
-      first: { paddingTop: padding, paddingBottom: halfGap } as CSSProperties,
+      only: { paddingTop, paddingBottom: padding } as CSSProperties,
+      first: { paddingTop, paddingBottom: halfGap } as CSSProperties,
       middle: { paddingTop: halfGap, paddingBottom: halfGap } as CSSProperties,
       last: { paddingTop: halfGap, paddingBottom: padding } as CSSProperties,
     }
@@ -655,7 +671,7 @@ function VirtualizedMessageThreadImpl<T>({
 }
 
 // Memoized so a cross-tab broadcast render of MessageListView with an
-// unchanged `items` reference (see getTimelineTurns memoization) skips the
+// unchanged `items` reference (see `selectTimelineView`'s stability) skips the
 // per-row React element creation entirely. The streaming tab's `items`
 // reference changes every flush, so it re-renders as before. `getItemKey` /
 // `renderItem` are stabilized by the caller; default shallow prop comparison

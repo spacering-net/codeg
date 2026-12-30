@@ -1,0 +1,6 @@
+{
+  "seq": 10,
+  "connection_id": "conn-1",
+  "type": "thread.truncate",
+  "item_id": "seg0:msg:5"
+}

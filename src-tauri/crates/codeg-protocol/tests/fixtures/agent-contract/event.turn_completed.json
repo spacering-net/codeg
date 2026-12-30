@@ -1,0 +1,21 @@
+{
+  "seq": 7,
+  "connection_id": "conn-1",
+  "type": "turn.completed",
+  "turn_id": "turn-1",
+  "attempt": 2,
+  "stop_reason": "error",
+  "failure": {
+    "class": "usage_limit",
+    "message": "You've hit your limit",
+    "native_code": "usageLimitExceeded",
+    "reset_at": "2026-12-21T15:00:00Z",
+    "limit": {
+      "kind": "window",
+      "scope": { "type": "account" },
+      "window_id": "five_hour",
+      "credential_binding": "codex:3f9a",
+      "provider": "openai"
+    }
+  }
+}

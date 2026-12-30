@@ -39,10 +39,8 @@ import {
 } from "lucide-react"
 import { ForgeMarkdown } from "@/components/forge/forge-markdown"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
-import {
-  UnifiedDiffPreview,
-  ViewModeToggle,
-} from "@/components/diff/unified-diff-preview"
+import { UnifiedDiffPreview } from "@/components/diff/unified-diff-preview"
+import { ViewModeToggle } from "@/components/diff/view-mode-toggle"
 import {
   CHIP_FILL,
   canStartTask,

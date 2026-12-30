@@ -39,6 +39,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { SourceRow, SourceSelect } from "@/components/agents/source-picker"
 import { AgentSelect } from "@/components/settings/agent-options-editor"
 import {
   SettingCard,
@@ -56,6 +57,7 @@ import { getAgentLabel } from "@/lib/custom-agents"
 import {
   MAX_WORK_INSTRUCTIONS_CHARS,
   type AgentType,
+  type AssistantAgentConfig,
   type BotAvatar,
   type PersonalAgentDraft,
   type PersonalAgentInfo,
@@ -68,7 +70,11 @@ import { SetupAgentTiles } from "./setup-agent-tiles"
 import { SetupFrame } from "./setup-frame"
 import { faceColorOf, PRIMARY_FACE } from "../bot-avatar"
 import { SetupIdentity } from "./setup-identity"
-import { useAgentConfig, type AgentConfigEditor } from "./use-agent-config"
+import {
+  useAgentConfig,
+  type AgentConfigAck,
+  type AgentConfigEditor,
+} from "./use-agent-config"
 
 /** The first setup's line under [Chat]: hung below it, taking no room —
  *  the frame's padding under it is its room — so nothing moves for it. */
@@ -86,6 +92,7 @@ function AgentCard({
   description,
   pick,
   editor,
+  disabled,
   defaultOpen = false,
   ...props
 }: {
@@ -95,6 +102,7 @@ function AgentCard({
   /** The agent's picker. */
   pick: ReactNode
   editor: AgentConfigEditor
+  disabled: boolean
   defaultOpen?: boolean
 } & React.ComponentProps<"div">) {
   const t = useTranslations("PersonalAgent.settings")
@@ -109,6 +117,12 @@ function AgentCard({
         title={title}
         description={description}
         control={pick}
+      />
+      <SourceRow
+        kind={editor.agentType}
+        value={editor.source}
+        onChange={editor.pickSource}
+        disabled={disabled}
       />
       {editor.agentType !== null ? (
         <>
@@ -143,6 +157,30 @@ function AgentCard({
       ) : null}
     </SettingCard>
   )
+}
+
+/** An assistant's brain as its editor holds it; `null` with none yet. */
+function brainConfigOf(
+  agent: PersonalAgentInfo | null | undefined
+): AssistantAgentConfig | null {
+  return agent?.agent_type && agent.agent_options && agent.label_snapshot
+    ? {
+        agent_type: agent.agent_type,
+        agent_instance: agent.agent_instance,
+        agent_options: agent.agent_options,
+        label_snapshot: agent.label_snapshot,
+      }
+    : null
+}
+
+/** What a save answered for one of its agents, when it says. */
+function acknowledged(
+  config: AssistantAgentConfig | null | undefined,
+  revision: number | undefined
+): AgentConfigAck | undefined {
+  return config && typeof revision === "number"
+    ? { config, revision }
+    : undefined
 }
 
 /** How the agent a new assistant's work runs on is had (D1). */
@@ -180,14 +218,7 @@ export function IdentityPage({
   const missingText = (count: number) =>
     agent ? ta("missingCount", { count }) : t("setupMissing", { count })
 
-  const savedBrain =
-    agent?.agent_type && agent.agent_options && agent.label_snapshot
-      ? {
-          agent_type: agent.agent_type,
-          agent_options: agent.agent_options,
-          label_snapshot: agent.label_snapshot,
-        }
-      : null
+  const savedBrain = brainConfigOf(agent)
   const brain = useAgentConfig({
     saved: savedBrain,
     revision: agent?.revision,
@@ -291,8 +322,10 @@ export function IdentityPage({
       // No settings ride along: the other pages save theirs item by item,
       // and a save here never takes one of them back.
       const saved = await personalAgentSave(draft, botId)
-      brain.settle()
-      work.settle()
+      // What it answered stands for what is saved until the page's read of
+      // the assistant catches up with it (by its revision).
+      brain.settle(acknowledged(brainConfigOf(saved), saved.revision))
+      work.settle(acknowledged(saved.work, saved.revision))
       setSavedHere({
         value: saved.work_instructions,
         revision: saved.revision,
@@ -364,7 +397,15 @@ export function IdentityPage({
           {t("workSameHint")}
         </p>
       ) : (
-        <div className="flex">{workPick}</div>
+        <div className="flex flex-wrap gap-2">
+          {workPick}
+          <SourceSelect
+            kind={work.agentType}
+            value={work.source}
+            onChange={work.pickSource}
+            disabled={busy}
+          />
+        </div>
       )}
     </div>
   )
@@ -400,6 +441,13 @@ export function IdentityPage({
                 onChange={brain.pickAgent}
                 agents={agents.filter((a) => a.enabled)}
                 disabled={busy}
+              />
+              <SourceSelect
+                kind={brain.agentType}
+                value={brain.source}
+                onChange={brain.pickSource}
+                disabled={busy}
+                className="self-start"
               />
             </div>
             {brain.options ? (
@@ -490,6 +538,7 @@ export function IdentityPage({
             />
           }
           editor={brain}
+          disabled={busy}
           defaultOpen
           data-pa-identity-brain
         />
@@ -523,6 +572,7 @@ export function IdentityPage({
         }
         pick={workPick}
         editor={work}
+        disabled={busy}
         data-pa-identity-work
       />
       <SettingCard data-pa-identity-instructions>

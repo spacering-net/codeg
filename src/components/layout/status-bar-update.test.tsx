@@ -59,6 +59,7 @@ function makeCtx(overrides: Partial<UpdateContextValue>): UpdateContextValue {
     liveProgress: false,
     runtime: undefined,
     rollbackAvailable: false,
+    rollbackBlocked: false,
     selfUpdateBlocker: null,
     canInstallInPlace: true,
     dismissedVersion: null,

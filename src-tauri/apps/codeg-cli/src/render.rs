@@ -10,7 +10,8 @@
 //!   object last.
 //!
 //! In both JSON formats stdout carries JSON only: warnings, hints and error
-//! messages go to stderr. A heartbeat goes to stderr when it is not a
+//! messages go to stderr. That a run waits for its usage limit goes there in
+//! every format. A heartbeat goes to stderr when it is not a
 //! terminal and nothing was written for a minute, so a CI step is not killed
 //! for silence during a long review.
 //!
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use codeg_protocol::cli_run::wire::{
     AssistantRef, DecidedBy, EventBody, PermissionDenial, PermissionVerdict, QuestionVerdict,
-    RunEvent, RunResult, RunState, RunStatus, Subtype, WorktreeInfo,
+    RunEvent, RunResult, RunState, RunStatus, Subtype, WorktreeInfo, WAITING_SEVERITY,
 };
 
 use super::args::{GlobalArgs, OutputFormat};
@@ -207,18 +208,22 @@ impl Output {
             EventBody::Result(_) => return,
             _ => {}
         }
-        match self.format {
-            OutputFormat::StreamJson => {
-                Self::stdout_line(&serde_json::to_string(event).expect("events serialize"));
+        if self.format == OutputFormat::StreamJson {
+            Self::stdout_line(&serde_json::to_string(event).expect("events serialize"));
+        }
+        if self.tells(&event.body) {
+            if let Some(line) = describe(&event.body) {
+                self.stderr_line(&self.marked(&line));
             }
-            OutputFormat::Json => {}
-            OutputFormat::Text => {
-                if self.progress {
-                    if let Some(line) = describe(&event.body) {
-                        self.stderr_line(&self.marked(&line));
-                    }
-                }
-            }
+        }
+    }
+
+    /// Whether an event is a line on stderr. A wait is one in every format: it can
+    /// take hours.
+    fn tells(&self, event: &EventBody) -> bool {
+        match event {
+            EventBody::Notice { severity, .. } if severity == WAITING_SEVERITY => !self.quiet,
+            _ => self.progress && self.format == OutputFormat::Text,
         }
     }
 
@@ -502,6 +507,26 @@ mod tests {
         .unwrap();
         assert_eq!(line, "▸ permission for Bash: refused by --permissions");
         assert!(describe(&EventBody::MessageDelta { text: "x".into() }).is_none());
+    }
+
+    #[test]
+    fn a_wait_is_told_in_every_format() {
+        let notice = |severity: &str| EventBody::Notice {
+            severity: severity.into(),
+            title: "You've hit your limit".into(),
+            message: Some("the run goes on at 03:00".into()),
+        };
+        let waits = notice(WAITING_SEVERITY);
+        assert_eq!(
+            describe(&waits).unwrap(),
+            "waiting: You've hit your limit — the run goes on at 03:00"
+        );
+        for format in [OutputFormat::Text, OutputFormat::Json, OutputFormat::StreamJson] {
+            let out = Output::with(format, false, false, false);
+            assert!(out.tells(&waits), "{format:?}");
+            assert!(!out.tells(&notice("warning")), "{format:?}");
+            assert!(!quiet_output(format).tells(&waits), "{format:?}");
+        }
     }
 
     fn quiet_output(format: OutputFormat) -> Output {

@@ -332,20 +332,30 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 }
                 // Only the assistant's idea: a card, added if the owner
                 // accepts.
-                if let Some(reason) = suggestion(&args) {
-                    return match reason {
+                let mut outcome = if let Some(reason) = suggestion(&args) {
+                    match reason {
                         Ok(reason) => match engine.suggestions_closed().await {
                             Some(no) => no,
                             None => engine.suggest_addition(id, sources, reason).await,
                         },
                         Err(no) => no,
-                    };
-                }
-                return match engine.add_or_confirm(id, sources).await {
-                    Ok(Ok(text)) => ToolOutcome::ok(text, json!({ "dispatch_id": id })),
-                    Ok(Err(card)) => card.outcome("follow-up"),
-                    Err(e) => ToolOutcome::refused(e),
+                    }
+                } else {
+                    match engine.add_or_confirm(id, sources).await {
+                        Ok(Ok(text)) => ToolOutcome::ok(text, json!({ "dispatch_id": id })),
+                        Ok(Err(card)) => card.outcome("follow-up"),
+                        Err(e) => ToolOutcome::refused(e),
+                    }
                 };
+                // Not where the same suggestion is on a card already: nothing
+                // was added then.
+                let is_new = outcome.data["earlier"] != json!(true);
+                if outcome.ok && is_new && given(&args, "intent").is_some() {
+                    outcome.text.push_str(
+                        " Sources take precedence over intent. If the task is in review when the material arrives, it starts a revise round.",
+                    );
+                }
+                return outcome;
             }
             if let Some(reason) = suggestion(&args) {
                 return match reason {
@@ -391,9 +401,11 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
         }
         "dispatch_stop" => engine.dispatch_stop_call(&args).await,
         "acceptance_decide" => engine.acceptance_decide_call(&args).await,
-        "prefs_update" => engine.prefs_update_call(&args).await,
-        "bot_create" => engine.bot_create_call(&args).await,
-        "bot_update" => engine.bot_update_call(&args).await,
+        // Boxed, as the routine tools are: a settings change carries whole
+        // agent selections down a deep future.
+        "prefs_update" => Box::pin(engine.prefs_update_call(&args)).await,
+        "bot_create" => Box::pin(engine.bot_create_call(&args)).await,
+        "bot_update" => Box::pin(engine.bot_update_call(&args)).await,
         "bot_list" => engine.bot_list_call().await,
         // Boxed, as the plan tools are: a routine's run hands out work, and
         // the futures down that way are deep (a test's 2 MB stack).

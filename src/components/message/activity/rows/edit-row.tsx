@@ -6,11 +6,11 @@ import { useTranslations } from "next-intl"
 import {
   parseUnifiedDiff,
   toSplitRows,
-  ViewModeToggle,
   type ParsedDiffFile,
   type SplitCell,
 } from "@/components/diff/unified-diff-preview"
 import { useSyncedScroll } from "@/components/diff/use-synced-scroll"
+import { ViewModeToggle } from "@/components/diff/view-mode-toggle"
 import { FilePathLink } from "@/components/ai-elements/link-safety"
 import { ShimmerText } from "@/components/ui/shimmer-text"
 import { editDiffText } from "@/lib/activity/edit"
@@ -73,9 +73,17 @@ export const EditRow = memo(function EditRow({ step }: { step: ToolStep }) {
     force:
       (failed && !recoveredKeys.has(step.key)) || tool.status === "awaiting",
   })
+  // The call's structured changes when the transcript has them, else what
+  // its input and output say.
   const diff = useMemo(
-    () => editDiffText(tool.toolName, part.input, part.output ?? null),
-    [tool.toolName, part.input, part.output]
+    () =>
+      editDiffText(
+        tool.toolName,
+        part.input,
+        part.output ?? null,
+        part.changes
+      ),
+    [tool.toolName, part.input, part.output, part.changes]
   )
   const errorText = failed ? (part.errorText ?? part.output ?? null) : null
   const expandable = !!diff || !!errorText?.trim()

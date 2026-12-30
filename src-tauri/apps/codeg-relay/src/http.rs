@@ -169,13 +169,23 @@ pub(crate) fn is_page_host(host: &str, page_domain: &str) -> bool {
 
 /// Whether this request may get a Shell document (the page, its service
 /// worker, its manifest): always on relays without `--page-domain`, else
-/// only on page addresses ([`is_page_host`]), so the node's own name and
-/// bare addresses never run a Host's Codeg.
+/// only on page addresses — under that domain ([`is_page_host`]) or under a
+/// `shellDomain` of the region catalog, whatever its domain — so the node's
+/// own name and bare addresses never run a Host's Codeg.
 fn serves_shell(relay: &Relay, headers: &HeaderMap, uri: &Uri) -> bool {
     match relay.page_domain.as_deref() {
         None => true,
-        Some(domain) => request_host(headers, uri).is_some_and(|host| is_page_host(&host, domain)),
+        Some(domain) => request_host(headers, uri)
+            .is_some_and(|host| is_page_host(&host, domain) || is_catalog_page(relay, &host)),
     }
+}
+
+/// Whether `host` is `<hostId>.<shellDomain>` of a region in the catalog.
+fn is_catalog_page(relay: &Relay, host: &str) -> bool {
+    let (Some(regions), Some((host_id, domain))) = (&relay.regions, host.split_once('.')) else {
+        return false;
+    };
+    is_valid_host_id(host_id) && regions.is_shell_domain(domain)
 }
 
 async fn shell_asset(

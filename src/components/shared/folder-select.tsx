@@ -1,6 +1,6 @@
 "use client"
 
-import { memo, useState } from "react"
+import { memo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { Check, ChevronDown, Folder } from "lucide-react"
 
@@ -19,6 +19,11 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import {
+  PHONE_SHEET_ROW,
+  PhoneSheetScroll,
+  PhoneSheetSearch,
+} from "@/components/shared/phone-sheet"
 import { SelectorTooltip } from "@/components/chat/selector-tooltip"
 import { FolderAliasLabel } from "@/components/conversations/folder-alias-label"
 import { cn } from "@/lib/utils"
@@ -59,7 +64,25 @@ export const FolderOptionItem = memo(function FolderOptionItem({
 }) {
   return (
     <CommandItem value={folderSearchValue(folder)} onSelect={onSelect}>
-      <Folder className="h-4 w-4" />
+      <FolderOptionContent folder={folder} selected={selected} />
+    </CommandItem>
+  )
+})
+
+function FolderOptionContent({
+  folder,
+  selected,
+  wrapPath = false,
+}: {
+  folder: FolderSelectOption
+  selected: boolean
+  /** The path in full, on as many lines as it takes: a phone has no tooltip
+   *  to read a cut one in. */
+  wrapPath?: boolean
+}) {
+  return (
+    <>
+      <Folder className="size-4 shrink-0" />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate font-medium">
           <FolderAliasLabel
@@ -74,16 +97,83 @@ export const FolderOptionItem = memo(function FolderOptionItem({
           <span
             dir="ltr"
             title={folder.path}
-            className="truncate text-start text-xs text-muted-foreground"
+            className={cn(
+              "text-start text-xs text-muted-foreground",
+              wrapPath ? "wrap-anywhere" : "truncate"
+            )}
           >
             {folder.path}
           </span>
         ) : null}
       </div>
-      {selected ? <Check className="h-4 w-4 shrink-0" /> : null}
-    </CommandItem>
+      {selected ? <Check className="size-4 shrink-0" /> : null}
+    </>
   )
-})
+}
+
+/**
+ * The folders in a `column` `PhoneSheet`: a search box, the same rows a finger
+ * tall, and `footer` under them, always in reach.
+ */
+export function FolderSheetList({
+  folders,
+  value,
+  onSelect,
+  footer,
+}: {
+  folders: readonly FolderSelectOption[]
+  value: number | null
+  onSelect: (folderId: number) => void
+  footer?: ReactNode
+}) {
+  const t = useTranslations("Folder.conversationContextBar")
+  const [query, setQuery] = useState("")
+  const words = query.trim().toLowerCase().split(/\s+/)
+  const found = folders.filter((folder) => {
+    const text = folderSearchValue(folder).toLowerCase()
+    return words.every((word) => text.includes(word))
+  })
+  return (
+    <>
+      <PhoneSheetSearch
+        aria-label={t("searchFolder")}
+        placeholder={t("searchFolder")}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      <PhoneSheetScroll>
+        {found.length === 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            {t("noFolders")}
+          </p>
+        ) : (
+          found.map((folder) => (
+            <button
+              key={folder.id}
+              type="button"
+              aria-current={folder.id === value ? "true" : undefined}
+              data-decor-part="menuItem"
+              onClick={() => onSelect(folder.id)}
+              className={cn(
+                PHONE_SHEET_ROW,
+                folder.id === value && "bg-accent/60"
+              )}
+            >
+              <FolderOptionContent
+                folder={folder}
+                selected={folder.id === value}
+                wrapPath
+              />
+            </button>
+          ))
+        )}
+      </PhoneSheetScroll>
+      {footer ? (
+        <div className="shrink-0 border-t border-border/60 p-1.5">{footer}</div>
+      ) : null}
+    </>
+  )
+}
 
 /** Trigger looks. `"pill"` is the borderless muted filter pill the workbench
  *  toolbars use; `"field"` is the bordered form control the editor dialogs put

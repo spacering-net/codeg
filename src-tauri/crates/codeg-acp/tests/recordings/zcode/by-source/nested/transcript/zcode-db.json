@@ -1,0 +1,675 @@
+{
+ "session": [
+  {
+   "id": "sess_nested",
+   "directory": "/NDLIVE/ws/nested",
+   "title": "Look after the notes",
+   "version": "0.18.4",
+   "time_created": 1798500000000,
+   "time_updated": 1798500000000,
+   "task_type": "interactive"
+  },
+  {
+   "id": "sess_subagent_agent_outer",
+   "directory": "/NDLIVE/ws/nested",
+   "title": "Have the notes checked",
+   "version": "0.18.4",
+   "time_created": 1798500000000,
+   "time_updated": 1798500000000,
+   "task_type": "subagent_child",
+   "parent_id": "sess_nested"
+  },
+  {
+   "id": "sess_subagent_agent_inner",
+   "directory": "/NDLIVE/ws/nested",
+   "title": "Touch the file",
+   "version": "0.18.4",
+   "time_created": 1798500000000,
+   "time_updated": 1798500000000,
+   "task_type": "subagent_child",
+   "parent_id": "sess_subagent_agent_outer"
+  }
+ ],
+ "message": [
+  {
+   "id": "msg_u1",
+   "session_id": "sess_nested",
+   "time_created": 1798500000081,
+   "time_updated": 1798500000081,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000081
+    },
+    "agent": "zcode-agent",
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "metadata": {
+     "inputIntent": {
+      "sourceCommandId": "cmd-2",
+      "kind": "sendText",
+      "text": "Have an agent look after the notes"
+     }
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "msg_a",
+   "session_id": "sess_nested",
+   "time_created": 1798500000182,
+   "time_updated": 1798500000182,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000182,
+     "completed": 1798500000182
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 1
+  },
+  {
+   "id": "msg_u2",
+   "session_id": "sess_subagent_agent_outer",
+   "time_created": 1798500000223,
+   "time_updated": 1798500000223,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000223
+    },
+    "agent": "zcode-agent",
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "metadata": {
+     "inputPresentation": "coordinator_input"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "msg_c",
+   "session_id": "sess_nested",
+   "time_created": 1798500000334,
+   "time_updated": 1798500000334,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000334,
+     "completed": 1798500000334
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "stop"
+   },
+   "sequence": 2
+  },
+  {
+   "id": "msg_u3",
+   "session_id": "sess_subagent_agent_inner",
+   "time_created": 1798500000485,
+   "time_updated": 1798500000485,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000485
+    },
+    "agent": "zcode-agent",
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "metadata": {
+     "inputPresentation": "coordinator_input"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "msg_d",
+   "session_id": "sess_subagent_agent_inner",
+   "time_created": 1798500000646,
+   "time_updated": 1798500000646,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000646,
+     "completed": 1798500000646
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 1
+  },
+  {
+   "id": "msg_e",
+   "session_id": "sess_subagent_agent_inner",
+   "time_created": 1798500000707,
+   "time_updated": 1798500000707,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000707,
+     "completed": 1798500000707
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "stop"
+   },
+   "sequence": 2
+  },
+  {
+   "id": "msg_b",
+   "session_id": "sess_subagent_agent_outer",
+   "time_created": 1798500000768,
+   "time_updated": 1798500000768,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000768,
+     "completed": 1798500000768
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 1
+  },
+  {
+   "id": "msg_f",
+   "session_id": "sess_subagent_agent_outer",
+   "time_created": 1798500000829,
+   "time_updated": 1798500000829,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000829,
+     "completed": 1798500000829
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "stop"
+   },
+   "sequence": 2
+  },
+  {
+   "id": "msg_n1",
+   "session_id": "sess_nested",
+   "time_created": 1798500000830,
+   "time_updated": 1798500000830,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000830
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "inputPresentation": "task_notification",
+     "originMeta": {
+      "backgroundSource": "subagent",
+      "title": "notes",
+      "workId": "agent_outer",
+      "subagentResult": {
+       "status": "completed"
+      }
+     },
+     "source": "background_task",
+     "visibility": "model-only"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "background_notification",
+     "source": "background_task",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "source": "background_task"
+   },
+   "sequence": 3
+  },
+  {
+   "id": "msg_g",
+   "session_id": "sess_nested",
+   "time_created": 1798500000991,
+   "time_updated": 1798500000991,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000991,
+     "completed": 1798500000991
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "stop"
+   },
+   "sequence": 4
+  }
+ ],
+ "part": [
+  {
+   "id": "part_u1_0",
+   "message_id": "msg_u1",
+   "session_id": "sess_nested",
+   "time_created": 1798500000081,
+   "time_updated": 1798500000081,
+   "data": {
+    "type": "text",
+    "text": "Have an agent look after the notes"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_a_0",
+   "message_id": "msg_a",
+   "session_id": "sess_nested",
+   "time_created": 1798500000182,
+   "time_updated": 1798500000182,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_a_1",
+   "message_id": "msg_a",
+   "session_id": "sess_nested",
+   "time_created": 1798500000182,
+   "time_updated": 1798500000182,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_1",
+    "blockIndex": 0,
+    "tool": "Agent",
+    "metadata": {
+     "agentId": "agent_outer",
+     "childSessionId": "sess_subagent_agent_outer",
+     "background": true
+    },
+    "state": {
+     "status": "completed",
+     "input": {
+      "description": "notes",
+      "prompt": "Have the notes checked",
+      "subagent_type": "general-purpose",
+      "run_in_background": true
+     },
+     "output": "Async agent launched successfully.\nagentId: agent_outer",
+     "title": "Agent"
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_u2_0",
+   "message_id": "msg_u2",
+   "session_id": "sess_subagent_agent_outer",
+   "time_created": 1798500000223,
+   "time_updated": 1798500000223,
+   "data": {
+    "type": "text",
+    "text": "Have the notes checked"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_c_0",
+   "message_id": "msg_c",
+   "session_id": "sess_nested",
+   "time_created": 1798500000334,
+   "time_updated": 1798500000334,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_c_1",
+   "message_id": "msg_c",
+   "session_id": "sess_nested",
+   "time_created": 1798500000334,
+   "time_updated": 1798500000334,
+   "data": {
+    "type": "text",
+    "text": "It is being looked after.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_u3_0",
+   "message_id": "msg_u3",
+   "session_id": "sess_subagent_agent_inner",
+   "time_created": 1798500000485,
+   "time_updated": 1798500000485,
+   "data": {
+    "type": "text",
+    "text": "Touch the file"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_d_0",
+   "message_id": "msg_d",
+   "session_id": "sess_subagent_agent_inner",
+   "time_created": 1798500000646,
+   "time_updated": 1798500000646,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_d_1",
+   "message_id": "msg_d",
+   "session_id": "sess_subagent_agent_inner",
+   "time_created": 1798500000646,
+   "time_updated": 1798500000646,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_3",
+    "blockIndex": 0,
+    "tool": "Bash",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "command": "touch notes.md",
+      "description": "Touch the file"
+     },
+     "output": "(Bash completed with no output)",
+     "title": "Bash"
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_e_0",
+   "message_id": "msg_e",
+   "session_id": "sess_subagent_agent_inner",
+   "time_created": 1798500000707,
+   "time_updated": 1798500000707,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_e_1",
+   "message_id": "msg_e",
+   "session_id": "sess_subagent_agent_inner",
+   "time_created": 1798500000707,
+   "time_updated": 1798500000707,
+   "data": {
+    "type": "text",
+    "text": "The file is there.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_b_0",
+   "message_id": "msg_b",
+   "session_id": "sess_subagent_agent_outer",
+   "time_created": 1798500000768,
+   "time_updated": 1798500000768,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_b_1",
+   "message_id": "msg_b",
+   "session_id": "sess_subagent_agent_outer",
+   "time_created": 1798500000768,
+   "time_updated": 1798500000768,
+   "data": {
+    "type": "text",
+    "text": "I have it done.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_b_2",
+   "message_id": "msg_b",
+   "session_id": "sess_subagent_agent_outer",
+   "time_created": 1798500000768,
+   "time_updated": 1798500000768,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_2",
+    "blockIndex": 0,
+    "tool": "Agent",
+    "metadata": {
+     "agentId": "agent_inner",
+     "childSessionId": "sess_subagent_agent_inner"
+    },
+    "state": {
+     "status": "completed",
+     "input": {
+      "description": "file",
+      "prompt": "Touch the file",
+      "subagent_type": "general-purpose"
+     },
+     "output": "The report follows:\n  The file is there.\nagentId: agent_inner",
+     "title": "Agent"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_f_0",
+   "message_id": "msg_f",
+   "session_id": "sess_subagent_agent_outer",
+   "time_created": 1798500000829,
+   "time_updated": 1798500000829,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_f_1",
+   "message_id": "msg_f",
+   "session_id": "sess_subagent_agent_outer",
+   "time_created": 1798500000829,
+   "time_updated": 1798500000829,
+   "data": {
+    "type": "text",
+    "text": "The notes are fine.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_n1_0",
+   "message_id": "msg_n1",
+   "session_id": "sess_nested",
+   "time_created": 1798500000830,
+   "time_updated": 1798500000830,
+   "data": {
+    "type": "text",
+    "text": "<task-notification>\n<task-id>agent_outer</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<status>completed</status>\n<summary>Agent \"notes\" completed</summary>\n<result>The notes are fine.</result>\n</task-notification>",
+    "synthetic": true,
+    "metadata": {
+     "source": "background_task",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_g_0",
+   "message_id": "msg_g",
+   "session_id": "sess_nested",
+   "time_created": 1798500000991,
+   "time_updated": 1798500000991,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_g_1",
+   "message_id": "msg_g",
+   "session_id": "sess_nested",
+   "time_created": 1798500000991,
+   "time_updated": 1798500000991,
+   "data": {
+    "type": "text",
+    "text": "The notes were looked after.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  }
+ ],
+ "session_input": [],
+ "session_entry": []
+}

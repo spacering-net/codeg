@@ -31,8 +31,8 @@ use serde_json::{Map, Value};
 
 
 /// Official codex catalog snapshot compiled into the binary. Generated from the
-/// `codex debug models --bundled` of the codex that `codex-acp` drives (shape
-/// `{"models":[ ModelInfo, ... ]}`). This is only the **offline fallback**; the
+/// `codex debug models --bundled` of the codex version codeg is tested with
+/// (shape `{"models":[ ModelInfo, ... ]}`). This is only the **offline fallback**; the
 /// live catalog is fetched at runtime by [`crate::acp::codex_catalog_source`].
 const BUNDLED_SNAPSHOT: &str = include_str!("../../../../resources/codex/bundled-catalog.json");
 

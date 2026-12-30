@@ -1,0 +1,63 @@
+{
+  "seq": 61,
+  "turns": [
+    { "turn_id": "turn-8", "attempt": 1, "stop_reason": "end_turn" },
+    { "turn_id": "turn-9", "attempt": 1 }
+  ],
+  "items": [
+    {
+      "id": "seg0:tool:toolu_02",
+      "turn_id": "turn-8",
+      "status": "completed",
+      "type": "tool_call",
+      "name": "Bash",
+      "canonical": "shell",
+      "output": "3 passed",
+      "exit_code": 0,
+      "approval": {
+        "request_id": "ctrl:req_7",
+        "option_id": "allow",
+        "label": "Allow",
+        "at": "2026-12-28T10:00:00Z"
+      }
+    },
+    {
+      "id": "seg0:msg:2",
+      "turn_id": "turn-8",
+      "status": "completed",
+      "type": "assistant_text",
+      "text": "The fixture path was wrong."
+    },
+    {
+      "id": "seg0:msg:3",
+      "turn_id": "turn-9",
+      "status": "completed",
+      "type": "user_message",
+      "source": "prompt",
+      "content": [{ "type": "text", "text": "Now commit" }]
+    },
+    {
+      "id": "live:text:2",
+      "turn_id": "turn-9",
+      "status": "in_progress",
+      "type": "assistant_text",
+      "text": "Comm"
+    }
+  ],
+  "session": {
+    "session_id": "019a-native",
+    "title": "Fix flaky test",
+    "instance": "claude_code@work"
+  },
+  "older": {
+    "before": 7,
+    "prefix_hash": "5d1f0c3b9a7e2244",
+    "user_messages": 6
+  },
+  "changes": {
+    "at": [3, 4, 6, 7],
+    "items": 8,
+    "turns": 3,
+    "removed": ["live:text:1", "live:notice:1"]
+  }
+}

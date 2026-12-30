@@ -38,6 +38,7 @@ vi.mock("@/lib/api", () => ({
 // Unanswered calls resolve to `undefined`, which the page only awaits.
 const relayApi = vi.hoisted(() => ({
   setRelaySrnEnabled: vi.fn<(enabled: boolean) => Promise<unknown>>(),
+  setRelayUseProxy: vi.fn<(enabled: boolean) => Promise<unknown>>(),
   addOwnRelay: vi.fn<(p: { link: string }) => Promise<unknown>>(),
   updateOwnRelay: vi.fn<(p: unknown) => Promise<unknown>>(),
   removeOwnRelay: vi.fn<(id: string) => Promise<void>>(),
@@ -183,6 +184,7 @@ function relay(overrides: Partial<RelayStatus> = {}): RelayStatus {
     srn: { signedIn: true, needsScope: false, displayName: "xggz" },
     links: [srnLink()],
     maxOwnRelays: 5,
+    useProxy: true,
     clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,
@@ -553,6 +555,24 @@ describe("RemoteAccessSettings — relays", () => {
       expect(relayApi.setSrnAccountAutoApprove).toHaveBeenCalledWith(true)
     )
     await waitFor(() => expect(toggle).toBeChecked())
+  })
+
+  it("switches whether relays are reached through the network proxy", async () => {
+    relayApi.setRelayUseProxy.mockResolvedValue(
+      relay({ enabled: false, useProxy: false })
+    )
+    mount()
+
+    const toggle = screen.getByRole("switch", {
+      name: "Reach relays through the network proxy",
+    })
+    expect(toggle).toBeChecked()
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(relayApi.setRelayUseProxy).toHaveBeenCalledWith(false)
+    )
+    await waitFor(() => expect(env.refreshRelay).toHaveBeenCalled())
+    await waitFor(() => expect(toggle).not.toBeDisabled())
   })
 
   it("says in words why a self-hosted relay was not added", async () => {

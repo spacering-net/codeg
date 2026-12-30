@@ -1,0 +1,21 @@
+{
+  "id": "model",
+  "name": "Model",
+  "category": "model",
+  "type": "select",
+  "value": "gpt-5.3-codex",
+  "choices": [
+    {
+      "value": "gpt-5.3-codex",
+      "name": "GPT-5.3 Codex",
+      "description": "Default",
+      "model_id": "gpt-5.3-codex-2026-11-01",
+      "context_window": 400000
+    },
+    { "value": "fast", "name": "Fast alias" }
+  ],
+  "apply": "idle_only",
+  "recommended": "gpt-5.3-codex",
+  "pending": { "value": "fast", "wait": "turn" },
+  "value_source": "applied"
+}

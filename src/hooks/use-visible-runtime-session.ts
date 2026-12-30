@@ -2,19 +2,20 @@
 
 import { useCallback, useState, useSyncExternalStore } from "react"
 import {
-  selectTimelineTurns,
   useConversationRuntimeStore,
   type ConversationRuntimeSession,
-  type ConversationTimelineTurn,
 } from "@/stores/conversation-runtime-store"
+import { selectTimelineView } from "@/stores/conversation-runtime/selectors"
+import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 
 export interface VisibleRuntimeSessionSnapshot {
   conversationId: number
   session: ConversationRuntimeSession | null
-  timelineTurns: ConversationTimelineTurn[]
+  /** The conversation's transcript, one view per turn (`selectTimelineView`). */
+  timeline: TimelineTurnView[]
 }
 
-const EMPTY_TIMELINE: ConversationTimelineTurn[] = []
+const EMPTY_TIMELINE: TimelineTurnView[] = []
 const NOOP_UNSUBSCRIBE = () => {}
 
 function createVisibleRuntimeSessionController() {
@@ -32,11 +33,11 @@ function createVisibleRuntimeSessionController() {
     ) {
       return cached
     }
-    const timelineTurns =
+    const timeline =
       session === null
         ? EMPTY_TIMELINE
-        : selectTimelineTurns(state, conversationId)
-    cached = { conversationId, session, timelineTurns }
+        : selectTimelineView(state, conversationId)
+    cached = { conversationId, session, timeline }
     return cached
   }
 
@@ -59,14 +60,14 @@ function createVisibleRuntimeSessionController() {
         cached !== null &&
         cached.conversationId === conversationId &&
         cached.session === null &&
-        cached.timelineTurns === EMPTY_TIMELINE
+        cached.timeline === EMPTY_TIMELINE
       ) {
         return cached
       }
       cached = {
         conversationId,
         session: null,
-        timelineTurns: EMPTY_TIMELINE,
+        timeline: EMPTY_TIMELINE,
       }
       return cached
     },

@@ -1,12 +1,13 @@
 use chrono::Utc;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, ConnectionTrait, DatabaseConnection,
-    EntityTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
+    EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
 };
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use tokio::sync::Mutex;
 
-use crate::db::entities::opened_tab;
+use crate::db::entities::{conversation, opened_tab};
 use crate::db::error::DbError;
 use crate::db::service::app_metadata_service;
 use crate::models::agent::AgentType;
@@ -50,11 +51,31 @@ pub async fn get_tabs_version<C: ConnectionTrait>(conn: &C) -> Result<i64, DbErr
     Ok(raw.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0))
 }
 
+/// The tab set. Which agent a conversation's tab is on, and which source, is
+/// what its conversation says now, not what the client that saved the tab knew.
 pub async fn list_all_tabs<C: ConnectionTrait>(conn: &C) -> Result<Vec<OpenedTab>, DbError> {
-    let rows = opened_tab::Entity::find()
+    let mut rows = opened_tab::Entity::find()
         .order_by_asc(opened_tab::Column::Position)
         .all(conn)
         .await?;
+    let conversations: Vec<i32> = rows.iter().filter_map(|tab| tab.conversation_id).collect();
+    let runs_on: HashMap<i32, (String, Option<String>)> = conversation::Entity::find()
+        .select_only()
+        .column(conversation::Column::Id)
+        .column(conversation::Column::AgentType)
+        .column(conversation::Column::AgentInstance)
+        .filter(conversation::Column::Id.is_in(conversations))
+        .into_tuple::<(i32, String, Option<String>)>()
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(|(id, agent, instance)| (id, (agent, instance)))
+        .collect();
+    for tab in &mut rows {
+        if let Some(on) = tab.conversation_id.and_then(|id| runs_on.get(&id)) {
+            (tab.agent_type, tab.agent_instance) = on.clone();
+        }
+    }
 
     Ok(rows
         .into_iter()
@@ -65,6 +86,7 @@ pub async fn list_all_tabs<C: ConnectionTrait>(conn: &C) -> Result<Vec<OpenedTab
                 folder_id: r.folder_id,
                 conversation_id: r.conversation_id,
                 agent_type,
+                agent_instance: r.agent_instance.and_then(|id| id.parse().ok()),
                 position: r.position,
                 is_active: r.is_active,
                 is_pinned: r.is_pinned,
@@ -131,6 +153,7 @@ pub async fn save_all_tabs<C: ConnectionTrait>(
             position: Set(item.position),
             is_active: Set(is_active),
             is_pinned: Set(item.is_pinned),
+            agent_instance: Set(item.agent_instance.map(|id| id.to_string())),
             created_at: Set(now),
             updated_at: Set(now),
         };
@@ -258,9 +281,6 @@ async fn retarget_rows<C: ConnectionTrait>(
     conn: &C,
     conversation_ids: &[i32],
 ) -> Result<u64, DbError> {
-    use crate::db::entities::conversation;
-    use sea_orm::QuerySelect;
-
     if conversation_ids.is_empty() {
         return Ok(0);
     }
@@ -275,7 +295,7 @@ async fn retarget_rows<C: ConnectionTrait>(
         .filter(opened_tab::Column::ConversationId.is_in(conversation_ids.to_vec()))
         .exec(conn)
         .await?;
-    let current: std::collections::HashMap<i32, i32> = conversation::Entity::find()
+    let current: HashMap<i32, i32> = conversation::Entity::find()
         .select_only()
         .column(conversation::Column::Id)
         .column(conversation::Column::FolderId)
@@ -345,4 +365,52 @@ pub async fn retarget_conversation_tabs_and_bump(
     conversation_ids: &[i32],
 ) -> Result<TabInvalidation, DbError> {
     mutate_tabs_and_bump(conn, TabMutation::RetargetConversations(conversation_ids)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+    /// An older client saves what it still takes the conversation for, here in
+    /// two tabs of it.
+    #[tokio::test]
+    async fn a_tab_is_on_the_agent_its_conversation_runs_on_now() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/nonexistent/tabs").await;
+        let id = seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+        let tab = OpenedTab {
+            id: 0,
+            folder_id,
+            conversation_id: Some(id),
+            agent_type: AgentType::ClaudeCode,
+            agent_instance: Some("claude_code@team".parse().unwrap()),
+            position: 0,
+            is_active: true,
+            is_pinned: false,
+        };
+        let row = conversation::Entity::find_by_id(id).one(&db.conn).await;
+        let mut row: conversation::ActiveModel = row.unwrap().expect("its row").into();
+        row.agent_type = Set("codex".to_string());
+        row.agent_instance = Set(Some("codex@work".to_string()));
+        row.update(&db.conn).await.unwrap();
+
+        let again = OpenedTab {
+            position: 1,
+            is_active: false,
+            ..tab.clone()
+        };
+        let saved = save_all_tabs_cas(&db.conn, vec![tab, again], 0)
+            .await
+            .unwrap();
+        let (listed, _) = snapshot_tabs(&db.conn).await.unwrap();
+        for tabs in [saved.tabs, listed] {
+            assert_eq!(tabs.len(), 2);
+            for tab in tabs {
+                assert_eq!(tab.agent_type, AgentType::Codex);
+                let instance = tab.agent_instance.map(|id| id.to_string());
+                assert_eq!(instance.as_deref(), Some("codex@work"));
+            }
+        }
+    }
 }

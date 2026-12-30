@@ -1,6 +1,5 @@
-// Inline vs. side-by-side layout for the lightweight diff preview
-// (`UnifiedDiffPreview`). Persisted in localStorage; defaults to the inline
-// view so the existing look is unchanged until the user opts in.
+// Inline vs. side-by-side layout for text diffs. Persisted in localStorage
+// and defaults to the inline view.
 //
 // The preference is GLOBAL, and a single screen routinely mounts several
 // previews at once (one per Edit/Write tool call in a transcript, plus any

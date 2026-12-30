@@ -1,0 +1,21 @@
+{
+ "info": {
+  "id": "01a2bb04-6ca2-7d03-9b1e-a8eaa917d95c",
+  "cwd": "/NDLIVE/ws/provider-key"
+ },
+ "agent_id": "ag1.7c85bb867f384c698732119e349d5dc4",
+ "attempt_id": "at1.fe16eea5862d4332b8ab6025e2c04d09",
+ "session_summary": "",
+ "created_at": "2026-12-28T04:59:19.096826Z",
+ "updated_at": "2026-12-28T04:59:19.126182Z",
+ "num_messages": 0,
+ "num_chat_messages": 0,
+ "current_model_id": "fake-1",
+ "next_trace_turn": 0,
+ "chat_format_version": 1,
+ "git_root_dir": "/NDLIVE/ws/provider-key/",
+ "head_commit": "1f72355910a98e371309ba7371f7bac028187845",
+ "head_branch": "master",
+ "grok_home": "/NDLIVE/home-provider-key/grok",
+ "sandbox_profile": "off"
+}

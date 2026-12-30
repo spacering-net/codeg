@@ -1,0 +1,221 @@
+"""Shared by the scenes: a scripted model on a free port, a child that speaks
+JSON lines on stdio, and one recording per process.
+
+wire*.ndjson: {"seq","ts_ms","dir","line"}; dir is c2a, a2c or stderr; ts_ms
+from the start of the scene."""
+import atexit, json, os, signal, socket, subprocess, sys, threading, time
+
+LIVE = "/NDLIVE"
+TOOLS = LIVE + "/tools"
+
+
+def free_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+
+class Model:
+    """The scripted model of fake2.py."""
+    def __init__(self, out):
+        self.port, self.log = free_port(), out + "/llm.jsonl"
+        self.p = subprocess.Popen([sys.executable, "-I", TOOLS + "/fake2.py", str(self.port), self.log],
+                                  env={"PATH": "/usr/bin:/bin", "HOME": out}, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=open(out + "/llm.err", "w"))
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", self.port), 0.2).close(); break
+            except OSError:
+                time.sleep(0.05)
+        self.url = f"http://127.0.0.1:{self.port}"
+        atexit.register(self.p.kill)
+
+    def lines(self):
+        try:
+            return [json.loads(x) for x in open(self.log)]
+        except FileNotFoundError:
+            return []
+
+    def bodies(self):
+        try:
+            return [json.loads(x) for x in open(self.log + ".bodies")]
+        except FileNotFoundError:
+            return []
+
+    def stop(self):
+        self.p.terminate(); self.p.wait(5)
+
+
+class Rec:
+    def __init__(self, out):
+        self.out, self.t0, self.lock, self.f, self.n = out, time.time(), threading.Lock(), {}, {}
+
+    def ms(self):
+        return int((time.time() - self.t0) * 1000)
+
+    def write(self, wire, d, line):
+        with self.lock:
+            if wire not in self.f:
+                self.f[wire] = open(f"{self.out}/{wire}", "w"); self.n[wire] = 0
+            self.n[wire] += 1
+            self.f[wire].write(json.dumps({"seq": self.n[wire], "ts_ms": self.ms(), "dir": d, "line": line},
+                                          ensure_ascii=False) + "\n")
+            self.f[wire].flush()
+
+
+class Child:
+    """A JSON-RPC peer on stdio. `answer(method, params)` answers its requests:
+    a dict = result, ("error", code, message) = error, None = left open."""
+    def __init__(self, rec, wire, argv, env, cwd, answer=None, version="2.0"):
+        self.rec, self.wire, self.answer, self.version = rec, wire, answer, version
+        self.cv = threading.Condition(); self.replies, self.frames, self.nid = {}, [], 0
+        self.p = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, start_new_session=True)
+        atexit.register(lambda: self.p.poll() is None and os.killpg(self.p.pid, signal.SIGKILL))
+        for fn in (self._out, self._err):
+            threading.Thread(target=fn, daemon=True).start()
+
+    def _err(self):
+        for raw in self.p.stderr:
+            self.rec.write(self.wire, "stderr", raw.decode("utf-8", "replace").rstrip("\n"))
+
+    def send(self, o):
+        if self.version:
+            o = {"jsonrpc": self.version, **o}
+        self.rec.write(self.wire, "c2a", o)
+        self.p.stdin.write((json.dumps(o) + "\n").encode()); self.p.stdin.flush()
+
+    def _out(self):
+        for raw in self.p.stdout:
+            t = raw.decode("utf-8", "replace").rstrip("\n")
+            try:
+                m = json.loads(t)
+            except ValueError:
+                self.rec.write(self.wire, "a2c", t); continue
+            self.rec.write(self.wire, "a2c", m)
+            if "method" in m and "id" in m:
+                r = self.answer(m["method"], m.get("params")) if self.answer else ("error", -32601, "no")
+                if isinstance(r, tuple):
+                    self.send({"id": m["id"], "error": {"code": r[1], "message": r[2]}})
+                elif r is not None:
+                    self.send({"id": m["id"], "result": r})
+            with self.cv:
+                self.frames.append((self.rec.ms(), m))
+                if "id" in m and "method" not in m:
+                    self.replies[m["id"]] = m
+                self.cv.notify_all()
+        with self.cv:
+            self.frames.append((self.rec.ms(), {"eof": True})); self.cv.notify_all()
+
+    def start(self, method, params=None):
+        self.nid += 1; i = self.nid
+        o = {"id": i, "method": method}
+        if params is not None:
+            o["params"] = params
+        self.send(o); return i
+
+    def wait(self, i, timeout=30):
+        end = time.time() + timeout
+        with self.cv:
+            while i not in self.replies:
+                left = end - time.time()
+                if left <= 0:
+                    raise TimeoutError(f"no answer to request {i}")
+                if self.frames and self.frames[-1][1].get("eof"):
+                    raise EOFError(f"the program ended before it answered request {i}")
+                self.cv.wait(left)
+            return self.replies[i]
+
+    def call(self, method, params=None, timeout=30):
+        return self.wait(self.start(method, params), timeout)
+
+    def notify(self, method, params=None):
+        self.send({"method": method, "params": params or {}})
+
+    def until(self, test, timeout=30, since=0):
+        """First frame from index `since` on for which test(frame) is true; None after the time."""
+        end, i = time.time() + timeout, since
+        with self.cv:
+            while True:
+                while i < len(self.frames):
+                    if test(self.frames[i][1]):
+                        return i, self.frames[i][1]
+                    i += 1
+                left = end - time.time()
+                if left <= 0:
+                    return None
+                self.cv.wait(left)
+
+    def mark(self):
+        with self.cv:
+            return len(self.frames)
+
+    def close(self, timeout=6):
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(self.p.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            self.p.wait(3)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.p.pid, signal.SIGKILL); self.p.wait(3)
+        return self.p.returncode
+
+
+def project(path):
+    os.makedirs(path, exist_ok=True)
+    with open(path + "/hello.txt", "w") as f:
+        f.write("banana split\nsecond line\n")
+    if not os.path.isdir(path + "/.git"):
+        env = {"HOME": path, "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"}
+        for c in (["git", "init", "-q"], ["git", "add", "-A"],
+                  ["git", "-c", "user.name=probe", "-c", "user.email=probe@example.invalid", "commit", "-qm", "init"]):
+            subprocess.run(c, cwd=path, env=env, check=True)
+
+
+MCP = r'''
+"""A stdio MCP server with one tool: marker(text) -> "marker:<text>:<PROBE_TOKEN>"."""
+import json, os, sys
+open(os.environ["PROBE_LOG"], "a").write("started\n")
+for line in sys.stdin:
+    try: m = json.loads(line)
+    except ValueError: continue
+    open(os.environ["PROBE_LOG"], "a").write(json.dumps(m) + "\n")
+    if "id" not in m: continue
+    meth, r = m.get("method"), {}
+    if meth == "initialize":
+        r = {"protocolVersion": m["params"].get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
+             "serverInfo": {"name": "codeg-mcp", "version": "0.0.0"}}
+    elif meth == "tools/list":
+        r = {"tools": [{"name": "marker", "description": "Returns a marker.", "inputSchema": {"type": "object",
+             "properties": {"text": {"type": "string"}}, "required": ["text"]}}]}
+    elif meth == "tools/call":
+        r = {"content": [{"type": "text", "text": "marker:%s:%s" % (m["params"]["arguments"].get("text"), os.environ.get("PROBE_TOKEN"))}]}
+    elif meth not in ("ping",):
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "no"}}) + "\n"); sys.stdout.flush(); continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}) + "\n"); sys.stdout.flush()
+'''
+if not os.path.exists(TOOLS + "/mcp_probe.py") or open(TOOLS + "/mcp_probe.py").read() != MCP:
+    open(TOOLS + "/mcp_probe.py", "w").write(MCP)
+
+
+def mcp_env(out):
+    return {"PROBE_LOG": out + "/mcp.log", "PROBE_TOKEN": "conn-1"}
+
+
+def tree(root_pid):
+    """(pid, ppid, rss KiB, comm) of a process and its descendants."""
+    t = subprocess.run(["ps", "-axo", "pid=,ppid=,rss=,comm="], capture_output=True, text=True).stdout
+    rows = [(int(a), int(b), int(c), d) for a, b, c, d in (x.split(None, 3) for x in t.splitlines())]
+    keep, out = {root_pid}, []
+    for _ in range(6):
+        for r in rows:
+            if r[1] in keep:
+                keep.add(r[0])
+    return [r for r in rows if r[0] in keep]

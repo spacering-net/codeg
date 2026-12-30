@@ -1,6 +1,6 @@
 //! Updates, changes of mode, switching off and on, and repairs, end to end
 //! on the install tests' fixture (the stand-in SpaceRing, Codeg's skill
-//! store, the plugin store, fake Claude Code and Codex wrappers, OpenCode by
+//! store, the plugin store, a fake `claude` and `codex`, OpenCode by
 //! its config files). design §13: the mixed-mode update, consent again,
 //! Codeg's suspension lifted only by an update, the Experts links taken and
 //! given back, a failure midway undone on every agent.
@@ -763,8 +763,7 @@ async fn repair_brings_back_what_an_interrupted_install_left() {
         )
         .await;
     let request = fx.request(&plan);
-    let cut = tokio::time::timeout(Duration::from_secs(5), fx.install_with(&slow, request)).await;
-    assert!(cut.is_err(), "the install should still be running");
+    fx.cut_midway(fx.install_with(&slow, request)).await;
     let guard = fx.plugins().lock_blocking().unwrap();
     let report = journal::recover(fx.plugins(), &guard);
     drop(guard);
@@ -905,17 +904,13 @@ async fn a_change_of_mode_cut_short_is_repaired_without_the_other_mode() {
         .await
         .unwrap();
     assert_eq!(first.outcome, PluginInstallOutcome::Preflight, "{first:?}");
-    let cut = tokio::time::timeout(
-        Duration::from_secs(5),
-        set_host_mode(
-            &slow,
-            &fx.harness,
-            &fx.emitter,
-            ask(false, first.state_sha256.clone()),
-        ),
-    )
+    fx.cut_midway(set_host_mode(
+        &slow,
+        &fx.harness,
+        &fx.emitter,
+        ask(false, first.state_sha256.clone()),
+    ))
     .await;
-    assert!(cut.is_err(), "the change should still be running");
     let guard = fx.plugins().lock_blocking().unwrap();
     let report = journal::recover(fx.plugins(), &guard);
     drop(guard);

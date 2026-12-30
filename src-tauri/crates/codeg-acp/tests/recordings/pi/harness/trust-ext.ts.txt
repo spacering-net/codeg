@@ -1,0 +1,23 @@
+// Probe: can a CLI `-e` extension ask the native trust question over RPC at startup?
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+const OPTIONS = [
+  "Trust",
+  "Trust parent folder",
+  "Trust (this session only)",
+  "Do not trust",
+  "Do not trust (this session only)",
+];
+
+export default function (pi: ExtensionAPI) {
+  pi.on("project_trust", async (event, ctx) => {
+    if (!ctx.hasUI) return { trusted: "undecided" };
+    const choice = await ctx.ui.select(`Trust ${event.cwd}?`, OPTIONS);
+    ctx.ui.notify(`trust-ext choice=${choice} mode=${ctx.mode}`, "info");
+    if (choice === "Trust (this session only)") return { trusted: "yes" };
+    if (choice === "Do not trust (this session only)") return { trusted: "no" };
+    if (choice === "Trust") return { trusted: "yes", remember: true };
+    if (choice === "Do not trust") return { trusted: "no", remember: true };
+    return { trusted: "undecided" };
+  });
+}

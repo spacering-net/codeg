@@ -276,6 +276,18 @@ fn denylist() -> &'static Rules {
                 r"(?i)\b(api[_\-]?key|access[_\-]?token|auth[_\-]?token|refresh[_\-]?token|id[_\-]?token|client[_\-]?secret|secret|passwd|password|private[_\-]?key)\b\s*[:=]\s*\S+",
                 "$1=***",
             ),
+            // The same as JSON (`"access_token":"…"`), up to the quote that
+            // ends the value: an error reply quoted the way it came.
+            (
+                r#"(?i)("[a-z0-9_\-]*(?:token|secret|passwd|password|api[_\-]?key|private[_\-]?key|authorization|cookie)"\s*:\s*")(?:[^"\\]|\\.)*"#,
+                "${1}***",
+            ),
+            // And as JSON inside a string (`\"access_token\":\"…\"`), where a
+            // quote of the value itself has more backslashes than one.
+            (
+                r#"(?i)(\\+"[a-z0-9_\-]*(?:token|secret|passwd|password|api[_\-]?key|private[_\-]?key|authorization|cookie)\\+"\s*:\s*\\+")(?:[^"\\]|\\{2,}"|\\+[^"\\])*"#,
+                "${1}***",
+            ),
             // Credentials embedded in a URI authority.
             (
                 r"([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s:@]+:[^/\s@]+@",
@@ -802,8 +814,42 @@ mod tests {
     }
 
     #[test]
+    fn redacts_secrets_in_quoted_json() {
+        let cases = [
+            (
+                r#"401: {"error":"expired","access_token":"qqqq wwww"}"#,
+                r#"401: {"error":"expired","access_token":"***"}"#,
+            ),
+            (
+                r#"{"headers":{"X-Api-Key": "zzzz","cookie":"a=b; c=d"}}"#,
+                r#"{"headers":{"X-Api-Key": "***","cookie":"***"}}"#,
+            ),
+            (
+                r#"body: {\"refreshToken\":\"rrrr\",\"code\":7}"#,
+                r#"body: {\"refreshToken\":\"***\",\"code\":7}"#,
+            ),
+            (
+                r#"{"private_key":"line one\nline two","id":"a"}"#,
+                r#"{"private_key":"***","id":"a"}"#,
+            ),
+            (
+                r#"{"cookie":"sid=\"vvvv\"; b=c","id":"a"}"#,
+                r#"{"cookie":"***","id":"a"}"#,
+            ),
+            (
+                r#"body: {\"cookie\":\"sid=\\\"vvvv\\\"\",\"code\":7}"#,
+                r#"body: {\"cookie\":\"***\",\"code\":7}"#,
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(sanitize_diagnostic(input), expected);
+        }
+    }
+
+    #[test]
     fn leaves_benign_text_alone() {
         for benign in [
+            r#"{"type":"authentication_error","total_tokens":"12","token":12}"#,
             "skipped 3 files",
             "token_count=12",
             "Authorization header missing",

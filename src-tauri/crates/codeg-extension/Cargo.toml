@@ -13,7 +13,6 @@ description = "Codeg's extension contract: manifest and install types, the host 
 test-utils = []
 
 [dependencies]
-codeg-base = { workspace = true }
 codeg-protocol = { workspace = true }
 async-trait = { workspace = true }
 flate2 = { workspace = true }

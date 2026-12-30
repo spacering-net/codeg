@@ -188,6 +188,30 @@ describe("NoticeCard", () => {
     )
   })
 
+  it("shows a refused answer in the owner's language, the command's words otherwise", async () => {
+    // What a command rejects with: an object, not an `Error`.
+    api.personalAgentNoticeAct.mockRejectedValueOnce({
+      code: "invalid_input",
+      message: "this card is settled",
+    })
+    draw(card({ state: "open" }))
+    fireEvent.click(screen.getByRole("button", { name: "Do this" }))
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "this card is settled"
+    )
+    api.personalAgentNoticeAct.mockRejectedValueOnce({
+      code: "invalid_input",
+      message: "runs in another codeg process",
+      i18n_key: "errors.engineElsewhere",
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Do this" }))
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        enMessages.PersonalAgent.errors.engineElsewhere
+      )
+    )
+  })
+
   it("reads running while what it runs is on its way, with nothing to click", () => {
     draw(card({ state: "acting" }))
     expect(screen.getByText("Running…")).toBeTruthy()

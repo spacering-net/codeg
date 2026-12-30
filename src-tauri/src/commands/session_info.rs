@@ -5,10 +5,10 @@
 //!   * [`DbSessionInfoLookup`] — the production [`SessionInfoAccess`] impl the
 //!     delegation listener calls to resolve a referenced session
 //!     (`codeg://session/<id>`) into metadata + token stats and, on demand, a
-//!     bounded compacted view of its recent messages. It reuses
-//!     [`get_folder_conversation_core`] (which reads the conversation row, uses
-//!     its bound `external_id` + `agent_type` to pick the right parser, and parses
-//!     the on-disk transcript off the runtime via `spawn_blocking`).
+//!     bounded compacted view of its messages. It reuses [`read_conversation`]
+//!     (which reads the conversation row, picks the parser of every session the
+//!     conversation has been in, and parses the on-disk transcripts off the
+//!     runtime via `spawn_blocking`).
 //!   * The `session_info.enabled` settings knob (**default true**) — read at MCP
 //!     injection time via [`SessionInfoRuntimeConfig`]. Persist + apply + broadcast
 //!     follows the exact shape of the ask-question / feedback toggles.
@@ -25,11 +25,12 @@ use crate::acp::session_info::{
     SessionMessages, MAX_SESSION_MESSAGES,
 };
 use crate::app_error::AppCommandError;
-use crate::commands::conversations::get_folder_conversation_core;
+use crate::commands::conversation_ops::read_conversation;
 use crate::db::service::{app_metadata_service, conversation_service, folder_service};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
+use crate::moves::without_handoff;
 use crate::web::event_bridge::{emit_event, EventEmitter, SESSION_INFO_SETTINGS_CHANGED_EVENT};
 
 /// Upper bound on a single compacted turn's text. Keeps one chatty turn from
@@ -55,8 +56,8 @@ const MAX_TOOL_NAME_CHARS: usize = 64;
 ///
 /// NOTE: this bounds the *response latency*, not the underlying work — the parse
 /// runs on tokio's blocking pool (`spawn_blocking` inside
-/// `get_folder_conversation_core`), which cannot be canceled, so a timed-out parse
-/// keeps running to completion in the background. [`MAX_CONCURRENT_PARSES`] is what
+/// `read_conversation`), which cannot be canceled, so a timed-out parse keeps
+/// running to completion in the background. [`MAX_CONCURRENT_PARSES`] is what
 /// actually protects the blocking pool from a flood of large-session reads.
 const PARSE_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -74,7 +75,7 @@ const MAX_CONCURRENT_PARSES: usize = 4;
 /// transcript parses. Construct via [`DbSessionInfoLookup::new`].
 pub struct DbSessionInfoLookup {
     pub db: Arc<AppDatabase>,
-    /// Limits concurrent `get_folder_conversation_core` parses (see
+    /// Limits concurrent `read_conversation` parses (see
     /// [`MAX_CONCURRENT_PARSES`]).
     parse_limit: Arc<tokio::sync::Semaphore>,
 }
@@ -90,7 +91,12 @@ impl DbSessionInfoLookup {
 
 #[async_trait]
 impl SessionInfoAccess for DbSessionInfoLookup {
-    async fn resolve(&self, session_id: i32, max_messages: u32) -> SessionInfo {
+    async fn resolve(
+        &self,
+        session_id: i32,
+        max_messages: u32,
+        before: Option<u32>,
+    ) -> SessionInfo {
         let conn = &self.db.conn;
         // get_by_id is the authoritative existence + metadata source (cheap PK
         // lookup, already filters soft-deleted). Resolve it FIRST so a missing
@@ -138,18 +144,17 @@ impl SessionInfoAccess for DbSessionInfoLookup {
         // degrade to metadata-only with an explanatory note rather than failing the
         // whole tool call.
         let conn_owned = self.db.conn.clone();
-        let parse =
-            async move { get_folder_conversation_core(&conn_owned, session_id).await };
+        let parse = async move { read_conversation(&conn_owned, session_id).await };
         match bounded_parse(self.parse_limit.clone(), PARSE_TIMEOUT, parse).await {
-            ParseSlot::Ready(Ok((detail, parsed_title))) => {
+            ParseSlot::Ready(Ok(read)) => {
                 if info.title.is_none() {
-                    info.title = parsed_title.filter(|t| !t.trim().is_empty());
+                    info.title = read.title.filter(|t| !t.trim().is_empty());
                 }
-                // get_folder_conversation_core sets summary.message_count to the
-                // parsed turn count — more accurate than the stored row.
-                info.message_count = Some(detail.summary.message_count);
-                info.stats = detail.session_stats;
-                info.messages = Some(compact_turns(&detail.turns, max));
+                // read_conversation sets summary.message_count to the parsed
+                // turn count — more accurate than the stored row.
+                info.message_count = Some(read.detail.summary.message_count);
+                info.messages = Some(compact_turns(&read.detail.turns, &read.agents, max, before));
+                info.stats = read.detail.session_stats;
             }
             ParseSlot::Ready(Err(_)) => {
                 info.note = Some(
@@ -235,20 +240,33 @@ fn agent_type_str(at: AgentType) -> String {
         .unwrap_or_default()
 }
 
-/// Compact the most recent `max` turns into [`SessionMessages`]. Walks the turns
-/// newest-first so the freshest context is kept under [`OVERALL_CHARS`], always
-/// retaining at least the newest turn, then restores chronological order.
-fn compact_turns(turns: &[MessageTurn], max: u32) -> SessionMessages {
+/// Compact the most recent `max` turns, or the last `max` before turn `before`
+/// (counted from 1), into [`SessionMessages`]. Walks the turns newest-first so
+/// the freshest context is kept under [`OVERALL_CHARS`], always retaining at
+/// least the newest turn, then restores chronological order.
+///
+/// `agents` is the agent of each turn; a turn names it when there were several.
+fn compact_turns(
+    turns: &[MessageTurn],
+    agents: &[AgentType],
+    max: u32,
+    before: Option<u32>,
+) -> SessionMessages {
     let total = turns.len();
+    let end = before.map_or(total, |before| total.min((before as usize).saturating_sub(1)));
     let max = max as usize;
+    let several = agents.windows(2).any(|pair| pair[0] != pair[1]);
     let mut items: Vec<SessionMessageItem> = Vec::new();
     let mut budget = OVERALL_CHARS;
 
-    for turn in turns.iter().rev() {
+    for (index, turn) in turns[..end].iter().enumerate().rev() {
         if items.len() >= max {
             break;
         }
-        let item = compact_turn(turn);
+        let mut item = compact_turn(turn);
+        if several && !matches!(turn.role, TurnRole::User) {
+            item.agent = agents.get(index).copied().map(agent_type_str);
+        }
         // Charge BOTH the text and the (bounded) tool names against the budget so
         // a turn can't smuggle an oversized payload through `tools`.
         let cost = item.text.chars().count()
@@ -270,13 +288,15 @@ fn compact_turns(turns: &[MessageTurn], max: u32) -> SessionMessages {
     SessionMessages {
         total: total as u32,
         included: included as u32,
-        truncated: included < total,
+        first: (included > 0).then_some((end - included + 1) as u32),
+        truncated: included < end,
         items,
     }
 }
 
-/// One turn → role + truncated text (Text/Thinking blocks, and a failed
-/// turn's account of the failure) + tool names.
+/// One turn → role + truncated text (Text blocks, and a failed turn's account
+/// of the failure) + tool names. A user's message is what the user wrote, without
+/// the conversation Codeg put ahead of it for an agent that came later.
 fn compact_turn(turn: &MessageTurn) -> SessionMessageItem {
     let role = match turn.role {
         TurnRole::User => "user",
@@ -289,9 +309,7 @@ fn compact_turn(turn: &MessageTurn) -> SessionMessageItem {
     let mut tools: Vec<String> = Vec::new();
     for block in &turn.blocks {
         match block {
-            ContentBlock::Text { text }
-            | ContentBlock::Thinking { text }
-            | ContentBlock::TurnError { message: text } => {
+            ContentBlock::Text { text } | ContentBlock::TurnError { message: text } => {
                 let t = text.trim();
                 if !t.is_empty() {
                     parts.push(t);
@@ -310,12 +328,23 @@ fn compact_turn(turn: &MessageTurn) -> SessionMessageItem {
                 }
             }
             // Tool results, images, and image-generation carry no useful plain
-            // text for a compact preview — skipped to keep the payload lean.
+            // text for a compact preview, and reasoning is no part of what was
+            // said — skipped to keep the payload lean.
             _ => {}
         }
     }
-    let text = truncate_chars(&parts.join("\n"), PER_TURN_CHARS);
-    SessionMessageItem { role, text, tools }
+    let text = parts.join("\n");
+    let said = match turn.role {
+        TurnRole::User => without_handoff(&text),
+        _ => text.as_str(),
+    };
+    let text = truncate_chars(said, PER_TURN_CHARS);
+    SessionMessageItem {
+        role,
+        agent: None,
+        text,
+        tools,
+    }
 }
 
 /// Truncate to at most `cap` characters, appending an ellipsis marker when cut.
@@ -481,7 +510,7 @@ mod tests {
             ],
         ));
         assert_eq!(item.role, "assistant");
-        assert_eq!(item.text, "hello\nhmm");
+        assert_eq!(item.text, "hello", "without the reasoning");
         assert_eq!(item.tools, vec!["Read".to_string()]); // deduped
     }
 
@@ -499,19 +528,98 @@ mod tests {
         assert_eq!(item.text, "API Error: 503");
     }
 
+    /// The first message to an agent the conversation went to says what the
+    /// user wrote, however long the record ahead of it is.
+    #[test]
+    fn compact_turn_leaves_out_what_codeg_put_ahead_of_a_message() {
+        let started = "This conversation continues from an earlier session (with another agent: \
+                       Codex). The conversation so far, for context:";
+        let record = format!(
+            "{started}\n\nUser: {}\n\n[end of the earlier conversation]",
+            "x".repeat(5_000)
+        );
+        let text = |text: &str| ContentBlock::Text { text: text.into() };
+        for blocks in [
+            vec![text(&format!("{record}\n\nand the tests"))],
+            vec![text(&record), text("and the tests")],
+        ] {
+            assert_eq!(compact_turn(&turn(TurnRole::User, blocks)).text, "and the tests");
+        }
+        // An agent that quotes one said so itself.
+        let quoted = compact_turn(&turn(TurnRole::Assistant, vec![text(&record)]));
+        assert!(quoted.text.starts_with(started));
+    }
+
+    /// `msg0` … `msg4`, each of `role`.
+    fn five_turns(role: TurnRole) -> Vec<MessageTurn> {
+        (0..5)
+            .map(|i| {
+                let text = format!("msg{i}");
+                turn(role.clone(), vec![ContentBlock::Text { text }])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn compact_turns_page_back_to_the_first() {
+        let turns = five_turns(TurnRole::User);
+        let mut before = None;
+        let mut pages = Vec::new();
+        loop {
+            let page = compact_turns(&turns, &[], 2, before);
+            assert_eq!(page.total, 5);
+            let texts: Vec<String> = page.items.into_iter().map(|item| item.text).collect();
+            pages.push((texts.join(" "), page.first, page.truncated));
+            if !page.truncated {
+                break;
+            }
+            before = page.first;
+        }
+        assert_eq!(
+            pages,
+            [
+                ("msg3 msg4".to_owned(), Some(4), true),
+                ("msg1 msg2".to_owned(), Some(2), true),
+                ("msg0".to_owned(), Some(1), false),
+            ]
+        );
+
+        let past_the_end = compact_turns(&turns, &[], 2, Some(100));
+        assert_eq!(past_the_end, compact_turns(&turns, &[], 2, None));
+        let nothing = compact_turns(&turns, &[], 2, Some(1));
+        assert_eq!((nothing.included, nothing.first), (0, None));
+        assert!(!nothing.truncated);
+    }
+
+    #[test]
+    fn compact_turns_say_who_spoke_once_there_were_several_agents() {
+        let mut turns = five_turns(TurnRole::Assistant);
+        turns[3].role = TurnRole::User;
+        let (claude, codex) = (AgentType::ClaudeCode, AgentType::Codex);
+        let spoke = |agents: &[AgentType]| -> Vec<Option<String>> {
+            let page = compact_turns(&turns, agents, 3, None);
+            page.items.into_iter().map(|item| item.agent).collect()
+        };
+        assert_eq!(
+            spoke(&[claude, claude, claude, codex, codex]),
+            [
+                Some("claude_code".to_owned()),
+                None,
+                Some("codex".to_owned())
+            ]
+        );
+        // Also when the turns shown are all of one agent.
+        assert_eq!(
+            spoke(&[claude, codex, codex, codex, codex]),
+            [Some("codex".to_owned()), None, Some("codex".to_owned())]
+        );
+        assert_eq!(spoke(&[claude; 5]), [None, None, None]);
+    }
+
     #[test]
     fn compact_turns_keeps_most_recent_within_max() {
-        let turns: Vec<MessageTurn> = (0..5)
-            .map(|i| {
-                turn(
-                    TurnRole::User,
-                    vec![ContentBlock::Text {
-                        text: format!("msg{i}"),
-                    }],
-                )
-            })
-            .collect();
-        let out = compact_turns(&turns, 2);
+        let turns = five_turns(TurnRole::User);
+        let out = compact_turns(&turns, &[], 2, None);
         assert_eq!(out.total, 5);
         assert_eq!(out.included, 2);
         assert!(out.truncated);
@@ -558,7 +666,7 @@ mod tests {
             turn(TurnRole::Assistant, blocks)
         };
         let turns: Vec<MessageTurn> = (0..500).map(|_| one_turn()).collect();
-        let out = compact_turns(&turns, 500);
+        let out = compact_turns(&turns, &[], 500, None);
         // Total payload chars (text + tools) stays within ~one turn of the budget.
         let total_chars: usize = out
             .items
@@ -579,7 +687,7 @@ mod tests {
             TurnRole::User,
             vec![ContentBlock::Text { text: "only".into() }],
         )];
-        let out = compact_turns(&turns, 20);
+        let out = compact_turns(&turns, &[], 20, None);
         assert_eq!(out.total, 1);
         assert_eq!(out.included, 1);
         assert!(!out.truncated);
@@ -668,7 +776,7 @@ mod tests {
         let lookup = DbSessionInfoLookup::new(Arc::new(AppDatabase {
             conn: db.conn.clone(),
         }));
-        let info = lookup.resolve(999_999, 10).await;
+        let info = lookup.resolve(999_999, 10, None).await;
         assert!(!info.found);
         assert_eq!(info.session_id, 999_999);
     }

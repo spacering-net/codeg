@@ -4393,6 +4393,13 @@
           "type": "string",
           "description": "Why it ended, as the agent reported it: `end_turn`, `max_tokens`,\n`max_turn_requests`, `refusal`, `cancelled`, or Codeg's `rejected`\nfor a prompt the agent never took."
         },
+        "failure": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the turn failed on, when the agent said so: a turn that failed\nmay end `end_turn` all the same."
+        },
         "usage": {
           "anyOf": [
             {

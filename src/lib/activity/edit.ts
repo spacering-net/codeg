@@ -3,8 +3,12 @@
  * added and removed, and — when the agent reported real hunk positions — which
  * lines changed. Edit payloads come in four shapes: codex's `*** Begin Patch`
  * text, Claude Code's `{file_path, old_string, new_string}`, codex's
- * `{changes: {<path>: …}}` map, and a plain unified diff.
+ * `{changes: {<path>: …}}` map, and a plain unified diff. A transcript item
+ * that carries the call's structured file changes (`ToolCall.changes`) is read
+ * from those first.
  */
+
+import type { FileChange } from "@/lib/agent-contract"
 
 import {
   countUnifiedDiffLineChanges,
@@ -485,18 +489,77 @@ function changeFromUnifiedDiff(path: string, diff: string): EditFileChange {
   }
 }
 
+/** A structured file change as unified-diff text, from the first form it
+ *  has: the agent's own diff, its hunks, or its before/after text. */
+export function fileChangeDiff(change: FileChange): string | null {
+  if (change.unified && change.unified.trim()) {
+    return unescapeInlineEscapes(change.unified)
+  }
+  if (change.hunks && change.hunks.length > 0) {
+    const before =
+      change.op === "add" ? "/dev/null" : `a/${change.from_path ?? change.path}`
+    const after = change.op === "delete" ? "/dev/null" : `b/${change.path}`
+    const lines: string[] = [`--- ${before}`, `+++ ${after}`]
+    for (const hunk of change.hunks) {
+      const oldSpan = `-${hunk.old_start},${hunk.old_lines}`
+      const newSpan = `+${hunk.new_start},${hunk.new_lines}`
+      lines.push(`@@ ${oldSpan} ${newSpan} @@`, ...hunk.lines)
+    }
+    return lines.join("\n")
+  }
+  if (change.old !== undefined || change.new !== undefined) {
+    return generateUnifiedDiff(change.old ?? "", change.new ?? "", change.path)
+  }
+  return null
+}
+
+/** The files a call's structured changes touch, with what each diff says. */
+function describeFileChanges(changes: readonly FileChange[]): EditFileChange[] {
+  return changes.map((change) => {
+    const diff = fileChangeDiff(change)
+    const fromPath =
+      change.op === "move" && change.from_path
+        ? { fromPath: change.from_path }
+        : {}
+    if (!diff) {
+      return {
+        path: change.path,
+        ...fromPath,
+        op: change.op,
+        additions: null,
+        deletions: null,
+        lineRange: null,
+      }
+    }
+    const stats = countUnifiedDiffLineChanges(diff)
+    // Only real hunks carry real positions; a diff generated from the whole
+    // before/after text numbers from the file's first line, which is real too.
+    return {
+      path: change.path,
+      ...fromPath,
+      op: change.op,
+      additions: stats.additions,
+      deletions: stats.deletions,
+      lineRange:
+        change.op === "delete" ? null : changedLineRangeFromUnifiedDiff(diff),
+    }
+  })
+}
+
 /**
  * Every file an edit-like tool call touched, with its line counts and changed
  * span. `toolName` is the normalized name (`edit`, `write`, `apply_patch`,
  * `notebookedit`); `output` is consulted for the unified diff some parsers put
  * there (Claude Code's history rebuilds one from `structuredPatch`, with real
- * line numbers).
+ * line numbers). `changes`, when the call has them, outrank the payload.
  */
 export function describeEditFiles(
   toolName: string,
   input: string | null,
-  output: string | null
+  output: string | null,
+  changes?: readonly FileChange[] | null
 ): EditFileChange[] {
+  if (changes && changes.length > 0) return describeFileChanges(changes)
   const raw = input ?? ""
   // OpenCode's live stream spells the arguments in camelCase.
   const parsed = aliasToolInputKeys(raw ? tryParseJson(raw) : null)
@@ -686,16 +749,40 @@ const NUMBERED_HUNK_RE = /^@@ -\d+/m
 
 /**
  * The unified diff (or `*** Begin Patch` text) an edit-like call's detail
- * panel draws, from the first source that has one: a patch in the input,
- * codex's changes map, a diff with real line numbers in the output, then a
- * diff generated from the old/new strings.
+ * panel draws, from the first source that has one: the call's structured
+ * changes, a patch in the input, codex's changes map, a diff with real line
+ * numbers in the output, then a diff generated from the old/new strings.
  * Write and notebook edits draw their new content as added lines.
  */
 export function editDiffText(
   toolName: string,
   input: string | null,
-  output: string | null
+  output: string | null,
+  changes?: readonly FileChange[] | null
 ): EditDiff | null {
+  if (changes && changes.length > 0) {
+    const parts: string[] = []
+    let numbered = true
+    let noBefore = true
+    for (const change of changes) {
+      const diff = fileChangeDiff(change)
+      if (!diff) continue
+      parts.push(diff.trim(), "")
+      // Hunks and the agent's own diff carry the file's line numbers; a diff
+      // generated from a fragment's before/after text does not, unless it is
+      // the whole new file.
+      const generated = !change.unified?.trim() && !change.hunks?.length
+      if (generated && change.old) numbered = false
+      if (!NUMBERED_HUNK_RE.test(diff)) numbered = false
+      if (change.op !== "add") noBefore = false
+    }
+    const joined = parts.join("\n").trim()
+    if (joined) {
+      return noBefore
+        ? { text: joined, numbered, noBefore: true }
+        : { text: joined, numbered }
+    }
+  }
   const name = toolName.toLowerCase()
   const raw = input ?? ""
   const parsed = aliasToolInputKeys(raw ? tryParseJson(raw) : null)

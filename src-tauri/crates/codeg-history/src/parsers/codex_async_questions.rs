@@ -1,4 +1,4 @@
-//! codex's asynchronous questions in a rollout.
+//! Codex's asynchronous questions, shared by rollouts and the native driver.
 //!
 //! codex 0.166 (driven by codex-acp 2.6.0) gives GPT-6-family models a
 //! `request_user_input_async` tool: the model asks one or more questions and
@@ -53,12 +53,14 @@ const DISMISSAL_ANSWERS: [&str; 2] = [
     "The user cancelled the question form without answering.",
 ];
 
+#[derive(Debug)]
 struct Question {
     title: String,
     options: Vec<String>,
 }
 
 /// One `request_user_input_async` call, and what the user answered.
+#[derive(Debug)]
 pub struct AsyncQuestionCall {
     questions: Vec<Question>,
     /// Answer text by question index, from the reply envelope.
@@ -67,34 +69,38 @@ pub struct AsyncQuestionCall {
     dismissed: bool,
     /// Where the call's result card sits in the message list, once its output
     /// has been read.
-    pub result_index: Option<usize>,
+    pub(super) result_index: Option<usize>,
 }
 
 impl AsyncQuestionCall {
     /// The call from its `function_call` arguments; `None` when they hold no
     /// question.
-    pub fn from_arguments(args: &Value) -> Option<Self> {
-        let questions: Vec<Question> = args
-            .get("questions")?
-            .as_array()?
-            .iter()
-            .filter_map(|q| {
-                let title = q.get("title")?.as_str()?.trim();
-                if title.is_empty() {
-                    return None;
-                }
-                let options = q
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .map(|options| {
-                        options
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Some(Question {
+    pub(super) fn from_arguments(args: &Value) -> Option<Self> {
+        let questions = args.get("questions")?.as_array()?;
+        Self::from_questions(questions.iter().filter_map(|q| {
+            let title = q.get("title")?.as_str()?;
+            let options = q
+                .get("options")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            Some((title, options))
+        }))
+    }
+
+    /// The native driver's structured questions and the rollout's arguments
+    /// use the same order, skipping blank titles just as the live form does.
+    pub fn from_questions<'a>(
+        questions: impl IntoIterator<Item = (&'a str, Vec<String>)>,
+    ) -> Option<Self> {
+        let questions: Vec<_> = questions
+            .into_iter()
+            .filter_map(|(title, options)| {
+                let title = title.trim();
+                (!title.is_empty()).then(|| Question {
                     title: title.to_string(),
                     options,
                 })
@@ -110,7 +116,7 @@ impl AsyncQuestionCall {
 
     /// The card's input: codex's `request_user_input` arguments. The ids are
     /// the ones codex-acp gives the same questions on the live form.
-    pub fn card_input(&self) -> String {
+    pub fn card_input(&self) -> Value {
         let questions: Vec<Value> = self
             .questions
             .iter()
@@ -128,7 +134,18 @@ impl AsyncQuestionCall {
                 })
             })
             .collect();
-        serde_json::json!({ "questions": questions }).to_string()
+        serde_json::json!({ "questions": questions })
+    }
+
+    /// A replay with an answer or a dismissal must not reopen the form.
+    pub fn has_reply(&self) -> bool {
+        self.dismissed || !self.answers.is_empty()
+    }
+
+    /// Forget the answers before applying the replies a rewind kept.
+    pub fn clear_answers(&mut self) {
+        self.answers.clear();
+        self.dismissed = false;
     }
 
     /// The card's output: codex's `request_user_input` answers, keyed by
@@ -184,16 +201,22 @@ fn encode_answer(question: &Question, answer: &str) -> Vec<String> {
     vec![format!("{NOTE_PREFIX}{answer}")]
 }
 
+#[derive(Debug)]
 struct Reply {
-    question_item_id: String,
+    call: String,
+    index: usize,
     question: String,
     answer: String,
 }
 
+/// One message, validated as a whole before it can change any card.
+#[derive(Debug)]
+pub struct AsyncReply(Vec<Reply>);
+
 /// The replies in a user message that is exactly one reply envelope, as
 /// codex's TUI reads it: optionally after the IDE context prefix, holding one
 /// reply or a non-empty array of them. `None` for any other message.
-fn parse_replies(text: &str) -> Option<Vec<Reply>> {
+pub fn parse_reply(text: &str) -> Option<AsyncReply> {
     let text = text.trim();
     let text = if text.starts_with(IDE_CONTEXT_PREFIX) {
         text.rsplit_once(IDE_REQUEST_MARKER)?.1.trim()
@@ -209,14 +232,16 @@ fn parse_replies(text: &str) -> Option<Vec<Reply>> {
     let replies = items
         .iter()
         .map(|item| {
+            let (call, index) = reply_target(item.get("questionItemId")?.as_str()?)?;
             Some(Reply {
-                question_item_id: item.get("questionItemId")?.as_str()?.to_string(),
+                call,
+                index,
                 question: item.get("question")?.as_str()?.to_string(),
                 answer: item.get("answer")?.as_str()?.to_string(),
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    (!replies.is_empty()).then_some(replies)
+    (!replies.is_empty()).then_some(AsyncReply(replies))
 }
 
 /// The call and question index a reply answers: its `questionItemId` is the
@@ -228,13 +253,15 @@ fn reply_target(question_item_id: &str) -> Option<(String, usize)> {
     };
     (tool.as_str()? == TOOL_NAME).then_some(())?;
     Some((
-        call.as_str()?.to_string(),
+        call.as_str()
+            .filter(|id| !id.trim().is_empty())?
+            .to_string(),
         usize::try_from(index.as_u64()?).ok()?,
     ))
 }
 
 /// What a user message is, with respect to async questions.
-pub enum ReplyMessage {
+pub(super) enum ReplyMessage {
     /// Not a reply envelope: render it as it is.
     NotAReply,
     /// Every reply answers a call of this rollout: the answers went onto those
@@ -247,51 +274,69 @@ pub enum ReplyMessage {
 
 /// Read a user message as a reply to `calls`, recording the answers on them.
 /// Idempotent, so the twin records of one message may both pass through here.
-pub fn take_reply(
+pub(super) fn take_reply(
     text: &str,
     calls: &mut HashMap<String, AsyncQuestionCall>,
 ) -> ReplyMessage {
-    let Some(replies) = parse_replies(text) else {
-        return ReplyMessage::NotAReply;
-    };
-    let targets: Option<Vec<(String, usize)>> = replies
-        .iter()
-        .map(|reply| {
-            reply_target(&reply.question_item_id)
-                .filter(|(call, index)| calls.get(call).is_some_and(|c| *index < c.questions.len()))
-        })
-        .collect();
-    let Some(targets) = targets else {
-        return ReplyMessage::Display(
-            replies
+    match parse_reply(text) {
+        Some(reply) => reply
+            .apply(calls)
+            .map_or_else(ReplyMessage::Display, ReplyMessage::Answered),
+        None => ReplyMessage::NotAReply,
+    }
+}
+
+impl AsyncReply {
+    /// Whether it answers a question of `call`.
+    pub fn is_to(&self, call: &str) -> bool {
+        self.0.iter().any(|reply| reply.call == call)
+    }
+
+    /// Validate all targets first. A partial match must neither lose the
+    /// unmatched text nor silently change a different question's answer.
+    /// Returns the changed calls or a readable fallback when a target is missing.
+    pub fn apply(
+        &self,
+        calls: &mut HashMap<String, AsyncQuestionCall>,
+    ) -> Result<Vec<String>, String> {
+        let mut seen = std::collections::HashSet::new();
+        let matches = self.0.iter().all(|reply| {
+            seen.insert((&reply.call, reply.index))
+                && calls
+                    .get(&reply.call)
+                    .and_then(|call| call.questions.get(reply.index))
+                    .is_some_and(|q| q.title == reply.question.trim())
+        });
+        if !matches {
+            return Err(self
+                .0
                 .iter()
                 .map(|reply| format!("> {}\n\n{}", reply.question, reply.answer))
                 .collect::<Vec<_>>()
-                .join("\n\n"),
-        );
-    };
-    // codex-acp dismisses a form by giving EVERY question the same sentence;
-    // an envelope that mixes it with anything else holds accepted answers, one
-    // of which only happens to read like it.
-    let dismissed = replies.first().is_some_and(|first| {
-        let first = first.answer.trim();
-        DISMISSAL_ANSWERS.contains(&first)
-            && replies.iter().all(|reply| reply.answer.trim() == first)
-    });
-    let mut touched: Vec<String> = Vec::new();
-    for ((call, index), reply) in targets.into_iter().zip(replies) {
-        if let Some(c) = calls.get_mut(&call) {
-            if dismissed {
-                c.dismissed = true;
-            } else {
-                c.answers.insert(index, reply.answer);
+                .join("\n\n"));
+        }
+        // codex-acp dismisses a form by giving EVERY question the same sentence;
+        // a mixed envelope contains a real answer that happens to read like it.
+        let dismissed = self.0.first().is_some_and(|first| {
+            let first = first.answer.trim();
+            DISMISSAL_ANSWERS.contains(&first)
+                && self.0.iter().all(|reply| reply.answer.trim() == first)
+        });
+        let mut touched = Vec::new();
+        for reply in &self.0 {
+            if let Some(call) = calls.get_mut(&reply.call) {
+                if dismissed {
+                    call.dismissed = true;
+                } else {
+                    call.answers.insert(reply.index, reply.answer.clone());
+                }
+            }
+            if !touched.contains(&reply.call) {
+                touched.push(reply.call.clone());
             }
         }
-        if !touched.contains(&call) {
-            touched.push(call);
-        }
+        Ok(touched)
     }
-    ReplyMessage::Answered(touched)
 }
 
 #[cfg(test)]
@@ -313,7 +358,7 @@ mod tests {
 
     #[test]
     fn the_call_renders_as_a_request_user_input_card() {
-        let input: Value = serde_json::from_str(&call().card_input()).unwrap();
+        let input = call().card_input();
         assert_eq!(
             input,
             serde_json::json!({"questions": [
@@ -445,6 +490,32 @@ mod tests {
             take_reply(&past, &mut calls),
             ReplyMessage::Display(_)
         ));
+    }
+
+    #[test]
+    fn a_mismatched_title_or_duplicate_index_cannot_partly_answer_a_card() {
+        let mut calls = HashMap::from([("call_1".to_string(), call())]);
+        let unanswered = calls["call_1"].card_output();
+        let other = LIVE_REPLY.replace("Anything else I should know?", "Different question");
+        let duplicate = LIVE_REPLY
+            .replace(
+                "Anything else I should know?",
+                "Which environment should I deploy to?",
+            )
+            .replace("\\\"call_1\\\",1]", "\\\"call_1\\\",0]");
+        for text in [other, duplicate] {
+            assert!(matches!(
+                take_reply(&text, &mut calls),
+                ReplyMessage::Display(_)
+            ));
+            assert_eq!(calls["call_1"].card_output(), unanswered);
+        }
+        let wrong_tool = LIVE_REPLY.replace(TOOL_NAME, "some_other_tool");
+        assert!(matches!(
+            take_reply(&wrong_tool, &mut calls),
+            ReplyMessage::NotAReply
+        ));
+        assert_eq!(calls["call_1"].card_output(), unanswered);
     }
 
     #[test]

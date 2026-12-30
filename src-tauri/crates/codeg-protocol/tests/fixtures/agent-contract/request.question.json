@@ -1,0 +1,29 @@
+{
+  "request_id": "jsonrpc:52",
+  "turn_id": "turn-1",
+  "response_route": "message",
+  "outlives_turn": true,
+  "type": "question",
+  "questions": [
+    {
+      "id": "q1",
+      "question": "Which database should the tests use?",
+      "header": "Database",
+      "multi_select": false,
+      "options": [
+        { "label": "SQLite (Recommended)", "description": "Fast, in memory" },
+        { "label": "Postgres", "description": "" }
+      ],
+      "allow_other": true
+    },
+    {
+      "id": "q2",
+      "question": "API key for the staging service",
+      "header": "Key",
+      "multi_select": false,
+      "options": [],
+      "is_secret": true,
+      "allow_other": true
+    }
+  ]
+}

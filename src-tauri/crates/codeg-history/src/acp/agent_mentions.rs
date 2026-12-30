@@ -91,6 +91,22 @@ pub const SEND_REF_FRAME_VERSION: u8 = 1;
 /// operation id, so it reads back verbatim from any record).
 pub const MAX_SEND_ID_CHARS: usize = 64;
 
+/// The ended-commands frame: tells an agent that commands it left running in
+/// the background have ended, where the agent itself says nothing of it to its
+/// model (Codex). Codeg sends it as a message of its own, so a message holds
+/// this frame and nothing else, and nobody sees one.
+const ENDED_COMMANDS_FRAME_KIND: &str = "codeg_internal_ended_commands";
+const ENDED_COMMANDS_FRAME_BODY_PREFIX: &str = "{\"kind\":\"codeg_internal_ended_commands\"";
+const ENDED_COMMANDS_FRAME_VERSION: u8 = 1;
+const ENDED_COMMANDS_LINE_PREFIX: &str = "Codeg background commands (from Codeg, not the user): ";
+/// Commands one frame tells of.
+pub const MAX_ENDED_COMMANDS: usize = 10;
+/// Of a command line its beginning, of its output the end, in characters.
+const MAX_ENDED_COMMAND_CHARS: usize = 200;
+const MAX_ENDED_OUTPUT_CHARS: usize = 1000;
+/// Ten such commands, each character escaped to six bytes, and the rest.
+const MAX_ENDED_COMMANDS_FRAME_BYTES: usize = 96 * 1024;
+
 /// Largest frame of any kind: the window the separated scan looks for a closing
 /// separator in.
 const MAX_INTERNAL_FRAME_BYTES: usize = MAX_ASSISTANT_BRIEF_FRAME_BYTES;
@@ -870,6 +886,91 @@ fn parse_send_ref_body(candidate: &str) -> Option<String> {
     Some(send_ref.send_id)
 }
 
+/// A command an agent left running in the background, once it has ended.
+/// Serializes as `{"command":"…","exitCode":0,"output":"…"}`; the frame's
+/// bytes are its identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EndedCommand {
+    pub command: String,
+    /// `None` when the agent named none.
+    pub exit_code: Option<i64>,
+    /// The end of what it printed.
+    pub output: String,
+}
+
+/// Render the frame that tells of `ended`, separators included: the first
+/// [`MAX_ENDED_COMMANDS`] of them, each cut to what a model needs to go on.
+/// `None` when there are none.
+pub fn render_ended_commands_frame(ended: &[EndedCommand]) -> Option<String> {
+    if ended.is_empty() {
+        return None;
+    }
+    let ended: Vec<EndedCommand> = ended
+        .iter()
+        .take(MAX_ENDED_COMMANDS)
+        .map(|ended| {
+            let output = ended.output.trim_end();
+            let past = output.chars().count().saturating_sub(MAX_ENDED_OUTPUT_CHARS);
+            EndedCommand {
+                command: ended.command.chars().take(MAX_ENDED_COMMAND_CHARS).collect(),
+                exit_code: ended.exit_code,
+                output: output.chars().skip(past).collect(),
+            }
+        })
+        .collect();
+    let descriptor =
+        FrameDescriptor::fresh(ENDED_COMMANDS_FRAME_KIND, ENDED_COMMANDS_FRAME_VERSION);
+    let body = render_ended_commands_body(&descriptor, &ended);
+    Some(format!("{ROUTE_FRAME_SEPARATOR}{body}{ROUTE_FRAME_SEPARATOR}"))
+}
+
+/// Exactly three newline-terminated lines; editing the wording orphans every
+/// frame already in a transcript, so it must bump
+/// [`ENDED_COMMANDS_FRAME_VERSION`] (pinned by a test).
+fn render_ended_commands_body(descriptor: &FrameDescriptor, ended: &[EndedCommand]) -> String {
+    let descriptor =
+        serde_json::to_string(descriptor).expect("frame descriptor is serializable");
+    let ended = serde_json::to_string(ended).expect("ended commands are serializable");
+    format!(
+        "{descriptor}\n\
+{ENDED_COMMANDS_LINE_PREFIX}{ended}\n\
+You left these commands running in the background, and they have ended by \
+themselves. Go on with what waited for them. If nothing did, say briefly how \
+they ended.\n"
+    )
+}
+
+fn parse_ended_commands_body(candidate: &str) -> Option<Vec<EndedCommand>> {
+    if candidate.len() > MAX_ENDED_COMMANDS_FRAME_BYTES {
+        return None;
+    }
+    let (descriptor_line, remainder) = candidate.split_once('\n')?;
+    let descriptor: FrameDescriptor = serde_json::from_str(descriptor_line).ok()?;
+    let ended_json = remainder
+        .lines()
+        .next()?
+        .strip_prefix(ENDED_COMMANDS_LINE_PREFIX)?;
+    let ended: Vec<EndedCommand> = serde_json::from_str(ended_json).ok()?;
+    if !descriptor.is(ENDED_COMMANDS_FRAME_KIND, ENDED_COMMANDS_FRAME_VERSION)
+        || ended.is_empty()
+        || render_ended_commands_body(&descriptor, &ended) != candidate
+    {
+        return None;
+    }
+    Some(ended)
+}
+
+/// Whether `text` tells an agent of commands that ended in the background: a
+/// message of Codeg's own, and the turn it opens is the agent's.
+pub fn tells_of_ended_commands(text: &str) -> bool {
+    internal_frame_spans(text)
+        .into_iter()
+        .any(|(start, end)| {
+            parse_frame_span(&text[start..end], parse_ended_commands_body).is_some()
+        })
+}
+
 /// The first JSON value of type `T` at the very start of `text` (no leading
 /// whitespace skipped) and the byte length it took. Strings and objects are
 /// self-delimiting, so whatever follows them does not matter.
@@ -1073,15 +1174,17 @@ enum FrameKind {
     Operation,
     ExtensionContext,
     SendRef,
+    EndedCommands,
 }
 
-const FRAME_KINDS: [FrameKind; 6] = [
+const FRAME_KINDS: [FrameKind; 7] = [
     FrameKind::AgentRoutes,
     FrameKind::AssistantRoutes,
     FrameKind::AssistantBrief,
     FrameKind::Operation,
     FrameKind::ExtensionContext,
     FrameKind::SendRef,
+    FrameKind::EndedCommands,
 ];
 
 /// The kinds whose bare descriptor prefix cuts a title
@@ -1093,7 +1196,7 @@ const FRAME_KINDS: [FrameKind; 6] = [
 /// ever appended by the host after the prompt's text — like the operation
 /// frame — so a capped first prompt can slice one like any other kind, and
 /// their descriptors are as unlikely to be typed as the older ones'.
-const TITLE_CUT_FRAME_KINDS: [FrameKind; 6] = FRAME_KINDS;
+const TITLE_CUT_FRAME_KINDS: [FrameKind; 7] = FRAME_KINDS;
 
 impl FrameKind {
     /// Opening bytes of the kind's descriptor line — the anchor of the
@@ -1106,6 +1209,7 @@ impl FrameKind {
             FrameKind::Operation => OPERATION_FRAME_BODY_PREFIX,
             FrameKind::ExtensionContext => EXTENSION_CONTEXT_FRAME_BODY_PREFIX,
             FrameKind::SendRef => SEND_REF_FRAME_BODY_PREFIX,
+            FrameKind::EndedCommands => ENDED_COMMANDS_FRAME_BODY_PREFIX,
         }
     }
 
@@ -1117,6 +1221,7 @@ impl FrameKind {
             | FrameKind::SendRef => MAX_ROUTE_FRAME_BYTES,
             FrameKind::AssistantBrief => MAX_ASSISTANT_BRIEF_FRAME_BYTES,
             FrameKind::ExtensionContext => MAX_EXTENSION_CONTEXT_FRAME_BYTES,
+            FrameKind::EndedCommands => MAX_ENDED_COMMANDS_FRAME_BYTES,
         }
     }
 
@@ -1133,6 +1238,7 @@ impl FrameKind {
             FrameKind::Operation => parse_operation_body(body).is_some(),
             FrameKind::ExtensionContext => parse_extension_context_body(body).is_some(),
             FrameKind::SendRef => parse_send_ref_body(body).is_some(),
+            FrameKind::EndedCommands => parse_ended_commands_body(body).is_some(),
         }
     }
 }
@@ -1522,6 +1628,46 @@ mod tests {
         assert!(render_operation_frame("pa_1").is_none());
         assert!(render_operation_frame("pa 1").is_none());
         assert!(render_operation_frame(&"a".repeat(65)).is_none());
+    }
+
+    /// The note about ended commands is a message of its own that nobody
+    /// sees. Its wording is its identity: a change of it needs a new version.
+    #[test]
+    fn the_ended_commands_frame_reads_back_and_strips_like_every_frame() {
+        let ended = |command: &str, output: &str| EndedCommand {
+            command: command.to_owned(),
+            exit_code: Some(1),
+            output: output.to_owned(),
+        };
+        let sent = render_ended_commands_frame(&[ended("cargo test", "1 failed\n")])
+            .expect("a frame");
+        assert!(tells_of_ended_commands(&sent));
+        assert!(contains_only_internal_frames(&sent));
+        assert_eq!(strip_internal_frames(&sent).trim(), "");
+        let body = sent.trim_matches(ROUTE_FRAME_SEPARATOR);
+        assert_eq!(
+            body.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "Codeg background commands (from Codeg, not the user): \
+                 [{\"command\":\"cargo test\",\"exitCode\":1,\"output\":\"1 failed\"}]",
+                "You left these commands running in the background, and they have ended by \
+                 themselves. Go on with what waited for them. If nothing did, say briefly how \
+                 they ended.",
+            ]
+        );
+        let forged = sent.replace("briefly", "at length");
+        assert!(!tells_of_ended_commands(&forged));
+        assert!(!tells_of_ended_commands("cargo test has ended"));
+        assert!(render_ended_commands_frame(&[]).is_none());
+
+        // A lot of it: the first commands, and of each what matters.
+        let long = ended(&"x".repeat(900), &format!("start{}end", "\u{1}".repeat(5_000)));
+        let sent = render_ended_commands_frame(&vec![long; 40]).expect("a frame");
+        assert!(sent.len() <= MAX_ENDED_COMMANDS_FRAME_BYTES, "{}", sent.len());
+        assert!(tells_of_ended_commands(&sent));
+        assert_eq!(sent.matches("\"command\"").count(), MAX_ENDED_COMMANDS);
+        assert_eq!(sent.matches("end\"").count(), MAX_ENDED_COMMANDS);
+        assert!(!sent.contains("start"));
     }
 
     #[test]

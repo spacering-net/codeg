@@ -1,0 +1,13 @@
+{
+  "class": "usage_limit",
+  "message": "Fable usage limit reached",
+  "native_code": "seven_day_overage_included",
+  "reset_at": "2026-12-24T00:00:00Z",
+  "limit": {
+    "kind": "window",
+    "scope": { "type": "model", "model_id": "claude-fable-1" },
+    "window_id": "seven_day",
+    "credential_binding": "claude:9c1e",
+    "provider": "anthropic"
+  }
+}

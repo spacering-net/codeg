@@ -712,7 +712,8 @@ async fn session_ask(
             via: AskVia::Session,
             connection_id: Some(conn.to_string()),
             request_id: p.request_id.clone(),
-            tool_call: p.tool_call.clone(),
+            tool_call: codeg_acp::driver::shell::asked_call(conn, &p.request_id)
+                .unwrap_or_else(|| p.tool_call.clone()),
             options: p.options.clone(),
             queued: (p.queued > 0).then_some(p.queued),
         });

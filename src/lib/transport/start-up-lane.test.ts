@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   closeStartUpLaneForTests,
+  isBackgroundCall,
   openStartUpLane,
   startUpHold,
   startUpSettled,
@@ -48,5 +49,14 @@ describe("the start-up lane", () => {
     void startUpHold("harness_status")!.then(over)
     await vi.advanceTimersByTimeAsync(3_000)
     expect(over).toHaveBeenCalled()
+  })
+
+  it("says which calls nothing on screen waits for", () => {
+    for (const command of ["personal_agent_presence", "voice_get_status"]) {
+      expect(isBackgroundCall(command)).toBe(true)
+    }
+    for (const command of [...LIST, "acp_open_connection"]) {
+      expect(isBackgroundCall(command)).toBe(false)
+    }
   })
 })

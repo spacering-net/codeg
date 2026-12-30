@@ -10,8 +10,9 @@
 //!
 //! - `codeg://session/<id>` — Codeg's numeric conversation PK, or an agent's
 //!   `external_id` (Grok UUID, Codex thread id, …)
-//! - `codeg://workspace?conversationId=<id>` — same lookup; `folderId` and
-//!   `agent` are optional and filled from the row when omitted
+//! - `codeg://workspace?conversationId=<id>` — same lookup; `folderId` is
+//!   optional. The conversation opens with the agent it runs on now: `agent`,
+//!   which links carry too, changes nothing
 //! - `codeg://harness/install?ref=<publisher>/<name>` — the SpaceRing
 //!   website's "Open in Codeg": that item on the Harness page's Discover
 //!   section. It only ever opens; installing is the user's decision, made in
@@ -33,12 +34,11 @@ pub enum DeepLink {
     Open,
     /// Focus a conversation looked up by `codeg://session/<ref>`.
     Session { session_ref: String },
-    /// Explicit workspace query. `conversation_id` is required; folder and
-    /// agent are filled from the database when omitted.
+    /// Explicit workspace query. `conversation_id` is required; the folder is
+    /// filled from the database when omitted.
     Workspace {
         folder_id: Option<i32>,
         conversation_id: i32,
-        agent: Option<String>,
     },
     /// Open a Harness item: `codeg://harness/install?ref=<publisher>/<name>`.
     /// `item_ref` has been checked, and is in its canonical lower-case form.
@@ -142,7 +142,6 @@ fn parse_session_ref(raw: &str) -> Option<DeepLink> {
 fn parse_workspace_query(query: &str) -> Option<DeepLink> {
     let mut folder_id = None;
     let mut conversation_id = None;
-    let mut agent = None;
     for pair in query.split('&') {
         let (key, value) = match pair.split_once('=') {
             Some(parts) => parts,
@@ -156,19 +155,12 @@ fn parse_workspace_query(query: &str) -> Option<DeepLink> {
             "conversationId" | "conversation_id" => {
                 conversation_id = value.parse::<i32>().ok().filter(|id| *id > 0);
             }
-            "agent" => {
-                let trimmed = value.trim();
-                if !trimmed.is_empty() {
-                    agent = Some(trimmed.to_string());
-                }
-            }
             _ => {}
         }
     }
     Some(DeepLink::Workspace {
         folder_id,
         conversation_id: conversation_id?,
-        agent,
     })
 }
 
@@ -245,7 +237,6 @@ pub async fn resolve_deep_link(
         DeepLink::Workspace {
             folder_id,
             conversation_id,
-            agent,
         } => {
             let Some(summary) =
                 conversation_service::find_live_by_session_ref(&db.conn, &conversation_id.to_string())
@@ -254,11 +245,6 @@ pub async fn resolve_deep_link(
                 return Ok(None);
             };
             if folder_id.is_some_and(|id| id != summary.folder_id) {
-                return Ok(None);
-            }
-            if agent.as_ref().is_some_and(|wanted| {
-                wanted != summary.agent_type.as_wire().as_ref()
-            }) {
                 return Ok(None);
             }
             Ok(Some(FocusTarget::from_summary(summary)))
@@ -586,7 +572,6 @@ mod tests {
             Some(DeepLink::Workspace {
                 folder_id: Some(3),
                 conversation_id: 9,
-                agent: Some("grok".into()),
             })
         );
         assert_eq!(
@@ -594,7 +579,6 @@ mod tests {
             Some(DeepLink::Workspace {
                 folder_id: None,
                 conversation_id: 9,
-                agent: None,
             })
         );
         assert_eq!(parse_deep_link("codeg://workspace"), None);
@@ -762,34 +746,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_query_fills_agent_and_rejects_mismatch() {
+    async fn a_workspace_link_opens_the_agent_the_conversation_runs_on() {
         let db = fresh_in_memory_db().await;
         let folder = seed_folder(&db, "/tmp/codeg-deep-link-ws").await;
         let id = seed_conversation(&db, folder, AgentType::Grok).await;
 
-        let filled = resolve_deep_link(
-            &db,
-            &DeepLink::Workspace {
-                folder_id: None,
-                conversation_id: id,
-                agent: None,
-            },
-        )
-        .await
-        .expect("fill");
-        assert_eq!(filled.unwrap().agent, "grok");
-
-        let mismatch = resolve_deep_link(
-            &db,
-            &DeepLink::Workspace {
-                folder_id: None,
-                conversation_id: id,
-                agent: Some("codex".into()),
-            },
-        )
-        .await
-        .expect("mismatch");
-        assert_eq!(mismatch, None);
+        // The conversation was with Codex when the second link was made.
+        for agent in ["", "&agent=codex"] {
+            let link = format!("codeg://workspace?conversationId={id}{agent}");
+            let link = parse_deep_link(&link).expect("a link");
+            let target = resolve_deep_link(&db, &link).await.expect("looked up");
+            assert_eq!(target.expect("its row").agent, "grok");
+        }
     }
 
     #[test]

@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 
-use crate::acp::{AcpEvent, EventEnvelope, SessionState};
+use crate::acp::session_state::Numbered;
+use crate::acp::{AcpEvent, SessionState};
 use crate::web::event_bridge::{
     emit_event, ConversationChange, EventEmitter, ACTIVITY_ASKS_EVENT, CONVERSATION_CHANGED_EVENT,
 };
@@ -20,8 +21,11 @@ use crate::web::event_bridge::{
 /// 2. `apply_event` 把事件应用到 state（也更新 `last_activity_at`）
 /// 3. `event_seq += 1`
 /// 4. 用新 seq 构造 `EventEnvelope`，推入 ring buffer，记录淘汰计数
+///    （内容类事件客户端从转写里读，只给进程内读者，故两边编号可以不同，
+///    见 `session_state::only_in_process`、`SessionState::number_event`）
 /// 5. 释放写锁
-/// 6. 分发到三条路径：
+/// 6. ACP 连接把事件写进它的转写（`acp::mirror`，走 `agent://event`）
+/// 7. 分发到三条路径：
 ///    - 每连接 `ConnectionEventStream`（WS attach 协议主路径）
 ///    - 进程内 `InternalEventBus`（lifecycle / pet / chat-channel 订阅者）
 ///    - Tauri 模式下额外 `app.emit("acp://event", ...)` 给 webview
@@ -82,22 +86,53 @@ pub async fn emit_with_state_built<F>(
 where
     F: FnOnce(&mut SessionState) -> Option<AcpEvent>,
 {
-    let (envelope_arc, stream, evicted, turn_file_jobs) = {
+    let (event, stream, own_stream, turn_file_jobs, mirror) = {
         let mut s = state.write().await;
-        let Some(payload) = build(&mut s) else {
+        let Some(mut payload) = build(&mut s) else {
             return false;
         };
+        if let AcpEvent::TurnComplete {
+            stop_reason,
+            agents_at_work,
+            failure,
+            agent_type,
+            ..
+        } = &mut payload
+        {
+            // The other failed ends come with an `Error` of their own, and a
+            // cancelled turn is the user's doing.
+            let untold = matches!(stop_reason.as_str(), "end_turn" | "rejected");
+            *failure = s.turn_failure.take().filter(|_| untold).map(|words| {
+                if words.is_empty() {
+                    format!("{agent_type} failed this turn.")
+                } else {
+                    words
+                }
+            });
+            // A failed turn is told as such, not as finished later.
+            *agents_at_work =
+                stop_reason == "end_turn" && failure.is_none() && s.agents_at_work();
+        }
         s.apply_event(&payload);
-        s.event_seq += 1;
-        let envelope = Arc::new(EventEnvelope {
-            seq: s.event_seq,
-            connection_id: s.connection_id.clone(),
-            payload,
-        });
-        let evicted = s.push_recent_event(Arc::clone(&envelope));
+        let event = s.number_event(payload);
         let turn_file_jobs = std::mem::take(&mut s.turn_file_jobs);
-        (envelope, s.event_stream(), evicted, turn_file_jobs)
+        let mirror = s.mirror.clone();
+        if let Some(mirror) = &mirror {
+            mirror.hear(&event.in_process, &s);
+        }
+        (
+            event,
+            s.event_stream(),
+            s.in_process_stream(),
+            turn_file_jobs,
+            mirror,
+        )
     };
+    let Numbered {
+        in_process: envelope_arc,
+        client,
+        evicted,
+    } = event;
 
     // Office auto-preview: confirm the files this turn's tool calls named.
     // Filesystem work, so off the session lock and off the async workers.
@@ -117,10 +152,19 @@ where
         }
     }
 
+    // An ACP connection's transcript, which the clients render: it has the
+    // event before anyone below hears of it.
+    if let Some(mirror) = mirror {
+        mirror.publish();
+    }
+
     // Per-connection broadcaster — primary delivery path for web/remote-
     // desktop transports (they use Subscribe-with-Snapshot attach for ACP
     // events).
-    stream.send(Arc::clone(&envelope_arc));
+    if let Some(client) = &client {
+        stream.send(Arc::clone(client));
+    }
+    own_stream.send(Arc::clone(&envelope_arc));
 
     // In-process consumers (lifecycle, pet, chat-channel). Typed envelope —
     // no JSON parse on the receiver side. Plus surface ring-buffer pressure
@@ -131,7 +175,9 @@ where
             use tauri::{Emitter, Manager};
             // Tauri webview listener is the desktop frontend's only ACP path
             // (it subscribes via `app.listen`, not the WS attach protocol).
-            let _ = app.emit("acp://event", envelope_arc.as_ref());
+            if let Some(client) = &client {
+                let _ = app.emit("acp://event", client.as_ref());
+            }
             if let Some(bus) = app.try_state::<Arc<crate::acp::InternalEventBus>>() {
                 bus.send(Arc::clone(&envelope_arc));
                 if evicted > 0 {
@@ -200,6 +246,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::types::ConnectionStatus;
     use crate::db::entities::conversation::ConversationStatus;
     use crate::models::AgentType;
     use crate::web::event_bridge::WebEventBroadcaster;
@@ -259,6 +306,7 @@ mod tests {
             AcpEvent::ContentDelta {
                 text: "hello".to_string(),
                 parent_tool_use_id: None,
+                message_id: None,
             },
         )
         .await;
@@ -267,5 +315,123 @@ mod tests {
             rx.try_recv().is_err(),
             "non-status ACP events must not emit on conversation://changed"
         );
+    }
+
+    #[tokio::test]
+    async fn a_turns_end_says_what_it_failed_on() {
+        let state = fresh_state();
+        let mut told = state.read().await.in_process_stream().subscribe();
+        let said = Some("The model is overloaded");
+        // The severity and title of a record told during the turn, how the
+        // turn ends, what its end says.
+        let cases = [
+            (Some(("error", "The model is overloaded")), "end_turn", said),
+            (Some(("error", "The model is overloaded")), "rejected", said),
+            (Some(("error", "")), "end_turn", Some("Claude Code failed this turn.")),
+            // The user's doing, and one with an `Error` of its own.
+            (Some(("error", "The model is overloaded")), "cancelled", None),
+            (Some(("error", "The model is overloaded")), "max_tokens", None),
+            // A retry that went through, and a turn after a failed one.
+            (Some(("warning", "Reconnecting")), "end_turn", None),
+            (None, "end_turn", None),
+        ];
+        for (turn, (record, stop_reason, says)) in cases.into_iter().enumerate() {
+            state.write().await.turn_in_flight = true;
+            if let Some((severity, title)) = record {
+                let failure = serde_json::json!({ "type": "session_failure", "record": {
+                    "id": format!("f{turn}"), "revision": 1, "category": "service",
+                    "severity": severity, "title": title,
+                }});
+                let failure = serde_json::from_value(failure).expect("a failure");
+                emit_with_state(&state, &EventEmitter::Noop, failure).await;
+            }
+            let end = AcpEvent::TurnComplete {
+                origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
+                session_id: "s".into(),
+                stop_reason: stop_reason.into(),
+                agent_type: "Claude Code".into(),
+            };
+            emit_with_state(&state, &EventEmitter::Noop, end).await;
+            let mut last = None;
+            while let Ok(envelope) = told.try_recv() {
+                last = Some(envelope);
+            }
+            let last = last.expect("the turn's end");
+            let AcpEvent::TurnComplete { failure, .. } = &last.payload else {
+                panic!("not the turn's end: {:?}", last.payload);
+            };
+            assert_eq!(failure.as_deref(), says, "{record:?} {stop_reason}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_in_process_event_leaves_the_clients_no_gap() {
+        let state = fresh_state();
+        let bus = Arc::new(crate::acp::InternalEventBus::new(Arc::new(
+            crate::acp::EventBusMetrics::default(),
+        )));
+        let mut heard = bus.subscribe();
+        let emitter = EventEmitter::WebOnly {
+            broadcaster: Arc::new(WebEventBroadcaster::new()),
+            bus,
+        };
+        let (mut clients, mut own) = {
+            let s = state.read().await;
+            (
+                s.event_stream().subscribe(),
+                s.in_process_stream().subscribe(),
+            )
+        };
+        let status = |status| AcpEvent::StatusChanged { status };
+
+        emit_with_state(&state, &emitter, status(ConnectionStatus::Connected)).await;
+        emit_with_state(
+            &state,
+            &emitter,
+            AcpEvent::ContentDelta {
+                text: "hello".to_string(),
+                parent_tool_use_id: None,
+                message_id: None,
+            },
+        )
+        .await;
+        let question = AcpEvent::QuestionRequest {
+            question_id: "g1:q".to_string(),
+            questions: Vec::new(),
+        };
+        emit_with_state(&state, &emitter, question).await;
+        emit_with_state(
+            &state,
+            &emitter,
+            AcpEvent::UsageLimitsReport {
+                report_id: "r".to_string(),
+            },
+        )
+        .await;
+
+        let s = state.read().await;
+        assert_eq!((s.event_seq, s.client_seq()), (4, 2));
+        for seq in 1..=4 {
+            assert_eq!(own.try_recv().expect("an in-process event").seq, seq);
+            assert_eq!(heard.try_recv().expect("a bus event").seq, seq);
+        }
+        for seq in 1..=2 {
+            assert_eq!(clients.try_recv().expect("a client event").seq, seq);
+        }
+        assert!(clients.try_recv().is_err());
+        let replayed = |events: Vec<Arc<crate::acp::EventEnvelope>>| -> Vec<u64> {
+            events.iter().map(|event| event.seq).collect()
+        };
+        assert_eq!(replayed(s.recent_events_after(0).expect("no gap")), [1, 2]);
+        assert_eq!(
+            replayed(s.in_process_events_after(1).expect("no gap")),
+            [2, 3, 4]
+        );
+        assert_eq!(replayed(s.in_process_events_retained_after(3)), [4]);
+
+        assert_eq!(s.to_snapshot().event_seq, 2);
+        assert!(s.pending_question.is_some());
     }
 }

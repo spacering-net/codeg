@@ -46,3 +46,14 @@ export type KnownInvocations = ReadonlySet<string>
 
 /** No advertised invocation: every bare `/word` / `$word` stays literal text. */
 export const NO_KNOWN_INVOCATIONS: KnownInvocations = new Set<string>()
+
+/** `text` with each token of an invocation's shape as `spell` writes it. */
+export function respellInvocations(
+  text: string,
+  spell: (token: string) => string
+): string {
+  return text.replace(
+    INVOCATION_TOKEN_RE,
+    (_, before: string, token: string) => before + spell(token)
+  )
+}

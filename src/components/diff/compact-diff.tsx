@@ -3,15 +3,17 @@
 import { Fragment, useMemo, useState, type CSSProperties } from "react"
 import { useTranslations } from "next-intl"
 
-import type { DiffViewMode } from "@/lib/diff-view-mode-prefs"
+import { useDiffViewMode, type DiffViewMode } from "@/lib/diff-view-mode-prefs"
 import { cn } from "@/lib/utils"
 import {
+  isNewFileOnly,
   parseUnifiedDiff,
   toSplitRows,
   type ParsedDiffHunk,
   type ParsedDiffRow,
   type SplitCell,
 } from "./unified-diff-preview"
+import { ViewModeToggle } from "./view-mode-toggle"
 
 /**
  * Rows rendered before the rest waits behind a "show more" button. Each row is
@@ -40,7 +42,13 @@ const SIGN_CLASS: Record<ParsedDiffRow["sign"], string> = {
 }
 
 type DiffBlock =
-  | { kind: "hunk"; key: string; rows: ParsedDiffRow[] }
+  | {
+      kind: "hunk"
+      key: string
+      rows: ParsedDiffRow[]
+      /** Of a file the diff adds: there is no old side to set beside it. */
+      newFile: boolean
+    }
   | { kind: "gap"; key: string }
   | { kind: "binary"; key: string }
 
@@ -99,10 +107,16 @@ function toBlocks(diffText: string): DiffBlock[] {
       blocks.push({ kind: "binary", key: file.key })
       continue
     }
+    const newFile = isNewFileOnly(file)
     file.hunks.forEach((hunk: ParsedDiffHunk) => {
       if (blocks.length > 0)
         blocks.push({ kind: "gap", key: `${hunk.key}:gap` })
-      blocks.push({ kind: "hunk", key: hunk.key, rows: dedent(hunk.rows) })
+      blocks.push({
+        kind: "hunk",
+        key: hunk.key,
+        rows: dedent(hunk.rows),
+        newFile,
+      })
     })
   }
   return blocks
@@ -266,7 +280,9 @@ function SplitRows({
  * file's changes open inline under its row. Unlike `UnifiedDiffPreview` its
  * line-number gutters are only as wide as their numbers, and it wraps long
  * lines instead of scrolling them sideways, so a change can be read without
- * leaving the panel; `view` lays it out inline or side by side.
+ * leaving the panel. A host with a toggle of its own supplies `view`; without
+ * one the diff follows the shared preference and carries the toggle itself,
+ * and, as in the other previews that do, a new file stays inline.
  *
  * It draws no frame, no background and no scroll box of its own: the host
  * frames it on its surface, and a tall diff grows the panel, which already
@@ -275,7 +291,7 @@ function SplitRows({
  */
 export function CompactDiff({
   diffText,
-  view = "unified",
+  view: controlledView,
   className,
 }: {
   diffText: string
@@ -283,6 +299,9 @@ export function CompactDiff({
   className?: string
 }) {
   const t = useTranslations("Folder.diffPreview")
+  const [preferredView, switchView] = useDiffViewMode()
+  const ownsView = controlledView === undefined
+  const view = controlledView ?? preferredView
   const blocks = useMemo(() => toBlocks(diffText), [diffText])
   const [expanded, setExpanded] = useState(false)
   // Reset the reveal when the diff changes under it (a streaming reply adds an
@@ -353,6 +372,15 @@ export function CompactDiff({
 
   return (
     <div className={root}>
+      {ownsView &&
+        blocks.some(
+          (block) =>
+            block.kind === "hunk" && block.rows.length > 0 && !block.newFile
+        ) && (
+          <div className="flex justify-end px-2 pt-1">
+            <ViewModeToggle view={view} onSwitch={switchView} />
+          </div>
+        )}
       {/* Code reads left to right whatever the UI language. */}
       <div dir="ltr" className="py-0.5">
         {shown.map((block) => (
@@ -368,7 +396,7 @@ export function CompactDiff({
               <div className="px-2 py-1 font-sans text-muted-foreground">
                 {t("binaryFile")}
               </div>
-            ) : view === "split" ? (
+            ) : view === "split" && !(ownsView && block.newFile) ? (
               <SplitRows rows={block.rows} gutterStyle={gutterStyle} />
             ) : (
               <UnifiedRows rows={block.rows} gutterStyle={gutterStyle} />

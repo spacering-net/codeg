@@ -50,9 +50,7 @@ pub const MAX_FORM_QUESTIONS: usize = 10;
 pub const MAX_FORM_OPTIONS: usize = 20;
 
 /// The pending (awaiting-answer) question set stored on
-/// `SessionState.pending_question` and carried on `to_snapshot()` so a client
-/// attaching mid-turn (cold attach, reconnect, another window) re-renders the
-/// card even though the one-shot `QuestionRequest` event won't replay for it.
+/// `SessionState.pending_question`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingQuestionState {
     pub question_id: String,
@@ -125,24 +123,6 @@ pub trait SessionQuestionAccess: Send + Sync {
         parent_connection_id: &str,
         questions: Vec<QuestionSpec>,
     ) -> Option<RegisteredQuestion>;
-
-    /// [`Self::register_question`] for a question the agent did not stop for
-    /// (codex's `request_user_input_async`): it gives way to the next question
-    /// asked on the connection instead of making that one wait. A connection
-    /// holds one question at a time, and the agent keeps working while this one
-    /// is open, so it may well ask something it DOES wait for (a Plan-mode
-    /// `request_user_input`, an MCP form, codeg's ask tool), which would
-    /// otherwise be refused unseen. The yielding question is withdrawn as if
-    /// cancelled: its card closes and its receiver resolves to an error.
-    ///
-    /// The default registers an ordinary question, for stubs.
-    async fn register_yielding_question(
-        &self,
-        parent_connection_id: &str,
-        questions: Vec<QuestionSpec>,
-    ) -> Option<RegisteredQuestion> {
-        self.register_question(parent_connection_id, questions).await
-    }
 
     /// Stop the connection's running turn the way the user's Stop does
     /// (`ConnectionManager::cancel`: the agent's `session/cancel` and the
@@ -743,7 +723,7 @@ pub fn grok_ext_skip_response() -> Value {
 /// One selectable choice lifted from a schema property: the display `label`
 /// (`title`, falling back to the wire value) and the `value` (`const` / `enum`
 /// entry) the accept response must send back. The two differ when a generic
-/// MCP server elicits with `enum` + `enumNames` (codex-acp normalizes that to
+/// MCP server elicits with `enum` + `enumNames` (an adapter may normalize that to
 /// `oneOf` with `const` ≠ `title`); codex's own `request_user_input` sets them
 /// identical. Each choice's `description` is displayed separately from its
 /// label on the card, regardless of which peer supplied the form.
@@ -858,23 +838,11 @@ pub struct ElicitationQuestions {
     pub specs: Vec<QuestionSpec>,
     /// Parallel to `specs` (same index).
     pub fields: Vec<ElicitationField>,
-    /// The elicitation's `toolCallId` (codex sets it to the `request_user_input`
-    /// item id). The connection handler keys the synthesized in-stream result
-    /// card to it, so the live card and the reloaded history card (parsed by
-    /// `codex.rs` from the same id) are one card. `None` when the wire carried
-    /// no session scope tool_call_id.
+    /// The elicitation's `toolCallId`. The connection handler keys the
+    /// synthesized in-stream result card to it, so the live card and the
+    /// reloaded history card are one card. `None` when the wire carried no
+    /// session scope tool_call_id.
     pub tool_call_id: Option<String>,
-    /// codex's `request_user_input_async` (codex-acp 2.6.0, #707): the agent
-    /// asked without waiting, and its turn goes on while the form is open.
-    /// codex-acp steers an accepted answer into that turn and sends nothing
-    /// for a decline. Up to 2.10.0 it cancels the form when the turn ends;
-    /// from 2.11.0 the form outlives the turn, and codeg declines it at its
-    /// own `TurnComplete` (`cancel_questions_by_parent`); an answer accepted
-    /// just before that decline, after the adapter's turn ended, starts a new
-    /// turn the adapter owns (no `session/prompt`). The form carries no
-    /// `toolCallId`. Read from `_meta.codex.delivery == "async"` for a codex
-    /// peer only (see [`ElicitationPeer`]).
-    pub async_delivery: bool,
 }
 
 /// One selectable option of an approval-style elicitation, shaped for the
@@ -887,30 +855,19 @@ pub struct ElicitationApprovalOption {
     pub kind: &'static str,
 }
 
-/// The reserved option id for rejecting an approval-style elicitation. Never
-/// collides with a persist `const` (codex only mints `once`/`session`/`always`)
-/// and is filtered out of the accept mapping defensively.
+/// The reserved option id for rejecting an approval-style elicitation.
 pub const ELICITATION_DECLINE_OPTION_ID: &str = "__decline";
 
 /// A form elicitation that renders through the PERMISSION card rather than the
-/// ask card: an MCP tool-call approval (`_meta.codex_approval_kind ==
-/// "mcp_tool_call"`) or a message-only confirm (a form with no renderable
-/// fields). Routing these through the permission flow keeps MCP approvals
-/// looking exactly like they did before codeg advertised `elicitation.form`
-/// (codex-acp then used `session/request_permission` with the same options).
+/// ask card: a message-only confirm (a form with no renderable fields).
 pub struct ElicitationApproval {
     /// The human prompt ("Allow tool call?" / the MCP server's message).
     pub message: String,
-    /// The tool call this approval correlates to (codex emits the mcpToolCall
-    /// item before eliciting), when the wire carried one.
+    /// The tool call this approval correlates to, when the wire carried one.
     pub tool_call_id: Option<String>,
     /// The selectable options in display order; always ends with the
     /// [`ELICITATION_DECLINE_OPTION_ID`] entry.
     pub options: Vec<ElicitationApprovalOption>,
-    /// True when the accept response must echo the chosen option back as
-    /// `content.persist` (the request carried codex's persist-choice
-    /// property; codex-acp pops it into the app-server `_meta.persist`).
-    pub persist_in_content: bool,
 }
 
 /// How a form `elicitation/create` request must be presented.
@@ -919,20 +876,10 @@ pub enum ElicitationPlan {
     Approval(ElicitationApproval),
 }
 
-/// Codex's synthetic free-text "Other" companion fields are named
-/// `<questionId>__other` (`__other1`, `__other2`… on collision). The card
-/// offers its own "Other" on every question, so companions are skipped and the
-/// typed answer rides the main field (codex falls back to it).
-///
-/// Name-based, and deliberately kept alongside the `_meta` markers below.
-///
-/// codex-acp 1.12.0 renamed the companion to `<questionId>_note` — which this
-/// deliberately does NOT match. `_note` is a plausible suffix for a REAL field
-/// in a generic MCP server's form (`release_note`, `user_note`), and skipping
-/// one would silently drop a question the user has to answer. The rename needs
-/// no name heuristic anyway: `buildUserInputRequest` stamps
-/// `_meta.codex.role = "user_note"` on the new companion unconditionally, so
-/// [`codex_companion_role`] recognizes it exactly.
+/// A synthetic free-text "Other" companion field named `<questionId>__other`
+/// (`__other1`, `__other2`… on collision). The card offers its own "Other" on
+/// every question, so companions are skipped and the typed answer rides the
+/// main field.
 fn is_other_companion(id: &str) -> bool {
     let Some(pos) = id.rfind("__other") else {
         return false;
@@ -940,83 +887,15 @@ fn is_other_companion(id: &str) -> bool {
     pos > 0 && id[pos + "__other".len()..].chars().all(|c| c.is_ascii_digit())
 }
 
-/// True when the raw schema property carries codex's own companion marker, the
-/// `_meta.codex` half of [`is_other_companion`]: `isOtherAnswer: true`
-/// (codex-acp ≤ 1.11.0) or `role: "user_note"` (≥ 1.12.0). Either one means the
-/// property is the free-text companion of a sibling select question, so the
-/// card must not render it as a question of its own.
-///
-/// Both markers are unconditional in `buildUserInputRequest` — the companion is
-/// created and marked in the same expression — so this is the exact recognizer
-/// for both generations, and the ONLY one for 1.12.0's `_note` naming.
-fn codex_companion_role(raw: &Value, id: &str) -> Option<CodexUserInputShape> {
-    let codex = codex_property_meta(raw, id)?;
-    if codex.get("isOtherAnswer").and_then(Value::as_bool) == Some(true) {
-        return Some(CodexUserInputShape::QuestionInDescription);
-    }
-    if codex.get("role").and_then(Value::as_str) == Some("user_note") {
-        return Some(CodexUserInputShape::QuestionInTitle);
-    }
-    None
-}
-
-/// Which generation of codex-acp's `request_user_input` bridge produced a form
-/// — i.e. which of a question property's `title` / `description` holds the
-/// QUESTION, and which holds the short tab header.
-///
-/// codex-acp 1.12.0 swapped the two:
-///
-/// ```text
-///   ≤ 1.11.0   title = header (the short tab label)   description = question
-///   ≥ 1.12.0   title = question                       description = header
-/// ```
-///
-/// Reading them the wrong way round is not cosmetic: a single-question ask has
-/// no tab strip, so the card would show only the header ("Approach") and the
-/// actual question would never be displayed at all.
-///
-/// The connection pins this at `initialize` from the RUNNING adapter's
-/// `agentInfo.version` (`SessionState::codex_user_input_shape`) — codeg's pin is
-/// 1.12.0, but launch may resolve an older PATH install or a custom pinned
-/// version, and both are supported configurations.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CodexUserInputShape {
-    /// codex-acp ≤ 1.11.0 — the question is in `description`, and the free-text
-    /// companion is `<id>__other` marked `_meta.codex.isOtherAnswer`.
-    QuestionInDescription,
-    /// codex-acp ≥ 1.12.0 — the question is in `title`, the companion is
-    /// `<id>_note` marked `_meta.codex.role = "user_note"`, and an `isOther`
-    /// question's `oneOf` carries an injected "None of the above".
-    QuestionInTitle,
-}
-
-/// Who sent this `elicitation/create` — and the ONLY thing that may unlock a
-/// codex-specific fixup in this parser.
-///
-/// The identity has to come from the connection, not from the payload. `_meta`
-/// is an OPEN namespace: the ACP spec tells implementations to make no
-/// assumptions about keys they do not own, and this parser is shared — codeg
-/// advertises `elicitation.form` to DeepSeek and Qoder as well as Codex, and
-/// codex-acp and deepseek-acp also forward arbitrary MCP-server forms through
-/// it. Deciding "this is codex" from `_meta.codex.*` in the request would let a
-/// third party, by coincidence or on purpose, switch on codex's orientation
-/// flip, its companion skip and its synthetic-option filter for a form codex
-/// never sent — which can hide a legitimate field or change how an answer is
-/// encoded.
-///
-/// So `Other` is absolute: no codex fixup runs for it, whatever `_meta` claims.
-/// Only inside `Codex` does the payload get a say, and then only about WHICH
-/// generation sent it.
+/// Who sent this `elicitation/create` — and the ONLY thing that may unlock an
+/// agent-specific fixup in this parser. The identity comes from the
+/// connection, not from the payload: `_meta` is an OPEN namespace, and the
+/// agents also forward arbitrary MCP-server forms through this request.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ElicitationPeer {
-    /// Anything that is neither codex-acp nor OpenCode (DeepSeek and Qoder
-    /// today; any future `elicitation.form` speaker). The form is parsed
-    /// generically.
+    /// Anything without a reading of its own (DeepSeek and Qoder today; any
+    /// future `elicitation.form` speaker). The form is parsed generically.
     Other,
-    /// codex-acp, carrying the `request_user_input` shape its RUNNING version
-    /// implies — `None` when `agentInfo.version` was absent or unparseable, in
-    /// which case the form's own markers have to date it.
-    Codex(Option<CodexUserInputShape>),
     /// OpenCode 2, whose question forms pair every select field `<id>` with a
     /// free-text `<id>_custom` companion (see [`is_opencode_custom_companion`]).
     /// Otherwise parsed generically.
@@ -1034,176 +913,12 @@ pub enum ElicitationPeer {
     Antigravity,
 }
 
-impl ElicitationPeer {
-    /// Whether codex's `_meta.codex` markers may be trusted on this connection.
-    fn is_codex(self) -> bool {
-        matches!(self, Self::Codex(_))
-    }
-}
-
-/// The `_meta.codex` object of one schema property, when present. codex-acp
-/// stamps it on every `request_user_input` field (question properties carry
-/// `isOther`/`isSecret`, companions carry `questionId` plus the role marker),
-/// and on nothing else — a generic MCP server's form has no `codex` namespace.
-/// The typed schema property structs carry no `_meta`, so this reads the raw
-/// JSON.
-fn codex_property_meta<'a>(raw: &'a Value, id: &str) -> Option<&'a Value> {
-    raw.get("requestedSchema")?
-        .get("properties")?
-        .get(id)?
-        .get("_meta")?
-        .get("codex")
-}
-
-/// Resolve a form's [`CodexUserInputShape`], or `None` when no codex-specific
-/// reading may be applied to it.
-///
-/// `None` is load-bearing well beyond orientation — it is the single switch that
-/// keeps EVERY 1.12.0 fixup (the orientation flip and the injected "None of the
-/// above") off forms codex did not send. Two independent things have to hold
-/// before it returns `Some`:
-///
-///   * the PEER is codex-acp ([`ElicitationPeer`]). This comes from the
-///     connection, never from the payload, because DeepSeek and arbitrary
-///     MCP-server forms share this parser and `_meta` is an open namespace;
-///   * the FORM is one of codex's `request_user_input` asks rather than an MCP
-///     tool-call approval or a server form codex is merely relaying —
-///     `buildUserInputRequest` stamps `_meta.codex.isOther` on every question
-///     property in both generations, and only it does.
-///
-/// Which generation then sent it is the remaining question, and nothing in the
-/// form distinguishes the two reliably — question properties look identical —
-/// so the answer comes from the ADAPTER, in descending order of authority:
-///
-///   1. `running` — the version the connection read out of the running
-///      adapter's `agentInfo` at `initialize`. This is the process that built
-///      the frame, so it is authoritative when known.
-///   2. The form's own free-text companion marker (`isOtherAnswer` ⇒ ≤1.11.0,
-///      `role: "user_note"` ⇒ ≥1.12.0), for the case where the adapter reported
-///      no `agentInfo` at all. Only present when the form has an `isOther`
-///      question.
-///   3. The pinned adapter's shape, which is 1.12.0's — the last resort for an
-///      undatable form from an unidentified adapter, and the likeliest truth
-///      since the pin is what codeg launches.
-fn codex_form_shape(raw: &Value, peer: ElicitationPeer) -> Option<CodexUserInputShape> {
-    // Identity first, and unconditionally: a non-codex peer gets the generic
-    // reading no matter what its `_meta` says.
-    let ElicitationPeer::Codex(running) = peer else {
-        return None;
-    };
-    let properties = raw
-        .get("requestedSchema")?
-        .get("properties")?
-        .as_object()?;
-    let mut is_codex_form = false;
-    let mut companion_shape = None;
-    for id in properties.keys() {
-        if let Some(shape) = codex_companion_role(raw, id) {
-            companion_shape = Some(shape);
-            continue;
-        }
-        is_codex_form |= codex_property_meta(raw, id)
-            .is_some_and(|codex| codex.get("isOther").is_some());
-    }
-    if !is_codex_form && companion_shape.is_none() {
-        return None;
-    }
-    Some(
-        running
-            .or(companion_shape)
-            .unwrap_or(CodexUserInputShape::QuestionInTitle),
-    )
-}
-
-/// The synthetic choice codex-acp 1.12.0–2.0.x appends to an `isOther`
-/// question's `oneOf`, verbatim — label and description both.
-///
-/// codex-acp 2.1.0 (#570) stopped appending it for AIR clients — and codeg is
-/// one, by advertising `_meta.jetbrains.air` at all — in favour of the
-/// AIR custom answer (see [`build_elicitation_response`]). So against the pin
-/// this filter never fires; it stays for the older adapters a custom pin or a
-/// PATH install can still launch, which keep injecting the option for every
-/// client.
-///
-/// codeg's card already offers a free-text "Other" input on every question and
-/// writes it to the MAIN field, while the note field this option points at is
-/// skipped as a companion. So the option is a dead end here: picking it sends
-/// codex the bare string "None of the above" and no elaboration.
-///
-/// "None of the above" is an entirely plausible option for a MODEL to write, and
-/// codex-acp suppresses its own injection when one already did
-/// (`!options.some(o => o.label === USER_INPUT_OTHER_OPTION)`) — so dropping a
-/// bare label match would silently delete a real choice. Four conditions must
-/// hold together before one is removed, and each narrows a different axis:
-///
-///   * the PEER is codex-acp ([`ElicitationPeer`]) — DeepSeek and generic MCP
-///     forms share this parser and are never touched, and that is decided from
-///     the connection rather than from the form's `_meta`;
-///   * the form is a codex ≥1.12.0 `request_user_input`;
-///   * the property is an `isOther` question — the only kind codex injects into;
-///   * THIS choice's own raw `oneOf` entry — located by its `const`, not by
-///     scanning the array — carries codex's description verbatim.
-///
-/// That last point is why the match is by `const` rather than "does the array
-/// contain a synthetic entry anywhere": a scan drops any option that merely
-/// SHARES the label with a synthetic one sitting elsewhere in the same `oneOf`.
-/// A conforming codex cannot produce that pair — it builds every option as
-/// `{const: label, title: label}` and skips its injection entirely when the
-/// label is taken — but "the adapter would never" is not a property worth
-/// relying on when the exact check costs nothing.
-///
-/// Every failure lands on "keep the option". If upstream rewords the copy the
-/// filter simply stops firing and the redundant choice reappears.
-const CODEX_SYNTHETIC_OTHER_LABEL: &str = "None of the above";
-const CODEX_SYNTHETIC_OTHER_DESCRIPTION: &str = "Provide a different answer in the note field.";
-
-/// True when this property is an `isOther` codex question, i.e. the only place
-/// codex-acp ≥1.12.0 injects [`CODEX_SYNTHETIC_OTHER_LABEL`].
-fn is_codex_other_question(raw: &Value, id: &str) -> bool {
-    codex_property_meta(raw, id)
-        .and_then(|codex| codex.get("isOther"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// True when THIS choice is codex's injected option: its label and its `const`
-/// are both [`CODEX_SYNTHETIC_OTHER_LABEL`], and the raw `oneOf` entry carrying
-/// that same `const` describes it exactly as codex-acp does. Callers must have
-/// already established the peer, the form's generation and the property's
-/// `isOther`-ness.
-///
-/// `value` is the choice's `const`, which is what pins the lookup to the entry
-/// being rendered instead of to any entry in the array.
-fn is_codex_synthetic_other_choice(raw: &Value, id: &str, label: &str, value: &str) -> bool {
-    // codex writes `const: option.label` for every option, injected or
-    // model-authored, so a choice whose `const` is not the synthetic label is
-    // someone else's option that happens to display the same text.
-    if label != CODEX_SYNTHETIC_OTHER_LABEL || value != CODEX_SYNTHETIC_OTHER_LABEL {
-        return false;
-    }
-    let Some(one_of) = raw
-        .get("requestedSchema")
-        .and_then(|s| s.get("properties"))
-        .and_then(|p| p.get(id))
-        .and_then(|prop| prop.get("oneOf"))
-        .and_then(Value::as_array)
-    else {
-        return false;
-    };
-    one_of.iter().any(|entry| {
-        entry.get("const").and_then(Value::as_str) == Some(value)
-            && entry.get("description").and_then(Value::as_str)
-                == Some(CODEX_SYNTHETIC_OTHER_DESCRIPTION)
-    })
-}
-
 /// True when `id` is the free-text companion OpenCode 2 puts beside a select
 /// field: `<field>_custom`, next to a `<field>` that offers choices. OpenCode
 /// marks it with nothing but the name — `custom: true` on a question field
 /// becomes a select plus a `"<title> (other)"` string property
 /// (`packages/cli/src/acp/elicitation.ts` `other` / `customKey`, 2.2.0) — so,
-/// like codex's `_meta.codex` markers, the rule is trusted only on an OpenCode
-/// connection, where the card's own "Other" input stands in for it.
+/// the rule is trusted only on an OpenCode connection, where the card's own "Other" input stands in for it.
 ///
 /// The typed answer then rides under the select field's own id
 /// ([`build_elicitation_response`] writes every value there), which OpenCode
@@ -1342,10 +1057,7 @@ pub fn is_opencode_question_form(raw: &Value) -> bool {
 /// each question and the turn goes on (`core/src/tool/plugin/question.ts`
 /// `toModelContent`). Used where codeg cannot ask the user (the ask feature is
 /// off, another question is already open): a `decline` there would read to
-/// OpenCode as the user DISMISSING the question, which ends the turn. A codex
-/// async question codeg does not show gets it too: codex-acp sends an answer
-/// with no text nowhere, where from 2.13.0 a `decline` reaches the running
-/// turn as the user's refusal.
+/// OpenCode as the user DISMISSING the question, which ends the turn.
 pub fn elicitation_unanswered_response() -> CreateElicitationResponse {
     CreateElicitationResponse::new(ElicitationAction::Accept(ElicitationAcceptAction::new()))
 }
@@ -1354,28 +1066,14 @@ pub fn elicitation_unanswered_response() -> CreateElicitationResponse {
 /// (`_meta._askUserQuestionCustomAnswer.isCustomAnswer`), i.e. it is the
 /// free-text "Other" companion of a sibling select question.
 ///
-/// claude-agent-acp 0.64.0 (#929) introduced this key deliberately WITHOUT an
-/// agent namespace so every AskUserQuestion bridge can be recognized the same
-/// way; its own companion fields are named `question_<n>_custom`, which
-/// [`is_other_companion`]'s `__other` heuristic does not match. Reading the
-/// marker means codeg keeps collapsing the companion into the card's built-in
-/// "Other" input no matter which adapter produced the form.
+/// The key carries no agent namespace on purpose, so every ask bridge's
+/// companion is recognized the same way, whatever it is named. Read at
+/// `_meta._askUserQuestionCustomAnswer` and at its later home
+/// `_meta.jetbrains.air.customAnswer`; the value is either
+/// `{questionId, isCustomAnswer: true}` or a bare `true`.
 ///
-/// claude-agent-acp 0.82.0 moved the marker to
-/// `_meta.jetbrains.air.customAnswer` (same value) and sends the old key to no
-/// client, so both spellings are read.
-///
-/// codex-acp 2.1.0 (#570) marks its `request_user_input` note field with the
-/// same AIR key but a different value: a bare `true` rather than claude's
-/// `{questionId, isCustomAnswer: true}` (both adapters' `docs/air-extensions.md`
-/// say so). 2.1.1 (#577) adds the old root key with that same bare `true`,
-/// because released AIR builds read only the old key. Either value is read
-/// under either key. A codex peer's note field is already skipped by its
-/// `_meta.codex.role`; reading the marker too means the companion is
-/// recognised by the shared AIR key alone, whoever sends it.
-///
-/// Like [`is_secret_property`], this reads the raw JSON: the typed schema
-/// property structs carry no `_meta`.
+/// This reads the raw JSON: the typed schema property structs carry no
+/// `_meta`.
 fn is_custom_answer_property(raw: &Value, id: &str) -> bool {
     let Some(meta) = raw
         .get("requestedSchema")
@@ -1399,44 +1097,20 @@ fn is_custom_answer_property(raw: &Value, id: &str) -> bool {
             .is_some_and(is_marked)
 }
 
-/// True when the request is codex's MCP tool-call approval elicitation. The
-/// marker rides the request `_meta` verbatim (codex-acp passes the app-server
-/// `_meta` through), NOT under the `codex` namespace.
-fn is_mcp_tool_call_approval(raw: &Value) -> bool {
-    raw.get("_meta")
-        .and_then(|m| m.get("codex_approval_kind"))
-        .and_then(Value::as_str)
-        == Some("mcp_tool_call")
-}
-
 /// Classify a form `elicitation/create` request (the raw JSON params) into its
-/// presentation plan. Everything codex-acp can send once `elicitation.form` is
-/// advertised lands here, so every shape must resolve to SOMETHING the user
-/// can act on — an unhandled shape would stall or silently reject the agent's
-/// blocked request:
+/// presentation plan. Every shape must resolve to SOMETHING the user can act
+/// on — an unhandled one would stall or silently reject the agent's blocked
+/// request:
 ///
-///   * MCP tool-call approvals (`_meta.codex_approval_kind`) → [`ElicitationApproval`]
-///     with the persist choices (`once`/`session`/`always`) + Decline — the
-///     permission card, exactly like the pre-capability `request_permission`
-///     fallback. This includes approvals for codeg-mcp's OWN tools in
-///     consent-requiring permission modes, so declining them here would break
-///     ask/delegation for codex outright.
 ///   * Forms with no renderable fields (message-only MCP confirms) →
 ///     [`ElicitationApproval`] with Accept/Decline.
-///   * Everything else (codex `request_user_input`, generic MCP forms) →
+///   * Everything else (an agent's own questions, generic MCP forms) →
 ///     [`ElicitationQuestions`]: string `oneOf`/`enum` render as choices
 ///     (title displayed, `const` sent back), plain strings/numbers/integers as
 ///     free text, booleans as Yes/No, arrays as multi-select; the free-text
 ///     companion is skipped (the card has its own "Other").
 ///
-/// `peer` is who the connection is talking to — see [`ElicitationPeer`]. It is
-/// the sole gate on every codex-specific fixup here, and for a codex peer it
-/// also carries what `initialize` learned about the running adapter
-/// (`SessionState::codex_user_input_shape`), which settles the one thing the
-/// wire cannot: which of a codex question's `title`/`description` is the
-/// question — see [`CodexUserInputShape`]. `Codex(None)` is safe: the parser
-/// then dates the form from its own markers and falls back to the pinned
-/// adapter's shape.
+/// `peer` is who the connection is talking to — see [`ElicitationPeer`].
 ///
 /// Counts are clamped to codeg's bounds because
 /// [`crate::acp::manager::ConnectionManager::register_question`] re-runs
@@ -1449,8 +1123,7 @@ pub fn classify_elicitation(
     let req: CreateElicitationRequest = serde_json::from_value(raw.clone())
         .map_err(|e| format!("unparseable elicitation request: {e}"))?;
     let ElicitationMode::Form(form) = &req.mode else {
-        // codeg only advertises `elicitation.form` — URL mode goes down
-        // codex-acp's `request_permission` fallback and never reaches here.
+        // codeg only advertises `elicitation.form`.
         return Err("elicitation is not form mode".to_string());
     };
     let message: String = req
@@ -1463,17 +1136,9 @@ pub fn classify_elicitation(
         ElicitationScope::Session(s) => s.tool_call_id.as_ref().map(|t| t.0.to_string()),
         _ => None,
     };
-    if is_mcp_tool_call_approval(raw) {
-        return Ok(ElicitationPlan::Approval(approval_from_form(
-            form,
-            message,
-            tool_call_id,
-        )));
-    }
     let mut questions = parse_form_questions(form, raw, peer, &message);
     if questions.specs.is_empty() {
-        // A form with nothing to fill in is a bare confirmation — mirror
-        // codex-acp's own no-capability fallback (Accept/Decline options).
+        // A form with nothing to fill in is a bare confirmation.
         return Ok(ElicitationPlan::Approval(ElicitationApproval {
             message,
             tool_call_id,
@@ -1485,19 +1150,12 @@ pub fn classify_elicitation(
                 },
                 decline_approval_option(),
             ],
-            persist_in_content: false,
         }));
     }
     // Carry the elicitation's tool_call_id so the connection handler can key the
-    // synthesized in-stream result card to it — codex delivers `request_user_input`
-    // ONLY as this elicitation, never as a stream tool_call. (Qoder streams its
-    // ask as a tool_call of its own, so the handler synthesizes no card there.)
+    // synthesized in-stream result card to it. (Qoder streams its ask as a
+    // tool_call of its own, so the handler synthesizes no card there.)
     questions.tool_call_id = tool_call_id;
-    questions.async_delivery = matches!(peer, ElicitationPeer::Codex(_))
-        && raw
-            .pointer("/_meta/codex/delivery")
-            .and_then(Value::as_str)
-            == Some("async");
     Ok(ElicitationPlan::Questions(questions))
 }
 
@@ -1509,87 +1167,6 @@ fn decline_approval_option() -> ElicitationApprovalOption {
     }
 }
 
-/// Build the approval plan for an MCP tool-call approval elicitation. The
-/// request's only (optional) field is codex-acp's injected `persist` choice —
-/// `oneOf` of `once` (+ `session`/`always` when codex advertises them). Its
-/// options become the allow choices (wire titles displayed, `const` as the
-/// option id) plus Decline; with no persist property the choices are plain
-/// Allow/Decline. Mirrors codex-acp's own `request_permission` fallback
-/// (`buildToolApprovalOptions`) so approvals look identical either way.
-fn approval_from_form(
-    form: &agent_client_protocol::schema::v1::ElicitationFormMode,
-    message: String,
-    tool_call_id: Option<String>,
-) -> ElicitationApproval {
-    let persist_choices = form
-        .requested_schema
-        .properties
-        .get("persist")
-        .and_then(|p| match p {
-            ElicitationPropertySchema::String(s) => Some(string_prop_choices(s)),
-            _ => None,
-        })
-        .filter(|c| !c.is_empty());
-    let persist_in_content = persist_choices.is_some();
-    let mut options = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    if let Some(choices) = persist_choices {
-        for c in choices {
-            if options.len() == MAX_OPTIONS {
-                break;
-            }
-            let value = c.value.trim();
-            if value.is_empty()
-                || value == ELICITATION_DECLINE_OPTION_ID
-                || !seen.insert(value.to_string())
-            {
-                continue;
-            }
-            options.push(ElicitationApprovalOption {
-                option_id: value.to_string(),
-                label: if c.label.trim().is_empty() {
-                    value.to_string()
-                } else {
-                    c.label.trim().chars().take(MAX_QUESTION_TEXT_CHARS).collect()
-                },
-                kind: if value == "once" {
-                    "allow_once"
-                } else {
-                    "allow_always"
-                },
-            });
-        }
-    }
-    if options.is_empty() {
-        options.push(ElicitationApprovalOption {
-            option_id: "accept".to_string(),
-            label: "Allow".to_string(),
-            kind: "allow_once",
-        });
-    }
-    options.push(decline_approval_option());
-    ElicitationApproval {
-        message,
-        tool_call_id,
-        options,
-        persist_in_content,
-    }
-}
-
-/// True when the raw schema property carries codex's secret marker
-/// (`_meta.codex.isSecret`). The typed schema property structs carry no
-/// `_meta`, so this reads the raw JSON alongside them.
-fn is_secret_property(raw: &Value, id: &str) -> bool {
-    raw.get("requestedSchema")
-        .and_then(|s| s.get("properties"))
-        .and_then(|p| p.get(id))
-        .and_then(|prop| prop.get("_meta"))
-        .and_then(|m| m.get("codex"))
-        .and_then(|c| c.get("isSecret"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
 /// Convert a form's schema properties into ask-card questions + their typed
 /// rebuild plans (see [`classify_elicitation`] for the shape taxonomy). A
 /// property with no usable choices renders as free text (the card's
@@ -1598,23 +1175,13 @@ fn is_secret_property(raw: &Value, id: &str) -> bool {
 ///
 /// For a sole rendered generic question without property prose, the trimmed,
 /// bounded request `message` supplies the question before the title/id fallback.
-/// Codex user-input forms and MiniMax retain their own orientation rules.
+/// MiniMax and Antigravity retain their own orientation rules.
 fn parse_form_questions(
     form: &agent_client_protocol::schema::v1::ElicitationFormMode,
     raw: &Value,
     peer: ElicitationPeer,
     message: &str,
 ) -> ElicitationQuestions {
-    // Decided once for the whole form: codex-acp 1.12.0 swapped which of
-    // `title`/`description` carries the question (see [`codex_form_shape`]).
-    let codex_shape = codex_form_shape(raw, peer);
-    // The 1.12.0-only fixups below apply to exactly one generation of exactly
-    // one adapter; everything else — DeepSeek, Qoder, generic MCP servers —
-    // shares this parser and must come through untouched.
-    let is_codex_112_form = codex_shape == Some(CodexUserInputShape::QuestionInTitle);
-    // `_meta.codex` is only codex's to interpret. On any other peer the same
-    // keys are an unrelated extension that must not silently eat a field.
-    let peer_is_codex = peer.is_codex();
     let minimax_companions = if peer == ElicitationPeer::MiniMax {
         minimax_other_fields(&form.requested_schema.properties)
     } else {
@@ -1650,12 +1217,8 @@ fn parse_form_questions(
     let mut fields = Vec::new();
     let mut message_fallback_needs_header = None;
     for (id, prop) in ordered_properties {
-        // Skip synthetic free-text "Other" companion fields — codex's
-        // name-based `<id>__other[N]` shape, codex's own `_meta.codex` marker
-        // in either generation (codex peers only: on anything else those keys
-        // are not codex's and dropping the field would hide a real question),
-        // and any adapter's `_meta`-marked companion (claude-agent-acp ≥0.64,
-        // deliberately un-namespaced so every bridge is recognized alike).
+        // Skip synthetic free-text "Other" companion fields: the name-based
+        // `<id>__other[N]` shape, and any adapter's `_meta`-marked companion.
         // The card always offers its own "Other" input, so a companion would
         // render as a duplicate question.
         // Checked before the question cap so the last question's companion
@@ -1665,7 +1228,6 @@ fn parse_form_questions(
             || antigravity_companions
                 .values()
                 .any(|companion| companion == id)
-            || (peer_is_codex && codex_companion_role(raw, id).is_some())
             || is_custom_answer_property(raw, id)
             || (peer == ElicitationPeer::OpenCode
                 && is_opencode_custom_companion(&form.requested_schema.properties, id))
@@ -1674,7 +1236,7 @@ fn parse_form_questions(
         }
         if specs.len() == max_questions {
             tracing::warn!(target: "codeg_lib::acp::question",
-                "[codex elicitation] dropping question(s) past the max of {max_questions}"
+                "[elicitation] dropping question(s) past the max of {max_questions}"
             );
             break;
         }
@@ -1730,13 +1292,10 @@ fn parse_form_questions(
             // reads the missing key as unanswered and proceeds).
             _ => continue,
         };
-        // Which string is the question and which is the tab label. Everything
-        // except a codex-acp ≥1.12.0 `request_user_input` form keeps the
-        // original reading (`description` is the prose, `title` the label);
-        // 1.12.0 swapped codex's two slots, so that one form is read the other
-        // way round. See [`codex_form_shape`].
+        // Which string is the question and which is the tab label:
+        // `description` is the prose and `title` the label.
         //
-        // MiniMax puts the question in `title` too, but its `description` is
+        // MiniMax puts the question in `title`, and its `description` is
         // the step's supporting prose (or, on a step without options, the
         // input placeholder "Others..."), never a short label: MiniMax sends
         // no header at all. So the chip is synthesized from the question —
@@ -1747,13 +1306,10 @@ fn parse_form_questions(
         let no_header = None;
         let (question_text, header_text) = if title_is_question_without_header {
             (&title, &no_header)
-        } else if is_codex_112_form {
-            (&title, &description)
         } else {
             (&description, &title)
         };
-        if codex_shape.is_none()
-            && !title_is_question_without_header
+        if !title_is_question_without_header
             && description.as_deref().is_none_or(|d| d.trim().is_empty())
         {
             // Defer until companion/unsupported fields have been skipped and
@@ -1774,18 +1330,12 @@ fn parse_form_questions(
             .unwrap_or(id.as_str());
         // Dedup + clamp option labels exactly like the grok bridge, keeping
         // the label→value map for the response rebuild.
-        let drop_synthetic_other = is_codex_112_form && is_codex_other_question(raw, id);
         let mut options = Vec::with_capacity(choices.len().min(max_options));
         let mut value_by_label = std::collections::HashMap::new();
         let mut seen = std::collections::HashSet::new();
         for c in &choices {
             let label = c.label.trim();
             if label.is_empty() || seen.contains(label) {
-                continue;
-            }
-            // codex-acp ≥1.12.0's injected "None of the above" choice — the
-            // card's own "Other" input already covers it, and better.
-            if drop_synthetic_other && is_codex_synthetic_other_choice(raw, id, label, &c.value) {
                 continue;
             }
             if options.len() == max_options {
@@ -1818,7 +1368,7 @@ fn parse_form_questions(
             header,
             multi_select,
             options,
-            is_secret: is_secret_property(raw, id),
+            is_secret: false,
             allow_other: true,
         });
         let antigravity_other = antigravity_companions.get(id);
@@ -1847,7 +1397,6 @@ fn parse_form_questions(
         specs,
         fields,
         tool_call_id: None,
-        async_delivery: false,
     }
 }
 
@@ -1873,20 +1422,10 @@ fn parse_bool_answer(v: &str) -> Option<bool> {
 ///
 /// Every value is written under the MAIN field id, including a free-text
 /// "Other": the companion property skipped by [`is_custom_answer_property`] /
-/// [`is_other_companion`] is never written back. That is correct for codex,
-/// which falls back to the main field — and from codex-acp 2.1.0 (#570) it is
-/// the documented AIR contract: a choice field's string that matches none of
-/// an `isOther` question's options is the user's own answer, which the adapter
-/// hands codex in codex's own "Other" encoding,
-/// `["None of the above", "user_note: <text>"]` (≤2.0.x passed the text through
-/// as the answer itself). The reloaded rollout therefore carries that pair, and
-/// the frontend's `parseCodexAnswers` decodes it back to the text the user
-/// typed, so the live card and the reloaded one agree. If codeg ever advertises
-/// `elicitation.form` to an agent that requires the answer under the companion
-/// key instead (claude-agent-acp reads `question_<n>_custom` separately), this
-/// has to route the free-text answer there using the marker's `questionId`.
+/// [`is_other_companion`] is never written back: agents read a choice field's
+/// string that matches none of its options as the user's own answer.
 ///
-/// MiniMax is such an agent: it reads a choice field's typed-in answer only
+/// MiniMax is the exception: it reads a choice field's typed-in answer only
 /// from the `<id>__other` companion and drops a main-field string that matches
 /// none of its option ids. So a field carrying
 /// [`ElicitationField::other_field_id`] sends its chosen options under the main
@@ -1985,11 +1524,7 @@ pub fn build_elicitation_response(
 
 /// Serialize the user's permission-card choice for an approval-style
 /// elicitation. The decline option (and any unknown option id, defensively)
-/// maps to `Decline`; an allow choice maps to `Accept`, echoing the chosen
-/// persist value back as `content.persist` when the request carried the
-/// persist property (codex-acp pops it into the app-server `_meta.persist`;
-/// a plain Accept sends no content, which codex-acp reads the same as
-/// `content: null`).
+/// maps to `Decline`, an allow choice to a plain `Accept`.
 pub fn build_elicitation_approval_response(
     approval: &ElicitationApproval,
     option_id: &str,
@@ -1999,16 +1534,7 @@ pub fn build_elicitation_approval_response(
     if !accepted {
         return elicitation_decline_response();
     }
-    let mut accept = ElicitationAcceptAction::new();
-    if approval.persist_in_content {
-        let mut content: BTreeMap<String, ElicitationContentValue> = BTreeMap::new();
-        content.insert(
-            "persist".to_string(),
-            ElicitationContentValue::String(option_id.to_string()),
-        );
-        accept = accept.content(content);
-    }
-    CreateElicitationResponse::new(ElicitationAction::Accept(accept))
+    CreateElicitationResponse::new(ElicitationAction::Accept(ElicitationAcceptAction::new()))
 }
 
 /// The elicitation reply for a declined / unrenderable / torn-down ask.
@@ -2019,26 +1545,9 @@ pub fn elicitation_decline_response() -> CreateElicitationResponse {
 }
 
 /// The elicitation reply when the pending card is torn down without a user
-/// choice (turn cancel, disconnect): `Cancel`, mirroring codex-acp's own
-/// "cancelled" outcome mapping.
+/// choice (turn cancel, disconnect).
 pub fn elicitation_cancel_response() -> CreateElicitationResponse {
     CreateElicitationResponse::new(ElicitationAction::Cancel)
-}
-
-/// The elicitation reply when codeg drops a question card the user never
-/// answered: it was cancelled, its connection tore down, or an async question
-/// gave way to a newer one. Declined, so codex proceeds with its own judgment —
-/// but an async question (`async_delivery`) is cancelled: from codex-acp
-/// 2.13.0 (#806) the outcome of an async form reaches a turn still running as
-/// its answer text, and nobody declined this one; it went away unanswered
-/// ("The user cancelled the question form without answering."). Once the turn
-/// has ended neither is sent anywhere.
-pub fn dropped_question_response(async_delivery: bool) -> CreateElicitationResponse {
-    if async_delivery {
-        elicitation_cancel_response()
-    } else {
-        elicitation_decline_response()
-    }
 }
 
 /// Build the `raw_input` (questions) for the in-stream `AskQuestionResultCard`
@@ -2220,12 +1729,7 @@ mod tests {
             json!(["delivery"]),
         );
         raw["message"] = json!(" How should we deliver the release? ");
-        for peer in [
-            ElicitationPeer::Other,
-            ElicitationPeer::OpenCode,
-            ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle)),
-            ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInDescription)),
-        ] {
+        for peer in [ElicitationPeer::Other, ElicitationPeer::OpenCode] {
             let q = expect_questions(classify_elicitation(&raw, peer).unwrap());
             assert_eq!(q.specs.len(), 1);
             assert_eq!(q.specs[0].question, "How should we deliver the release?");
@@ -2363,58 +1867,6 @@ mod tests {
         );
         assert_eq!(q.specs[0].options[1].description, "保持停止状态，我不碰客户端。");
         assert!(validate_specs(&q.specs).is_ok());
-    }
-
-    /// codex-acp 2.6.0's form for `request_user_input_async`, as sent live to
-    /// codeg's exact capabilities: no `toolCallId`, the question in `title`,
-    /// a note companion for the choice question, and `_meta.codex.delivery`.
-    fn codex_async_question_form() -> Value {
-        serde_json::json!({
-            "sessionId": "01a1c054-1e88-74a2-9366-9d88d7b1fb66",
-            "mode": "form",
-            "message": "Codex keeps working while you answer. An answer sent after it finishes is not delivered.",
-            "requestedSchema": {"type": "object", "properties": {
-                "question_0": {"title": "Which environment should I deploy to?",
-                    "_meta": {"codex": {"isOther": true, "isSecret": false}}, "type": "string",
-                    "oneOf": [{"const": "Staging", "title": "Staging"}, {"const": "Production", "title": "Production"}]},
-                "question_0_note": {"type": "string", "title": "Additional answer or note",
-                    "_meta": {"codex": {"questionId": "question_0", "role": "user_note", "isSecret": false},
-                        "_askUserQuestionCustomAnswer": true,
-                        "jetbrains": {"air": {"version": 1, "customAnswer": true}}}},
-                "question_1": {"title": "Anything else I should know?",
-                    "_meta": {"codex": {"isOther": false, "isSecret": false}}, "type": "string"}
-            }},
-            "_meta": {"codex": {"delivery": "async"}}
-        })
-    }
-
-    #[test]
-    fn codex_async_question_form_is_marked_async_for_codex_only() {
-        let raw = codex_async_question_form();
-        let q = expect_questions(
-            classify_elicitation(
-                &raw,
-                ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle)),
-            )
-            .unwrap(),
-        );
-        assert!(q.async_delivery);
-        assert!(q.tool_call_id.is_none());
-        let asked: Vec<&str> = q.specs.iter().map(|s| s.question.as_str()).collect();
-        assert_eq!(
-            asked,
-            ["Which environment should I deploy to?", "Anything else I should know?"]
-        );
-        // `_meta` is an open namespace: another speaker's `codex` block decides nothing.
-        let other = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
-        assert!(!other.async_delivery);
-        // A blocking `request_user_input` form is not async.
-        let mut blocking = raw.clone();
-        blocking["_meta"] = serde_json::json!({"codex": {"autoResolutionMs": 60000}});
-        let q = expect_questions(
-            classify_elicitation(&blocking, ElicitationPeer::Codex(None)).unwrap(),
-        );
-        assert!(!q.async_delivery);
     }
 
     fn expect_approval(plan: ElicitationPlan) -> ElicitationApproval {
@@ -3061,50 +2513,6 @@ mod tests {
         assert!(qco.fields[0].other_field_id.is_none());
     }
 
-    #[test]
-    fn codex_synthetic_other_does_not_trigger_false_option_truncation_warning() {
-        let raw = json!({
-            "mode": "form",
-            "sessionId": "s",
-            "message": "Codex",
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "q1": {
-                        "type": "string",
-                        "title": "Pick one?",
-                        "description": "Choice",
-                        "oneOf": [
-                            {"const": "A", "title": "A"},
-                            {"const": "B", "title": "B"},
-                            {"const": "C", "title": "C"},
-                            {"const": "D", "title": "D"},
-                            {
-                                "const": CODEX_SYNTHETIC_OTHER_LABEL,
-                                "title": CODEX_SYNTHETIC_OTHER_LABEL,
-                                "description": CODEX_SYNTHETIC_OTHER_DESCRIPTION
-                            }
-                        ],
-                        "_meta": {"codex": {"isOther": true}}
-                    }
-                }
-            }
-        });
-        let (res, warns) = capture_tracing_warnings(|| {
-            classify_elicitation(
-                &raw,
-                ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle)),
-            )
-            .unwrap()
-        });
-        let q = expect_questions(res);
-        assert_eq!(q.specs[0].options.len(), 4);
-        assert!(
-            warns.is_empty(),
-            "synthetic None-of-the-above must not log truncation warning: {warns:?}"
-        );
-    }
-
     /// OpenCode 2.2.0's `question` tool, as its bridge elicits it (live
     /// capture): a `q<n>` select per question beside a `q<n>_custom` text
     /// companion, scoped to the streamed tool call.
@@ -3264,7 +2672,7 @@ mod tests {
             }),
             json!(["q1"]),
         );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
         assert_eq!(q.specs.len(), 1);
         assert_eq!(q.specs[0].id, "q1", "property key becomes the spec id");
         assert_eq!(q.specs[0].question, "Which approach?");
@@ -3340,403 +2748,9 @@ mod tests {
         );
     }
 
-    /// codex-acp ≥1.12.0's `request_user_input` shape, verbatim off
-    /// `buildUserInputRequest`: the QUESTION is in `title`, the short tab label
-    /// is in `description`, the companion is `<id>_note` with
-    /// `_meta.codex.role`, and an `isOther` question's `oneOf` ends with the
-    /// injected "None of the above".
-    #[test]
-    fn classify_elicitation_reads_codex_112_orientation_and_drops_its_extras() {
-        let raw = elicitation_raw(
-            json!({
-                "q1": {
-                    "type": "string",
-                    "title": "Which approach should I take for the rewrite?",
-                    "description": "Approach",
-                    "_meta": {"codex": {"isOther": true, "isSecret": false}},
-                    "oneOf": [
-                        {"const": "Incremental", "title": "Incremental"},
-                        {"const": "Rewrite", "title": "Rewrite"},
-                        {
-                            "const": "None of the above",
-                            "title": "None of the above",
-                            "description": "Provide a different answer in the note field."
-                        }
-                    ]
-                },
-                "q1_note": {
-                    "type": "string",
-                    "title": "Additional answer or note",
-                    "_meta": {"codex": {
-                        "questionId": "q1", "role": "user_note", "isSecret": false
-                    }}
-                }
-            }),
-            json!(["q1"]),
-        );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
-        assert_eq!(q.specs.len(), 1, "the `_note` companion must not render");
-        assert_eq!(q.specs[0].id, "q1");
-        assert_eq!(
-            q.specs[0].question, "Which approach should I take for the rewrite?",
-            "1.12.0 puts the question in `title`"
-        );
-        assert_eq!(
-            q.specs[0].header, "Approach",
-            "…and the short tab label in `description`"
-        );
-        let labels: Vec<_> = q.specs[0].options.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            ["Incremental", "Rewrite"],
-            "codex's injected 'None of the above' is dropped for the card's own Other input"
-        );
-    }
-
-    /// A model that writes "None of the above" itself: codex-acp then injects
-    /// nothing, so the option is REAL and must survive. Same label, no codex
-    /// description.
-    #[test]
-    fn classify_elicitation_keeps_a_model_authored_none_of_the_above() {
-        let raw = elicitation_raw(
-            json!({
-                "q1": {
-                    "type": "string",
-                    "title": "Which approach?",
-                    "description": "Approach",
-                    "_meta": {"codex": {"isOther": true, "isSecret": false}},
-                    "oneOf": [
-                        {"const": "Incremental", "title": "Incremental"},
-                        {"const": "None of the above", "title": "None of the above"}
-                    ]
-                },
-                "q1_note": {
-                    "type": "string",
-                    "title": "Additional answer or note",
-                    "_meta": {"codex": {"questionId": "q1", "role": "user_note"}}
-                }
-            }),
-            json!(["q1"]),
-        );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
-        let labels: Vec<_> = q.specs[0].options.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(labels, ["Incremental", "None of the above"]);
-    }
-
-    /// A codex-acp ≤1.11.0 form still reads the old way round. The `__other`
-    /// companion + `isOtherAnswer` marker date the form, so `description` stays
-    /// the question and `title` the tab label.
-    #[test]
-    fn classify_elicitation_keeps_codex_111_orientation() {
-        let raw = elicitation_raw(
-            json!({
-                "q1": {
-                    "type": "string",
-                    "title": "Approach",
-                    "description": "Which approach should I take for the rewrite?",
-                    "_meta": {"codex": {"isOther": true, "isSecret": false}},
-                    "oneOf": [
-                        {"const": "Incremental", "title": "Incremental"},
-                        {"const": "Rewrite", "title": "Rewrite"}
-                    ]
-                },
-                "q1__other": {
-                    "type": "string",
-                    "title": "Other",
-                    "description": "Type your own answer instead of choosing an option above.",
-                    "_meta": {"codex": {
-                        "questionId": "q1", "isOtherAnswer": true, "isSecret": false
-                    }}
-                }
-            }),
-            json!([]),
-        );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
-        assert_eq!(q.specs.len(), 1);
-        assert_eq!(
-            q.specs[0].question, "Which approach should I take for the rewrite?",
-            "≤1.11.0 puts the question in `description`"
-        );
-        assert_eq!(q.specs[0].header, "Approach");
-    }
-
-    /// A codex form whose questions all have `isOther: false` carries NO
-    /// companion, in either generation — so the form itself cannot be dated and
-    /// the running adapter's version is the only real signal. Both readings are
-    /// reachable, and `None` falls back to the pinned adapter's shape.
-    ///
-    /// This is the ordinary case, not an edge one: most `request_user_input`
-    /// questions are plain selects.
-    #[test]
-    fn classify_elicitation_undated_codex_form_follows_the_running_adapter() {
-        let props = json!({
-            "q1": {
-                "type": "string",
-                "title": "Which approach should I take?",
-                "description": "Approach",
-                "_meta": {"codex": {"isOther": false, "isSecret": false}},
-                "oneOf": [{"const": "Incremental", "title": "Incremental", "description": "Small steps"}]
-            }
-        });
-        let raw = elicitation_raw(props, json!(["q1"]));
-
-        // Running ≥1.12.0 — `title` is the question.
-        let q = expect_questions(
-            classify_elicitation(&raw, ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle))).unwrap(),
-        );
-        assert_eq!(q.specs[0].question, "Which approach should I take?");
-        assert_eq!(q.specs[0].header, "Approach");
-        assert_eq!(q.specs[0].options[0].description, "Small steps");
-
-        // Running ≤1.11.0 — the old reading, even though no marker dates the
-        // form. A custom pin is a supported configuration.
-        let q = expect_questions(
-            classify_elicitation(&raw, ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInDescription))).unwrap(),
-        );
-        assert_eq!(q.specs[0].question, "Approach");
-        assert_eq!(q.specs[0].options[0].description, "Small steps");
-        // …and the question text lands in the header slot, where the
-        // `MAX_HEADER_CHARS` clamp shears it — which is what the wrong
-        // orientation costs a user: a truncated chip and no question.
-        assert_eq!(
-            q.specs[0].header,
-            "Which approach should I take?"
-                .chars()
-                .take(MAX_HEADER_CHARS)
-                .collect::<String>()
-        );
-
-        // Adapter reported no usable version — fall back to the pinned shape.
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
-        assert_eq!(q.specs[0].question, "Which approach should I take?");
-    }
-
-    /// The running adapter's version OUTRANKS a companion marker: it describes
-    /// the process that built the frame. They agree in practice, so this pins
-    /// the precedence rather than a behavior anyone should see.
-    #[test]
-    fn classify_elicitation_running_version_outranks_the_companion_marker() {
-        let raw = elicitation_raw(
-            json!({
-                "q1": {
-                    "type": "string",
-                    "title": "Approach",
-                    "description": "Which approach should I take?",
-                    "_meta": {"codex": {"isOther": true, "isSecret": false}},
-                    "oneOf": [{"const": "Incremental", "title": "Incremental"}]
-                },
-                "q1__other": {
-                    "type": "string",
-                    "title": "Other",
-                    "_meta": {"codex": {"questionId": "q1", "isOtherAnswer": true}}
-                }
-            }),
-            json!([]),
-        );
-        let q = expect_questions(
-            classify_elicitation(&raw, ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle))).unwrap(),
-        );
-        assert_eq!(q.specs[0].question, "Approach", "running version wins");
-        // …and with no running version, the marker dates it the old way.
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
-        assert_eq!(q.specs[0].question, "Which approach should I take?");
-    }
-
-    /// The 1.12.0 fixups are codex-only. DeepSeek is routed through this same
-    /// parser (`build_client_capabilities` advertises `elicitation.form` to it),
-    /// and for DeepSeek a value that is not in the option set is decoded as a
-    /// CUSTOM answer — so silently eating a real "None of the above" would not
-    /// just hide a radio, it would change what the agent is told.
-    #[test]
-    fn classify_elicitation_non_codex_form_keeps_none_of_the_above() {
-        let raw = elicitation_raw(
-            json!({
-                "q1": {
-                    "type": "string",
-                    "title": "Pick one",
-                    "oneOf": [
-                        {"const": "Incremental", "title": "Incremental"},
-                        {
-                            "const": "None of the above",
-                            "title": "None of the above",
-                            "description": "Provide a different answer in the note field."
-                        }
-                    ]
-                }
-            }),
-            json!(["q1"]),
-        );
-        for peer in [
-            ElicitationPeer::Other,
-            ElicitationPeer::Codex(None),
-            ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle)),
-            ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInDescription)),
-        ] {
-            let q = expect_questions(classify_elicitation(&raw, peer).unwrap());
-            let labels: Vec<_> = q.specs[0].options.iter().map(|o| o.label.as_str()).collect();
-            assert_eq!(
-                labels,
-                ["Incremental", "None of the above"],
-                "no `_meta.codex` ⇒ not a codex form ⇒ no codex fixups (peer={peer:?})"
-            );
-        }
-    }
-
-    /// The gate is the PEER, not the payload. `_meta` is an open namespace, so
-    /// a non-codex speaker — DeepSeek, or any MCP server whose form either
-    /// adapter relays — can carry a `codex` block of its own meaning. If that
-    /// were enough to unlock the codex fixups, a third party could make codeg
-    /// hide one of its fields (the companion skip), read its questions upside
-    /// down (the orientation flip) and delete one of its options (the synthetic
-    /// filter). None of those may fire on `ElicitationPeer::Other`.
-    ///
-    /// The same payload under a codex peer is asserted right below, so the test
-    /// shows the identity gate doing the deciding rather than the payload
-    /// merely being inert.
-    #[test]
-    fn classify_elicitation_foreign_codex_meta_is_ignored_off_codex() {
-        let raw = elicitation_raw(
-            json!({
-                "q1": {
-                    "type": "string",
-                    "title": "Approach",
-                    "description": "Which approach should I take?",
-                    "_meta": {"codex": {"isOther": true, "isSecret": false}},
-                    "oneOf": [
-                        {"const": "Incremental", "title": "Incremental"},
-                        {
-                            "const": "None of the above",
-                            "title": "None of the above",
-                            "description": "Provide a different answer in the note field."
-                        }
-                    ]
-                },
-                "q1_note": {
-                    "type": "string",
-                    "title": "Release note",
-                    "description": "Anything to add?",
-                    "_meta": {"codex": {"questionId": "q1", "role": "user_note"}}
-                }
-            }),
-            json!([]),
-        );
-
-        // Not codex: every field is a real field, the JSON Schema reading
-        // stands, and every option survives.
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
-        assert_eq!(
-            q.specs.len(),
-            2,
-            "a `user_note` block from a non-codex peer is not a companion"
-        );
-        assert_eq!(q.specs[0].question, "Which approach should I take?");
-        assert_eq!(q.specs[0].header, "Approach");
-        let labels: Vec<_> = q.specs[0].options.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(labels, ["Incremental", "None of the above"]);
-
-        // The identical payload from codex: companion skipped, 1.12 orientation,
-        // injected option dropped. Same bytes, opposite treatment — the peer is
-        // the only input that changed.
-        let q = expect_questions(
-            classify_elicitation(
-                &raw,
-                ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle)),
-            )
-            .unwrap(),
-        );
-        assert_eq!(q.specs.len(), 1);
-        assert_eq!(q.specs[0].question, "Approach");
-        let labels: Vec<_> = q.specs[0].options.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(labels, ["Incremental"]);
-    }
-
-    /// The synthetic-option filter matches THIS choice's own `oneOf` entry, by
-    /// `const`, rather than asking whether the array contains a synthetic entry
-    /// anywhere. Scanning would drop a legitimate option that merely shares the
-    /// label with one — and since the labels collide, the dedup pass then eats
-    /// the synthetic one too, leaving the real choice unselectable and its
-    /// `const` unmappable on the way back.
-    ///
-    /// A conforming codex cannot send this pair (it writes `const: label` for
-    /// every option and skips its injection when the label is already taken),
-    /// so this pins the narrowing rather than a shape seen in the wild.
-    #[test]
-    fn classify_elicitation_keeps_a_same_label_option_with_its_own_const() {
-        let raw = elicitation_raw(
-            json!({
-                "q1": {
-                    "type": "string",
-                    "title": "Approach",
-                    "_meta": {"codex": {"isOther": true, "isSecret": false}},
-                    "oneOf": [
-                        {
-                            "const": "real-none",
-                            "title": "None of the above",
-                            "description": "A real option the model wrote."
-                        },
-                        {
-                            "const": "None of the above",
-                            "title": "None of the above",
-                            "description": "Provide a different answer in the note field."
-                        }
-                    ]
-                }
-            }),
-            json!([]),
-        );
-        let q = expect_questions(
-            classify_elicitation(
-                &raw,
-                ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle)),
-            )
-            .unwrap(),
-        );
-        let labels: Vec<_> = q.specs[0].options.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            ["None of the above"],
-            "the model's own option survives; only the injected twin goes"
-        );
-        // …and it still round-trips to the model's `const`, not the synthetic
-        // one, so the agent is told what the user actually picked.
-        assert_eq!(
-            q.fields[0].value_by_label.get("None of the above"),
-            Some(&"real-none".to_string())
-        );
-    }
-
-    /// …and within codex, a NON-`isOther` question is never injected into
-    /// either, so its options are left alone too.
-    #[test]
-    fn classify_elicitation_codex_non_other_question_keeps_none_of_the_above() {
-        let raw = elicitation_raw(
-            json!({
-                "q1": {
-                    "type": "string",
-                    "title": "Pick one",
-                    "_meta": {"codex": {"isOther": false, "isSecret": false}},
-                    "oneOf": [
-                        {"const": "Incremental", "title": "Incremental"},
-                        {
-                            "const": "None of the above",
-                            "title": "None of the above",
-                            "description": "Provide a different answer in the note field."
-                        }
-                    ]
-                }
-            }),
-            json!(["q1"]),
-        );
-        let q = expect_questions(
-            classify_elicitation(&raw, ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle))).unwrap(),
-        );
-        let labels: Vec<_> = q.specs[0].options.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(labels, ["Incremental", "None of the above"]);
-    }
-
-    /// A generic MCP server's form has no `codex` namespace at all, so it keeps
-    /// the JSON Schema reading codeg has always used — `description` is the
-    /// prose, `title` the short label. The swap is codex-only.
+    /// A generic MCP server's form keeps
+    /// the JSON Schema reading: `description` is the prose, `title` the short
+    /// label.
     #[test]
     fn classify_elicitation_generic_mcp_form_keeps_description_as_the_question() {
         let raw = elicitation_raw(
@@ -3749,34 +2763,13 @@ mod tests {
             }),
             json!(["port"]),
         );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
         assert_eq!(q.specs[0].question, "Which port should the server listen on?");
         assert_eq!(q.specs[0].header, "Port");
     }
 
-    /// 1.12.0 omits `description` entirely when the model supplied no header —
-    /// the question still comes from `title`, and the tab label is synthesized.
-    #[test]
-    fn classify_elicitation_codex_112_without_a_header_still_reads_the_title() {
-        let raw = elicitation_raw(
-            json!({
-                "q1": {
-                    "type": "string",
-                    "title": "Which approach should I take?",
-                    "_meta": {"codex": {"isOther": false, "isSecret": false}}
-                }
-            }),
-            json!(["q1"]),
-        );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
-        assert_eq!(q.specs[0].question, "Which approach should I take?");
-        assert!(!q.specs[0].header.is_empty(), "header is synthesized");
-    }
-
-    /// Defense against over-skipping the renamed companion: a REAL question
-    /// whose id merely ends in `_note` carries no `_meta.codex` marker, so it
-    /// must render. (This is why the `_note` rename is matched by marker only,
-    /// never by name — unlike the legacy `__other`.)
+    /// A REAL question whose id merely ends in `_note` must render: companions
+    /// are matched by marker or by the `__other` name only.
     #[test]
     fn classify_elicitation_keeps_an_unmarked_field_named_note() {
         let raw = elicitation_raw(
@@ -3786,7 +2779,7 @@ mod tests {
             }),
             json!([]),
         );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
         let ids: Vec<_> = q.specs.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["q1", "release_note"]);
     }
@@ -3799,18 +2792,16 @@ mod tests {
         // skipped.
         let raw = elicitation_raw(
             json!({
-                "q1": {"type": "string", "title": "Name", "description": "Your name?",
-                       "_meta": {"codex": {"isSecret": true}}},
+                "q1": {"type": "string", "title": "Name", "description": "Your name?"},
                 "q1__other": {"type": "string", "title": "Other"},
                 "q1__other1": {"type": "string", "title": "Other"}
             }),
             json!([]),
         );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
         assert_eq!(q.specs.len(), 1);
         assert_eq!(q.specs[0].id, "q1");
         assert!(q.specs[0].options.is_empty(), "free text has no options");
-        assert!(q.specs[0].is_secret, "secret marker read from raw _meta");
         assert!(validate_specs(&q.specs).is_ok(), "0-option specs register");
 
         // The typed answer rides the main field verbatim.
@@ -3854,7 +2845,7 @@ mod tests {
             }),
             json!([]),
         );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
         assert_eq!(q.specs.len(), 1, "companion must not render as a question");
         assert_eq!(q.specs[0].id, "question_0");
         assert_eq!(q.specs[0].options.len(), 2);
@@ -3876,7 +2867,7 @@ mod tests {
             }),
             json!([]),
         );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
         let ids: Vec<&str> = q.specs.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -3885,102 +2876,9 @@ mod tests {
         );
     }
 
-    /// The `request_user_input` form codex-acp 2.1.1 sends codeg, verbatim but
-    /// for the two ids: recorded live over stdio with codeg's exact
-    /// `clientCapabilities`, a plan-mode turn whose model calls
-    /// `request_user_input` (it matches upstream's
-    /// `elicitation-user-input-air-custom-answer.json`). 2.1.0's recording
-    /// lacks only the note field's root `_askUserQuestionCustomAnswer: true`.
-    /// 2.0.1's lacks that and the note field's `jetbrains` block too, and its
-    /// `next_step` `oneOf` carries a third, synthetic "None of the above"
-    /// entry.
-    #[test]
-    fn classify_elicitation_reads_codex_211_air_custom_answer_form() {
-        let raw = json!({
-            "sessionId": "test-session-id",
-            "toolCallId": "request-user-input-1",
-            "mode": "form",
-            "message": "Codex needs your input to continue.",
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "next_step": {
-                        "title": "What should I do next?",
-                        "description": "Next step",
-                        "_meta": {"codex": {"isOther": true, "isSecret": false}},
-                        "type": "string",
-                        "oneOf": [
-                            {"const": "Run tests", "title": "Run tests",
-                             "description": "Run the focused test suite."},
-                            {"const": "Stop", "title": "Stop",
-                             "description": "Stop and report current status."}
-                        ]
-                    },
-                    "next_step_note": {
-                        "type": "string",
-                        "title": "Additional answer or note",
-                        "_meta": {
-                            "codex": {"questionId": "next_step", "role": "user_note", "isSecret": false},
-                            "_askUserQuestionCustomAnswer": true,
-                            "jetbrains": {"air": {"version": 1, "customAnswer": true}}
-                        }
-                    }
-                },
-                "required": ["next_step"]
-            },
-            "_meta": {"codex": {"autoResolutionMs": null}}
-        });
-        let q = expect_questions(
-            classify_elicitation(
-                &raw,
-                ElicitationPeer::Codex(Some(CodexUserInputShape::QuestionInTitle)),
-            )
-            .unwrap(),
-        );
-        assert_eq!(q.specs.len(), 1, "the note field is the card's own Other");
-        assert_eq!(q.specs[0].id, "next_step");
-        assert_eq!(q.specs[0].question, "What should I do next?");
-        assert_eq!(q.specs[0].header, "Next step");
-        let labels: Vec<_> = q.specs[0]
-            .options
-            .iter()
-            .map(|o| o.label.as_str())
-            .collect();
-        assert_eq!(labels, ["Run tests", "Stop"]);
-        assert_eq!(q.tool_call_id.as_deref(), Some("request-user-input-1"));
-
-        // What codeg writes back, and (recorded in the same live run, off the
-        // tool output the model then received) what codex is handed for it:
-        //   pick "Run tests"          → content.next_step = "Run tests"
-        //                               → codex ["Run tests"]
-        //   type "Inspect flaky logs" → content.next_step = "Inspect flaky logs"
-        //                               → codex ["None of the above",
-        //                                        "user_note: Inspect flaky logs"]
-        // The typed text goes to the MAIN field and nothing to the note field:
-        // that main-field string is what 2.1.0+ reads as the AIR custom answer.
-        for (picked, expected) in [
-            ("Run tests", "Run tests"),
-            ("Inspect flaky logs", "Inspect flaky logs"),
-        ] {
-            let answer = QuestionAnswer {
-                answers: vec![QuestionAnswerItem {
-                    question_id: "next_step".into(),
-                    labels: vec![picked.into()],
-                }],
-                declined: false,
-            };
-            let outcome = build_outcome(&q.specs, &answer);
-            let v = serde_json::to_value(build_elicitation_response(&q, &outcome)).unwrap();
-            assert_eq!(v["action"], "accept");
-            assert_eq!(v["content"], json!({"next_step": expected}));
-        }
-    }
-
     /// The AIR `customAnswer` key carries a different value per adapter: codex
     /// 2.1.0 writes a bare `true`, claude 0.82+ `{questionId, isCustomAnswer:
-    /// true}`. Either marks the companion. Asserted under a NON-codex peer,
-    /// where the marker is the only thing that can skip a field (a codex peer's
-    /// note field would already be skipped by its `_meta.codex.role`).
+    /// true}`. Either marks the companion.
     #[test]
     fn classify_elicitation_reads_both_air_custom_answer_values() {
         let raw = elicitation_raw(
@@ -4031,7 +2929,7 @@ mod tests {
 
     /// codex-acp 2.1.1 (#577) also writes its bare `true` under the old root
     /// key, the one claude's marker used before it moved under AIR. Read on its
-    /// own (a non-codex peer, no AIR key), it skips the companion like the
+    /// own (no AIR key), it skips the companion like the
     /// object form always did; `false` does not.
     #[test]
     fn classify_elicitation_reads_a_bare_true_under_the_legacy_key() {
@@ -4085,7 +2983,7 @@ mod tests {
             ElicitationPeer::Other,
             ElicitationPeer::OpenCode,
             ElicitationPeer::MiniMax,
-            ElicitationPeer::Codex(None),
+            ElicitationPeer::Other,
         ] {
             let q = expect_questions(classify_elicitation(&raw, peer).unwrap());
             assert_eq!(q.specs.len(), 1);
@@ -4121,7 +3019,7 @@ mod tests {
             }),
             json!(["confirm"]),
         );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
         assert_eq!(q.specs.len(), 3);
         // Booleans render as Yes/No; numbers as free text.
         let confirm = q.specs.iter().position(|s| s.id == "confirm").unwrap();
@@ -4173,7 +3071,7 @@ mod tests {
             }),
             json!(["env"]),
         );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
         assert_eq!(q.specs[0].options[0].label, "Production (EU)");
         let answer = QuestionAnswer {
             answers: vec![QuestionAnswerItem {
@@ -4188,94 +3086,11 @@ mod tests {
     }
 
     #[test]
-    fn classify_elicitation_tool_approval_maps_persist_options() {
-        // The exact wire shape codex-acp sends for an MCP tool-call approval
-        // once `elicitation.form` is advertised (verified against its
-        // elicitation-events tests): message + persist choice, approval marker
-        // in top-level `_meta`.
-        let raw = json!({
-            "mode": "form",
-            "sessionId": "sess-1",
-            "toolCallId": "call-1",
-            "message": "Allow tool call?",
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "persist": {
-                        "type": "string",
-                        "title": "Approval scope",
-                        "oneOf": [
-                            {"const": "once", "title": "Allow once"},
-                            {"const": "session", "title": "Allow for this session"},
-                            {"const": "always", "title": "Allow and don't ask again"}
-                        ],
-                        "default": "once"
-                    }
-                },
-                "required": ["persist"]
-            },
-            "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"]}
-        });
-        let approval = expect_approval(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
-        assert_eq!(approval.message, "Allow tool call?");
-        assert_eq!(approval.tool_call_id.as_deref(), Some("call-1"));
-        assert!(approval.persist_in_content);
-        let ids: Vec<_> = approval.options.iter().map(|o| o.option_id.as_str()).collect();
-        assert_eq!(ids, ["once", "session", "always", ELICITATION_DECLINE_OPTION_ID]);
-        assert_eq!(approval.options[0].label, "Allow once");
-        assert_eq!(approval.options[0].kind, "allow_once");
-        assert_eq!(approval.options[1].kind, "allow_always");
-
-        // Accepting echoes the chosen persist back in content…
-        let v =
-            serde_json::to_value(build_elicitation_approval_response(&approval, "session"))
-                .unwrap();
-        assert_eq!(v["action"], "accept");
-        assert_eq!(v["content"]["persist"], "session");
-        // …declining (or an unknown option) maps to decline.
-        let v = serde_json::to_value(build_elicitation_approval_response(
-            &approval,
-            ELICITATION_DECLINE_OPTION_ID,
-        ))
-        .unwrap();
-        assert_eq!(v["action"], "decline");
-        let v = serde_json::to_value(build_elicitation_approval_response(&approval, "bogus"))
-            .unwrap();
-        assert_eq!(v["action"], "decline");
-    }
-
-    #[test]
-    fn classify_elicitation_tool_approval_without_persist_is_allow_decline() {
-        // No persist advertised → codex-acp sends an EMPTY properties object.
-        // This must NOT auto-decline: it renders Allow/Decline and accepts
-        // with no content.
-        let raw = json!({
-            "mode": "form",
-            "sessionId": "sess-1",
-            "toolCallId": "call-1",
-            "message": "Allow tool call?",
-            "requestedSchema": {"type": "object", "properties": {}},
-            "_meta": {"codex_approval_kind": "mcp_tool_call"}
-        });
-        let approval = expect_approval(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
-        assert!(!approval.persist_in_content);
-        let ids: Vec<_> = approval.options.iter().map(|o| o.option_id.as_str()).collect();
-        assert_eq!(ids, ["accept", ELICITATION_DECLINE_OPTION_ID]);
-        let v = serde_json::to_value(build_elicitation_approval_response(&approval, "accept"))
-            .unwrap();
-        assert_eq!(v["action"], "accept");
-        assert!(
-            v.get("content").is_none() || v["content"].is_null(),
-            "plain accept sends no content"
-        );
-    }
-
-    #[test]
     fn classify_elicitation_message_only_form_is_accept_decline_confirm() {
         // A non-approval form with nothing to fill in (a bare MCP server
         // confirmation) renders Accept/Decline rather than auto-declining.
         let raw = elicitation_raw(json!({}), json!([]));
-        let approval = expect_approval(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
+        let approval = expect_approval(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
         assert_eq!(approval.message, "Input requested");
         let ids: Vec<_> = approval.options.iter().map(|o| o.option_id.as_str()).collect();
         assert_eq!(ids, ["accept", ELICITATION_DECLINE_OPTION_ID]);
@@ -4297,7 +3112,7 @@ mod tests {
             }),
             json!(["colour"]),
         );
-        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Codex(None)).unwrap());
+        let q = expect_questions(classify_elicitation(&raw, ElicitationPeer::Other).unwrap());
         // Simulate the user picking "Blue" through the normal answer path.
         let answer = QuestionAnswer {
             answers: vec![QuestionAnswerItem {
@@ -4310,7 +3125,7 @@ mod tests {
         let resp = build_elicitation_response(&q, &outcome);
         let v = serde_json::to_value(&resp).unwrap();
         assert_eq!(v["action"], "accept");
-        // Codex reads the answer back by the schema property id.
+        // The agent reads the answer back by the schema property id.
         assert_eq!(v["content"]["colour"], "Blue");
     }
 
@@ -4324,22 +3139,11 @@ mod tests {
             specs: vec![],
             fields: vec![],
             tool_call_id: None,
-            async_delivery: false,
         };
         let v = serde_json::to_value(build_elicitation_response(&empty, &outcome)).unwrap();
         assert_eq!(v["action"], "decline");
         let v = serde_json::to_value(elicitation_cancel_response()).unwrap();
         assert_eq!(v["action"], "cancel");
-    }
-
-    #[test]
-    fn a_dropped_async_question_is_cancelled_and_a_blocking_one_declined() {
-        // codex-acp 2.13.0 steers an async form's outcome into the running
-        // turn as its answer; codeg dropping the card is no user's decline.
-        let v = serde_json::to_value(dropped_question_response(true)).unwrap();
-        assert_eq!(v["action"], "cancel");
-        let v = serde_json::to_value(dropped_question_response(false)).unwrap();
-        assert_eq!(v["action"], "decline");
     }
 
     #[test]

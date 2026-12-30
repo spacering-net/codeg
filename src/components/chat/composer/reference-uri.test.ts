@@ -240,6 +240,23 @@ describe("an embedded reference uri that carries its ref", () => {
   })
 })
 
+it("preserves GitHub Copilot agent and session references", () => {
+  expect(
+    parseCodegReferenceUri("codeg://agent/copilot", "@GitHub Copilot")
+  ).toMatchObject({
+    refType: "agent",
+    label: "GitHub Copilot",
+    meta: { agentType: "copilot" },
+  })
+  expect(
+    parseCodegReferenceUri("codeg://session/copilot_session-123", "")
+  ).toMatchObject({
+    refType: "session",
+    id: "copilot_session-123",
+    meta: { agentType: "copilot" },
+  })
+})
+
 it("preserves MiniMax Code agent and session references", () => {
   expect(
     parseCodegReferenceUri("codeg://agent/minimax_code", "@MiniMax Code")

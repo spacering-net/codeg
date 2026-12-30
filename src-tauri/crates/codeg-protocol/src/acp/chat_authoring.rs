@@ -31,10 +31,7 @@ use tokio::sync::RwLock;
 
 use crate::models::AutomationAction;
 
-/// Cap on an automation name / task title. Long enough for a descriptive
-/// sentence, short enough that a board card and the automations list stay
-/// readable. Over-long input is truncated, never rejected — the LLM's intent is
-/// still honored.
+/// Maximum characters in an automation name or task title.
 pub const MAX_TITLE_CHARS: usize = 120;
 
 /// Cap on the stored prompt body. Generous (a full task briefing is welcome)
@@ -240,15 +237,6 @@ pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
 }
 
-/// Truncate to at most `cap` characters (character-, not byte-counted, so a
-/// multi-byte name is never split mid-codepoint).
-pub fn truncate_chars(s: &str, cap: usize) -> String {
-    if s.chars().count() <= cap {
-        return s.to_string();
-    }
-    s.chars().take(cap).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,11 +284,5 @@ mod tests {
     #[test]
     fn local_timezone_is_non_empty() {
         assert!(!local_timezone().is_empty());
-    }
-
-    #[test]
-    fn truncate_chars_respects_codepoints() {
-        assert_eq!(truncate_chars("abc", 10), "abc");
-        assert_eq!(truncate_chars("每日构建检查", 3), "每日构");
     }
 }

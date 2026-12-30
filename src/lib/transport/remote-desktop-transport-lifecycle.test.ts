@@ -136,9 +136,6 @@ function snapshot(eventSeq: number): LiveSessionSnapshot {
     folder_id: 2,
     status: "prompting",
     external_id: null,
-    live_message: null,
-    active_tool_calls: [],
-    pending_permission: null,
     modes: null,
     current_mode: null,
     config_options: null,
@@ -153,10 +150,11 @@ function snapshot(eventSeq: number): LiveSessionSnapshot {
 
 function envelope(seq: number): EventEnvelope {
   return {
-    type: "content_delta",
+    type: "usage_update",
     connection_id: "agent-connection",
     seq,
-    text: `chunk ${seq}`,
+    used: seq,
+    size: 100,
   }
 }
 
@@ -482,6 +480,7 @@ describe("RemoteDesktopTransport manual retry", () => {
       subscription_id: sub.subscriptionId,
       connection_id: "agent-connection",
       since_seq: 10,
+      reads_transcript: true,
     })
     const replay = [envelope(11), envelope(12)]
     emit({
@@ -606,6 +605,7 @@ describe("RemoteDesktopTransport manual retry", () => {
         subscription_id: sub.subscriptionId,
         connection_id: "agent-connection",
         since_seq: 22,
+        reads_transcript: true,
       })
       emit({
         type: "event",
@@ -725,6 +725,41 @@ describe("RemoteDesktopTransport connection health", () => {
     expect(listener).not.toHaveBeenCalled()
     expect(onUnauthorized).not.toHaveBeenCalled()
   })
+
+  it("asks again for an answer that got lost, when told that it may", async () => {
+    const { transport } = await connectReady()
+    invokeMock
+      .mockRejectedValueOnce({
+        code: "network_error",
+        message: "Remote HTTP request failed",
+      })
+      .mockRejectedValueOnce({
+        code: "network_error",
+        message: "Remote returned HTTP 502 Bad Gateway",
+      })
+      .mockResolvedValue("here")
+
+    const answer = transport.call("find", { id: 1 }, { untilAnswered: true })
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    await expect(answer).resolves.toBe("here")
+    expect(commandCalls("remote_http_call")).toHaveLength(3)
+  })
+
+  it.each([
+    ["network_error", "Remote returned HTTP 404 Not Found"],
+    ["network_error", "Failed to parse remote response"],
+    ["not_found", "No such conversation"],
+  ])("takes %s “%s” for the answer it is", async (code, message) => {
+    const { transport } = await connectReady()
+    const error = { code, message }
+    invokeMock.mockRejectedValue(error)
+
+    await expect(
+      transport.call("find", {}, { untilAnswered: true })
+    ).rejects.toBe(error)
+    expect(commandCalls("remote_http_call")).toHaveLength(1)
+  })
 })
 
 describe("RemoteDesktopTransport attach stream", () => {
@@ -743,6 +778,7 @@ describe("RemoteDesktopTransport attach stream", () => {
         action: "attach",
         subscription_id: sub.subscriptionId,
         connection_id: "agent-connection",
+        reads_transcript: true,
       },
     ])
 
@@ -872,12 +908,14 @@ describe("RemoteDesktopTransport attach stream", () => {
         subscription_id: first.subscriptionId,
         connection_id: "agent-connection",
         since_seq: 8,
+        reads_transcript: true,
       },
       {
         action: "attach",
         subscription_id: second.subscriptionId,
         connection_id: "other-connection",
         since_seq: 20,
+        reads_transcript: true,
       },
     ])
     expect(vi.getTimerCount()).toBe(0)

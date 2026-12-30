@@ -1,28 +1,36 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
 
+use codeg_acp::sources::before::before_open;
+use codeg_acp::sources::picker::{PickFor, PickRequest};
+use codeg_acp::sources::{start, stops};
+use codeg_protocol::agent::{AgentInstanceId, NoSource, PickOutcome, ResolvedLaunch};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use tokio::sync::Mutex;
 
 use super::i18n::{self, Lang};
 use super::manager::ChatChannelManager;
 use super::session_bridge::{ActiveSession, SessionBridge};
+use super::session_event_subscriber::move_route;
 use super::types::{
     ButtonStyle, ChannelMessageTarget, InteractiveMessage, MessageButton, MessageLevel, RichMessage,
 };
+use crate::acp::current_connection::Settled;
+use crate::acp::error::AcpError;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::registry::all_acp_agents;
 use crate::acp::types::{PermissionAnswerOrigin, PermissionOptionInfo, PromptInputBlock};
 use crate::db::entities::{chat_channel_thread_binding, conversation};
+use crate::db::error::DbError;
 use crate::db::service::{
-    conversation_service, folder_service, sender_context_service, thread_binding_service,
+    conversation_service, conversation_source_service, folder_service, sender_context_service,
+    thread_binding_service,
 };
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::models::conversation::DbConversationSummary;
-use crate::models::folder::FolderDetail;
+use crate::models::AgentPick;
 use crate::web::event_bridge::EventEmitter;
 
 pub struct FollowupRequest<'a> {
@@ -83,7 +91,6 @@ impl From<RichMessage> for SessionCommandMessage {
 
 struct CommandSessionRef {
     connection_id: String,
-    conversation_id: Option<i32>,
     binding_id: Option<i32>,
 }
 
@@ -91,6 +98,7 @@ struct CommandSessionRef {
 
 pub async fn handle_folder(
     db: &DatabaseConnection,
+    emitter: &EventEmitter,
     args: &str,
     channel_id: i32,
     sender_id: &str,
@@ -107,7 +115,7 @@ pub async fn handle_folder(
     }
 
     // Treat as path
-    select_folder_by_path(db, args, channel_id, sender_id, lang).await
+    select_folder_by_path(db, emitter, args, channel_id, sender_id, lang).await
 }
 
 pub async fn handle_folder_picker(
@@ -251,6 +259,7 @@ async fn select_folder_by_id(
 
 async fn select_folder_by_path(
     db: &DatabaseConnection,
+    emitter: &EventEmitter,
     path: &str,
     channel_id: i32,
     sender_id: &str,
@@ -262,6 +271,10 @@ async fn select_folder_by_path(
             return RichMessage::error(format!("{}{e}", i18n::failed_to_add_folder_label(lang)));
         }
     };
+
+    if let Ok(Some(detail)) = folder_service::get_folder_by_id(db, entry.id).await {
+        crate::commands::folders::emit_folder_upsert(emitter, detail);
+    }
 
     let _ = sender_context_service::update_folder(db, channel_id, sender_id, Some(entry.id)).await;
 
@@ -374,8 +387,8 @@ async fn select_agent_by_index(
     }
 
     let at = agents[idx - 1];
-    let at_str = agent_type_to_string(at);
-    let _ = sender_context_service::update_agent(db, channel_id, sender_id, Some(at_str)).await;
+    let pick = AgentPick::by_rules(at);
+    let _ = sender_context_service::update_agent(db, channel_id, sender_id, Some(&pick)).await;
 
     RichMessage::info(at.to_string()).with_title(i18n::agent_selected_title(lang))
 }
@@ -394,8 +407,8 @@ async fn select_agent_by_name(
         }
     };
 
-    let at_str = agent_type_to_string(at);
-    let _ = sender_context_service::update_agent(db, channel_id, sender_id, Some(at_str)).await;
+    let pick = AgentPick::by_rules(at);
+    let _ = sender_context_service::update_agent(db, channel_id, sender_id, Some(&pick)).await;
 
     RichMessage::info(at.to_string()).with_title(i18n::agent_selected_title(lang))
 }
@@ -496,8 +509,30 @@ pub async fn handle_task(
         }
     };
 
-    let runtime_env = match build_chat_session_runtime_env(db, agent_type, None, data_dir).await {
-        Ok(env) => env,
+    let pick = chat_session_pick(sender_context_service::current_agent(&ctx), agent_type);
+    let request = PickRequest {
+        kind: agent_type,
+        folder_id: Some(folder_id),
+        for_whom: PickFor::Background,
+        fixed: pick.fixed.as_ref(),
+    };
+    let app_db = AppDatabase { conn: db.clone() };
+    let picked = match start::pick(&app_db, data_dir, request).await {
+        Ok(PickOutcome::Picked(picked)) => picked,
+        Ok(outcome) => {
+            let why = no_source_message(db, lang, agent_type, &outcome).await;
+            return CommandMessageResult::current_target(RichMessage::error(why), target);
+        }
+        Err(e) => {
+            return CommandMessageResult::current_target(
+                RichMessage::error(format!("{}{e}", i18n::failed_to_start_agent_label(lang))),
+                target,
+            );
+        }
+    };
+    let instance = picked.instance;
+    let launch = match resolve_chat_launch(db, &instance, None, data_dir).await {
+        Ok(launch) => launch,
         Err(e) => {
             return CommandMessageResult::current_target(
                 RichMessage::error(format!("{}{e}", i18n::failed_to_start_agent_label(lang))),
@@ -525,11 +560,13 @@ pub async fn handle_task(
     }
 
     // 4. Create conversation record (extensions hear of it as a new
-    // conversation from this chat channel)
+    // conversation from this chat channel), on the source it runs on: it is
+    // resumed there.
     let conv = match crate::commands::conversation_ops::create_chat_channel_conversation_core(
         db,
         folder_id,
         agent_type,
+        Some(&instance),
         Some(truncate_title(task_description)),
         folder.git_branch.clone(),
     )
@@ -547,15 +584,24 @@ pub async fn handle_task(
         }
     };
 
+    if let Err(e) =
+        conversation_source_service::set_reason(db, conv.id, Some(&picked.reason)).await
+    {
+        tracing::warn!(
+            "[chat-channel] could not keep why conversation {} is on its connection: {e}",
+            conv.id
+        );
+    }
+
     // 5. Spawn ACP agent
     let owner_label = owner_label_for(channel_id, sender_id, &session_target);
     let connection_id = match conn_mgr
         .spawn_agent(
             crate::acp::ext_launch::LaunchPurpose::Session,
-            agent_type,
+            instance,
             Some(folder.path.clone()),
             None,
-            runtime_env,
+            launch,
             owner_label,
             emitter.clone(),
             None,
@@ -566,12 +612,7 @@ pub async fn handle_task(
         Ok(id) => id,
         Err(e) => {
             // Clean up the conversation record
-            let _ = conversation_service::update_status(
-                db,
-                conv.id,
-                conversation::ConversationStatus::Cancelled,
-            )
-            .await;
+            let _ = conversation_service::fail_turn(db, conv.id).await;
             return CommandMessageResult::current_target(
                 RichMessage::error(format!("{}{e}", i18n::failed_to_start_agent_label(lang))),
                 target,
@@ -592,12 +633,7 @@ pub async fn handle_task(
         .await
         {
             let _ = conn_mgr.cancel(db, &connection_id).await;
-            let _ = conversation_service::update_status(
-                db,
-                conv.id,
-                conversation::ConversationStatus::Cancelled,
-            )
-            .await;
+            let _ = conversation_service::fail_turn(db, conv.id).await;
             return CommandMessageResult::current_target(
                 RichMessage::error(format!("Failed to bind topic: {e}")),
                 target,
@@ -610,21 +646,14 @@ pub async fn handle_task(
 
     // 6. Register in bridge (prompt will be sent after SessionStarted event)
     {
-        let session = ActiveSession {
+        let session = ActiveSession::new(
             channel_id,
-            sender_id: sender_id.to_string(),
-            target: session_target.clone(),
-            conversation_id: conv.id,
-            connection_id: connection_id.clone(),
+            sender_id.to_string(),
+            session_target.clone(),
+            conv.id,
+            connection_id.clone(),
             agent_type,
-            content_buffer: String::new(),
-            tool_calls: Vec::new(),
-            tool_call_inputs: std::collections::HashMap::new(),
-            delegation_rendered: std::collections::HashSet::new(),
-            last_flushed: Instant::now(),
-            pending_prompt: None,
-            permission_pending: None,
-        };
+        );
         bridge.lock().await.register(connection_id.clone(), session);
     }
 
@@ -697,9 +726,15 @@ pub async fn handle_post_action(
             )
             .await
             {
+                // Somebody else was quicker in the new conversation. Their turn
+                // goes on, and the user sends the task again, as a message.
+                if matches!(e, AcpError::TurnInProgress) {
+                    let busy = RichMessage::info(i18n::agent_busy_retry(lang).to_string());
+                    return Some((busy, response_target));
+                }
                 // Refused by an extension: whether the session `/task` started
                 // for this prompt is still untouched, read before the teardown.
-                let unused = if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
+                let unused = if matches!(e, AcpError::PromptDenied(_)) {
                     unused_session(conn_mgr, &connection_id).await
                 } else {
                     None
@@ -714,6 +749,17 @@ pub async fn handle_post_action(
                 } else {
                     let _ = sender_context_service::clear_session(db, channel_id, &sender_id).await;
                 }
+                if !matches!(e, AcpError::PromptDenied(_)) {
+                    // Before the stop below, which the row would take for the
+                    // user's.
+                    let _ = conversation_service::fail_turn(db, conversation_id).await;
+                    crate::commands::conversations::emit_conversation_upsert(
+                        emitter,
+                        db,
+                        conversation_id,
+                    )
+                    .await;
+                }
                 let _ = conn_mgr.cancel(db, &connection_id).await;
                 // Refused by an extension before anything changed (plan §7.3):
                 // while nothing else used its session, the row `/task` created
@@ -721,7 +767,7 @@ pub async fn handle_post_action(
                 // behind as an empty cancelled task, and so does the topic's
                 // binding to it (the topic then asks for a new `/task`, as an
                 // unbound one does). Otherwise it is cancelled, as before.
-                if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+                if let AcpError::PromptDenied(reason) = &e {
                     // Checked again after the teardown's awaits: a send that
                     // took the session meanwhile keeps the row.
                     let still = match unused {
@@ -761,12 +807,6 @@ pub async fn handle_post_action(
                     }
                     return Some((prompt_denied_message(lang, reason), response_target));
                 }
-                let _ = conversation_service::update_status(
-                    db,
-                    conversation_id,
-                    conversation::ConversationStatus::Cancelled,
-                )
-                .await;
                 return Some((
                     RichMessage::error(format!(
                         "{}{}",
@@ -928,39 +968,22 @@ pub async fn handle_resume(
         }
     };
 
-    let runtime_env = match build_chat_session_runtime_env(
-        db,
-        conv.agent_type,
-        conv.external_id.as_deref(),
-        data_dir,
-    )
-    .await
-    {
-        Ok(env) => env,
-        Err(e) => {
-            return RichMessage::error(format!("{}{e}", i18n::failed_to_start_agent_label(lang)));
-        }
-    };
-
-    // Spawn agent with session_id for resume
     let owner_label = owner_label_for(channel_id, sender_id, target);
-    // The conversation's own stored selection is replayed (codeg#1179).
-    let connection_id = match crate::commands::acp::spawn_with_conversation_selection(
-        conn_mgr,
+    let opened = open_conversation(
         db,
-        conv.agent_type,
-        Some(folder.path.clone()),
-        conv.external_id.clone(),
-        runtime_env,
+        &conv,
+        folder.path.clone(),
         owner_label,
-        emitter.clone(),
-        Some(conv.id),
-        None,
-        BTreeMap::new(),
-    )
-    .await
-    {
-        Ok(id) => id,
+        conn_mgr,
+        emitter,
+        data_dir,
+    );
+    let OpenOn {
+        connection_id,
+        agent_type,
+        ..
+    } = match opened.await {
+        Ok(on) => on,
         Err(e) => {
             return RichMessage::error(format!("{}{e}", i18n::failed_to_start_agent_label(lang)));
         }
@@ -968,21 +991,14 @@ pub async fn handle_resume(
 
     // Register in bridge (no pending prompt for resume)
     {
-        let session = ActiveSession {
+        let session = ActiveSession::new(
             channel_id,
-            sender_id: sender_id.to_string(),
-            target: target.clone(),
-            conversation_id: conv.id,
-            connection_id: connection_id.clone(),
-            agent_type: conv.agent_type,
-            content_buffer: String::new(),
-            tool_calls: Vec::new(),
-            tool_call_inputs: std::collections::HashMap::new(),
-            delegation_rendered: std::collections::HashSet::new(),
-            last_flushed: Instant::now(),
-            pending_prompt: None,
-            permission_pending: None,
-        };
+            sender_id.to_string(),
+            target.clone(),
+            conv.id,
+            connection_id.clone(),
+            agent_type,
+        );
         bridge.lock().await.register(connection_id.clone(), session);
     }
 
@@ -1024,7 +1040,7 @@ pub async fn handle_resume(
     let title = conv.title.as_deref().unwrap_or("(untitled)");
     RichMessage::info(format!(
         "[{}] #{} {} @ {}",
-        conv.agent_type, conv.id, title, folder.name,
+        agent_type, conv.id, title, folder.name,
     ))
     .with_title(i18n::session_resumed_title(lang))
 }
@@ -1040,44 +1056,79 @@ pub async fn handle_cancel(
     bridge: &Arc<Mutex<SessionBridge>>,
     lang: Lang,
 ) -> RichMessage {
-    let session_ref = match command_session_ref(db, bridge, channel_id, sender_id, target).await {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            return RichMessage::info(i18n::no_active_session_to_cancel(lang));
-        }
+    let current = match current_conversation(db, channel_id, sender_id, target).await {
+        Ok(current) => current,
         Err(e) => {
             return RichMessage::error(format!("{}{e}", i18n::failed_to_load_context_label(lang)));
         }
     };
 
-    // Cancel the ACP connection (also CAS-updates the row to Cancelled and
-    // emits ConversationStatusChanged when the row is still InProgress).
-    // A plain turn cancel leaves delegated sub-agents running; `/cancel` also
-    // unbinds the session from the channel, so it stops them with the turn.
-    let _ = conn_mgr
-        .cancel_with_delegated_children(db, &session_ref.connection_id)
-        .await;
+    let mut open = None;
+    if let Some(id) = current {
+        let on = match conversation_service::get_by_id(db, id).await {
+            Ok(conv) => open_connection(db, &conv, conn_mgr).await.ok().flatten(),
+            Err(_) => None,
+        };
+        let bridge = bridge.lock().await;
+        open = match on.map(|on| (on.connection_id, on.agent_type)) {
+            // The turn there is another chat's to stop; this one only leaves.
+            Some((on, _)) if bridge.is_anothers(&on, id, target, sender_id) => None,
+            Some(on) => Some(on),
+            // What the chat is bound to can be one the conversation has left.
+            None => bridge.connection_in(id, target, sender_id).and_then(|on| {
+                let kind = bridge.get(&on)?.agent_type;
+                Some((on, kind))
+            }),
+        };
+    }
 
-    // Remove from bridge
-    bridge.lock().await.remove(&session_ref.connection_id);
+    if let (Some(conversation_id), Some((connection_id, kind))) = (current, &open) {
+        // Cancel the ACP connection (also CAS-updates the row to Cancelled and
+        // emits ConversationStatusChanged when the row is still InProgress).
+        // A plain turn cancel leaves delegated sub-agents running; `/cancel`
+        // also unbinds the session from the channel, so it stops them with the
+        // turn.
+        let stopped = conn_mgr
+            .cancel_with_delegated_children(db, connection_id)
+            .await;
+        if stopped.is_err() {
+            // It waits without a connection: nothing is to go on with it.
+            stops::moved_on(conversation_id).await;
+        }
 
-    // Update conversation status
-    if let Some(conv_id) = session_ref.conversation_id {
-        let _ = conversation_service::update_status(
-            db,
-            conv_id,
-            conversation::ConversationStatus::Cancelled,
-        )
-        .await;
+        // Remove from bridge
+        let mut bridge = bridge.lock().await;
+        if let Some(bound) = bridge.connection_in(conversation_id, target, sender_id) {
+            bridge.remove(&bound);
+        }
+        bridge.remove(connection_id);
+        drop(bridge);
+
+        // One that is gone, or that the task's message hasn't reached yet, wrote
+        // nothing.
+        let linked = match conn_mgr.get_state(connection_id).await {
+            Some(state) => state.read().await.conversation_id == Some(conversation_id),
+            None => false,
+        };
+        if stopped.is_err() || !linked {
+            let _ = conn_mgr
+                .settle_status(db, conversation_id, connection_id, *kind, Settled::Stopped)
+                .await;
+        }
     }
 
     // Clear session from context
-    if let Some(binding_id) = session_ref.binding_id {
-        let _ = thread_binding_service::clear_connection(db, binding_id).await;
+    if target.is_telegram_forum_topic() {
+        if let Ok(Some(binding)) = thread_binding_service::get_by_target(db, target).await {
+            let _ = thread_binding_service::clear_connection(db, binding.id).await;
+        }
     } else {
         let _ = sender_context_service::clear_session(db, channel_id, sender_id).await;
     }
 
+    if open.is_none() {
+        return RichMessage::info(i18n::no_active_session_to_cancel(lang));
+    }
     RichMessage::info(i18n::task_cancelled_body(lang)).with_title(i18n::task_cancelled_title(lang))
 }
 
@@ -1284,28 +1335,19 @@ pub async fn handle_permission_response(
 
 // ── follow-up (non-command text) ──
 
+/// A message that is no command goes to the conversation the chat is in, on the
+/// connection that has it now: since the last message it can have gone to
+/// another one, and to another agent. With none open it is opened again.
 pub async fn handle_followup(req: FollowupRequest<'_>) -> RichMessage {
-    if req.target.is_telegram_forum_topic() {
-        return handle_topic_followup(req).await;
-    }
-
-    let session_ref = match command_session_ref(
-        req.db,
-        req.bridge,
-        req.channel_id,
-        req.sender_id,
-        req.target,
-    )
-    .await
-    {
-        Ok(Some(s)) => s,
+    let current = current_conversation(req.db, req.channel_id, req.sender_id, req.target).await;
+    let conversation_id = match current {
+        Ok(Some(id)) => id,
         Ok(None) => {
-            let body = if req.target.is_telegram_forum_topic() {
+            return RichMessage::info(if req.target.is_telegram_forum_topic() {
                 no_topic_session_use_task_or_resume(req.lang, req.prefix)
             } else {
                 i18n::no_active_session_use_task(req.lang, req.prefix)
-            };
-            return RichMessage::info(body);
+            });
         }
         Err(e) => {
             return RichMessage::error(format!(
@@ -1315,213 +1357,132 @@ pub async fn handle_followup(req: FollowupRequest<'_>) -> RichMessage {
         }
     };
 
-    let connection_id = session_ref.connection_id;
-
-    // Check connection exists in bridge
-    {
-        let bridge_guard = req.bridge.lock().await;
-        if bridge_guard.get(&connection_id).is_none() {
-            // Connection lost, clear context
-            drop(bridge_guard);
-            if let Some(binding_id) = session_ref.binding_id {
-                let _ = thread_binding_service::clear_connection(req.db, binding_id).await;
-            } else {
-                let _ =
-                    sender_context_service::clear_session(req.db, req.channel_id, req.sender_id)
-                        .await;
-            }
-            return RichMessage::info(i18n::session_connection_lost(req.lang, req.prefix));
-        }
-    }
-
-    // Send prompt to agent
-    if let Err(e) = send_chat_prompt(req.conn_mgr, &connection_id, req.text).await {
-        // A turn is already in flight on this (shared) connection — another
-        // client, or a previous prompt still running. This is transient: the
-        // connection is alive, so do NOT tear down the bridge/session. Tell the
-        // user to retry once the current turn finishes.
-        if matches!(e, crate::acp::error::AcpError::TurnInProgress) {
-            return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
-        }
-        // An extension refused the message before anything changed: the
-        // session is as it was, so it stays bound. Say why.
-        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
-            return prompt_denied_message(req.lang, reason);
-        }
-        // Otherwise the connection may have died — clean up.
-        req.bridge.lock().await.remove(&connection_id);
-        if let Some(binding_id) = session_ref.binding_id {
-            let _ = thread_binding_service::clear_connection(req.db, binding_id).await;
-        } else {
-            let _ =
-                sender_context_service::clear_session(req.db, req.channel_id, req.sender_id).await;
-        }
-        return RichMessage::error(format!(
-            "{}{e}",
-            i18n::failed_to_send_message_label(req.lang)
-        ));
-    }
-
-    RichMessage::info(i18n::message_sent(req.lang))
-}
-
-async fn handle_topic_followup(req: FollowupRequest<'_>) -> RichMessage {
-    let binding = match thread_binding_service::get_by_target(req.db, req.target).await {
-        Ok(binding) => binding,
-        Err(e) => {
-            return RichMessage::error(format!(
-                "{}{}",
-                i18n::failed_to_load_context_label(req.lang),
-                e
-            ));
-        }
-    };
-
-    let Some(binding) = binding else {
-        return RichMessage::info(no_topic_session_use_task_or_resume(req.lang, req.prefix));
-    };
-
-    let bridge_session = {
-        let guard = req.bridge.lock().await;
-        guard
-            .find_by_target(req.target)
-            .map(|session| CommandSessionRef {
-                connection_id: session.connection_id.clone(),
-                conversation_id: Some(session.conversation_id),
-                binding_id: Some(binding.id),
-            })
-    };
-
-    if let Some(session_ref) = bridge_session {
-        return send_followup_to_session(req, session_ref).await;
-    }
-
-    if let Some(connection_id) = binding.connection_id.as_deref() {
-        let bridge_has_connection = {
-            let guard = req.bridge.lock().await;
-            guard.get(connection_id).is_some()
+    let mut again = true;
+    loop {
+        let conv = match conversation_service::get_by_id(req.db, conversation_id).await {
+            Ok(conv) => conv,
+            Err(_) => return RichMessage::info(i18n::conversation_not_found(req.lang)),
         };
-        if bridge_has_connection {
-            return send_followup_to_session(
-                req,
-                CommandSessionRef {
-                    connection_id: connection_id.to_string(),
-                    conversation_id: Some(binding.conversation_id),
-                    binding_id: Some(binding.id),
-                },
-            )
-            .await;
+        let on = match join_conversation(&req, &conv).await {
+            Ok(on) => on,
+            Err(answer) => return answer,
+        };
+        let sent = send_chat_prompt_linked(
+            req.db,
+            req.conn_mgr,
+            &on.connection_id,
+            conv.folder_id,
+            conv.id,
+            req.text,
+        )
+        .await;
+        match sent {
+            Ok(()) => return RichMessage::info(i18n::message_sent(req.lang)),
+            // It went on elsewhere in between, without the message.
+            Err(AcpError::ConnectionReplaced { .. }) if again => again = false,
+            Err(e) => return message_not_sent(&req, &on, e).await,
         }
-        let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
     }
-
-    resume_topic_binding_and_send_followup(req, binding).await
 }
 
-async fn send_followup_to_session(
-    req: FollowupRequest<'_>,
-    session_ref: CommandSessionRef,
-) -> RichMessage {
-    let connection_id = session_ref.connection_id;
-    {
-        let bridge_guard = req.bridge.lock().await;
-        if bridge_guard.get(&connection_id).is_none() {
-            drop(bridge_guard);
-            if let Some(binding_id) = session_ref.binding_id {
-                let _ = thread_binding_service::clear_connection(req.db, binding_id).await;
-            } else {
-                let _ =
-                    sender_context_service::clear_session(req.db, req.channel_id, req.sender_id)
-                        .await;
-            }
-            return RichMessage::info(i18n::session_connection_lost(req.lang, req.prefix));
-        }
+/// The conversation the chat at `target` is in: its topic's, else the
+/// sender's. It stays that when nothing has it open.
+pub async fn current_conversation(
+    db: &DatabaseConnection,
+    channel_id: i32,
+    sender_id: &str,
+    target: &ChannelMessageTarget,
+) -> Result<Option<i32>, DbError> {
+    if target.is_telegram_forum_topic() {
+        let binding = thread_binding_service::get_by_target(db, target).await?;
+        return Ok(binding.map(|binding| binding.conversation_id));
     }
+    let ctx = sender_context_service::get_or_create(db, channel_id, sender_id).await?;
+    Ok(ctx.current_conversation_id)
+}
 
-    if let Err(e) = send_chat_prompt(req.conn_mgr, &connection_id, req.text).await {
-        if matches!(e, crate::acp::error::AcpError::TurnInProgress) {
-            return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
-        }
-        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
-            return prompt_denied_message(req.lang, reason);
-        }
-        req.bridge.lock().await.remove(&connection_id);
-        if let Some(binding_id) = session_ref.binding_id {
-            let _ = thread_binding_service::clear_connection(req.db, binding_id).await;
+/// The connection `conv` is open on, opened when there is none, with the chat
+/// listening to it; else what the chat is told. One that another chat drives is
+/// left to that.
+async fn join_conversation(
+    req: &FollowupRequest<'_>,
+    conv: &DbConversationSummary,
+) -> Result<OpenOn, RichMessage> {
+    let not_opened = |e: String| {
+        RichMessage::error(if req.target.is_telegram_forum_topic() {
+            topic_resume_failed(req.lang, conv.id, &e)
         } else {
-            let _ =
-                sender_context_service::clear_session(req.db, req.channel_id, req.sender_id).await;
-        }
-        return RichMessage::error(format!(
-            "{}{}",
-            i18n::failed_to_send_message_label(req.lang),
-            e
-        ));
-    }
-
-    RichMessage::info(i18n::message_sent(req.lang))
-}
-
-async fn resume_topic_binding_and_send_followup(
-    req: FollowupRequest<'_>,
-    binding: chat_channel_thread_binding::Model,
-) -> RichMessage {
-    let conv = match conversation_service::get_by_id(req.db, binding.conversation_id).await {
-        Ok(conv) => conv,
-        Err(_) => return RichMessage::info(i18n::conversation_not_found(req.lang)),
+            format!("{}{e}", i18n::failed_to_start_agent_label(req.lang))
+        })
     };
-    let (connection_id, folder) = match spawn_chat_connection_for_conversation(
+    let folder = folder_service::get_folder_by_id(req.db, conv.folder_id)
+        .await
+        .map_err(|e| not_opened(e.to_string()))?
+        .ok_or_else(|| not_opened(i18n::folder_not_found(Lang::En).to_string()))?;
+    let on = open_conversation(
         req.db,
-        &conv,
-        req.channel_id,
-        req.sender_id,
-        req.target,
+        conv,
+        folder.path,
+        owner_label_for(req.channel_id, req.sender_id, req.target),
         req.conn_mgr,
         req.emitter,
         req.data_dir,
     )
     .await
-    {
-        Ok(started) => started,
-        Err(e) => return RichMessage::error(topic_resume_failed(req.lang, conv.id, &e)),
-    };
+    .map_err(not_opened)?;
 
-    let session = ActiveSession {
-        channel_id: req.channel_id,
-        sender_id: req.sender_id.to_string(),
-        target: req.target.clone(),
-        conversation_id: conv.id,
-        connection_id: connection_id.clone(),
-        agent_type: conv.agent_type,
-        content_buffer: String::new(),
-        tool_calls: Vec::new(),
-        tool_call_inputs: std::collections::HashMap::new(),
-        delegation_rendered: std::collections::HashSet::new(),
-        last_flushed: Instant::now(),
-        pending_prompt: None,
-        permission_pending: None,
-    };
-    req.bridge
-        .lock()
-        .await
-        .register(connection_id.clone(), session);
-
-    if let Err(e) = thread_binding_service::upsert_for_target(
-        req.db,
-        req.target,
-        "telegram",
-        conv.id,
-        Some(connection_id.clone()),
-        req.sender_id,
-        conv.title.clone(),
-    )
-    .await
     {
-        let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
-        req.bridge.lock().await.remove(&connection_id);
-        return RichMessage::error(format!("Failed to bind topic: {e}"));
+        let mut bridge = req.bridge.lock().await;
+        // One that was started just now is this chat's.
+        if !on.started
+            && bridge.is_anothers(&on.connection_id, conv.id, req.target, req.sender_id)
+        {
+            let refused = i18n::conversation_in_another_chat(req.lang, req.prefix, conv.id);
+            return Err(RichMessage::info(refused));
+        }
+        if bridge.get(&on.connection_id).is_some() {
+            return Ok(on);
+        }
+        match bridge.connection_in(conv.id, req.target, req.sender_id) {
+            Some(left) => {
+                bridge.follow(&left, &on.connection_id, on.agent_type);
+            }
+            None => {
+                let session = ActiveSession::new(
+                    req.channel_id,
+                    req.sender_id.to_string(),
+                    req.target.clone(),
+                    conv.id,
+                    on.connection_id.clone(),
+                    on.agent_type,
+                );
+                bridge.register(on.connection_id.clone(), session);
+            }
+        }
     }
 
+    let connection_id = Some(on.connection_id.clone());
+    if req.target.is_telegram_forum_topic() {
+        let _ = thread_binding_service::upsert_for_target(
+            req.db,
+            req.target,
+            "telegram",
+            conv.id,
+            connection_id,
+            req.sender_id,
+            conv.title.clone(),
+        )
+        .await;
+    } else {
+        let _ = sender_context_service::update_session(
+            req.db,
+            req.channel_id,
+            req.sender_id,
+            Some(conv.id),
+            connection_id,
+        )
+        .await;
+    }
     let _ = sender_context_service::update_folder(
         req.db,
         req.channel_id,
@@ -1529,56 +1490,44 @@ async fn resume_topic_binding_and_send_followup(
         Some(conv.folder_id),
     )
     .await;
+    Ok(on)
+}
 
-    if let Err(e) = send_chat_prompt_linked(
-        req.db,
-        req.conn_mgr,
-        &connection_id,
-        folder.id,
-        conv.id,
-        req.text,
-    )
-    .await
-    {
-        // Refused by an extension: nothing changed, and the reply says why.
-        // The topic lets go of the connection as on any failure, so the next
-        // message resumes afresh through a linked send (its admission names
-        // the conversation and folder again); the topic stays bound. Only a
-        // connection still untouched — started for this resume — is
-        // cancelled: one the resume reused (a tab's, an earlier chat
-        // session's) may be running someone else's turn.
-        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
-            let untouched = unused_session(req.conn_mgr, &connection_id).await.is_some();
-            req.bridge.lock().await.remove(&connection_id);
-            let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
-            if untouched {
-                let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
-            }
-            return prompt_denied_message(req.lang, reason);
+/// What the chat hears of a message that wasn't taken. The conversation stays
+/// the chat's; its connection may have ended, so the chat lets go of it, and
+/// the next message looks again. One started for this message is cancelled:
+/// nobody else has it.
+async fn message_not_sent(req: &FollowupRequest<'_>, on: &OpenOn, error: AcpError) -> RichMessage {
+    let mut let_go = true;
+    let answer = match &error {
+        // A turn is running there, maybe another client's: nothing is wrong
+        // with the connection, and the user sends the message again.
+        AcpError::TurnInProgress => {
+            let_go = false;
+            RichMessage::info(i18n::agent_busy_retry(req.lang).to_string())
         }
-        // With extensions on, a message refused on a busy reused connection
-        // comes back here on its next try (above, the topic let go of the
-        // connection): a turn still running there is someone else's, so it
-        // is not stopped — the topic lets go again and the user retries, as
-        // on a busy follow-up. Extensions off: as it always was.
-        if matches!(e, crate::acp::error::AcpError::TurnInProgress)
-            && crate::acp::prompt_admission::enabled()
-        {
-            req.bridge.lock().await.remove(&connection_id);
-            let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
-            return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
+        // Refused by an extension before anything changed, so only a
+        // connection that nothing has used is of no use any more.
+        AcpError::PromptDenied(reason) => {
+            let unused = unused_session(req.conn_mgr, &on.connection_id).await;
+            let_go = on.started && unused.is_some();
+            prompt_denied_message(req.lang, reason)
         }
-        req.bridge.lock().await.remove(&connection_id);
-        let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
-        let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
-        return RichMessage::error(format!(
-            "{}{}",
-            i18n::failed_to_send_message_label(req.lang),
-            e
-        ));
+        error => {
+            let label = i18n::failed_to_send_message_label(req.lang);
+            RichMessage::error(format!("{label}{error}"))
+        }
+    };
+    if let_go {
+        let left = req.bridge.lock().await.remove(&on.connection_id);
+        if let Some(session) = left {
+            move_route(req.db, &session, &on.connection_id, None).await;
+        }
+        if on.started {
+            let _ = req.conn_mgr.cancel(req.db, &on.connection_id).await;
+        }
     }
-
-    RichMessage::info(i18n::message_sent(req.lang))
+    answer
 }
 
 // ── /resume (list recent) ──
@@ -1657,7 +1606,7 @@ async fn command_session_ref(
     channel_id: i32,
     sender_id: &str,
     target: &ChannelMessageTarget,
-) -> Result<Option<CommandSessionRef>, crate::db::error::DbError> {
+) -> Result<Option<CommandSessionRef>, DbError> {
     if target.is_telegram_forum_topic() {
         let binding = thread_binding_service::get_by_target(db, target).await?;
         let bridge_session = {
@@ -1666,7 +1615,6 @@ async fn command_session_ref(
                 .find_by_target(target)
                 .map(|session| CommandSessionRef {
                     connection_id: session.connection_id.clone(),
-                    conversation_id: Some(session.conversation_id),
                     binding_id: binding.as_ref().map(|b| b.id),
                 })
         };
@@ -1675,11 +1623,9 @@ async fn command_session_ref(
         }
 
         return Ok(binding.and_then(|b| {
-            let conversation_id = b.conversation_id;
             let binding_id = b.id;
             b.connection_id.map(|connection_id| CommandSessionRef {
                 connection_id,
-                conversation_id: Some(conversation_id),
                 binding_id: Some(binding_id),
             })
         }));
@@ -1690,7 +1636,6 @@ async fn command_session_ref(
         .current_connection_id
         .map(|connection_id| CommandSessionRef {
             connection_id,
-            conversation_id: ctx.current_conversation_id,
             binding_id: None,
         }))
 }
@@ -1709,49 +1654,127 @@ fn truncate_topic_title(task_description: &str) -> String {
     format!("Codeg: {title}").chars().take(128).collect()
 }
 
-async fn build_chat_session_runtime_env(
+async fn resolve_chat_launch(
     db: &DatabaseConnection,
-    agent_type: AgentType,
+    instance: &AgentInstanceId,
     session_id: Option<&str>,
     data_dir: &Path,
-) -> Result<BTreeMap<String, String>, crate::acp::error::AcpError> {
-    crate::commands::acp::build_session_runtime_env(
+) -> Result<ResolvedLaunch, AcpError> {
+    crate::commands::acp::resolve_for_spawn(
         &AppDatabase { conn: db.clone() },
-        agent_type,
+        instance,
         session_id,
         data_dir,
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn spawn_chat_connection_for_conversation(
+/// What a `/task` session of `agent_type` runs on: the source the sender has
+/// fixed for that agent, else by the rules (the folder's default agent always
+/// is).
+fn chat_session_pick(sender: Option<AgentPick>, agent_type: AgentType) -> AgentPick {
+    AgentPick::new(agent_type, sender.and_then(|pick| pick.fixed))
+}
+
+/// Why nothing was picked for a `/task` session of `kind`. Someone waits for
+/// the answer, so nothing starts later by itself.
+async fn no_source_message(
+    db: &DatabaseConnection,
+    lang: Lang,
+    kind: AgentType,
+    outcome: &PickOutcome,
+) -> String {
+    let (about, at) = match outcome {
+        PickOutcome::AskUser { candidates } => (candidates.first(), None),
+        PickOutcome::NoSource { why } => match why {
+            NoSource::AllOut { instance, earliest } => (instance.as_ref(), *earliest),
+            NoSource::Fixed { instance, .. } => (Some(instance), None),
+            _ => (None, None),
+        },
+        _ => (None, None),
+    };
+    let name = match about {
+        Some(id) => start::name_of(db, id).await,
+        None => String::new(),
+    };
+    let at = at.map(|at| start::clock(at, chrono::Utc::now()));
+    i18n::no_source(lang, outcome, &kind.to_string(), &name, at.as_deref())
+}
+
+/// Where a conversation is open.
+struct OpenOn {
+    connection_id: String,
+    agent_type: AgentType,
+    /// The connection was started for whoever asked.
+    started: bool,
+}
+
+/// The connection that has `conv` open now, whatever the chat remembers.
+async fn open_connection(
     db: &DatabaseConnection,
     conv: &DbConversationSummary,
-    channel_id: i32,
-    sender_id: &str,
-    target: &ChannelMessageTarget,
+    conn_mgr: &ConnectionManager,
+) -> Result<Option<OpenOn>, AcpError> {
+    let runs_on = crate::commands::acp::acp_find_connection_for_conversation_core(
+        conn_mgr,
+        db,
+        conv.id,
+        conv.external_id.as_deref(),
+        conv.agent_type,
+        true,
+    )
+    .await?;
+    Ok(runs_on.and_then(|on| {
+        Some(OpenOn {
+            connection_id: on.connection_id?,
+            agent_type: on.agent_type,
+            started: false,
+        })
+    }))
+}
+
+/// The connection that has the conversation open, else its session opened on
+/// its source. Why it can't be, in English.
+async fn open_conversation(
+    db: &DatabaseConnection,
+    conv: &DbConversationSummary,
+    working_dir: String,
+    owner_label: String,
     conn_mgr: &ConnectionManager,
     emitter: &EventEmitter,
     data_dir: &Path,
-) -> Result<(String, FolderDetail), String> {
-    let folder = folder_service::get_folder_by_id(db, conv.folder_id)
+) -> Result<OpenOn, String> {
+    let open = open_connection(db, conv, conn_mgr).await;
+    if let Some(on) = open.map_err(|e| e.to_string())? {
+        return Ok(on);
+    }
+    let open = before_open(conn_mgr, conv.id, &owner_label).await;
+    if let Some(connection_id) = open.map_err(|e| e.to_string())? {
+        let agent_type = match conn_mgr.get_state(&connection_id).await {
+            Some(state) => state.read().await.agent_type,
+            None => conv.agent_type,
+        };
+        return Ok(OpenOn {
+            connection_id,
+            agent_type,
+            started: false,
+        });
+    }
+    let instance = crate::commands::acp::instance_of_conversation(db, conv.id, conv.agent_type)
         .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| i18n::folder_not_found(Lang::En).to_string())?;
-    let runtime_env =
-        build_chat_session_runtime_env(db, conv.agent_type, conv.external_id.as_deref(), data_dir)
-            .await
-            .map_err(|e| e.to_string())?;
-    let owner_label = owner_label_for(channel_id, sender_id, target);
+        .map_err(|e| e.to_string())?;
+    let launch = resolve_chat_launch(db, &instance, conv.external_id.as_deref(), data_dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let agent_type = instance.kind();
     // The conversation's own stored selection is replayed (codeg#1179).
     let connection_id = crate::commands::acp::spawn_with_conversation_selection(
         conn_mgr,
         db,
-        conv.agent_type,
-        Some(folder.path.clone()),
+        instance,
+        Some(working_dir),
         conv.external_id.clone(),
-        runtime_env,
+        launch,
         owner_label,
         emitter.clone(),
         Some(conv.id),
@@ -1760,8 +1783,11 @@ async fn spawn_chat_connection_for_conversation(
     )
     .await
     .map_err(|e| e.to_string())?;
-
-    Ok((connection_id, folder))
+    Ok(OpenOn {
+        connection_id,
+        agent_type,
+        started: true,
+    })
 }
 
 /// The session `connection_id` runs, while it is still untouched: no send
@@ -1788,24 +1814,6 @@ fn prompt_denied_message(lang: Lang, reason: &str) -> RichMessage {
     RichMessage::info(format!("{}{reason}", i18n::prompt_denied_label(lang)))
 }
 
-async fn send_chat_prompt(
-    conn_mgr: &ConnectionManager,
-    connection_id: &str,
-    text: &str,
-) -> Result<(), crate::acp::error::AcpError> {
-    conn_mgr
-        .send_prompt(
-            connection_id,
-            vec![PromptInputBlock::Text {
-                text: text.to_string(),
-            }],
-            crate::acp::prompt_admission::PromptSource::chat_channel(),
-        )
-        .await
-        .and_then(crate::acp::types::PromptSendOutcome::into_result)
-        .map(|_| ())
-}
-
 async fn send_chat_prompt_linked(
     db: &DatabaseConnection,
     conn_mgr: &ConnectionManager,
@@ -1813,7 +1821,7 @@ async fn send_chat_prompt_linked(
     folder_id: i32,
     conversation_id: i32,
     text: &str,
-) -> Result<(), crate::acp::error::AcpError> {
+) -> Result<(), AcpError> {
     conn_mgr
         .send_prompt_linked_with_message_id(
             &AppDatabase { conn: db.clone() },
@@ -1973,11 +1981,35 @@ fn truncate_title(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use sea_orm::sea_query::Expr;
+
     use super::*;
     use crate::acp::connection::ConnectionCommand;
     use crate::chat_channel::session_bridge::PendingPermission;
     use crate::db::service::{agent_setting_service, chat_channel_service, sender_context_service};
     use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+    /// A `/task` session runs on the source the sender fixed for its agent,
+    /// and by the rules without one.
+    #[test]
+    fn a_task_session_runs_on_the_senders_source() {
+        let sender: AgentPick = "codex@mine".parse().unwrap();
+        assert_eq!(
+            chat_session_pick(Some(sender.clone()), AgentType::Codex),
+            sender
+        );
+        assert_eq!(
+            chat_session_pick(None, AgentType::Codex),
+            AgentPick::by_rules(AgentType::Codex)
+        );
+        // The folder's default is another agent than the sender's.
+        assert_eq!(
+            chat_session_pick(Some(sender), AgentType::ClaudeCode),
+            AgentPick::by_rules(AgentType::ClaudeCode)
+        );
+    }
 
     async fn seed_chat_channel(db: &crate::db::AppDatabase) -> i32 {
         chat_channel_service::create(
@@ -2148,6 +2180,7 @@ mod tests {
                 delegation_rendered: std::collections::HashSet::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
+                told_stop: None,
                 permission_pending: None,
             },
         );
@@ -2170,6 +2203,46 @@ mod tests {
 
         assert!(message.body.contains("already has an active session"));
         assert_eq!(bridge.lock().await.all_sessions().count(), 1);
+    }
+
+    /// `/resume` of a session the agent refuses to open says why.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_load_failure_reaches_chat_channels() {
+        use crate::commands::acp::connect_testing::{RefusingAgent, REFUSAL};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = RefusingAgent::register(tmp.path());
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        let folder_id = seed_folder(&db, &tmp.path().to_string_lossy()).await;
+        let conv_id = seed_conversation(&db, folder_id, agent.agent_type).await;
+        conversation_service::bind_external_id(&db.conn, conv_id, "s-held", &[])
+            .await
+            .expect("the conversation has a session");
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+
+        let message = temp_env::async_with_vars(
+            crate::skills::test_support::hermetic_home_vars(tmp.path()),
+            handle_resume(
+                &db.conn,
+                &conv_id.to_string(),
+                channel_id,
+                "sender-1",
+                &ChannelMessageTarget::channel(channel_id),
+                &ChatChannelManager::new(),
+                &ConnectionManager::new(),
+                &EventEmitter::Noop,
+                &bridge,
+                Lang::En,
+                "/",
+                &tmp.path().join("data"),
+            ),
+        )
+        .await;
+
+        assert!(message.body.contains(REFUSAL), "{}", message.body);
+        assert_eq!(bridge.lock().await.all_sessions().count(), 0);
     }
 
     #[tokio::test]
@@ -2226,7 +2299,7 @@ mod tests {
             &db.conn,
             channel_id,
             "sender-1",
-            Some("codex".to_string()),
+            Some(&AgentPick::by_rules(AgentType::Codex)),
         )
         .await
         .expect("agent context");
@@ -2240,20 +2313,19 @@ mod tests {
         )
         .await
         .expect("agent defaults");
-        agent_setting_service::update(
-            &db.conn,
-            AgentType::Codex,
-            agent_setting_service::AgentSettingsUpdate {
-                enabled: false,
-                env_json: None,
-                binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
-            },
-        )
-        .await
-        .expect("disable agent");
+        agent_setting_service::update_preferences(&db.conn, AgentType::Codex, false, None)
+            .await
+            .expect("disable agent");
+        codeg_acp::sources::testing::add(&db, AgentType::Codex, "work").await;
+
+        let answer = task_in(&db, channel_id, Lang::En).await;
+        assert!(answer.contains("disabled in settings"), "{answer}");
+    }
+
+    /// `/task` from `sender-1`: the answer. No session starts.
+    async fn task_in(db: &AppDatabase, channel_id: i32, lang: Lang) -> String {
         let bridge = Arc::new(Mutex::new(SessionBridge::new()));
         let target = ChannelMessageTarget::telegram_general(channel_id, "-100123");
-
         let result = handle_task(
             &db.conn,
             "use saved model config",
@@ -2264,14 +2336,48 @@ mod tests {
             &ConnectionManager::new(),
             &EventEmitter::Noop,
             &bridge,
-            Lang::En,
+            lang,
             "/",
-            std::path::Path::new("/tmp/codeg-topic-disabled-agent-data"),
+            std::path::Path::new("/tmp/codeg-topic-no-session-data"),
         )
         .await;
-
-        assert!(result.message.body.contains("disabled in settings"));
         assert_eq!(bridge.lock().await.all_sessions().count(), 0);
+        result.message.body
+    }
+
+    /// Without a connection the chat hears why, in its language.
+    #[tokio::test]
+    async fn a_task_without_a_connection_says_why() {
+        use codeg_acp::sources::testing;
+
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-chat-no-connection").await;
+        sender_context_service::update_folder(&db.conn, channel_id, "sender-1", Some(folder_id))
+            .await
+            .expect("folder context");
+        let choose = |pick: AgentPick| {
+            let conn = db.conn.clone();
+            async move {
+                sender_context_service::update_agent(&conn, channel_id, "sender-1", Some(&pick))
+                    .await
+                    .expect("agent context");
+            }
+        };
+        choose(AgentPick::by_rules(AgentType::Codex)).await;
+        let answer = task_in(&db, channel_id, Lang::En).await;
+        assert!(answer.ends_with("has no connection yet"), "{answer}");
+
+        let work = testing::add(&db, AgentType::Codex, "work").await;
+        let data_dir = std::path::Path::new("/tmp/codeg-topic-no-session-data");
+        testing::take_down(&db, data_dir, &work).await;
+        let answer = task_in(&db, channel_id, Lang::ZhCn).await;
+        assert!(answer.contains("额度都用完了 · work 最早恢复："), "{answer}");
+
+        testing::turn_off(&db, &work).await;
+        choose(AgentPick::new(AgentType::Codex, Some(work))).await;
+        let answer = task_in(&db, channel_id, Lang::ZhCn).await;
+        assert_eq!(answer, "「work」已关闭");
     }
 
     #[tokio::test]
@@ -2337,6 +2443,10 @@ mod tests {
                 EventEmitter::Noop,
             )
             .await;
+        conn_mgr
+            .bind_selection_conversation("conn-followup", conv_id, None)
+            .await
+            .expect("the conversation is open on it");
         let bridge = Arc::new(Mutex::new(SessionBridge::new()));
         bridge.lock().await.register(
             "conn-followup".to_string(),
@@ -2353,6 +2463,7 @@ mod tests {
                 delegation_rendered: std::collections::HashSet::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
+                told_stop: None,
                 permission_pending: None,
             },
         );
@@ -2381,6 +2492,344 @@ mod tests {
             &blocks[0],
             PromptInputBlock::Text { text } if text == "continue task"
         ));
+    }
+
+    /// A sender who was in a Claude Code conversation on "conn-left", which has
+    /// gone to Codex on "conn-now" since.
+    struct Gone {
+        db: AppDatabase,
+        channel_id: i32,
+        conversation_id: i32,
+        conn_mgr: ConnectionManager,
+        left: tokio::sync::mpsc::Receiver<ConnectionCommand>,
+        now: tokio::sync::mpsc::Receiver<ConnectionCommand>,
+        bridge: Arc<Mutex<SessionBridge>>,
+    }
+
+    impl Gone {
+        async fn to_codex() -> Self {
+            let dir = "/tmp/codeg-chat-gone-to-codex";
+            let db = fresh_in_memory_db().await;
+            let channel_id = seed_chat_channel(&db).await;
+            let folder_id = seed_folder(&db, dir).await;
+            let conversation_id = seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+            let conn_mgr = ConnectionManager::new();
+            let open = |id: &'static str, kind| {
+                let conn_mgr = &conn_mgr;
+                async move {
+                    let dir = Some(std::path::PathBuf::from(dir));
+                    let commands = conn_mgr
+                        .insert_test_connection_live(id, kind, dir, EventEmitter::Noop)
+                        .await;
+                    conn_mgr
+                        .bind_selection_conversation(id, conversation_id, None)
+                        .await
+                        .expect("the conversation is open on it");
+                    commands
+                }
+            };
+            let left = open("conn-left", AgentType::ClaudeCode).await;
+            let codex = AgentType::Codex.as_wire().into_owned();
+            conversation::Entity::update_many()
+                .col_expr(conversation::Column::AgentType, Expr::value(codex))
+                .filter(conversation::Column::Id.eq(conversation_id))
+                .exec(&db.conn)
+                .await
+                .expect("written");
+            let now = open("conn-now", AgentType::Codex).await;
+
+            sender_context_service::update_session(
+                &db.conn,
+                channel_id,
+                "sender-1",
+                Some(conversation_id),
+                Some("conn-left".to_string()),
+            )
+            .await
+            .expect("sender session");
+            let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+            let session = ActiveSession::new(
+                channel_id,
+                "sender-1".to_string(),
+                ChannelMessageTarget::channel(channel_id),
+                conversation_id,
+                "conn-left".to_string(),
+                AgentType::ClaudeCode,
+            );
+            let mut sessions = bridge.lock().await;
+            sessions.register("conn-left".to_string(), session);
+            drop(sessions);
+            Self {
+                db,
+                channel_id,
+                conversation_id,
+                conn_mgr,
+                left,
+                now,
+                bridge,
+            }
+        }
+
+        /// Sends the message of a new task to `connection_id`: what the chat hears.
+        async fn start_task(&self, connection_id: &str) -> Option<String> {
+            let db = &self.db.conn;
+            let row = conversation_service::get_by_id(db, self.conversation_id).await;
+            let action = CommandPostAction::SendLinkedPrompt {
+                connection_id: connection_id.to_string(),
+                folder_id: row.expect("its row").folder_id,
+                conversation_id: self.conversation_id,
+                text: "the task".to_string(),
+                channel_id: self.channel_id,
+                sender_id: "sender-1".to_string(),
+                response_target: ChannelMessageTarget::channel(self.channel_id),
+                lang: Lang::En,
+            };
+            let emitter = EventEmitter::Noop;
+            let told = handle_post_action(action, db, &self.conn_mgr, &self.bridge, &emitter);
+            told.await.map(|(message, _)| message.body)
+        }
+
+        /// `sender`'s conversation, and the connection it is on.
+        async fn is_on(&self, sender: &str) -> (Option<i32>, Option<String>) {
+            let conn = &self.db.conn;
+            let ctx = sender_context_service::get_or_create(conn, self.channel_id, sender)
+                .await
+                .expect("the sender");
+            (ctx.current_conversation_id, ctx.current_connection_id)
+        }
+
+        async fn status(&self) -> String {
+            let row = conversation_service::get_by_id(&self.db.conn, self.conversation_id).await;
+            row.expect("its row").status
+        }
+
+        /// The answer to `sender`'s "go on".
+        async fn go_on(&self, sender: &str) -> String {
+            let answer = handle_followup(FollowupRequest {
+                db: &self.db.conn,
+                text: "go on",
+                channel_id: self.channel_id,
+                sender_id: sender,
+                target: &ChannelMessageTarget::channel(self.channel_id),
+                conn_mgr: &self.conn_mgr,
+                emitter: &EventEmitter::Noop,
+                bridge: &self.bridge,
+                data_dir: std::path::Path::new("/tmp/codeg-chat-gone-data"),
+                lang: Lang::En,
+                prefix: "/",
+            })
+            .await;
+            answer.body
+        }
+
+        /// The answer to `sender`'s `/cancel`.
+        async fn cancel(&self, sender: &str) -> String {
+            let answer = handle_cancel(
+                &self.db.conn,
+                self.channel_id,
+                sender,
+                &ChannelMessageTarget::channel(self.channel_id),
+                &self.conn_mgr,
+                &self.bridge,
+                Lang::En,
+            )
+            .await;
+            answer.body
+        }
+    }
+
+    /// The chat was not told that the conversation went on elsewhere.
+    #[tokio::test]
+    async fn a_message_goes_to_the_agent_the_conversation_runs_on_now() {
+        let mut gone = Gone::to_codex().await;
+        assert_eq!(gone.go_on("sender-1").await, i18n::message_sent(Lang::En));
+        let Ok(ConnectionCommand::Prompt { blocks, .. }) = gone.now.try_recv() else {
+            panic!("the message goes to Codex");
+        };
+        assert!(matches!(&blocks[0], PromptInputBlock::Text { text } if text == "go on"));
+        assert!(gone.left.try_recv().is_err(), "nothing for Claude Code");
+
+        let bridge = gone.bridge.lock().await;
+        assert!(bridge.get("conn-left").is_none());
+        let session = bridge.get("conn-now").expect("its answers reach the chat");
+        assert_eq!(session.agent_type, AgentType::Codex);
+        drop(bridge);
+        let there = (Some(gone.conversation_id), Some("conn-now".to_string()));
+        assert_eq!(gone.is_on("sender-1").await, there);
+    }
+
+    /// `/cancel` stops the turn that runs now, and the sender is in no
+    /// conversation after it, also when nothing had that open.
+    #[tokio::test]
+    async fn a_cancel_stops_what_the_conversation_runs_on_now() {
+        let mut gone = Gone::to_codex().await;
+        for answer in [
+            i18n::task_cancelled_body(Lang::En),
+            i18n::no_active_session_to_cancel(Lang::En),
+        ] {
+            assert_eq!(gone.cancel("sender-1").await, answer);
+            assert_eq!(gone.is_on("sender-1").await, (None, None));
+        }
+        assert!(gone.now.try_recv().is_ok(), "Codex is stopped");
+        assert!(gone.left.try_recv().is_err());
+        assert_eq!(gone.bridge.lock().await.all_sessions().count(), 0);
+        assert_eq!(gone.status().await, "cancelled");
+    }
+
+    /// `/cancel` after the turn takes back nothing of what became of it.
+    #[tokio::test]
+    async fn a_cancel_leaves_a_turn_that_is_over_as_it_ended() {
+        let gone = Gone::to_codex().await;
+        let completed = conversation::ConversationStatus::Completed;
+        conversation_service::update_status(&gone.db.conn, gone.conversation_id, completed)
+            .await
+            .expect("written");
+        let answer = i18n::task_cancelled_body(Lang::En);
+        assert_eq!(gone.cancel("sender-1").await, answer);
+        assert_eq!(gone.status().await, "completed");
+    }
+
+    /// The first sender's chat hasn't heard yet that the conversation went to
+    /// Codex: it is that one's there too, and no other sender's.
+    #[tokio::test]
+    async fn a_conversation_is_its_chats_before_that_is_told_where_it_went() {
+        let mut gone = Gone::to_codex().await;
+        sender_context_service::update_session(
+            &gone.db.conn,
+            gone.channel_id,
+            "sender-2",
+            Some(gone.conversation_id),
+            None,
+        )
+        .await
+        .expect("the other sender is in it too");
+
+        let refused = i18n::conversation_in_another_chat(Lang::En, "/", gone.conversation_id);
+        assert_eq!(gone.go_on("sender-2").await, refused);
+        let nothing = i18n::no_active_session_to_cancel(Lang::En);
+        assert_eq!(gone.cancel("sender-2").await, nothing);
+        assert!(gone.now.try_recv().is_err(), "nothing was sent or stopped");
+        assert_eq!(gone.status().await, "in_progress");
+
+        assert_eq!(gone.go_on("sender-1").await, i18n::message_sent(Lang::En));
+        assert!(gone.now.try_recv().is_ok());
+        let bridge = gone.bridge.lock().await;
+        assert_eq!(bridge.get("conn-now").expect("its chat").sender_id, "sender-1");
+    }
+
+    /// The sender's connection ended, and another sender resumed the
+    /// conversation: its answers go to that one's chat, by that one's settings.
+    #[tokio::test]
+    async fn a_conversation_another_chat_resumed_is_left_to_that() {
+        let mut gone = Gone::to_codex().await;
+        let theirs = ActiveSession::new(
+            gone.channel_id,
+            "sender-2".to_string(),
+            ChannelMessageTarget::channel(gone.channel_id),
+            gone.conversation_id,
+            "conn-now".to_string(),
+            AgentType::Codex,
+        );
+        {
+            let mut bridge = gone.bridge.lock().await;
+            bridge.remove("conn-left");
+            bridge.register("conn-now".to_string(), theirs);
+        }
+
+        let refused = i18n::conversation_in_another_chat(Lang::En, "/", gone.conversation_id);
+        assert_eq!(gone.go_on("sender-1").await, refused);
+        assert_eq!(gone.is_on("sender-1").await.0, Some(gone.conversation_id));
+        // Nor is the turn that runs there this sender's to stop.
+        let nothing = i18n::no_active_session_to_cancel(Lang::En);
+        assert_eq!(gone.cancel("sender-1").await, nothing);
+        assert_eq!(gone.is_on("sender-1").await, (None, None));
+
+        assert!(gone.now.try_recv().is_err(), "nothing was sent or stopped");
+        assert_eq!(gone.status().await, "in_progress");
+        let bridge = gone.bridge.lock().await;
+        let session = bridge.get("conn-now").expect("still the other one's");
+        assert_eq!(session.sender_id, "sender-2");
+    }
+
+    /// The connection of a new task is gone before its message is sent: the
+    /// task failed, and nobody stopped it.
+    #[tokio::test]
+    async fn a_task_whose_message_cannot_be_sent_has_failed() {
+        let gone = Gone::to_codex().await;
+        gone.start_task("conn-gone").await.expect("the chat is told");
+        let row = conversation_service::get_by_id(&gone.db.conn, gone.conversation_id).await;
+        let row = row.expect("its row");
+        assert_eq!((row.status.as_str(), row.turn_failed), ("cancelled", true));
+    }
+
+    /// Another client was quicker in the new conversation: its turn is neither
+    /// stopped nor called failed, and the chat stays in the conversation.
+    #[tokio::test]
+    async fn a_task_that_finds_a_turn_running_leaves_that_alone() {
+        let mut gone = Gone::to_codex().await;
+        assert_eq!(gone.go_on("sender-1").await, i18n::message_sent(Lang::En));
+        assert!(gone.now.try_recv().is_ok(), "a turn runs");
+
+        let told = gone.start_task("conn-now").await;
+        assert_eq!(told.as_deref(), Some(i18n::agent_busy_retry(Lang::En)));
+        assert!(gone.now.try_recv().is_err(), "nothing was sent or stopped");
+        let row = conversation_service::get_by_id(&gone.db.conn, gone.conversation_id).await;
+        let row = row.expect("its row");
+        assert_eq!((row.status.as_str(), row.turn_failed), ("in_progress", false));
+        assert!(gone.bridge.lock().await.get("conn-now").is_some());
+        let there = (Some(gone.conversation_id), Some("conn-now".to_string()));
+        assert_eq!(gone.is_on("sender-1").await, there);
+    }
+
+    /// A conversation nothing has open is opened again for the next message;
+    /// when that fails, the chat says why and the sender stays in it.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_opens_the_conversation_again() {
+        use crate::commands::acp::connect_testing::{RefusingAgent, REFUSAL};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = RefusingAgent::register(tmp.path());
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        let folder_id = seed_folder(&db, &tmp.path().to_string_lossy()).await;
+        let conv_id = seed_conversation(&db, folder_id, agent.agent_type).await;
+        conversation_service::bind_external_id(&db.conn, conv_id, "s-held", &[])
+            .await
+            .expect("the conversation has a session");
+        sender_context_service::update_session(
+            &db.conn,
+            channel_id,
+            "sender-1",
+            Some(conv_id),
+            None,
+        )
+        .await
+        .expect("sender session");
+
+        let message = temp_env::async_with_vars(
+            crate::skills::test_support::hermetic_home_vars(tmp.path()),
+            handle_followup(FollowupRequest {
+                db: &db.conn,
+                text: "go on",
+                channel_id,
+                sender_id: "sender-1",
+                target: &ChannelMessageTarget::channel(channel_id),
+                conn_mgr: &ConnectionManager::new(),
+                emitter: &EventEmitter::Noop,
+                bridge: &Arc::new(Mutex::new(SessionBridge::new())),
+                data_dir: &tmp.path().join("data"),
+                lang: Lang::En,
+                prefix: "/",
+            }),
+        )
+        .await;
+
+        assert!(message.body.contains(REFUSAL), "{}", message.body);
+        let ctx = sender_context_service::get_or_create(&db.conn, channel_id, "sender-1")
+            .await
+            .expect("the sender");
+        assert_eq!(ctx.current_conversation_id, Some(conv_id));
     }
 
     #[test]
@@ -2516,6 +2965,7 @@ mod tests {
                 delegation_rendered: std::collections::HashSet::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
+                told_stop: None,
                 permission_pending: Some(PendingPermission {
                     request_id: "req-1".to_string(),
                     tool_description: "Bash: rm -rf build".to_string(),
@@ -2753,6 +3203,59 @@ mod tests {
                 "{}no tickets in prompts",
                 i18n::prompt_denied_label(Lang::En)
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_folder_path_broadcasts_folder_upsert() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let db = fresh_in_memory_db().await;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let reply = handle_folder(
+            &db.conn,
+            &emitter,
+            "/tmp/codeg-chat-channel-folder",
+            1,
+            "sender-1",
+            Lang::En,
+            "/",
+        )
+        .await;
+        assert_eq!(reply.level, MessageLevel::Info);
+
+        let evt = rx
+            .try_recv()
+            .expect("adding a folder by path must broadcast folder://changed");
+        assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(evt.payload["kind"], "upsert");
+        assert_eq!(evt.payload["folder"]["path"], "/tmp/codeg-chat-channel-folder");
+    }
+
+    #[tokio::test]
+    async fn handle_folder_index_selection_does_not_broadcast_closed_folder() {
+        use crate::web::event_bridge::WebEventBroadcaster;
+
+        let db = fresh_in_memory_db().await;
+        let added = folder_service::add_folder(&db.conn, "/tmp/codeg-chat-channel-closed")
+            .await
+            .expect("seed folder");
+        folder_service::set_folder_open(&db.conn, added.id, false)
+            .await
+            .expect("close folder");
+
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let reply = handle_folder(&db.conn, &emitter, "1", 1, "sender-1", Lang::En, "/").await;
+        assert_eq!(reply.level, MessageLevel::Info);
+        assert!(
+            rx.try_recv().is_err(),
+            "selecting an existing closed folder by index must not reopen or broadcast it"
         );
     }
 }

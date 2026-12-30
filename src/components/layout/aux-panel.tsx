@@ -60,6 +60,7 @@ import {
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
 import { ChromeReserve } from "./chrome-reserve"
 import { Island } from "./island"
+import { IslandSeam } from "./island-seam"
 import { IslandTab, IslandTabStrip } from "./island-tab"
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
 import { FileTreeTab } from "./aux-panel-file-tree-tab"
@@ -574,6 +575,7 @@ export function AuxPanel({
               </IslandTabStrip>
               <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
               <ChromeReserve width={rightReserve} />
+              <IslandSeam />
             </div>
             {/* One island: the tabs, each opening on its own toolbar, and the
                 rail down its end edge — they show and hide together. */}

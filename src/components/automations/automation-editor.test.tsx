@@ -97,11 +97,10 @@ beforeEach(() => {
   h.voice = fakeVoice()
   h.options = null
   resetAppWorkspaceStore()
-  useAppWorkspaceStore.setState({
-    folders: [
-      { id: 1, name: "repo", path: "/repo", parent_id: null, kind: "regular" },
-    ] as never,
-  })
+  const folders = [
+    { id: 1, name: "repo", path: "/repo", parent_id: null, kind: "regular" },
+  ] as never
+  useAppWorkspaceStore.setState({ folders, allFolders: folders })
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null)
 })
 

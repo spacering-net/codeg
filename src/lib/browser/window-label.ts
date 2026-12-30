@@ -16,3 +16,12 @@ export function getCurrentWindowLabel(): string {
   if (!isTauriRuntime()) return "main"
   return window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? "main"
 }
+
+/**
+ * Whether this is the window "Set up agents" opens (`open_welcome_window`),
+ * with a workspace beside it — not the main window on its first run.
+ */
+export function isWelcomeWindow(): boolean {
+  const label = getCurrentWindowLabel()
+  return label === "welcome" || label.startsWith("remote-welcome-")
+}

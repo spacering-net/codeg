@@ -4,9 +4,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::{AgentEvent, StopReason};
 use serde_json::Value;
 use walkdir::WalkDir;
 
+use super::acp_native::KnownTurns;
+use crate::history_events::{self, NativeIds};
 use crate::models::{
     AgentExecutionStats, AgentType, ContentBlock, ConversationDetail, ConversationSummary,
     MessageRole, MessageTurn, TurnUsage, UnifiedMessage,
@@ -229,6 +232,9 @@ struct Transcript {
     reported_context_window: Option<u64>,
     /// Occupancy from the newest response that stated one, if any.
     reported_context: Option<ReportedContext>,
+    /// For each interrupt marker, the id of the message before it: the turn
+    /// that message is in is the one the user interrupted.
+    interrupted: HashSet<String>,
 }
 
 /// Qoder's own context-occupancy report, attached to every response's `usage`
@@ -720,14 +726,22 @@ fn parse_transcript(bytes: &[u8]) -> Transcript {
     // about the context the next prompt will carry, so a figure left behind by
     // a rewound branch describes history that no longer exists.
     let mut reported_context: Option<ReportedContext> = None;
+    let mut interrupted: HashSet<String> = HashSet::new();
 
     for index in active_branch(&records) {
         let value = &records[index];
+        // An interrupt marker is no message, but it says how its turn ended.
+        let interrupt = is_interrupt_marker(value);
+        if interrupt {
+            if let Some(last) = messages.last() {
+                interrupted.insert(last.id.clone());
+            }
+        }
         // Addressed to the MODEL, not spoken by anyone: hook injections, the
         // max-output-token retry prompt and slash-command expansions all arrive
         // as `isMeta` records that ALSO carry `origin.kind: "human"`, so origin
         // alone cannot tell them apart from a real prompt.
-        if is_meta_message(value) || is_interrupt_marker(value) {
+        if is_meta_message(value) || interrupt {
             continue;
         }
         let record_type = value.get("type").and_then(Value::as_str).unwrap_or("");
@@ -915,6 +929,7 @@ fn parse_transcript(bytes: &[u8]) -> Transcript {
         reported_prompt_tokens,
         reported_context_window,
         reported_context,
+        interrupted,
     }
 }
 
@@ -1348,6 +1363,43 @@ impl AgentParser for QoderParser {
             .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
         parse_detail(&path, conversation_id)
     }
+
+    /// The transcript's messages as items, as the detail reads them before
+    /// grouping them into turns. IDs are [`NativeIds`]: a tool call by its
+    /// `tool_use_id`, anything else by its record's `uuid` (a response's first
+    /// fragment) and position. The session is the records' own `sessionId`.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let path = self
+            .transcript_path_for(conversation_id)
+            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
+        let mut transcript = parse_transcript(&fs::read(&path)?);
+        attach_subagent_tool_calls(&mut transcript.messages, &path);
+        // An interrupted turn ends cancelled; one whose messages end on an API
+        // error ends in that failure.
+        let hooks = KnownTurns {
+            ends: transcript
+                .interrupted
+                .iter()
+                .map(|id| (id.clone(), (StopReason::Cancelled, None)))
+                .collect(),
+            trailing_errors: true,
+            ..KnownTurns::default()
+        };
+        Ok(history_events::events_from_messages(
+            AgentType::Qoder,
+            segment,
+            transcript.session_id.as_deref().unwrap_or(conversation_id),
+            &transcript.messages,
+            &NativeIds {
+                kind: AgentType::Qoder,
+            },
+            &hooks,
+        ))
+    }
 }
 
 fn parse_summary(path: &Path) -> Option<ConversationSummary> {
@@ -1391,7 +1443,8 @@ fn parse_detail(path: &Path, conversation_id: &str) -> Result<ConversationDetail
     // content this detail does not include.
     let bytes = fs::read(path)?;
     let transcript_watermark = bytes.len() as u64;
-    let transcript = parse_transcript(&bytes);
+    let mut transcript = parse_transcript(&bytes);
+    attach_subagent_tool_calls(&mut transcript.messages, path);
 
     let message_count = transcript.message_count();
     let folder_name = transcript.folder_name();
@@ -1400,7 +1453,6 @@ fn parse_detail(path: &Path, conversation_id: &str) -> Result<ConversationDetail
     structurize_read_tool_output(&mut turns);
     resolve_patch_line_numbers(&mut turns, transcript.cwd.as_deref());
     backfill_turn_durations(&mut turns, &[]);
-    attach_subagent_tool_calls(&mut turns, path);
 
     // Qoder's own `token-stats` beats any reconstruction; the Anthropic-shaped
     // fallback is prompt tokens only (`output_tokens` is the reply, which does
@@ -1475,9 +1527,9 @@ fn parse_detail(path: &Path, conversation_id: &str) -> Result<ConversationDetail
 /// The mapping is explicit (`meta.json` → parent tool-call id), never
 /// positional: it survives parallel sub-agents, interleaved streams, and a
 /// session resumed long after the run. Only runs whose tool call is in the
-/// turns being built are parsed — a run launched on a branch since rewound
+/// messages in view are parsed — a run launched on a branch since rewound
 /// away has nothing to annotate here.
-fn attach_subagent_tool_calls(turns: &mut [MessageTurn], session_path: &Path) {
+fn attach_subagent_tool_calls(messages: &mut [UnifiedMessage], session_path: &Path) {
     let dir = session_path.with_extension("").join("subagents");
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
@@ -1485,9 +1537,9 @@ fn attach_subagent_tool_calls(turns: &mut [MessageTurn], session_path: &Path) {
 
     // The tool results in view that still have no stats: the only ids a meta
     // or task file is worth reading for.
-    let mut pending: HashSet<String> = turns
+    let mut pending: HashSet<String> = messages
         .iter()
-        .flat_map(|turn| turn.blocks.iter())
+        .flat_map(|message| message.content.iter())
         .filter_map(|block| match block {
             ContentBlock::ToolResult {
                 tool_use_id: Some(id),
@@ -1596,9 +1648,9 @@ fn attach_subagent_tool_calls(turns: &mut [MessageTurn], session_path: &Path) {
             recovered_result: info.and_then(|i| i.result),
             ..Default::default()
         };
-        let target = turns
+        let target = messages
             .iter_mut()
-            .flat_map(|turn| turn.blocks.iter_mut())
+            .flat_map(|message| message.content.iter_mut())
             .find_map(|block| match block {
                 ContentBlock::ToolResult {
                     tool_use_id: Some(id),
@@ -2263,6 +2315,37 @@ mod tests {
                 .map(|e| e.entry_type.as_str())
                 .collect::<Vec<_>>(),
             vec!["tool_call"]
+        );
+
+        // As items: the card, the child's call under the launch, and the
+        // report the launch never delivered as the child's last words.
+        let events = parser_in(tmp.path()).read_events("s1", "seg").unwrap();
+        let items: Vec<&Item> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect();
+        let launch = "seg:qoder:s1:tool:call_agent1";
+        let ids: Vec<&str> = items[1..].iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                launch.to_string(),
+                format!("{launch}:subagent"),
+                format!("{launch}:child:tool:0"),
+                format!("{launch}:child:result"),
+            ]
+        );
+        assert!(items[3..]
+            .iter()
+            .all(|item| item.parent_id.as_ref().map(|id| id.as_str()) == Some(launch)));
+        assert_eq!(
+            items[4].body,
+            ItemBody::AssistantText {
+                text: "The full research report, thousands of words.".into()
+            }
         );
     }
 
@@ -3623,5 +3706,122 @@ mod tests {
             resolve_qoder_home_for_env(&env),
             PathBuf::from("/relocated/qoder-home")
         );
+    }
+
+    // --- items (`read_events`) ----------------------------------------------
+
+    use codeg_protocol::agent::{Failure, FailureClass, Item, ItemBody};
+
+    const INTERRUPT_LINE: &str = r#"{"type":"user","uuid":"u3","timestamp":"2026-08-16T15:45:34.000Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"parentUuid":"a1","isSidechain":false,"cwd":"/private/tmp/probe","sessionId":"s1","userType":"external","entrypoint":"cli","version":"1.1.23","gitBranch":"main"}"#;
+
+    fn events_of(id: &str, lines: &[&str]) -> Vec<AgentEvent> {
+        let tmp = tempfile::tempdir().unwrap();
+        write_session(tmp.path(), id, lines);
+        parser_in(tmp.path()).read_events(id, "seg").unwrap()
+    }
+
+    fn turn_ends(events: &[AgentEvent]) -> Vec<(StopReason, Option<Failure>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnCompleted {
+                    stop_reason,
+                    failure,
+                    ..
+                } => Some((*stop_reason, failure.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const FULL_SESSION: [&str; 8] = [
+        RUNTIME_CONFIG,
+        USER_LINE,
+        THINKING_LINE,
+        TOOL_USE_LINE,
+        TOOL_RESULT_LINE,
+        ANSWER_LINE,
+        ACTIVE_LEAF_LINE,
+        LAST_PROMPT_LINE,
+    ];
+
+    #[test]
+    fn a_session_reads_as_one_turn_of_items_with_the_tool_call_whole() {
+        let events = events_of("s1", &FULL_SESSION);
+        let started = events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnStarted { .. }))
+            .count();
+        assert_eq!(started, 1, "a tool result opens no turn");
+        assert_eq!(turn_ends(&events), [(StopReason::EndTurn, None)]);
+        let items: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect();
+        // The prompt, the thinking, the call and the answer; the result is the
+        // call's, and the bookkeeping records are nothing.
+        assert_eq!(items.len(), 4, "{items:?}");
+        let calls: Vec<_> = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::ToolCall(call) => Some((item.id.as_str(), call)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with(":s1:tool:call_1"), "{}", calls[0].0);
+        assert!(calls[0]
+            .1
+            .output
+            .as_deref()
+            .is_some_and(|output| output.contains("42")));
+    }
+
+    #[test]
+    fn items_are_the_same_on_every_read() {
+        assert_eq!(
+            events_of("s1", &FULL_SESSION),
+            events_of("s1", &FULL_SESSION)
+        );
+    }
+
+    #[test]
+    fn an_interrupted_turn_ends_cancelled() {
+        let events = events_of("s1", &[USER_LINE, THINKING_LINE, INTERRUPT_LINE]);
+        assert_eq!(turn_ends(&events), [(StopReason::Cancelled, None)]);
+    }
+
+    #[test]
+    fn a_failed_turn_ends_in_its_failure() {
+        let events = events_of("s2", &[ACP_USER_LINE, ACP_ERROR_LINE]);
+        let ends = turn_ends(&events);
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].0, StopReason::Error);
+        let failure = ends[0].1.as_ref().expect("failure");
+        assert_eq!(failure.class, FailureClass::Other);
+        assert_eq!(
+            failure.message,
+            r#"{"pricingUrl":"https://qoder.com/pricing?client=qoder"}"#
+        );
+    }
+
+    /// A transcript that lost its prompt starts on the reply: the leading turn
+    /// still ends as its records say.
+    #[test]
+    fn a_leading_turn_with_no_prompt_still_ends_as_its_records_say() {
+        let failed = events_of("s2", &[ACP_ERROR_LINE]);
+        let ends = turn_ends(&failed);
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].0, StopReason::Error);
+        assert_eq!(
+            ends[0].1.as_ref().map(|failure| failure.class),
+            Some(FailureClass::Other)
+        );
+
+        let interrupted = events_of("s1", &[THINKING_LINE, INTERRUPT_LINE]);
+        assert_eq!(turn_ends(&interrupted), [(StopReason::Cancelled, None)]);
     }
 }

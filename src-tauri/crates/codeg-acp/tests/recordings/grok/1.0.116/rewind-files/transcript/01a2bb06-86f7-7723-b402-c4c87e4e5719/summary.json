@@ -1,0 +1,27 @@
+{
+ "info": {
+  "id": "01a2bb06-86f7-7723-b402-c4c87e4e5719",
+  "cwd": "/NDLIVE/ws/rewind-files"
+ },
+ "agent_id": "ag1.778bca5decac4e8ca8a34b5462b68fdd",
+ "attempt_id": "at1.7ec199841e3c4a5e9f64b3ee94dc9a6f",
+ "session_summary": "then",
+ "created_at": "2026-12-28T05:01:36.918206Z",
+ "updated_at": "2026-12-28T05:01:39.619468Z",
+ "num_messages": 32,
+ "num_chat_messages": 7,
+ "current_model_id": "fake-1",
+ "next_trace_turn": 6,
+ "chat_format_version": 1,
+ "git_root_dir": "/NDLIVE/ws/rewind-files/",
+ "head_commit": "dfd1faf317395ce24910bb6f484829027f114d8f",
+ "head_branch": "master",
+ "request_id": "cfea7060-cdc1-4bbe-95b1-ba904b12ba7a",
+ "grok_home": "/NDLIVE/home-rewind-files/grok",
+ "last_active_at": "2026-12-28T05:01:39.537467Z",
+ "generated_title": "then",
+ "agent_name": "grok-build-plan",
+ "sandbox_profile": "off",
+ "last_turn_summary": "then",
+ "last_turn_summary_prompt_id": "cfea7060-cdc1-4bbe-95b1-ba904b12ba7a"
+}

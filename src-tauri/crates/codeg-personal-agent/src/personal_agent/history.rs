@@ -1,18 +1,18 @@
 //! The time machine (8.2): everything said and done before, searchable —
 //! each assistant's timeline (the owner's messages, the replies with their
 //! cards as words, results, questions with their answers, codeg's cards),
-//! the messages between assistants, every conversation in codeg (the owner's
-//! inputs and each turn's last answer; the assistants' own sessions are
-//! their timelines) and the board's tasks.
+//! the messages between assistants, the conversations in codeg (their
+//! titles, the owner's inputs and the agents' final answers; not those
+//! sub-agents ran in, and the assistants' own sessions are their timelines)
+//! and the board's tasks.
 //!
 //! The timeline, the messages and the tasks are read from where they were
-//! last read, before each search and every minute. The conversations are
-//! read as the usage sync parses them (one pass for both), and the rest —
-//! the first time, everything — while the owner is away (five minutes
-//! without input) and no assistant is in a turn, a minute at a time; a
-//! rebuild the owner asks for goes at once. The owner chooses whether all
-//! conversations and the tasks are searched (About you); off, they leave
-//! the index.
+//! last read, before each search and every minute. What the conversations
+//! say is kept by the search over conversations
+//! (`conversation_search_service`), which all of codeg shares: here it is
+//! only asked. The owner chooses whether the conversations and the tasks are
+//! searched (About you); off, the tasks leave the index and the
+//! conversations are not asked for.
 //!
 //! Three characters or more are looked up in the index (FTS5 trigrams:
 //! Chinese and Japanese are found by any three characters); a search of one
@@ -25,7 +25,6 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
-use futures::stream::{self, StreamExt};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -33,19 +32,20 @@ use serde_json::{json, Value};
 use super::clock;
 use super::tools::ToolOutcome;
 use super::PersonalAgentEngine;
-use crate::db::entities::conversation::ConversationKind;
 use crate::db::entities::personal_agent_dispatch as dispatch;
 use crate::db::entities::personal_agent_message as message;
 use crate::db::entities::personal_agent_timeline::{self as timeline, TimelineKind};
-use crate::db::entities::{automation_run, work_task};
+use crate::db::entities::work_task;
+use crate::db::error::DbError;
+use crate::db::service::conversation_makers::{Made, Makers};
+use crate::db::service::conversation_search_service as conversation_search;
 use crate::db::service::personal_agent_history_service::{
     self as store, Filter, Found, NewDoc, MESSAGE, SESSION, TASK, TIMELINE,
 };
 use crate::db::service::personal_agent_service as svc;
 use crate::db::AppDatabase;
-use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
+use crate::models::conversation_search::{ConversationSearchStatus, SearchRole};
 use crate::models::personal_agent_prefs::{AccountView, Prefs};
-use crate::models::DbConversationDetail;
 
 /// A document holds this many characters at most; a longer text is cut
 /// into pieces that overlap by [`OVERLAP`], so a phrase across a cut is
@@ -57,18 +57,13 @@ const OVERLAP: usize = 200;
 const PIECES_MAX: usize = 64;
 /// The timeline, messages, tasks read at a time.
 const ROWS_CHUNK: u64 = 500;
-/// Conversations parsed at once, as the usage sync does.
-const PARSE_CONCURRENCY: usize = 4;
-/// How long one pass over the conversations runs while the owner is away.
-const SESSIONS_PASS: StdDuration = StdDuration::from_secs(60);
 /// How often the sources are read.
 const HISTORY_EVERY: StdDuration = StdDuration::from_secs(60);
 const HISTORY_FIRST: StdDuration = StdDuration::from_secs(120);
-/// The owner is away after this long without input.
-const AWAY_AFTER_MINUTES: i64 = 5;
 /// A search of one or two characters looks this far back.
 pub const SHORT_DAYS: i64 = 90;
-/// Documents a search ranks before grouping them.
+/// Documents a search ranks before grouping them, at most: the newest of
+/// each store.
 const FOUND_MAX: u64 = 500;
 /// Hits a search gives by default, and at most.
 pub const HITS_DEFAULT: usize = 10;
@@ -81,20 +76,13 @@ pub const MARK_CLOSE: char = '\u{3}';
 
 // ── the index's state, per host ─────────────────────────────────────────────
 
-/// One reader of each kind at a time. Taken in this order: `rows`,
-/// `sessions`, `write`.
+/// One reader at a time.
 #[derive(Default)]
 pub struct HistoryIndex {
     /// The timeline, messages and tasks are read, or what is gone is
     /// forgotten.
     rows: tokio::sync::Mutex<()>,
-    /// A pass over the conversations.
-    sessions: tokio::sync::Mutex<()>,
-    /// Each conversation written, and conversations forgotten: a write
-    /// checks under it that they are still searched, so one parsed before
-    /// the owner turned them off cannot come back after they were cleared.
-    write: tokio::sync::Mutex<()>,
-    /// A pass over the conversations is going.
+    /// It is built again.
     reading: AtomicBool,
 }
 
@@ -279,7 +267,7 @@ fn task_doc(t: &work_task::Model, bot: Option<i32>) -> Vec<NewDoc> {
         agent_type: config
             .get("agent_type")
             .and_then(Value::as_str)
-            .map(str::to_string),
+            .map(|pick| crate::db::service::work_task_service::agent_pick_kind(pick).to_string()),
         title: Some(t.title.clone()),
         body,
         weight: 2,
@@ -287,184 +275,6 @@ fn task_doc(t: &work_task::Model, bot: Option<i32>) -> Vec<NewDoc> {
         row_id: None,
         conversation_id: t.conversation_id,
     })
-}
-
-/// The words of a turn's text blocks.
-fn texts(blocks: &[ContentBlock]) -> String {
-    blocks
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.trim()),
-            _ => None,
-        })
-        .filter(|t| !t.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// What an agent's turn came to: its text after its last tool call (the
-/// text before, when it ended on one).
-pub fn last_answer(turn: &MessageTurn) -> String {
-    let mut run: Vec<&str> = Vec::new();
-    let mut before: Vec<&str> = Vec::new();
-    for b in &turn.blocks {
-        match b {
-            ContentBlock::Text { text } => {
-                if !text.trim().is_empty() {
-                    run.push(text.trim());
-                }
-            }
-            ContentBlock::Thinking { .. } => {}
-            _ => {
-                if !run.is_empty() {
-                    before = std::mem::take(&mut run);
-                }
-            }
-        }
-    }
-    if run.is_empty() {
-        run = before;
-    }
-    run.join("\n")
-}
-
-/// Who made a conversation, as far as the search ranks it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Made {
-    /// An automation's, the board's, a dispatch's, a delegation's.
-    pub by_codeg: bool,
-    /// The assistant that handed it out.
-    pub bot: Option<i32>,
-}
-
-/// Which conversations codeg made, read once a pass.
-#[derive(Default)]
-pub struct Makers {
-    automations: HashSet<i32>,
-    tasks: HashMap<i32, Option<i32>>,
-    dispatched: HashMap<i32, i32>,
-}
-
-impl Makers {
-    pub async fn load(db: &AppDatabase) -> Self {
-        let conn = &db.conn;
-        let automations = automation_run::Entity::find()
-            .select_only()
-            .column(automation_run::Column::ConversationId)
-            .filter(automation_run::Column::ConversationId.is_not_null())
-            .into_tuple::<Option<i32>>()
-            .all(conn)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .flatten()
-            .collect();
-        let dispatches: Vec<(Option<i32>, Option<i32>, i32)> = dispatch::Entity::find()
-            .select_only()
-            .column(dispatch::Column::ConversationId)
-            .column(dispatch::Column::BotId)
-            .column(dispatch::Column::Id)
-            .into_tuple()
-            .all(conn)
-            .await
-            .unwrap_or_default();
-        let mut dispatched = HashMap::new();
-        let mut by_dispatch = HashMap::new();
-        for (conv, bot, id) in &dispatches {
-            if let (Some(c), Some(b)) = (conv, bot) {
-                dispatched.insert(*c, *b);
-            }
-            by_dispatch.insert(*id, *bot);
-        }
-        let tasks = work_task::Entity::find()
-            .select_only()
-            .column(work_task::Column::ConversationId)
-            .column(work_task::Column::PersonalAgentDispatchId)
-            .filter(work_task::Column::ConversationId.is_not_null())
-            .into_tuple::<(Option<i32>, Option<i32>)>()
-            .all(conn)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(c, d)| Some((c?, d.and_then(|d| by_dispatch.get(&d).copied().flatten()))))
-            .collect();
-        Self {
-            automations,
-            tasks,
-            dispatched,
-        }
-    }
-
-    pub fn of(&self, id: i32, kind: &ConversationKind) -> Made {
-        let task = self.tasks.get(&id);
-        let bot = self
-            .dispatched
-            .get(&id)
-            .copied()
-            .or(task.copied().flatten());
-        Made {
-            by_codeg: matches!(kind, ConversationKind::Delegate | ConversationKind::Loop)
-                || self.automations.contains(&id)
-                || task.is_some()
-                || self.dispatched.contains_key(&id),
-            bot,
-        }
-    }
-}
-
-/// A conversation as it is searched: its title, each input and each turn's
-/// last answer. What codeg made counts less, and its inputs are prompts,
-/// not the owner's.
-pub fn session_docs(detail: &DbConversationDetail, made: Made) -> Vec<NewDoc> {
-    let s = &detail.summary;
-    let agent = serde_json::to_value(s.agent_type)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string));
-    let title = s.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
-    let weight = if made.by_codeg { 1 } else { 2 };
-    let doc = |part: String, role: &'static str, body: String, at: DateTime<Utc>| NewDoc {
-        source: SESSION,
-        ref_id: s.id,
-        part,
-        role,
-        bot_id: made.bot,
-        peer_bot_id: None,
-        folder_id: Some(s.folder_id),
-        agent_type: agent.clone(),
-        title: title.map(str::to_string),
-        body,
-        weight,
-        at,
-        row_id: None,
-        conversation_id: Some(s.id),
-    };
-    let mut out = Vec::new();
-    if let Some(t) = title {
-        out.extend(split(doc(
-            "title".into(),
-            "title",
-            t.to_string(),
-            s.created_at,
-        )));
-    }
-    for (i, turn) in detail.turns.iter().enumerate() {
-        let (role, body) = match turn.role {
-            TurnRole::User => (
-                if made.by_codeg { "prompt" } else { "owner" },
-                texts(&turn.blocks),
-            ),
-            TurnRole::Assistant => ("agent", last_answer(turn)),
-            TurnRole::System => continue,
-        };
-        // Positional, and unique even where a parser repeats an id.
-        out.extend(split(doc(
-            format!("{i}:{}", turn.id),
-            role,
-            body,
-            turn.timestamp,
-        )));
-    }
-    out
 }
 
 // ── reading the sources ─────────────────────────────────────────────────────
@@ -506,15 +316,14 @@ macro_rules! changed_after {
     }};
 }
 
-/// Forget what is gone (rows, messages, tasks, conversations, a deleted
-/// assistant's) and what the owner no longer has searched — all of the
-/// conversations and tasks while no primary is set up. Whether it went
-/// through: a pass that could not read the account, or clear what it should
-/// have, is for the next pass to do again.
+/// Forget what is gone (rows, messages, tasks, a deleted assistant's) and
+/// the tasks once the owner no longer has them searched, or while no primary
+/// is set up. What the conversations say stays whatever the owner chose
+/// here: it is not the assistants' alone, and can be the only copy. Whether
+/// it went through: a pass that could not read the account, or clear what it
+/// should have, is for the next pass to do again.
 pub async fn tidy(db: &AppDatabase, index: &HistoryIndex) -> bool {
     let _one = index.rows.lock().await;
-    // No conversation is written while they are cleared.
-    let _write = index.write.lock().await;
     let conn = &db.conn;
     let mut done = true;
     if let Err(e) = store::prune(conn).await {
@@ -529,28 +338,20 @@ pub async fn tidy(db: &AppDatabase, index: &HistoryIndex) -> bool {
             return false;
         }
     };
-    for (source, on) in [
-        (
-            SESSION,
-            prefs.as_ref().is_some_and(Prefs::searches_sessions),
-        ),
-        (TASK, prefs.as_ref().is_some_and(Prefs::searches_tasks)),
-    ] {
-        if on {
-            continue;
-        }
-        match store::has_source(conn, source).await {
-            Ok(false) => {}
-            Ok(true) => {
-                if let Err(e) = store::clear_source(conn, source).await {
-                    tracing::debug!(target: "codeg_lib::personal_agent::history", "[personal_agent] history {source} not cleared: {e}");
-                    done = false;
-                }
-            }
-            Err(e) => {
-                tracing::debug!(target: "codeg_lib::personal_agent::history", "[personal_agent] history {source} unread: {e}");
+    if prefs.as_ref().is_some_and(Prefs::searches_tasks) {
+        return done;
+    }
+    match store::has_source(conn, TASK).await {
+        Ok(false) => {}
+        Ok(true) => {
+            if let Err(e) = store::clear_source(conn, TASK).await {
+                tracing::debug!(target: "codeg_lib::personal_agent::history", "[personal_agent] history {TASK} not cleared: {e}");
                 done = false;
             }
+        }
+        Err(e) => {
+            tracing::debug!(target: "codeg_lib::personal_agent::history", "[personal_agent] history {TASK} unread: {e}");
+            done = false;
         }
     }
     done
@@ -713,128 +514,28 @@ pub async fn read_rows(db: &AppDatabase, index: &HistoryIndex) {
     }
 }
 
-/// Index one conversation as parsed — while the owner has conversations
-/// searched. A transcript that came back with no turns at all (gone,
-/// unreadable) keeps what was found in it before.
-pub async fn index_session(
-    db: &AppDatabase,
-    index: &HistoryIndex,
-    makers: &Makers,
-    id: i32,
-    updated_at: DateTime<Utc>,
-    detail: &DbConversationDetail,
-) {
-    let conn = &db.conn;
-    if detail.summary.kind == ConversationKind::Personal {
-        return;
-    }
-    let _write = index.write.lock().await;
-    if !active_prefs(db)
-        .await
-        .is_some_and(|p| p.searches_sessions())
-    {
-        return;
-    }
-    let res =
-        if detail.turns.is_empty() && store::has_docs(conn, SESSION, id).await.unwrap_or(false) {
-            store::stamp_session(conn, id, updated_at).await
-        } else {
-            let docs = session_docs(detail, makers.of(id, &detail.summary.kind));
-            store::replace_session(conn, id, updated_at, docs).await
-        };
-    if let Err(e) = res {
-        tracing::debug!(target: "codeg_lib::personal_agent::history", "[personal_agent] history: conversation {id} not indexed: {e}");
-    }
-}
-
-/// Read the conversations changed since they were read, newest first, for
-/// up to `budget` (none: all of them). Whether some are left.
-pub async fn read_sessions(
-    db: &AppDatabase,
-    index: &HistoryIndex,
-    budget: Option<StdDuration>,
-) -> bool {
-    let Ok(_one) = index.sessions.try_lock() else {
-        return true;
-    };
-    if !active_prefs(db)
-        .await
-        .is_some_and(|p| p.searches_sessions())
-    {
-        return false;
-    }
-    let Ok(stale) = store::stale_sessions(&db.conn).await else {
-        return true;
-    };
-    if stale.is_empty() {
-        return false;
-    }
+/// Build the index again: the timeline, messages and tasks from nothing. The
+/// conversations are only due to be read again, and what was kept of them
+/// stays until then: where the agent's own transcript is gone, for good.
+pub async fn rebuild(db: &AppDatabase, index: &HistoryIndex) {
     index.reading.store(true, Ordering::Relaxed);
-    struct Reading<'a>(&'a AtomicBool);
-    impl Drop for Reading<'_> {
-        fn drop(&mut self) {
-            self.0.store(false, Ordering::Relaxed);
+    if let Err(e) = conversation_search::mark_stale(&db.conn, None).await {
+        tracing::warn!(target: "codeg_lib::personal_agent::history", "[personal_agent] history rebuild: conversations: {e}");
+    }
+    codeg_acp::conversation_search::wake();
+    {
+        // Not while a pass writes.
+        let _one = index.rows.lock().await;
+        if let Err(e) = store::clear_all(&db.conn).await {
+            tracing::warn!(target: "codeg_lib::personal_agent::history", "[personal_agent] history rebuild: {e}");
         }
     }
-    let _reading = Reading(&index.reading);
-    let makers = Makers::load(db).await;
-    let deadline = budget.map(|b| std::time::Instant::now() + b);
-    let total = stale.len();
-    let conn = &db.conn;
-    let mut parsed = stream::iter(stale.into_iter().map(|(id, at)| async move {
-        let detail = crate::commands::conversation_ops::get_folder_conversation_core(conn, id).await;
-        (id, at, detail)
-    }))
-    .buffered(PARSE_CONCURRENCY);
-    let mut done = 0;
-    while let Some((id, at, detail)) = parsed.next().await {
-        done += 1;
-        match detail {
-            Ok((detail, _)) => index_session(db, index, &makers, id, at, &detail).await,
-            // Read again once it changes; until then what was found stays.
-            Err(e) => {
-                tracing::debug!(target: "codeg_lib::personal_agent::history", "[personal_agent] history: conversation {id} unreadable: {e}");
-                let _write = index.write.lock().await;
-                if active_prefs(db)
-                    .await
-                    .is_some_and(|p| p.searches_sessions())
-                {
-                    let _ = store::stamp_session(conn, id, at).await;
-                }
-            }
-        }
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            return done < total;
-        }
-    }
-    false
-}
-
-/// The usage sync's pass indexes the conversations it parses.
-pub struct IndexAsParsed<'a> {
-    pub db: &'a AppDatabase,
-    pub index: &'a HistoryIndex,
-    pub makers: Makers,
-}
-
-#[async_trait::async_trait]
-impl crate::commands::token_usage::ParsedConversation for IndexAsParsed<'_> {
-    async fn parsed(&self, id: i32, updated_at: DateTime<Utc>, detail: &DbConversationDetail) {
-        index_session(self.db, self.index, &self.makers, id, updated_at, detail).await;
-    }
-}
-
-/// Whether the owner has been away long enough to read the conversations.
-fn owner_away() -> bool {
-    let p = super::presence::now_state();
-    !p.present
-        && p.last_active
-            .is_none_or(|t| clock::now() - t >= Duration::minutes(AWAY_AFTER_MINUTES))
+    read_rows(db, index).await;
+    index.reading.store(false, Ordering::Relaxed);
 }
 
 impl super::host::EngineHost {
-    /// Every minute: the timeline, messages and tasks; and while the owner
-    /// is away and no assistant is in a turn, the conversations.
+    /// Every minute: the timeline, messages and tasks.
     pub(super) async fn history_loop(self: Arc<Self>) {
         tokio::time::sleep(HISTORY_FIRST).await;
         let mut every = tokio::time::interval(HISTORY_EVERY);
@@ -854,19 +555,6 @@ impl super::host::EngineHost {
             tidied_when_unconfigured = false;
             tidy(&self.db, &self.history).await;
             read_rows(&self.db, &self.history).await;
-            if !owner_away() {
-                continue;
-            }
-            let mut busy = false;
-            for e in self.engines().await {
-                if e.busy().await {
-                    busy = true;
-                    break;
-                }
-            }
-            if !busy {
-                read_sessions(&self.db, &self.history, Some(SESSIONS_PASS)).await;
-            }
         }
     }
 
@@ -879,23 +567,10 @@ impl super::host::EngineHost {
         });
     }
 
-    /// The owner asked to build the index again: from nothing, at once.
+    /// The owner asked to build the index again: at once.
     pub fn history_rebuild(self: &Arc<Self>) {
         let me = self.clone();
-        tokio::spawn(async move {
-            {
-                // Not while a pass writes.
-                let _rows = me.history.rows.lock().await;
-                let _sessions = me.history.sessions.lock().await;
-                let _write = me.history.write.lock().await;
-                if let Err(e) = store::clear_all(&me.db.conn).await {
-                    tracing::warn!(target: "codeg_lib::personal_agent::history", "[personal_agent] history rebuild: {e}");
-                    return;
-                }
-            }
-            read_rows(&me.db, &me.history).await;
-            read_sessions(&me.db, &me.history, None).await;
-        });
+        tokio::spawn(async move { rebuild(&me.db, &me.history).await });
     }
 }
 
@@ -904,26 +579,37 @@ impl super::host::EngineHost {
 /// What the About-you page shows of the index.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct HistoryStatus {
+    /// Of the timeline, messages and tasks.
     pub documents: u64,
     /// Conversations read as they are now, of those searched.
     pub sessions_done: u32,
     pub sessions_total: u32,
+    /// What conversations say is searched: chosen here (About you), and not
+    /// turned off for all of codeg (Settings → General).
     pub sessions_on: bool,
     pub tasks_on: bool,
-    /// A pass over the conversations is going.
+    /// The index is built again, or conversations are still to be read.
     pub reading: bool,
 }
 
 pub async fn status(db: &AppDatabase, index: Option<&HistoryIndex>) -> HistoryStatus {
     let prefs = prefs_of(db).await;
-    let (done, total) = store::session_counts(&db.conn).await.unwrap_or((0, 0));
+    // Unread is not "turned off".
+    let kept = conversation_search::status(&db.conn)
+        .await
+        .unwrap_or(ConversationSearchStatus {
+            enabled: true,
+            ..Default::default()
+        });
+    let sessions_on = prefs.searches_sessions() && kept.enabled;
     HistoryStatus {
         documents: store::doc_count(&db.conn).await.unwrap_or(0),
-        sessions_done: done,
-        sessions_total: total,
-        sessions_on: prefs.searches_sessions(),
+        sessions_done: kept.done,
+        sessions_total: kept.total,
+        sessions_on,
         tasks_on: prefs.searches_tasks(),
-        reading: index.is_some_and(|i| i.reading.load(Ordering::Relaxed)),
+        reading: index.is_some_and(|i| i.reading.load(Ordering::Relaxed))
+            || (sessions_on && kept.building),
     }
 }
 
@@ -999,12 +685,13 @@ pub struct Results {
     pub status: HistoryStatus,
 }
 
-/// The words of a search: those of three characters or more go to the
-/// index, the shorter ones are looked for in the text.
+/// The words of a search, split as the search over conversations does: those
+/// of three characters or more go to the index, the shorter ones are looked
+/// for in the text.
 fn terms_of(text: &str) -> (Vec<String>, Vec<String>) {
     let mut long = Vec::new();
     let mut short = Vec::new();
-    for w in text.split_whitespace() {
+    for w in conversation_search::terms(text) {
         let w: String = w.chars().take(QUERY_MAX).collect();
         if long.contains(&w) || short.contains(&w) {
             continue;
@@ -1082,17 +769,96 @@ fn excerpt_of(body: &str, terms: &[String]) -> String {
     )
 }
 
-/// How much a document counts: how well it matched, whose it is, how long
-/// ago it was.
+/// How much a document counts: whose it is, how long ago it was. Not how
+/// well it matched: every word is in each of them, and what two indexes say
+/// of that does not compare.
 fn score(f: &Found, now: DateTime<Utc>) -> f64 {
-    let base = if f.rank < 0.0 { -f.rank } else { 1.0 };
     let weight = match f.weight {
         3.. => 1.5,
         2 => 1.0,
         _ => 0.5,
     };
     let days = (now - f.at).num_hours().max(0) as f64 / 24.0;
-    base * weight / (1.0 + days / 30.0)
+    weight / (1.0 + days / 30.0)
+}
+
+/// A place in conversation `id`; what is there is the caller's to add. What
+/// codeg made counts less.
+fn in_session(id: i32, made: Made, at: DateTime<Utc>) -> Found {
+    Found {
+        id: 0,
+        source: SESSION.into(),
+        ref_id: id,
+        part: String::new(),
+        role: String::new(),
+        bot_id: made.bot,
+        peer_bot_id: None,
+        folder_id: None,
+        agent_type: None,
+        title: None,
+        body: String::new(),
+        weight: if made.by_codeg { 1 } else { 2 },
+        at,
+        row_id: None,
+        conversation_id: Some(id),
+        excerpt: None,
+        rank: 0.0,
+    }
+}
+
+/// Where the conversations have all of `terms`: the messages that do, then
+/// the titles (as old as their conversations).
+async fn search_sessions(
+    db: &AppDatabase,
+    terms: &[String],
+    filter: &Filter,
+) -> Result<Vec<Found>, DbError> {
+    if filter.folders.as_ref().is_some_and(Vec::is_empty) {
+        // Taken for every folder there.
+        return Ok(Vec::new());
+    }
+    let within = conversation_search::Filter {
+        folder_ids: filter.folders.clone(),
+        agent_types: None,
+        since: filter.since,
+    };
+    let mut found: Vec<Found> =
+        conversation_search::candidates(&db.conn, &within, terms, FOUND_MAX)
+            .await?
+            .into_iter()
+            .map(|m| {
+                let made = Made {
+                    by_codeg: m.by_codeg,
+                    bot: m.bot,
+                };
+                Found {
+                    role: match m.role {
+                        SearchRole::Owner => "owner",
+                        SearchRole::Agent => "agent",
+                        SearchRole::Prompt => "prompt",
+                    }
+                    .into(),
+                    folder_id: Some(m.folder_id),
+                    agent_type: Some(m.agent_type),
+                    title: m.title,
+                    body: m.body,
+                    ..in_session(m.conversation_id, made, m.at)
+                }
+            })
+            .collect();
+    let titles = store::search_titles(&db.conn, terms, filter, FOUND_MAX).await?;
+    if !titles.is_empty() {
+        let makers = Makers::load(db).await;
+        found.extend(titles.into_iter().map(|t| Found {
+            role: "title".into(),
+            folder_id: Some(t.folder_id),
+            agent_type: Some(t.agent_type),
+            title: Some(t.title.clone()),
+            body: t.title,
+            ..in_session(t.id, makers.of(t.id, &t.kind), t.at)
+        }));
+    }
+    Ok(found)
 }
 
 /// The search the tool and the page share: the sources caught up first
@@ -1142,18 +908,31 @@ pub async fn search(
     } else {
         q.since
     };
+    // What was said in conversations is in an index of its own. This one had it
+    // before, and a Codeg of that time that still runs writes it here.
+    let in_sessions = sources.contains(&SESSION);
+    sources.retain(|s| *s != SESSION);
     let filter = Filter {
         sources,
         since,
         folders: folder_ids,
     };
-    let found = if short_only {
+    let mut found = if filter.sources.is_empty() {
+        Ok(Vec::new())
+    } else if short_only {
         store::search_scan(&db.conn, &short, &filter, FOUND_MAX).await
     } else {
         store::search_index(&db.conn, &long, &short, &filter, FOUND_MAX).await
     }
     .map_err(|e| format!("could not search: {e}"))?;
     let all_terms: Vec<String> = long.iter().chain(short.iter()).cloned().collect();
+    if in_sessions {
+        found.extend(
+            search_sessions(db, &all_terms, &filter)
+                .await
+                .map_err(|e| format!("could not search the conversations: {e}"))?,
+        );
+    }
     // A conversation is one hit: its best part, and how many matched.
     let mut groups: Vec<(f64, Found, u32)> = Vec::new();
     let mut at: HashMap<(String, i32), usize> = HashMap::new();
@@ -1191,7 +970,12 @@ pub async fn search(
             }
         }
     }
-    groups.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    // Equal ones by the clock: they come from two places.
+    groups.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.1.at.cmp(&a.1.at))
+    });
     let limit = if q.limit == 0 {
         HITS_DEFAULT
     } else {
@@ -1377,7 +1161,9 @@ pub(super) fn answer(query: &str, found: &Results, tz: chrono_tz::Tz) -> ToolOut
         ));
     }
     if !st.sessions_on {
-        text.push_str("\nThe owner has all conversations left out of searches (About you).");
+        text.push_str(
+            "\nWhat conversations say is left out: the owner turned it off (About you, or Settings → General).",
+        );
     } else if st.sessions_done < st.sessions_total {
         text.push_str(&format!(
             "\nThe conversations are still being read: {} of {} so far, older ones may not be found yet.",
@@ -1566,46 +1352,6 @@ mod tests {
         assert!(pieces(" \n ").is_empty());
     }
 
-    fn turn(role: TurnRole, blocks: Vec<ContentBlock>) -> MessageTurn {
-        serde_json::from_value(json!({
-            "id": "turn-0",
-            "role": role,
-            "blocks": blocks,
-            "timestamp": Utc::now(),
-        }))
-        .unwrap()
-    }
-
-    fn text(t: &str) -> ContentBlock {
-        ContentBlock::Text { text: t.into() }
-    }
-
-    fn tool() -> ContentBlock {
-        serde_json::from_value(json!({ "type": "tool_use", "tool_name": "Bash", "tool_use_id": null, "input_preview": null }))
-            .unwrap()
-    }
-
-    #[test]
-    fn a_turn_comes_to_its_text_after_its_last_tool_call() {
-        let t = turn(
-            TurnRole::Assistant,
-            vec![
-                text("Looking."),
-                tool(),
-                text("Fixed: "),
-                text("it was the path."),
-            ],
-        );
-        assert_eq!(last_answer(&t), "Fixed:\nit was the path.");
-        let t = turn(
-            TurnRole::Assistant,
-            vec![text("Running the tests."), tool()],
-        );
-        assert_eq!(last_answer(&t), "Running the tests.");
-        let t = turn(TurnRole::Assistant, vec![tool()]);
-        assert_eq!(last_answer(&t), "");
-    }
-
     #[test]
     fn a_search_splits_into_indexed_and_scanned_words() {
         assert_eq!(
@@ -1614,6 +1360,11 @@ mod tests {
                 vec!["PowerShell".to_string()],
                 vec!["打包".to_string(), "改成".into(), "x".into()]
             )
+        );
+        // In quotes, words in a row.
+        assert_eq!(
+            terms_of("\"Git Bash\" 打包"),
+            (vec!["Git Bash".to_string()], vec!["打包".to_string()])
         );
     }
 
@@ -1639,29 +1390,25 @@ mod tests {
     #[test]
     fn the_newer_and_the_owners_own_count_more() {
         let now = Utc::now();
-        let found = |weight: i32, days: i64, rank: f64| Found {
-            id: 1,
-            source: "session".into(),
-            ref_id: 1,
-            part: String::new(),
-            role: "owner".into(),
-            bot_id: None,
-            peer_bot_id: None,
-            folder_id: None,
-            agent_type: None,
-            title: None,
-            body: String::new(),
-            weight,
-            at: now - Duration::days(days),
-            row_id: None,
-            conversation_id: None,
-            excerpt: None,
-            rank,
+        let at = |weight: i32, days: i64| {
+            let found = Found {
+                weight,
+                ..in_session(
+                    1,
+                    Made {
+                        by_codeg: false,
+                        bot: None,
+                    },
+                    now - Duration::days(days),
+                )
+            };
+            score(&found, now)
         };
-        assert!(score(&found(2, 1, -2.0), now) > score(&found(2, 60, -2.0), now));
-        assert!(score(&found(3, 1, -2.0), now) > score(&found(2, 1, -2.0), now));
-        assert!(score(&found(2, 1, -2.0), now) > score(&found(1, 1, -2.0), now));
-        assert!(score(&found(2, 1, -4.0), now) > score(&found(2, 1, -2.0), now));
+        assert!(at(2, 1) > at(2, 60));
+        assert!(at(3, 1) > at(2, 1));
+        assert!(at(2, 1) > at(1, 1));
+        // Neither alone decides.
+        assert!(at(2, 1) > at(3, 60));
     }
 
     #[test]

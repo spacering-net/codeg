@@ -4,6 +4,7 @@
 //! | File | Root | Extra sections |
 //! |---|---|---|
 //! | `manifest.schema.json` | the manifest (`codeg-extension.json`) | — |
+//! | `theme-drawing.schema.json` | the file of a drawing a theme's decor names | — |
 //! | `api.schema.json` | none (`$defs` only) | `x-codeg-api` (version), `x-codeg-methods` (the method table), `x-codeg-errors` (error codes), `x-codeg-panel-host-actions` (the actions a declarative panel can bind) |
 //! | `protocol.schema.json` | one protocol line ([`crate::protocol::Message`]) | `x-codeg-protocol`, `x-codeg-methods` (the protocol's own methods), `x-codeg-hooks`, `x-codeg-events`, `x-codeg-contrib-kinds` (phase two: every `contrib/request` kind) |
 //! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call), `x-codeg-window-calls` (API 1.2: the methods the Codeg window answers for a frame; 1.3 adds `ui/setPageAction`), `x-codeg-mount-calls` (phase two: the calls of a file viewer's or a timeline item's frame panel) |
@@ -77,6 +78,8 @@ pub const META_SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
 
 /// The manifest's schema file.
 pub const MANIFEST_SCHEMA_FILE: &str = "manifest.schema.json";
+/// The schema file of a theme's drawings.
+pub const DRAWING_SCHEMA_FILE: &str = "theme-drawing.schema.json";
 /// The host API's schema file.
 pub const API_SCHEMA_FILE: &str = "api.schema.json";
 /// The process protocol's schema file.
@@ -88,8 +91,9 @@ pub const FRAME_SCHEMA_FILE: &str = "frame.schema.json";
 pub const FRONTEND_SCHEMA_FILE: &str = "frontend.schema.json";
 
 /// Every exported file, in the order they are written.
-pub const SCHEMA_FILES: [&str; 5] = [
+pub const SCHEMA_FILES: [&str; 6] = [
     MANIFEST_SCHEMA_FILE,
+    DRAWING_SCHEMA_FILE,
     API_SCHEMA_FILE,
     PROTOCOL_SCHEMA_FILE,
     FRAME_SCHEMA_FILE,
@@ -154,6 +158,20 @@ pub fn manifest_schema() -> Value {
         }
     }
     value
+}
+
+/// `theme-drawing.schema.json`: the schema of a file `decor.art` names.
+pub fn drawing_schema() -> Value {
+    let (root, definitions) = crate::manifest::drawing_schema();
+    let mut generator = generator();
+    generator.definitions_mut().extend(definitions);
+    document(
+        &mut generator,
+        "Theme drawing",
+        "A drawing a theme's decor uses: shapes of numbers, colors and path data, in units of its own box.",
+        Some(root),
+        Vec::new(),
+    )
 }
 
 /// `api.schema.json`: every host API method with its metadata and the
@@ -930,6 +948,7 @@ pub fn frontend_schema() -> Value {
 pub fn render_schema_files() -> Result<Vec<(&'static str, String)>, serde_json::Error> {
     let documents = [
         (MANIFEST_SCHEMA_FILE, manifest_schema()),
+        (DRAWING_SCHEMA_FILE, drawing_schema()),
         (API_SCHEMA_FILE, api_schema()),
         (PROTOCOL_SCHEMA_FILE, protocol_schema()),
         (FRAME_SCHEMA_FILE, frame_schema()),
@@ -997,6 +1016,7 @@ mod tests {
     fn all_documents() -> Vec<(&'static str, Value)> {
         vec![
             (MANIFEST_SCHEMA_FILE, manifest_schema()),
+            (DRAWING_SCHEMA_FILE, drawing_schema()),
             (API_SCHEMA_FILE, api_schema()),
             (PROTOCOL_SCHEMA_FILE, protocol_schema()),
             (FRAME_SCHEMA_FILE, frame_schema()),
@@ -1092,7 +1112,7 @@ mod tests {
             send["result"],
             json!({ "$ref": "#/$defs/SendPromptResult" })
         );
-        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 6 }));
+        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 7 }));
         assert_eq!(
             document["x-codeg-errors"].as_array().map(Vec::len),
             Some(ExtErrorCode::KNOWN.len())

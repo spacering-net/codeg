@@ -1,0 +1,177 @@
+name: Agent end-to-end
+
+# Runs the server built from this commit against the official Claude Code,
+# Codex, Pi, OpenCode, Kimi Code, Cline, Grok and GitHub Copilot CLIs and the
+# server in the ZCode app: throwaway homes, a scripted model, no network and no
+# secrets (scripts/agent-e2e/README.md). A change to the drivers or the sources
+# is checked against the versions Codeg installs, and the oldest ZCode app it
+# takes; every day the newest releases are, so one that breaks Codeg is known
+# before users get it. The daily run and one started by hand also check a part
+# of it on Windows.
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+    inputs:
+      cli:
+        description: "tested, latest or a version"
+        default: "tested"
+      agent:
+        description: "all, claude_code, codex, pi, open_code, zcode, kimi_code, cline, grok or copilot"
+        default: "all"
+      suite:
+        description: "all or one of them (scripts/agent-e2e/README.md)"
+        default: "all"
+  push:
+    branches:
+      - main
+    paths: &paths
+      - ".github/workflows/agent-e2e.yml"
+      - "scripts/agent-e2e/**"
+      - "src-tauri/crates/codeg-acp/resources/pi-extension/**"
+      - "src-tauri/crates/codeg-acp/src/acp/account_moves.rs"
+      - "src-tauri/crates/codeg-acp/src/acp/account_moves/**"
+      - "src-tauri/crates/codeg-acp/src/acp/cline_source.rs"
+      - "src-tauri/crates/codeg-acp/src/acp/connection/**"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/cline*"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/copilot*"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/grok/**"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/kimi_code*"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode*"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode/**"
+      - "src-tauri/crates/codeg-acp/src/acp/opencode_*"
+      - "src-tauri/crates/codeg-acp/src/acp/zcode.rs"
+      - "src-tauri/crates/codeg-acp/src/commands/conversation_source.rs"
+      - "src-tauri/crates/codeg-acp/src/conversation_search/**"
+      - "src-tauri/crates/codeg-acp/src/driver/**"
+      - "src-tauri/crates/codeg-acp/src/drivers/**"
+      - "src-tauri/crates/codeg-acp/src/moves/**"
+      - "src-tauri/crates/codeg-acp/src/readiness/**"
+      - "src-tauri/crates/codeg-acp/src/runtime_store/**"
+      - "src-tauri/crates/codeg-acp/src/sources/**"
+      - "src-tauri/crates/codeg-core/src/acp/registry.rs"
+      - "src-tauri/crates/codeg-core/src/agents/**"
+      - "src-tauri/crates/codeg-harness/src/harness/plugins/**"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-e2e-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Line tables only, as in test.yml: smaller and faster to link.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  run:
+    name: ${{ matrix.os }}
+    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows takes the longest, so no push or pull request waits for it.
+        # Only the natively driven ones but ZCode run there, with two suites
+        # (run.py).
+        os: >-
+          ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
+          && !contains(fromJSON('["zcode", "kimi_code", "cline", "grok", "copilot"]'), inputs.agent)
+          && contains(fromJSON('["all", "basics", "trouble"]'), inputs.suite || 'all')
+          && '["ubuntu-22.04", "macos-latest", "windows-latest"]'
+          || '["ubuntu-22.04", "macos-latest"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Enlarge swap on the Linux runner
+        # Building codeg_lib takes more than the runner's memory (test.yml).
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+
+      - name: Enlarge the pagefile on the Windows runner
+        # The build runs out of memory there too; why on C: is in test.yml.
+        if: runner.os == 'Windows'
+        uses: al-cheb/configure-pagefile-action@v1.5
+        with:
+          minimum-size: 16GB
+          disk-root: "C:"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: agent-e2e-${{ matrix.os }}
+
+      - name: Build the server
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          cargo build -p codeg-mcp
+          cargo build --no-default-features --features server-bin --bin codeg-server
+
+      - name: Run
+        # A short folder: ZCode's server listens on a socket in the scene's temp
+        # folder, and macOS takes 103 characters of such a path at most.
+        shell: bash
+        env:
+          CLI: ${{ inputs.cli || (github.event_name == 'schedule' && 'latest' || 'tested') }}
+          AGENT: ${{ inputs.agent || 'all' }}
+          SUITE: ${{ inputs.suite || 'all' }}
+        run: >
+          python3 -I scripts/agent-e2e/run.py
+          --server src-tauri/target/debug --work "$RUNNER_TEMP/e2e"
+          --cli "$CLI" --agent "$AGENT" --suite "$SUITE"
+
+      - name: Run Claude Code as root, as in the Docker image
+        # Claude refuses some permission modes to root.
+        if: runner.os == 'Linux' && !cancelled() && contains(fromJSON('["all", "claude_code"]'), inputs.agent || 'all')
+        env:
+          CLI: ${{ inputs.cli || (github.event_name == 'schedule' && 'latest' || 'tested') }}
+        run: >
+          sudo env "PATH=$PATH" python3 -I scripts/agent-e2e/run.py
+          --server src-tauri/target/debug --work "$RUNNER_TEMP/e2e-root"
+          --cli "$CLI" --agent claude_code --suite basics
+
+      - name: Collect the logs
+        # The keys in them are the scripted model's.
+        if: failure()
+        shell: bash
+        run: |
+          # What root's run left, only root reads; Windows has no root.
+          sudo=sudo
+          [ "$RUNNER_OS" != Windows ] || sudo=
+          cd "$RUNNER_TEMP"
+          mkdir -p logs
+          for work in e2e e2e-root; do
+            [ -d "$work/run" ] || continue
+            # Without the agents' programs: they are half a gigabyte.
+            $sudo tar -C "$work/run" -czf - \
+              --exclude=node_modules --exclude=bin --exclude=ws \
+              --exclude=acp-binaries --exclude=agent-runtimes --exclude=.cache \
+              --exclude='.bun-*' . > "logs/$work.tar.gz"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: agent-e2e-${{ matrix.os }}
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore

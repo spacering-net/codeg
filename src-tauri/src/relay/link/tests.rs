@@ -39,6 +39,7 @@ fn spawn_link(
             id: "own-1".into(),
             origin: origin.to_string(),
             credential,
+            use_proxy: true,
         },
         new_identity(),
         events_tx,
@@ -550,8 +551,7 @@ fn srn_link(
     Arc<SrnTokenSource>,
 ) {
     let source = Arc::new(
-        SrnTokenSource::with_account(account, new_identity(), "Mac", false)
-            .with_relay_suffix("127.0.0.1"),
+        SrnTokenSource::with_account(account, new_identity(), "Mac", false).with_loopback_relays(),
     );
     let (link, events) = spawn_link(&relay.origin, LinkCredential::Srn(source.clone()));
     (link, events, source)
@@ -662,15 +662,17 @@ async fn an_srn_sign_out_stops_before_dialing() {
 }
 
 #[tokio::test]
-async fn an_srn_token_goes_only_to_a_spacering_relay() {
+async fn an_srn_token_never_goes_out_in_the_clear() {
     let relay = FakeRelay::start(Auth::Srn).await;
     let account = Arc::new(FakeAccount::signed_in(1234));
     account.set_fallback(token_answer("tok-1", unix_now() + 900));
-    // The link's loopback relay is outside this suffix.
-    let source = Arc::new(
-        SrnTokenSource::with_account(account.clone(), new_identity(), "Mac", false)
-            .with_relay_suffix("relay.test"),
-    );
+    // The link's relay is a plain HTTP one, which this source does not allow.
+    let source = Arc::new(SrnTokenSource::with_account(
+        account.clone(),
+        new_identity(),
+        "Mac",
+        false,
+    ));
     let (link, mut events) = spawn_link(&relay.origin, LinkCredential::Srn(source));
     let state = wait_state(&mut events, |state| connecting_error(state).is_some()).await;
     let error = connecting_error(&state).unwrap();
@@ -704,7 +706,7 @@ async fn a_refused_srn_token_is_fetched_again() {
 async fn probe_accepts_a_working_relay() {
     let key = new_key();
     let relay = FakeRelay::start(Auth::AccessKey(key.clone())).await;
-    let ok = probe_own_relay(&relay.origin, &key).await.unwrap();
+    let ok = probe_own_relay(&relay.origin, &key, true).await.unwrap();
     assert_eq!(ok.origin, relay.origin);
     assert_eq!(ok.limits, Limits::ACCESS_KEY_DEFAULT);
     assert!(ok.shell);
@@ -719,31 +721,31 @@ async fn probe_reports_each_problem() {
     let key = new_key();
     let relay = FakeRelay::start(Auth::AccessKey(key.clone())).await;
     assert_eq!(
-        probe_own_relay(&relay.origin, &new_key())
+        probe_own_relay(&relay.origin, &new_key(), true)
             .await
             .unwrap_err(),
         OwnRelayProblem::KeyRejected
     );
     assert_eq!(
-        probe_own_relay("ftp://relay.example.com", &key)
+        probe_own_relay("ftp://relay.example.com", &key, true)
             .await
             .unwrap_err(),
         OwnRelayProblem::InvalidLink
     );
     assert_eq!(
-        probe_own_relay(&relay.origin, "not-a-key")
+        probe_own_relay(&relay.origin, "not-a-key", true)
             .await
             .unwrap_err(),
         OwnRelayProblem::InvalidLink
     );
     assert_eq!(
-        probe_own_relay("http://relay.example.com", &key)
+        probe_own_relay("http://relay.example.com", &key, true)
             .await
             .unwrap_err(),
         OwnRelayProblem::NotHttps
     );
     assert_eq!(
-        probe_own_relay(&closed_origin().await, &key)
+        probe_own_relay(&closed_origin().await, &key, true)
             .await
             .unwrap_err(),
         OwnRelayProblem::Unreachable
@@ -751,38 +753,50 @@ async fn probe_reports_each_problem() {
 
     relay.set_v1(404, "");
     assert_eq!(
-        probe_own_relay(&relay.origin, &key).await.unwrap_err(),
+        probe_own_relay(&relay.origin, &key, true)
+            .await
+            .unwrap_err(),
         OwnRelayProblem::NotARelay
     );
     relay.set_v1(302, "");
     assert_eq!(
-        probe_own_relay(&relay.origin, &key).await.unwrap_err(),
+        probe_own_relay(&relay.origin, &key, true)
+            .await
+            .unwrap_err(),
         OwnRelayProblem::NotARelay
     );
     relay.set_v1(200, "<html></html>");
     assert_eq!(
-        probe_own_relay(&relay.origin, &key).await.unwrap_err(),
+        probe_own_relay(&relay.origin, &key, true)
+            .await
+            .unwrap_err(),
         OwnRelayProblem::NotARelay
     );
     relay.set_v1(503, "");
     assert_eq!(
-        probe_own_relay(&relay.origin, &key).await.unwrap_err(),
+        probe_own_relay(&relay.origin, &key, true)
+            .await
+            .unwrap_err(),
         OwnRelayProblem::Unreachable
     );
     relay.set_v1(200, &v1_body(2, &["access-key"], "access-key"));
     assert_eq!(
-        probe_own_relay(&relay.origin, &key).await.unwrap_err(),
+        probe_own_relay(&relay.origin, &key, true)
+            .await
+            .unwrap_err(),
         OwnRelayProblem::UnsupportedVersion
     );
     relay.set_v1(200, &v1_body(1, &["srn-token", "shell"], "srn"));
     assert_eq!(
-        probe_own_relay(&relay.origin, &key).await.unwrap_err(),
+        probe_own_relay(&relay.origin, &key, true)
+            .await
+            .unwrap_err(),
         OwnRelayProblem::NoAccessKeyMode
     );
 
     let (origin, _server) = not_found_server().await;
     assert_eq!(
-        probe_own_relay(&origin, &key).await.unwrap_err(),
+        probe_own_relay(&origin, &key, true).await.unwrap_err(),
         OwnRelayProblem::NotARelay
     );
 }

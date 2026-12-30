@@ -148,9 +148,9 @@ describe("TabProvider in local mode (the phone UI)", () => {
     })
     act(() => {
       ctx?.bindConversationTab(draftId, 13, "codex", "Third")
-      ctx?.pinTab("conv-1-codex-12")
-      ctx?.switchTab("conv-1-codex-11")
-      ctx?.closeTab("conv-1-codex-12")
+      ctx?.pinTab("conv-12")
+      ctx?.switchTab("conv-11")
+      ctx?.closeTab("conv-12")
     })
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000)
@@ -227,7 +227,7 @@ describe("TabProvider in local mode (the phone UI)", () => {
       ctx?.openTab(1, 11, "codex", true, "First")
     })
     act(() => {
-      ctx?.closeTab("conv-1-codex-11")
+      ctx?.closeTab("conv-11")
     })
     expect(useTabStore.getState().rawTabs).toEqual([])
     expect(useTabStore.getState().activeTabId).toBeNull()

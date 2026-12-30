@@ -134,11 +134,21 @@ pub async fn send(
 /// `text` with every occurrence of `secret` (and of anything that looks like
 /// a bearer token) replaced.
 pub fn redact(text: &str, secret: &str) -> String {
-    let mut out = text.to_string();
-    if secret.len() >= 6 {
-        out = out.replace(secret, "[redacted]");
+    redact_token_like(&without_secret(text, secret))
+}
+
+/// What is shorter is no key. Local gateways take any value for one, and `none`,
+/// `local` or `test` there protects nothing, while blanking such a word would
+/// spoil ordinary error texts.
+pub const MIN_SECRET_LEN: usize = 6;
+
+/// `text` with every occurrence of `secret` replaced.
+pub fn without_secret(text: &str, secret: &str) -> String {
+    if secret.len() >= MIN_SECRET_LEN {
+        text.replace(secret, "[redacted]")
+    } else {
+        text.to_string()
     }
-    redact_token_like(&out)
 }
 
 /// Masks `Bearer …`, `sk-…`-style keys and JWTs in free text from a CLI or

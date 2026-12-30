@@ -208,9 +208,92 @@ describe("describeEditFiles", () => {
   it("returns nothing for an empty payload", () => {
     expect(describeEditFiles("edit", null, null)).toEqual([])
   })
+
+  it("reads the call's structured changes before its input", () => {
+    const input = JSON.stringify({
+      file_path: "/r/ignored.ts",
+      old_string: "a",
+      new_string: "b",
+    })
+    expect(
+      describeEditFiles("edit", input, null, [
+        {
+          op: "update",
+          path: "/r/a.ts",
+          hunks: [
+            {
+              old_start: 10,
+              old_lines: 1,
+              new_start: 10,
+              new_lines: 2,
+              lines: ["-old", "+new", "+more"],
+            },
+          ],
+        },
+        { op: "move", path: "/r/c.ts", from_path: "/r/b.ts" },
+      ])
+    ).toEqual([
+      {
+        path: "/r/a.ts",
+        op: "update",
+        additions: 2,
+        deletions: 1,
+        lineRange: { start: 10, end: 11 },
+      },
+      {
+        path: "/r/c.ts",
+        fromPath: "/r/b.ts",
+        op: "move",
+        additions: null,
+        deletions: null,
+        lineRange: null,
+      },
+    ])
+  })
+
+  it("falls back to the input when the changes are empty", () => {
+    const input = JSON.stringify({
+      file_path: "/r/a.ts",
+      old_string: "a",
+      new_string: "b",
+    })
+    expect(describeEditFiles("edit", input, null, [])).toEqual(
+      describeEditFiles("edit", input, null)
+    )
+  })
 })
 
 describe("editDiffText", () => {
+  it("draws the call's hunks with the file's line numbers", () => {
+    const diff = editDiffText("edit", null, null, [
+      {
+        op: "update",
+        path: "src/a.ts",
+        hunks: [
+          {
+            old_start: 3,
+            old_lines: 1,
+            new_start: 3,
+            new_lines: 1,
+            lines: ["-a", "+b"],
+          },
+        ],
+      },
+    ])
+    expect(diff).toEqual({
+      text: "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -3,1 +3,1 @@\n-a\n+b",
+      numbered: true,
+    })
+  })
+
+  it("marks a change set of only new files as having no before", () => {
+    const diff = editDiffText("write", null, null, [
+      { op: "add", path: "new.txt", new: "alpha\n" },
+    ])
+    expect(diff?.noBefore).toBe(true)
+    expect(diff?.text).toContain("+alpha")
+  })
+
   // OpenCode 2 names the file `path` on edit and write
   // (packages/core/src/tool/plugin/{edit,write}.ts, 2.2.0 capture).
   it("heads an OpenCode 2 write's diff with its path", () => {

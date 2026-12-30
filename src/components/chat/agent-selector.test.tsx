@@ -9,6 +9,15 @@ vi.mock("@/hooks/use-acp-agents", () => ({
 vi.mock("@/lib/api", () => ({
   acpReorderAgents: vi.fn(),
 }))
+const found = vi.hoisted(() => ({ snapshots: [] as ReadinessSnapshot[] }))
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: async () => found.snapshots,
+  subscribeAgentReadiness: () => () => {},
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  onTransportReconnect: () => null,
+}))
 const pointerKind = vi.hoisted(() => ({ coarse: false }))
 vi.mock("@/hooks/use-is-coarse-pointer", () => ({
   useIsCoarsePointer: () => pointerKind.coarse,
@@ -20,9 +29,12 @@ vi.mock("sonner", async (importOriginal) => ({
 
 import { toast } from "sonner"
 import { AgentSelector } from "./agent-selector"
+import { notInstalled } from "@/components/agents/readiness-row/test-fixtures"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
+import { resetAgentAvailability } from "@/hooks/use-agent-availability"
 import { acpReorderAgents } from "@/lib/api"
 import enMessages from "@/i18n/messages/en.json"
+import type { ReadinessSnapshot } from "@/lib/agent-contract"
 import { getAgentLabel, setCustomAgentDisplay } from "@/lib/custom-agents"
 import type { AcpAgentInfo, AgentType } from "@/lib/types"
 
@@ -43,7 +55,6 @@ function agent(
     description: "",
     available: true,
     distribution_type: "system",
-    is_acp_adapter: false,
     custom_source: null,
     enabled: true,
     sort_order: 0,
@@ -58,11 +69,9 @@ function agent(
     codex_sandbox_settings: null,
     grok_config_toml: null,
     grok_settings: null,
-    cline_secrets_json: null,
     hermes_config_yaml: null,
     cursor_cli_config_json: null,
     cursor_settings: null,
-    model_provider_id: null,
     icon_url: null,
     ...overrides,
   }
@@ -143,6 +152,8 @@ beforeEach(() => {
   mockReorder.mockReset()
   mockReorder.mockResolvedValue(undefined)
   pointerKind.coarse = false
+  found.snapshots = []
+  resetAgentAvailability()
   vi.mocked(toast.error).mockReset()
   vi.restoreAllMocks()
 })
@@ -385,6 +396,37 @@ describe("AgentSelector", () => {
     expect(option).toBeDefined()
     fireEvent.click(option as Element)
     expect(onSelect).toHaveBeenCalledWith("deepseek")
+  })
+
+  it("marks the agents that weren't found, in the row and in the popover", async () => {
+    stubLayout()
+    // None has a known version here, which says nothing about being there.
+    mockUseAcpAgents.mockReturnValue({
+      agents: MANY_AGENTS.map((type) => agent(type)),
+      fresh: true,
+      refresh: async () => {},
+    })
+    found.snapshots = [notInstalled("codex"), notInstalled("deepseek")]
+    const { container } = renderWithIntl(
+      <AgentSelector defaultAgentType="claude_code" onSelect={() => {}} />
+    )
+    await act(async () => {})
+    expect(
+      pills(container)
+        .filter((pill) => pill.querySelector(".bg-amber-500"))
+        .map((pill) => pill.textContent)
+    ).toEqual([expect.stringContaining(getAgentLabel("codex"))])
+
+    fireEvent.click(screen.getByLabelText("More agents (7)"))
+    const hint = enMessages.Folder.chat.agentSelector.notInstalled
+    await waitFor(() =>
+      expect(
+        Array.from(
+          document.querySelectorAll<HTMLElement>('[data-slot="agent-option"]'),
+          (option) => option.title
+        ).filter(Boolean)
+      ).toEqual([`${getAgentLabel("deepseek")} · ${hint}`])
+    )
   })
 
   it("notifies onAgentsLoaded with the current agent list", async () => {

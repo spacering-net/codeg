@@ -1,25 +1,29 @@
-//! Codex's limits through its own app-server — `account/read`, then
-//! `account/rateLimits/read` — run from the codex codeg's sessions use, which
-//! reads (and itself refreshes) its login wherever it keeps it (t3code
-//! `codexUsageLimits.ts`, orca `codex-rpc-rate-limit-probe.ts`).
+//! Codex's limits: one request to the ChatGPT backend's `wham/usage`, which is
+//! where Codex has them from, with the token in `auth.json` while that lasts.
 //!
-//! When the app-server cannot even be asked — it does not start, or fails
-//! before the rate-limit request goes out — the ChatGPT backend's `wham/usage`
-//! is read with the token in `auth.json` instead (paseo `codex-usage-source`).
-//! Once the request has gone out, nothing else is tried: a second read would
-//! only spend the same budget twice.
+//! Without such a token (a login in the keyring, one that ran out), with a proxy
+//! of the account's own, or where the request brings neither figures nor a
+//! wait, Codex's own app-server is asked — `account/read`, then
+//! `account/rateLimits/read`. It is run from the codex the account's sessions
+//! use, started as they are (its home, env and provider arguments), and reads
+//! (and itself refreshes) its login wherever it keeps it. That takes several
+//! times as long: the program starts, and asks for the account's workspaces
+//! before the limits.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::AgentInstanceId;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::Instant;
 
+use crate::acp::native_cli;
 use crate::models::agent::AgentType;
 use crate::usage_limits::http;
 use crate::usage_limits::model::{
@@ -28,43 +32,89 @@ use crate::usage_limits::model::{
 use crate::usage_limits::ownership::EffectiveEnv;
 
 use super::{
-    clamp_percent, digest, number, report_id, time, title_case, Attempt, Failure, Fetched,
+    clamp_percent, digest, jwt_claims, number, report_id, time, title_case, Attempt, Failure,
+    Fetched,
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const WHAM_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 const WHAM_HOSTS: &[&str] = &["chatgpt.com"];
-const WHAM_TIMEOUT: Duration = Duration::from_secs(15);
+/// The app-server may still be asked after it.
+const WHAM_TIMEOUT: Duration = Duration::from_secs(10);
 /// The least a `wham` 429 waits.
 const WHAM_MIN_WAIT_SECS: u64 = 60;
 const SESSION_MINS: f64 = 300.0;
 const WEEK_MINS: f64 = 10_080.0;
 const MONTH_MINS: f64 = 43_200.0;
-/// Older Codex window lengths drift by a minute (orca
-/// `codex-rate-limit-window-classification.ts`).
+/// Older Codex window lengths drift by a minute.
 const DURATION_TOLERANCE_MINS: f64 = 1.0;
 
-/// One `CODEX_HOME`.
+/// One `CODEX_HOME`, and how to start the codex that reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexLocation {
+    /// The account whose `codex` is started.
+    pub instance: AgentInstanceId,
     pub home: PathBuf,
-    /// The agent's env overrides, for the app-server it starts.
+    /// The account's env overrides, for the app-server it starts.
     pub overrides: BTreeMap<String, String>,
+    /// The arguments the account adds: a shadow home keeps its login in a
+    /// file and picks its provider with them.
+    pub args: Vec<String>,
 }
 
 impl CodexLocation {
+    /// The default account's location under `env`.
     pub fn from_env(env: &EffectiveEnv) -> Option<Self> {
         Some(Self {
+            instance: AgentInstanceId::default_for(AgentType::Codex),
             home: crate::acp::file_system_runtime::agent_home_dir(
                 AgentType::Codex,
                 env.overrides(),
             )?,
             overrides: env.overrides().clone(),
+            args: Vec::new(),
         })
+    }
+
+    /// Read by `instance`'s codex, started with `args`.
+    pub fn launched_as(self, instance: &AgentInstanceId, args: &[String]) -> Self {
+        Self {
+            instance: instance.clone(),
+            args: args.to_vec(),
+            ..self
+        }
     }
 
     pub fn report_id(&self) -> String {
         report_id("codex", &self.home.display().to_string())
+    }
+
+    /// Its env names a proxy, which a request of Codeg's own would go past.
+    fn has_own_proxy(&self) -> bool {
+        self.overrides.keys().any(|key| {
+            key.eq_ignore_ascii_case("HTTPS_PROXY") || key.eq_ignore_ascii_case("ALL_PROXY")
+        })
+    }
+
+    /// Codex keeps its login out of `auth.json`, whatever such a file is left:
+    /// by an argument, else by its `config.toml`.
+    async fn keeps_no_auth_file(&self) -> bool {
+        const STORE: &str = "cli_auth_credentials_store";
+        let argued = self.args.iter().rfind(|arg| {
+            arg.strip_prefix(STORE)
+                .is_some_and(|value| value.starts_with('='))
+        });
+        let config = match argued {
+            Some(argued) => argued.clone(),
+            None => tokio::fs::read_to_string(self.home.join("config.toml"))
+                .await
+                .unwrap_or_default(),
+        };
+        let store = config
+            .parse::<toml::Table>()
+            .ok()
+            .and_then(|config| Some(config.get(STORE)?.as_str()?.to_owned()));
+        matches!(store.as_deref(), Some("keyring" | "ephemeral"))
     }
 }
 
@@ -75,6 +125,8 @@ pub struct AuthFile {
     pub account_id: Option<String>,
     /// The person within the workspace, from the ID token's claims.
     user_id: Option<String>,
+    /// Codex runs on the ChatGPT login in it, not on a key beside that.
+    is_chatgpt: bool,
     raw_digest: String,
 }
 
@@ -82,12 +134,7 @@ pub struct AuthFile {
 /// claim, else `sub`, else the e-mail. Read locally, never verified — it only
 /// keys cached figures.
 pub(crate) fn id_token_user(token: &str) -> Option<String> {
-    use base64::Engine;
-    let payload = token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload.trim_end_matches('='))
-        .ok()?;
-    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    let claims = jwt_claims(token)?;
     let text = |value: Option<&Value>| {
         value
             .and_then(Value::as_str)
@@ -116,6 +163,10 @@ impl AuthFile {
             access_token: token("access_token"),
             account_id: token("account_id"),
             user_id: token("id_token").as_deref().and_then(id_token_user),
+            is_chatgpt: match value.get("auth_mode").and_then(Value::as_str) {
+                Some(mode) => mode == "chatgpt",
+                None => value.get("OPENAI_API_KEY").is_none_or(Value::is_null),
+            },
             raw_digest: digest(&["codex-auth", raw]),
         }
     }
@@ -129,55 +180,108 @@ impl AuthFile {
             _ => self.raw_digest.clone(),
         }
     }
+
+    /// The token to ask the backend with, unless it ran out: only Codex renews
+    /// it.
+    fn live_token(&self, now: DateTime<Utc>) -> Option<&str> {
+        let token = self.access_token.as_deref().filter(|_| self.is_chatgpt)?;
+        let ends = jwt_claims(token)
+            .and_then(|claims| number(claims.get("exp")))
+            .and_then(super::epoch);
+        ends.is_none_or(|at| at > now).then_some(token)
+    }
 }
 
 /// The login a session on `location` starts with, as [`fetch`] names it: the
 /// auth file's [`AuthFile::fingerprint`], or `None` for a login kept in the
 /// keyring, which ties no figures to it.
 pub async fn current_fingerprint(location: &CodexLocation) -> Option<String> {
-    read_auth_file(&location.home)
+    read_auth_file(location)
         .await
         .map(|auth| auth.fingerprint())
 }
 
-async fn read_auth_file(home: &std::path::Path) -> Option<AuthFile> {
-    let raw = tokio::fs::read_to_string(home.join("auth.json"))
+async fn read_auth_file(location: &CodexLocation) -> Option<AuthFile> {
+    if location.keeps_no_auth_file().await {
+        return None;
+    }
+    let raw = tokio::fs::read_to_string(location.home.join("auth.json"))
         .await
         .ok()?;
     Some(AuthFile::parse(&raw))
 }
 
 pub async fn fetch(location: &CodexLocation, now: DateTime<Utc>) -> Attempt {
-    let auth = read_auth_file(&location.home).await;
-    // In the keyring the login cannot be seen, so nothing ties old figures to
-    // it: `None` keeps none on a failure (plan §5.3).
-    let fingerprint = auth.as_ref().map(AuthFile::fingerprint);
-    let result = match app_server(location).await {
+    let program = native_cli::program_of(&location.instance);
+    let ask = |token: String, account_id: Option<String>| async move {
+        wham(&token, account_id.as_deref(), now).await
+    };
+    fetch_with(ask, program, location, now).await
+}
+
+/// [`fetch`] with `ask` for the request (its token and account id), and the
+/// codex `program` finds; that is looked for only when it is needed.
+async fn fetch_with<F, Fut>(
+    ask: F,
+    program: impl Future<Output = Option<PathBuf>>,
+    location: &CodexLocation,
+    now: DateTime<Utc>,
+) -> Attempt
+where
+    F: FnOnce(String, Option<String>) -> Fut,
+    Fut: Future<Output = Result<Fetched, Failure>>,
+{
+    let auth = read_auth_file(location).await;
+    let attempt = Attempt {
+        // In the keyring the login cannot be seen, so nothing ties old figures
+        // to it: `None` keeps none on a failure (plan §5.3).
+        fingerprint: auth.as_ref().map(AuthFile::fingerprint),
+        result: read_once(ask, program, location, auth.as_ref(), now).await,
+    };
+    if attempt.fingerprint.is_none() {
+        return attempt;
+    }
+    attempt.unless_signed_in_anew(current_fingerprint(location).await)
+}
+
+async fn read_once<F, Fut>(
+    ask: F,
+    program: impl Future<Output = Option<PathBuf>>,
+    location: &CodexLocation,
+    auth: Option<&AuthFile>,
+    now: DateTime<Utc>,
+) -> Result<Fetched, Failure>
+where
+    F: FnOnce(String, Option<String>) -> Fut,
+    Fut: Future<Output = Result<Fetched, Failure>>,
+{
+    let login = auth
+        .filter(|_| !location.has_own_proxy())
+        .and_then(|auth| Some((auth.live_token(now)?, auth.account_id.clone())));
+    let mut first = None;
+    if let Some((token, account_id)) = login {
+        let answer = ask(token.to_owned(), account_id).await;
+        // A wait holds for the account, whoever asks. Otherwise Codex may do
+        // better: it renews its login.
+        let is_final = match &answer {
+            Ok(fetched) => !fetched.figures.is_empty(),
+            Err(failure) => failure.retry_after_secs > 0,
+        };
+        if is_final {
+            return answer;
+        }
+        first = Some(answer);
+    }
+    match app_server(program.await.as_deref(), location).await {
         Ok(fetched) => Ok(fetched),
         Err(RpcOutcome::Answered(failure)) => Err(failure),
-        Err(RpcOutcome::NotAsked(reason)) => {
-            match auth.as_ref().and_then(|a| a.access_token.clone()) {
-                Some(token) => {
-                    wham(
-                        &token,
-                        auth.as_ref().and_then(|a| a.account_id.as_deref()),
-                        now,
-                    )
-                    .await
-                }
-                None => Err(Failure::failed(reason)),
-            }
-        }
-    };
-    Attempt {
-        fingerprint,
-        result,
+        Err(RpcOutcome::NotAsked(reason)) => first.unwrap_or_else(|| Err(Failure::failed(reason))),
     }
 }
 
 /// How an app-server read ended without figures.
 enum RpcOutcome {
-    /// The rate-limit request never went out: the backend may be asked.
+    /// The rate-limit request never went out.
     NotAsked(String),
     /// Codex answered (or the request went out): this is the result.
     Answered(Failure),
@@ -246,31 +350,10 @@ fn rpc_error(message: &Value) -> Option<String> {
     )
 }
 
-/// The codex-acp wrapper Codeg's sessions run, found the way a session's
-/// launch finds it; without one, the user's own `codex`.
-async fn codex_program() -> Option<(PathBuf, &'static [&'static str])> {
-    use crate::acp::registry::{self, AgentDistribution};
-    use crate::commands::acp::{resolve_npx_command_for, resolve_vendor_cli};
-
-    if let AgentDistribution::Npx { cmd, .. } =
-        registry::get_agent_meta(AgentType::Codex).distribution
-    {
-        if let Some(wrapper) = resolve_npx_command_for(AgentType::Codex, cmd).await {
-            // codex-acp runs the codex it bundles behind `cli`.
-            return Some((wrapper, &["cli"]));
-        }
-    }
-    let relation = registry::acp_adapter_relation(AgentType::Codex)?;
-    let native = resolve_vendor_cli(relation.native_cmd, relation.extra_dirs).await?;
-    Some((native, &[]))
-}
-
-async fn spawn(location: &CodexLocation) -> Result<Rpc, String> {
-    let (program, prefix) = codex_program()
-        .await
-        .ok_or_else(|| "Codex is not installed".to_string())?;
-    let mut command = crate::process::tokio_command(&program);
-    command.args(prefix).arg("app-server");
+async fn spawn(program: Option<&Path>, location: &CodexLocation) -> Result<Rpc, String> {
+    let program = program.ok_or("Codex is not installed")?;
+    let mut command = crate::process::tokio_command(program);
+    command.arg("app-server").args(&location.args);
     for (key, value) in &location.overrides {
         if value.is_empty() {
             command.env_remove(key);
@@ -324,8 +407,11 @@ async fn spawn(location: &CodexLocation) -> Result<Rpc, String> {
     })
 }
 
-async fn app_server(location: &CodexLocation) -> Result<Fetched, RpcOutcome> {
-    let mut rpc = spawn(location).await.map_err(RpcOutcome::NotAsked)?;
+async fn app_server(
+    program: Option<&Path>,
+    location: &CodexLocation,
+) -> Result<Fetched, RpcOutcome> {
+    let mut rpc = spawn(program, location).await.map_err(RpcOutcome::NotAsked)?;
     let outcome = converse(&mut rpc).await;
     let _ = rpc.child.kill().await;
     outcome
@@ -443,7 +529,7 @@ fn classify(mins: f64) -> Period {
 
 /// `primary` / `secondary` are positions, not periods: the length says which
 /// window each is. Without one, paid plans have a five-hour primary and a
-/// weekly secondary, and Free / Go a monthly primary (t3code).
+/// weekly secondary, and Free / Go a monthly primary.
 fn window_from_slot(
     slot: &str,
     used: f64,
@@ -532,103 +618,6 @@ pub fn parse_rate_limits(result: &Value) -> UsageFigures {
     }
 }
 
-/// The windows of an ACP `quota/status_update` from codex-acp 2.14.0 (#865):
-/// `{pools: [{poolId, label?, state?, meters: [{meterId, usedPercent?,
-/// window?, resetsAt?, status?, used?, limit?, …}]}]}`, the shape
-/// claude-agent-acp sends (see `claude::quota_windows`).
-///
-/// The adapter builds it from codex's rate-limit snapshots
-/// (`src/AccountQuota.ts`): a pool per rate-limit bucket, named by the
-/// bucket's `limitId`, with the meters `primary` and `secondary` (window as an
-/// ISO 8601 duration, `PT5H` / `P7D`, reset as an RFC 3339 time), and a
-/// `credits` pool whose `spend_cap` meter is the monthly spend limit
-/// (`used` / `limit`). As in [`parse_rate_limits`], only the `codex` bucket is
-/// the account's allowance — another is a model's own — and the windows go by
-/// their length; a meter without one is left to the read. The credit balance
-/// has no window and is left to the read too.
-pub fn quota_windows(status: &Value) -> Vec<UsageWindow> {
-    let mut windows = Vec::new();
-    let pools = status
-        .get("pools")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let pool = |id: &str| {
-        pools
-            .iter()
-            .find(|pool| pool.get("poolId").and_then(Value::as_str) == Some(id))
-    };
-    let meters = |pool: &Value| {
-        pool.get("meters")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
-    if let Some(codex) = pool("codex") {
-        let meters = meters(codex);
-        for slot in ["primary", "secondary"] {
-            let Some(meter) = meters
-                .iter()
-                .find(|meter| meter.get("meterId").and_then(Value::as_str) == Some(slot))
-            else {
-                continue;
-            };
-            let Some(used) = number(meter.get("usedPercent")) else {
-                continue;
-            };
-            // Without a length the slot alone does not say the period: a
-            // Free / Go plan's primary is monthly, and the push names no plan.
-            // The read, which knows the plan, fills that one in.
-            let Some(mins) = meter
-                .get("window")
-                .and_then(Value::as_str)
-                .and_then(iso_duration_mins)
-            else {
-                continue;
-            };
-            let window =
-                window_from_slot(slot, used, Some(mins), time(meter.get("resetsAt")), None);
-            push_unique(&mut windows, window, slot);
-        }
-    }
-    if let Some(credits) = pool("credits") {
-        let cap = meters(credits)
-            .into_iter()
-            .find(|meter| meter.get("meterId").and_then(Value::as_str) == Some("spend_cap"));
-        if let Some(cap) = cap {
-            let used = match (number(cap.get("used")), number(cap.get("limit"))) {
-                (Some(used), Some(limit)) if limit > 0.0 => Some(used / limit * 100.0),
-                _ => None,
-            };
-            let used = match (used, cap.get("status").and_then(Value::as_str)) {
-                (Some(used), Some("exceeded")) => Some(used.max(100.0)),
-                (None, Some("exceeded")) => Some(100.0),
-                (used, _) => used,
-            };
-            if let Some(used) = used {
-                windows.push(spend_window(used, time(cap.get("resetsAt"))));
-            }
-        }
-    }
-    windows
-}
-
-/// Minutes in the ISO 8601 durations the adapter writes for a window length:
-/// whole days (`P7D`), hours (`PT5H`) or minutes (`PT90M`).
-fn iso_duration_mins(text: &str) -> Option<f64> {
-    let (unit_mins, digits) = if let Some(rest) = text.strip_prefix("PT") {
-        if let Some(hours) = rest.strip_suffix('H') {
-            (60.0, hours)
-        } else {
-            (1.0, rest.strip_suffix('M')?)
-        }
-    } else {
-        (1440.0, text.strip_prefix('P')?.strip_suffix('D')?)
-    };
-    let count: u32 = digits.parse().ok()?;
-    (count > 0).then(|| f64::from(count) * unit_mins)
-}
-
 fn spend_window(used: f64, resets_at: Option<DateTime<Utc>>) -> UsageWindow {
     UsageWindow {
         id: "monthly_spend".into(),
@@ -679,22 +668,46 @@ pub fn parse_wham(body: &Value) -> (UsageFigures, Option<String>, Option<String>
         }
     }
     let mut balances = Vec::new();
-    if let Some(balance) = number(body.get("credits").and_then(|c| c.get("balance"))) {
-        let mut entry = UsageBalance::new("credits", "Credits", BalanceUnit::Credits);
-        entry.remaining = Some(balance);
-        balances.push(entry);
+    if let Some(credits) = body.get("credits").filter(|v| v.is_object()) {
+        let unlimited = credits.get("unlimited").and_then(Value::as_bool) == Some(true);
+        if let (false, Some(balance)) = (unlimited, number(credits.get("balance"))) {
+            let mut entry = UsageBalance::new("credits", "Credits", BalanceUnit::Credits);
+            entry.remaining = Some(balance);
+            balances.push(entry);
+        }
     }
+    let reset_credits = body
+        .get("rate_limit_reset_credits")
+        .and_then(|credits| number(credits.get("available_count")))
+        .map(|count| count.max(0.0) as u32);
     (
         UsageFigures {
             windows,
             balances,
-            reset_credits: None,
+            reset_credits,
         },
         plan_id.and_then(title_case),
         body.get("email")
             .and_then(Value::as_str)
             .map(str::to_string),
     )
+}
+
+/// Why `answer` brings no figures, with the wait it asks for.
+fn refusal(answer: &http::HttpAnswer, token: &str, now: DateTime<Utc>) -> Option<Failure> {
+    let wait = http::retry_after_secs(answer.retry_after.as_deref(), now);
+    if answer.status == 429 {
+        return Some(Failure {
+            // At least a minute, so a 429 without `Retry-After` still reads
+            // as a wait where another login's answer would hide it (Pi).
+            retry_after_secs: wait.max(WHAM_MIN_WAIT_SECS),
+            ..Failure::failed("rate limited")
+        });
+    }
+    http::status_problem(answer, token).map(|problem| Failure {
+        retry_after_secs: wait,
+        ..Failure::new(problem)
+    })
 }
 
 pub(crate) async fn wham(
@@ -716,20 +729,8 @@ pub(crate) async fn wham(
     let answer = http::get(WHAM_URL, WHAM_HOSTS, &headers, token, WHAM_TIMEOUT)
         .await
         .map_err(Failure::new)?;
-    if answer.status == 429 {
-        return Err(Failure {
-            problem: UsageProblem::Failed {
-                message: "rate limited".into(),
-            },
-            // At least a minute, so a 429 without `Retry-After` still reads
-            // as a wait where another login's answer would hide it (Pi).
-            retry_after_secs: http::retry_after_secs(answer.retry_after.as_deref(), now)
-                .max(WHAM_MIN_WAIT_SECS),
-            claude_rate_limited: false,
-        });
-    }
-    if let Some(problem) = http::status_problem(&answer, token) {
-        return Err(Failure::new(problem));
+    if let Some(failure) = refusal(&answer, token, now) {
+        return Err(failure);
     }
     if answer.body.trim_start().starts_with('<') {
         return Err(Failure::failed("the usage endpoint answered HTML"));
@@ -755,73 +756,6 @@ mod tests {
             _ => unreachable!(),
         };
         serde_json::from_str(raw).unwrap()
-    }
-
-    /// A `quota/status_update` as codex-acp 2.14.1 builds it for a Plus plan
-    /// with a monthly spend limit: the `codex` pool's two windows by their
-    /// length, a model's bucket left out, the spend cap as a share.
-    #[test]
-    fn a_quota_update_maps_onto_the_reads_windows() {
-        let status = json!({"pools": [
-            {"poolId": "codex", "state": "available", "meters": [
-                {"meterId": "primary", "usedPercent": 42, "window": "PT5H",
-                 "resetsAt": "2026-12-14T18:00:00.000Z"},
-                {"meterId": "secondary", "usedPercent": 7, "window": "P7D",
-                 "resetsAt": "2026-12-20T00:00:00.000Z"}
-            ]},
-            {"poolId": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "meters": [
-                {"meterId": "primary", "usedPercent": 99, "window": "PT5H"}
-            ]},
-            {"poolId": "credits", "label": "Credits", "state": "available", "meters": [
-                {"meterId": "balance", "unit": "credits", "remaining": 12.5},
-                {"meterId": "spend_cap", "label": "Monthly spend limit", "window": "P1M",
-                 "unit": "USD", "used": 25, "limit": 100,
-                 "resetsAt": "2027-01-01T00:00:00.000Z"}
-            ]}
-        ]});
-        let windows = quota_windows(&status);
-        let seen: Vec<(&str, f64, Option<u32>)> = windows
-            .iter()
-            .map(|w| (w.id.as_str(), w.used_percent, w.duration_mins))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("five_hour", 42.0, Some(300)),
-                ("weekly", 7.0, Some(10_080)),
-                ("monthly_spend", 25.0, None)
-            ]
-        );
-        assert_eq!(
-            windows[0].resets_at,
-            DateTime::parse_from_rfc3339("2026-12-14T18:00:00Z")
-                .ok()
-                .map(|t| t.with_timezone(&Utc))
-        );
-        // A spent cap is spent whatever the figures say.
-        let spent = json!({"pools": [{"poolId": "credits", "meters": [
-            {"meterId": "spend_cap", "status": "exceeded", "unit": "USD"}
-        ]}]});
-        assert_eq!(quota_windows(&spent)[0].used_percent, 100.0);
-        // A meter with no length is left to the read, which knows the plan.
-        let unlengthed = json!({"pools": [{"poolId": "codex", "meters": [
-            {"meterId": "primary", "usedPercent": 10}
-        ]}]});
-        assert!(quota_windows(&unlengthed).is_empty());
-        // A provider with no rate limits pushes an empty `codex` pool.
-        let empty = json!({"pools": [{"poolId": "codex", "meters": []}]});
-        assert!(quota_windows(&empty).is_empty());
-        assert!(quota_windows(&json!({})).is_empty());
-    }
-
-    #[test]
-    fn iso_durations_read_as_minutes() {
-        assert_eq!(iso_duration_mins("PT5H"), Some(300.0));
-        assert_eq!(iso_duration_mins("P7D"), Some(10_080.0));
-        assert_eq!(iso_duration_mins("PT90M"), Some(90.0));
-        assert_eq!(iso_duration_mins("P1M"), None);
-        assert_eq!(iso_duration_mins("PT0H"), None);
-        assert_eq!(iso_duration_mins("5h"), None);
     }
 
     #[test]
@@ -884,8 +818,11 @@ mod tests {
         assert_eq!(ids, ["five_hour", "weekly", "monthly_spend"]);
         assert_eq!(figures.windows[2].used_percent, 25.0);
         assert_eq!(figures.balances[0].remaining, Some(3.0));
+        assert_eq!(figures.reset_credits, Some(2));
         assert_eq!(plan.as_deref(), Some("Plus"));
         assert_eq!(email.as_deref(), Some("x@example.com"));
+        let unlimited = json!({"credits": {"unlimited": true, "balance": "0"}});
+        assert!(parse_wham(&unlimited).0.balances.is_empty());
     }
 
     fn id_token(claims: &str) -> String {
@@ -926,15 +863,233 @@ mod tests {
         assert_eq!(api_key.access_token, None);
     }
 
+    #[test]
+    fn only_a_chatgpt_token_that_lasts_is_asked_with() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let asks = |more: &str, token: &str| {
+            let raw = format!(r#"{{{more}"tokens":{{"access_token":"{token}"}}}}"#);
+            AuthFile::parse(&raw).live_token(now).is_some()
+        };
+        let lasting = id_token(r#"{"exp":1800000060}"#);
+        assert!(asks("", &lasting));
+        assert!(asks(r#""OPENAI_API_KEY":null,"#, &lasting));
+        assert!(asks(r#""auth_mode":"chatgpt","OPENAI_API_KEY":"sk-x","#, &lasting));
+        assert!(!asks("", &id_token(r#"{"exp":1800000000}"#)));
+        // Codex runs on the key then, whatever login is left beside it.
+        assert!(!asks(r#""auth_mode":"apikey","#, &lasting));
+        assert!(!asks(r#""OPENAI_API_KEY":"sk-x","#, &lasting));
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_wait_it_names() {
+        let refused = |status, retry_after: Option<&str>| {
+            let answer = http::HttpAnswer {
+                status,
+                retry_after: retry_after.map(str::to_owned),
+                body: String::new(),
+            };
+            refusal(&answer, "t", Utc::now()).map(|failure| failure.retry_after_secs)
+        };
+        assert_eq!(refused(200, None), None);
+        assert_eq!(refused(401, None), Some(0));
+        assert_eq!(refused(429, None), Some(60));
+        assert_eq!(refused(429, Some("90")), Some(90));
+        assert_eq!(refused(503, Some("120")), Some(120));
+    }
+
+    fn location_at(home: &Path) -> CodexLocation {
+        CodexLocation {
+            instance: AgentInstanceId::default_for(AgentType::Codex),
+            home: home.to_path_buf(),
+            overrides: BTreeMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
+            args: Vec::new(),
+        }
+    }
+
+    /// A codex in `dir` whose session window is at 42 %; it writes down how it
+    /// was started.
+    #[cfg(unix)]
+    fn fake_codex(dir: &Path) -> PathBuf {
+        let program = dir.join("codex");
+        crate::process::write_test_script(
+            &program,
+            r#"#!/bin/sh
+printf '%s|%s\n' "$*" "$CODEX_HOME" > "${0%/*}/started"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}';;
+    *'"method":"account/read"'*)
+      echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"a@example.com","planType":"plus"}}}';;
+    *'"method":"account/rateLimits/read"'*)
+      echo '{"id":3,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":42,"windowDurationMins":300,"resetsAt":1800000000}}}}';;
+  esac
+done
+"#,
+        );
+        program
+    }
+
+    const LOGIN: &str = r#"{"tokens":{"access_token":"a","account_id":"ws"}}"#;
+
+    async fn not_asked(_: String, _: Option<String>) -> Result<Fetched, Failure> {
+        panic!("there is no token to ask with")
+    }
+
+    async fn not_looked_for() -> Option<PathBuf> {
+        panic!("codex is not needed")
+    }
+
+    /// The backend has the figures: no codex is even looked for.
+    #[tokio::test]
+    async fn the_backend_is_asked_with_the_token_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("auth.json"), LOGIN).unwrap();
+        let ask = |token: String, account_id: Option<String>| async move {
+            assert_eq!((token.as_str(), account_id.as_deref()), ("a", Some("ws")));
+            let (figures, plan_label, account_label) = parse_wham(&fixture("wham"));
+            Ok(Fetched {
+                figures,
+                account_label,
+                plan_label,
+            })
+        };
+        let location = location_at(dir.path());
+        let attempt = fetch_with(ask, not_looked_for(), &location, Utc::now()).await;
+        assert_eq!(attempt.result.unwrap().figures.windows.len(), 3);
+        assert_eq!(
+            attempt.fingerprint,
+            Some(AuthFile::parse(LOGIN).fingerprint())
+        );
+    }
+
+    /// Codex renews a login the backend refuses; a wait is the account's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_is_asked_after_a_refusal_but_not_after_a_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("auth.json"), LOGIN).unwrap();
+        let program = fake_codex(dir.path());
+        let location = location_at(dir.path());
+        let failure = |retry_after_secs| Failure {
+            retry_after_secs,
+            ..Failure::new(UsageProblem::Rejected { status: 401 })
+        };
+
+        let refuse = |_, _| async move { Err(failure(0)) };
+        let found = async { Some(program.clone()) };
+        let attempt = fetch_with(refuse, found, &location, Utc::now()).await;
+        let figures = attempt.result.unwrap().figures;
+        assert_eq!(figures.windows[0].used_percent, 42.0);
+
+        let refuse = |_, _| async move { Err(failure(0)) };
+        let missing = async { None };
+        let attempt = fetch_with(refuse, missing, &location, Utc::now()).await;
+        assert_eq!(attempt.result.unwrap_err(), failure(0));
+
+        let wait = |_, _| async move { Err(failure(60)) };
+        let attempt = fetch_with(wait, not_looked_for(), &location, Utc::now()).await;
+        assert_eq!(attempt.result.unwrap_err(), failure(60));
+    }
+
+    /// A file left beside the keyring is another login's, and Codeg's own
+    /// request would not take the account's proxy.
+    #[tokio::test]
+    async fn codeg_asks_only_as_codex_would() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("auth.json"), LOGIN).unwrap();
+        let mut proxied = location_at(dir.path());
+        let proxy = ("HTTPS_PROXY".to_owned(), "http://127.0.0.1:9".to_owned());
+        proxied.overrides.extend([proxy]);
+        let attempt = fetch_with(not_asked, async { None }, &proxied, Utc::now()).await;
+        assert!(attempt.result.is_err());
+
+        let config = "cli_auth_credentials_store = \"keyring\"\n";
+        std::fs::write(dir.path().join("config.toml"), config).unwrap();
+        let mut location = location_at(dir.path());
+        let attempt = fetch_with(not_asked, async { None }, &location, Utc::now()).await;
+        assert!(attempt.result.is_err());
+        assert_eq!(attempt.fingerprint, None);
+
+        // The arguments go before the file.
+        location.args = vec![
+            "-c".to_owned(),
+            "cli_auth_credentials_store=\"file\"".to_owned(),
+        ];
+        assert!(current_fingerprint(&location).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn figures_of_a_login_that_changed_meanwhile_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("auth.json");
+        std::fs::write(&file, LOGIN).unwrap();
+        let other = r#"{"tokens":{"access_token":"b","account_id":"ws2"}}"#;
+        let ask = |_, _| async {
+            std::fs::write(&file, other).unwrap();
+            let (figures, plan_label, account_label) = parse_wham(&fixture("wham"));
+            Ok(Fetched {
+                figures,
+                account_label,
+                plan_label,
+            })
+        };
+        let location = location_at(dir.path());
+        let attempt = fetch_with(ask, not_looked_for(), &location, Utc::now()).await;
+        assert!(attempt.result.is_err());
+        assert_eq!(
+            attempt.fingerprint,
+            Some(AuthFile::parse(other).fingerprint())
+        );
+    }
+
+    /// The account's own codex is started as its sessions are: `app-server`,
+    /// its provider arguments, its home.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_a_token_the_accounts_native_codex_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let program = fake_codex(dir.path());
+        let store = "cli_auth_credentials_store=\"file\"";
+        let location = location_at(&home).launched_as(
+            &"codex@work".parse().unwrap(),
+            &["-c".to_string(), store.to_string()],
+        );
+        assert_eq!(location.instance.to_string(), "codex@work");
+
+        let found = async { Some(program) };
+        let attempt = fetch_with(not_asked, found, &location, Utc::now()).await;
+        let fetched = attempt.result.expect("the fake codex answers");
+        assert_eq!(fetched.account_label.as_deref(), Some("a@example.com"));
+        assert_eq!(fetched.figures.windows.len(), 1);
+        assert_eq!(fetched.figures.windows[0].used_percent, 42.0);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("started")).unwrap(),
+            format!("app-server -c {store}|{}\n", home.display())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_codex_that_is_not_installed_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        // No token in a file either, so nothing else can be asked.
+        let missing = async { None };
+        let attempt = fetch_with(not_asked, missing, &location_at(dir.path()), Utc::now()).await;
+        assert_eq!(attempt.fingerprint, None);
+        let failure = attempt.result.unwrap_err();
+        assert!(
+            format!("{failure:?}").contains("Codex is not installed"),
+            "{failure:?}"
+        );
+    }
+
     /// What a quota push is checked against: the login in `auth.json` now,
     /// so a session whose account was switched under it stops matching.
     #[tokio::test]
     async fn the_current_fingerprint_follows_the_auth_file() {
         let dir = tempfile::tempdir().unwrap();
-        let location = CodexLocation {
-            home: dir.path().to_path_buf(),
-            overrides: BTreeMap::new(),
-        };
+        let location = location_at(dir.path());
         // Kept in the keyring (or signed out): no login to tie figures to.
         assert_eq!(current_fingerprint(&location).await, None);
         let a = r#"{"tokens":{"access_token":"a","account_id":"ws-a"}}"#;

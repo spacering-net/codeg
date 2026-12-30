@@ -95,7 +95,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       # ── What the GPU backend is compiled with (Linux, Windows x64) ──
-      # As Handy builds the same engine. Vulkan is loaded at run time by a
+      # As the engine's authors build it. Vulkan is loaded at run time by a
       # library of its own: nothing here is needed on the user's machine.
 
       - name: Install the Vulkan SDK (Linux x64)

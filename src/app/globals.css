@@ -1368,7 +1368,7 @@
 
 [data-workspace-bg="on"] .ws-surface {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--background) calc(var(--ws-surface-alpha) * 100%),
     transparent
   );
@@ -1377,7 +1377,7 @@
 }
 [data-workspace-bg="on"] .ws-surface-muted {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--muted) calc(var(--ws-surface-alpha) * 100%),
     transparent
   );
@@ -1391,7 +1391,7 @@
    暂无消费者。老 WebKit 无 color-mix 时声明作废 → 回落到元素自带 bg-card（不透明），无需额外兜底。 */
 [data-workspace-bg="on"] .ws-surface-card {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--card) calc(var(--ws-surface-alpha) * 100%),
     transparent
   );
@@ -1410,13 +1410,22 @@
   box-decoration-break: clone;
 }
 
+/* Scale inline code with the surrounding prose. In utilities, (0,1,1) beats
+   Streamdown's fixed .text-sm (0,1,0) while more specific descendants such
+   as BUBBLE_MARKDOWN's :not(pre) > code and unlayered user CSS still win. */
+@layer utilities {
+  code[data-streamdown="inline-code"] {
+    font-size: 0.875em;
+  }
+}
+
 /* 会话内联代码（Streamdown 的 inline-code，元素自带 bg-muted）：开图转半透明中性染色（不磨砂，
    用户要真透出背景图），用 inset 1px ring 描出边界（纯色 var(--border)，不改盒模型、无回流，替代
    磨砂提供分离）。组合式无 base 规则，关图零回归（bg-muted 原样保留）。代码块（code-block-body）
    有 shiki 底色，不在此列。 */
 [data-workspace-bg="on"] [data-streamdown="inline-code"] {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--muted) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
@@ -1429,7 +1438,7 @@
    消息（.is-assistant）本无气泡底色，须保持画布透出，不受影响。关图零回归。 */
 [data-workspace-bg="on"] .is-user .ws-msg-secondary {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--muted) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
@@ -1459,7 +1468,7 @@
    染色用中性 --muted；边界由元素自带 border 提供，无需 ring。 */
 [data-workspace-bg="on"] .ws-msg-card {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--muted) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
@@ -1471,7 +1480,7 @@
    hover:bg-*，与卡片一致（染色即表面）。 */
 [data-workspace-bg="on"] .ws-msg-chip {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--muted) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
@@ -1485,12 +1494,12 @@
    盖掉元素上的 hover:bg-activity-capsule-hover，开图就没了悬停反馈。 */
 [data-workspace-bg="on"] {
   --activity-capsule: color-mix(
-    in oklch,
+    in srgb,
     var(--muted) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
   --activity-capsule-hover: color-mix(
-    in oklab,
+    in srgb,
     color-mix(in oklab, var(--muted), var(--foreground) 12%)
       calc(var(--ws-msg-alpha) * 100%),
     transparent
@@ -1505,11 +1514,11 @@
    回落表头自带的 bg-muted/80、表体下方补的 muted 40%（属性选择器 unlayered 压过 streamdown 的
    layered 值）。 */
 [data-workspace-bg="on"] [data-streamdown="table-header"] {
-  background-color: color-mix(in oklch, var(--muted) 65%, transparent);
+  background-color: color-mix(in srgb, var(--muted) 65%, transparent);
 }
 [data-workspace-bg="on"] [data-streamdown="table-body"] {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--muted) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
@@ -1522,7 +1531,7 @@
    rounded-xl border 作外边界。 */
 [data-workspace-bg="on"] [data-streamdown="code-block-header"] {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--muted) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
@@ -1530,7 +1539,7 @@
 }
 [data-workspace-bg="on"] [data-streamdown="code-block-body"] {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--muted) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
@@ -1545,7 +1554,7 @@
    压缩分隔线、会话详情的消息导航）：任务、自动化等页面复用的 ws-msg-* 表面不在范围里，不受
    影响。混色用 oklab：在 oklch 里和 transparent 混，旧内核会把缺失的色相按 0°（红）插值。 */
 [data-workspace-bg="on"] {
-  --ws-msg-border: color-mix(in oklab, var(--foreground) 18%, transparent);
+  --ws-msg-border: color-mix(in srgb, var(--foreground) 18%, transparent);
 }
 [data-workspace-bg="on"] :is(.is-user, .is-assistant, .ws-msg-scope) {
   --border: var(--ws-msg-border);
@@ -1566,13 +1575,13 @@
     in oklab,
     var(--destructive) 10%,
     color-mix(
-      in oklab,
+      in srgb,
       var(--muted) calc(var(--ws-msg-alpha) * 100%),
       transparent
     )
   );
   --ws-msg-panel-border: color-mix(
-    in oklab,
+    in srgb,
     var(--tone-danger) 35%,
     transparent
   );
@@ -1631,7 +1640,7 @@
   /* 压过 Monaco 的 inline 内容宽，铺满到右缘（含滚动条条带）。见上方安全性说明。 */
   width: 100% !important;
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--card) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
@@ -1651,11 +1660,11 @@
    后，13% 的 foreground 线与被 veil 的浅色画面亮度差太小（用户二次反馈「都看不清，特别是边界」）。18%
    仍是 hairline（不发黑、不抢内容），但在浅图上有可辨亮度差；深色主题白线同步提亮一档。 */
 [data-workspace-bg="on"] {
-  --ws-chrome-border: color-mix(in oklch, var(--foreground) 18%, transparent);
+  --ws-chrome-border: color-mix(in srgb, var(--foreground) 18%, transparent);
 }
 /* 老引擎无 color-mix 时回落到主题 --border（仍随主题，至少不崩）。消息细线 --ws-msg-border 同理：
    不回落的话，消息里的 --border 会是一句作废的 color-mix，边框退成 currentColor 的黑线。 */
-@supports not (background: color-mix(in oklch, white, transparent)) {
+@supports not (background: color-mix(in srgb, white, transparent)) {
   /* 「执行过程」胶囊同理：令牌作废的话底色是透明的，退回气泡的 --secondary（气泡在这里
      也是它，开图那句 color-mix 被丢掉了），悬停不再变深。 */
   :root {
@@ -1749,12 +1758,12 @@
   --canvas: var(--muted);
   /* 岛的描边。在根上代入，开背景图时岛里把 --border 换成半透明线也不影响它。 */
   --island-edge: var(--border);
-  --gap-hover: color-mix(in oklch, var(--foreground) 22%, transparent);
-  --gap-drag: color-mix(in oklch, var(--foreground) 40%, transparent);
+  --gap-hover: color-mix(in srgb, var(--foreground) 22%, transparent);
+  --gap-drag: color-mix(in srgb, var(--foreground) 40%, transparent);
   /* Under a background image: the islands' outline, and the dividers and
      card borders inside them (see the outline rules below). */
-  --ws-island-edge: color-mix(in oklch, var(--foreground) 16%, transparent);
-  --ws-island-line: color-mix(in oklch, var(--foreground) 24%, transparent);
+  --ws-island-edge: color-mix(in srgb, var(--foreground) 16%, transparent);
+  --ws-island-line: color-mix(in srgb, var(--foreground) 24%, transparent);
 }
 :root[data-island-gap="compact"] {
   --island-gap: 0.25rem;
@@ -1870,7 +1879,7 @@
    透明的，透出的就是它。 */
 .ws-canvas-panel {
   background-color: color-mix(
-    in oklch,
+    in srgb,
     var(--canvas) calc(var(--ws-surface-alpha) * 100%),
     transparent
   );
@@ -1924,7 +1933,7 @@
   z-index: 1;
   margin-bottom: -1px;
 }
-@supports (color: color-mix(in oklch, white, transparent)) {
+@supports (color: color-mix(in srgb, white, transparent)) {
   [data-workspace-bg="on"] :is([data-island], .island-bg) {
     --border: var(--ws-island-line);
   }
@@ -1943,7 +1952,7 @@
    mixing that again would leave the card at half of it. */
 [data-workspace-bg="on"] {
   --ws-msg-tint: color-mix(
-    in oklch,
+    in srgb,
     var(--muted) calc(var(--ws-msg-alpha) * 100%),
     transparent
   );
@@ -1987,8 +1996,8 @@
    a little to hold up over the image. */
 [data-workspace-bg="on"] .sidebar-island {
   --sidebar: transparent;
-  --sidebar-accent: color-mix(in oklch, var(--foreground) 7%, transparent);
-  --muted: color-mix(in oklch, var(--foreground) 7%, transparent);
+  --sidebar-accent: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --muted: color-mix(in srgb, var(--foreground) 7%, transparent);
 }
 [data-workspace-bg="on"]
   .sidebar-island
@@ -2012,7 +2021,7 @@
   );
 }
 /* 旧 WebKitGTK 无 color-mix 时降级为不透明（背景图仅在透明内容区透出，不崩）。 */
-@supports not (background: color-mix(in oklch, white, transparent)) {
+@supports not (background: color-mix(in srgb, white, transparent)) {
   /* 侧栏岛：悬停、选中行退回主题的 --accent。开图时选中行那句 color-mix 作废后是透明，
      所以开图的选中行也要在这里点名（特异性要压过它）。 */
   [data-workspace-bg="on"] .sidebar-island {
@@ -2056,6 +2065,232 @@
     background-color: var(--card);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
+  }
+}
+
+/* ===== 主题场景（扩展主题的 decor，见 src/lib/theme-decor）=====
+   选中的扩展主题带场景、且用户没有开自己的背景图时，工作区底层铺的是主题的场景
+   （components/theme-scene.tsx）：几层画好的底 + 一张飘粒子的画布。半透明的那套规则直接
+   沿用背景图的（AppearanceProvider 同时写 data-workspace-bg="on" 和 data-fixed-bg="off"：
+   岛只铺自己的面纱、透出身后的东西），区别只有两处：
+   - 岛以外就是场景本身，没有「面板」那一层；
+   - 粒子每帧都在动，压在上面的磨砂每帧都要重算，所以面板级的表面不磨砂，改用更实的底色。
+   各组件的样子（按钮、输入框、菜单……）由 compile.ts 生成的样式表给出，不在这里。 */
+[data-theme-scene] {
+  --ws-veil: color-mix(
+    in srgb,
+    var(--island-surface) var(--theme-scene-veil, 80%),
+    transparent
+  );
+  /* 岛外和分栏的细线跟岛里的线一个颜色（主题给了岛的边线色就是那个色）。 */
+  --ws-chrome-border: var(--ws-island-line);
+  /* 岛上面板的不透明度；扩展页面的卡片也用它（readFrameTheme）。 */
+  --theme-scene-surface-alpha: 0.72;
+}
+[data-theme-scene] :is(.ws-surface, .ws-surface-muted, .ws-surface-card) {
+  --ws-surface-alpha: var(--theme-scene-surface-alpha);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* 岛里吸顶的标题停在原位时不该看得出来：岛已经铺了一遍面纱，再叠一遍就是一条深浅不同的带子。
+   只留磨砂，吸顶时糊掉滚到底下的行。 */
+[data-theme-scene][data-fixed-bg="off"] [data-island] .island-backdrop::before {
+  content: none;
+}
+.theme-scene {
+  position: absolute;
+  inset: 0;
+  z-index: -10;
+  overflow: hidden;
+  pointer-events: none;
+}
+.theme-scene > * {
+  position: absolute;
+  inset: 0;
+}
+/* 粒子之下、画面之上的一层底色：顶上的标签条和底下的状态栏直接写在场景上，主题把那里画得
+   多亮多花，字都要看得清。设置窗口没有岛，正文就在底色上，整页都铺（data-scope="page"）。 */
+.theme-scene > .theme-scene-veil {
+  background-image: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--canvas) 62%, transparent) 0,
+    color-mix(in srgb, var(--canvas) 38%, transparent) 2.5rem,
+    transparent 6rem,
+    transparent calc(100% - 8rem),
+    color-mix(in srgb, var(--canvas) 72%, transparent) calc(100% - 2rem),
+    color-mix(in srgb, var(--canvas) 78%, transparent) 100%
+  );
+}
+.theme-scene[data-scope="page"] > .theme-scene-veil {
+  background-image: none;
+  background-color: color-mix(in srgb, var(--background) 72%, transparent);
+}
+.theme-scene > canvas {
+  width: 100%;
+  height: 100%;
+  /* 自成一层，不带着底下几层画一起重画。 */
+  will-change: transform;
+}
+.theme-scene > [data-theme-scene-layer] {
+  opacity: var(--theme-layer-opacity, 1);
+}
+/* 选中的标签和岛接成一块（components/layout/island-seam.tsx 量出标签的位置）：主题自己画岛的
+   边时，岛的描边在标签底下断开，外轮廓沿着标签的反向圆角脚走上去；盖在边上的东西（积雪）
+   分成标签左边、右边、标签顶上三段。
+   岛铺着场景时是半透明的，标签条压住岛的那一排像素会叠两遍面纱、显成一条线，标签和脚
+   各让出这一排。 */
+[data-theme-decor] .island-bg:not(.browser-tab-content)::after {
+  clip-path: polygon(
+    evenodd,
+    0 0,
+    100% 0,
+    100% 100%,
+    0 100%,
+    0 0,
+    var(--seam-start, 0) 0,
+    var(--seam-end, 0) 0,
+    var(--seam-end, 0) 4px,
+    var(--seam-start, 0) 4px,
+    var(--seam-start, 0) 0
+  );
+}
+[data-theme-scene] .island-strip .browser-tab-content.island-bg::before,
+[data-theme-scene] .island-strip .browser-tab-seat::before,
+[data-theme-scene] .island-strip .browser-tab-seat::after {
+  clip-path: inset(0 0 1px);
+}
+/* 标签两侧的线到脚顶本来是齐齐截断的，边线颜色一深就看得出一个小台阶；这里收尖，弧线接过去。 */
+[data-theme-decor] .island-strip .browser-tab-content.island-bg::after {
+  -webkit-mask-image: linear-gradient(
+    #000 calc(100% - var(--radius-md) - 3px),
+    transparent calc(100% - var(--radius-md))
+  );
+  mask-image: linear-gradient(
+    #000 calc(100% - var(--radius-md) - 3px),
+    transparent calc(100% - var(--radius-md))
+  );
+}
+.island-seam {
+  position: absolute;
+  inset: 0;
+  /* 选中的标签是 z-10；雪落在它顶上。 */
+  z-index: 11;
+  pointer-events: none;
+}
+.island-seam > [data-island-rim] {
+  position: absolute;
+  height: 0;
+}
+/* 新会话页上的主题装饰（components/welcome-stage.tsx）：远近几层景、会越积越厚的东西、一步步
+   堆起来的角色。整个铺在标题和输入框后面，不接点击；位置和动作由 src/lib/theme-decor/welcome.ts
+   给，图由 compile.ts 生成的样式表给。 */
+.welcome-stage {
+  --welcome-scale: 1;
+  --welcome-figure: 1;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  animation: welcome-in 900ms ease-out backwards;
+  /* 消息没发成、又回到新会话页时，从淡掉的地方接回来。 */
+  transition: opacity 400ms ease-out;
+}
+/* 第一条消息发出去：东西抖落，景往下沉着淡掉，接到会话页。 */
+.welcome-stage[data-leaving] {
+  opacity: 0;
+  transition: opacity 1000ms cubic-bezier(0.6, 0, 0.8, 0.6);
+  /* 输入框已经移到底部，这一块随之变矮：下沿淡出，不留一条硬边。 */
+  -webkit-mask-image: linear-gradient(#000 72%, transparent);
+  mask-image: linear-gradient(#000 72%, transparent);
+}
+.welcome-stage[data-leaving] > :is([data-welcome-land], .welcome-figure) {
+  translate: 0 2rem;
+  transition: translate 1000ms ease-in;
+}
+.welcome-stage > :is(canvas, [data-welcome-sky], [data-welcome-land]) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* 每秒重画三十次的画布各占一层，否则 WebKit 会把它底下整幅景每帧跟着重画一遍。 */
+.welcome-stage > canvas {
+  will-change: transform;
+}
+.welcome-stage > [data-welcome-land] {
+  transition: translate 400ms ease-out;
+}
+.welcome-stage [data-welcome-backdrop] {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+}
+.welcome-figure {
+  position: absolute;
+  transform-origin: 50% 100%;
+  transition:
+    opacity 400ms ease,
+    translate 400ms ease-out;
+}
+.welcome-figure[data-away] {
+  opacity: 0;
+}
+.welcome-figure > [data-welcome-part] {
+  position: absolute;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  transition: translate 260ms ease-out;
+}
+/* 出场的不写 visible：没选中的标签页是 visibility: hidden 藏着的，写了就会从里面透出来，盖在
+   当前会话上。 */
+.welcome-figure > [data-welcome-part]:not([data-shown]) {
+  visibility: hidden;
+}
+/* 呼气平时看不见，只在呼的那一下。 */
+.welcome-figure > [data-idle="puff"] {
+  opacity: 0;
+}
+.welcome-figure [data-welcome-marks] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background-size: 100% 100%;
+}
+@keyframes welcome-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .welcome-stage,
+  .welcome-stage * {
+    animation: none;
+    transition: none !important;
+  }
+}
+/* 设置 → 外观 →「主题动效」关着：和系统要求减少动态效果时一样，只有静止的画面。 */
+[data-theme-motion="off"] .welcome-stage,
+[data-theme-motion="off"] .welcome-stage * {
+  animation: none;
+  transition: none !important;
+}
+@keyframes theme-scene-sway {
+  from {
+    transform: translate3d(-2.5%, 0, 0) scale(1.08);
+  }
+  to {
+    transform: translate3d(2.5%, 1%, 0) scale(1.14);
+  }
+}
+@keyframes theme-scene-glow {
+  from {
+    opacity: calc(var(--theme-layer-opacity, 1) * 0.35);
+  }
+  to {
+    opacity: var(--theme-layer-opacity, 1);
   }
 }
 
@@ -3674,6 +3909,11 @@ div.monaco-diff-editor.side-by-side .editor.modified {
 /* Center pane — conflict regions */
 .monaco-editor .merge-hunk-conflict-bg {
   background-color: rgba(248, 81, 73, 0.12);
+}
+
+/* Center pane — conflict where both sides only insert (no line to colour) */
+.monaco-editor .merge-hunk-conflict-insertion {
+  border-top: 2px solid #f85149;
 }
 
 /* Center pane — applied hunk */
