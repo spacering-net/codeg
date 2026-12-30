@@ -4636,10 +4636,25 @@ impl CodexParser {
                                     continue;
                                 }
 
-                                let text = match codex_async_questions::take_reply(
-                                    &text,
-                                    &mut async_question_calls,
-                                ) {
+                                // A form reply is plain text. Preserve a user's attachment
+                                // even if its caption is a literal reply envelope.
+                                let attached = ["images", "local_images", "text_elements"]
+                                    .iter()
+                                    .any(|key| {
+                                        payload
+                                            .get(key)
+                                            .and_then(|v| v.as_array())
+                                            .is_some_and(|parts| !parts.is_empty())
+                                    });
+                                let reply = if attached {
+                                    ReplyMessage::NotAReply
+                                } else {
+                                    codex_async_questions::take_reply(
+                                        &text,
+                                        &mut async_question_calls,
+                                    )
+                                };
+                                let text = match reply {
                                     ReplyMessage::NotAReply => text,
                                     ReplyMessage::Display(display) => display,
                                     ReplyMessage::Answered(calls) => {
@@ -5299,7 +5314,7 @@ impl CodexParser {
                                                 tool_use_id: Some(id.clone()),
                                                 tool_name: codex_async_questions::CARD_TOOL_NAME
                                                     .to_string(),
-                                                input_preview: Some(call.card_input()),
+                                                input_preview: Some(call.card_input().to_string()),
                                                 status: None,
                                                 meta: None,
                                             }],
@@ -6034,7 +6049,9 @@ impl CodexParser {
                                 let mut blocks = blocks;
                                 // A reply to codex's async questions folds into
                                 // their card (see `codex_async_questions`).
-                                if is_user {
+                                if is_user
+                                    && matches!(blocks.as_slice(), [ContentBlock::Text { .. }])
+                                {
                                     match codex_async_questions::take_reply(
                                         &text,
                                         &mut async_question_calls,
@@ -22260,6 +22277,27 @@ mod tests {
                 ("assistant", Some("Plain answer.".into())),
             ]
         );
+    }
+
+    #[test]
+    fn an_async_answer_quoted_with_an_image_is_still_user_input() {
+        let reply = serde_json::json!({
+            "questionItemId": serde_json::json!(["request_user_input_async", "call_1", 0]).to_string(),
+            "question": "Where?", "answer": "Test",
+        });
+        let text =
+            format!("<send_user_message_question_reply>{reply}</send_user_message_question_reply>");
+        let content = jsonl(&[record(
+            "2026-11-09T12:41:40.770Z",
+            "event_msg",
+            serde_json::json!({"type":"user_message", "message": text, "images":["data:image/png;base64,QUJD"]}),
+        )]);
+        let detail = parse_rollout("async-caption", &content, "ask-1");
+        assert_eq!(turn_texts(&detail), vec![("user", Some(text))]);
+        assert!(detail.turns[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. })));
     }
 
     /// codex 0.166's `request_user_input_async` through codex-acp 2.6.0,
