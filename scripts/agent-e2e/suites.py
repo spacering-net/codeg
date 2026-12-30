@@ -1349,15 +1349,21 @@ def suggestions_off(r):
         r.must("acp_update_agent_env", {"agentType": r.agent, "enabled": agent["enabled"], "env": env})
 
     try:
-        for on in (True, False):
+        for on, first, second in ((True, "SAY one", "SAY two"), (False, "SAY three", "SAY four")):
             store({**agent["env"], **({} if on else {name: "false"})})
-            mark = len(r.llm_log())
             conv = r.new()
             c, _ = r.connect(conv)
             # Claude Code predicts nothing after the first reply.
-            r.turn(c, conv, "SAY one", "a conversation with suggestions " + ("on" if on else "off"))
-            r.turn(c, conv, "SAY two", "goes on")
-            asked = lambda: any(x.get("kind") == "NEXT" for x in r.llm_log()[mark:])
+            r.turn(c, conv, first, "a conversation with suggestions " + ("on" if on else "off"))
+            r.turn(c, conv, second, "goes on")
+
+            def asked():
+                """Whether this conversation was asked about: a request about the
+                one before may come after that one is closed."""
+                asks = [x["n"] for x in r.llm_log() if x.get("kind") == "NEXT"]
+                turns = turns_of(r) if asks else {}
+                return any(first in text for n in asks for _, text in turns[n])
+
             got = bool(until(asked, 30 if on else 4 * PACE))
             r.check(got == on, "is asked about the next message" if on else "is not", got)
             r.must("acp_disconnect", {"connectionId": c})
