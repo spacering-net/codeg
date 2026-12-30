@@ -103,5 +103,5 @@ export function signInTerminalId(
   }
   // As the backend names it: Tauri takes no `@` in the name of an event, and
   // the terminal's events are named after its id.
-  return `agent-sign-in-${instance.replaceAll("@", ":")}`
+  return `agent-sign-in-${instance.replace(/@/g, ":")}`
 }
