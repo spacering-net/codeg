@@ -6,6 +6,15 @@ const h = vi.hoisted(() => ({
   prefs: { enabled: true, hideBody: false },
   toast: vi.fn(),
   deliver: vi.fn(async () => {}),
+  viaWorker: vi.fn<
+    (
+      title: string,
+      options: NotificationOptions & {
+        data?: { message: unknown; url: string }
+      },
+      error: unknown
+    ) => Promise<void>
+  >(),
   attention: vi.fn(async () => true),
   shown: [] as { title: string; opts: NotificationOptions; n: unknown }[],
   subscribed: new Map<string, (payload: unknown) => void>(),
@@ -24,6 +33,7 @@ vi.mock("@/lib/transport", () => ({
 vi.mock("@/lib/notification", () => ({
   deliverSystemNotification: h.deliver,
   getNotificationPermission: () => h.permission,
+  postThroughServiceWorker: h.viaWorker,
 }))
 vi.mock("@/lib/window-attention", () => ({
   requestWindowAttention: h.attention,
@@ -92,6 +102,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   h.toast.mockClear()
   h.deliver.mockClear()
+  h.viaWorker.mockReset()
   h.attention.mockClear()
   __resetPersonalAgentNotifyForTests()
 })
@@ -215,6 +226,77 @@ describe("the assistants' notifications in a window", () => {
     expect(focus).toHaveBeenCalled()
     expect(shown.close).toHaveBeenCalled()
     expect(followed).toEqual([link])
+  })
+
+  describe("where the browser's constructor throws (Chrome on Android)", () => {
+    const illegal = new TypeError("Illegal constructor")
+
+    beforeEach(() => {
+      const Throwing = function () {
+        throw illegal
+      }
+      ;(window as unknown as { Notification: unknown }).Notification = Throwing
+    })
+
+    afterEach(() => {
+      delete (navigator as { serviceWorker?: unknown }).serviceWorker
+    })
+
+    it("posts it through the service worker, whose click follows its link", async () => {
+      const worker = new EventTarget()
+      Object.defineProperty(navigator, "serviceWorker", {
+        value: worker,
+        configurable: true,
+      })
+      const link: PersonalAgentNotifyLink = {
+        kind: "conversation",
+        conversation_id: 8,
+        folder_id: 2,
+      }
+      const n = note({ link })
+      expect(await handlePersonalAgentNotify(n, words)).toBe("posted")
+      expect(h.viaWorker).toHaveBeenCalledExactlyOnceWith(
+        "Nova",
+        {
+          body: n.body,
+          tag: n.id,
+          icon: "data:image/png;base64,AAAA",
+          data: {
+            message: expect.anything(),
+            url: "/?folderId=2&conversationId=8",
+          },
+        },
+        illegal
+      )
+
+      const followed: PersonalAgentNotifyLink[] = []
+      const off = listenPersonalAgentFollow((l) => followed.push(l))
+      const { message } = h.viaWorker.mock.calls[0][1].data!
+      worker.dispatchEvent(new MessageEvent("message", { data: message }))
+      worker.dispatchEvent(
+        new MessageEvent("message", { data: { type: "another" } })
+      )
+      worker.dispatchEvent(new MessageEvent("message", { data: null }))
+      expect(followed).toEqual([link])
+      off()
+      worker.dispatchEvent(new MessageEvent("message", { data: message }))
+      expect(followed).toHaveLength(1)
+    })
+
+    it("opens the app for an assistant's when no window is left", async () => {
+      await handlePersonalAgentNotify(note(), words)
+      expect(h.viaWorker.mock.calls[0][1].data?.url).toBe("/")
+    })
+
+    it("asks nothing of the click without a link", async () => {
+      await handlePersonalAgentNotify(note({ link: null }), words)
+      expect(h.viaWorker.mock.calls[0][1].data).toBeUndefined()
+    })
+
+    it("is dropped when the worker cannot post it either", async () => {
+      h.viaWorker.mockRejectedValue(illegal)
+      expect(await handlePersonalAgentNotify(note(), words)).toBe("dropped")
+    })
   })
 
   it("posts it through the desktop shell when it must, drawing the owner back when urgent", async () => {
