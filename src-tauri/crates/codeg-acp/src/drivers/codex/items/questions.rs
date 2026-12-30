@@ -31,7 +31,8 @@ pub(in super::super) fn reply_of(item: &ThreadItem) -> Option<AsyncReply> {
 struct Answer {
     turn: String,
     native_id: String,
-    reply: AsyncReply,
+    /// `None` once its call id asks something else.
+    reply: Option<AsyncReply>,
 }
 
 #[derive(Debug)]
@@ -58,6 +59,26 @@ impl Questions {
         for id in cards.chain(self.after_answer.values_mut().flatten()) {
             if id == from {
                 id.clone_from(to);
+            }
+        }
+    }
+
+    /// `id` was retracted, and the next message may get it: it holds no place
+    /// among the turn's items any more.
+    pub(super) fn retracted(&mut self, id: &ItemId) {
+        for order in self.after_answer.values_mut() {
+            order.retain(|known| known != id);
+        }
+    }
+
+    /// `call` asks something else now: what was answered to it before stays on
+    /// the earlier card, and never goes onto the new one.
+    fn asked_again(&mut self, call: &str) {
+        self.cards.remove(call);
+        self.calls.remove(call);
+        for answer in &mut self.answers {
+            if answer.reply.as_ref().is_some_and(|reply| reply.is_to(call)) {
+                answer.reply = None;
             }
         }
     }
@@ -104,8 +125,12 @@ impl Questions {
         for call in self.calls.values_mut() {
             call.clear_answers();
         }
-        for answer in &self.answers {
-            let _ = answer.reply.apply(&mut self.calls);
+        for reply in self
+            .answers
+            .iter()
+            .filter_map(|answer| answer.reply.as_ref())
+        {
+            let _ = reply.apply(&mut self.calls);
         }
         let mut calls: Vec<_> = self.calls.keys().cloned().collect();
         calls.sort();
@@ -184,6 +209,20 @@ impl Items {
                 .map(|q| (q.title.as_str(), q.options.clone().unwrap_or_default())),
         )?;
         let questions = self.questions.entry(thread.to_owned()).or_default();
+        // Codex may use a call id again in another turn. The newest question
+        // has it then, as in history.
+        if questions
+            .cards
+            .get(&message.id)
+            .is_some_and(|card| card.id != *id)
+        {
+            let shown = self.tracked.get(id).and_then(|known| known.body.as_ref());
+            if let Some(card) = shown.filter(|body| matches!(body, ItemBody::ToolCall(_))) {
+                // The earlier question, listed again.
+                return Some(card.clone());
+            }
+            questions.asked_again(&message.id);
+        }
         questions
             .cards
             .entry(message.id.clone())
@@ -226,7 +265,7 @@ impl Items {
         questions.answers.push(Answer {
             turn: cx.native_turn.to_owned(),
             native_id: native_id.to_owned(),
-            reply,
+            reply: Some(reply),
         });
         let mut events = Vec::new();
         // A rejoin may have shown the readable fallback before it listed
@@ -376,6 +415,59 @@ mod tests {
         for item in replay {
             assert!(items.observe(&cx, &item, true, None).is_empty());
         }
+    }
+
+    #[test]
+    fn a_call_id_used_again_asks_a_question_of_its_own() {
+        let mut items = Items::new("s");
+        let first = ItemCx::new("t", "a", None);
+        items.turn_started("t", "a");
+        items.observe(&first, &question(), true, None);
+        assert!(items.open_question("t", "ask").is_some());
+        items.observe(&first, &answer(), true, None);
+
+        let again: ThreadItem = serde_json::from_value(json!({
+            "type":"agentMessage", "id":"ask", "delivery":"async", "text":"When?",
+            "questions":[{"title":"When?", "options":["Now","Later"]}]
+        }))
+        .unwrap();
+        let second = ItemCx::new("t", "b", None);
+        items.turn_started("t", "b");
+        let asked = items.observe(&second, &again, true, None);
+        assert_eq!(output(&asked[0], "s:codex:t:b:m:0"), json!({"answers":{}}));
+        assert!(
+            matches!(&asked[0], AgentEvent::ItemUpsert { item } if matches!(&item.body,
+            ItemBody::ToolCall(call)
+                if call.input.as_ref().unwrap()["questions"][0]["question"] == "When?"))
+        );
+        assert_eq!(
+            items.open_question("t", "ask"),
+            Some(ItemId::new("s:codex:t:b:m:0"))
+        );
+        // Listed again, neither the earlier question nor its answer changes
+        // anything.
+        assert!(items.observe(&first, &question(), true, None).is_empty());
+        assert!(items.observe(&first, &answer(), true, None).is_empty());
+    }
+
+    #[test]
+    fn a_retracted_draft_leaves_its_place_after_an_answer() {
+        let mut items = Items::new("s");
+        items.turn_started("t", "a");
+        items.observe(&ItemCx::new("t", "a", None), &question(), true, None);
+        let cx = ItemCx::new("t", "b", None);
+        items.turn_started("t", "b");
+        items.observe(&cx, &answer(), true, None);
+        items.text_delta(&cx, "agentMessage", "draft", "Working");
+        items.retract_drafts("t", "b");
+        items.plan_updated(&cx, &[]);
+        let steer = serde_json::from_value(json!({"type":"userMessage","id":"steer","content":[]}))
+            .unwrap();
+        // It gets the draft's number, but the todo list is before it.
+        items.observe(&cx, &steer, true, None);
+        assert!(items.tracked.contains_key(&ItemId::new("s:codex:t:b:m:1")));
+        let todo = items.live_id("t", "b", "todo", super::super::TURN_PLAN_ID);
+        assert_eq!(items.rewind_anchor("t", "b"), todo);
     }
 
     #[test]

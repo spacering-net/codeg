@@ -6052,12 +6052,15 @@ impl CodexParser {
                                 if is_user
                                     && matches!(blocks.as_slice(), [ContentBlock::Text { .. }])
                                 {
+                                    // As written: the clean-up for display can
+                                    // change a title, which then matches none.
                                     match codex_async_questions::take_reply(
-                                        &text,
+                                        &codex_item_text(payload),
                                         &mut async_question_calls,
                                     ) {
                                         ReplyMessage::NotAReply => {}
                                         ReplyMessage::Display(display) => {
+                                            let display = normalize_user_text(&display);
                                             blocks = vec![ContentBlock::Text {
                                                 text: display.clone(),
                                             }];
@@ -22298,6 +22301,47 @@ mod tests {
             .blocks
             .iter()
             .any(|b| matches!(b, ContentBlock::Image { .. })));
+    }
+
+    /// The display clean-up drops `<image>` and folds spaces, in a reply's copy
+    /// of the title too: the reply is read before it.
+    #[test]
+    fn an_async_answer_to_a_title_the_clean_up_changes_stays_on_its_card() {
+        let title = "Keep <image>  in the SVG?";
+        let reply = serde_json::json!({
+            "questionItemId": serde_json::json!(["request_user_input_async", "call_1", 0]).to_string(),
+            "question": title, "answer": "Yes",
+        });
+        let text =
+            format!("<send_user_message_question_reply>{reply}</send_user_message_question_reply>");
+        let arguments = serde_json::json!({"questions": [{"title": title, "options": ["Yes", "No"]}]});
+        let content = jsonl(&[
+            record(
+                "2026-11-09T12:41:40.770Z",
+                "response_item",
+                serde_json::json!({"type": "function_call", "name": "request_user_input_async",
+                    "arguments": arguments.to_string(), "call_id": "call_1"}),
+            ),
+            record(
+                "2026-11-09T12:41:40.780Z",
+                "response_item",
+                serde_json::json!({"type": "function_call_output", "call_id": "call_1", "output": "{\"accepted\":true}"}),
+            ),
+            record(
+                "2026-11-09T12:41:41.800Z",
+                "response_item",
+                serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}),
+            ),
+        ]);
+        let detail = parse_rollout("async-title", &content, "ask-1");
+        let results = tool_results(&detail);
+        let output: serde_json::Value =
+            serde_json::from_str(results[0].1.as_deref().expect("output")).unwrap();
+        assert_eq!(
+            output,
+            serde_json::json!({"answers": {"question_0": {"answers": ["Yes"]}}})
+        );
+        assert!(turn_texts(&detail).iter().all(|(role, _)| *role != "user"));
     }
 
     /// codex 0.166's `request_user_input_async` through codex-acp 2.6.0,

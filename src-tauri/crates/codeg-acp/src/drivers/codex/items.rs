@@ -17,9 +17,9 @@
 //! **Drafts.** Agent messages, reasoning and plans stream. One that a
 //! `willRetry` error supersedes is closed `retracted`, as the next attempt
 //! says it again; so is one that a turn which ended well never completed (an
-//! answer to an async question can interrupt it). Both give their message
-//! number back ([`Items::retract_drafts`]). One that a stop or a failure of
-//! its turn cuts off keeps what it said, which the user may be reading, and
+//! answer to an async question can interrupt it). A message gives its number
+//! back ([`Items::retract_drafts`]). One that a stop or a failure of its turn
+//! cuts off keeps what it said, which the user may be reading, and
 //! ends with the turn's status ([`Items::settle_turn`]). The rollout has
 //! none of them, so the text is gone once the conversation is opened again.
 //! Nothing is sent for a retracted item after. One that completes blank
@@ -880,6 +880,9 @@ impl Items {
             let Some(tracked) = self.tracked.remove(&id) else {
                 continue;
             };
+            if let Some(questions) = self.questions.get_mut(thread) {
+                questions.retracted(&id);
+            }
             events.push(AgentEvent::ItemClose {
                 item_id: id,
                 status: ItemStatus::Retracted,

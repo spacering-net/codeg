@@ -97,7 +97,8 @@
 //! - A reply the turn went on without: the answer to an async question can
 //!   interrupt one, and Codex neither completes it nor writes it down. Once the
 //!   turn ends well the driver retracts it and gives its number back, so until
-//!   then the messages after it are numbered one higher than in the rollout.
+//!   then the messages after it are numbered one higher, per such reply, than
+//!   in the rollout.
 //! - A turn reverted after it ran: live-only until `thread.truncate`.
 //! - A reply a `willRetry` supersedes: the driver retracts it and
 //!   [`LiveOrdinals::retract`] gives its number back, or the retried reply would

@@ -287,6 +287,11 @@ pub(super) fn take_reply(
 }
 
 impl AsyncReply {
+    /// Whether it answers a question of `call`.
+    pub fn is_to(&self, call: &str) -> bool {
+        self.0.iter().any(|reply| reply.call == call)
+    }
+
     /// Validate all targets first. A partial match must neither lose the
     /// unmatched text nor silently change a different question's answer.
     /// Returns the changed calls or a readable fallback when a target is missing.
