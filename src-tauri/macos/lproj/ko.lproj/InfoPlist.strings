@@ -1,1 +1,2 @@
+"NSAppleEventsUsageDescription" = "Codeg에서 실행 중인 에이전트 또는 도구가 이 앱을 제어하려고 합니다. 허용하면 Codeg의 모든 에이전트가 이 앱을 제어할 수 있습니다.";
 "NSMicrophoneUsageDescription" = "Codeg는 음성 입력에 마이크를 사용하여 말한 내용을 텍스트로 바꿉니다.";

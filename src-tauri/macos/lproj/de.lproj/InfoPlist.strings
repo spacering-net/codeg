@@ -1,1 +1,2 @@
+"NSAppleEventsUsageDescription" = "Ein Agent oder Tool, das in Codeg läuft, möchte diese App steuern. Wenn du es erlaubst, können das alle Agenten in Codeg.";
 "NSMicrophoneUsageDescription" = "Codeg verwendet das Mikrofon für die Spracheingabe und wandelt das Gesagte in Text um.";

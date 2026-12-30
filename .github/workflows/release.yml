@@ -795,19 +795,23 @@ jobs:
       #     codeg-computer-helper.app`, and no bare copy of it is in
       #     `Contents/MacOS/`: macOS charges an executable's permissions to the
       #     app bundle it sits in, so a helper there would hold codeg's;
-      #   * codeg carries one entitlement, the microphone
-      #     (`com.apple.security.device.audio-input`), and nothing else: in
-      #     particular none that let another process load code into it
-      #     (library-validation / dyld / get-task-allow exemptions), and never
-      #     Apple Events: every agent's shell runs as codeg for TCC. Without
-      #     the one it has, the hardened runtime denies voice input the
-      #     microphone and no prompt ever appears. codeg-mcp, codeg-cli and
-      #     codeg-speech may carry the same one and no other: Tauri signs all
+      #   * codeg carries two entitlements, the microphone
+      #     (`com.apple.security.device.audio-input`) and Apple Events
+      #     (`com.apple.security.automation.apple-events`), and nothing else:
+      #     in particular none that let another process load code into it
+      #     (library-validation / dyld / get-task-allow exemptions). Neither
+      #     grants anything: each lets macOS ask the person, where the
+      #     hardened runtime would otherwise refuse with no prompt. Apple
+      #     Events is for what agents run (an MCP server that drives another
+      #     app): all of it is codeg for TCC, so the question is asked in
+      #     codeg's name, once per app to be controlled, and the answer holds
+      #     for every agent — which the prompt says. codeg-mcp, codeg-cli and
+      #     codeg-speech may carry the same two and no other: Tauri signs all
       #     of `bundle.externalBin` with the app's entitlements, and
       #     notarizes in the same step, so there is no moment to sign them
-      #     again without it. They never open a microphone, and as codeg's
-      #     children are charged to codeg for it either way. The helper is an
-      #     app of its own, signed above, and carries none;
+      #     again without them. They use neither, and as codeg's children
+      #     are charged to codeg either way. The helper is an app of its own,
+      #     signed above, and carries none;
       #   * each has the hardened runtime;
       #   * codeg satisfies the requirement compiled into the helper, and the
       #     helper the one compiled into codeg — otherwise the two refuse each
@@ -827,8 +831,9 @@ jobs:
       #     and `codeg-cli` are the sidecars prepare-sidecars built from their
       #     own packages (`apps/`), which link no WebKit;
       #   * its `codeg-speech` is the engine speech.yml tested, not the empty
-      #     file a build without it leaves, and it says in every language why
-      #     it asks for the microphone.
+      #     file a build without it leaves;
+      #   * the bundle says in every language why codeg asks for the
+      #     microphone and to control another app.
       - name: Verify computer-use signing and symbols (macOS)
         if: contains(matrix.target, 'apple-darwin')
         shell: bash
@@ -871,24 +876,31 @@ jobs:
             echo "FATAL: codeg-speech is not the engine, or does not start (exit $code)"
             exit 1
           fi
-          plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist"
-          for strings in src-tauri/macos/lproj/*.lproj; do
-            plutil -extract NSMicrophoneUsageDescription raw \
-              "$app/Contents/Resources/$(basename "$strings")/InfoPlist.strings"
+          for usage in NSMicrophoneUsageDescription NSAppleEventsUsageDescription; do
+            plutil -extract "$usage" raw "$app/Contents/Info.plist"
+            for strings in src-tauri/macos/lproj/*.lproj; do
+              plutil -extract "$usage" raw \
+                "$app/Contents/Resources/$(basename "$strings")/InfoPlist.strings"
+            done
           done
-          microphone="com.apple.security.device.audio-input"
+          # Sorted and on one line, as `entitlements` is below.
+          allowed="com.apple.security.automation.apple-events com.apple.security.device.audio-input"
           for path in "$app/Contents/MacOS/codeg" "$app/Contents/MacOS/codeg-mcp" "$app/Contents/MacOS/codeg-cli" "$app/Contents/MacOS/codeg-speech" "$helper_app"; do
             name="$(basename "$path")"
-            if ! codesign -dv "$path" 2>&1 | grep -q 'flags=0x[0-9a-f]*(runtime)'; then
+            # Not piped: `grep -q` stops at the match, and codesign, killed by
+            # the closed pipe, would fail the check under `pipefail`.
+            signature="$(codesign -dv "$path" 2>&1)"
+            if ! grep -q 'flags=0x[0-9a-f]*(runtime)' <<< "$signature"; then
               echo "FATAL: $name is not signed with the hardened runtime"
               exit 1
             fi
             entitlements="$(codesign -d --entitlements - --xml "$path" 2>/dev/null \
-              | grep -oE '<key>[^<]*</key>' | sed -E 's|</?key>||g' || true)"
+              | grep -oE '<key>[^<]*</key>' | sed -E 's|</?key>||g' \
+              | LC_ALL=C sort | paste -sd ' ' - || true)"
             case "$name:$entitlements" in
-              "codeg:$microphone") ;;
+              "codeg:$allowed") ;;
               "codeg-mcp:" | "codeg-cli:" | "codeg-speech:") ;;
-              "codeg-mcp:$microphone" | "codeg-cli:$microphone" | "codeg-speech:$microphone") ;;
+              "codeg-mcp:$allowed" | "codeg-cli:$allowed" | "codeg-speech:$allowed") ;;
               "codeg-computer-helper.app:") ;;
               *)
                 echo "FATAL: $name carries the entitlements [$entitlements], not the ones it must (see above)"
