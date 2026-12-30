@@ -119,7 +119,16 @@ export async function deliverSystemNotification(
   if (ctor.permission !== "granted") {
     throw new Error("Notification permission has not been granted")
   }
-  new ctor(title, { body })
+  try {
+    new ctor(title, { body })
+  } catch (error) {
+    // Chrome on Android has the constructor but throws from it: there a
+    // notification can only come from a service worker. `getRegistration()`,
+    // not `ready`, which never settles on a page without one.
+    const registration = await navigator.serviceWorker?.getRegistration()
+    if (!registration?.active) throw error
+    await registration.showNotification(title, { body })
+  }
 }
 
 /**

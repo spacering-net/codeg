@@ -51,6 +51,33 @@ function installNotification(
   return { constructed }
 }
 
+/** Chrome on Android: the constructor exists, but always throws. */
+const ILLEGAL_CONSTRUCTOR = new TypeError(
+  "Failed to construct 'Notification': Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead."
+)
+
+function installThrowingNotification() {
+  const ctor = function () {
+    throw ILLEGAL_CONSTRUCTOR
+  } as unknown as FakeNotificationCtor
+  ctor.permission = "granted"
+  Object.defineProperty(window, "Notification", {
+    value: ctor,
+    configurable: true,
+    writable: true,
+  })
+}
+
+/** Install a `navigator.serviceWorker` that finds the given registration. */
+function installServiceWorker(registration: unknown) {
+  const getRegistration = vi.fn(async () => registration)
+  Object.defineProperty(navigator, "serviceWorker", {
+    value: { getRegistration },
+    configurable: true,
+  })
+  return { getRegistration }
+}
+
 function removeNotification() {
   Object.defineProperty(window, "Notification", {
     value: undefined,
@@ -68,6 +95,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  delete (navigator as { serviceWorker?: unknown }).serviceWorker
 })
 
 describe("getNotificationPermission", () => {
@@ -152,6 +180,72 @@ describe("deliverSystemNotification", () => {
     await deliverSystemNotification("t", "b")
 
     expect(constructed).toEqual([["t", { body: "b" }]])
+  })
+
+  it("leaves the service worker alone where the constructor works", async () => {
+    desktop.mockReturnValue(false)
+    const { constructed } = installNotification("granted")
+    const showNotification = vi.fn(async () => undefined)
+    const { getRegistration } = installServiceWorker({
+      active: {},
+      showNotification,
+    })
+
+    await deliverSystemNotification("t", "b")
+
+    expect(constructed).toEqual([["t", { body: "b" }]])
+    expect(getRegistration).not.toHaveBeenCalled()
+    expect(showNotification).not.toHaveBeenCalled()
+  })
+
+  it("posts through the service worker where the constructor throws", async () => {
+    desktop.mockReturnValue(false)
+    installThrowingNotification()
+    const showNotification = vi.fn(async () => undefined)
+    installServiceWorker({ active: {}, showNotification })
+
+    await deliverSystemNotification("t", "b")
+
+    expect(showNotification).toHaveBeenCalledExactlyOnceWith("t", {
+      body: "b",
+    })
+  })
+
+  it("reports the worker's failure to show the notification", async () => {
+    desktop.mockReturnValue(false)
+    installThrowingNotification()
+    installServiceWorker({
+      active: {},
+      showNotification: async () => {
+        throw new Error("could not show")
+      },
+    })
+
+    await expect(deliverSystemNotification("t", "b")).rejects.toThrow(
+      "could not show"
+    )
+  })
+
+  it.each([
+    ["no registration", undefined],
+    ["a worker that is not active yet", { active: null }],
+  ])("reports the constructor's error with %s", async (_, registration) => {
+    desktop.mockReturnValue(false)
+    installThrowingNotification()
+    installServiceWorker(registration)
+
+    await expect(deliverSystemNotification("t", "b")).rejects.toBe(
+      ILLEGAL_CONSTRUCTOR
+    )
+  })
+
+  it("reports the constructor's error without service worker support", async () => {
+    desktop.mockReturnValue(false)
+    installThrowingNotification()
+
+    await expect(deliverSystemNotification("t", "b")).rejects.toBe(
+      ILLEGAL_CONSTRUCTOR
+    )
   })
 
   it("refuses, rather than prompting, when the browser has not granted", async () => {
