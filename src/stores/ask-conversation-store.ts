@@ -43,6 +43,7 @@ export interface AskTarget extends AskSource {
    * The running editor still owns its original, negative session id. */
   runtimeConversationId?: number
   initialSend: NewAsk["initialSend"] | null
+  /** A send is on its way (`CanvasConversationSurface.onCreatingChange`). */
   creating: boolean
 }
 

@@ -1524,3 +1524,36 @@ it("hands a queued first send to creating ownership before consuming it, through
   })
   expect(events).toEqual(["creating:true", "consumed", "creating:false"])
 })
+
+it("says a follow-up is on its way until the agent has it, overlapping ones as one", async () => {
+  lifecycle.conn = {
+    ...connection("codex", "connected"),
+    connectedWorkingDir: "/tmp/proj",
+  }
+  registry.agents = [agent("codex", "2.0.0")]
+  resetConversationRuntimeStore()
+  const answers: (() => void)[] = []
+  lifecycle.handleSend.mockImplementation(
+    () => new Promise<void>((resolve) => answers.push(resolve))
+  )
+  const sending = vi.fn()
+  render(
+    <CanvasConversationSurface
+      contextKey="ask"
+      conversationId={5}
+      agentType="codex"
+      draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
+      onCreatingChange={sending}
+    />
+  )
+  const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+  act(() => {
+    onSend(draft)
+    onSend(draft)
+  })
+  expect(answers).toHaveLength(2)
+  await act(async () => answers[0]())
+  expect(sending).toHaveBeenLastCalledWith(true)
+  await act(async () => answers[1]())
+  expect(sending).toHaveBeenLastCalledWith(false)
+})

@@ -189,9 +189,11 @@ interface CanvasConversationSurfaceProps {
   initialSend?: { draft: PromptDraft; modeId: string | null } | null
   onInitialSendConsumed?: () => void
   /**
-   * True while the first send is minting the conversation row. The draft card
+   * True while a send is on its way: the first one, from minting the
+   * conversation row, or a later one until the agent has it. The draft card
    * hides its discard button for that window — the row and the prompt are
-   * already in flight and cannot be recalled.
+   * already in flight and cannot be recalled — and the ask panel keeps the
+   * surface, whose connection would end with it.
    */
   onCreatingChange?: (creating: boolean) => void
   /** Keep a text selection from this card's transcript as a note on the board.
@@ -397,6 +399,15 @@ export function CanvasConversationSurface({
   }, [])
   const [sendSignal, setSendSignal] = useState(0)
   const creatingRef = useRef(false)
+  // Counted: a second send can overlap the first's answer.
+  const sendsRef = useRef(0)
+  const reportSend = useCallback(
+    (begins: boolean) => {
+      sendsRef.current += begins ? 1 : -1
+      onCreatingChange?.(sendsRef.current > 0)
+    },
+    [onCreatingChange]
+  )
   // Lock the source picker while the first send creates the conversation.
   // Tell the panel synchronously, before it consumes the queued message.
   const [creating, setCreating] = useState(false)
@@ -404,9 +415,9 @@ export function CanvasConversationSurface({
     (value: boolean) => {
       creatingRef.current = value
       setCreating(value)
-      onCreatingChange?.(value)
+      reportSend(value)
     },
-    [onCreatingChange]
+    [reportSend]
   )
   // Draft cards mint their chat scratch dir once, so the ACP cwd never moves
   // between the eager connect and the first send.
@@ -1010,16 +1021,23 @@ export function CanvasConversationSurface({
 
       const persistedId = dbConversationIdRef.current
       if (persistedId) {
-        lifecycleSend(draft, selectedModeIdArg, {
-          folderId: boundFolderId ?? undefined,
-          conversationId: persistedId,
-          clientMessageId: optimisticTurn.id,
-          continuesCutOff: opts?.continuesCutOff,
-          onAlreadyContinued,
-          onTurnInProgress,
-          onPromptDenied,
-          ...sendOutcome(persistedId),
-        })
+        reportSend(true)
+        void (async () => {
+          try {
+            await lifecycleSend(draft, selectedModeIdArg, {
+              folderId: boundFolderId ?? undefined,
+              conversationId: persistedId,
+              clientMessageId: optimisticTurn.id,
+              continuesCutOff: opts?.continuesCutOff,
+              onAlreadyContinued,
+              onTurnInProgress,
+              onPromptDenied,
+              ...sendOutcome(persistedId),
+            })
+          } finally {
+            reportSend(false)
+          }
+        })()
         return
       }
 
@@ -1147,6 +1165,7 @@ export function CanvasConversationSurface({
       refetchDetail,
       refreshConversations,
       removeOptimisticTurn,
+      reportSend,
       setDbConversationId,
       setExternalId,
       setSyncState,
