@@ -143,6 +143,8 @@ interface Worker {
   fetch: ReturnType<typeof vi.fn<Network>>
   skipWaiting: Mock
   claim: Mock
+  matchAll: Mock
+  openWindow: Mock
   handlers: Map<string, (event: unknown) => void>
 }
 
@@ -158,13 +160,15 @@ function loadWorker(
   const handlers = new Map<string, (event: unknown) => void>()
   const skipWaiting = vi.fn(async () => {})
   const claim = vi.fn(async () => {})
+  const matchAll = vi.fn(async (): Promise<unknown[]> => [])
+  const openWindow = vi.fn(async () => null)
   const self = {
     location: new URL(scriptUrl),
     addEventListener: (type: string, handler: (event: unknown) => void) => {
       handlers.set(type, handler)
     },
     skipWaiting,
-    clients: { claim },
+    clients: { claim, matchAll, openWindow },
     registration: {
       active: activeScriptUrl ? { scriptURL: activeScriptUrl } : null,
     },
@@ -173,7 +177,15 @@ function loadWorker(
   const storage = sharedStorage ?? new FakeCacheStorage(scriptUrl)
   const fetch = vi.fn<Network>(network)
   new Function("self", "caches", "fetch", SW_SOURCE)(self, storage, fetch)
-  const worker: Worker = { storage, fetch, skipWaiting, claim, handlers }
+  const worker: Worker = {
+    storage,
+    fetch,
+    skipWaiting,
+    claim,
+    matchAll,
+    openWindow,
+    handlers,
+  }
   return worker
 }
 
@@ -915,5 +927,73 @@ describe("cache-first assets", () => {
     expect(await bodyOf(response)).toBe("live")
     await settled()
     expect(worker.storage.paths(ASSETS)).toEqual([])
+  })
+})
+
+describe("notificationclick", () => {
+  async function click(worker: Worker, data: unknown = null) {
+    const { event, done } = extendableEvent()
+    const close = vi.fn()
+    worker.handlers.get("notificationclick")!({
+      ...event,
+      notification: { close, data },
+    })
+    await done()
+    return { close }
+  }
+
+  it("closes the notification and focuses the window used last", async () => {
+    const worker = loadWorker(offline)
+    const recent = { focus: vi.fn(async () => {}), postMessage: vi.fn() }
+    const other = { focus: vi.fn(async () => {}) }
+    worker.matchAll.mockResolvedValue([recent, other])
+
+    const { close } = await click(worker)
+
+    expect(close).toHaveBeenCalled()
+    // A page loaded before the worker took over is not controlled by it.
+    expect(worker.matchAll).toHaveBeenCalledWith({
+      type: "window",
+      includeUncontrolled: true,
+    })
+    expect(recent.focus).toHaveBeenCalledOnce()
+    expect(other.focus).not.toHaveBeenCalled()
+    expect(recent.postMessage).not.toHaveBeenCalled()
+    expect(worker.openWindow).not.toHaveBeenCalled()
+  })
+
+  it("gives the notification's message to the window, not a frame in it", async () => {
+    const worker = loadWorker(offline)
+    const preview = { frameType: "nested", focus: vi.fn(async () => {}) }
+    const app = {
+      frameType: "top-level",
+      focus: vi.fn(async () => {}),
+      postMessage: vi.fn(),
+    }
+    worker.matchAll.mockResolvedValue([preview, app])
+
+    await click(worker, { message: { type: "follow" }, url: "/?x=1" })
+
+    expect(preview.focus).not.toHaveBeenCalled()
+    expect(app.focus).toHaveBeenCalledOnce()
+    expect(app.postMessage).toHaveBeenCalledExactlyOnceWith({ type: "follow" })
+    expect(worker.openWindow).not.toHaveBeenCalled()
+  })
+
+  it("opens the notification's address when no window is left", async () => {
+    const worker = loadWorker(offline)
+
+    await click(worker, { message: { type: "follow" }, url: "/?x=1" })
+
+    expect(worker.openWindow).toHaveBeenCalledExactlyOnceWith("/?x=1")
+  })
+
+  it("opens the app when no window is left", async () => {
+    const worker = loadWorker(offline)
+
+    const { close } = await click(worker)
+
+    expect(close).toHaveBeenCalled()
+    expect(worker.openWindow).toHaveBeenCalledExactlyOnceWith("/")
   })
 })
