@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "عند الحفظ يُستبدل الملف كله بهذا النص، بما في ذلك ما كتبته الإعدادات الأخرى.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "اقتراح الرسالة التالية",
+    "promptSuggestionsHint": "بعد كل دور، يعرض في مربع الإدخال الفارغ ما قد تقوله بعد ذلك. يستهلك في كل مرة طلبًا إضافيًا واحدًا إلى النموذج.",
     "claude": {
       "mainModel": "النموذج الرئيسي",
       "reasoningModel": "نموذج الاستدلال (thinking)",

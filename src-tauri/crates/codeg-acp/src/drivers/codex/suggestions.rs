@@ -7,11 +7,19 @@
 //! has nothing of it afterwards. It goes out as the `session.patch`
 //! `prompt_suggestion` (the composer's gray text), unless the thread went on
 //! meanwhile. Best effort: a refusal, a failed request and an answer that is
-//! no single line only mean that none is offered.
+//! no single line only mean that none is offered. The user can turn it off
+//! ([`SUGGESTIONS_VAR`]).
 
 use std::time::Duration;
 
+use codeg_protocol::agent::ResolvedLaunch;
+
 use super::types::ThreadSampleParams;
+
+/// The user's switch: `false` in the environment of a launch, and Codex is
+/// never asked. A variable of codex-acp's, the adapter Codex ran through
+/// before, so what was set for that one still holds; Codex doesn't read it.
+pub const SUGGESTIONS_VAR: &str = "CODEX_ACP_PROMPT_SUGGESTIONS";
 
 /// How long the answer may take. Codex gives up on it after 30 s itself.
 pub const SAMPLE_WAIT: Duration = Duration::from_secs(45);
@@ -24,11 +32,25 @@ const INSTRUCTION: &str = "Write the message the user is most likely to send you
     language they write in, without quotes, a label or an explanation. Use no tools and don't go \
     on with the task. If nothing is likely to come next, answer NONE.";
 
+/// Whether the user leaves suggestions on for `launch` ([`SUGGESTIONS_VAR`]).
+pub fn turned_on(launch: &ResolvedLaunch) -> bool {
+    turned_on_with(launch, std::env::var(SUGGESTIONS_VAR).ok())
+}
+
+/// [`turned_on`], with what Codeg's own environment has for the variable.
+fn turned_on_with(launch: &ResolvedLaunch, inherited: Option<String>) -> bool {
+    let removed = launch.env_remove.iter().any(|name| name == SUGGESTIONS_VAR);
+    let inherited = inherited.filter(|_| !removed);
+    let value = launch.env_set.get(SUGGESTIONS_VAR).cloned().or(inherited);
+    !value.is_some_and(|value| value.trim().eq_ignore_ascii_case("false"))
+}
+
 /// Which turn to ask after, and which answers still count.
 #[derive(Debug, Default)]
 pub struct Suggestions {
     /// Somebody types into the session
-    /// ([`OpenSession::suggest_prompts`](crate::driver::OpenSession::suggest_prompts)).
+    /// ([`OpenSession::suggest_prompts`](crate::driver::OpenSession::suggest_prompts)),
+    /// and the user has them on ([`turned_on`]).
     pub wanted: bool,
     /// The turn that just ended, until Codex is asked.
     ended: Option<String>,
@@ -110,7 +132,42 @@ pub fn suggestion_of(answer: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use codeg_protocol::agent::{AgentInstanceId, CredentialBinding};
+    use codeg_protocol::models::agent::AgentType;
+
     use super::*;
+
+    #[test]
+    fn only_false_turns_them_off() {
+        let mut launch = ResolvedLaunch {
+            instance: AgentInstanceId::default_for(AgentType::Codex),
+            program: PathBuf::from("codex"),
+            args: Vec::new(),
+            env_set: BTreeMap::new(),
+            env_remove: Vec::new(),
+            home: BTreeMap::new(),
+            credential_binding: CredentialBinding::new("codex:suggestions"),
+            provider_binding: None,
+        };
+        let inherits = |value: &str| Some(value.to_owned());
+        assert!(turned_on_with(&launch, None));
+        assert!(!turned_on_with(&launch, inherits("false")));
+
+        // The agent's own settings go before what Codeg was started with.
+        for (value, on) in [("false", false), (" False ", false), ("true", true), ("", true)] {
+            launch.env_set.insert(SUGGESTIONS_VAR.to_owned(), value.to_owned());
+            assert_eq!(turned_on_with(&launch, None), on, "{value:?}");
+        }
+        launch.env_set.insert(SUGGESTIONS_VAR.to_owned(), "true".to_owned());
+        assert!(turned_on_with(&launch, inherits("false")));
+
+        launch.env_set.clear();
+        launch.env_remove.push(SUGGESTIONS_VAR.to_owned());
+        assert!(turned_on_with(&launch, inherits("false")));
+    }
 
     #[test]
     fn a_suggestion_is_one_line_the_user_would_type() {

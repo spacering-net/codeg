@@ -105,6 +105,42 @@ describe("the models of its own settings", () => {
   })
 })
 
+describe("the suggested next message", () => {
+  const suggestions = () =>
+    screen.getByRole("switch", { name: "Suggest the next message" })
+  const variable = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"
+
+  it("is turned off by Claude's variable", () => {
+    const page = open({ config_json: '{"theme":"dark"}' })
+    expect(suggestions()).toBeChecked()
+    fireEvent.click(suggestions())
+    const change = configWritten(page)
+    expect(change?.env).toEqual({ [variable]: "false" })
+    expect(JSON.parse(change?.params?.config_json ?? "")).toEqual({
+      env: { [variable]: "false" },
+    })
+  })
+
+  it("is turned on by taking out whatever turned it off", () => {
+    const page = open({
+      env: { [variable]: "false" },
+      config_json: JSON.stringify({
+        theme: "dark",
+        promptSuggestionEnabled: false,
+        env: { [variable]: "0", OTHER: "1" },
+      }),
+    })
+    expect(suggestions()).not.toBeChecked()
+    fireEvent.click(suggestions())
+    const change = configWritten(page)
+    expect(change?.env).toEqual({ [variable]: null })
+    expect(JSON.parse(change?.params?.config_json ?? "")).toEqual({
+      promptSuggestionEnabled: null,
+      env: { [variable]: null },
+    })
+  })
+})
+
 describe("how long the prompt cache lives", () => {
   const main = () =>
     screen.getByRole("switch", { name: "1-hour cache for the main agent" })

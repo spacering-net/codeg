@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "Beim Speichern ersetzt dieser Text die ganze Datei, auch was die anderen Einstellungen hineingeschrieben haben.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "Nächste Nachricht vorschlagen",
+    "promptSuggestionsHint": "Zeigt nach jeder Runde im leeren Eingabefeld, was du als Nächstes sagen könntest. Kostet jedes Mal eine zusätzliche Modellanfrage.",
     "claude": {
       "mainModel": "Hauptmodell",
       "reasoningModel": "Reasoning-Modell (thinking)",

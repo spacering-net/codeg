@@ -33,6 +33,7 @@ use super::limits::OPENAI;
 use super::options;
 use super::pool::{CodexPool, PoolConfig};
 use super::session::{mcp_name, split_launch};
+use super::suggestions::SUGGESTIONS_VAR;
 use super::testing::{FakeCodex, ScriptedSpawner};
 use super::transport::TransportConfig;
 use super::turn::IDLE_GRACE;
@@ -5992,6 +5993,26 @@ async fn no_next_prompt_is_asked_for_where_nobody_types_or_a_turn_went_wrong() {
     // One Codex began by itself.
     fake_turn(&rig.fake, "own");
     until(&rig.host, "its own turn's end", |log| ends(log).len() == 2).await;
+    quiet().await;
+    assert_eq!(count(&rig.fake, SAMPLE), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_next_prompt_is_asked_for_once_the_user_turned_that_off() {
+    let launch = ResolvedLaunch {
+        env_set: BTreeMap::from([(SUGGESTIONS_VAR.to_owned(), "false".to_owned())]),
+        ..launch()
+    };
+    let script = Arc::new(predicts("Commit this"));
+    let rig = rig_with(TransportConfig::default(), launch, script).await;
+    let open = OpenSession {
+        suggest_prompts: true,
+        ..open_session()
+    };
+    let rig = opened_with(rig, open).await;
+    let native = running(&rig).await;
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| ends(log).len() == 1).await;
     quiet().await;
     assert_eq!(count(&rig.fake, SAMPLE), 0);
 }

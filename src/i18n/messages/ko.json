@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "저장하면 다른 설정이 쓴 내용까지 포함해 파일 전체가 이 내용으로 바뀝니다.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "다음 메시지 제안",
+    "promptSuggestionsHint": "턴이 끝날 때마다 다음에 보낼 만한 메시지를 빈 입력창에 표시합니다. 매번 모델 요청이 한 번 더 듭니다.",
     "claude": {
       "mainModel": "메인 모델",
       "reasoningModel": "추론 모델 (thinking)",

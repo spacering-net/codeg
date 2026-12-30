@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "L’enregistrement remplace tout le fichier par ce texte, y compris ce que les autres réglages y ont écrit.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "Suggérer le prochain message",
+    "promptSuggestionsHint": "Après chaque tour, affiche dans le champ de saisie vide ce que vous pourriez dire ensuite. Consomme à chaque fois une requête de plus au modèle.",
     "claude": {
       "mainModel": "Modèle principal",
       "reasoningModel": "Modèle de raisonnement (thinking)",

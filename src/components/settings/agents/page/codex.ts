@@ -1,7 +1,7 @@
 // Codex helpers: config.toml and auth.json reading and patching.
 
 import { parse as parseTomlDocument } from "smol-toml"
-import type { CodexModelConfig } from "@/lib/types"
+import type { AcpAgentInfo, CodexModelConfig } from "@/lib/types"
 
 import { parseConfigJsonText } from "./config-json"
 import {
@@ -18,6 +18,7 @@ import {
   findTomlKeyInRange,
   upsertTomlSectionBooleanKey,
 } from "./toml-text"
+import type { EnvPatch } from "./use-agents"
 
 interface CodexTomlImportantValues {
   model: string
@@ -665,4 +666,19 @@ export function parseCodexTokens(text: string): number | null | undefined {
   if (!/^\d+$/.test(digits)) return undefined
   const tokens = Number(digits)
   return tokens > 0 && Number.isSafeInteger(tokens) ? tokens : undefined
+}
+
+/** Codeg's own switch for asking Codex, after a turn, what the user may say
+ *  next (`SUGGESTIONS_VAR` in the driver): off only by a literal `false`. */
+const PROMPT_SUGGESTIONS = "CODEX_ACP_PROMPT_SUGGESTIONS"
+const OFF = "false"
+
+export function codexPromptSuggestions({
+  env,
+}: Pick<AcpAgentInfo, "env">): boolean {
+  return env[PROMPT_SUGGESTIONS]?.trim().toLowerCase() !== OFF
+}
+
+export function codexPromptSuggestionsChange(on: boolean): EnvPatch {
+  return { [PROMPT_SUGGESTIONS]: on ? null : OFF }
 }

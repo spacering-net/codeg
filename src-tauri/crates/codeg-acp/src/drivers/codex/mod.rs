@@ -71,7 +71,7 @@
 //! nothing about any other turn.
 //!
 //! **Next prompt** ([`suggestions`]). Once the user's turn has ended well,
-//! Codex is asked what they are likely to say next.
+//! Codex is asked what they are likely to say next, unless they turned that off.
 //!
 //! **Fork.** On success the root thread is the fork, opened with what the
 //! parent ran with; items, turns and requests start over, as on a resume.
@@ -2816,7 +2816,8 @@ impl Inner {
     ) -> (Vec<InitialOptionResult>, ConfigOverrides, ThreadDefaults) {
         let mut guard = self.state();
         let state = &mut *guard;
-        state.suggestions.wanted = open.suggest_prompts;
+        state.suggestions.wanted =
+            open.suggest_prompts && suggestions::turned_on(&self.split.launch);
         state.ended.wanted = open.one_shot.is_none();
         state.items = Items::new(open.segment.clone());
         state.items.set_cwd(open.cwd.to_string_lossy());

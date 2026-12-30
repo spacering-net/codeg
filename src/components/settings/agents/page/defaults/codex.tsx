@@ -29,6 +29,8 @@ import {
   CODEX_LARGE_CONTEXT_WINDOW,
   codexContextLimitsOf,
   codexListIsManaged,
+  codexPromptSuggestions,
+  codexPromptSuggestionsChange,
   codexRouteOf,
   extractCodexImportantValues,
   parseCodexTokens,
@@ -62,7 +64,7 @@ import { OwnModels } from "./own-models"
 
 export function CodexDefaults() {
   const t = useTranslations("AcpAgentSettings")
-  const { agent, save } = useAgentPage()
+  const { agent, save, writeEnv } = useAgentPage()
   const { toml, writeToml } = useCodexToml()
   const { provider, byKey } = codexRouteOf(toml, agent.codex_auth_json ?? "")
 
@@ -70,8 +72,18 @@ export function CodexDefaults() {
     <>
       <CodexSandboxFields />
       <CodexContextFields />
-      {provider !== null && byKey ? (
-        <SettingCard>
+      <SettingCard>
+        <SwitchSetting
+          title={t("promptSuggestions")}
+          description={t("promptSuggestionsHint")}
+          checked={codexPromptSuggestions(agent)}
+          onChange={(on) =>
+            void save(
+              writeEnv(agent.agent_type, codexPromptSuggestionsChange(on))
+            )
+          }
+        />
+        {provider !== null && byKey ? (
           <SwitchSetting
             title={t("codex.enableWebsocket")}
             description={t("codex.enableWebsocketHint")}
@@ -91,8 +103,8 @@ export function CodexDefaults() {
               )
             }
           />
-        </SettingCard>
-      ) : null}
+        ) : null}
+      </SettingCard>
       {/* A ChatGPT sign-in runs on Codex's own list. */}
       {byKey ? <CodexOwnModels /> : null}
     </>

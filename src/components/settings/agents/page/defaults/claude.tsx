@@ -16,6 +16,7 @@ import {
   claudeModelsChange,
   claudeSettings,
   promptCacheChange,
+  promptSuggestionsChange,
   thinkingSummariesChange,
   type ClaudeFlag,
   type PromptCacheKey,
@@ -52,6 +53,15 @@ export function ClaudeDefaults() {
           checked={settings.thinkingSummaries}
           onChange={(on) =>
             void save(writeEnv(agent.agent_type, thinkingSummariesChange(on)))
+          }
+        />
+        <SwitchSetting
+          title={t("promptSuggestions")}
+          description={t("promptSuggestionsHint")}
+          checked={settings.promptSuggestions}
+          disabled={locked}
+          onChange={(on) =>
+            void save(change(() => promptSuggestionsChange(on)))
           }
         />
         <SwitchSetting

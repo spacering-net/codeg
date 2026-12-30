@@ -1288,9 +1288,9 @@ def sources(r):
         all_removed,
     ]
     scenes = {
-        "claude_code": [*common[:-1], out_of_credit, all_removed],
+        "claude_code": [suggestions_off, *common[:-1], out_of_credit, all_removed],
         # Claude Code tries a refused key again for minutes by itself.
-        "codex": [refused_key, own_settings, *common],
+        "codex": [suggestions_off, refused_key, own_settings, *common],
         "pi": [pi_provider, pi_built_in, pi_fork, one_shot],
         # What the own settings of these two name is a part of `accounts`.
         "open_code": [refused_key, one_shot, *[x for x in common if x is not terminal_settings]],
@@ -1311,6 +1311,32 @@ def sources(r):
             r.must("source_update", {"id": one, "patch": {"autoUse": True}})
         r.must("sources_reorder", {"kind": r.agent, "ids": [r.source, r.second, r.third]})
     play(r, scenes[r.agent])
+
+
+def suggestions_off(r):
+    """The switch in the agent's settings holds on a source, too: no request for
+    the user's next message."""
+    name = {"claude_code": "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "codex": "CODEX_ACP_PROMPT_SUGGESTIONS"}[r.agent]
+    agent = next(a for a in r.must("acp_list_agents", {}) if a["agent_type"] == r.agent)
+
+    def store(env):
+        r.must("acp_update_agent_env", {"agentType": r.agent, "enabled": agent["enabled"], "env": env})
+
+    try:
+        for on in (True, False):
+            store({**agent["env"], **({} if on else {name: "false"})})
+            mark = len(r.llm_log())
+            conv = r.new()
+            c, _ = r.connect(conv)
+            # Claude Code predicts nothing after the first reply.
+            r.turn(c, conv, "SAY one", "a conversation with suggestions " + ("on" if on else "off"))
+            r.turn(c, conv, "SAY two", "goes on")
+            asked = lambda: any(x.get("kind") == "NEXT" for x in r.llm_log()[mark:])
+            got = bool(until(asked, 30 if on else 4 * PACE))
+            r.check(got == on, "is asked about the next message" if on else "is not", got)
+            r.must("acp_disconnect", {"connectionId": c})
+    finally:
+        store(agent["env"])
 
 
 def picked(r):

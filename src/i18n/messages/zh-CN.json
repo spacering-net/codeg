@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "保存后，整个文件会换成这里的内容，其他设置写进去的也一样。",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "建议下一条消息",
+    "promptSuggestionsHint": "每轮结束后，在空的输入框里显示你可能要说的下一句话。每次多用一次模型请求。",
     "claude": {
       "mainModel": "主模型",
       "reasoningModel": "推理模型（thinking）",

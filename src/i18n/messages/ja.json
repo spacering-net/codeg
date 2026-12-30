@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "保存すると、ほかの設定が書き込んだ内容も含めて、ファイル全体がこの内容に置き換わります。",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "次のメッセージを提案",
+    "promptSuggestionsHint": "ターンが終わるたびに、次に送りそうなメッセージを空の入力欄に表示します。毎回モデルへのリクエストが 1 回増えます。",
     "claude": {
       "mainModel": "メインモデル",
       "reasoningModel": "推論モデル（thinking）",

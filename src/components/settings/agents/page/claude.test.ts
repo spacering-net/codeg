@@ -72,6 +72,20 @@ describe("claudeSettings", () => {
     }
   })
 
+  it("has suggestions on until one of Claude's two switches is off", () => {
+    const on = (config: object, env = {}) =>
+      claudeSettings(stored(config, env)).promptSuggestions
+    const variable = (value: string) => ({
+      CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: value,
+    })
+    expect(on({})).toBe(true)
+    expect(on({ promptSuggestionEnabled: false })).toBe(false)
+    expect(on({}, variable("0"))).toBe(false)
+    // The variable goes before the key, the file's before Codeg's.
+    expect(on({ promptSuggestionEnabled: false }, variable("true"))).toBe(true)
+    expect(on({ env: variable("False") }, variable("true"))).toBe(false)
+  })
+
   it("says why settings.json can't be read", () => {
     expect(claudeSettings(stored("{ not json")).error).not.toBeNull()
   })

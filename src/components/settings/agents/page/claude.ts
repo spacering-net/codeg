@@ -10,6 +10,7 @@ import {
   type JsonObject,
 } from "./config-json"
 import type { EnvPatch } from "./use-agents"
+import type { SettingsFileChange } from "./use-settings-file"
 
 /**
  * How Claude Code shows its thinking. By default a thinking block carries only
@@ -58,8 +59,16 @@ export type PromptCacheKey =
   | typeof PROMPT_CACHE_KEY
   | typeof SUBAGENT_PROMPT_CACHE_KEY
 
+// After each turn Claude Code asks the model what the user may say next; Codeg
+// offers it in the composer. The variable wins over the key of settings.json,
+// which Claude's own /config writes (2.1.358).
+const PROMPT_SUGGESTIONS = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"
+const PROMPT_SUGGESTIONS_KEY = "promptSuggestionEnabled"
+const FALSY = ["0", "false", "no", "off"]
+
 export interface ClaudeSettings {
   thinkingSummaries: boolean
+  promptSuggestions: boolean
   attributionHeader: boolean
   noNonessentialTraffic: boolean
   gatewayDiscovery: boolean
@@ -86,6 +95,9 @@ export function claudeSettings(agent: Stored): ClaudeSettings {
   return {
     // Read by Codeg's side of Claude, not by settings.json.
     thinkingSummaries: agent.env[THINKING_DISPLAY] === THINKING_SUMMARIZED,
+    promptSuggestions: env[PROMPT_SUGGESTIONS]?.trim()
+      ? !FALSY.includes(env[PROMPT_SUGGESTIONS].trim().toLowerCase())
+      : config[PROMPT_SUGGESTIONS_KEY] !== false,
     attributionHeader: flag(ATTRIBUTION_HEADER),
     noNonessentialTraffic: flag(NO_NONESSENTIAL_TRAFFIC),
     gatewayDiscovery: Boolean(env[GATEWAY_DISCOVERY]?.trim()),
@@ -147,6 +159,17 @@ export function claudeModelsChange(
 /** This one is for Codeg's side of Claude: settings.json has no part in it. */
 export function thinkingSummariesChange(on: boolean): EnvPatch {
   return { [THINKING_DISPLAY]: on ? THINKING_SUMMARIZED : null }
+}
+
+/** Off by the variable: it holds for the logins with a folder of their own
+ *  too. On is Claude's default, so whatever turned it off goes. */
+export function promptSuggestionsChange(on: boolean): SettingsFileChange {
+  return on
+    ? {
+        env: { [PROMPT_SUGGESTIONS]: null },
+        config: { [PROMPT_SUGGESTIONS_KEY]: null },
+      }
+    : { env: { [PROMPT_SUGGESTIONS]: "false" } }
 }
 
 export function promptCacheChange(

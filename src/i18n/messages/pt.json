@@ -1386,6 +1386,8 @@
       "rawEditorWarning": "Ao salvar, o arquivo inteiro é substituído por este texto, inclusive o que as outras configurações gravaram.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
+    "promptSuggestions": "Sugerir a próxima mensagem",
+    "promptSuggestionsHint": "Após cada turno, mostra na caixa de entrada vazia o que você pode dizer em seguida. Consome uma requisição a mais ao modelo a cada vez.",
     "claude": {
       "mainModel": "Modelo principal",
       "reasoningModel": "Modelo de raciocínio (thinking)",

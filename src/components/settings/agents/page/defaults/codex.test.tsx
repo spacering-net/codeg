@@ -288,6 +288,33 @@ describe("the context", () => {
   })
 })
 
+describe("the suggested next message", () => {
+  const suggestions = () =>
+    screen.getByRole("switch", { name: "Suggest the next message" })
+  const variable = "CODEX_ACP_PROMPT_SUGGESTIONS"
+
+  it("is on until it is turned off, whatever Codex signs in with", () => {
+    const page = open({
+      codex_auth_json: CHATGPT,
+      codex_config_toml: 'model = "gpt-5.5"\n',
+    })
+    expect(suggestions()).toBeChecked()
+    fireEvent.click(suggestions())
+    expect(page.writeEnv).toHaveBeenCalledWith("codex", {
+      [variable]: "false",
+    })
+    expect(page.writeConfig).not.toHaveBeenCalled()
+  })
+
+  // It was a variable of the adapter Codex ran through before.
+  it("shows a variable set by hand, and takes it out", () => {
+    const page = open({ env: { [variable]: "False" } })
+    expect(suggestions()).not.toBeChecked()
+    fireEvent.click(suggestions())
+    expect(page.writeEnv).toHaveBeenCalledWith("codex", { [variable]: null })
+  })
+})
+
 describe("the WebSocket switch", () => {
   const websocket = () => screen.queryByRole("switch", { name: /WebSocket/ })
 
