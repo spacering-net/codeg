@@ -122,13 +122,37 @@ export async function deliverSystemNotification(
   try {
     new ctor(title, { body })
   } catch (error) {
-    // Chrome on Android has the constructor but throws from it: there a
-    // notification can only come from a service worker. `getRegistration()`,
-    // not `ready`, which never settles on a page without one.
-    const registration = await navigator.serviceWorker?.getRegistration()
-    if (!registration?.active) throw error
-    await registration.showNotification(title, { body })
+    await postThroughServiceWorker(title, { body }, error)
   }
+}
+
+/**
+ * Post a browser notification whose constructor threw. Chrome on Android has
+ * the constructor but throws from it: there a notification can only come from
+ * a service worker. Without an active one, throws `constructorError`.
+ *
+ * The page gets no click event for it. The worker (`public/sw.js`) takes the
+ * click, and does what `options.data` says.
+ */
+export async function postThroughServiceWorker(
+  title: string,
+  options: NotificationOptions & { data?: NotificationClickData },
+  constructorError: unknown
+): Promise<void> {
+  // `getRegistration()`, not `ready`, which never settles on a page without
+  // a worker.
+  const registration = await navigator.serviceWorker?.getRegistration()
+  if (!registration?.active) throw constructorError
+  await registration.showNotification(title, options)
+}
+
+/** What a click on a notification posted through the worker does, beyond
+ *  bringing the app up. Read by `public/sw.js`. */
+export interface NotificationClickData {
+  /** Posted to the window the click focuses. */
+  message: unknown
+  /** Opened when no window is left; an address of this app. */
+  url: string
 }
 
 /**

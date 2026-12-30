@@ -139,16 +139,26 @@ self.addEventListener("fetch", (event) => {
 // itself, clicking it does nothing unless the worker does it.
 self.addEventListener("notificationclick", (event) => {
   event.notification.close()
-  event.waitUntil(focusApp())
+  event.waitUntil(openApp(event.notification.data))
 })
 
-async function focusApp() {
-  // The most recently focused window comes first.
-  const [client] = await self.clients.matchAll({
+// `data` is null, or what the page wants done with the click
+// (NotificationClickData): `message` for the window that is focused, `url`
+// for a new one.
+async function openApp(data) {
+  const windows = await self.clients.matchAll({
     type: "window",
     includeUncontrolled: true,
   })
-  await (client ? client.focus() : self.clients.openWindow("/"))
+  // The most recently focused window comes first. A frame inside one (a file
+  // preview) is not the app.
+  const client = windows.find(({ frameType }) => frameType !== "nested")
+  if (!client) {
+    await self.clients.openWindow(data?.url ?? "/")
+    return
+  }
+  await client.focus()
+  if (data?.message) client.postMessage(data.message)
 }
 
 async function seedRelease() {

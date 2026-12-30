@@ -931,12 +931,12 @@ describe("cache-first assets", () => {
 })
 
 describe("notificationclick", () => {
-  async function click(worker: Worker) {
+  async function click(worker: Worker, data: unknown = null) {
     const { event, done } = extendableEvent()
     const close = vi.fn()
     worker.handlers.get("notificationclick")!({
       ...event,
-      notification: { close },
+      notification: { close, data },
     })
     await done()
     return { close }
@@ -944,7 +944,7 @@ describe("notificationclick", () => {
 
   it("closes the notification and focuses the window used last", async () => {
     const worker = loadWorker(offline)
-    const recent = { focus: vi.fn(async () => {}) }
+    const recent = { focus: vi.fn(async () => {}), postMessage: vi.fn() }
     const other = { focus: vi.fn(async () => {}) }
     worker.matchAll.mockResolvedValue([recent, other])
 
@@ -958,7 +958,34 @@ describe("notificationclick", () => {
     })
     expect(recent.focus).toHaveBeenCalledOnce()
     expect(other.focus).not.toHaveBeenCalled()
+    expect(recent.postMessage).not.toHaveBeenCalled()
     expect(worker.openWindow).not.toHaveBeenCalled()
+  })
+
+  it("gives the notification's message to the window, not a frame in it", async () => {
+    const worker = loadWorker(offline)
+    const preview = { frameType: "nested", focus: vi.fn(async () => {}) }
+    const app = {
+      frameType: "top-level",
+      focus: vi.fn(async () => {}),
+      postMessage: vi.fn(),
+    }
+    worker.matchAll.mockResolvedValue([preview, app])
+
+    await click(worker, { message: { type: "follow" }, url: "/?x=1" })
+
+    expect(preview.focus).not.toHaveBeenCalled()
+    expect(app.focus).toHaveBeenCalledOnce()
+    expect(app.postMessage).toHaveBeenCalledExactlyOnceWith({ type: "follow" })
+    expect(worker.openWindow).not.toHaveBeenCalled()
+  })
+
+  it("opens the notification's address when no window is left", async () => {
+    const worker = loadWorker(offline)
+
+    await click(worker, { message: { type: "follow" }, url: "/?x=1" })
+
+    expect(worker.openWindow).toHaveBeenCalledExactlyOnceWith("/?x=1")
   })
 
   it("opens the app when no window is left", async () => {
