@@ -1966,11 +1966,6 @@ impl Inner {
         else {
             return;
         };
-        // Its call id asked something else before: that form is over.
-        if state.requests.remove(&request.request_id).is_some() {
-            let id = request.request_id.clone();
-            state.out.push(Out::Withdraw(id, CancelCause::AgentWithdrew));
-        }
         state.requests.insert(
             request.request_id.clone(),
             OpenRequest {
