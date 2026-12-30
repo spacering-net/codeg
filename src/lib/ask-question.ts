@@ -226,6 +226,52 @@ function parseAnswers(raw: unknown): AskQuestionAnswer[] {
   return out
 }
 
+const ANSWERED_REPORT_PREFIX = "The user answered your question(s):"
+/** What the companion's report ends with (older ones end without it). */
+const REPORT_TAIL = "\nProceed with your task using these answers now."
+
+/**
+ * The companion's human-readable report, read by the asked questions' own
+ * text: `N. [header] question`, then `   → picks` on the next line, numbered
+ * over the answered questions alone. A question or a typed answer may run over
+ * several lines, any of which can look like one of those two, so each entry is
+ * found whole and its picks run up to the next one. Returns `null` when no
+ * asked question is found, so the line-based reading can try.
+ */
+function parseAnchoredReport(
+  body: string,
+  questions: readonly AskQuestion[]
+): AskQuestionAnswer[] | null {
+  const from = body.indexOf(ANSWERED_REPORT_PREFIX)
+  if (from < 0) return null
+  const found: { question: AskQuestion; start: number; valueStart: number }[] =
+    []
+  let cursor = from
+  for (const question of questions) {
+    // The companion trims both.
+    const asked = `[${question.header.trim()}] ${question.question.trim()}`
+    const entry = `\n${found.length + 1}. ${asked}\n   → `
+    const start = body.indexOf(entry, cursor)
+    if (start < 0) continue
+    cursor = start + entry.length
+    found.push({ question, start, valueStart: cursor })
+  }
+  if (found.length === 0) return null
+  const tail = body.lastIndexOf(REPORT_TAIL)
+  const end = tail >= cursor ? tail : body.length
+  return found.map(({ question, valueStart }, i) => {
+    const value = body.slice(valueStart, found[i + 1]?.start ?? end).trim()
+    return {
+      header: question.header,
+      question: question.question,
+      selected:
+        value && value !== NO_SELECTION
+          ? splitJoinedPicks(value, question)
+          : [],
+    }
+  })
+}
+
 /** codex's prefix for the free-form part of a `request_user_input` answer. */
 const CODEX_NOTE_PREFIX = "user_note: "
 /** The option codex adds to an `isOther` question for "my own answer". */
@@ -591,8 +637,9 @@ function parseOutcomeJson(output: string): AskQuestionOutcome | null {
  * whenever they're known: they are what reads it reliably.
  *
  * Returns `null` when there is no output yet (the call is still in flight). In
- * the fallback, selections are split on ", " (lossy for a label containing a
- * comma — the structured envelope keeps such a label intact as one array entry).
+ * the text fallback the asked `questions` count too: without them it goes line
+ * by line and splits on ", ", which loses a question of several lines and a
+ * label containing a comma.
  */
 export function parseAskQuestionOutcome(
   output: string | null | undefined,
@@ -620,7 +667,7 @@ export function parseAskQuestionOutcome(
   // the whole result. Anywhere else that one is just text, e.g. a typed answer.
   // The companion's own two are matched anywhere, since a CLI may wrap its
   // text, but not in its report of answers: that quotes the questions.
-  const isAnswered = body.includes("The user answered your question(s):")
+  const isAnswered = body.includes(ANSWERED_REPORT_PREFIX)
   if (
     !isAnswered &&
     (/\bNo answer was chosen for the question\(s\)\./.test(body) ||
@@ -629,6 +676,9 @@ export function parseAskQuestionOutcome(
   ) {
     return { declined: true, answers: [] }
   }
+
+  const anchored = questions && parseAnchoredReport(body, questions)
+  if (anchored) return { declined: false, answers: anchored }
 
   const answers: AskQuestionAnswer[] = []
   let current: AskQuestionAnswer | null = null

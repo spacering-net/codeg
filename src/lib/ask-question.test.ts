@@ -1059,6 +1059,52 @@ describe("parseAskQuestionOutcome", () => {
     })
   })
 
+  it("finds the answer to a question of several lines in the text report", () => {
+    const question =
+      "Tools are refused.\n\n1. [x] I checked\n   → refused\n\nChange it now?"
+    const asked = parseAskQuestionInput(
+      JSON.stringify({
+        questions: [
+          {
+            question,
+            header: "Way",
+            multiSelect: false,
+            options: [{ label: "Yes, ask" }, { label: "No, keep it" }],
+          },
+          { question: "Skipped?", header: "S", options: [{ label: "A" }] },
+          {
+            question: "Which?",
+            header: "Pick",
+            multiSelect: true,
+            options: [{ label: "A, B" }, { label: "C" }],
+          },
+          { question: "Notes?", header: "Notes", options: [{ label: "None" }] },
+        ],
+      })
+    )
+    const output =
+      "The user answered your question(s):\n" +
+      `1. [Way] ${question}\n   → No, keep it\n` +
+      "2. [Pick] Which?\n   → A, B, C\n" +
+      "3. [Notes] Notes?\n   → first line\nsecond line\n"
+    const outcome = {
+      declined: false,
+      answers: [
+        { header: "Way", question, selected: ["No, keep it"] },
+        { header: "Pick", question: "Which?", selected: ["A, B", "C"] },
+        {
+          header: "Notes",
+          question: "Notes?",
+          selected: ["first line\nsecond line"],
+        },
+      ],
+    }
+    expect(parseAskQuestionOutcome(output, asked)).toEqual(outcome)
+    expect(
+      parseAskQuestionOutcome(`${output}${PROCEED_INSTRUCTION}\n`, asked)
+    ).toEqual(outcome)
+  })
+
   it("does not read the trailing proceed instruction as another answer", () => {
     const output =
       "The user answered your question(s):\n" +
