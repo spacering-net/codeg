@@ -3461,7 +3461,9 @@
           "turnFailedMaxTurnRequests": "{agent} alcanzó el número máximo de solicitudes permitidas para este turno.",
           "turnFailedUnknown": "{agent} finalizó el turno con un motivo de parada no reconocido.",
           "turnFailedAuthRequired": "{agent} necesita que inicies sesión de nuevo antes de ejecutar este turno. Inicia sesión desde Ajustes y vuelve a enviar el mensaje.",
+          "turnFailedAuthRequiredCustom": "{agent} necesita que inicies sesión de nuevo antes de ejecutar este turno. Codeg no puede hacerlo por ti. En el ordenador donde se ejecuta Codeg, inicia sesión con el comando propio de {agent} o, si admite una clave de API, añádela en Ajustes → Agentes → {agent} → Avanzado → Variables de entorno. Después, vuelve a enviar el mensaje.",
           "agentAuthRequired": "{agent} no ha podido iniciar una sesión: no tiene ninguna credencial utilizable. Vuelve a iniciar sesión en Ajustes → Agentes → {agent} y reabre esta conversación.",
+          "agentAuthRequiredCustom": "{agent} no ha podido iniciar una sesión: no tiene ninguna credencial utilizable. Codeg no puede iniciar sesión por ti. En el ordenador donde se ejecuta Codeg, inicia sesión con el comando propio de {agent} o, si admite una clave de API, añádela en Ajustes → Agentes → {agent} → Avanzado → Variables de entorno. Después, reabre esta conversación.",
           "agentRuntimeOutdated": "{agent} es demasiado antiguo para esta versión de Codeg. Actualízalo y vuelve a abrir esta conversación.",
           "workspaceTrustDeclined": "{agent} no se inició: elegiste no confiar en esta carpeta ({path}).",
           "cursorWorkspaceTrustRequired": "{agent} no abrirá esta carpeta hasta que confíes en ella: {path}",
@@ -15271,6 +15273,10 @@
       "notYet": "Codeg aún no detecta una sesión iniciada. Completa los pasos en la terminal y vuelve a intentarlo.",
       "cantTell": "Codeg no puede comprobar la sesión de este agente. Si completaste los pasos, puedes cerrar esta ventana.",
       "checkFailed": "No se pudo comprobar la sesión: {error}"
+    },
+    "ownCommand": {
+      "title": "Inicia sesión con el comando propio de {agent}",
+      "body": "Codeg no puede iniciar sesión en {agent} por ti. Hazlo en una terminal del ordenador donde se ejecuta Codeg. Si {agent} admite una clave de API, también puedes añadirla en Ajustes → Agentes → {agent} → Avanzado → Variables de entorno."
     },
     "unknown": {
       "title": "Este inicio de sesión no se puede mostrar aquí",

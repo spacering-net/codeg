@@ -3461,7 +3461,9 @@
           "turnFailedMaxTurnRequests": "{agent} hat die maximale Anzahl zulässiger Anfragen für diese Runde erreicht.",
           "turnFailedUnknown": "{agent} hat die Runde mit einem unbekannten Stoppgrund beendet.",
           "turnFailedAuthRequired": "{agent} benötigt eine erneute Anmeldung, bevor diese Runde ausgeführt werden kann. Melde dich in den Einstellungen an und sende die Nachricht erneut.",
+          "turnFailedAuthRequiredCustom": "{agent} benötigt eine erneute Anmeldung, bevor diese Runde ausgeführt werden kann. Codeg kann das nicht für dich übernehmen. Melde dich auf dem Computer, auf dem Codeg läuft, mit dem eigenen Befehl von {agent} an oder trage, falls unterstützt, einen API-Schlüssel unter Einstellungen → Agenten → {agent} → Erweitert → Umgebungsvariablen ein. Sende danach die Nachricht erneut.",
           "agentAuthRequired": "{agent} konnte keine Sitzung starten: Es sind keine verwendbaren Anmeldedaten vorhanden. Melde dich unter Einstellungen → Agenten → {agent} erneut an und öffne diese Unterhaltung neu.",
+          "agentAuthRequiredCustom": "{agent} konnte keine Sitzung starten: Es sind keine verwendbaren Anmeldedaten vorhanden. Codeg kann die Anmeldung nicht für dich übernehmen. Melde dich auf dem Computer, auf dem Codeg läuft, mit dem eigenen Befehl von {agent} an oder trage, falls unterstützt, einen API-Schlüssel unter Einstellungen → Agenten → {agent} → Erweitert → Umgebungsvariablen ein. Öffne danach diese Unterhaltung neu.",
           "agentRuntimeOutdated": "{agent} ist für diese Version von Codeg zu alt. Aktualisiere es und öffne diese Unterhaltung dann erneut.",
           "workspaceTrustDeclined": "{agent} wurde nicht gestartet: Du hast diesem Ordner nicht vertraut ({path}).",
           "cursorWorkspaceTrustRequired": "{agent} öffnet diesen Ordner erst, wenn du ihm vertraust: {path}",
@@ -15271,6 +15273,10 @@
       "notYet": "Codeg erkennt noch keine Anmeldung. Schließe die Schritte im Terminal ab und versuche es dann erneut.",
       "cantTell": "Codeg kann die Anmeldung dieses Agenten nicht prüfen. Wenn du die Schritte abgeschlossen hast, kannst du dieses Fenster schließen.",
       "checkFailed": "Die Anmeldung konnte nicht geprüft werden: {error}"
+    },
+    "ownCommand": {
+      "title": "Mit dem eigenen Befehl von {agent} anmelden",
+      "body": "Codeg kann die Anmeldung bei {agent} nicht für dich übernehmen. Melde dich in einem Terminal auf dem Computer an, auf dem Codeg läuft. Falls {agent} einen API-Schlüssel unterstützt, kannst du ihn auch unter Einstellungen → Agenten → {agent} → Erweitert → Umgebungsvariablen eintragen."
     },
     "unknown": {
       "title": "Diese Anmeldung kann hier nicht angezeigt werden",

@@ -100,7 +100,7 @@ import {
   type PromptSendRequest,
 } from "@/lib/extensions/acp-compat"
 import type { SnapshotPatch } from "@/lib/snapshot-denormalize"
-import { getAgentLabel } from "@/lib/custom-agents"
+import { getAgentLabel, isCustomAgentType } from "@/lib/custom-agents"
 import {
   localizeConfigOptionLabel,
   localizeConfigValueLabel,
@@ -1386,6 +1386,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     return null
   }, [])
 
+  /** The button to the agent's settings, on a failure that asks for a sign-in:
+   *  a custom agent has none there, only its variables. */
+  const signInLabel = useCallback(
+    (agentType: AgentType) =>
+      isCustomAgentType(agentType)
+        ? t("actions.openAgentsSettings")
+        : tFailure("action.login"),
+    [t, tFailure]
+  )
+
   /**
    * A failure record's recovery buttons, for its notification. "Sign in" opens
    * the agent's settings page and works from anywhere, the alert list
@@ -1404,7 +1414,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       for (const action of knownSessionFailureActions(record)) {
         if (action === "login") {
           actions.push({
-            label: tFailure("action.login"),
+            label: signInLabel(agentType),
             onClick: () => {
               openSettingsWindow("agents", { agentType }).catch((err) => {
                 console.error("[AcpConnections] open agent settings:", err)
@@ -1423,7 +1433,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
       return actions
     },
-    [sessionFailureHandlerFor, tFailure]
+    [sessionFailureHandlerFor, signInLabel, tFailure]
   )
 
   /**
@@ -1716,8 +1726,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     (
       code: string | null | undefined,
       message: string,
-      agentLabel: string
+      agentLabel: string,
+      agentType: AgentType | null
     ): string => {
+      // Codeg has no sign-in to run for one: its texts send nobody to the
+      // settings for it.
+      const custom = agentType !== null && isCustomAgentType(agentType)
       switch (code) {
         case "initialize_timeout":
           return t("backendErrors.initializeTimeout", {
@@ -1738,9 +1752,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // it is still `message` — so an agent whose text turns out to
         // be worth showing can be surfaced here without a backend change.
         case "agent_auth_required":
-          return t("backendErrors.agentAuthRequired", {
-            agent: agentLabel,
-          })
+          return t(
+            custom
+              ? "backendErrors.agentAuthRequiredCustom"
+              : "backendErrors.agentAuthRequired",
+            { agent: agentLabel }
+          )
         case "agent_runtime_outdated":
           return t("backendErrors.agentRuntimeOutdated", {
             agent: agentLabel,
@@ -1808,9 +1825,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // (older claude/codex adapters also publish an `access` failure
         // record with the same button; the two are told as one).
         case "turn_failed_auth_required":
-          return t("backendErrors.turnFailedAuthRequired", {
-            agent: agentLabel,
-          })
+          return t(
+            custom
+              ? "backendErrors.turnFailedAuthRequiredCustom"
+              : "backendErrors.turnFailedAuthRequired",
+            { agent: agentLabel }
+          )
         case "turn_failed_empty":
           return t("backendErrors.turnFailedEmpty", {
             agent: agentLabel,
@@ -1874,10 +1894,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       code: string | null | undefined,
       message: string,
       details: string | null | undefined,
-      agentLabel: string
+      agentLabel: string,
+      agentType: AgentType | null
     ) => {
       const route = routeAcpError(code)
-      const text = localizeBackendError(code, message, agentLabel)
+      const text = localizeBackendError(code, message, agentLabel, agentType)
       const raw = message.trim()
       return {
         route,
@@ -2548,7 +2569,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             e.code,
             e.message,
             e.details,
-            agentLabel
+            agentLabel,
+            nc?.agentType ?? null
           )
 
           // A verdict that the turn FAILED, or a prompt the agent rejected (no
@@ -2635,7 +2657,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                 e.code === "turn_failed_auth_required" && signInAgentType
                   ? [
                       {
-                        label: tFailure("action.login"),
+                        label: signInLabel(signInAgentType),
                         onClick: () => {
                           openSettingsWindow("agents", {
                             agentType: signInAgentType,
@@ -2792,6 +2814,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       rememberDelegationChild,
       retireTurnFailures,
       sessionFailureNotifyActions,
+      signInLabel,
       sessionNotification,
       t,
       tChat,
@@ -2964,7 +2987,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         patch.lastErrorCode,
         patch.lastError,
         null,
-        conn ? getAgentLabel(conn.agentType) : ""
+        conn ? getAgentLabel(conn.agentType) : "",
+        conn?.agentType ?? null
       )
       return { ...patch, lastError: text, lastErrorLevel: route.level }
     },
@@ -4472,7 +4496,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               code,
               message,
               null,
-              agentLabel
+              agentLabel,
+              agent
             )
             told = loadFailure?.message ?? text
             publishConnectError({

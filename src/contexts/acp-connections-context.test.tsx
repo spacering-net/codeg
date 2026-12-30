@@ -7244,6 +7244,40 @@ describe("AIR session failures are told as notifications", () => {
     ).toEqual(["action.login"])
   })
 
+  // #1610: the settings have no sign-in of a custom agent.
+  it("sends nobody to the settings to sign a custom agent in", async () => {
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "custom:factory-droid", "/tmp/x", "sess-1")
+    })
+    const handlers = latestAttachHandlers()
+    startTurn(handlers)
+    emit(handlers, {
+      type: "error",
+      message: "raw",
+      agent_type: "Factory Droid",
+      code: "turn_failed_auth_required",
+      details: null,
+    })
+    expect(h.toastError.mock.calls[0][0]).toBe(
+      "backendErrors.turnFailedAuthRequiredCustom"
+    )
+    expect(toastOptions(h.toastError.mock.calls[0]).action?.label).toBe(
+      "actions.openAgentsSettings"
+    )
+
+    emit(handlers, {
+      type: "error",
+      message: "raw",
+      agent_type: "Factory Droid",
+      code: "agent_auth_required",
+      details: null,
+    })
+    expect(h.store!.getConnection(TAB)!.error).toBe(
+      "backendErrors.agentAuthRequiredCustom"
+    )
+  })
+
   it("gives no Sign in button to a verdict that is not about credentials", async () => {
     const handlers = await connectOwner()
     startTurn(handlers)

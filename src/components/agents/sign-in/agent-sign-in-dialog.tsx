@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { CheckCircle2, CircleSlash, Loader2, XCircle } from "lucide-react"
 
@@ -19,7 +19,9 @@ import {
   type AgentInstanceId,
   type SignInFlow,
 } from "@/lib/agent-contract"
-import { getAgentLabel } from "@/lib/custom-agents"
+import { refreshAgentReadiness } from "@/lib/api/agent-readiness"
+import { toErrorMessage } from "@/lib/app-error"
+import { getAgentLabel, isCustomAgentType } from "@/lib/custom-agents"
 import { isDesktop, openUrl } from "@/lib/platform"
 
 import { CODEX_KIND, OTHER_METHODS, otherMethod } from "./sign-in-flow"
@@ -27,10 +29,15 @@ import {
   BrowserPane,
   DeviceCodePane,
   PasteCodePane,
+  RecheckNote,
   TerminalPane,
   UnknownPane,
 } from "./sign-in-panes"
-import { useAgentSignIn, type AgentSignIn } from "./use-agent-sign-in"
+import {
+  useAgentSignIn,
+  type AgentSignIn,
+  type RecheckState,
+} from "./use-agent-sign-in"
 
 export interface AgentSignInDialogProps {
   instance: AgentInstanceId
@@ -48,6 +55,7 @@ export interface AgentSignInDialogProps {
  * the browser, a device code, a code to paste back, or a terminal. Closing it
  * before the backend has finished cancels the sign-in. It never sends
  * anything again by itself: after a failure the user chooses to try again.
+ * For a custom agent there is no sign-in to start; it says how to do it.
  *
  * The same component serves `/mobile`; the one difference there is the
  * terminal's key bar.
@@ -62,6 +70,7 @@ export function AgentSignInDialog({
   const t = useTranslations("AgentAuth")
   const kind = kindOf(instance)
   const agent = name || getAgentLabel(kind)
+  const Body = isCustomAgentType(kind) ? OwnCommandBody : SignInBody
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -79,7 +88,7 @@ export function AgentSignInDialog({
         </DialogHeader>
         {/* Mounted only while the dialog is open, so opening starts a fresh
             sign-in and closing cancels it. */}
-        <SignInBody
+        <Body
           key={instance}
           instance={instance}
           agent={agent}
@@ -100,6 +109,64 @@ interface SignInBodyProps {
   agent: string
   onClose(): void
   onSucceeded?(): void
+}
+
+/**
+ * A custom agent: Codeg knows no command to sign it in with, so the user does
+ * that outside. Whether it went through can't be told either, so their word
+ * counts, and what is asked again is only what Codeg had noted against it.
+ */
+function OwnCommandBody({ instance, onClose, onSucceeded }: SignInBodyProps) {
+  const t = useTranslations("AgentAuth")
+  const agent = getAgentLabel(kindOf(instance))
+  const [recheck, setRecheck] = useState<RecheckState>({ state: "idle" })
+  const open = useRef(false)
+  useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
+  const done = async () => {
+    setRecheck({ state: "checking" })
+    let next: RecheckState | null = null
+    try {
+      const snapshots = await refreshAgentReadiness(instance)
+      const auth = snapshots.find((s) => s.instance === instance)?.auth
+      if (auth === "signed_out") next = { state: "signed_out" }
+    } catch (error) {
+      next = { state: "error", message: toErrorMessage(error) }
+    }
+    if (!open.current) return
+    if (next) {
+      setRecheck(next)
+      return
+    }
+    onSucceeded?.()
+    onClose()
+  }
+  return (
+    <>
+      <div className="grid min-w-0 gap-2">
+        <p className="font-medium">{t("ownCommand.title", { agent })}</p>
+        <p className="text-sm text-muted-foreground">
+          {t("ownCommand.body", { agent })}
+        </p>
+        <RecheckNote recheck={recheck} />
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={onClose}>
+          {t("close")}
+        </Button>
+        <Button
+          disabled={recheck.state === "checking"}
+          onClick={() => void done()}
+        >
+          {t("terminal.done")}
+        </Button>
+      </DialogFooter>
+    </>
+  )
 }
 
 function SignInBody({

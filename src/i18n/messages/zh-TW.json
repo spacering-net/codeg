@@ -3461,7 +3461,9 @@
           "turnFailedMaxTurnRequests": "{agent} 已達到此輪回覆允許的最大請求次數。",
           "turnFailedUnknown": "{agent} 以未知的停止原因結束了此輪回覆。",
           "turnFailedAuthRequired": "{agent} 需要你重新登入後才能執行本輪回覆。請在設定中登入，然後重新傳送這則訊息。",
+          "turnFailedAuthRequiredCustom": "{agent} 需要你重新登入後才能執行本輪回覆。Codeg 不能替它登入，請在執行 Codeg 的電腦上用 {agent} 自己的命令登入；如果它支援 API 金鑰，也可以填到 設定 → 智能體 → {agent} → 進階 → 環境變數。完成後重新傳送這則訊息。",
           "agentAuthRequired": "{agent} 無法建立工作階段：沒有可用的登入憑證。請在 設定 → 智能體 → {agent} 中重新登入，然後重新開啟此對話。",
+          "agentAuthRequiredCustom": "{agent} 無法建立工作階段：沒有可用的登入憑證。Codeg 不能替它登入，請在執行 Codeg 的電腦上用 {agent} 自己的命令登入；如果它支援 API 金鑰，也可以填到 設定 → 智能體 → {agent} → 進階 → 環境變數。完成後重新開啟此對話。",
           "agentRuntimeOutdated": "{agent} 版本過舊，無法搭配目前版本的 Codeg 使用。請更新後重新開啟此對話。",
           "workspaceTrustDeclined": "{agent} 未啟動：你選擇了不信任此資料夾（{path}）。",
           "cursorWorkspaceTrustRequired": "{agent} 不會開啟未受信任的資料夾，請先信任：{path}",
@@ -15271,6 +15273,10 @@
       "notYet": "Codeg 還沒有偵測到登入。請先在終端機中完成步驟，再試一次。",
       "cantTell": "Codeg 無法檢查這個智能體的登入狀態。如果你已完成步驟，可以關閉這個視窗。",
       "checkFailed": "無法檢查登入狀態：{error}"
+    },
+    "ownCommand": {
+      "title": "用 {agent} 自己的命令登入",
+      "body": "Codeg 不能替 {agent} 登入，請在執行 Codeg 的電腦上開啟終端機完成登入。如果 {agent} 支援 API 金鑰，也可以填到 設定 → 智能體 → {agent} → 進階 → 環境變數。"
     },
     "unknown": {
       "title": "無法在這裡顯示這種登入方式",

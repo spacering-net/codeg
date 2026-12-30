@@ -3461,7 +3461,9 @@
           "turnFailedMaxTurnRequests": "{agent} a atteint le nombre maximal de requêtes autorisées pour ce tour.",
           "turnFailedUnknown": "{agent} a terminé le tour avec une raison d'arrêt inconnue.",
           "turnFailedAuthRequired": "{agent} a besoin que vous vous reconnectiez avant de pouvoir exécuter ce tour. Connectez-vous depuis les Paramètres, puis renvoyez le message.",
+          "turnFailedAuthRequiredCustom": "{agent} a besoin que vous vous reconnectiez avant de pouvoir exécuter ce tour. Codeg ne peut pas le faire à votre place. Sur l’ordinateur où Codeg s’exécute, connectez-vous avec la commande propre à {agent} ou, s’il accepte une clé API, ajoutez-la dans Paramètres → Agents → {agent} → Avancé → Variables d’environnement. Renvoyez ensuite le message.",
           "agentAuthRequired": "{agent} n'a pas pu démarrer de session : aucun identifiant utilisable. Reconnecte-toi depuis Paramètres → Agents → {agent}, puis rouvre cette conversation.",
+          "agentAuthRequiredCustom": "{agent} n’a pas pu démarrer de session : aucun identifiant utilisable. Codeg ne peut pas se connecter à votre place. Sur l’ordinateur où Codeg s’exécute, connectez-vous avec la commande propre à {agent} ou, s’il accepte une clé API, ajoutez-la dans Paramètres → Agents → {agent} → Avancé → Variables d’environnement. Rouvrez ensuite cette conversation.",
           "agentRuntimeOutdated": "{agent} est trop ancien pour cette version de Codeg. Mets-le à jour, puis rouvre cette conversation.",
           "workspaceTrustDeclined": "{agent} n’a pas démarré : vous avez choisi de ne pas faire confiance à ce dossier ({path}).",
           "cursorWorkspaceTrustRequired": "{agent} n’ouvrira pas ce dossier tant que tu ne lui fais pas confiance : {path}",
@@ -15271,6 +15273,10 @@
       "notYet": "Codeg ne détecte pas encore de connexion. Terminez les étapes dans le terminal, puis réessayez.",
       "cantTell": "Codeg ne peut pas vérifier la connexion de cet agent. Si vous avez terminé les étapes, vous pouvez fermer cette fenêtre.",
       "checkFailed": "Impossible de vérifier la connexion : {error}"
+    },
+    "ownCommand": {
+      "title": "Connectez-vous avec la commande propre à {agent}",
+      "body": "Codeg ne peut pas connecter {agent} à votre place. Faites-le dans un terminal sur l’ordinateur où Codeg s’exécute. Si {agent} accepte une clé API, vous pouvez aussi l’ajouter dans Paramètres → Agents → {agent} → Avancé → Variables d’environnement."
     },
     "unknown": {
       "title": "Cette connexion ne peut pas être affichée ici",

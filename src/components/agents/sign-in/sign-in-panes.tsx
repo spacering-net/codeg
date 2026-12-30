@@ -234,7 +234,7 @@ export function TerminalPane({
   )
 }
 
-function RecheckNote({ recheck }: { recheck: RecheckState }) {
+export function RecheckNote({ recheck }: { recheck: RecheckState }) {
   const t = useTranslations("AgentAuth")
   switch (recheck.state) {
     case "idle":

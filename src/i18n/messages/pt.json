@@ -3461,7 +3461,9 @@
           "turnFailedMaxTurnRequests": "{agent} atingiu o número máximo de solicitações permitidas para este turno.",
           "turnFailedUnknown": "{agent} encerrou o turno com um motivo de parada desconhecido.",
           "turnFailedAuthRequired": "O {agent} precisa que você entre novamente antes de executar este turno. Faça login nas Configurações e envie a mensagem de novo.",
+          "turnFailedAuthRequiredCustom": "O {agent} precisa que você entre novamente antes de executar este turno. O Codeg não pode fazer isso por você. No computador que executa o Codeg, entre com o comando do próprio {agent} ou, se ele aceitar uma chave de API, adicione-a em Definições → Agentes → {agent} → Avançado → Variáveis de ambiente. Depois, envie a mensagem de novo.",
           "agentAuthRequired": "O {agent} não conseguiu iniciar uma sessão: não tem credenciais utilizáveis. Inicia sessão de novo em Definições → Agentes → {agent} e reabre esta conversa.",
+          "agentAuthRequiredCustom": "O {agent} não conseguiu iniciar uma sessão: não tem credenciais utilizáveis. O Codeg não pode entrar por você. No computador que executa o Codeg, entre com o comando do próprio {agent} ou, se ele aceitar uma chave de API, adicione-a em Definições → Agentes → {agent} → Avançado → Variáveis de ambiente. Depois, reabra esta conversa.",
           "agentRuntimeOutdated": "O {agent} é antigo demais para esta versão do Codeg. Atualiza-o e reabre esta conversa.",
           "workspaceTrustDeclined": "{agent} não foi iniciado: você escolheu não confiar nesta pasta ({path}).",
           "cursorWorkspaceTrustRequired": "O {agent} não abre esta pasta enquanto não confiares nela: {path}",
@@ -15271,6 +15273,10 @@
       "notYet": "O Codeg ainda não detectou um login. Conclua os passos no terminal e tente de novo.",
       "cantTell": "O Codeg não consegue verificar o login deste agente. Se você concluiu os passos, pode fechar esta janela.",
       "checkFailed": "Não foi possível verificar o login: {error}"
+    },
+    "ownCommand": {
+      "title": "Entre com o comando do próprio {agent}",
+      "body": "O Codeg não pode entrar no {agent} por você. Faça isso em um terminal no computador que executa o Codeg. Se o {agent} aceitar uma chave de API, você também pode adicioná-la em Definições → Agentes → {agent} → Avançado → Variáveis de ambiente."
     },
     "unknown": {
       "title": "Este login não pode ser exibido aqui",

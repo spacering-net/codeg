@@ -479,6 +479,64 @@ describe("AgentSignInDialog", () => {
     expect(screen.queryByText(error)).toBeNull()
   })
 
+  // #1610: Codeg knows no command to sign a custom agent in with.
+  describe("a custom agent", () => {
+    const DROID = "custom:factory-droid"
+
+    it("says how to sign in instead of starting one", async () => {
+      const onSucceeded = vi.fn()
+      const onOpenChange = vi.fn()
+      vi.mocked(refreshAgentReadiness).mockResolvedValue([
+        snapshot(DROID, "unknown"),
+      ])
+      const user = userEvent.setup()
+      render(
+        <Harness
+          instance={DROID}
+          onSucceeded={onSucceeded}
+          onOpenChange={onOpenChange}
+        />
+      )
+      expect(screen.getByText(/^ownCommand\.body /)).toBeInTheDocument()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(startAgentSignIn).not.toHaveBeenCalled()
+      expect(screen.queryByRole("button", { name: "tryAgain" })).toBeNull()
+
+      // Whether it is signed in can't be told: the user's word counts.
+      await user.click(screen.getByRole("button", { name: "terminal.done" }))
+      await waitFor(() => expect(onSucceeded).toHaveBeenCalledTimes(1))
+      expect(refreshAgentReadiness).toHaveBeenCalledWith(DROID)
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+      expect(cancelAgentSignIn).not.toHaveBeenCalled()
+    })
+
+    it("stays open when it couldn't be looked at again", async () => {
+      const onSucceeded = vi.fn()
+      vi.mocked(refreshAgentReadiness).mockRejectedValue(new Error("offline"))
+      const user = userEvent.setup()
+      render(<Harness instance={DROID} onSucceeded={onSucceeded} />)
+      await user.click(screen.getByRole("button", { name: "terminal.done" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("offline")
+      expect(onSucceeded).not.toHaveBeenCalled()
+    })
+
+    it("closed before the answer is not signed in", async () => {
+      const onSucceeded = vi.fn()
+      let answer: (snapshots: ReadinessSnapshot[]) => void = () => {}
+      vi.mocked(refreshAgentReadiness).mockReturnValue(
+        new Promise((resolve) => {
+          answer = resolve
+        })
+      )
+      const user = userEvent.setup()
+      render(<Harness instance={DROID} onSucceeded={onSucceeded} />)
+      await user.click(screen.getByRole("button", { name: "terminal.done" }))
+      await user.click(screen.getByRole("button", { name: "close" }))
+      await act(async () => answer([snapshot(DROID, "unknown")]))
+      expect(onSucceeded).not.toHaveBeenCalled()
+    })
+  })
+
   it("error: a start request that fails shows its message", async () => {
     vi.mocked(startAgentSignIn).mockRejectedValueOnce(
       new Error("agent not installed")

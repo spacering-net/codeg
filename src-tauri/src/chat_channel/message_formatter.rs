@@ -177,7 +177,7 @@ mod agent_error_tests {
     ];
 
     fn body(code: Option<&str>, lang: Lang) -> String {
-        let message = format_agent_error("Codex", code, "exit status 1", lang);
+        let message = format_agent_error("Codex CLI", code, "exit status 1", lang);
         assert_eq!(message.fields[0].1, "exit status 1");
         message.body
     }
@@ -204,7 +204,19 @@ mod agent_error_tests {
     #[test]
     fn an_error_without_words_of_its_own_is_told_in_general() {
         for code in [None, Some("spawn_failed")] {
-            assert_eq!(body(code, Lang::En), "Codex encountered an error");
+            assert_eq!(body(code, Lang::En), "Codex CLI encountered an error");
+        }
+    }
+
+    /// The settings have no sign-in of a custom agent (#1610).
+    #[test]
+    fn a_custom_agent_is_signed_in_to_outside_codeg() {
+        for lang in LANGS {
+            let code = Some("agent_auth_required");
+            let told = format_agent_error("Factory Droid", code, "", lang).body;
+            assert!(told.contains("Factory Droid"), "{lang:?}: {told}");
+            assert!(!told.contains('→') && !told.contains('←'), "{lang:?}: {told}");
+            assert_ne!(told, body(code, lang).replace("Codex CLI", "Factory Droid"));
         }
     }
 }

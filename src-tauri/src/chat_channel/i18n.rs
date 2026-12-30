@@ -1,4 +1,5 @@
 use codeg_protocol::agent::{NoSource, OutReason, PickOutcome};
+use codeg_protocol::models::agent::BUILTIN_AGENT_TYPES;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,10 +129,12 @@ pub fn agent_error_title(lang: Lang) -> &'static str {
 }
 
 /// What became of an agent, and what to do about it where the error's `code`
-/// says so; the rest is told in general.
+/// says so; the rest is told in general. `agent` is its display name.
 pub fn agent_error_body(lang: Lang, agent: &str, code: Option<&str>) -> String {
     match code {
         Some("process_exited") => agent_closed(lang, agent),
+        // Codeg has no sign-in to run for an agent that isn't built in.
+        Some("agent_auth_required") if !is_builtin(agent) => custom_agent_signed_out(lang, agent),
         Some("agent_auth_required") => agent_signed_out(lang, agent),
         Some("agent_runtime_outdated") => agent_outdated(lang, agent),
         Some("source_not_in_effect") => agent_on_another_connection(lang, agent),
@@ -227,6 +230,62 @@ fn agent_signed_out(lang: Lang, agent: &str) -> String {
         Lang::En => format!(
             "{agent} needs you to sign in. Do that in Codeg under Settings → Agents → {agent}, \
              then send the message again."
+        ),
+    }
+}
+
+fn is_builtin(agent: &str) -> bool {
+    BUILTIN_AGENT_TYPES
+        .iter()
+        .any(|kind| kind.to_string() == agent)
+}
+
+fn custom_agent_signed_out(lang: Lang, agent: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!(
+            "{agent} 需要登录，Codeg 不能替它登录。\
+             请在运行 Codeg 的电脑上用 {agent} 自己的命令登录，然后重新发送消息。"
+        ),
+        Lang::ZhTw => format!(
+            "{agent} 需要登入，Codeg 不能替它登入。\
+             請在執行 Codeg 的電腦上用 {agent} 自己的命令登入，然後重新傳送訊息。"
+        ),
+        Lang::Ja => format!(
+            "{agent} にはサインインが必要ですが、Codeg からはサインインできません。\
+             Codeg を実行しているコンピューターで {agent} 自身のコマンドを使ってサインインしてから、\
+             もう一度メッセージを送ってください。"
+        ),
+        Lang::Ko => format!(
+            "{agent}에 로그인해야 하지만 Codeg가 대신 로그인할 수 없습니다. Codeg를 실행하는 \
+             컴퓨터에서 {agent} 자체 명령으로 로그인한 뒤 메시지를 다시 보내 주세요."
+        ),
+        Lang::Es => format!(
+            "{agent} necesita que inicies sesión y Codeg no puede hacerlo por ti. Inicia sesión \
+             con el comando propio de {agent} en el ordenador donde se ejecuta Codeg y vuelve a \
+             enviar el mensaje."
+        ),
+        Lang::De => format!(
+            "{agent} braucht eine Anmeldung, die Codeg nicht für dich übernehmen kann. Melde dich \
+             auf dem Computer, auf dem Codeg läuft, mit dem eigenen Befehl von {agent} an und \
+             sende die Nachricht erneut."
+        ),
+        Lang::Fr => format!(
+            "{agent} demande une connexion, que Codeg ne peut pas faire à votre place. \
+             Connectez-vous avec la commande propre à {agent} sur l'ordinateur où Codeg \
+             s'exécute, puis renvoyez le message."
+        ),
+        Lang::Pt => format!(
+            "{agent} precisa que você entre na conta, e o Codeg não pode fazer isso por você. \
+             Entre com o comando do próprio {agent} no computador que executa o Codeg e envie a \
+             mensagem de novo."
+        ),
+        Lang::Ar => format!(
+            "يحتاج {agent} إلى تسجيل الدخول، ولا يستطيع Codeg فعل ذلك نيابةً عنك. سجّل الدخول \
+             بالأمر الخاص بـ {agent} على الحاسوب الذي يعمل عليه Codeg، ثم أعد إرسال الرسالة."
+        ),
+        Lang::En => format!(
+            "{agent} needs you to sign in, and Codeg can't do that for you. Sign in with \
+             {agent}'s own command on the computer that runs Codeg, then send the message again."
         ),
     }
 }

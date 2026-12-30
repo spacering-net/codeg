@@ -3461,7 +3461,9 @@
           "turnFailedMaxTurnRequests": "{agent} 已达到本轮回复允许的最大请求次数。",
           "turnFailedUnknown": "{agent} 以未知的停止原因结束了本轮回复。",
           "turnFailedAuthRequired": "{agent} 需要你重新登录后才能执行本轮回复。请在设置中登录，然后重新发送这条消息。",
+          "turnFailedAuthRequiredCustom": "{agent} 需要你重新登录后才能执行本轮回复。Codeg 不能替它登录，请在运行 Codeg 的电脑上用 {agent} 自己的命令登录；如果它支持 API 密钥，也可以填到 设置 → 智能体 → {agent} → 高级 → 环境变量。完成后重新发送这条消息。",
           "agentAuthRequired": "{agent} 无法建立会话：没有可用的登录凭据。请在 设置 → 智能体 → {agent} 中重新登录，然后重新打开该会话。",
+          "agentAuthRequiredCustom": "{agent} 无法建立会话：没有可用的登录凭据。Codeg 不能替它登录，请在运行 Codeg 的电脑上用 {agent} 自己的命令登录；如果它支持 API 密钥，也可以填到 设置 → 智能体 → {agent} → 高级 → 环境变量。完成后重新打开该会话。",
           "agentRuntimeOutdated": "{agent} 版本过旧，无法配合当前版本的 Codeg 使用。请更新后重新打开该会话。",
           "workspaceTrustDeclined": "{agent} 未启动：你选择了不信任此文件夹（{path}）。",
           "cursorWorkspaceTrustRequired": "{agent} 不会打开未受信任的文件夹，请先信任：{path}",
@@ -15271,6 +15273,10 @@
       "notYet": "Codeg 还没有检测到登录。请先在终端里完成步骤，再试一次。",
       "cantTell": "Codeg 无法检查这个智能体的登录状态。如果已经完成步骤，可以关闭此窗口。",
       "checkFailed": "无法检查登录状态：{error}"
+    },
+    "ownCommand": {
+      "title": "用 {agent} 自己的命令登录",
+      "body": "Codeg 不能替 {agent} 登录，请在运行 Codeg 的电脑上打开终端完成登录。如果 {agent} 支持 API 密钥，也可以填到 设置 → 智能体 → {agent} → 高级 → 环境变量。"
     },
     "unknown": {
       "title": "无法在这里显示此登录方式",

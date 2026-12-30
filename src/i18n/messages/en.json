@@ -3461,7 +3461,9 @@
           "turnFailedMaxTurnRequests": "{agent} reached the maximum number of allowed requests for this turn.",
           "turnFailedUnknown": "{agent} ended the turn with an unrecognized stop reason.",
           "turnFailedAuthRequired": "{agent} needs you to sign in again before it can run this turn. Sign in from Settings, then send the message again.",
+          "turnFailedAuthRequiredCustom": "{agent} needs you to sign in again before it can run this turn. Codeg can't sign it in for you. On the computer that runs Codeg, sign in with {agent}'s own command or, if it takes an API key, add the key under Settings → Agents → {agent} → Advanced → Environment Variables. Then send the message again.",
           "agentAuthRequired": "{agent} could not start a session: it has no usable credential. Sign in again from Settings → Agents → {agent}, then reopen this conversation.",
+          "agentAuthRequiredCustom": "{agent} could not start a session: it has no usable credential. Codeg can't sign it in for you. On the computer that runs Codeg, sign in with {agent}'s own command or, if it takes an API key, add the key under Settings → Agents → {agent} → Advanced → Environment Variables. Then reopen this conversation.",
           "agentRuntimeOutdated": "{agent} is too old for this version of Codeg. Update it, then reopen this conversation.",
           "workspaceTrustDeclined": "{agent} didn't start: you chose not to trust this folder ({path}).",
           "cursorWorkspaceTrustRequired": "{agent} won't open this folder until you trust it: {path}",
@@ -15271,6 +15273,10 @@
       "notYet": "Codeg doesn't see a sign-in yet. Finish the steps in the terminal, then try again.",
       "cantTell": "Codeg can't check this agent's sign-in. If you finished the steps, you can close this window.",
       "checkFailed": "Couldn't check the sign-in: {error}"
+    },
+    "ownCommand": {
+      "title": "Sign in with {agent}'s own command",
+      "body": "Codeg can't sign {agent} in for you. Do it in a terminal on the computer that runs Codeg. If {agent} takes an API key, you can add the key under Settings → Agents → {agent} → Advanced → Environment Variables instead."
     },
     "unknown": {
       "title": "This sign-in can't be shown here",
