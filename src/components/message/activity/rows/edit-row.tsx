@@ -6,11 +6,11 @@ import { useTranslations } from "next-intl"
 import {
   parseUnifiedDiff,
   toSplitRows,
-  ViewModeToggle,
   type ParsedDiffFile,
   type SplitCell,
 } from "@/components/diff/unified-diff-preview"
 import { useSyncedScroll } from "@/components/diff/use-synced-scroll"
+import { ViewModeToggle } from "@/components/diff/view-mode-toggle"
 import { FilePathLink } from "@/components/ai-elements/link-safety"
 import { ShimmerText } from "@/components/ui/shimmer-text"
 import { editDiffText } from "@/lib/activity/edit"
