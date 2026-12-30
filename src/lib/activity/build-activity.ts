@@ -17,9 +17,11 @@ import {
 } from "@/lib/adapters/ai-elements-adapter"
 import { buildBackgroundTaskRows } from "@/lib/background-task"
 import { buildDelegationTaskRows } from "@/lib/delegation-status"
+import { extractPlanMarkdown } from "@/lib/plan-parse"
 import { delegationStepTaskId } from "./delegation-task"
 import { describeToolCall } from "./describe-tool-call"
 import { groupActivitySteps } from "./group"
+import { tryParseJson } from "./json"
 import { combineStatuses, toolCallStatus, type StepStatus } from "./status"
 import { summarizeActivity } from "./summarize"
 import { thoughtTitle } from "./thought"
@@ -469,6 +471,22 @@ export function hasVisibleAnswer(answer: AdaptedContentPart[]): boolean {
   return answer.some(
     (part) => part.type !== "text" || part.text.trim().length > 0
   )
+}
+
+/**
+ * Is this row a card that holds the reply's answer? An agent may give it as a
+ * call rather than as prose: Cline's completion, or the plan a plan-mode call
+ * hands over (prose that repeats it is dropped, see
+ * `dropPlanTextDuplicatedByPlanCard`). As a reply's last row it is what the
+ * reply came to.
+ */
+export function isAnswerCard(item: ActivityItem): boolean {
+  if (item.type !== "step" || item.step.type !== "tool") return false
+  const { tool, part } = item.step
+  if (tool.kind === "completion") return true
+  if (tool.kind !== "plan-mode" || !part.input) return false
+  const input = tryParseJson(part.input)
+  return input !== null && extractPlanMarkdown(input) !== null
 }
 
 const cache = new WeakMap<

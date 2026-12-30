@@ -78,13 +78,26 @@ describe("splitAssistantTurnParts", () => {
   })
 })
 
-describe("CompletedTurnContent with nothing left to show", () => {
-  // A reply that ends on its last tool call has no trailing answer, so
-  // collapsing would leave an empty bubble under a lone header.
-  // Reachable on every agent (a turn stopped mid-tool-call) and by design on
-  // some: Cline's `attempt_completion` card and a plan-mode turn's
-  // ExitPlanMode card ARE the answer.
-  const TOOL_ONLY_PARTS: AdaptedContentPart[] = [
+describe("CompletedTurnContent with no closing prose", () => {
+  // Any agent leaves such a reply: stopped by hand, cut short by a failure or
+  // a usage limit, or its turn gone on below a message sent into it. It folds
+  // to its header.
+  const call = (id: string, command: string): AdaptedContentPart => ({
+    type: "tool-call",
+    toolCallId: id,
+    toolName: "Bash",
+    input: JSON.stringify({ command }),
+    state: "output-available",
+    output: "ok",
+  })
+  const stoppedParts = (): AdaptedContentPart[] => [
+    { type: "text", text: "Checking the build first." },
+    call("stop-1", "pnpm build"),
+    { type: "reasoning", content: "The build is fine.", isStreaming: false },
+    call("stop-2", "pnpm test"),
+  ]
+  // By design on some: Cline's `attempt_completion` card IS the answer.
+  const COMPLETION_PARTS: AdaptedContentPart[] = [
     { type: "text", text: "Wrapping up." },
     {
       type: "tool-call",
@@ -95,33 +108,155 @@ describe("CompletedTurnContent with nothing left to show", () => {
       output: null,
     },
   ]
+  const withIntl = (ui: ReactElement) => (
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      {ui}
+    </NextIntlClientProvider>
+  )
 
-  it("stays expanded when the reply ends on progress", () => {
-    renderWithIntl(
+  it("folds to its header alone", () => {
+    const { container } = renderWithIntl(
       <CompletedTurnContent
-        parts={TOOL_ONLY_PARTS}
+        parts={stoppedParts()}
         durationMs={5_000}
         completed
       />
     )
 
-    // The header still reports the duration — it is the only place that does
-    // now — but with no toggle that could hide the reply.
-    expect(screen.getByText("Activity")).toBeInTheDocument()
-    // The time follows the step count on the same line.
-    const header = document.querySelector("div.activity-capsule")!
-    expect(header.textContent).toMatch(/5s$/)
-    expect(queryToggle()).toBeNull()
-    expect(screen.getByText("Wrapping up.")).toBeInTheDocument()
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    expect(container.querySelector(".activity-capsule")).toHaveTextContent(
+      /5s$/
+    )
+    expect(container.querySelector(".activity-timeline")).toBeNull()
+    expect(screen.queryByText("pnpm test")).toBeNull()
+    expect(screen.queryByText("Checking the build first.")).toBeNull()
+
+    fireEvent.click(toggle())
+    expect(toggle()).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText("Checking the build first.")).toBeInTheDocument()
+    expect(screen.getByText("pnpm build")).toBeInTheDocument()
+    expect(screen.getByText("pnpm test")).toBeInTheDocument()
+  })
+
+  it("stays open as it stops, with a row that folds it", () => {
+    const round = (completed: boolean, open: boolean) =>
+      withIntl(
+        <CompletedTurnContent
+          parts={stoppedParts()}
+          durationMs={completed ? 5_000 : null}
+          completed={completed}
+          currentRound
+          roundOpen={open}
+        />
+      )
+    const view = render(round(false, true))
+    view.rerender(round(true, true))
+    expect(toggle()).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText("Checking the build first.")).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: /^Collapse 2 steps/ })
+    ).toBeInTheDocument()
+  })
+
+  it("stays folded as it stops when the reader folded it", () => {
+    const round = (completed: boolean) =>
+      withIntl(
+        <CompletedTurnContent
+          parts={stoppedParts()}
+          durationMs={null}
+          completed={completed}
+          currentRound
+          roundOpen={false}
+        />
+      )
+    const view = render(round(false))
+    view.rerender(round(true))
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    expect(view.container.querySelector(".activity-timeline")).toBeNull()
+  })
+
+  it("keeps the card that is its answer", () => {
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={[...COMPLETION_PARTS]}
+        durationMs={5_000}
+        completed
+      />
+    )
+
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByText("Wrapping up.")).toBeNull()
     // The completion card renders the result as both its header title and its
     // body, so match on presence rather than a unique node.
     expect(screen.getAllByText("All done.").length).toBeGreaterThan(0)
   })
 
+  it.each([
+    ["keeps the plan it ends on", '{"plan":"Rename the flag"}', true],
+    ["keeps no plan-mode call without a plan", "{}", false],
+  ])("%s", (_, input, kept) => {
+    const { container } = renderWithIntl(
+      <CompletedTurnContent
+        parts={[
+          call("plan-1", "pnpm build"),
+          {
+            type: "tool-call",
+            toolCallId: "plan-2",
+            toolName: kept ? "ExitPlanMode" : "EnterPlanMode",
+            input,
+            state: "output-available",
+            output: "ok",
+          },
+        ]}
+        durationMs={5_000}
+        completed
+      />
+    )
+
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByText("pnpm build")).toBeNull()
+    expect(container.querySelectorAll(".activity-timeline > li")).toHaveLength(
+      kept ? 1 : 0
+    )
+  })
+
   it("does not treat a blank trailing text part as the answer", () => {
     renderWithIntl(
       <CompletedTurnContent
-        parts={[...TOOL_ONLY_PARTS, { type: "text", text: "   \n" }]}
+        parts={[...COMPLETION_PARTS, { type: "text", text: "   \n" }]}
+        durationMs={5_000}
+        completed
+      />
+    )
+
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    expect(screen.getAllByText("All done.").length).toBeGreaterThan(0)
+  })
+
+  it("folds when a send folds the thread", () => {
+    const parts = stoppedParts()
+    const at = (foldEpoch: number) =>
+      withIntl(
+        <CompletedTurnContent
+          parts={parts}
+          durationMs={5_000}
+          completed
+          foldEpoch={foldEpoch}
+        />
+      )
+    const view = render(at(0))
+    fireEvent.click(toggle())
+    expect(screen.getByText("pnpm build")).toBeInTheDocument()
+
+    view.rerender(at(1))
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByText("pnpm build")).toBeNull()
+  })
+
+  it("has nothing to fold when the card that is its answer is all there is", () => {
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={COMPLETION_PARTS.slice(1)}
         durationMs={5_000}
         completed
       />
@@ -129,32 +264,6 @@ describe("CompletedTurnContent with nothing left to show", () => {
 
     expect(screen.getByText("Activity")).toBeInTheDocument()
     expect(queryToggle()).toBeNull()
-    expect(screen.getAllByText("All done.").length).toBeGreaterThan(0)
-  })
-
-  it("keeps folding it away impossible even after a send folds the thread", () => {
-    // The "send folds everything above" epoch bump must not reach a reply that
-    // has no answer to fall back on.
-    const parts = [...TOOL_ONLY_PARTS]
-    const view = renderWithIntl(
-      <CompletedTurnContent
-        parts={parts}
-        durationMs={5_000}
-        completed
-        foldEpoch={0}
-      />
-    )
-    view.rerender(
-      <NextIntlClientProvider locale="en" messages={enMessages}>
-        <CompletedTurnContent
-          parts={parts}
-          durationMs={5_000}
-          completed
-          foldEpoch={1}
-        />
-      </NextIntlClientProvider>
-    )
-
     expect(screen.getAllByText("All done.").length).toBeGreaterThan(0)
   })
 })
@@ -300,14 +409,14 @@ describe("CompletedTurnContent", () => {
   })
 
   it("unfolds nothing when the failure link opens a reply that cannot fold", () => {
-    // Stopped on a failed call, with no answer: its steps are on show already,
-    // so opening it moves nothing.
+    // Its answer card is all there is, and on show already, so opening it moves
+    // nothing.
     const parts: AdaptedContentPart[] = [
       {
         type: "tool-call",
         toolCallId: "call-fail",
-        toolName: "Bash",
-        input: '{"command":"pnpm build"}',
+        toolName: "attempt_completion",
+        input: '{"result":"All done."}',
         state: "output-error",
         errorText: "exit 1",
       },

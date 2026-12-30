@@ -127,7 +127,7 @@ function rowOf(text: string | RegExp): HTMLElement {
 }
 
 /** A reply that is all process: prose, then a call that failed, and no answer
- *  after it — so its header has nothing to fold away. */
+ *  after it. */
 const STOPPED_ON_FAILURE: MessageTurn = {
   id: "turn-stopped",
   role: "assistant",
@@ -140,6 +140,18 @@ const STOPPED_ON_FAILURE: MessageTurn = {
       "Failed to compile.\n[terminal exited: exit code: 1]",
       true
     ),
+  ],
+}
+
+/** A reply that is only the card that is its answer: its header has nothing to
+ *  fold away. */
+const ANSWER_CARD: MessageTurn = {
+  id: "turn-card",
+  role: "assistant",
+  timestamp: "2026-10-22T09:02:00Z",
+  blocks: [
+    toolUse("k1", "attempt_completion", { result: "All done." }),
+    toolResult("k1", "ok"),
   ],
 }
 
@@ -791,7 +803,7 @@ describe("activity timeline: failures", () => {
     expect(foldControl()).toHaveAttribute("aria-expanded", "false")
   })
 
-  it("brings the failure into view in a reply that cannot fold", () => {
+  it("brings the failure into view in a reply that stopped on it", () => {
     // Stopped on the failed call, with no answer after it: the header's red
     // count is still the way to the row.
     renderSettled(partsOf(STOPPED_ON_FAILURE), 9000)
@@ -1040,7 +1052,7 @@ describe("activity timeline: where the rail ends", () => {
   })
 
   it("draws no foot under a reply that cannot fold", () => {
-    renderSettled(partsOf(STOPPED_ON_FAILURE), 9000)
+    renderSettled(partsOf(ANSWER_CARD), 9000)
     expect(screen.queryByRole("button", { name: "Activity" })).toBeNull()
     expect(footOf(list())).toBeNull()
     expect(workingOf(list())).toBeNull()
@@ -1089,14 +1101,10 @@ describe("activity timeline: where the rail ends", () => {
     expect(globalsDecl(rail, "inset-inline-start")).toBe(column)
   })
 
-  it("hangs the rows of a reply that cannot fold the same way, prose first", () => {
-    renderSettled(partsOf(STOPPED_ON_FAILURE), 9000)
+  it("hangs the rows of a reply that cannot fold the same way", () => {
+    renderSettled(partsOf(ANSWER_CARD), 9000)
     expect(screen.queryByRole("button", { name: "Activity" })).toBeNull()
     expect(list()).toHaveAttribute("data-headed")
-    expect(list().querySelector(":scope > li")).toHaveAttribute(
-      "data-marker",
-      "dot"
-    )
     expect(spacingBetween(activityHeader(), list())).toEqual([])
   })
 
@@ -1397,14 +1405,18 @@ describe("activity timeline: where the rail ends", () => {
 
   it("runs the rail past the last row only beside a body under its line", () => {
     // A list with no foot under it — a reply that cannot fold.
-    renderSettled(partsOf(STOPPED_ON_FAILURE), 9000)
+    renderSettled(partsOf(ANSWER_CARD), 9000)
     const rows = list().querySelectorAll(":scope > li")
     const last = rows[rows.length - 1] as HTMLElement
+    // The card stands open: a body under its line.
+    expect(last).toHaveAttribute("data-body")
+    fireEvent.click(within(last).getAllByRole("button")[0]!)
     // Folded, the last row ends the rail at its ring: no segment.
     expect(last).not.toHaveAttribute("data-body")
-    fireEvent.click(within(last).getAllByRole("button")[0]!)
-    expect(last).toHaveAttribute("data-body")
-    // Prose is a body under its line, open or not.
+  })
+
+  it("runs the rail beside prose, a body under its line, open or not", () => {
+    renderSettled(partsOf(STOPPED_ON_FAILURE), 9000)
     expect(
       list().querySelector(':scope > li[data-marker="dot"]')
     ).toHaveAttribute("data-body")

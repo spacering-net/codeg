@@ -61,6 +61,51 @@ function assistantItem(
   }
 }
 
+describe("mergeConsecutiveAssistantTurns: the running turn went on below", () => {
+  it("ends the goal of the merged reply above, keeps its closing words out of it, and follows its phase", () => {
+    const goal = assistantItem("goal", {
+      parts: [
+        {
+          type: "tool-call",
+          toolCallId: "g1",
+          toolName: "create_goal",
+          input: '{"objective":"Ship it"}',
+          state: "output-available",
+          output: "ok",
+        },
+      ],
+    })
+    // The agent went on by itself: no message between the two turns.
+    const wentOn = assistantItem("went-on")
+    const cache: Parameters<typeof mergeConsecutiveAssistantTurns>[1] =
+      new WeakMap()
+    const merged = (over: Partial<TurnItem>) => {
+      const [item] = mergeConsecutiveAssistantTurns(
+        [goal, { ...wentOn, ...over } as ThreadItem],
+        cache
+      )
+      return item as TurnItem
+    }
+    const running = (item: TurnItem) =>
+      item.group.parts.map((part) =>
+        part.type === "goal-run" ? part.isRunning : part.type
+      )
+
+    expect(
+      running(merged({ phase: "streaming", isResponseComplete: false }))
+    ).toEqual([true])
+    // A message was sent into it, and the turn has gone on below.
+    expect(
+      running(merged({ phase: "streaming", isResponseComplete: true }))
+    ).toEqual([false, "text"])
+    // The turn is over: the reply above did not change, but where it stands
+    // did.
+    const over = merged({ phase: "persisted", isResponseComplete: true })
+    expect(over.phase).toBe("persisted")
+    expect(running(over)).toEqual([false, "text"])
+  })
+})
+
 describe("advanceReplyFold", () => {
   const initial: ReplyFoldState = {
     signal: 0,

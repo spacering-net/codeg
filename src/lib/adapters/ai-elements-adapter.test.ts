@@ -2910,3 +2910,29 @@ describe("what stays in sight is what the search keeps", () => {
     )
   })
 })
+
+describe("adaptTimelineTurn: a message sent into the running turn", () => {
+  it("streams the last reply only", () => {
+    const thought = (id: string): Item => ({
+      id,
+      turn_id: TURN,
+      status: "completed",
+      type: "reasoning",
+      text: `thought ${id}`,
+    })
+    const streams = (items: Item[]) =>
+      adaptTimelineTurn(view(items, true), CTX)
+        .filter((message) => message.role === "assistant")
+        .map(({ content }) => {
+          const last = content[content.length - 1]
+          return last?.type === "reasoning" && last.isStreaming
+        })
+    // Until something is said to it, the reply above is the one that goes on.
+    expect(streams([thought("r1"), user("u1", "Also the docs")])).toEqual([
+      true,
+    ])
+    expect(
+      streams([thought("r1"), user("u1", "Also the docs"), thought("r2")])
+    ).toEqual([false, true])
+  })
+})

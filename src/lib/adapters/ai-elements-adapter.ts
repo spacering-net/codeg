@@ -2751,7 +2751,9 @@ function adaptTurnItems(
           slot.first,
           slot.parts,
           slot.trimmedIds,
-          view.live,
+          // Only the turn's last reply is still being written: one it went on
+          // after (a message sent into it, a notice) is over.
+          view.live && i === lastReply,
           i === lastReply ? timing : null,
           slot.stats,
           caches
@@ -2762,8 +2764,9 @@ function adaptTurnItems(
 /**
  * One turn's messages: each user message, the reply between them (one
  * assistant message per stretch of agent items) and the system lines (notices,
- * failures, moves). A turn still being written (`view.live`) streams its last
- * thought or plan and keeps an unfinished goal running.
+ * failures, moves). The last reply of a turn still being written
+ * (`view.live`) streams its last thought or plan and keeps an unfinished goal
+ * running.
  */
 export function adaptTimelineTurn(
   view: TimelineTurnView,

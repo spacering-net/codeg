@@ -215,7 +215,7 @@ const EXITS_TURN: MessageTurn = {
 }
 
 /** A reply that is all process: prose first, then a call that failed, and no
- *  answer after it — the header cannot fold it away. */
+ *  answer after it — it folds to its header alone. */
 const NO_ANSWER_TURN: MessageTurn = {
   id: "turn-no-answer",
   role: "assistant",

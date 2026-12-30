@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { ContinueCutOff } from "@/components/chat/cut-off-turn"
-import type { Item, TurnSummary } from "@/lib/agent-contract"
+import type { Item, ItemStatus, TurnSummary } from "@/lib/agent-contract"
 import type { ConnectionStatus } from "@/lib/types"
 import {
   resetConversationRuntimeStore,
@@ -297,5 +297,107 @@ describe("MessageListView: a message nothing was said to yet", () => {
     expect(working()).toBe(0)
     rerender(view({ connStatus: "prompting" }))
     expect(working()).toBe(1)
+  })
+})
+
+describe("MessageListView: a reply that ended without closing words", () => {
+  const call = (
+    id: string,
+    command: string,
+    status: ItemStatus = "completed"
+  ): Item => ({
+    id,
+    turn_id: "t1",
+    status,
+    type: "tool_call",
+    name: "Bash",
+    canonical: "shell",
+    title: command,
+    input: { command },
+    output: status === "completed" ? "ok" : undefined,
+  })
+  const STEPS = [
+    userItem("u1", "t1", "Build it"),
+    call("c1", "pnpm lint"),
+    replyItem("a1", "t1", "Lint is clean.", "completed"),
+  ]
+
+  it.each<[string, TurnSummary, Item[]]>([
+    [
+      "a message sent into it",
+      { ...OPEN, stop_reason: "end_turn" },
+      [
+        ...STEPS,
+        call("c2", "pnpm build"),
+        { ...userItem("u2", "t1", "Skip the docs"), source: "steer" } as Item,
+        replyItem("a2", "t1", "Built, docs skipped.", "completed"),
+      ],
+    ],
+    [
+      "a usage limit",
+      { ...OPEN, stop_reason: "error" },
+      [
+        ...STEPS,
+        call("c2", "pnpm build"),
+        {
+          id: "e1",
+          turn_id: "t1",
+          status: "failed",
+          type: "error",
+          failure: { class: "usage_limit", message: "Limit reached" },
+        },
+      ],
+    ],
+    [
+      "the user stopping it",
+      CUT_OFF,
+      [...STEPS, call("c2", "pnpm build", "cancelled")],
+    ],
+  ])("folds to its header: %s", async (_, turn, items) => {
+    seedRuntimeSessions(
+      runtimeSession(CID, { transcript: fixtureTranscript([turn], items) })
+    )
+    render(view())
+    const fold = screen.getByRole("button", { name: "Activity" })
+    expect(fold).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByText("pnpm build")).toBeNull()
+    expect(screen.queryByText("Lint is clean.")).toBeNull()
+
+    await userEvent.click(fold)
+    expect(screen.getByText("Lint is clean.")).toBeInTheDocument()
+    expect(screen.getByText("pnpm build")).toBeInTheDocument()
+    await userEvent.click(fold)
+    expect(screen.queryByText("Lint is clean.")).toBeNull()
+  })
+
+  it("is over once the turn goes on below the message sent into it", async () => {
+    const headers = () =>
+      [...document.querySelectorAll(".activity-capsule")].map((header) =>
+        header.textContent!.startsWith("Working") ? "Working" : "Activity"
+      )
+    const says = (item: Item) =>
+      act(() => applyFixtureEvents(CID, { type: "item.upsert", item }))
+    seedRuntimeSessions(
+      runtimeSession(CID, {
+        transcript: fixtureTranscript(
+          [OPEN],
+          [...STEPS, call("c2", "pnpm build")]
+        ),
+      })
+    )
+    render(view({ connStatus: "prompting" }))
+    says({ ...userItem("u2", "t1", "Skip the docs"), source: "steer" } as Item)
+    // Nothing said to it yet: the reply above is what goes on.
+    expect(headers()).toEqual(["Working"])
+
+    says(call("c3", "pnpm test"))
+    expect(headers()).toEqual(["Activity", "Working"])
+    // One reply at work, one turning ring; the steps above stay open under
+    // the reader, with a way to fold them.
+    expect(document.querySelectorAll('[data-marker="working"]')).toHaveLength(1)
+    expect(screen.getByText("Lint is clean.")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Activity" }))
+    expect(screen.queryByText("Lint is clean.")).toBeNull()
+    expect(screen.getByText("pnpm test")).toBeInTheDocument()
   })
 })
