@@ -1369,15 +1369,49 @@ describe("SessionSettingsPicker — the agents", () => {
     expect(popover).toHaveTextContent(NOTICES.signInForModels)
     expect(row(popover, "Effort")).toBeEnabled()
   })
+
+  // An agent that takes a change between turns only, while one is running.
+  const DURING = CLAUDE.map((option) => ({
+    ...option,
+    afterTurn: true as const,
+  }))
+  const NOTE = enMessages.Folder.chat.composerNotices.changesAfterTurn
+
+  it("offers everything as at any other time, with nothing said", async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    renderWithAgents({ settings: settingsOf(DURING), onChange })
+    const popover = await openPopover(user)
+    expect(popover.querySelector("[data-slot=settings-locked]")).toBeNull()
+    expect(popover).not.toHaveTextContent(NOTE)
+    await expand(user, popover, "Effort")
+    await user.click(within(popover).getByRole("button", { name: "Low" }))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(
+      { type: "config", configId: "effort" },
+      "low"
+    )
+  })
+
+  it("says once when the picks take effect, however many there are", async () => {
+    const user = userEvent.setup()
+    renderWithAgents({
+      settings: settingsOf(
+        DURING.map((option) => ({ ...option, waiting: true as const }))
+      ),
+    })
+    const popover = await openPopover(user)
+    expect(within(popover).getAllByText(NOTE)).toHaveLength(1)
+    expect(row(popover, "Effort")).toBeEnabled()
+  })
 })
 
 describe("SessionSettingsPicker — settings held for now", () => {
   const during = CLAUDE.map((option) =>
-    option.id === "effort" ? { ...option, lock: "after_turn" as const } : option
+    option.id === "effort" ? { ...option, lock: "other" as const } : option
   )
-  const reason = enMessages.Folder.chat.composerNotices.lock.afterTurn
+  const reason = enMessages.Folder.chat.composerNotices.lock.other
 
-  it("shows one with its value and why, and frees it at the turn's end", async () => {
+  it("shows one with its value and why, and frees it once it can be changed", async () => {
     const user = userEvent.setup()
     const { onChange, update } = renderPicker()
     const popover = await openPopover(user)
@@ -1386,7 +1420,7 @@ describe("SessionSettingsPicker — settings held for now", () => {
       within(popover).getByRole("group", { name: "Effort" })
     ).toBeInTheDocument()
 
-    // A turn starts while its options are out: they go.
+    // Held while its options are out: they go.
     update(during)
     expect(within(popover).queryByRole("group", { name: "Effort" })).toBeNull()
     expect(

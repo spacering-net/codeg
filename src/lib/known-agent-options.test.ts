@@ -98,7 +98,7 @@ describe("rememberAgentOptions", () => {
     rememberAgentOptions("codex", "codex", {
       modes: [{ id: "auto", name: "Auto", description: null }],
       options: [
-        select("model", "gpt-6", ["gpt-6"], { lock: "after_turn" }),
+        select("model", "gpt-6", ["gpt-6"], { lock: "models_loading" }),
         {
           id: "fast",
           name: "Fast",

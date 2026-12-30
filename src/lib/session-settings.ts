@@ -25,10 +25,9 @@ export type SessionSettingTarget =
   | { type: "config"; configId: string }
   | { type: "mode" }
 
-/** Why a setting can't be changed now: only between turns, its list still
- *  loading, a sign-in away, tied to a session's start, or the agent's own. */
+/** Why a setting can't be changed now: its list still loading, a sign-in away,
+ *  tied to a session's start, or the agent's own. */
 export type OptionLock =
-  | "after_turn"
   | "models_loading"
   | "sign_in"
   | "session_start"
@@ -37,6 +36,11 @@ export type OptionLock =
 /** A config option with what the session's state says of it. */
 export interface ComposerConfigOption extends SessionConfigOptionInfo {
   lock?: OptionLock
+  /** The agent takes a change between turns only, and one is running: a pick
+   *  waits for its end. */
+  afterTurn?: true
+  /** Its value is such a pick. */
+  waiting?: true
 }
 
 interface SessionSettingBase {
@@ -61,6 +65,8 @@ interface SessionSettingBase {
   fitPriority?: number
   /** Shown, but not changeable now. */
   lock?: OptionLock
+  /** Its value was picked during a turn, and takes effect at its end. */
+  waiting?: true
 }
 
 /** A select, rendered as a list (`list`) or a segmented control. */
@@ -184,6 +190,7 @@ function configOptionSetting(
     title: option.name,
     description: option.description ?? null,
     ...(option.lock ? { lock: option.lock } : {}),
+    ...(option.waiting ? { waiting: option.waiting } : {}),
   }
   if (option.kind.type === "boolean") {
     const checked = option.kind.current_value

@@ -764,6 +764,7 @@ export function CanvasConversationSurface({
     workingDir,
     runtimeConversationId: effectiveConversationId,
     conn,
+    turnRuns,
     connIsForOtherAgent: connIsForOtherAgent || nextAgent !== null,
     usable:
       agentBlockedMessage === null &&

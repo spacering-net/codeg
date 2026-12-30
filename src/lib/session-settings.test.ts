@@ -407,10 +407,10 @@ it("shows a filtered current model without offering it again", () => {
   ).toEqual(["relay/allowed"])
 })
 
-it("passes on why an option can't be changed now", () => {
+it("passes on why an option can't be changed now, and which pick waits", () => {
   const settings = buildSessionSettings({
     configOptions: [
-      { ...select("model", "Model", "model", "a", ["a"]), lock: "after_turn" },
+      { ...select("model", "Model", "model", "a", ["a"]), waiting: true },
       { ...boolean("fast", "Fast", true), lock: "other" },
       select("effort", "Effort", "thought_level", "low", ["low"]),
     ],
@@ -420,7 +420,10 @@ it("passes on why an option can't be changed now", () => {
   })
   expect(
     Object.fromEntries(settings.map((setting) => [setting.title, setting.lock]))
-  ).toEqual({ Model: "after_turn", Fast: "other", Effort: undefined })
+  ).toEqual({ Model: undefined, Fast: "other", Effort: undefined })
+  expect(
+    settings.filter((setting) => setting.waiting).map(({ title }) => title)
+  ).toEqual(["Model"])
 })
 
 describe("buildSessionSettings — model effort ranges", () => {

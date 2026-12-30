@@ -1195,6 +1195,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     workingDir: workingDirForConnection,
     runtimeConversationId: effectiveConversationId,
     conn,
+    turnRuns,
     connIsForOtherAgent: connIsForOtherAgent || nextAgent !== null,
     usable:
       agentBlockedMessage === null &&

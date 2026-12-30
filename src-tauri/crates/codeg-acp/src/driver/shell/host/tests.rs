@@ -2232,6 +2232,53 @@ async fn option_changes_follow_the_options_apply_rule() {
     assert!(options_sent(&second).is_empty());
 }
 
+/// Holds what it is told of, and leaves it held.
+struct Holding;
+
+impl crate::driver::turn::HeldTurns for Holding {
+    fn held(&self, _turn: &TurnRef, _failure: &Failure, _how: crate::driver::turn::HeldAs) {}
+}
+
+#[tokio::test]
+async fn a_turn_held_after_its_end_takes_idle_only_changes() {
+    let (h, _wire) = harness(every_capability());
+    assert!(h.shell.turns.set_held_turns(Arc::new(Holding)));
+    let host = h.shell.host(h.launch());
+    let test = async {
+        let driver = h.factory.driver(0).await;
+        opened(&h.shell).await;
+        driver
+            .play(vec![catalog(vec![option("effort", OptionApply::IdleOnly)])])
+            .await;
+        h.tx.send(prompt("work")).await.unwrap();
+        eventually("the turn runs", || prompts(&driver).len() == 1).await;
+        let turn = prompts(&driver).remove(0).turn;
+        let failure = Failure::new(FailureClass::UsageLimit, "limit reached");
+        driver
+            .play(vec![FakeStep::TurnEnded(TurnEnd {
+                turn: turn.clone(),
+                stop_reason: StopReason::Error,
+                failure: Some(failure),
+            })])
+            .await;
+        eventually("the turn is held", || h.shell.turns.is_deferred(&turn)).await;
+
+        let (reply, effort) = oneshot::channel();
+        h.tx.send(set("effort", "high", reply)).await.unwrap();
+        assert_eq!(
+            effort.await.unwrap(),
+            Ok(SetterOutcome::Confirmed {
+                current: "high".to_string()
+            })
+        );
+        assert_eq!(options_sent(&driver).len(), 1);
+        assert!(h.shell.turns.is_deferred(&turn), "it is still open");
+        h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(host, test);
+    result.expect("a clean end");
+}
+
 /// A sender that records how its prompt was confirmed; with a gate, the
 /// first telling waits for it.
 #[derive(Default)]

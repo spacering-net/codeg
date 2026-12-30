@@ -3622,8 +3622,8 @@
         "setUp": "セットアップ",
         "trustAskAgain": "もう一度確認する",
         "signInForModels": "サインインするとモデルが表示されます",
+        "changesAfterTurn": "このターンの後に反映されます",
         "lock": {
-          "afterTurn": "このターンが終わると変更できます",
           "modelsLoading": "モデルを読み込み中…",
           "sessionStart": "会話の開始時に決まります",
           "other": "今は変更できません"

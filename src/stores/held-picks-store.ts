@@ -3,8 +3,8 @@ import { create } from "zustand"
 import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { AgentType } from "@/lib/types"
 
-/** The agent settings picked in a composer while no session could take them:
- *  it was still coming up, or had dropped. */
+/** The agent settings picked in a composer while its session couldn't take them:
+ *  it was still coming up, had dropped, or takes them between turns only. */
 export interface HeldPicks {
   /** What they were picked for; another agent or source has its own list. */
   agentType: AgentType
@@ -17,12 +17,54 @@ export interface HeldPicks {
 }
 
 interface HeldPicksStore {
-  /** By the surface's connection key. Kept outside the view, which may be
-   *  remounted meanwhile (a tab dragged to another group). */
+  /** By {@link heldPicksKey}. Kept outside the view, which may be remounted
+   *  meanwhile (a tab dragged to another group). */
   picks: Readonly<Record<string, HeldPicks>>
+  /** The composer that sets them, by the same key: of several that show one
+   *  conversation, one goes through them, in their order. */
+  setters: Readonly<Record<string, string>>
 }
 
-export const useHeldPicksStore = create<HeldPicksStore>(() => ({ picks: {} }))
+export const useHeldPicksStore = create<HeldPicksStore>(() => ({
+  picks: {},
+  setters: {},
+}))
+
+/** Whose the picks are: a conversation's, wherever it is open (a tab, a card
+ *  on the canvas), or a draft's own. */
+export function heldPicksKey(
+  contextKey: string,
+  conversationId: number | null
+): string {
+  return conversationId === null ? contextKey : `conversation:${conversationId}`
+}
+
+/** The draft `from` has become the conversation `to`. */
+export function moveHeldPicks(from: string, to: string): void {
+  useHeldPicksStore.setState((state) => {
+    const { [from]: moved, ...picks } = state.picks
+    if (from === to || !moved) return state
+    return { picks: { ...picks, [to]: picks[to] ?? moved } }
+  })
+}
+
+/** `setter` sets the picks of `key` from now on, unless another one does. */
+export function claimHeldPicks(key: string, setter: string): void {
+  useHeldPicksStore.setState((state) =>
+    state.setters[key] === undefined
+      ? { setters: { ...state.setters, [key]: setter } }
+      : state
+  )
+}
+
+export function releaseHeldPicks(key: string, setter: string): void {
+  useHeldPicksStore.setState((state) => {
+    if (state.setters[key] !== setter) return state
+    const setters = { ...state.setters }
+    delete setters[key]
+    return { setters }
+  })
+}
 
 type PickedFor = Pick<HeldPicks, "agentType" | "source">
 
@@ -35,27 +77,27 @@ export function heldFor(held: HeldPicks, of: PickedFor): boolean {
 }
 
 function put(
-  contextKey: string,
+  key: string,
   of: PickedFor,
   change: (held: HeldPicks) => HeldPicks
 ): void {
   useHeldPicksStore.setState(({ picks }) => {
-    const held = picks[contextKey]
+    const held = picks[key]
     const base =
       held && heldFor(held, of)
         ? { ...held, source: held.source ?? of.source }
         : { ...of, options: {}, mode: null }
-    return { picks: { ...picks, [contextKey]: change(base) } }
+    return { picks: { ...picks, [key]: change(base) } }
   })
 }
 
 export function holdOption(
-  contextKey: string,
+  key: string,
   of: PickedFor,
   id: string,
   value: string
 ): void {
-  put(contextKey, of, (held) => {
+  put(key, of, (held) => {
     const options = { ...held.options }
     // Last in the order again: one pick can change what another offers.
     delete options[id]
@@ -64,40 +106,32 @@ export function holdOption(
   })
 }
 
-export function holdMode(
-  contextKey: string,
-  of: PickedFor,
-  mode: string
-): void {
-  put(contextKey, of, (held) => ({ ...held, mode }))
+export function holdMode(key: string, of: PickedFor, mode: string): void {
+  put(key, of, (held) => ({ ...held, mode }))
 }
 
 function take(
-  contextKey: string,
+  key: string,
   change: (held: HeldPicks) => HeldPicks | null
 ): void {
   useHeldPicksStore.setState((state) => {
-    const held = state.picks[contextKey]
+    const held = state.picks[key]
     if (!held) return state
     const left = change(held)
     if (left === held) return state
     const picks = { ...state.picks }
     if (left && (left.mode !== null || Object.keys(left.options).length > 0)) {
-      picks[contextKey] = left
+      picks[key] = left
     } else {
-      delete picks[contextKey]
+      delete picks[key]
     }
     return { picks }
   })
 }
 
 /** The session has this one. Another value picked meanwhile stays. */
-export function dropHeldOption(
-  contextKey: string,
-  id: string,
-  value: string
-): void {
-  take(contextKey, (held) => {
+export function dropHeldOption(key: string, id: string, value: string): void {
+  take(key, (held) => {
     if (held.options[id] !== value) return held
     const options = { ...held.options }
     delete options[id]
@@ -105,17 +139,15 @@ export function dropHeldOption(
   })
 }
 
-export function dropHeldMode(contextKey: string, mode: string): void {
-  take(contextKey, (held) =>
-    held.mode === mode ? { ...held, mode: null } : held
-  )
+export function dropHeldMode(key: string, mode: string): void {
+  take(key, (held) => (held.mode === mode ? { ...held, mode: null } : held))
 }
 
-export function dropHeldPicks(contextKey: string): void {
-  take(contextKey, () => null)
+export function dropHeldPicks(key: string): void {
+  take(key, () => null)
 }
 
 /** Test-only: nothing is held. */
 export function resetHeldPicksForTest(): void {
-  useHeldPicksStore.setState({ picks: {} })
+  useHeldPicksStore.setState({ picks: {}, setters: {} })
 }

@@ -3622,8 +3622,8 @@
         "setUp": "설정하기",
         "trustAskAgain": "다시 묻기",
         "signInForModels": "로그인하면 모델을 볼 수 있습니다",
+        "changesAfterTurn": "이번 턴 이후에 적용됩니다",
         "lock": {
-          "afterTurn": "이번 턴이 끝나면 변경할 수 있습니다",
           "modelsLoading": "모델을 불러오는 중…",
           "sessionStart": "대화를 시작할 때 정해집니다",
           "other": "지금은 변경할 수 없습니다"

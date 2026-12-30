@@ -3622,8 +3622,8 @@
         "setUp": "Set up",
         "trustAskAgain": "Ask again",
         "signInForModels": "Sign in to see the models",
+        "changesAfterTurn": "Changes apply after this turn",
         "lock": {
-          "afterTurn": "Can be changed once this turn ends",
           "modelsLoading": "Loading models…",
           "sessionStart": "Set when the conversation starts",
           "other": "Can't be changed right now"

@@ -3622,8 +3622,8 @@
         "setUp": "設定精靈",
         "trustAskAgain": "重新詢問",
         "signInForModels": "登入後即可查看模型",
+        "changesAfterTurn": "變更會在這一回合結束後生效",
         "lock": {
-          "afterTurn": "這一回合結束後即可變更",
           "modelsLoading": "正在載入模型…",
           "sessionStart": "在會話開始時決定",
           "other": "目前無法變更"

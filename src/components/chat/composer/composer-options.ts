@@ -21,38 +21,51 @@ const LOCK_OF_REASON: Record<DisabledReason, OptionLock> = {
 }
 
 /** Why `option` can't be changed now, or `null` when it can. */
-export function optionLock(
-  option: ConfigOption,
-  turnOpen: boolean
-): OptionLock | null {
-  if (option.disabled_reason) return LOCK_OF_REASON[option.disabled_reason]
-  // The agent takes it between turns only; asked for during one, the
-  // backend answers that nothing was done.
-  if (option.apply === "idle_only" && turnOpen) return "after_turn"
-  return null
+export function optionLock(option: ConfigOption): OptionLock | null {
+  return option.disabled_reason ? LOCK_OF_REASON[option.disabled_reason] : null
 }
 
+const NO_PICKS: Readonly<Record<string, string>> = {}
+
 /** `published`, what the connection published, with what the session state
- *  adds to each. */
+ *  adds to each. `held`: the picks the session is still to take, by option. */
 export function composerOptions(
   published: readonly SessionConfigOptionInfo[],
   reported: readonly ConfigOption[] | null,
-  turnOpen: boolean
+  turnOpen: boolean,
+  held: Readonly<Record<string, string>> = NO_PICKS
 ): ComposerConfigOption[] {
-  if (reported === null) return [...published]
+  const waits = (info: SessionConfigOptionInfo) => ({
+    afterTurn: true as const,
+    ...(held[info.id] === undefined ? {} : { waiting: true as const }),
+  })
+  if (reported === null) {
+    // Not known yet which of them can be changed during the turn.
+    return published.map((info) =>
+      turnOpen ? { ...info, ...waits(info) } : info
+    )
+  }
   const byId = new Map(reported.map((option) => [option.id, option]))
   return published.map((info) => {
     const option = byId.get(info.id)
     if (!option) return info
-    const lock = optionLock(option, turnOpen)
+    const lock = optionLock(option)
+    // The agent takes it between turns only; asked for during one, the
+    // backend answers that nothing was done.
+    const afterTurn = lock === null && turnOpen && option.apply === "idle_only"
     const recommended = info.recommended_value ?? option.recommended ?? null
-    if (lock === null && recommended === (info.recommended_value ?? null)) {
+    if (
+      lock === null &&
+      !afterTurn &&
+      recommended === (info.recommended_value ?? null)
+    ) {
       return info
     }
     return {
       ...info,
       recommended_value: recommended,
       ...(lock === null ? {} : { lock }),
+      ...(afterTurn ? waits(info) : {}),
     }
   })
 }
@@ -68,6 +81,7 @@ export function useComposerOptions({
   connectionId,
   published,
   turnOpen,
+  held,
 }: {
   /** The runtime session shown. */
   runtimeConversationId: number
@@ -75,6 +89,8 @@ export function useComposerOptions({
   connectionId: string | null
   published: SessionConfigOptionInfo[] | null
   turnOpen: boolean
+  /** The picks the session is still to take, by option. */
+  held?: Readonly<Record<string, string>>
 }): ComposerOptions {
   // Only while it is this connection's state: a past one's says nothing of
   // what can be changed now.
@@ -86,10 +102,15 @@ export function useComposerOptions({
       : null
   )
   return useMemo(() => {
-    const configOptions = composerOptions(published ?? [], reported, turnOpen)
+    const configOptions = composerOptions(
+      published ?? [],
+      reported,
+      turnOpen,
+      held
+    )
     return {
       configOptions,
       modelsNeedSignIn: configOptions.some((o) => o.lock === "sign_in"),
     }
-  }, [published, reported, turnOpen])
+  }, [published, reported, turnOpen, held])
 }

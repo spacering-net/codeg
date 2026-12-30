@@ -3622,8 +3622,8 @@
         "setUp": "Configurer",
         "trustAskAgain": "Redemander",
         "signInForModels": "Connectez-vous pour voir les modèles",
+        "changesAfterTurn": "Appliqué après ce tour",
         "lock": {
-          "afterTurn": "Modifiable une fois ce tour terminé",
           "modelsLoading": "Chargement des modèles…",
           "sessionStart": "Défini au début de la conversation",
           "other": "Non modifiable pour le moment"

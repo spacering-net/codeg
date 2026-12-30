@@ -3622,8 +3622,8 @@
         "setUp": "Configurar",
         "trustAskAgain": "Perguntar de novo",
         "signInForModels": "Entre para ver os modelos",
+        "changesAfterTurn": "Aplica-se após este turno",
         "lock": {
-          "afterTurn": "Poderá ser alterado quando este turno terminar",
           "modelsLoading": "Carregando modelos…",
           "sessionStart": "Definido no início da conversa",
           "other": "Não pode ser alterado agora"

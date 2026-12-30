@@ -53,13 +53,8 @@ const PUBLISHED: SessionConfigOptionInfo = {
 }
 
 describe("optionLock", () => {
-  it("holds an idle-only option for the length of a turn", () => {
-    expect(optionLock(MODEL, true)).toBe("after_turn")
-    expect(optionLock(MODEL, false)).toBeNull()
-  })
-
-  it("leaves a live option open during one", () => {
-    expect(optionLock(FAST, true)).toBeNull()
+  it("is none for one the agent says nothing against", () => {
+    expect(optionLock(MODEL)).toBeNull()
   })
 
   it.each<[DisabledReason, string]>([
@@ -68,25 +63,46 @@ describe("optionLock", () => {
     ["models_loading", "models_loading"],
     ["sign_in_for_models", "sign_in"],
     ["other", "other"],
-  ])("gives the agent's own reason %s, turn or not", (reason, lock) => {
-    const option = { ...MODEL, disabled_reason: reason }
-    expect(optionLock(option, false)).toBe(lock)
-    expect(optionLock(option, true)).toBe(lock)
+  ])("gives the agent's own reason %s", (reason, lock) => {
+    expect(optionLock({ ...MODEL, disabled_reason: reason })).toBe(lock)
   })
 })
 
 describe("composerOptions", () => {
   it("is what the connection published while the session reports none", () => {
-    expect(composerOptions([PUBLISHED], null, true)).toEqual([PUBLISHED])
+    expect(composerOptions([PUBLISHED], null, false)).toEqual([PUBLISHED])
+  })
+
+  it("has any pick wait for the turn until the session says which can't", () => {
+    expect(composerOptions([PUBLISHED], null, true, { model: "opus" })).toEqual(
+      [{ ...PUBLISHED, afterTurn: true, waiting: true }]
+    )
   })
 
   it("adds the lock and the recommended value to a published option", () => {
-    const [option] = composerOptions([PUBLISHED], [MODEL], true) ?? []
-    expect(option).toEqual({
-      ...PUBLISHED,
-      recommended_value: "sonnet",
-      lock: "after_turn",
-    })
+    const loading = { ...MODEL, disabled_reason: "models_loading" as const }
+    expect(composerOptions([PUBLISHED], [loading], true)).toEqual([
+      { ...PUBLISHED, recommended_value: "sonnet", lock: "models_loading" },
+    ])
+  })
+
+  it("has a pick of an idle-only option wait for the turn, and only of one", () => {
+    const fast: SessionConfigOptionInfo = {
+      id: "fast",
+      name: "Fast",
+      kind: { type: "boolean", current_value: true },
+    }
+    const during = (turnOpen: boolean, held: Record<string, string>) =>
+      composerOptions([PUBLISHED, fast], [MODEL, FAST], turnOpen, held).map(
+        ({ afterTurn, waiting }) => ({ afterTurn, waiting })
+      )
+    const picks = { model: "opus", fast: "true" }
+    expect(during(false, picks)).toEqual([{}, {}])
+    expect(during(true, {})).toEqual([{ afterTurn: true }, {}])
+    expect(during(true, picks)).toEqual([
+      { afterTurn: true, waiting: true },
+      {},
+    ])
   })
 
   it("keeps the recommended value the connection published", () => {
@@ -122,17 +138,18 @@ describe("useComposerOptions", () => {
     turnOpen: false,
   }
 
-  it("locks an idle-only option when a turn opens and frees it at its end", () => {
+  it("marks an idle-only option for the length of a turn", () => {
     report("conn-1", [MODEL])
     const { result, rerender } = renderHook(
       (props: typeof base) => useComposerOptions(props),
       { initialProps: base }
     )
-    expect(result.current.configOptions[0]?.lock).toBeUndefined()
+    expect(result.current.configOptions[0]?.afterTurn).toBeUndefined()
     rerender({ ...base, turnOpen: true })
-    expect(result.current.configOptions[0]?.lock).toBe("after_turn")
-    rerender(base)
+    expect(result.current.configOptions[0]?.afterTurn).toBe(true)
     expect(result.current.configOptions[0]?.lock).toBeUndefined()
+    rerender(base)
+    expect(result.current.configOptions[0]?.afterTurn).toBeUndefined()
   })
 
   it("ignores the state another connection left", () => {
@@ -140,7 +157,9 @@ describe("useComposerOptions", () => {
     const { result } = renderHook(() =>
       useComposerOptions({ ...base, turnOpen: true })
     )
-    expect(result.current.configOptions).toEqual([PUBLISHED])
+    expect(result.current.configOptions).toEqual([
+      { ...PUBLISHED, afterTurn: true },
+    ])
   })
 
   it("says when the models wait for a sign-in", () => {

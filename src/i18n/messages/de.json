@@ -3622,8 +3622,8 @@
         "setUp": "Einrichten",
         "trustAskAgain": "Erneut fragen",
         "signInForModels": "Melde dich an, um die Modelle zu sehen",
+        "changesAfterTurn": "Gilt nach dieser Runde",
         "lock": {
-          "afterTurn": "Änderbar, sobald diese Runde beendet ist",
           "modelsLoading": "Modelle werden geladen…",
           "sessionStart": "Wird beim Start der Unterhaltung festgelegt",
           "other": "Kann gerade nicht geändert werden"

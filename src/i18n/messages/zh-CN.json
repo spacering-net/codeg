@@ -3622,8 +3622,8 @@
         "setUp": "设置向导",
         "trustAskAgain": "重新询问",
         "signInForModels": "登录后可查看模型",
+        "changesAfterTurn": "更改将在本轮结束后生效",
         "lock": {
-          "afterTurn": "本轮结束后可更改",
           "modelsLoading": "正在加载模型…",
           "sessionStart": "在会话开始时设定",
           "other": "当前无法更改"
