@@ -162,13 +162,14 @@ function NavRow() {
 }
 
 function Workspace() {
-  const { isOpen, activeTab, openTab } = useAuxPanelContext()
+  const { isOpen, activeTab, openTab, toggle } = useAuxPanelContext()
   const open = useContext(AskPanelContext) != null
   const main = (
     <main>
       <input aria-label="original" />
       <button onClick={() => openTab("session_details")}>Details</button>
       <button onClick={() => openTab("file_tree")}>Files</button>
+      <button onClick={toggle}>Toggle panel</button>
     </main>
   )
   return given.narrow ? (
@@ -317,7 +318,11 @@ describe("linked conversation layout", () => {
     expect(container.parentElement).toBeNull()
     existing()
     expect(screen.getByLabelText("question")).toBe(editor)
-    click(t.askConversations.collapse)
+    // In the right column only the title bar's toggle closes the panel.
+    expect(
+      screen.getByRole("button", { name: t.askConversations.collapse })
+    ).toHaveClass("hidden", "[.stacked-ask_&]:inline-flex")
+    click("Toggle panel")
     expect(screen.getByLabelText("original")).toBe(original)
     expect(editor).not.toBeInTheDocument()
     click("Details")
@@ -436,7 +441,7 @@ describe("linked conversation layout", () => {
     const key = selectedAsk(ask(), 1)!.contextKey
     const editor = screen.getByLabelText("question")
     given.connections.getActiveKey.mockReturnValue(key)
-    click(t.askConversations.collapse)
+    click("Toggle panel")
     expect(editor).toHaveAttribute("data-active", "false")
     expect(editor).toHaveAttribute("data-background", "true")
     expect(given.actions.setActiveKey).toHaveBeenCalledWith("one")

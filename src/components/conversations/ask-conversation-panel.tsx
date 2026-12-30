@@ -11,23 +11,20 @@ import {
 } from "react"
 import { createPortal } from "react-dom"
 import { useTranslations } from "next-intl"
-import {
-  ChevronLeft,
-  PanelBottomClose,
-  PanelRightClose,
-  Unlink,
-} from "lucide-react"
+import { ArrowLeft, PanelBottomClose, Unlink } from "lucide-react"
 import { AgentIcon } from "@/components/agent-icon"
 import {
   CanvasConversationSurface,
   draftRuntimeConversationId,
 } from "@/components/canvas/canvas-conversation-surface"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
+import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "@/components/layout/git-toolbar-controls"
 import {
   DelegationIdentityAvatar,
   DelegationIdentityName,
 } from "@/components/message/delegation-identity"
 import { LiveTranscriptView } from "@/components/message/live-transcript-view"
+import { Button } from "@/components/ui/button"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { OverlayPortalContainerProvider } from "@/components/ui/overlay-portal-container"
 import {
@@ -537,7 +534,7 @@ function DelegationPanel({
       visible
       label={t("detailTitle")}
       header={
-        <h2 className="flex min-w-0 flex-1 items-center gap-1.5">
+        <h2 className="flex min-w-0 flex-1 items-center gap-1.5 pe-1">
           <DelegationIdentityAvatar identity={identity} size="overlay" />
           <DelegationIdentityName
             identity={identity}
@@ -557,9 +554,6 @@ function DelegationPanel({
     </PanelSurface>
   )
 }
-
-const ACTION =
-  "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
 
 function PanelSurface({
   visible,
@@ -596,29 +590,44 @@ function PanelSurface({
       onBlurCapture={(event) => clearAskPanelFocusElement(event.target)}
     >
       {visible && (
-        <div className="flex h-10 min-w-0 shrink-0 items-center gap-1 border-b border-border/50 px-2">
+        // The band every aux tab opens with, and its round ghost buttons.
+        <div
+          className={cn(
+            "flex h-10 min-w-0 shrink-0 items-center gap-1 border-b border-border/50 pe-1",
+            onBack ? "ps-1" : "ps-3"
+          )}
+        >
           {onBack && (
-            <button
+            <Button
               type="button"
-              className={ACTION}
+              variant="ghost"
+              size="icon"
+              className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
               title={tDetails("menuLabel")}
               aria-label={tDetails("menuLabel")}
               onClick={onBack}
             >
-              <ChevronLeft className="size-4 rtl:rotate-180" />
-            </button>
+              <ArrowLeft className="size-3.5 rtl:rotate-180" aria-hidden />
+            </Button>
           )}
           {header}
-          <button
+          {/* Only for the row under the conversation, which nothing else
+              closes on a phone. In the right column the title bar's toggle
+              already does this. */}
+          <Button
             type="button"
-            className={ACTION}
+            variant="ghost"
+            size="icon"
+            className={cn(
+              GIT_TOOLBAR_ICON_BUTTON_CLASS,
+              "hidden [.stacked-ask_&]:inline-flex"
+            )}
             title={t("collapse")}
             aria-label={t("collapse")}
             onClick={onCollapse}
           >
-            <PanelRightClose className="size-4 [.stacked-ask_&]:hidden" />
-            <PanelBottomClose className="hidden size-4 [.stacked-ask_&]:block" />
-          </button>
+            <PanelBottomClose className="size-3.5" aria-hidden />
+          </Button>
         </div>
       )}
       {/* Keep the editor mounted like the main conversation tabs. Its
@@ -649,7 +658,7 @@ function AskTitle({ target }: { target: AskTarget }) {
   const [confirm, setConfirm] = useState(false)
   return (
     <>
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 pe-1">
         <AgentIcon agentType={agentType} className="size-4 shrink-0" />
         {summary && (
           <ConversationStatusDot
@@ -670,15 +679,17 @@ function AskTitle({ target }: { target: AskTarget }) {
       </div>
       {listed && (
         <>
-          <button
+          <Button
             type="button"
-            className={ACTION}
+            variant="ghost"
+            size="icon"
+            className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
             title={t("convertToRegular")}
             aria-label={t("convertToRegular")}
             onClick={() => setConfirm(true)}
           >
-            <Unlink className="size-4" />
-          </button>
+            <Unlink className="size-3.5" aria-hidden />
+          </Button>
           <ConvertAskDialog
             target={{ id: listed.id, title }}
             open={confirm}
