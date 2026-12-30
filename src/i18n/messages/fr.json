@@ -11929,6 +11929,8 @@
       "pendingSwitch": "Une nouvelle session commence avec le prochain message ({reason})",
       "reconnected": "Reconnecté à la même session",
       "optionsChanged": "Ses options ont changé",
+      "optionsChangedAfterTurn": "Ses options ont changé, à partir de son prochain tour",
+      "optionsRefused": "Une option n'a pas pu être modifiée : {error}",
       "range": " · {before} % → {after} %",
       "by": {
         "auto": " automatiquement",

@@ -27504,6 +27504,10 @@ mod guide_tests;
 #[path = "tests_limit.rs"]
 mod limit_tests;
 
+/// The brain's options, changed while its session is open.
+#[path = "tests_options.rs"]
+mod options_tests;
+
 /// The state of the brain's own permission request `id`.
 async fn own_request_state(engine: &PersonalAgentEngine, id: &str) -> String {
     let row = svc::row_by_ref(&engine.db.conn, engine.bot().await, TimelineKind::Permission, id)

@@ -11929,6 +11929,8 @@
       "pendingSwitch": "Uma nova sessão começa com a próxima mensagem ({reason})",
       "reconnected": "Reconectado à mesma sessão",
       "optionsChanged": "As opções mudaram",
+      "optionsChangedAfterTurn": "As opções mudaram, a partir do próximo turno",
+      "optionsRefused": "Não foi possível mudar uma opção: {error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": " automaticamente",

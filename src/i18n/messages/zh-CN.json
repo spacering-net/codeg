@@ -11929,6 +11929,8 @@
       "pendingSwitch": "下一条消息起换新会话（{reason}）",
       "reconnected": "重新连上了原会话",
       "optionsChanged": "选项变了",
+      "optionsChangedAfterTurn": "选项变了，下一回合起生效",
+      "optionsRefused": "有选项没改成：{error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": "（自动）",

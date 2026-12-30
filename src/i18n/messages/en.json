@@ -11929,6 +11929,8 @@
       "pendingSwitch": "A new session starts with the next message ({reason})",
       "reconnected": "Reconnected to the same session",
       "optionsChanged": "Its options changed",
+      "optionsChangedAfterTurn": "Its options changed, from its next turn on",
+      "optionsRefused": "An option could not be changed: {error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": "automatically",

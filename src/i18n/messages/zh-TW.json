@@ -11929,6 +11929,8 @@
       "pendingSwitch": "下一則訊息起換新工作階段（{reason}）",
       "reconnected": "重新連上了原工作階段",
       "optionsChanged": "選項變了",
+      "optionsChangedAfterTurn": "選項變了，下一回合起生效",
+      "optionsRefused": "有選項沒改成：{error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": "（自動）",

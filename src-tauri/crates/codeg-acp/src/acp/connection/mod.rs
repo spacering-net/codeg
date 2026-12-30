@@ -129,7 +129,7 @@ use self::transcript::*;
 use self::updates::*;
 use self::usage::*;
 
-pub use self::errors::agent_error_text;
+pub use self::errors::{agent_error_text, is_setter_failure};
 pub(crate) use self::errors::GOAL_CONTROL_FAILED_ERROR_CODE;
 pub(crate) use self::fork_rewind::compaction_failure_error;
 pub(crate) use self::handshake::version_at_least;

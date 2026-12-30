@@ -4074,13 +4074,26 @@ impl ConnectionManager {
     }
 
     pub async fn set_mode(&self, conn_id: &str, mode_id: String) -> Result<(), AcpError> {
+        self.ask_mode(conn_id, mode_id).await.map(drop)
+    }
+
+    /// [`Self::set_mode`], and whether it was taken, as
+    /// [`Self::set_config_option_once`] tells it.
+    pub async fn set_mode_taken(&self, conn_id: &str, mode_id: String) -> Result<bool, AcpError> {
+        let answer = self.ask_mode(conn_id, mode_id).await?;
+        Ok(pick_taken(answer).await)
+    }
+
+    async fn ask_mode(&self, conn_id: &str, mode_id: String) -> Result<PickAnswer, AcpError> {
         self.note_picked_mode(conn_id, &mode_id).await;
-        let reply = self.setter_reply(conn_id, None, None).await;
+        let (tell, answer) = tokio::sync::watch::channel(None);
+        let reply = self.setter_reply(conn_id, None, Some(tell)).await;
         self.cmd_sender(conn_id)
             .await?
             .send(ConnectionCommand::SetMode { mode_id, reply })
             .await
-            .map_err(|_| AcpError::ProcessExited)
+            .map_err(|_| AcpError::ProcessExited)?;
+        Ok(answer)
     }
 
     /// [`Self::set_mode`], then wait for the agent's answer to this request —

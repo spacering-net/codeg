@@ -11929,6 +11929,8 @@
       "pendingSwitch": "次のメッセージから新しいセッション（{reason}）",
       "reconnected": "同じセッションに再接続しました",
       "optionsChanged": "オプションが変わりました",
+      "optionsChangedAfterTurn": "オプションが変わりました（次のターンから反映）",
+      "optionsRefused": "オプションを変更できませんでした：{error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": "（自動）",

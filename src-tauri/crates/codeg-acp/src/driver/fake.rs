@@ -24,7 +24,7 @@ use codeg_protocol::agent::{
     InitialOption, InitialOptionOutcome, InitialOptionResult, ItemId, OptionValue, Request,
     RequestAnswer, RequestId, SessionCapabilities, SetterOutcome, SteerOutcome, TurnId,
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Notify};
 
 use super::{
     AgentDriver, BrokerHandle, Compacting, Dispatch, DispatchUpdate, DriverContext, DriverError,
@@ -73,6 +73,8 @@ pub enum FakeStep {
     SteerConsumed(String),
     TurnEnded(TurnEnd),
     Hold(TurnRef, Option<TurnHold>),
+    /// Do nothing until told to go on.
+    Wait(Arc<Notify>),
     /// [`FakeDriver::exit`]; ends the script. Settle what the driver would
     /// (its turns, its items) in the steps before.
     Exit(Failure),
@@ -352,6 +354,7 @@ impl FakeDriver {
                 FakeStep::Hold(turn, hold) => {
                     self.ctx.turns.set_hold(self.fence, &turn, hold);
                 }
+                FakeStep::Wait(go_on) => go_on.notified().await,
                 FakeStep::Exit(failure) => {
                     self.exit(failure);
                     return;

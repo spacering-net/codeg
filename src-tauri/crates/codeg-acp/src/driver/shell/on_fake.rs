@@ -4,7 +4,7 @@
 //! Nothing here touches a real home or data dir.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -16,13 +16,16 @@ use codeg_protocol::agent::{
 use tokio::sync::{mpsc, RwLock};
 
 use super::{ConnectionShell, HostLaunch};
-use crate::acp::connection::ConnectionCommand;
+use crate::acp::connection::{hosted, ConnectionCommand, SpawnSeed};
+use crate::acp::ext_launch::LaunchPurpose;
+use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::SessionState;
 use crate::acp::types::EventEnvelope;
 use crate::driver::fake::{FakeCommand, FakeDriver, FakeStep};
 use crate::driver::{
     AgentDriver, DriverContext, DriverError, DriverFactory, Fence, TurnEnd, TurnRef,
 };
+use crate::models::agent::AgentType;
 use crate::web::event_bridge::EventEmitter;
 
 /// The one driver of the connection.
@@ -71,16 +74,7 @@ impl HostedOnFake {
         let factory = Arc::new(OneFake::default());
         let mut launch = HostLaunch::new(
             factory.clone(),
-            ResolvedLaunch {
-                instance: AgentInstanceId::default_for(agent),
-                program: PathBuf::from("fake-agent"),
-                args: Vec::new(),
-                env_set: BTreeMap::new(),
-                env_remove: Vec::new(),
-                home: BTreeMap::new(),
-                credential_binding: CredentialBinding::new("fake:fixture"),
-                provider_binding: None,
-            },
+            fake_launch(AgentInstanceId::default_for(agent)),
             "/nonexistent/codeg-hosted-on-fake",
             Arc::clone(&state),
             emitter,
@@ -105,6 +99,60 @@ impl HostedOnFake {
             shell,
             state,
         }
+    }
+
+    /// Have `manager` start a connection of `agent` in the folder `home`, which
+    /// is its home too: registered as a real one is, so the manager hears what
+    /// the agent answers. Returns once its session is open.
+    pub async fn spawn(manager: &ConnectionManager, agent: AgentType, home: &Path) -> Self {
+        let factory = Arc::new(OneFake::default());
+        let var = match agent {
+            AgentType::ClaudeCode => "CLAUDE_CONFIG_DIR",
+            AgentType::Codex => "CODEX_HOME",
+            other => panic!("no home for {other:?} here"),
+        };
+        let folder = home.to_string_lossy().into_owned();
+        let instance = AgentInstanceId::default_for(agent);
+        let launch = ResolvedLaunch {
+            env_set: BTreeMap::from([(var.to_owned(), folder.clone())]),
+            home: BTreeMap::from([(var.to_owned(), home.to_path_buf())]),
+            ..fake_launch(instance.clone())
+        };
+        let seed = SpawnSeed {
+            personal_agent: true,
+            driver: Some(factory.clone()),
+            ..SpawnSeed::default()
+        };
+        let connection_id = manager
+            .spawn_agent_seeded(
+                LaunchPurpose::Session,
+                instance,
+                Some(folder),
+                None,
+                launch,
+                "test-window".to_owned(),
+                EventEmitter::Noop,
+                None,
+                BTreeMap::new(),
+                seed,
+            )
+            .await
+            .expect("the connection starts")
+            .connection_id;
+        let hosted = hosted::of(&connection_id).expect("a driver hosts it");
+        until("the session is open", || hosted.is_open()).await;
+        Self {
+            driver: Arc::clone(factory.driver.get().expect("it opened the session")),
+            shell: Arc::clone(hosted.shell()),
+            state: manager
+                .get_state(&connection_id)
+                .await
+                .expect("the manager has it"),
+        }
+    }
+
+    pub fn connection_id(&self) -> &str {
+        self.shell.connection_id()
     }
 
     /// Have its shell found by the connection's id, as a real connection's
@@ -165,10 +213,48 @@ impl HostedOnFake {
         .await;
     }
 
+    /// The agent starts a turn nobody asked for.
+    pub async fn starts_own_turn(&self) -> TurnRef {
+        self.driver.play(vec![FakeStep::AgentTurnStarted]).await;
+        until("the agent's turn runs", || {
+            self.shell.turns.current().is_some()
+        })
+        .await;
+        self.shell.turns.current().expect("just seen")
+    }
+
+    /// The agent ends `turn`, one of its own.
+    pub async fn ends_own_turn(&self, turn: TurnRef) {
+        let end = TurnEnd {
+            turn: turn.clone(),
+            stop_reason: StopReason::EndTurn,
+            failure: None,
+        };
+        self.driver.play(vec![FakeStep::TurnEnded(end)]).await;
+        until("the agent's turn ends", || {
+            self.shell.turns.current().as_ref() != Some(&turn)
+        })
+        .await;
+    }
+
     /// All that the readers inside Codeg were told of the connection.
     pub async fn told(&self) -> Vec<Arc<EventEnvelope>> {
         self.shell.published.fed().await;
         self.state.read().await.in_process_events_retained_after(0)
+    }
+}
+
+/// A launch nothing runs: the fake has no process.
+fn fake_launch(instance: AgentInstanceId) -> ResolvedLaunch {
+    ResolvedLaunch {
+        instance,
+        program: PathBuf::from("fake-agent"),
+        args: Vec::new(),
+        env_set: BTreeMap::new(),
+        env_remove: Vec::new(),
+        home: BTreeMap::new(),
+        credential_binding: CredentialBinding::new("fake:fixture"),
+        provider_binding: None,
     }
 }
 

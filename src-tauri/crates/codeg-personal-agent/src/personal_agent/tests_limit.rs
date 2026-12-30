@@ -35,7 +35,7 @@ async fn reaches_limit(hosted: &HostedOnFake) -> TurnRef {
 }
 
 /// Hand the engine what its connection told after `seen`, and move `seen`.
-async fn hear(engine: &Arc<PersonalAgentEngine>, hosted: &HostedOnFake, seen: &mut u64) {
+pub(super) async fn hear(engine: &Arc<PersonalAgentEngine>, hosted: &HostedOnFake, seen: &mut u64) {
     for env in hosted.told().await {
         if env.seq > *seen {
             *seen = env.seq;

@@ -11929,6 +11929,8 @@
       "pendingSwitch": "다음 메시지부터 새 세션({reason})",
       "reconnected": "같은 세션에 다시 연결했습니다",
       "optionsChanged": "옵션이 바뀌었습니다",
+      "optionsChangedAfterTurn": "옵션이 바뀌었습니다(다음 턴부터 적용)",
+      "optionsRefused": "옵션을 바꾸지 못했습니다: {error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": "(자동)",

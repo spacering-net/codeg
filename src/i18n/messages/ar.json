@@ -11929,6 +11929,8 @@
       "pendingSwitch": "تبدأ جلسة جديدة مع الرسالة التالية ({reason})",
       "reconnected": "أُعيد الاتصال بالجلسة نفسها",
       "optionsChanged": "تغيّرت خياراته",
+      "optionsChangedAfterTurn": "تغيّرت خياراته، بدءًا من جولته التالية",
+      "optionsRefused": "تعذّر تغيير أحد الخيارات: {error}",
       "range": " · {before}% → {after}%",
       "by": {
         "auto": " تلقائيًا",

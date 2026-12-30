@@ -45,6 +45,8 @@ use super::compaction::{self, PreDelivery, Streaks};
 use super::dispatch::{work_words, DispatchConn};
 use super::workdir;
 use super::{DISPATCH_OWNER_LABEL, OWNER_LABEL};
+use crate::acp::connection::is_setter_failure;
+use crate::acp::delegation::types::AgentDelegationDefaults;
 use crate::acp::error::AcpError;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::reply_turn::{ReplySnapshot, ReplyStep};
@@ -82,6 +84,10 @@ const RECONCILE_TICK: Duration = Duration::from_secs(30);
 /// How long a turn may look idle before the tick settles it: a prompt sent
 /// into a connection still shaking hands sits in a channel for a moment.
 const IDLE_GRACE: chrono::Duration = chrono::Duration::seconds(3);
+/// How long the agent may take to say whether it took an option.
+const OPTION_ANSWER_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+/// When a delivery held back by options that wait is tried again.
+const OPTIONS_RETRY: Duration = Duration::from_secs(2);
 /// Recent timeline rows a handoff card quotes.
 const HANDOFF_RECENT_ROWS: u64 = 24;
 /// Open matters a card lists.
@@ -574,6 +580,10 @@ pub(super) struct EngineState {
     /// The personal agent's live connection, and the segment it belongs to.
     pub(super) connection_id: Option<String>,
     pub(super) connection_segment: Option<i32>,
+    /// The options that connection was opened with or asked for since, by its
+    /// id: where the brain's differ, they are yet to be set on it
+    /// (`set_options`).
+    pub(super) connection_options: Option<(String, AgentDelegationDefaults)>,
     turn: Option<ActiveTurn>,
     /// `connection_id -> seq`: completions at or below are a settled turn's.
     fence: HashMap<String, u64>,
@@ -626,6 +636,8 @@ pub struct PersonalAgentEngine {
     pub(super) state: Mutex<EngineState>,
     /// Serializes deliveries.
     pump_lock: Mutex<()>,
+    /// Serializes setting the brain's options on its connection.
+    options_lock: Mutex<()>,
     /// Serializes handing the owner's messages to a turn whose agent gives no
     /// receipt: in the order they were written.
     steer_lock: Mutex<()>,
@@ -729,6 +741,7 @@ impl PersonalAgentEngine {
             accept_lock: Mutex::new(()),
             handoff_lock: Mutex::new(()),
             check_lock: Mutex::new(()),
+            options_lock: Mutex::new(()),
             watch_lock: Mutex::new(()),
             task_sync_lock: Mutex::new(()),
             task_sync_pending: std::sync::Mutex::new(std::collections::BTreeMap::new()),
@@ -1603,6 +1616,25 @@ impl PersonalAgentEngine {
                 terminal,
                 ..
             } => {
+                // A change of its options the agent refused, not the turn that
+                // may run by now. The next delivery clears `last_error`, so the
+                // run log keeps it.
+                if !*terminal && is_setter_failure(code.as_deref()) {
+                    let segment = {
+                        let mut st = self.state.lock().await;
+                        st.last_error = Some(message.clone());
+                        st.connection_segment
+                    };
+                    self.marker(
+                        segment,
+                        "options_refused",
+                        message.clone(),
+                        serde_json::json!({ "error": message }),
+                    )
+                    .await;
+                    self.emit(PersonalAgentChange::Status);
+                    return;
+                }
                 let overflow = compaction::looks_like_context_overflow(message, code.as_deref());
                 {
                     let mut st = self.state.lock().await;
@@ -2754,6 +2786,18 @@ impl PersonalAgentEngine {
             return Ok(());
         }
         let session = self.ensure_session(&row).await?;
+        if session.options_wait {
+            // The agent runs a turn of its own, and takes the options the
+            // owner chose only after it: the messages go out on those.
+            let engine = Arc::downgrade(self);
+            tokio::spawn(async move {
+                tokio::time::sleep(OPTIONS_RETRY).await;
+                if let Some(engine) = engine.upgrade() {
+                    engine.nudge();
+                }
+            });
+            return Ok(());
+        }
 
         if !session.fresh {
             let seg_state = SegmentState::parse(&session.segment.state);
@@ -2820,10 +2864,80 @@ impl PersonalAgentEngine {
         }
     }
 
+    /// The open segment, with a live connection ([`Self::open_session`]) that
+    /// runs on the brain's options as they are now: what changed while a turn
+    /// ran, or while it was being connected, is set on it here.
+    async fn ensure_session(&self, row: &agent_entity::Model) -> Result<Session, String> {
+        let mut session = self.open_session(row).await?;
+        let config = self.agent_row().await.as_ref().and_then(brain_of);
+        if let Some(config) = config.filter(|c| runs_as(&session.segment, c)) {
+            session.options_wait = self
+                .set_options(&session.conn_id, &config.agent_options, None)
+                .await;
+        }
+        Ok(session)
+    }
+
+    /// Set on `conn_id` what `options` differ in from those it runs on —
+    /// `was`, when that is not known. Whether some have to wait: the agent
+    /// takes them between turns only, and one runs. The next delivery asks
+    /// again; one the agent refused is told (`options_refused`) and not asked
+    /// for again.
+    async fn set_options(
+        &self,
+        conn_id: &str,
+        options: &AgentDelegationDefaults,
+        was: Option<&AgentDelegationDefaults>,
+    ) -> bool {
+        let _one = self.options_lock.lock().await;
+        let known = match &self.state.lock().await.connection_options {
+            Some((conn, on)) if conn == conn_id => Some(on.clone()),
+            _ => None,
+        };
+        let Some(mut on) = known.or_else(|| was.cloned()) else {
+            return false;
+        };
+        let mut wait = false;
+        if let Some(mode) = options.mode_id.as_ref() {
+            if on.mode_id.as_ref() != Some(mode) {
+                let asked = self.manager.set_mode_taken(conn_id, mode.clone());
+                match tokio::time::timeout(OPTION_ANSWER_LIMIT, asked).await {
+                    Ok(Ok(true)) => on.mode_id = Some(mode.clone()),
+                    Ok(Ok(false)) => wait = true,
+                    // Gone, or silent: it may be set yet or not, so whatever
+                    // is wanted by the next delivery is asked for then.
+                    Ok(Err(_)) | Err(_) => on.mode_id = None,
+                }
+            }
+        }
+        for (id, value) in &options.config_values {
+            if on.config_values.get(id) == Some(value) {
+                continue;
+            }
+            let asked =
+                self.manager
+                    .set_config_option_once(None, conn_id, id.clone(), value.clone());
+            match tokio::time::timeout(OPTION_ANSWER_LIMIT, asked).await {
+                Ok(Ok(true)) => {
+                    on.config_values.insert(id.clone(), value.clone());
+                }
+                Ok(Ok(false)) => wait = true,
+                Ok(Err(_)) | Err(_) => {
+                    on.config_values.remove(id);
+                }
+            }
+        }
+        let mut st = self.state.lock().await;
+        if st.connection_id.as_deref() == Some(conn_id) {
+            st.connection_options = Some((conn_id.to_string(), on));
+        }
+        wait
+    }
+
     /// The open segment, with a live connection — starting a new segment when
     /// one is due, and resuming the old session after an idle sweep or a
     /// restart.
-    async fn ensure_session(&self, row: &agent_entity::Model) -> Result<Session, String> {
+    async fn open_session(&self, row: &agent_entity::Model) -> Result<Session, String> {
         let config = brain_of(row).ok_or("the personal agent's agent is not readable")?;
         // Its directory made (when it is not there) in a hold of the claim,
         // its row read again in it: an assistant deleted meanwhile — its
@@ -2883,6 +2997,7 @@ impl PersonalAgentEngine {
                     conn_id,
                     folder_id,
                     fresh: false,
+                    options_wait: false,
                 });
             }
             self.drop_connection(&conn_id).await;
@@ -2906,6 +3021,7 @@ impl PersonalAgentEngine {
                             conn_id,
                             folder_id,
                             fresh: false,
+                            options_wait: false,
                         })
                     }
                     Err(e) => {
@@ -3124,6 +3240,7 @@ impl PersonalAgentEngine {
             let mut st = self.state.lock().await;
             st.connection_id = Some(conn_id.clone());
             st.connection_segment = Some(seg.id);
+            st.connection_options = Some((conn_id.clone(), config.agent_options.clone()));
         }
         let seg = svc::get_segment(&self.db.conn, seg.id)
             .await
@@ -3135,6 +3252,7 @@ impl PersonalAgentEngine {
             conn_id,
             folder_id,
             fresh: true,
+            options_wait: false,
         })
     }
 
@@ -3169,6 +3287,10 @@ impl PersonalAgentEngine {
                 snap.as_ref().and_then(|s| s.agent_options.mode_id.clone()),
                 snap.map(|s| s.agent_options.config_values).unwrap_or_default(),
             )
+        };
+        let opened_with = AgentDelegationDefaults {
+            mode_id: mode_id.clone(),
+            config_values: values.clone(),
         };
         let instance = segment_source(seg, agent_type);
         let launch = crate::commands::acp::resolve_for_spawn(
@@ -3211,6 +3333,7 @@ impl PersonalAgentEngine {
         let mut st = self.state.lock().await;
         st.connection_id = Some(conn_id.clone());
         st.connection_segment = Some(seg.id);
+        st.connection_options = Some((conn_id.clone(), opened_with));
         Ok(conn_id)
     }
 
@@ -6624,21 +6747,15 @@ impl PersonalAgentEngine {
                 _ => None,
             }
         };
-        if let Some(conn) = conn {
-            if new.agent_options.mode_id != old.agent_options.mode_id {
-                if let Some(mode) = new.agent_options.mode_id.clone() {
-                    let _ = self.manager.set_mode(&conn, mode).await;
-                }
+        // What the agent takes between turns only is set before the next
+        // delivery (`ensure_session`).
+        let after_turn = match conn {
+            Some(conn) => {
+                self.set_options(&conn, &new.agent_options, Some(&old.agent_options))
+                    .await
             }
-            for (id, value) in &new.agent_options.config_values {
-                if old.agent_options.config_values.get(id) != Some(value) {
-                    let _ = self
-                        .manager
-                        .set_config_option(&conn, id.clone(), value.clone())
-                        .await;
-                }
-            }
-        }
+            None => false,
+        };
         let changed: Vec<serde_json::Value> = new
             .label_snapshot
             .options
@@ -6656,9 +6773,14 @@ impl PersonalAgentEngine {
         self.marker(
             Some(seg.id),
             "options_changed",
-            "Options changed.",
+            if after_turn {
+                "Options changed, from the next turn on."
+            } else {
+                "Options changed."
+            },
             serde_json::json!({
                 "options": changed,
+                "after_turn": after_turn,
                 "mode": if mode_changed { new.label_snapshot.mode.clone() } else { None },
             }),
         )
@@ -7102,6 +7224,9 @@ struct Session {
     folder_id: i32,
     /// The connection is a brand-new session (nothing to compact).
     fresh: bool,
+    /// Options the owner chose wait for a turn of the agent's to end
+    /// (`set_options`).
+    options_wait: bool,
 }
 
 enum CompactionStart {
