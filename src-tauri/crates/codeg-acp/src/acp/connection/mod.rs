@@ -2350,12 +2350,17 @@ async fn run_connection(
                             // A provider refusal carries codex's own sentence
                             // in `details`, which names both providers; the
                             // banner quotes that rather than the error dump.
-                            let message = if code == "provider_mismatch" {
-                                error_details_text(&e)
+                            // Kimi's of another folder is the message, which
+                            // names the folder.
+                            let message = match code {
+                                "provider_mismatch" => error_details_text(&e)
                                     .map(|details| codex_provider_refusal_text(&details).to_string())
-                                    .unwrap_or(err_str)
-                            } else {
-                                err_str
+                                    .unwrap_or(err_str),
+                                "session_other_folder" => e
+                                    .message
+                                    .trim_start_matches("Invalid params: ")
+                                    .to_string(),
+                                _ => err_str,
                             };
                             emit_with_state(
                                 &state,

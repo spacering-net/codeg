@@ -424,6 +424,18 @@ impl SessionState {
                 images,
                 ..
             } => {
+                // The end of a call this turn doesn't have, and nothing that
+                // names it: the late word on an earlier turn's (a command Kimi
+                // Code left in the background), which the item mapper brings to
+                // that turn's card. Anchored here it would be a nameless call
+                // of this turn's, or of none, and cut the reply where
+                // `last_assistant_text` starts reading it.
+                let ends = matches!(status.as_deref(), Some("completed" | "failed"));
+                let says_what = title.is_some() || raw_input.is_some() || meta.is_some();
+                if ends && !says_what && !self.active_tool_calls.contains_key(tool_call_id) {
+                    self.last_activity_at = Utc::now();
+                    return;
+                }
                 self.upsert_tool_call(
                     tool_call_id,
                     None,

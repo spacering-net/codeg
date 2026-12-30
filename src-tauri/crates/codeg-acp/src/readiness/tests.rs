@@ -1200,6 +1200,18 @@ fn advisories_follow_the_manifest_and_the_credential() {
         to: "2.1.300".to_owned()
     }));
 
+    let hiding = Detected {
+        unused_install: Some("0.31.0".to_owned()),
+        ..gemini_installed()
+    };
+    assert_eq!(
+        snapshot_of(&hiding, None, false).advisories,
+        vec![Advisory::UnusedInstall {
+            version: "0.31.0".to_owned(),
+            path: "/opt/fake/bin/gemini".to_owned()
+        }]
+    );
+
     // Expiring within the warning window: an advisory; later: none.
     let soon =
         now + ChronoDuration::days(CREDENTIAL_EXPIRY_WARNING_DAYS) - ChronoDuration::hours(1);

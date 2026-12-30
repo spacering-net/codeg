@@ -240,9 +240,9 @@ impl AcpAgentMeta {
 /// The Antigravity CLI release codeg installs and pins.
 ///
 /// Google publishes the CLI as one self-contained binary per target under a
-/// plain release tag (`1.6.5`), which is exactly the shape the binary cache
+/// plain release tag (`1.6.6`), which is exactly the shape the binary cache
 /// installs — the same bytes its own `install.sh` / `install.ps1` fetch.
-const ANTIGRAVITY_CLI_VERSION: &str = "1.6.5";
+const ANTIGRAVITY_CLI_VERSION: &str = "1.6.6";
 
 /// The six release archives for [`ANTIGRAVITY_CLI_VERSION`], one per target
 /// `current_platform()` can name.
@@ -261,33 +261,33 @@ const ANTIGRAVITY_CLI_VERSION: &str = "1.6.5";
 const ANTIGRAVITY_PLATFORMS: &[PlatformBinary] = &[
     PlatformBinary {
         platform: "darwin-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.5/agy_cli_mac_arm64.tar.gz",
-        sha256: Some("f90ba4354af22903ceb09fa1ff134eda3ec96613510a7fdd65391550d71c531e"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_mac_arm64.tar.gz",
+        sha256: Some("1fd3af21a26eea3b43843e65047cc7be3d8fe6b4abb937ee561184bcb1745c8a"),
     },
     PlatformBinary {
         platform: "darwin-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.5/agy_cli_mac_x64.tar.gz",
-        sha256: Some("012984681c8126407a1ee3aa1499b25fbe18e564aa7aa8e750544e932e588a45"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_mac_x64.tar.gz",
+        sha256: Some("8e247dba19afeb5a7e2939e4ea731f95647787f956a3c4a35ffe104e2ae0bbbe"),
     },
     PlatformBinary {
         platform: "linux-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.5/agy_cli_linux_arm64.tar.gz",
-        sha256: Some("d6e8f61839a3a4a6fa9e81c2c2621dca02949173f1fa6bc5676f89b8b65abd77"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_linux_arm64.tar.gz",
+        sha256: Some("5b29ea903b311672f3fc9cd36f53869a4cd8fe61cc31f4682394bf80425e9cdd"),
     },
     PlatformBinary {
         platform: "linux-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.5/agy_cli_linux_x64.tar.gz",
-        sha256: Some("308f1921e3148e6bd0a3414c033b2e131eca530016c633bb3a0283c7c2d5130b"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_linux_x64.tar.gz",
+        sha256: Some("8a08c31c539213dea27050f72fc2cb040c22c98c7ad16a21d3c392b6fd76a163"),
     },
     PlatformBinary {
         platform: "windows-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.5/agy_cli_windows_arm64.zip",
-        sha256: Some("639e5b11c6a733bae5f89b4da231d3707fcd8238d8031d8eedf63888cc83bb6d"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_windows_arm64.zip",
+        sha256: Some("a78f6bb1feea503a8f095f3b029911b0c7b9b388443753e1dbdd8b4c7eb2f7e1"),
     },
     PlatformBinary {
         platform: "windows-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.5/agy_cli_windows_x64.zip",
-        sha256: Some("cb95a7a933cc0ca5dcef2e97012edd7521148a6fd0e50fa2e2d0438ab1b7f52f"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_windows_x64.zip",
+        sha256: Some("60442ffcdf559a79ac4f3ec1566fecd85ae2fd909e69d7b44c64992516b5738b"),
     },
 ];
 
@@ -465,9 +465,8 @@ pub fn binary_system_dirs(agent_type: AgentType) -> &'static [&'static str] {
 ///
 /// The static policy alone is NOT enough — launch prefers a PATH-resolved,
 /// user-installed adapter over the pinned npx package (see
-/// `commands::acp::acp_get_agent_status_core`, "Launch already prefers the
-/// PATH resolution"), so the synthesis must ALSO prove the running binary's
-/// `agent_info.version` meets this minimum.
+/// `commands::acp::resolve_npx_command`), so the synthesis must ALSO prove the
+/// running binary's `agent_info.version` meets this minimum.
 pub fn steering_prompt_required_min_version(agent_type: AgentType) -> Option<&'static str> {
     match agent_type {
         // 0.14.0 adds `_session/steering` (advertised as
@@ -3002,7 +3001,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // in `wire.jsonl`), and work again once another model is picked;
             // with no `default_model` at all both answer `Authentication
             // required`. `wire.jsonl`'s `turn.ended` gains `replyModel` and
-            // `modelSteps`, which the parser does not read. A live A/B against a
+            // `modelSteps`, which name the turn's models. A live A/B against a
             // fresh 2.7.2 matched on `initialize` (`protocolVersion: 1`),
             // `session/new` (the model, thinking and mode values for all four
             // block shapes, the 14 slash commands), text, Bash, MCP
@@ -3277,7 +3276,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // stdio server that sends more than 32 MiB in one message is
             // disconnected (`KIMI_MCP_MAX_STDIO_MESSAGE_BYTES`). `wire.jsonl`
             // stops writing `token_counting.turn_recorded`, and `step.end`
-            // gains `model` and `provider`; the parser reads neither.
+            // gains `model` and `provider`; the parser reads the first.
             //
             // A live A/B against a fresh 2.10.0 matched on `initialize`
             // (`protocolVersion: 1`), `session/new` (the model, thinking and
@@ -3394,9 +3393,58 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `k3.1-pro-highspeed`; any other model may start them by itself
             // again. Driven by codeg on a model provider
             // (`scripts/agent-e2e`, `provider`), it passes as 2.11.0 does.
+            //
+            // 2.12.0 passes the mandated check, with `engines.node`, the bin
+            // and the optional dependency unchanged, and the postinstall but
+            // for how it resolves links on Windows. It rewrites much of
+            // `packages/acp-server`. What codeg adapts to:
+            //
+            // - `/undo [n]` is on the command list, so a message can be edited
+            //   (`dialect::kimi_code::take_back`). Its answers read as those
+            //   of the canary codeg was written against.
+            // - A question form (`elicitation/create`) takes typed answers in
+            //   `q<n>_other`, so codeg now asks for forms. Without them the
+            //   questions of a call come one permission request at a time.
+            // - A model a session no longer has stays on the menu, first and
+            //   named "<id> (unavailable)"; a session without one lists an
+            //   empty value. See `dialect::kimi_code::stand_in`.
+            // - `session/load` and `session/resume` refuse a `cwd` other than
+            //   the session's own (-32602, `data.sessionCwd`; a link to it is
+            //   fine) instead of working in the old folder. It is told as
+            //   `session_other_folder`; the `session/new` fallback would
+            //   leave the history behind.
+            // - A background command's card gets its end when the command
+            //   does, between turns, and a sub-agent's approved call gets one
+            //   under an id (`agent-0:<turn>:<call>`) no `tool_call` opened.
+            //   Neither may start a turn, nor the second a card.
+            // - `Read` reads images and `ReadMediaFile` is gone. The result is
+            //   a list of parts, sent once with "[image_url]" and again with
+            //   the image; history reads it from the session's media store.
+            //
+            // What needs nothing here: `max_tokens` is answered for a reply
+            // cut off by the output limit; a prompt sent during a turn of
+            // Kimi's own is queued instead of refused, and `session/cancel`
+            // stops such a turn; `/compact` answers once it is done; an
+            // unknown session is -32002 (was -32602) and a held one -32600
+            // with `data.code: "session.occupied"` (was -32603), the sentence
+            // unchanged; a `usage_update` also follows a load, a compaction
+            // and a change of model; a changed model starts at its own default
+            // thinking level (codeg sets the model first); plan files are read
+            // and written on Kimi's disk, not through the client; `Glob` and
+            // `Grep` are kind `search` and `ExitPlanMode` `switch_mode`; an
+            // approval carries the call's arguments; new `warning` notices
+            // (configuration, an MCP server that doesn't connect, a hook, a
+            // replaced model) are toasts. `wire.jsonl` stays at protocol 1.5
+            // with the same record types.
+            //
+            // A live A/B against 2.11.1 differed in nothing else codeg reads:
+            // text, image, Bash, Edit, MCP (slow, late and on resume),
+            // question, plan, sub-agent, fork, hook, Skill, deny rule,
+            // background task, invalid arguments, provider errors, mid-turn
+            // switch and early Stop.
             distribution: AgentDistribution::Npx {
-                version: "2.11.1",
-                package: "@moonshot-ai/kimi-code@2.11.1",
+                version: "2.12.0",
+                package: "@moonshot-ai/kimi-code@2.12.0",
                 cmd: "kimi",
                 args: &["acp"],
                 env: &[],
@@ -5652,8 +5700,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     (SQLite, the same schema the standalone server wrote), so
             //     the parser reads one tree.
             //
-            // Verified handshake against 1.6.5 (the pin below): `agentInfo =
-            // {name: "Antigravity ACP Server", version: "1.6.5"}`,
+            // Verified handshake against 1.6.6 (the pin below): `agentInfo =
+            // {name: "Antigravity ACP Server", version: "1.6.6"}`,
             // `loadSession`, `sessionCapabilities`
             // list/resume/close/additionalDirectories/fork, image, audio
             // (1.5.27+) and embeddedContext prompts, MCP http (1.5.26+),
@@ -6265,6 +6313,18 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // server's instructions and load all its tools eagerly), a bare
             // `agy-node` MCP command falls back to `node`, and the terminal
             // UI.
+            //
+            // 1.6.6, A/B against 1.6.5 on darwin-aarch64, set up the same way.
+            // The scenarios listed for 1.6.3 and the failed turns of 1.6.5
+            // send the same frames and words, but for the description of the
+            // bundled skill on dynamic workflows in the command list. The
+            // trajectory proto is unchanged.
+            // Release notes otherwise, not measured: a file in a workspace
+            // opened through a link counts as inside it, so `accept-edits` and
+            // `auto` no longer ask for it; a model Google refuses for the
+            // user's location says "This feature is not available in your
+            // location." and is not retried; `/swarm`, citations, renames and
+            // the terminal UI.
             // AUTH IS THE CLI'S. Unlike the standalone server, `agy acp` does
             // not read `<GEMINI_HOME>/antigravity-acp/settings.json`;
             // `apply_antigravity_env_policy` still filters GEMINI_API_KEY /
@@ -7042,7 +7102,7 @@ mod tests {
         assert!(meta.supports_mcp);
         assert_eq!(registry_id_for(AgentType::Antigravity), "antigravity-acp");
         assert_eq!(meta.registry_version(), Some(ANTIGRAVITY_CLI_VERSION));
-        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.6.5");
+        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.6.6");
         match meta.distribution {
             AgentDistribution::Binary {
                 version,
@@ -7193,7 +7253,7 @@ mod tests {
         // pinned version, so the substitution genuinely selects a build.
         assert!(get_agent_meta(AgentType::Cursor).supports_custom_version());
         // Antigravity is too, now that Google names its archives after the
-        // release tag (`.../download/1.6.5/agy_cli_windows_x64.zip`).
+        // release tag (`.../download/1.6.6/agy_cli_windows_x64.zip`).
         assert!(get_agent_meta(AgentType::Antigravity).supports_custom_version());
         // npx installs `<package>@<version>` directly — no URL involved.
         assert!(get_agent_meta(AgentType::Codex).supports_custom_version());
@@ -7534,8 +7594,8 @@ mod tests {
         // range dies on the codeg-mcp stdio entry (see the registry entry).
         assert_npx_version(
             AgentType::KimiCode,
-            "2.11.1",
-            "@moonshot-ai/kimi-code@2.11.1",
+            "2.12.0",
+            "@moonshot-ai/kimi-code@2.12.0",
             Some("24.15.0"),
         );
         assert_npx_version(

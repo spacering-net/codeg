@@ -142,6 +142,13 @@ pub enum Advisory {
         from: String,
         to: String,
     },
+    /// `version`, npm's install of it, isn't used: an older program at `path`
+    /// is found first and started. Installing or upgrading changes nothing
+    /// until that one is gone.
+    UnusedInstall {
+        version: String,
+        path: String,
+    },
     /// The credential expires soon (Claude `credential_expires_at`, §16.2).
     CredentialExpiring {
         at: DateTime<Utc>,

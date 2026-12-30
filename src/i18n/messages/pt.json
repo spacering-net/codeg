@@ -1426,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "Os arquivos de {name} estão em uso por uma sessão ativa, então o Windows não consegue substituí-los. Feche todas as sessões de {name} e tente novamente.",
+      "otherCopyStarted": "A nova versão está instalada, mas o Codeg encontra primeiro um {name} mais antigo neste computador e continua iniciando esse. As configurações do agente mostram onde ele está.",
       "nativeJsonMustBeObject": "A configuração JSON nativa deve ser um objeto",
       "nativeJsonInvalid": "Erro de formato na configuração JSON nativa: {message}",
       "openCodeConfigUnreadable": "O arquivo de configuração do OpenCode tem um erro de sintaxe. Corrija-o primeiro no editor de JSON nativo.",
@@ -3472,6 +3473,7 @@
           "sessionLoadBusy": "Esta sessão está aberta em outro lugar. Se outro cliente do {agent} (o app, a CLI ou uma extensão de IDE) estiver com ela aberta, feche-a lá ou encerre esse cliente e recarregue. Se você acabou de bifurcá-la, recarregue em cerca de um minuto.",
           "sessionLoadProviderMismatch": "O {agent} não consegue reabrir esta conversa com a conexão atual, porque ela usava outro provedor de modelos. Escolha a conexão que ela usava no menu abaixo do campo de texto e recarregue, ou inicie uma nova conversa. ({detail})",
           "sessionLoadPermissionsMismatch": "O {agent} não consegue reabrir esta conversa: as permissões com que ela foi salva não correspondem a nenhum dos modos que o {agent} oferece agora, por exemplo porque uma política gerenciada removeu esse modo. Defina um modo de sandbox nas configurações do {agent} e recarregue, ou inicie uma nova conversa.",
+          "sessionLoadOtherFolder": "O {agent} vincula esta conversa à pasta em que ela começou e não a abre a partir de outra. Abra-a nessa pasta ou inicie uma nova conversa aqui. ({detail})",
           "sessionArchived": "A sessão anterior foi arquivada pelo {agent}. Execute {command} num terminal para restaurá-la e recarregá-la, ou inicie uma nova conversa.",
           "turnFailedRefusal": "{agent} recusou continuar este turno. Costuma indicar um erro de backend ou gateway. Confira os logs do agente.",
           "turnFailedMaxTokens": "{agent} atingiu o limite de tokens de saída do modelo e a resposta foi cortada. Envie uma mensagem para continuar ou, se isso se repetir, aumente o máximo de tokens de saída do modelo.",
@@ -15233,6 +15235,7 @@
       "updateAvailable": "Atualização disponível: {version}",
       "heldBack": "Atualização para {version} retida",
       "rolledBack": "Revertido de {from} para {to}",
+      "unusedInstall": "A versão {version} também está instalada, mas o Codeg inicia {path}, que encontra primeiro. Atualizar aqui não terá efeito até você remover ou renomear esse programa.",
       "credentialExpiring": "O login expira em {at}"
     },
     "retry": "Tentar novamente",

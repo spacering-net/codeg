@@ -104,8 +104,8 @@ pub(super) struct AgentDiag {
     pub(super) user_prefix_bin: Option<String>,
     /// Homebrew global bin (`/opt/homebrew/bin/<cmd>` etc.) when it exists (macOS).
     pub(super) homebrew_bin: Option<String>,
-    /// Version of the selected CLI for Windows Qoder and the native agents;
-    /// npm globals otherwise.
+    /// Version of the program a launch starts; for an npx agent without one,
+    /// npm's global install.
     pub(super) detected_version: Option<String>,
     pub(super) direct_version_probe: bool,
     /// `agent_setting.installed_version` recorded in the DB.
@@ -311,16 +311,12 @@ pub(super) async fn collect_agent_diag(
             diag.detected_version = tokio::time::timeout(
                 DIAG_PROBE_TIMEOUT,
                 async {
-                    if diag.direct_version_probe {
-                        match diag.resolve_npx.as_deref() {
-                            Some(path) => {
-                                system_probed_version(agent_type, Path::new(path), Some(package))
-                                    .await
-                            }
-                            None => None,
+                    match diag.resolve_npx.as_deref() {
+                        Some(path) => {
+                            system_probed_version(agent_type, Path::new(path), Some(package)).await
                         }
-                    } else {
-                        detect_npm_global_version(&package_name_from_spec(package)).await
+                        None if diag.direct_version_probe => None,
+                        None => detect_npm_global_version(&package_name_from_spec(package)).await,
                     }
                 },
             )
@@ -789,14 +785,14 @@ pub(super) fn build_report(
                 if a.direct_version_probe {
                     "selected CLI --version"
                 } else {
-                    "detect_npm_global_version"
+                    "installed version"
                 },
                 a.detected_version.as_deref().unwrap_or("none"),
                 DiagLevel::Info,
                 Some(if a.direct_version_probe {
                     "probes the selected direct launch"
                 } else {
-                    "covers both prefixes — what the Settings badge uses"
+                    "of the program a launch starts; npm's when there is none"
                 }),
             ));
         }

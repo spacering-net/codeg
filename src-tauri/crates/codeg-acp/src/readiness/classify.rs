@@ -213,6 +213,12 @@ fn advisories(known: &Known<'_>, compat: &dyn CompatView, now: DateTime<Utc>) ->
                 to: to.clone(),
             });
         }
+        if let (Some(version), Some(used)) = (&detected.unused_install, &detected.used) {
+            out.push(Advisory::UnusedInstall {
+                version: version.clone(),
+                path: used.program.to_string_lossy().into_owned(),
+            });
+        }
     }
     let expires_at = known
         .auth

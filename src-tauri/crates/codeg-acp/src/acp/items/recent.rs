@@ -1,9 +1,9 @@
 //! Finished work, by the agent's id for it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-/// How many entries a [`Recent`] keeps. What comes in late about anything
-/// older is not recognised any more.
+/// How many entries a [`Recent`] keeps. Of anything older it knows only that it
+/// was there.
 pub(super) const KEPT: usize = 256;
 
 /// The latest [`KEPT`] entries put in, by id.
@@ -11,7 +11,8 @@ pub(super) struct Recent<T> {
     by_id: HashMap<String, T>,
     /// Oldest first.
     order: VecDeque<String>,
-    forgot: bool,
+    /// The ids of those let go for the cap.
+    let_go: HashSet<String>,
 }
 
 impl<T> Recent<T> {
@@ -19,14 +20,19 @@ impl<T> Recent<T> {
         Self {
             by_id: HashMap::new(),
             order: VecDeque::new(),
-            forgot: false,
+            let_go: HashSet::new(),
         }
     }
 
     /// Whether an entry was let go for the cap: an id that is not here may
     /// have been.
     pub fn forgot(&self) -> bool {
-        self.forgot
+        !self.let_go.is_empty()
+    }
+
+    /// Whether `id`'s entry was.
+    pub fn let_go(&self, id: &str) -> bool {
+        self.let_go.contains(id)
     }
 
     #[cfg(test)]
@@ -55,7 +61,7 @@ impl<T> Recent<T> {
         if self.order.len() > KEPT {
             if let Some(oldest) = self.order.pop_front() {
                 self.by_id.remove(&oldest);
-                self.forgot = true;
+                self.let_go.insert(oldest);
             }
         }
     }

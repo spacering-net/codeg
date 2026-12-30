@@ -679,6 +679,127 @@ pub async fn detect_npm_global_version(package_name: &str) -> Option<String> {
     None
 }
 
+/// The version in the `package.json` of the npm package at `dir`.
+fn package_version_at(dir: &Path) -> Option<String> {
+    let manifest = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).ok()?;
+    normalize_version_candidate(manifest.get("version")?.as_str()?)
+}
+
+/// The version of the npm package `package` that `program` is a command of;
+/// `None` when it is another program of the same name. npm links a command to
+/// its file in the package; on Windows it puts a script beside `node_modules`.
+fn package_version_of(program: &Path, package: &str) -> Option<String> {
+    if package.is_empty() {
+        return None;
+    }
+    let inside = Path::new("node_modules").join(package);
+    let is_script = program
+        .extension()
+        .is_none_or(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("ps1"));
+    if cfg!(windows) && is_script {
+        return package_version_at(&program.parent()?.join(inside));
+    }
+    let file = std::fs::canonicalize(program).ok()?;
+    let dir = file.ancestors().find(|dir| dir.ends_with(&inside))?;
+    package_version_at(dir)
+}
+
+/// The version of the npm install of an npx agent that no launch starts,
+/// because `program`, an older copy, is found before it: installing or
+/// upgrading the package changes nothing then. `None`: there is no such install.
+/// `just_installed` when the package was put in place a moment ago.
+pub(crate) async fn unused_npm_install(
+    agent_type: AgentType,
+    cmd: &str,
+    package: &str,
+    program: &Path,
+    just_installed: bool,
+) -> Option<String> {
+    // Its wrappers choose among the installs themselves (`crate::acp::qoder`).
+    if cfg!(windows) && agent_type == AgentType::Qoder {
+        return None;
+    }
+    let cmd = npx_command_name(agent_type, cmd);
+    let prefixes: Vec<PathBuf> =
+        [cached_npm_global_prefix().await, crate::process::user_npm_prefix()]
+            .into_iter()
+            .flatten()
+            .collect();
+    let package = package_name_from_spec(package);
+    unused_install_among(&prefixes, cmd, &package, program, just_installed).await
+}
+
+/// [`unused_npm_install`], `prefixes` being the global ones Codeg installs to.
+pub(super) async fn unused_install_among(
+    prefixes: &[PathBuf],
+    cmd: &str,
+    package: &str,
+    program: &Path,
+    just_installed: bool,
+) -> Option<String> {
+    // An upgrade replaces the package in each of them, so an older one there is
+    // in no way: all but one that is installed over the old one
+    // (`prepare_npx_agent`). One still there after it could not be replaced.
+    let started_in = program.parent().and_then(|dir| std::fs::canonicalize(dir).ok());
+    let is_replaced = !just_installed
+        && !npm_package_bootstraps_runtime(package)
+        && started_in.is_some()
+        && package_version_of(program, package).is_some()
+        && prefixes
+            .iter()
+            .any(|prefix| std::fs::canonicalize(npm_prefix_bin_dir(prefix)).ok() == started_in);
+    if is_replaced {
+        return None;
+    }
+    for prefix in prefixes {
+        let unused = unused_install_under(prefix, cmd, package, program).await;
+        if unused.is_some() {
+            return unused;
+        }
+    }
+    None
+}
+
+/// [`unused_install_among`] in one of them.
+async fn unused_install_under(
+    prefix: &Path,
+    cmd: &str,
+    package: &str,
+    program: &Path,
+) -> Option<String> {
+    use crate::agents::catalog::Version;
+    let is_newer = |version: &str, than: &str| {
+        match (Version::parse(version), Version::parse(than)) {
+            (Some(version), Some(than)) => version > than,
+            _ => false,
+        }
+    };
+    let command = resolve_npx_command_from_npm_prefix(cmd, prefix)?;
+    let installed = package_version_of(&command, package)?;
+    if let Some(started) = package_version_of(program, package) {
+        return is_newer(&installed, &started).then_some(installed);
+    }
+    let started = system_probed_version_with(None, program, None).await?;
+    if !is_newer(&installed, &started) {
+        return None;
+    }
+    // `program` may start this very install (a version manager's shim), be
+    // the same file after an upgrade of it, and count its versions apart from
+    // its package's: ask both now, and the same way.
+    let args = ["--version".to_string()];
+    let started = probe_cli_version_token(program, &args).await?;
+    let mut ask = crate::process::tokio_command(&command);
+    // Hermes without its runtime would set one up now.
+    ask.args(args).env("HERMES_NPM_AUTO_SETUP", "0");
+    let same_way = version_said_by(ask, &command).await?;
+    is_newer(&same_way, &started).then_some(installed)
+}
+
+/// How long `npm list` may take: the first connect to an agent whose program
+/// doesn't say its version waits for it.
+const NPM_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Run `npm list -g <package_name> --json [--prefix=<p>]` and extract the
 /// installed version string.
 pub(super) async fn npm_list_version(
@@ -695,11 +816,10 @@ pub(super) async fn npm_list_version(
     if let Some(p) = prefix {
         cmd.arg(format!("--prefix={}", p.display()));
     }
-    // `kill_on_drop` so a caller that bounds this with `tokio::time::timeout`
-    // (e.g. env diagnostics) actually terminates a hung `npm list` child rather
-    // than orphaning it. No effect on the normal path, which awaits to completion.
+    // `kill_on_drop` so that the timeout, here or a caller's shorter one (env
+    // diagnostics), terminates a hung `npm list` rather than orphaning it.
     cmd.kill_on_drop(true);
-    let output = cmd.output().await.ok()?;
+    let output = tokio::time::timeout(NPM_LIST_TIMEOUT, cmd.output()).await.ok()?.ok()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json: serde_json::Value = serde_json::from_str(&stdout).ok()?;
     let version = json
@@ -714,23 +834,14 @@ pub(super) async fn detect_local_version(agent_type: AgentType) -> Option<String
     let meta = registry::get_agent_meta(agent_type);
     match meta.distribution {
         registry::AgentDistribution::Npx { cmd, package, .. } => {
+            // The version of the very program a launch starts. npm may have
+            // another one, which is never started when the user's own copy
+            // comes first on PATH.
             let resolved = resolve_npx_command_for(agent_type, cmd).await?;
-            // A Windows Qoder dispatcher can select a native install even
-            // when a different Qoder version exists in the npm global prefix.
-            if cfg!(windows) && agent_type == AgentType::Qoder {
-                return system_probed_version(agent_type, &resolved, Some(package)).await;
-            }
-            // Try `npm list -g <package_name> --json` to get the real installed version.
-            let pkg_name = package_name_from_spec(package);
-            let mut version = detect_npm_global_version(&pkg_name).await;
-            // Same system-install probe the status/list paths run (covers
-            // installs npm can't see: bun/pnpm globals, brew, …), so this
-            // detection agrees with them (a disagreement here clears/flips
-            // the persisted version back and forth).
-            if version.is_none() {
-                version = system_probed_version(agent_type, &resolved, Some(package)).await;
-            }
-            version
+            // Asked anew: a version manager's shim stays the same file when
+            // what it starts is upgraded.
+            forget_probed_version(&resolved);
+            system_probed_version(agent_type, &resolved, Some(package)).await
         }
         registry::AgentDistribution::Binary { cmd, dir_entry, .. } => {
             let cached = binary_cache::detect_installed_version(agent_type, cmd)
@@ -1025,6 +1136,11 @@ async fn version_token_of(
 ) -> Option<String> {
     let mut cmd = crate::process::tokio_command(program);
     cmd.args(args);
+    version_said_by(cmd, bin).await
+}
+
+/// The version `cmd` prints, which asks `bin` for it.
+async fn version_said_by(cmd: tokio::process::Command, bin: &std::path::Path) -> Option<String> {
     let output = output_in_time(bin, cmd).await?;
     if !output.status.success() {
         return None;
@@ -1064,16 +1180,32 @@ pub async fn system_probed_version(
     system_probed_version_with(declared_probe, resolved_bin, npm_package).await
 }
 
-/// Probe order: the declared `version_probe` command wins when it yields a
-/// version; then `npm list -g` for npx packages (exact installed version,
-/// both prefixes); then the near-universal `<cmd> --version` convention. A
-/// declared probe that fails (unknown flag, unparsable banner) falls through
-/// to the conventions rather than reading as "not installed".
+/// Ask the program at `bin` again the next time its version is wanted.
+fn forget_probed_version(bin: &Path) {
+    if let Ok(mut cache) = SYSTEM_PROBE_CACHE.lock() {
+        if let Some(known) = cache.as_mut() {
+            known.retain(|key, _| key.bin != bin);
+        }
+    }
+}
+
+/// Probe order: a command of the npm package has the package's version, read
+/// each time, since npm gives every file the same date; then the declared
+/// `version_probe` command, when it yields a version; then the near-universal
+/// `<cmd> --version` convention. `npm list -g` is only asked when the program
+/// says nothing, since its install may be another one. A declared probe that
+/// fails (unknown flag, unparsable banner) falls through to the conventions
+/// rather than reading as "not installed".
 pub(super) async fn system_probed_version_with(
     declared_probe: Option<&str>,
     resolved_bin: &std::path::Path,
     npm_package: Option<&str>,
 ) -> Option<String> {
+    let of_package = npm_package
+        .and_then(|package| package_version_of(resolved_bin, &package_name_from_spec(package)));
+    if of_package.is_some() {
+        return of_package;
+    }
     let mtime = std::fs::metadata(resolved_bin).ok()?.modified().ok()?;
     let key = probe_cache_key(resolved_bin, declared_probe, npm_package);
     if let Ok(cache) = SYSTEM_PROBE_CACHE.lock() {
@@ -1101,14 +1233,14 @@ pub(super) async fn system_probed_version_with(
         }
     }
     if version.is_none() {
-        if let Some(package) = npm_package {
-            version = detect_npm_global_version(&package_name_from_spec(package)).await;
-        }
-    }
-    if version.is_none() {
         version = probe_cli_version_token(resolved_bin, &["--version".to_string()]).await;
         if version.is_none() && slow_to_answer(resolved_bin) {
             return None;
+        }
+    }
+    if version.is_none() {
+        if let Some(package) = npm_package {
+            version = detect_npm_global_version(&package_name_from_spec(package)).await;
         }
     }
 

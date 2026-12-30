@@ -190,6 +190,30 @@ describe("the version of an agent", () => {
     expect(calls.onAct).toHaveBeenCalledWith("update")
   })
 
+  it("offers no upgrade that would change nothing, and says why", () => {
+    const path = "/Users/me/.gemini/bin/gemini"
+    show({
+      row: rowOf(
+        { ...GEMINI, installed_version: "0.9.0" },
+        {
+          version: "0.9.0",
+          readiness: {
+            ...ready("gemini"),
+            source: { origin: "mine", path },
+            advisories: [{ type: "unused_install", version: "0.9.5", path }],
+          },
+        }
+      ),
+      latest: { version: "1.1.0" },
+    })
+    expect(screen.getByText("Version 0.9.0")).toBeInTheDocument()
+    expect(screen.getByText("Recommended: 1.0.0")).toBeInTheDocument()
+    expect(
+      screen.getByText(/Version 0\.9\.5 is installed too/)
+    ).toHaveTextContent(path)
+    expect(buttons()).toEqual(["Re-detect", "Diagnose", "Uninstall"])
+  })
+
   it("changes nothing but its button while it becomes another one", () => {
     const { rerender } = show({ row: rowOf(GEMINI, { newer: "1.0.1" }) })
     const before = buttons()

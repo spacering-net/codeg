@@ -16,12 +16,16 @@
 //!   ([`plan_review_misreported_failure`]).
 //! * **Turns of its own.** Kimi runs turns nobody prompted and streams them
 //!   outside any `session/prompt` ([`TurnFrame::IdleOutput`], ended by
-//!   [`TurnFrame::TurnEnd`]); a prompt it refuses because such a turn runs
-//!   ([`is_turn_busy`]) is sent again once that turn ends, and a turn it was
-//!   told to stop keeps streaming its tail.
-//! * **Cut-off replies.** A turn whose reply the output token limit cut off is
-//!   answered with a bare `end_turn`; the reason is read off Kimi's session log
-//!   ([`cut_off_stop`]).
+//!   [`TurnFrame::TurnEnd`]). A prompt sent meanwhile waits behind it from
+//!   2.12.0; before, Kimi refuses it ([`is_turn_busy`]) and it is sent again
+//!   once that turn ends. A turn told to stop keeps streaming its tail.
+//! * **Cut-off replies.** Through 2.11.1, a turn whose reply the output token
+//!   limit cut off is answered with a bare `end_turn`; the reason is read off
+//!   Kimi's session log ([`cut_off_stop`]).
+//! * **Questions.** `AskUserQuestion` comes as a form, all of its questions at
+//!   once ([`ElicitationPeer::KimiCode`]), and its call shows the answers.
+//! * **A session keeps to its folder.** From 2.12.0 Kimi opens a session only
+//!   in the folder it was made in ([`belongs_to_another_folder`]).
 //! * **Taking messages back.** Kimi has no request to rewind: its `/undo` does
 //!   it (2.12.0), sent as a prompt with the number of messages, which its
 //!   session log tells ([`take_back`]). The session rewinds once the command
@@ -41,12 +45,13 @@ use serde_json::Value;
 use super::selectors::{model_selector, MODEL_OPTION_ID};
 use super::{
     AcpDialect, BoxFuture, ClientCapabilityExtras, ConnectionFrame, DialectHost, DialectState,
-    HandshakeFlag, InitInfo, RawFrame, SessionEvents, SetterOutcome, SharedState, Spawn, ToolEdit,
-    ToolFrame, TurnFlag, TurnFrame,
+    HandshakeFlag, InitInfo, OpenFailure, RawFrame, SessionEvents, SetterOutcome, SharedState,
+    Spawn, ToolEdit, ToolFrame, TurnFlag, TurnFrame,
 };
 use crate::acp::connection::agent_error_text;
 use crate::acp::model_capacity;
 use crate::acp::provider_binding::{models_and_first, LaunchProvider, ResolvedBinding};
+use crate::acp::question::ElicitationPeer;
 use crate::acp::rewind::{RewindOutcome, REASON_UNAVAILABLE};
 use crate::acp::session_state::SessionState;
 use crate::acp::types::{
@@ -121,17 +126,29 @@ fn provider_type(binding: &ResolvedBinding) -> &'static str {
 /// (it ran on a provider's, or the user took it out of `config.toml`): Kimi
 /// opens it all the same and fails the next message. The first it offers;
 /// `None` when it has its model, or offers the `saved` one.
+///
+/// From 2.12.0 Kimi lists the missing model too, first and marked
+/// [`UNAVAILABLE_MODEL`] (`buildModelOption` in its `config-options.ts`), or an
+/// empty value to say that no model is set.
 fn stand_in(
     saved: &BTreeMap<String, String>,
     options: &[SessionConfigOptionInfo],
 ) -> Option<String> {
     let selector = model_selector(options)?;
-    let offers = |model: &String| selector.options.iter().any(|option| option.value == *model);
+    let mut offered = selector
+        .options
+        .iter()
+        .filter(|option| !option.value.is_empty() && !option.name.ends_with(UNAVAILABLE_MODEL))
+        .map(|option| &option.value);
+    let offers = |model: &String| offered.clone().any(|value| value == model);
     if offers(&selector.current_value) || saved.get(MODEL_OPTION_ID).is_some_and(offers) {
         return None;
     }
-    Some(selector.options.first()?.value.clone())
+    offered.next().cloned()
 }
+
+/// How Kimi 2.12.0 ends the name of a session's model that it no longer has.
+const UNAVAILABLE_MODEL: &str = " (unavailable)";
 
 impl AcpDialect for KimiCode {
     /// Where this launch keeps its sessions, for [`cut_off_stop`] and
@@ -164,6 +181,23 @@ impl AcpDialect for KimiCode {
         // `acp-server/src/events-map.ts`). Kimi implements no compaction
         // capability.
         extras.session_notices = true;
+        // Without it Kimi asks a question as a permission request: only the
+        // first of a call through 2.11.1, one card after another from 2.12.0,
+        // and never one that takes the user's own words.
+        extras.elicitation_form = true;
+    }
+
+    fn elicitation_peer(&self) -> Option<ElicitationPeer> {
+        Some(ElicitationPeer::KimiCode)
+    }
+
+    /// The `AskUserQuestion` call completes with `{"answers": {…}}`.
+    fn answers_questions_in_stream(&self) -> bool {
+        true
+    }
+
+    fn session_open_failure(&self, error: &agent_client_protocol::Error) -> Option<OpenFailure> {
+        belongs_to_another_folder(error).then_some(OpenFailure::Classified("session_other_folder"))
     }
 
     fn handshake_flag(
@@ -283,6 +317,15 @@ impl AcpDialect for KimiCode {
         _state: &'a SharedState,
         memory: &'a mut DialectState,
     ) -> Option<BoxFuture<'a, ToolEdit>> {
+        // The end of a call Kimi asked approval for on a sub-agent's behalf
+        // (from 2.12.0). Kimi never opens such a call, and the sub-agent's
+        // calls aren't shown one by one: there is no card for it.
+        if !frame.opening && is_subagents_call(frame.tool_call_id) {
+            return Some(Box::pin(std::future::ready(ToolEdit {
+                drop: true,
+                ..ToolEdit::default()
+            })));
+        }
         let titles = memory.get_or_default::<KimiToolTitles>();
         let edit = if frame.opening {
             if let (Some(title), Some(status)) = (frame.title, frame.status) {
@@ -293,6 +336,18 @@ impl AcpDialect for KimiCode {
             update_edit(titles, &frame)
         };
         Some(Box::pin(std::future::ready(edit)))
+    }
+
+    /// A rich output (an image `Read`, an MCP result) is a list of parts, shown
+    /// as history shows it. Its images come in the frame's content.
+    fn tool_output(
+        &self,
+        _tool_call_id: &str,
+        _content: Option<&str>,
+        raw_output: &Option<Value>,
+        _memory: &mut DialectState,
+    ) -> Option<Option<String>> {
+        crate::parsers::kimi_code::tool_output_text(raw_output.as_ref()?).map(Some)
     }
 
     fn hides_command(&self, name: &str) -> bool {
@@ -344,9 +399,19 @@ impl AcpDialect for KimiCode {
         // every turn does. Outside a prompt Kimi streams no other turn's
         // output (`dispatchTurnEvent` drops it), and it finishes a
         // `session/load` replay before answering the load.
+        //
+        // A `tool_call_update` starts none: between turns it is the late end
+        // of an earlier turn's call (from 2.12.0, a background command that is
+        // done, or a sub-agent's call Kimi asked approval for), which may have
+        // no turn after it to end the one it would open.
+        //
+        // From 2.12.0 a `usage_update` also follows a compaction and a change
+        // of model. One in the middle of a turn of Kimi's own ends what is on
+        // screen, and the rest of that turn opens another.
         match frame.session_update_kind()? {
-            "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update"
-            | "plan" => Some(TurnFrame::IdleOutput),
+            "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "plan" => {
+                Some(TurnFrame::IdleOutput)
+            }
             "usage_update" => Some(TurnFrame::TurnEnd),
             _ => None,
         }
@@ -378,6 +443,27 @@ impl AcpDialect for KimiCode {
         // gets there, so what it streams after a Stop is that turn's tail.
         matches!(flag, TurnFlag::ResendsWhenBusy | TurnFlag::StopLeavesTail)
     }
+}
+
+/// Whether a tool call id is a sub-agent's: `<agent>:<turn>:<call>`, where one
+/// of the conversation's own is `<turn>:<call>` (`buildPermissionToolCallUpdate`
+/// in Kimi's `approval.ts`, 2.12.0).
+fn is_subagents_call(tool_call_id: &str) -> bool {
+    tool_call_id
+        .split_once(':')
+        .is_some_and(|(owner, _)| !owner.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Whether Kimi refused to open a session because it was made in another
+/// folder: -32602 with `data: {sessionId, cwd, sessionCwd}` (2.12.0,
+/// `assertSessionDirectory`; before, the session opened and worked in its old
+/// folder). It is still there, so a new one must not take its place.
+fn belongs_to_another_folder(error: &agent_client_protocol::Error) -> bool {
+    matches!(error.code, ErrorCode::InvalidParams)
+        && error
+            .data
+            .as_ref()
+            .is_some_and(|data| data.get("sessionCwd").is_some_and(Value::is_string))
 }
 
 /// Kimi's command that takes back the last messages and everything after them.
@@ -458,10 +544,11 @@ const TURN_LOG_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 /// `max_tokens` for a turn whose reply the output token limit cut off, else
 /// `None`.
 ///
-/// Kimi 2.11.0 answers such a prompt with a bare `end_turn`, so a reply that
+/// Kimi 2.11 answers such a prompt with a bare `end_turn`, so a reply that
 /// stops mid-sentence read as a finished one, to the user and to a delegation
 /// alike. Its session log has the reason
-/// (`parsers::kimi_code::newest_turn_was_cut_off`).
+/// (`parsers::kimi_code::newest_turn_was_cut_off`). 2.12.0 answers `max_tokens`
+/// itself.
 async fn cut_off_stop(
     state: &SharedState,
     session_id: &str,
@@ -487,10 +574,10 @@ async fn cut_off_stop(
 }
 
 /// Kimi Code's refusal of a prompt while another turn runs: -32600 with
-/// `data.code: "turn.agent_busy"`. The prompt never reached the model. Since
-/// 2.9.0 the other turn can be one Kimi started itself (see
-/// [`TurnFrame::IdleOutput`]); a turn codeg stopped but Kimi has not wound
-/// down yet counts too.
+/// `data.code: "turn.agent_busy"`. The prompt never reached the model. From
+/// 2.9.0 through 2.11.1 the other turn can be one Kimi started itself (see
+/// [`TurnFrame::IdleOutput`]), or one codeg stopped but Kimi has not wound
+/// down yet; 2.12.0 queues the prompt behind either.
 pub fn is_turn_busy(e: &agent_client_protocol::Error) -> bool {
     e.data
         .as_ref()
@@ -504,8 +591,11 @@ pub fn is_turn_busy(e: &agent_client_protocol::Error) -> bool {
 ///
 /// Kimi (2.9.0) sends one `warning` notice per model request it is about to
 /// retry (`retryingToSessionUpdate` in its `acp-server/src/events-map.ts`).
-/// Its only other notice, "Tool approval review unavailable" (2.11.0, with
-/// the experimental `auto_review` on), stays a toast. Retries as toasts would
+/// The others stay toasts: "Tool approval review unavailable" (2.11.0, with
+/// the experimental `auto_review` on) and, from 2.12.0, "Configuration", "MCP
+/// server not connected", "Model unavailable", "Model replaced", "Attachment
+/// left out", "Managed policy", "<event> hook blocked" / "failed" and
+/// "Earlier messages not shown". Retries as toasts would
 /// stack one per attempt, since each title names its attempt; the banner is
 /// where every other agent's retry goes, and it clears itself when the step
 /// streams again.
@@ -800,13 +890,53 @@ mod tests {
     }
 
     #[test]
-    fn notices_are_asked_for_and_nothing_else() {
+    fn notices_and_forms_are_asked_for_and_nothing_else() {
         let mut extras = ClientCapabilityExtras::default();
         KimiCode.client_capabilities(&mut extras);
         assert!(extras.session_notices);
         assert!(!extras.session_compaction);
-        assert!(!extras.elicitation_form);
+        assert!(extras.elicitation_form);
         assert!(extras.meta.is_empty());
+        assert_eq!(KimiCode.elicitation_peer(), Some(ElicitationPeer::KimiCode));
+        assert!(KimiCode.answers_questions_in_stream());
+    }
+
+    /// The bodies 2.12.0 sent for a session of another folder, one that still
+    /// exists and one that doesn't, next to its other refusals.
+    #[test]
+    fn a_session_of_another_folder_is_told_apart() {
+        let refused = |code: i32, message: &str, data: Value| {
+            KimiCode
+                .session_open_failure(&agent_client_protocol::Error::new(code, message).data(data))
+        };
+        let elsewhere = Some(OpenFailure::Classified("session_other_folder"));
+        let data = serde_json::json!({
+            "sessionId": "session_1", "cwd": "/work/new", "sessionCwd": "/work/app",
+        });
+        for message in [
+            "Invalid params: Session session_1 belongs to /work/app, not /work/new. Load it with \
+             cwd set to /work/app.",
+            "Invalid params: Session session_1 belongs to /work/app, which no longer exists. If \
+             that folder was moved or renamed, create a link at /work/app that points to its new \
+             location and load the session again.",
+        ] {
+            assert_eq!(refused(-32602, message, data.clone()), elsewhere, "{message}");
+        }
+        let unknown = "Resource not found: Unknown sessionId: session_1";
+        assert_eq!(
+            refused(-32002, unknown, serde_json::json!({"sessionId": "session_1"})),
+            None
+        );
+        let no_folder = "Invalid params: cwd is not an existing directory: /work/new";
+        assert_eq!(
+            refused(-32602, no_folder, serde_json::json!({"cwd": "/work/new"})),
+            None
+        );
+        let held = "Invalid request: This session is in use by another Kimi Code CLI instance.";
+        assert_eq!(
+            refused(-32600, held, serde_json::json!({"code": "session.occupied"})),
+            None
+        );
     }
 
     #[test]
@@ -915,7 +1045,6 @@ mod tests {
             "agent_message_chunk",
             "agent_thought_chunk",
             "tool_call",
-            "tool_call_update",
             "plan",
         ] {
             let params = frame(kind);
@@ -927,8 +1056,11 @@ mod tests {
         }
         let usage = frame("usage_update");
         assert_eq!(KimiCode.turn_frame(&update(&usage)), Some(TurnFrame::TurnEnd));
-        let commands = frame("available_commands_update");
-        assert_eq!(KimiCode.turn_frame(&update(&commands)), None);
+        // The late end of an earlier turn's call opens nothing.
+        for kind in ["tool_call_update", "available_commands_update"] {
+            let params = frame(kind);
+            assert_eq!(KimiCode.turn_frame(&update(&params)), None, "{kind}");
+        }
         let bare = serde_json::json!({"sessionId": "s1"});
         assert_eq!(KimiCode.turn_frame(&update(&bare)), None);
         assert_eq!(Generic.turn_frame(&update(&usage)), None);
@@ -1155,6 +1287,46 @@ mod tests {
         };
         let edit = edit_of(&mut quiet_settle, "1:call_2", &mut memory).await;
         assert!(edit.shown_title.is_none());
+    }
+
+    /// What 2.12.0 sends once a sub-agent's approved command is done, for the
+    /// call only its permission request named. A background command's own end
+    /// goes on to the card of the turn that started it.
+    #[tokio::test]
+    async fn the_end_of_a_sub_agents_approved_call_makes_no_card() {
+        let mut memory = DialectState::default();
+        for (id, drop) in [
+            ("agent-0:0:call_2", true),
+            ("0:call_1", false),
+            ("12:call:3", false),
+        ] {
+            let mut settle = Fields {
+                status: Some("completed"),
+                ..Fields::default()
+            };
+            assert_eq!(edit_of(&mut settle, id, &mut memory).await.drop, drop, "{id}");
+        }
+    }
+
+    /// An image `Read` of 2.12.0, whose output wraps the image in tags; text
+    /// alone is left to the shared handling.
+    #[test]
+    fn a_list_of_parts_reads_as_its_text() {
+        let shown = |output: Value| {
+            KimiCode.tool_output("0:call_1", None, &Some(output), &mut DialectState::default())
+        };
+        let image = serde_json::json!([
+            {"type": "text", "text": "<image path=\"/w/p.png\">"},
+            {"type": "image_url", "imageUrl": {"url": "kimi-file://f_1"}},
+            {"type": "text", "text": "</image>"},
+        ]);
+        assert_eq!(shown(image), Some(Some(String::new())));
+        assert_eq!(
+            shown(serde_json::json!([{"type": "text", "text": "pong"}])),
+            Some(Some("pong".to_string()))
+        );
+        assert_eq!(shown(Value::from("done")), None);
+        assert_eq!(shown(serde_json::json!([1, 2])), None);
     }
 
     #[tokio::test]
@@ -1452,6 +1624,30 @@ mod tests {
         assert_eq!(model(&saved("k2"), &left), None);
         assert_eq!(model(&saved("m1"), &options("k2", &["k3", "k2"])), None);
         assert_eq!(model(&saved("m1"), &[]), None);
+
+        // 2.12.0 lists the one that is gone, or an empty value for none.
+        let listed = |gone: &str, name: &str| {
+            let mut opened = options(gone, &[gone, "k3", "k2"]);
+            for option in &mut opened {
+                if let SessionConfigKindInfo::Select(select) = &mut option.kind {
+                    select.options[0].name = name.to_string();
+                }
+            }
+            opened
+        };
+        for left in [listed("mine", "mine (unavailable)"), listed("", "Choose a model")] {
+            assert_eq!(model(&saved("m1"), &left).as_deref(), Some("k3"));
+            assert_eq!(model(&saved("mine"), &left).as_deref(), Some("k3"));
+            assert_eq!(model(&saved("k2"), &left), None);
+        }
+        let alone = {
+            let mut opened = listed("mine", "mine (unavailable)");
+            if let SessionConfigKindInfo::Select(select) = &mut opened[0].kind {
+                select.options.truncate(1);
+            }
+            opened
+        };
+        assert_eq!(model(&BTreeMap::new(), &alone), None, "nothing to take instead");
     }
 
     /// The menu has the provider's model alone and by its own name, so another

@@ -231,6 +231,8 @@ fn classify_load_failure_names_a_session_another_client_holds() {
     // session to work around a lock that clears on its own.
     let custom = AgentType::custom("glm-acp-agent").expect("valid id");
     assert!(!recovers_load_failure_locally(custom, Some("session_busy")));
+    // Nor is one Kimi keeps to another folder.
+    assert!(!recovers_load_failure_locally(custom, Some("session_other_folder")));
 }
 
 /// Qoder 1.1.104 adds the session's credit tally to a rejected prompt's

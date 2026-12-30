@@ -5,7 +5,7 @@
   "install": [
     { "type": "npm", "package": "@moonshot-ai/kimi-code", "min_node": "24.15.0" }
   ],
-  "tested_version": "2.11.1",
+  "tested_version": "2.12.0",
   "home_vars": [["KIMI_CODE_HOME"]],
   "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],

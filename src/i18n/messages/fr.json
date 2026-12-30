@@ -1426,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "Les fichiers de {name} sont utilisés par une session en cours, Windows ne peut donc pas les remplacer. Fermez toutes les sessions {name}, puis réessayez.",
+      "otherCopyStarted": "La nouvelle version est installée, mais Codeg trouve d’abord une version plus ancienne de {name} sur cet ordinateur et continue de la lancer. Les paramètres de l’agent indiquent où elle se trouve.",
       "nativeJsonMustBeObject": "La configuration JSON native doit être un objet",
       "nativeJsonInvalid": "Erreur de format de configuration JSON native : {message}",
       "openCodeConfigUnreadable": "Le fichier de configuration d’OpenCode contient une erreur de syntaxe. Corrigez-la d’abord dans l’éditeur JSON natif.",
@@ -3472,6 +3473,7 @@
           "sessionLoadBusy": "Cette session est ouverte ailleurs. Si un autre client {agent} (l'application, la CLI ou une extension d'IDE) l'a ouverte, fermez-la là-bas ou quittez ce client, puis rechargez. Si vous venez de la bifurquer, rechargez dans une minute environ.",
           "sessionLoadProviderMismatch": "{agent} ne peut pas rouvrir cette conversation avec la connexion actuelle, car elle utilisait un autre fournisseur de modèles. Choisissez la connexion d’origine dans le menu sous la zone de saisie puis rechargez, ou commencez une nouvelle conversation. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent} ne peut pas rouvrir cette conversation : les autorisations avec lesquelles elle a été enregistrée ne correspondent à aucun des modes que {agent} propose maintenant, par exemple parce qu'une stratégie gérée a depuis retiré ce mode. Choisissez un mode de bac à sable dans les paramètres de {agent} puis rechargez, ou commencez une nouvelle conversation.",
+          "sessionLoadOtherFolder": "{agent} lie cette conversation au dossier où elle a commencé et ne l’ouvre pas depuis un autre. Ouvrez-la dans ce dossier ou commencez une nouvelle conversation ici. ({detail})",
           "sessionArchived": "La session précédente a été archivée côté {agent}. Exécutez {command} dans un terminal pour la restaurer et la recharger, ou démarrez une nouvelle conversation.",
           "turnFailedRefusal": "{agent} a refusé de poursuivre ce tour. Cela indique souvent une erreur de backend ou de passerelle. Vérifiez les journaux de l'agent.",
           "turnFailedMaxTokens": "{agent} a atteint la limite de jetons de sortie du modèle et sa réponse a été coupée. Envoyez un message pour continuer ou, si cela se reproduit, augmentez le nombre maximal de jetons de sortie du modèle.",
@@ -15233,6 +15235,7 @@
       "updateAvailable": "Mise à jour disponible : {version}",
       "heldBack": "Mise à jour vers {version} suspendue",
       "rolledBack": "Retour de {from} à {to}",
+      "unusedInstall": "La version {version} est aussi installée, mais Codeg lance {path}, qu’il trouve en premier. Une mise à niveau ici reste sans effet tant que ce programme n’est pas supprimé ou renommé.",
       "credentialExpiring": "La connexion expire le {at}"
     },
     "retry": "Réessayer",

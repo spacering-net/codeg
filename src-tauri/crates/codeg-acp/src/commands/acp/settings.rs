@@ -358,19 +358,16 @@ pub async fn acp_get_agent_status_core(
     let (available, installed_version) = match &meta.distribution {
         registry::AgentDistribution::Npx { cmd, package, .. } => {
             let resolved = resolve_npx_command_for(agent_type, cmd).await;
-            let mut version = resolved
-                .as_ref()
-                .and_then(|_| setting.as_ref().and_then(|m| m.installed_version.clone()));
-            // An agent the user installed themselves (npm -g, bun, brew, …)
-            // resolves but has no managed install record — probe the system
-            // install so it reads as installed rather than demanding a
-            // second, managed copy. Launch already prefers the PATH
-            // resolution, so this only makes the UI agree with what runs.
-            if version.is_none() {
-                if let Some(bin) = &resolved {
-                    version = system_probed_version(agent_type, bin, Some(package)).await;
-                }
-            }
+            // The version of the program a launch starts, whoever installed it
+            // (npm -g, bun, brew, …). The recorded one only stands in for a
+            // program that doesn't say: it may be of an install that another
+            // one, found first, hides.
+            let version = match &resolved {
+                Some(bin) => system_probed_version(agent_type, bin, Some(package))
+                    .await
+                    .or_else(|| setting.as_ref().and_then(|m| m.installed_version.clone())),
+                None => None,
+            };
             (true, version)
         }
         registry::AgentDistribution::Binary {
@@ -474,8 +471,10 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
                 let mut version = resolved
                     .as_ref()
                     .and_then(|_| setting.and_then(|m| m.installed_version.clone()));
-                // Mirror the status path: an agent's own system install
-                // counts as installed (per-agent cached probe).
+                // An agent's own system install counts as installed
+                // (per-agent cached probe). A recorded version is taken as it
+                // is, so that listing starts no program;
+                // `acp_detect_agent_local_version_core` keeps it right.
                 if version.is_none() {
                     if let Some(bin) = &resolved {
                         version = system_probed_version(agent_type, bin, Some(package)).await;

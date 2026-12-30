@@ -1426,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "{name}'s files are in use by a running session, so Windows can't replace them. Close all {name} sessions and try again.",
+      "otherCopyStarted": "The new version is installed, but Codeg finds an older {name} on this computer first and still starts that one. The agent's settings show where it is.",
       "nativeJsonMustBeObject": "Native JSON config must be an object",
       "nativeJsonInvalid": "Native JSON config format error: {message}",
       "openCodeConfigUnreadable": "OpenCode's config file has a syntax error. Fix it in the native JSON editor first.",
@@ -3472,6 +3473,7 @@
           "sessionLoadBusy": "This session is open elsewhere. If another {agent} client (the app, the CLI or an IDE extension) has it, close it there or quit that client, then reload. If you just forked it, reload in about a minute.",
           "sessionLoadProviderMismatch": "{agent} can’t reopen this conversation with the connection in use now, because it ran on another model provider. Pick the connection it ran on in the menu below the text box and reload, or start a new conversation. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent} can't reopen this conversation: the permissions it was saved with match none of the modes {agent} offers now, for example because a managed policy has since removed that mode. Set a sandbox mode in {agent}'s settings and reload, or start a new conversation.",
+          "sessionLoadOtherFolder": "{agent} keeps this conversation with the folder it was started in and won’t open it from another one. Open it in that folder, or start a new conversation here. ({detail})",
           "sessionArchived": "The previous session was archived on the {agent} side. Run {command} in a terminal to restore it and reload, or start a new conversation.",
           "turnFailedRefusal": "{agent} refused to continue this turn. This often indicates a backend or gateway error — check the agent's logs.",
           "turnFailedMaxTokens": "{agent} hit the model's output token limit, so its reply was cut off. Send a message to continue, or raise the model's maximum output tokens if this keeps happening.",
@@ -15233,6 +15235,7 @@
       "updateAvailable": "Update available: {version}",
       "heldBack": "Update to {version} held back",
       "rolledBack": "Rolled back from {from} to {to}",
+      "unusedInstall": "Version {version} is installed too, but Codeg starts {path}, which it finds first. Upgrading here has no effect until you remove or rename that program.",
       "credentialExpiring": "Sign-in expires {at}"
     },
     "retry": "Retry",

@@ -60,6 +60,18 @@ fn classify_load_error_names_a_kimi_session_another_process_holds() {
         classify_session_load_error(&kimi_2_3_3),
         Some("session_busy")
     );
+    // 2.12.0's body, captured the same way.
+    let kimi_2_12_0: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+        "code": -32600,
+        "message": "Invalid request: This session is in use by another Kimi Code CLI instance. \
+            Stop the session in that instance or exit it, then try again.",
+        "data": { "code": "session.occupied" }
+    }))
+    .expect("an ACP error body");
+    assert_eq!(
+        classify_session_load_error(&kimi_2_12_0),
+        Some("session_busy")
+    );
     assert!(!recovers_load_failure_locally(
         AgentType::KimiCode,
         Some("session_busy")
@@ -486,6 +498,46 @@ async fn a_kimi_turn_of_its_own_opens_on_its_first_output_and_ends_on_its_usage_
     assert!(!s.turn_in_flight);
     assert!(s.live_message.is_none(), "the turn was closed");
     drop(s);
+    kimi.shutdown().await;
+}
+
+/// The late end of an earlier turn's call (a background command that is done,
+/// 2.12.0) opens no turn: Kimi's own turn about it, when there is one, opens on
+/// what it says.
+#[tokio::test]
+async fn the_late_end_of_an_earlier_call_opens_no_kimi_turn() {
+    let late_end = || {
+        kimi_update(serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "0:toolu_1",
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "done-bg\n"}}],
+            "rawOutput": "done-bg\n",
+        }))
+    };
+    let mut kimi = GrokLoop::start_for(
+        GrokScript {
+            later: vec![
+                late_end(),
+                grok_barrier(),
+                late_end(),
+                kimi_thought("The command is done."),
+                kimi_usage(),
+                grok_barrier(),
+            ],
+            ..GrokScript::default()
+        },
+        AgentType::KimiCode,
+    )
+    .await;
+    kimi.release_later();
+    kimi.until_barrier().await;
+    assert!(prompting_edges(&kimi.seen).is_empty(), "{:#?}", kimi.seen);
+    assert!(!kimi.state.read().await.turn_in_flight);
+
+    kimi.until_barrier().await;
+    assert_eq!(prompting_edges(&kimi.seen).len(), 1, "{:#?}", kimi.seen);
+    assert_eq!(turn_completes(&kimi.seen).len(), 1, "{:#?}", kimi.seen);
     kimi.shutdown().await;
 }
 

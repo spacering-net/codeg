@@ -25,7 +25,8 @@ use crate::commands::acp::{
     acp_download_agent_binary_core, acp_get_agent_status_core, acp_install_uv_tool_core,
     acp_preflight_core, acp_prepare_npx_agent_core, cached_npm_global_prefix,
     resolve_launch_for_instance, resolve_launchable_binary_for, resolve_npx_command_for,
-    resolve_system_agent_program, resolve_uvx_command, slow_to_answer, uvx_own_program,
+    resolve_system_agent_program, resolve_uvx_command, slow_to_answer, unused_npm_install,
+    uvx_own_program,
 };
 use crate::db::entities::agent_instance;
 use crate::db::error::DbError;
@@ -153,6 +154,7 @@ pub(crate) fn native_detected(parts: NativeParts<'_>) -> Detected {
         held_back: parts.held_back,
         rolled_back: parts.rolled_back,
         update_command: parts.update_command,
+        unused_install: None,
         candidates: parts.candidates.to_vec(),
     }
 }
@@ -591,6 +593,7 @@ pub(crate) fn acp_detected(parts: AcpParts<'_>) -> Detected {
         held_back: None,
         rolled_back: None,
         update_command,
+        unused_install: None,
         candidates,
     }
 }
@@ -723,6 +726,12 @@ impl AcpRuntime for ExistingAcp {
                 detected_path(kind, &meta.distribution, &env.unwrap_or_default()).await
             }
         };
+        let unused_install = match (&meta.distribution, &path) {
+            (AgentDistribution::Npx { cmd, package, .. }, Some(program)) => {
+                unused_npm_install(kind, cmd, package, program, false).await
+            }
+            _ => None,
+        };
         let codeg_roots: Vec<PathBuf> = [binary_cache::cache_dir(), binary_cache::uv_tool_dir()]
             .into_iter()
             .flatten()
@@ -730,7 +739,7 @@ impl AcpRuntime for ExistingAcp {
         let available = status.as_ref().is_none_or(|status| status.available);
         let system = matches!(meta.distribution, AgentDistribution::System { .. });
         let installable = available && !system;
-        acp_detected(AcpParts {
+        let detected = acp_detected(AcpParts {
             kind,
             // The vendor's own program is there when it is found, and any
             // other also when it didn't say its version in time.
@@ -742,7 +751,11 @@ impl AcpRuntime for ExistingAcp {
             checks: &checks,
             codeg_roots: &codeg_roots,
             installable,
-        })
+        });
+        Detected {
+            unused_install,
+            ..detected
+        }
     }
 
     async fn install(&self, kind: AgentType) -> Result<(), String> {

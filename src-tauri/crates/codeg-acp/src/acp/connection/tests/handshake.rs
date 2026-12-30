@@ -131,12 +131,13 @@ fn client_capabilities_gate_per_agent() {
     assert!(opencode["session"]["compaction"].is_object(), "{opencode}");
     assert!(opencode["session"].get("notices").is_none(), "{opencode}");
 
-    // Kimi Code: `session.notices` alone (2.9.0 reports retries there),
-    // no compaction, no elicitation, no `_meta`.
+    // Kimi Code: `session.notices` (2.9.0 reports retries there) and form
+    // elicitation (its `AskUserQuestion`), no compaction, no `_meta`.
     let kimi = caps_of(AgentType::KimiCode);
     assert!(kimi["session"]["notices"].is_object(), "{kimi}");
     assert!(kimi["session"].get("compaction").is_none(), "{kimi}");
-    assert!(kimi.get("elicitation").is_none());
+    assert!(kimi["elicitation"]["form"].is_object(), "{kimi}");
+    assert!(kimi["elicitation"].get("url").is_none());
     assert!(kimi.get("_meta").is_none());
 
     // MiniMax: native ask_user questionnaires use the form bridge, not

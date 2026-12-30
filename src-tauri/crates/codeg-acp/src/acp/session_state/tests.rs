@@ -3472,6 +3472,28 @@ fn tool_call_ref_push_is_idempotent() {
     assert_eq!(ref_count, 1, "duplicate ToolCall must not duplicate ref");
 }
 
+/// A command left in the background that ends in a later turn, in the middle
+/// of its reply or between turns, is no call of that turn's: the reply stays
+/// whole.
+#[test]
+fn the_late_end_of_an_earlier_call_leaves_the_reply_whole() {
+    let mut s = fresh_state();
+    s.apply_event(&settle("0:call_1", "completed"));
+    assert!(s.live_message.is_none(), "nothing starts between turns");
+    assert!(s.active_tool_calls.is_empty());
+
+    let says = |text: &str| AcpEvent::ContentDelta {
+        text: text.into(),
+        parent_tool_use_id: None,
+        message_id: None,
+    };
+    s.apply_event(&says("Both parts "));
+    s.apply_event(&settle("0:call_1", "failed"));
+    s.apply_event(&says("arrive."));
+    assert_eq!(live_block_summary(&s).len(), 1, "one run of text");
+    assert!(s.active_tool_calls.is_empty());
+}
+
 #[test]
 fn tool_call_update_does_not_duplicate_ref() {
     let mut s = fresh_state();

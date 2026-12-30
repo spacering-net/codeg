@@ -838,6 +838,26 @@ async fn prepare_npx_agent(
 
             crate::readiness::agent_installed(agent_type).await;
             emit_acp_agents_updated(emitter, "npx_prepared", Some(agent_type));
+
+            // Installed, but no launch would start it.
+            let is_started = version_from_package_spec(&install_spec).as_ref() == Some(&resolved);
+            let program = match is_started {
+                true => None,
+                false => resolve_npx_command_for(agent_type, cmd).await,
+            };
+            if let Some(program) = program {
+                let unused = unused_npm_install(agent_type, cmd, package, &program, true).await;
+                if let Some(version) = unused {
+                    // INVARIANT: "which it finds first" is matched by the
+                    // frontend (`src/lib/agent-install-error.ts`).
+                    return Err(AcpError::protocol(format!(
+                        "{} {version} was installed, but Codeg starts {} (version {resolved}), \
+                         which it finds first. Remove or rename that one to use {version}.",
+                        meta.name,
+                        program.display()
+                    )));
+                }
+            }
             Ok(resolved)
         }
         registry::AgentDistribution::Binary { .. } => Err(AcpError::protocol(

@@ -1426,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "Die Dateien von {name} werden von einer laufenden Sitzung verwendet, daher kann Windows sie nicht ersetzen. Schließe alle {name}-Sitzungen und versuche es erneut.",
+      "otherCopyStarted": "Die neue Version ist installiert, aber Codeg findet auf diesem Computer zuerst eine ältere Version von {name} und startet weiterhin diese. Wo sie liegt, steht in den Einstellungen des Agenten.",
       "nativeJsonMustBeObject": "Native JSON-Konfiguration muss ein Objekt sein",
       "nativeJsonInvalid": "Formatfehler in nativer JSON-Konfiguration: {message}",
       "openCodeConfigUnreadable": "Die OpenCode-Konfigurationsdatei enthält einen Syntaxfehler. Behebe ihn zuerst im nativen JSON-Editor.",
@@ -3472,6 +3473,7 @@
           "sessionLoadBusy": "Diese Sitzung ist an anderer Stelle geöffnet. Hat ein anderer {agent}-Client (App, CLI oder IDE-Erweiterung) sie offen, schließe sie dort oder beende diesen Client und lade dann neu. Hast du sie gerade verzweigt, lade in etwa einer Minute neu.",
           "sessionLoadProviderMismatch": "{agent} kann diese Unterhaltung mit der jetzigen Verbindung nicht wieder öffnen, weil sie über einen anderen Modellanbieter lief. Wähle im Menü unter dem Textfeld die Verbindung, über die sie lief, und lade neu, oder beginne eine neue Unterhaltung. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent} kann diese Unterhaltung nicht wieder öffnen: Die Berechtigungen, mit denen sie gespeichert wurde, passen zu keinem Modus, den {agent} jetzt anbietet, etwa weil eine verwaltete Richtlinie diesen Modus inzwischen entfernt hat. Lege in den Einstellungen von {agent} einen Sandbox-Modus fest und lade neu, oder beginne eine neue Unterhaltung.",
+          "sessionLoadOtherFolder": "{agent} bindet diese Unterhaltung an den Ordner, in dem sie begonnen wurde, und öffnet sie nicht aus einem anderen. Öffne sie in diesem Ordner oder beginne hier eine neue Unterhaltung. ({detail})",
           "sessionArchived": "Die vorherige Sitzung wurde auf {agent}-Seite archiviert. Führe {command} im Terminal aus, um sie wiederherzustellen und neu zu laden, oder starte eine neue Unterhaltung.",
           "turnFailedRefusal": "{agent} hat die Fortsetzung dieser Runde abgelehnt. Häufig deutet das auf einen Backend- oder Gateway-Fehler hin. Bitte prüfen Sie die Agent-Logs.",
           "turnFailedMaxTokens": "{agent} hat das Ausgabe-Token-Limit des Modells erreicht, daher wurde die Antwort abgeschnitten. Sende eine Nachricht, um fortzufahren, oder erhöhe die maximalen Ausgabe-Token des Modells, falls das wiederholt passiert.",
@@ -15233,6 +15235,7 @@
       "updateAvailable": "Update verfügbar: {version}",
       "heldBack": "Update auf {version} zurückgehalten",
       "rolledBack": "Von {from} auf {to} zurückgesetzt",
+      "unusedInstall": "Version {version} ist auch installiert, aber Codeg startet {path}, weil es dieses Programm zuerst findet. Ein Upgrade hier wirkt erst, wenn du es entfernst oder umbenennst.",
       "credentialExpiring": "Anmeldung läuft ab: {at}"
     },
     "retry": "Erneut versuchen",

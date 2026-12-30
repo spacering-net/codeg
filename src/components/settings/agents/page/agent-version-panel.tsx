@@ -56,6 +56,7 @@ import {
 } from "./agent-row"
 import {
   getAgentChecks,
+  isInstallUnused,
   ownCliCopy,
   type AgentCheckState,
   type RunningActionKind,
@@ -151,7 +152,8 @@ export function AgentVersionPanel({
     agent,
     checks,
     latest,
-    ownCliCopy(readiness)
+    ownCliCopy(readiness),
+    isInstallUnused(readiness)
   )
   const shown = others.filter(({ check_id: id, status }) => {
     if (PROGRAM_CHECKS.includes(id)) return false

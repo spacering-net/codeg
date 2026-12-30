@@ -1810,7 +1810,7 @@ impl PersonalAgentEngine {
                             lines.push(format!("  - {} — {}", o.label, o.description.trim()));
                         }
                     }
-                    if !q.options.is_empty() {
+                    if q.allow_other && !q.options.is_empty() {
                         lines.push("  (or write an answer of your own as `text`)".into());
                     }
                 }
@@ -2171,6 +2171,13 @@ pub fn question_answer(questions: &[QuestionSpec], raw: &Value) -> Result<Questi
             }
         }
         if let Some(text) = item.get("text").and_then(|t| t.as_str()).map(str::trim).filter(|t| !t.is_empty()) {
+            if !spec.allow_other && !spec.options.is_empty() {
+                return Err(format!(
+                    "question \"{}\" takes only its options: {}",
+                    cut(&spec.question, 80),
+                    spec.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", ")
+                ));
+            }
             labels.push(text.to_string());
         }
         if labels.is_empty() {
@@ -2247,6 +2254,13 @@ mod tests {
         let one = vec![spec("a", false, &[])];
         let a = question_answer(&one, &json!([{ "text": "Use A" }])).unwrap();
         assert_eq!(a.answers[0].labels, vec!["Use A"]);
+        // One that takes nothing but its options.
+        let closed = vec![QuestionSpec {
+            allow_other: false,
+            ..spec("a", false, &["A", "B"])
+        }];
+        assert!(question_answer(&closed, &json!([{ "text": "Use C" }])).is_err());
+        assert!(question_answer(&closed, &json!([{ "choose": "B" }])).is_ok());
     }
 
     #[test]

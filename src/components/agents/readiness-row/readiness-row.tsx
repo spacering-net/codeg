@@ -185,6 +185,11 @@ export function readinessAdvisoryText(
         from: advisory.from,
         to: advisory.to,
       })
+    case "unused_install":
+      return t("advisory.unusedInstall", {
+        version: advisory.version,
+        path: advisory.path,
+      })
     case "credential_expiring": {
       const at = new Date(advisory.at)
       if (Number.isNaN(at.getTime())) return null

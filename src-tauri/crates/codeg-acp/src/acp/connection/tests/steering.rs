@@ -81,6 +81,7 @@ fn synthesize_native_steering_requires_all_three_gates() {
     for (version, native) in [
         ("2.11.0", true),
         ("2.11.1", true),
+        ("2.12.0", true),
         ("2.10.2", false),
         ("2.11.0-canary.20261223020331-93c9c80", false),
     ] {

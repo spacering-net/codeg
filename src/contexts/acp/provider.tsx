@@ -1999,6 +1999,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // wins over the stored permissions, so the message points there.
           case "permissions_mismatch":
             return t("backendErrors.sessionLoadPermissionsMismatch", { agent })
+          // Kimi Code 2.12 opens a session only in the folder it was made
+          // in. Its sentence names that folder, and what to do when the
+          // folder was moved.
+          case "session_other_folder":
+            return t("backendErrors.sessionLoadOtherFolder", {
+              agent,
+              detail: message,
+            })
           case "session_archived":
             return command
               ? t("backendErrors.sessionArchived", { agent, command })

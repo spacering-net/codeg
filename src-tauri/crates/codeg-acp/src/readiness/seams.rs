@@ -48,6 +48,9 @@ pub struct Detected {
     pub rolled_back: Option<(String, String)>,
     /// The copyable "update mine" command.
     pub update_command: Option<String>,
+    /// The version of npm's install, where `used` is an older program that is
+    /// found before it (npm agents only).
+    pub unused_install: Option<String>,
     /// Every candidate looked at, in detection order (the diagnostics panel).
     pub candidates: Vec<CliCandidate>,
 }

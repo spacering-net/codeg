@@ -1883,6 +1883,16 @@ fn finished_work_is_kept_up_to_a_cap() {
     assert_eq!(live.mapper.past_calls.len(), recent::KEPT);
     assert!(live.mapper.past_calls.contains("r0"));
     assert!(!live.mapper.past_calls.contains("first"));
+
+    // The end of a call let go of is not a call of this turn.
+    let count = live.transcript.items().count();
+    live.send(update("n0", json!({"status": "completed", "output": "done"})));
+    assert!(!live.mapper.calls.contains_key("n0"));
+    assert_eq!(live.transcript.items().count(), count);
+    // One that no frame opened is, as Gemini's approved ones are.
+    live.send(update("unopened", json!({"status": "failed", "content": "no such file"})));
+    assert!(live.mapper.calls.contains_key("unopened"));
+    assert_eq!(live.transcript.items().count(), count + 1);
 }
 
 /// Copilot's calls keep the ids history has, however many came before.

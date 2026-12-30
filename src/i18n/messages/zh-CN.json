@@ -1426,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "{name} 的程序文件正被运行中的会话占用，Windows 下无法替换。请先关闭所有 {name} 会话后重试。",
+      "otherCopyStarted": "新版本已经装好，但 Codeg 先找到了这台电脑上另一个较旧的 {name}，启动的仍是它。它的位置见智能体设置。",
       "nativeJsonMustBeObject": "原生 JSON 配置必须是对象",
       "nativeJsonInvalid": "原生 JSON 配置格式错误：{message}",
       "openCodeConfigUnreadable": "OpenCode 配置文件有语法错误，请先在原生 JSON 编辑器中修复。",
@@ -3472,6 +3473,7 @@
           "sessionLoadBusy": "这个会话正在别处打开。如果是另一个 {agent} 客户端（桌面应用、CLI 或 IDE 扩展）开着它，先在那边关闭它或退出那个客户端，再重新加载；如果刚从它分叉过，约一分钟后重新加载即可。",
           "sessionLoadProviderMismatch": "这个会话原来用的是另一个模型供应商，{agent} 用现在的接入方式打不开它。请在输入框下方的菜单里换回它原来用的接入方式，再重新加载，或者开始新会话。（{detail}）",
           "sessionLoadPermissionsMismatch": "{agent} 无法重新打开这个会话：它保存时的权限与 {agent} 现在提供的任何模式都对不上（例如管理策略后来移除了该模式）。请在 {agent} 设置里选定一个沙箱模式后重新加载，或者开始新会话。",
+          "sessionLoadOtherFolder": "{agent} 把这个会话绑定在它开始时所在的文件夹，不能在别的文件夹里打开。请到原来的文件夹里打开它，或者在这里开始新会话。（{detail}）",
           "sessionArchived": "原会话已在 {agent} 侧归档，可在终端运行 {command} 找回历史后重载，或直接开始新会话。",
           "turnFailedRefusal": "{agent} 拒绝继续本轮回复，通常意味着后端或网关出错，请检查代理日志。",
           "turnFailedMaxTokens": "{agent} 的回复达到了模型的输出 Token 上限，被截断了。发送消息即可继续；如果反复出现，请调高该模型的最大输出 Token 数。",
@@ -15233,6 +15235,7 @@
       "updateAvailable": "有可用更新：{version}",
       "heldBack": "暂缓更新到 {version}",
       "rolledBack": "已从 {from} 回退到 {to}",
+      "unusedInstall": "还装有版本 {version}，但 Codeg 先找到并启动的是 {path}。删除或重命名它之后，在这里升级才会生效。",
       "credentialExpiring": "登录将于 {at} 过期"
     },
     "retry": "重试",

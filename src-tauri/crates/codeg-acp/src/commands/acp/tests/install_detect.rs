@@ -384,6 +384,159 @@ async fn detection_keeps_a_stored_npx_version_whose_command_resolves_without_a_v
     );
 }
 
+/// npm's global install of `@codeg-test/twice` under `prefix`.
+#[cfg(unix)]
+fn npm_install_of_twice(prefix: &Path, version: &str, says: &str) -> PathBuf {
+    npm_install_of("@codeg-test/twice", "twice", prefix, version, says)
+}
+
+/// npm's global install of `name` under `prefix`: the package, whose program
+/// says it is `says`, and the command `cmd` that npm links to it.
+#[cfg(unix)]
+fn npm_install_of(name: &str, cmd: &str, prefix: &Path, version: &str, says: &str) -> PathBuf {
+    let package = prefix.join("lib/node_modules").join(name);
+    std::fs::create_dir_all(package.join("dist")).expect("package dir");
+    std::fs::create_dir_all(prefix.join("bin")).expect("bin dir");
+    let manifest = serde_json::json!({"name": name, "version": version});
+    std::fs::write(package.join("package.json"), manifest.to_string()).expect("package.json");
+    let program = fake_version_script(&package.join("dist"), "main", says);
+    let command = prefix.join("bin").join(cmd);
+    let _ = std::fs::remove_file(&command);
+    std::os::unix::fs::symlink(program, &command).expect("link");
+    command
+}
+
+/// The version shown is of the program a launch starts. npm is only asked of
+/// its own: another program of that name says its version itself.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_program_beside_the_npm_install_says_its_own_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = dir.path().join("npm");
+    let package = Some("@codeg-test/twice@2.12.0");
+    let command = npm_install_of_twice(&prefix, "2.11.0", "9.9.9");
+    let own = fake_version_script(dir.path(), "twice", "twice 0.29.2");
+
+    let version = system_probed_version_with(None, &command, package).await;
+    assert_eq!(version.as_deref(), Some("2.11.0"));
+    let version = system_probed_version_with(None, &own, package).await;
+    assert_eq!(version.as_deref(), Some("0.29.2"));
+
+    // An upgrade shows at once, though npm dates every file the same.
+    npm_install_of_twice(&prefix, "2.12.0", "9.9.9");
+    let version = system_probed_version_with(None, &command, package).await;
+    assert_eq!(version.as_deref(), Some("2.12.0"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_npm_install_hidden_by_an_older_program_is_unused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = dir.path().join("npm");
+    let among = |prefixes: Vec<PathBuf>, program: PathBuf| async move {
+        unused_install_among(&prefixes, "twice", "@codeg-test/twice", &program, false).await
+    };
+    let unused = |program: PathBuf| among(vec![prefix.clone()], program);
+    let own = |name: &str, version: &str| {
+        let bin = dir.path().join(name);
+        std::fs::create_dir_all(&bin).expect("bin dir");
+        fake_version_script(&bin, "twice", version)
+    };
+
+    // npm has none.
+    assert_eq!(unused(own("older", "0.29.2")).await, None);
+
+    let command = npm_install_of_twice(&prefix, "2.11.0", "2.11.0");
+    assert_eq!(unused(own("older", "0.29.2")).await.as_deref(), Some("2.11.0"));
+    assert_eq!(unused(own("newer", "2.13.0")).await, None);
+    assert_eq!(unused(command).await, None);
+    // Nothing is known of one that doesn't say.
+    assert_eq!(unused(own("silent", "")).await, None);
+
+    // Another npm's copy, as of a Node version used before.
+    let before = dir.path().join("npm-before");
+    let command = npm_install_of_twice(&before, "2.10.0", "2.10.0");
+    assert_eq!(unused(command.clone()).await.as_deref(), Some("2.11.0"));
+    // Unless it is one an upgrade replaces as well.
+    let both = [prefix.clone(), before];
+    assert_eq!(among(both.to_vec(), command.clone()).await, None);
+    // One that is still there after an upgrade could not be replaced.
+    let unused =
+        unused_install_among(&both, "twice", "@codeg-test/twice", &command, true).await;
+    assert_eq!(unused.as_deref(), Some("2.11.0"));
+
+    // Hermes is installed over the old one, which stays in the other prefix.
+    let hermes = |prefix: &Path, version: &str| {
+        npm_install_of("hermes-agent", "hermes", prefix, version, version)
+    };
+    hermes(&both[0], "0.18.4");
+    let command = hermes(&both[1], "0.18.2");
+    let unused = unused_install_among(&both, "hermes", "hermes-agent", &command, false).await;
+    assert_eq!(unused.as_deref(), Some("0.18.4"));
+}
+
+/// A version manager's shim starts npm's own install, and stays the same file
+/// when that is upgraded.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_npm_install_behind_a_shim_is_used() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefix = dir.path().join("npm");
+    let command = npm_install_of_twice(&prefix, "2.11.0", "2.11.0");
+    let shim = dir.path().join("twice");
+    crate::process::write_test_script(
+        &shim,
+        &format!("#!/bin/sh\nexec '{}' \"$@\"\n", command.display()),
+    );
+    let prefixes = [prefix.clone()];
+    // The last one says another version than its package has.
+    for (version, says) in [("2.11.0", "2.11.0"), ("2.12.0", "2.12.0"), ("2.13.0", "0.9.0")] {
+        npm_install_of_twice(&prefix, version, says);
+        let unused =
+            unused_install_among(&prefixes, "twice", "@codeg-test/twice", &shim, false).await;
+        assert_eq!(unused, None, "{version}");
+    }
+}
+
+/// The recorded version was npm's; what is started is the user's own copy.
+#[cfg(unix)]
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn detection_and_status_go_by_the_program_that_is_started() {
+    let _registry = custom_registry::hydrate_test_guard();
+    let agent = register_npx_detection_agent("detect-hidden-npx-agent");
+    let db = db_recording_installed_version(agent, "0.0.34").await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin_dir = home.path().join(".local").join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let program = bin_dir.join("detect-hidden-npx-agent");
+    crate::process::write_test_script(&program, "#!/bin/sh\ncat \"$0.version\"\n");
+    let says = bin_dir.join("detect-hidden-npx-agent.version");
+    std::fs::write(&says, "0.0.29").expect("version");
+
+    let (status, detected, upgraded) =
+        temp_env::async_with_vars([("HOME", Some(home.path()))], async {
+            let emitter = EventEmitter::Noop;
+            let detect = || acp_detect_agent_local_version_core(agent, &db.conn, &emitter);
+            let status = acp_get_agent_status_core(agent, &db).await.expect("status");
+            let detected = detect().await.expect("detection runs");
+            // What it starts was upgraded: the program is the same file.
+            std::fs::write(&says, "0.0.35").expect("version");
+            let upgraded = detect().await.expect("detection runs");
+            (status, detected, upgraded)
+        })
+        .await;
+    custom_registry::hydrate(&[]);
+
+    assert_eq!(status.installed_version.as_deref(), Some("0.0.29"));
+    assert_eq!(detected.as_deref(), Some("0.0.29"));
+    assert_eq!(upgraded.as_deref(), Some("0.0.35"));
+    assert_eq!(
+        stored_installed_version(&db, agent).await.as_deref(),
+        Some("0.0.35")
+    );
+}
+
 #[test]
 fn parses_npm_global_prefix_stdout() {
     let prefix = npm_global_prefix_from_stdout(b"npm-prefix\n");

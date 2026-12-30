@@ -26,7 +26,7 @@ import type { AcpAgentInfo, AgentType, UsageLimitsSnapshot } from "@/lib/types"
 import { shownPercent } from "@/lib/usage-limits/format"
 
 import { billingOf, firstShutOut } from "../sources/source-view"
-import { ownCliCopy, type RunningActionKind } from "./checks"
+import { isInstallUnused, ownCliCopy, type RunningActionKind } from "./checks"
 import { hasComparableVersion, isBehindRecommended } from "./versions"
 
 /** What is wrong with an agent's program, or being done to it. */
@@ -248,7 +248,8 @@ export function connectionAction(
 /**
  * The newer version there is for it, if any. Readiness knows for the CLIs
  * Codeg keeps up to date; one it holds back, or went back from, is no offer.
- * The others are compared with the version Codeg recommends.
+ * The others are compared with the version Codeg recommends, unless an upgrade
+ * would change nothing.
  */
 export function newerVersion(
   agent: AcpAgentInfo,
@@ -259,12 +260,15 @@ export function newerVersion(
   }
   const { distribution_type: kind, custom_source: source } = agent
   if (kind === "native" || kind === "system" || source === "manual") return null
+  if (isInstallUnused(readiness)) return null
   const { installed_version: installed, registry_version: recommended } = agent
-  return hasComparableVersion(installed) &&
-    hasComparableVersion(recommended) &&
-    isBehindRecommended(installed, recommended)
-    ? recommended
-    : null
+  if (!hasComparableVersion(recommended)) return null
+  const isBehind = (version: string | null | undefined) =>
+    hasComparableVersion(version) && isBehindRecommended(version, recommended)
+  // Either may be from before an upgrade that the other knows of already.
+  const started = readiness?.version
+  const isUpgraded = hasComparableVersion(started) && !isBehind(started)
+  return isBehind(installed) && !isUpgraded ? recommended : null
 }
 
 /** The version there is, as readiness or the last look at it found. */

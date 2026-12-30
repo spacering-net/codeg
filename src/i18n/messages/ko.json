@@ -1426,6 +1426,7 @@
     },
     "errors": {
       "windowsFileLocked": "{name}의 파일이 실행 중인 세션에서 사용 중이어서 Windows에서 교체할 수 없습니다. 모든 {name} 세션을 닫은 후 다시 시도하세요.",
+      "otherCopyStarted": "새 버전이 설치되었지만 Codeg가 이 컴퓨터에 있는 이전 {name}을(를) 먼저 찾아 계속 그것을 실행합니다. 위치는 에이전트 설정에서 확인할 수 있습니다.",
       "nativeJsonMustBeObject": "네이티브 JSON 구성은 객체여야 합니다",
       "nativeJsonInvalid": "네이티브 JSON 구성 형식 오류: {message}",
       "openCodeConfigUnreadable": "OpenCode 설정 파일에 구문 오류가 있습니다. 먼저 네이티브 JSON 편집기에서 수정하세요.",
@@ -3472,6 +3473,7 @@
           "sessionLoadBusy": "이 세션이 다른 곳에서 열려 있습니다. 다른 {agent} 클라이언트(데스크톱 앱, CLI 또는 IDE 확장 프로그램)에서 열려 있다면 그쪽에서 닫거나 해당 클라이언트를 종료한 뒤 다시 불러오세요. 방금 이 세션에서 분기했다면 1분쯤 뒤에 다시 불러오세요.",
           "sessionLoadProviderMismatch": "이 대화는 다른 모델 제공업체를 사용했기 때문에 {agent}가 지금 연결로는 다시 열 수 없습니다. 입력창 아래 메뉴에서 원래 쓰던 연결을 고른 뒤 다시 불러오거나, 새 대화를 시작하세요. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent}가 이 대화를 다시 열 수 없습니다. 저장될 때의 권한이 {agent}가 지금 제공하는 어떤 모드와도 맞지 않습니다(예: 관리 정책이 그 모드를 제거한 경우). {agent} 설정에서 샌드박스 모드를 지정한 뒤 다시 불러오거나 새 대화를 시작하세요.",
+          "sessionLoadOtherFolder": "{agent}는 이 대화를 시작한 폴더에 묶어 두므로 다른 폴더에서는 열 수 없습니다. 원래 폴더에서 열거나 여기에서 새 대화를 시작하세요. ({detail})",
           "sessionArchived": "이전 세션은 {agent} 측에서 보관되었습니다. 터미널에서 {command}을(를) 실행해 복원한 뒤 다시 불러오거나 새 대화를 시작하세요.",
           "turnFailedRefusal": "{agent}이(가) 이번 턴을 계속하지 않았습니다. 백엔드나 게이트웨이 오류일 수 있습니다. 에이전트 로그를 확인하세요.",
           "turnFailedMaxTokens": "{agent}의 답변이 모델의 출력 토큰 한도에 도달해 중간에 잘렸습니다. 메시지를 보내면 계속할 수 있습니다. 계속 반복되면 모델의 최대 출력 토큰 수를 늘리세요.",
@@ -15233,6 +15235,7 @@
       "updateAvailable": "업데이트 있음: {version}",
       "heldBack": "{version} 업데이트 보류 중",
       "rolledBack": "{from}에서 {to}(으)로 되돌렸습니다",
+      "unusedInstall": "버전 {version}도 설치되어 있지만 Codeg는 먼저 찾은 {path}을(를) 실행합니다. 그 프로그램을 삭제하거나 이름을 바꾸기 전에는 여기서 업그레이드해도 적용되지 않습니다.",
       "credentialExpiring": "로그인 만료: {at}"
     },
     "retry": "다시 시도",

@@ -355,6 +355,8 @@ pub(super) fn classify_session_load_failure(
     // that records no name still gets the 2.3.0 sentence. So the match is the
     // stem both share. codex's own busy sentence ("This Codex session is in
     // use by another Codex client") does not contain it and is caught above.
+    // From 2.12.0 the sentence is the error's message, under -32600 with
+    // `data.code: "session.occupied"`.
     // The holder is another Kimi process on the same home, such as the user's
     // `kimi` or `kimi web`, or another codeg. Busy for the same reason as
     // codex's writer lock: the session is intact, and the `session/new`
@@ -930,10 +932,13 @@ pub(super) async fn defer_to_connection_report(
 pub(super) fn recovers_load_failure_locally(agent_type: AgentType, classified: Option<&'static str>) -> bool {
     // These leave the session intact, and the banner's Reload opens it once the
     // holder lets go (busy), the provider is switched back (provider_mismatch)
-    // or a sandbox mode is set for Codex (permissions_mismatch).
+    // or a sandbox mode is set for Codex (permissions_mismatch). Kimi's
+    // (session_other_folder) opens in its own folder.
     if matches!(
         classified,
-        Some("session_busy" | "provider_mismatch" | "permissions_mismatch")
+        Some(
+            "session_busy" | "provider_mismatch" | "permissions_mismatch" | "session_other_folder"
+        )
     ) {
         return false;
     }

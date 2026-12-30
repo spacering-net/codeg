@@ -89,6 +89,36 @@ export function ownCliCopy(
   return { path: snapshot.source.path, version: snapshot.version }
 }
 
+/** Whether an install or an upgrade would change nothing: Codeg starts an
+ *  older copy that it finds before npm's. */
+export function isInstallUnused(
+  snapshot: ReadinessSnapshot | null | undefined
+): boolean {
+  return (snapshot?.advisories ?? []).some(
+    ({ type }) => type === "unused_install"
+  )
+}
+
+const INSTALLS: ReadonlyArray<UiFixAction["kind"]> = [
+  "install_npx",
+  "upgrade_npx",
+  "upgrade_latest",
+  "custom_install",
+]
+
+/** `check` without what would change nothing. */
+function withoutInstalls(check: VersionCheck): VersionCheck {
+  const others = (fixes: UiFixAction[] = []) =>
+    fixes.filter(({ kind }) => !INSTALLS.includes(kind))
+  return {
+    ...check,
+    // It speaks of the upgrade.
+    message: check.status === "warn" ? "" : check.message,
+    fixes: others(check.fixes),
+    footerFixes: others(check.footerFixes),
+  }
+}
+
 /**
  * Fix kinds that run a package operation. Only one of these may run at a time
  * across ALL agents, so while any of them is busy anywhere, every button whose
@@ -423,7 +453,9 @@ export function getAgentChecks(
   agent: AcpAgentInfo,
   current?: AgentCheckState,
   latestRelease?: AgentLatestRelease | null,
-  ownCopy?: OwnCliCopy | null
+  ownCopy?: OwnCliCopy | null,
+  /** As `isInstallUnused` says. */
+  installUnused = false
 ): AgentCheckList {
   // For uvx agents, only treat uv as not-ready when the preflight result is
   // present AND its uv check isn't passing. With no result yet (or an errored
@@ -446,5 +478,8 @@ export function getAgentChecks(
     systemCliCheck ? systemCliCheck.status === "pass" : undefined,
     ownCopy
   )
-  return { version, others: current?.result?.checks ?? [] }
+  return {
+    version: version && installUnused ? withoutInstalls(version) : version,
+    others: current?.result?.checks ?? [],
+  }
 }

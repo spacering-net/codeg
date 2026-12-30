@@ -125,6 +125,7 @@ const SESSION_LOAD_FAILURES: ReadonlySet<string> = new Set([
   "session_busy",
   "provider_mismatch",
   "permissions_mismatch",
+  "session_other_folder",
 ])
 
 export function isSessionLoadFailure(code: string | null): code is string {

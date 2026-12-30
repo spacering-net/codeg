@@ -6,10 +6,20 @@ import {
   cursorUntrustedFolder,
   declinedTrustFolder,
   isFailedTurnVerdict,
+  isSessionLoadFailure,
   isTurnFailureCode,
   rejectedPromptText,
   routeAcpError,
 } from "./acp-error-presentation"
+
+describe("isSessionLoadFailure", () => {
+  it("knows the reasons a saved session does not open", () => {
+    expect(isSessionLoadFailure("session_other_folder")).toBe(true)
+    expect(isSessionLoadFailure("session_busy")).toBe(true)
+    expect(isSessionLoadFailure("process_exited")).toBe(false)
+    expect(isSessionLoadFailure(null)).toBe(false)
+  })
+})
 
 describe("routeAcpError", () => {
   it("keeps session-state failures as the session's own error", () => {

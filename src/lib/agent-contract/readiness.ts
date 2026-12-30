@@ -77,6 +77,9 @@ export type Advisory =
   | { type: "update_available"; version: string }
   | { type: "held_back"; version: string }
   | { type: "rolled_back"; from: string; to: string }
+  /** npm's install, `version`, isn't used: an older program at `path` is
+   *  found first. Installing or upgrading changes nothing until it is gone. */
+  | { type: "unused_install"; version: string; path: string }
   | { type: "credential_expiring"; at: Timestamp }
   | { type: "unknown" }
 
@@ -84,6 +87,7 @@ export const ADVISORY_TYPES = [
   "update_available",
   "held_back",
   "rolled_back",
+  "unused_install",
   "credential_expiring",
   "unknown",
 ] as const satisfies readonly Advisory["type"][]

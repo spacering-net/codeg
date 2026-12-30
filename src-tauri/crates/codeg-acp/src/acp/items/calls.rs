@@ -44,6 +44,15 @@ pub(super) struct CallFrame<'a> {
     pub images: Option<&'a [ToolCallImageInfo]>,
 }
 
+impl CallFrame<'_> {
+    /// Whether it says that a call ended, and not which call that was.
+    fn only_ends(&self) -> bool {
+        let ended = self.status.and_then(call_status).is_some_and(|status| !is_open(status));
+        let is_named = self.title.is_some() || self.raw_input.is_some() || self.meta.is_some();
+        ended && !self.opening && !is_named
+    }
+}
+
 /// Everything said about one tool call.
 pub(super) struct Call {
     item_id: ItemId,
@@ -356,8 +365,9 @@ impl ItemMapper {
                 || known.is_some_and(|call| call.turn_id != turn_id));
         let new = known.is_none() || again;
         if new {
-            // Nothing new starts outside a turn.
-            if turn_id.is_none() {
+            // Nothing new starts outside a turn, nor with the bare end of an
+            // earlier turn's call, let go of since.
+            if turn_id.is_none() || (self.past_calls.let_go(native) && frame.only_ends()) {
                 return;
             }
             let id = self.new_call_id(native, again);

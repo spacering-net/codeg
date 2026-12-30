@@ -3964,6 +3964,24 @@ describe("session_load_failed archived-session recovery", () => {
     })
   })
 
+  it("says why a session of another folder does not open here", async () => {
+    const handlers = await connectOwner("kimi_code")
+
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_load_failed",
+      session_id: "session_1",
+      message: "Session session_1 belongs to /work/app, not /work/new.",
+      code: "session_other_folder",
+    })
+
+    expect(h.store!.getConnection(TAB)!.loadError).toBe(
+      "backendErrors.sessionLoadOtherFolder"
+    )
+    expect(h.store!.getConnection(TAB)!.loadErrorCommand).toBeNull()
+  })
+
   it("drops the command when the load error is cleared", async () => {
     // Reload clears the banner; a stale command would outlive the failure it
     // belongs to and reappear beside the next one.

@@ -766,8 +766,11 @@ pub enum AcpEvent {
         /// refusal of a thread bound to another model provider (`message` is
         /// then codex's own sentence), `"permissions_mismatch"` for
         /// codex-acp 2.16's refusal of a thread whose stored permissions no
-        /// offered mode represents, or `"session_unavailable"` /
-        /// `"session_archived"` matched on the wire message. See
+        /// offered mode represents, `"session_other_folder"` for Kimi Code
+        /// 2.12's refusal of a session made in another folder (`message` is
+        /// then Kimi's own sentence, which names it), or
+        /// `"session_unavailable"` / `"session_archived"` matched on the wire
+        /// message. See
         /// `classify_session_load_error`.
         code: String,
     },

@@ -311,6 +311,27 @@ describe("versions", () => {
     expect(newerVersion(old({ distribution_type: "system" }), null)).toBeNull()
   })
 
+  it("offers none once either look at it found the upgrade", () => {
+    const { agent_type: agentType } = old()
+    const started = (version: string) => ({ ...ready(agentType), version })
+    expect(newerVersion(old(), started("0.9.0"))).toBe("1.0.0")
+    expect(newerVersion(old(), started("1.0.0"))).toBeNull()
+    expect(
+      newerVersion(old({ installed_version: "1.0.0" }), started("0.9.0"))
+    ).toBeNull()
+  })
+
+  it("offers none where an older copy is started all the same", () => {
+    const { agent_type: agentType } = old()
+    const unused = { type: "unused_install", version: "0.9.5" } as const
+    expect(
+      newerVersion(old(), {
+        ...ready(agentType),
+        advisories: [{ ...unused, path: "/opt/bin/agent" }],
+      })
+    ).toBeNull()
+  })
+
   it("leaves the CLIs Codeg keeps up to date to readiness", () => {
     const native = old({ agent_type: CLAUDE, distribution_type: "native" })
     expect(newerVersion(native, ready(CLAUDE))).toBeNull()
