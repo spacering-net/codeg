@@ -2014,12 +2014,10 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
                 let hunk_lines = collect_hunk_lines(&lines, i + 1);
                 let (old_count, new_count) = hunk_line_counts(&hunk_lines);
                 let position = find_hunk_position(fl, &hunk_lines);
-                let shift = delta;
-                delta += new_count as isize - old_count as isize;
                 if let Some((start, side)) = position {
                     let (old_start, new_start) = match side {
-                        HunkSide::Old => (start, start.saturating_add_signed(shift)),
-                        HunkSide::New => (start.saturating_add_signed(-shift).max(1), start),
+                        HunkSide::Old => (start, start.saturating_add_signed(delta)),
+                        HunkSide::New => (start.saturating_add_signed(-delta).max(1), start),
                     };
                     output.push_str(&format!(
                         "@@ -{},{} +{},{} @@\n",
@@ -2037,6 +2035,13 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
             continue;
         }
 
+        // Counted line by line, so a hunk under a header that names its place
+        // (`@@ fn main() {`), or under none, moves the ones after it as well.
+        if line.starts_with('+') {
+            delta += 1;
+        } else if line.starts_with('-') {
+            delta -= 1;
+        }
         output.push_str(line);
         output.push('\n');
         i += 1;
@@ -2069,11 +2074,12 @@ pub fn load_file_lines(path: &str, cwd: Option<&str>) -> Option<Vec<String>> {
     None
 }
 
-/// Collect lines belonging to a hunk (until next `@@` or `*** ` marker or end).
+/// Collect lines belonging to a hunk (until the next hunk header, bare or not,
+/// or `*** ` marker or end).
 fn collect_hunk_lines<'a>(lines: &'a [&'a str], start: usize) -> Vec<&'a str> {
     let mut result = Vec::new();
     for &line in &lines[start..] {
-        if line == "@@" || line.starts_with("*** ") {
+        if line.starts_with("@@") || line.starts_with("*** ") {
             break;
         }
         result.push(line);
@@ -2892,6 +2898,52 @@ mod tests {
         assert!(resolved.contains("@@ -2,3 +2,5 @@\n"), "{resolved}");
         // Line 11 of the new file was line 9 before the two added lines.
         assert!(resolved.contains("@@ -9,4 +11,4 @@\n"), "{resolved}");
+    }
+
+    #[test]
+    fn bare_hunks_found_in_the_file_before_the_patch_number_the_new_side_from_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // The file as a permission request sees it: nothing applied yet.
+        std::fs::write(
+            dir.path().join("notes.txt"),
+            "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nx\nk\n",
+        )
+        .unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: notes.txt\n\
+                     @@\n b\n-c\n-d\n e\n\
+                     @@\n i\n j\n-x\n+x 2\n k\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        assert!(resolved.contains("@@ -2,4 +2,2 @@\n"), "{resolved}");
+        assert!(resolved.contains("@@ -9,4 +7,4 @@\n"), "{resolved}");
+    }
+
+    #[test]
+    fn hunks_under_a_named_header_or_none_still_move_the_bare_ones_after_them() {
+        let dir = tempfile::tempdir().unwrap();
+        // The file as it is after the patch, which added a line in each of its
+        // first three hunks.
+        std::fs::write(
+            dir.path().join("notes.txt"),
+            "a\nnew 1\nb\nc\nnew 2\nd\ne\nnew 3\nf\ng\nx 2\nh\n",
+        )
+        .unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: notes.txt\n a\n+new 1\n b\n\
+                     @@\n c\n+new 2\n d\n\
+                     @@ d\n e\n+new 3\n f\n\
+                     @@\n g\n-x\n+x 2\n h\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        // Counts only its own lines, not those under the named header after it.
+        assert!(resolved.contains("@@ -3,2 +4,3 @@\n"), "{resolved}");
+        assert!(resolved.contains("@@ d\n"), "{resolved}");
+        assert!(resolved.contains("@@ -7,3 +10,3 @@\n"), "{resolved}");
     }
 
     #[test]
