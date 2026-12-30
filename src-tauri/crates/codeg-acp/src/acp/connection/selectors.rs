@@ -28,6 +28,9 @@ pub enum SetterOutcome {
     /// Nothing was sent: Grok's effort with no model known yet, an option the
     /// agent's channel routes nowhere, or Kiro's `default` thinking value.
     NotExecuted,
+    /// Nothing was sent: the agent takes this option between turns only, and
+    /// one runs. Asked again after it, it is set.
+    TurnRuns,
     /// The agent refused, and the connection has already surfaced that as a
     /// recoverable error (Grok's model switch across agent types).
     Refused { message: String },

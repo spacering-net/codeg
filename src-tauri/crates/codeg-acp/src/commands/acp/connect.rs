@@ -1000,9 +1000,9 @@ pub async fn acp_set_config_option(
     config_id: String,
     value_id: String,
     manager: State<'_, ConnectionManager>,
-) -> Result<(), AcpError> {
+) -> Result<bool, AcpError> {
     manager
-        .set_config_option(&connection_id, config_id, value_id)
+        .set_config_option_once(None, &connection_id, config_id, value_id)
         .await
 }
 

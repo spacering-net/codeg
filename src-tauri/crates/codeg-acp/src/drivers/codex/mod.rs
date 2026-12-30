@@ -3523,11 +3523,12 @@ impl AgentDriver for CodexDriver {
     ) -> Result<SetterOutcome, DriverError> {
         let inner = &self.inner;
         inner.check(fence)?;
-        let (applied, thread) = {
+        let (applied, thread, before) = {
             let mut state = inner.state();
+            let before = state.overrides.clone();
             let applied = options::apply(&mut state.overrides, id, &value);
             let thread = state.thread.as_ref().map(|thread| thread.id.clone());
-            (applied, thread)
+            (applied, thread, before)
         };
         let applied = match applied {
             Ok(applied) => applied,
@@ -3537,14 +3538,22 @@ impl AgentDriver for CodexDriver {
                 })
             }
         };
-        match (applied, thread) {
+        let outcome = match (applied, thread) {
             (NativeApply::ImmediateSettings, Some(thread)) => {
                 match inner.send_settings(&thread).await {
                     Ok(()) => Ok(SetterOutcome::Confirmed { current: value }),
-                    Err(DriverError::Closed) => Err(DriverError::Closed),
-                    Err(error) => Ok(SetterOutcome::Refused {
-                        message: error.to_string(),
-                    }),
+                    Err(DriverError::Closed) => return Err(DriverError::Closed),
+                    Err(error) => {
+                        // Refused, it doesn't go out with the next prompt.
+                        let mut state = inner.state();
+                        let overrides = &mut state.overrides;
+                        overrides.mode = before.mode;
+                        overrides.settings_pending = before.settings_pending;
+                        overrides.profile_applied = before.profile_applied;
+                        Ok(SetterOutcome::Refused {
+                            message: error.to_string(),
+                        })
+                    }
                 }
             }
             // No thread yet: `thread/start` carries it.
@@ -3552,7 +3561,19 @@ impl AgentDriver for CodexDriver {
                 Ok(SetterOutcome::Accepted)
             }
             (NativeApply::NewSession, _) => Ok(SetterOutcome::NotExecuted),
+        };
+        // Codex says nothing of what waits for the next turn, nor of the
+        // effort levels that come with another model.
+        {
+            let mut state = inner.state();
+            let options = state.options();
+            state.patch(SessionPatch {
+                options: Some(options),
+                ..SessionPatch::default()
+            });
         }
+        inner.flush();
+        outcome
     }
 
     async fn respond(

@@ -35,6 +35,7 @@ import {
   type PromptRewindTarget,
   type PromptSendWatch,
 } from "@/lib/api"
+import { TurnBusyError } from "@/lib/turn-busy"
 import { denormalizeSnapshot } from "@/lib/snapshot-denormalize"
 import { buildDelegationSeedEnvelopes } from "@/lib/delegation-seed"
 import { asConnectionReplacedError } from "@/lib/connection-replaced"
@@ -179,6 +180,7 @@ import {
 import {
   AcpActionsContext,
   type AcpActionsValue,
+  type PickTaken,
 } from "@/contexts/acp/actions-context"
 import {
   AcpEventSubscriberContext,
@@ -5161,14 +5163,23 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       const settingOn =
         storeRef.current.connections.get(contextKey)?.connectionId ?? ""
       const setting = new Map(inflightSettersRef.current.get(settingOn))
+      let notTaken = false
       while (setting.size > 0) {
-        await Promise.allSettled(setting.values())
+        const asked = [...setting]
+        const answers = await Promise.allSettled(setting.values())
         const now = inflightSettersRef.current.get(settingOn)
-        for (const [selector, done] of setting) {
+        asked.forEach(([selector, done], index) => {
           const newer = now?.get(selector)
-          if (newer && newer !== done) setting.set(selector, newer)
-          else setting.delete(selector)
-        }
+          if (newer && newer !== done) {
+            setting.set(selector, newer)
+            return
+          }
+          setting.delete(selector)
+          const answer = answers[index]
+          if (answer.status === "fulfilled" && answer.value === false) {
+            notTaken = true
+          }
+        })
       }
       const conn = storeRef.current.connections.get(contextKey)
       const ended =
@@ -5189,6 +5200,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         if (opts?.rewind) throw new Error("The connection is gone; try again")
         return false
       }
+      // A turn ran that isn't known here yet, so a setting it was to go out
+      // with isn't set: it waits for that, as one the turn itself refuses.
+      if (notTaken && !ended && !opts?.goesTo) throw new TurnBusyError()
       lastActivityRef.current.set(contextKey, Date.now())
       // `acpPrompt`'s contract (rejections included), plus the held prompt
       // a rerouted send carries (`heldPromptOf`) and a handle to send.
@@ -5258,7 +5272,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       configId: string,
       valueId: string,
       opts?: { saveAsDefault?: boolean }
-    ): Promise<boolean> => {
+    ): Promise<PickTaken> => {
       const conn = storeRef.current.connections.get(contextKey)
       if (!conn) return false
       dispatch({
@@ -5281,8 +5295,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       askedPicksRef.current.get(pickKey)?.abort()
       const asking = new AbortController()
       askedPicksRef.current.set(pickKey, asking)
+      const restore = () => {
+        const cur = storeRef.current.connections.get(contextKey)
+        if (cur?.connectionId === conn.connectionId) {
+          dispatch({ type: "CONFIG_OPTIONS_RESTORED", contextKey })
+        }
+      }
       try {
-        await trackSetter(
+        const taken = await trackSetter(
           conn.connectionId,
           `config:${configId}`,
           acpSetConfigOption(conn.connectionId, configId, valueId, {
@@ -5291,12 +5311,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             signal: asking.signal,
           })
         )
-      } catch (e) {
-        if (asking.signal.aborted) return true
-        const cur = storeRef.current.connections.get(contextKey)
-        if (cur?.connectionId === conn.connectionId) {
-          dispatch({ type: "CONFIG_OPTIONS_RESTORED", contextKey })
+        if (asking.signal.aborted) return "replaced"
+        if (taken === false) {
+          restore()
+          return "later"
         }
+      } catch (e) {
+        if (asking.signal.aborted) return "replaced"
+        restore()
         if (asConnectionReplacedError(e)) {
           void follow(contextKey, conn.connectionId)
           return false

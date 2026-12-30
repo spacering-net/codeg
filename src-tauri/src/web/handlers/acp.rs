@@ -615,9 +615,9 @@ pub struct AcpSetConfigOptionParams {
 pub async fn acp_set_config_option(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpSetConfigOptionParams>,
-) -> Result<Json<()>, AppCommandError> {
+) -> Result<Json<bool>, AppCommandError> {
     let manager = &state.connection_manager;
-    manager
+    let taken = manager
         .set_config_option_once(
             params.request_id,
             &params.connection_id,
@@ -626,7 +626,7 @@ pub async fn acp_set_config_option(
         )
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
+    Ok(Json(taken))
 }
 
 #[derive(Deserialize)]

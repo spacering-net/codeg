@@ -7,7 +7,8 @@
 //! second agent. One it no longer wants it abandons, by the same id.
 //!
 //! An option it picks it asks for the same way, under an id of its own: asked
-//! again, the pick isn't set over a newer one another client made meanwhile.
+//! again, the pick isn't set over a newer one another client made meanwhile, and
+//! what became of it is told again.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -35,6 +36,17 @@ const KEPT: Duration = Duration::from_secs(10 * 60);
 
 /// How many of the picks set last are known by their id.
 const PICKS_KEPT: usize = 256;
+
+/// What becomes of an option pick: `false` once it is known that nobody took
+/// it, which it can be asked for again after. Closed without a word where
+/// nobody says.
+pub(crate) type PickAnswer = watch::Receiver<Option<bool>>;
+
+/// Whether the pick was taken, once that is known.
+pub(crate) async fn pick_taken(mut answer: PickAnswer) -> bool {
+    let told = answer.wait_for(Option::is_some).await;
+    told.map_or(true, |taken| taken.unwrap_or(true))
+}
 
 /// What a connect came to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,8 +166,8 @@ pub struct ConnectRequests {
     /// Where the connections whose start nobody waited for say why they ended
     /// before their session opened, by connection id.
     starts: Mutex<HashMap<String, (Instant, StartFailure)>>,
-    /// The ids of the option picks set last, the oldest first.
-    picks: Mutex<VecDeque<String>>,
+    /// The option picks set last by their ids, the oldest first.
+    picks: Mutex<VecDeque<(String, PickAnswer)>>,
 }
 
 impl ConnectRequests {
@@ -198,17 +210,18 @@ impl ConnectRequests {
         starts.insert(connection_id.to_string(), (Instant::now(), failure));
     }
 
-    /// Notes that the pick `request_id` is being set. `false`: it was before.
-    pub(crate) fn note_pick(&self, request_id: String) -> bool {
+    /// Notes that the pick `request_id` is being set, and that `answer` tells
+    /// what becomes of it. The answer to the first ask, if it was before.
+    pub(crate) fn note_pick(&self, request_id: String, answer: &PickAnswer) -> Option<PickAnswer> {
         let mut picks = self.picks.lock().unwrap_or_else(PoisonError::into_inner);
-        if picks.contains(&request_id) {
-            return false;
+        if let Some((_, first)) = picks.iter().find(|(id, _)| *id == request_id) {
+            return Some(first.clone());
         }
-        picks.push_back(request_id);
+        picks.push_back((request_id, answer.clone()));
         if picks.len() > PICKS_KEPT {
             picks.pop_front();
         }
-        true
+        None
     }
 
     fn start_failure_of(&self, connection_id: &str) -> Option<AppCommandError> {

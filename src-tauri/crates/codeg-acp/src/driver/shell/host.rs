@@ -1978,7 +1978,7 @@ impl<'a> Host<'a> {
     /// A mode or option change, applied as the option says (DESIGN §2.1,
     /// §2.5 `apply`): `live` at once; `idle_only` at once between turns, and
     /// not at all while one runs (nothing waits for the turn: answered
-    /// `not_executed`); `new_session` not on this session but on the next
+    /// `turn_runs`); `new_session` not on this session but on the next
     /// one the connection opens (answered `not_executed`: nothing was sent).
     /// A turn held open after its end ([`TurnController::is_deferred`])
     /// doesn't run: the agent is done with it.
@@ -2029,7 +2029,7 @@ impl<'a> Host<'a> {
                 Next::Continue
             }
             OptionApply::IdleOnly if running => {
-                reply_setter(command, Ok(SetterOutcome::NotExecuted));
+                reply_setter(command, Ok(SetterOutcome::TurnRuns));
                 Next::Continue
             }
             OptionApply::Live | OptionApply::IdleOnly => {

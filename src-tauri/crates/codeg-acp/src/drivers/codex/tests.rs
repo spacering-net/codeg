@@ -17,8 +17,8 @@ use codeg_history::item_ids::codex::{history_id, HistoryRef};
 use codeg_history::parsers::codex::CodexParser;
 use codeg_history::parsers::AgentParser;
 use codeg_protocol::agent::{
-    AgentEvent, AgentInstanceId, BackgroundTaskKind, CancelCause, ContextUsage, CredentialBinding,
-    DispatchOutcome, Failure, FailureClass, GoalAction, InitialOption, InitialOptionOutcome, Item,
+    AgentEvent, AgentInstanceId, BackgroundTaskKind, CancelCause, ConfigOption, ContextUsage,
+    CredentialBinding, DispatchOutcome, Failure, FailureClass, GoalAction, InitialOption, InitialOptionOutcome, Item,
     ItemBody, ItemId, ItemStatus, LimitScope, NoticeCode, OptionKind, OptionValue, QuestionReply,
     Request, RequestAnswer, ResolvedLaunch, SessionPatch, SetterOutcome, SteerOutcome, StopReason,
     ToolCall, ToolCanonical, TurnId,
@@ -1186,6 +1186,16 @@ async fn fork_sends_the_model_chosen_since_the_thread_opened() {
     let model = OptionValue::String("gpt-6.3-mini".to_owned());
     let set = rig.driver.set_option(FENCE, "model", model).await;
     assert!(matches!(set, Ok(SetterOutcome::Accepted)), "{set:?}");
+    // Every client sees it at once, not only the one it was picked in.
+    let told = options_told(&rig.host.log());
+    let model = told.into_iter().find(|option| option.id == "model");
+    assert!(
+        matches!(
+            model.map(|option| option.kind),
+            Some(OptionKind::Select { value: Some(value), .. }) if value == "gpt-6.3-mini"
+        ),
+        "the model picked is told"
+    );
     let native = running(&rig).await;
     let turn = params_of(&rig.fake, "turn/start").await;
     assert_eq!(turn["model"], "gpt-6.3-mini");
@@ -1197,6 +1207,40 @@ async fn fork_sends_the_model_chosen_since_the_thread_opened() {
     let fork = params_of(&rig.fake, "thread/fork").await;
     // Not the model the thread opened with.
     assert_eq!(fork["model"], "gpt-6.3-mini", "{fork}");
+}
+
+/// The options as last told.
+fn options_told(log: &FakeHostLog) -> Vec<ConfigOption> {
+    let told = log.events.iter().rev().find_map(|event| match event {
+        AgentEvent::SessionPatch { patch } => patch.options.clone(),
+        _ => None,
+    });
+    told.unwrap_or_default()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mode_codex_refuses_is_neither_shown_nor_sent_with_the_next_prompt() {
+    let rig = session(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "thread/settings/update" {
+            return false;
+        }
+        fake.respond_error(frame, -32600, "not allowed here");
+        true
+    })
+    .await;
+    let mode = OptionValue::String("full-access".to_owned());
+    let set = rig.driver.set_option(FENCE, "mode", mode).await;
+    assert!(matches!(set, Ok(SetterOutcome::Refused { .. })), "{set:?}");
+    let told = options_told(&rig.host.log());
+    let mode = told.into_iter().find(|option| option.id == "mode");
+    let OptionKind::Select { value, .. } = mode.expect("the mode is told").kind else {
+        panic!("a choice");
+    };
+    assert_ne!(value.as_deref(), Some("full-access"));
+    let sent = |rig: &Rig| rig.fake.requests("thread/settings/update").len();
+    assert_eq!(sent(&rig), 1);
+    running(&rig).await;
+    assert_eq!(sent(&rig), 1, "it isn't asked for again");
 }
 
 #[tokio::test(start_paused = true)]
@@ -3501,12 +3545,10 @@ async fn a_message_sent_first_hears_of_the_ended_command() {
             }
             let mut updates = lock(&updates);
             updates.push(frame.clone());
-            match updates.len() {
-                // The mode goes again ahead of the next turn…
-                1 => fake.respond_error(frame, -32600, "not now"),
-                // …which waits for this one.
-                2 => {}
-                _ => fake.respond(frame, json!({})),
+            // The mode picked, not answered yet, goes again ahead of the next
+            // turn, which waits for that one.
+            if updates.len() > 2 {
+                fake.respond(frame, json!({}));
             }
             true
         }
@@ -3515,17 +3557,21 @@ async fn a_message_sent_first_hears_of_the_ended_command() {
     let native = leave_running(&rig).await;
     sent(&rig.fake, LIST_BACKGROUND, 1).await;
     caught_up().await;
-    pick_mode(&rig, "full-access").await;
-    ends_by_itself(&rig, &native);
-    sent(&rig.fake, "thread/settings/update", 2).await;
+    let going_on = async {
+        sent(&rig.fake, "thread/settings/update", 1).await;
+        ends_by_itself(&rig, &native);
+        sent(&rig.fake, "thread/settings/update", 2).await;
 
-    let outcome = rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
-    assert_eq!(outcome, DispatchOutcome::Accepted);
-    let waits = lock(&updates)[1].clone();
-    rig.fake.respond(&waits, json!({}));
-    let params = told(&rig.fake, "turn/steer", 1).await;
-    assert_eq!(params["expectedTurnId"], native_of("op-2"));
-    assert_eq!(count(&rig.fake, "turn/start"), 2, "the prompts' only");
+        let outcome = rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
+        assert_eq!(outcome, DispatchOutcome::Accepted);
+        let waits = lock(&updates).clone();
+        rig.fake.respond(&waits[1], json!({}));
+        let params = told(&rig.fake, "turn/steer", 1).await;
+        assert_eq!(params["expectedTurnId"], native_of("op-2"));
+        assert_eq!(count(&rig.fake, "turn/start"), 2, "the prompts' only");
+        rig.fake.respond(&waits[0], json!({}));
+    };
+    tokio::join!(pick_mode(&rig, "full-access"), going_on);
 }
 
 /// Stop means stop: the next message brings it, not a turn of its own.

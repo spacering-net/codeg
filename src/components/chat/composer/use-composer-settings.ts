@@ -15,6 +15,7 @@ import { useAgentOptions } from "@/components/automations/use-agent-options"
 import { useComposerOptions } from "@/components/chat/composer/composer-options"
 import type { ComposerSource } from "@/components/chat/source-menu"
 import { useConversationAgents } from "@/components/chat/source-menu/use-conversation-agents"
+import type { PickTaken } from "@/contexts/acp/actions-context"
 import { sameConfigOptions, sameModes } from "@/contexts/acp/session-selectors"
 import type { UseConnectionReturn } from "@/hooks/use-connection"
 import { rememberAdvertisedCommands } from "@/lib/advertised-commands-store"
@@ -97,6 +98,10 @@ const TEXT_ONLY: PromptCapabilitiesInfo = {
  *  rest. */
 const PICK_ANSWER_MS = 5_000
 
+/** How long a pick waits that came as another turn began, until that shows
+ *  here. */
+const PICK_AGAIN_MS = 500
+
 export interface UseComposerSettingsOptions {
   /** The surface's connection key. */
   contextKey: string
@@ -130,13 +135,12 @@ export interface UseComposerSettingsOptions {
   /** Whether a pick now is still a draft's, and so the default for new
    *  conversations. */
   isDraftForDefaults: () => boolean
-  /** Sets one on the connection. Resolves to `false` when that is gone, and
-   *  nobody took it. */
+  /** Sets one on the connection. Resolves to whether that was taken. */
   setConfigOption: (
     configId: string,
     valueId: string,
     opts?: { saveAsDefault?: boolean }
-  ) => Promise<boolean>
+  ) => Promise<PickTaken>
 }
 
 export interface ComposerSettings {
@@ -383,8 +387,13 @@ export function useComposerSettings({
     [contextKey, picksKey]
   )
   const anyHeld = useHeldPicksStore((s) => s.picks[picksKey])
+  // A conversation can go on with another source by itself, and what was
+  // picked for it counts there too, as far as that offers it.
+  const heldSource = persisted ? null : source
   const held =
-    anyHeld && heldFor(anyHeld, { agentType, source }) ? anyHeld : null
+    anyHeld && heldFor(anyHeld, { agentType, source: heldSource })
+      ? anyHeld
+      : null
 
   // Seen for the first time, an agent's settings show as they come in.
   const said = own ? conn : null
@@ -425,6 +434,20 @@ export function useComposerSettings({
     }
     return modes.current_mode_id ?? modes.available_modes[0].id
   }, [modes, pickedMode, picksAgent])
+
+  // The conversation may be open in several places: one of those that can
+  // sets what is held for it and records what it is set to, and another once
+  // that one is gone.
+  const [id] = useState(() => randomUUID())
+  const setter = useHeldPicksStore((s) => s.setters[picksKey])
+  const sets = setter === id
+  useEffect(() => {
+    if (!accepting) return
+    return () => releaseHeldPicks(picksKey, id)
+  }, [accepting, id, picksKey])
+  useEffect(() => {
+    if (accepting && setter === undefined) claimHeldPicks(picksKey, id)
+  }, [accepting, id, picksKey, setter])
 
   // ── Remembering what the session says ──
 
@@ -482,6 +505,8 @@ export function useComposerSettings({
   useEffect(() => {
     // Each time the row is read too: that may have been before the backend
     // recorded these.
+    // By one only: two that differ for a moment would take turns at it.
+    if (!sets) return
     if (!settled || conversationId === null || row === undefined) return
     const { mode, options } = settingValuesOf(connModes, connOptions)
     noteConversationSettings(conversationId, agentType, {
@@ -496,6 +521,7 @@ export function useComposerSettings({
     connOptions,
     conversationId,
     row,
+    sets,
     settled,
   ])
 
@@ -505,7 +531,7 @@ export function useComposerSettings({
     conn,
     accepting,
     held,
-    source,
+    source: heldSource,
     modes,
     published,
     configOptions,
@@ -561,7 +587,7 @@ export function useComposerSettings({
       if (now.accepting && now.held === null && !afterTurn) {
         void setConfigOption(configId, valueId, { saveAsDefault }).then(
           (taken) => {
-            if (!taken) hold()
+            if (taken === false || taken === "later") hold()
           }
         )
         return
@@ -611,19 +637,6 @@ export function useComposerSettings({
     [agentType, changePick, isDraftForDefaults, picksAgent, picksKey, setModeId]
   )
 
-  // The conversation may be open in several places: one of those that can
-  // sets what is held for it, and another once that one is gone.
-  const [id] = useState(() => randomUUID())
-  const setter = useHeldPicksStore((s) => s.setters[picksKey])
-  const sets = setter === id
-  useEffect(() => {
-    if (!accepting) return
-    return () => releaseHeldPicks(picksKey, id)
-  }, [accepting, id, picksKey])
-  useEffect(() => {
-    if (accepting && setter === undefined) claimHeldPicks(picksKey, id)
-  }, [accepting, id, picksKey, setter])
-
   // The held picks go to the session once it can take them, one by one in the
   // order they were made: the model decides which effort levels there are.
   const setting = useRef(false)
@@ -652,14 +665,23 @@ export function useComposerSettings({
       return
     }
     if (!accepting || !sets || answerDue) return
-    const settle = (done: Promise<boolean>, drop: () => void) => {
+    const settle = (done: Promise<PickTaken>, drop: () => void) => {
       setting.current = true
-      void done.then((taken) => {
+      const goOn = () => {
         setting.current = false
-        // Not taken: the connection has just gone, so it waits for the next,
-        // which may be up already.
-        if (taken) drop()
         setApplied((count) => count + 1)
+      }
+      void done.then((taken) => {
+        // Another turn has begun, which isn't known here yet.
+        if (taken === "later") {
+          setTimeout(goOn, PICK_AGAIN_MS)
+          return
+        }
+        // Not taken: the connection has just gone, so it waits for the next,
+        // which may be up already. Or asked for again from where the view was
+        // moved to, which drops it.
+        if (taken === true) drop()
+        goOn()
       })
     }
     const [next] = Object.entries(held.options)
@@ -672,8 +694,9 @@ export function useComposerSettings({
         !option ||
         shown?.lock ||
         !configOptionOffers(option, value) ||
-        // Picked back during a turn, too: nothing is left to wait for.
-        configOptionValue(option) === value
+        // Picked back during a turn, too: nothing is left to wait for. What
+        // only shows, as it was asked for, may still not be taken.
+        (configOptionValue(option) === value && !conn.optionsUnanswered)
       ) {
         drop()
         return
@@ -701,6 +724,7 @@ export function useComposerSettings({
     anyHeld,
     applied,
     configOptions,
+    conn.optionsUnanswered,
     connOptions,
     held,
     picksAgent,

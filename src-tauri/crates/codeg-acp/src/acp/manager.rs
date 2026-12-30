@@ -21,7 +21,7 @@ use crate::acp::connection::{
 };
 use crate::acp::account_moves::{AccountMoves, MODE_OPTION};
 use crate::acp::agent_mentions::strip_route_separator_from_prompt;
-use crate::acp::connect_requests::ConnectRequests;
+use crate::acp::connect_requests::{pick_taken, ConnectRequests, PickAnswer};
 use crate::acp::error::AcpError;
 use crate::acp::feedback::{
     bounded_feedback_batch, FeedbackItem, FeedbackStatus, PendingFeedback,
@@ -4062,7 +4062,7 @@ impl ConnectionManager {
 
     pub async fn set_mode(&self, conn_id: &str, mode_id: String) -> Result<(), AcpError> {
         self.note_picked_mode(conn_id, &mode_id).await;
-        let reply = self.setter_reply(conn_id, None).await;
+        let reply = self.setter_reply(conn_id, None, None).await;
         self.cmd_sender(conn_id)
             .await?
             .send(ConnectionCommand::SetMode { mode_id, reply })
@@ -4102,23 +4102,43 @@ impl ConnectionManager {
         config_id: String,
         value_id: String,
     ) -> Result<(), AcpError> {
-        self.set_config_option_once(None, conn_id, config_id, value_id)
+        self.ask_config_option(None, conn_id, config_id, value_id)
             .await
+            .map(drop)
     }
 
     /// [`Self::set_config_option`], once for each `request_id` however often
-    /// it is asked for.
+    /// it is asked for, and whether it was taken: `false` when the agent takes
+    /// it between turns only and one runs, or when the connection ended first.
+    /// Nothing changed then, and the client asks again later. What the agent
+    /// itself refuses is told as an error of the connection.
     pub async fn set_config_option_once(
         &self,
         request_id: Option<String>,
         conn_id: &str,
         config_id: String,
         value_id: String,
-    ) -> Result<(), AcpError> {
+    ) -> Result<bool, AcpError> {
+        let answer = self
+            .ask_config_option(request_id, conn_id, config_id, value_id)
+            .await?;
+        Ok(pick_taken(answer).await)
+    }
+
+    async fn ask_config_option(
+        &self,
+        request_id: Option<String>,
+        conn_id: &str,
+        config_id: String,
+        value_id: String,
+    ) -> Result<PickAnswer, AcpError> {
         if config_id == MODE_OPTION {
             self.note_picked_mode(conn_id, &value_id).await;
         }
-        let reply = self.setter_reply(conn_id, Some(config_id.clone())).await;
+        let (tell, answer) = tokio::sync::watch::channel(None);
+        let reply = self
+            .setter_reply(conn_id, Some(config_id.clone()), Some(tell))
+            .await;
         let commands = self.cmd_sender(conn_id).await?;
         let room = commands
             .reserve()
@@ -4126,29 +4146,38 @@ impl ConnectionManager {
             .map_err(|_| AcpError::ProcessExited)?;
         // Only once there is room: nothing is waited for between this and the
         // pick being sent, so no other ask for it can come in between.
-        if request_id.is_some_and(|id| !self.connect_requests.note_pick(id)) {
-            return Ok(());
+        let first = request_id.and_then(|id| self.connect_requests.note_pick(id, &answer));
+        if let Some(first) = first {
+            return Ok(first);
         }
         room.send(ConnectionCommand::SetConfigOption {
             config_id,
             value_id,
             reply,
         });
-        Ok(())
+        Ok(answer)
     }
 
     /// The reply of a setter nobody waits for. An ACP connection needs none:
     /// its loop tells the clients of a refusal, and the change it broadcasts
     /// is what saves the conversation's selection. A hosted one answers only
-    /// here, so both follow the answer.
-    async fn setter_reply(&self, conn_id: &str, option: Option<String>) -> Option<SetterReply> {
+    /// here, so both follow the answer. `tell` hears then whether it was taken.
+    async fn setter_reply(
+        &self,
+        conn_id: &str,
+        option: Option<String>,
+        tell: Option<tokio::sync::watch::Sender<Option<bool>>>,
+    ) -> Option<SetterReply> {
         hosted::of(conn_id)?;
         let (state, emitter) = self.get_state_and_emitter(conn_id).await?;
         let selection = self.selection.clone();
         let conn_id = conn_id.to_owned();
         let (reply, answered) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            match answered.await {
+            let answered = answered.await;
+            let taken = !matches!(answered, Ok(Ok(SetterOutcome::TurnRuns)) | Err(_));
+            match answered {
+                Ok(Ok(SetterOutcome::TurnRuns)) => {}
                 Ok(Ok(SetterOutcome::Refused { message }) | Err(message)) => {
                     let agent_type = state.read().await.agent_type;
                     let refused = hosted::setter_failed(agent_type, option.as_deref(), &message);
@@ -4157,6 +4186,9 @@ impl ConnectionManager {
                 Ok(Ok(_)) => selection.persist(&conn_id, &state, Some(&emitter)).await,
                 // The connection ended first.
                 Err(_) => {}
+            }
+            if let Some(tell) = tell {
+                let _ = tell.send(Some(taken));
             }
         });
         Some(reply)

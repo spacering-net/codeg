@@ -28,6 +28,7 @@ import {
   parseAgentInstanceId,
   type AgentInstanceId,
 } from "@/lib/agent-contract"
+import type { PickTaken } from "@/contexts/acp/actions-context"
 import type { PromptRewindTarget, PromptSendWatch } from "@/lib/api"
 import { DeliveryUnknownError, isAnswerLost } from "@/lib/prompt-delivery"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -179,7 +180,7 @@ export interface UseConnectionLifecycleReturn {
     configId: string,
     valueId: string,
     opts?: { saveAsDefault?: boolean }
-  ) => Promise<boolean>
+  ) => Promise<PickTaken>
   handleCancel: () => void
   /**
    * A prompt this surface sent is still being admitted — the extensions'

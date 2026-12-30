@@ -577,7 +577,7 @@ async fn a_question_of_codegs_own_tool_is_a_card_the_clients_answer() {
 
     let asked = rig.manager.register_question(id, which("one")).await;
     let asked = asked.expect("asked");
-    assert_eq!(cards(&live), [asked.question_id.clone()]);
+    assert_eq!(cards(&live), std::slice::from_ref(&asked.question_id));
     state_asks(&live, Some(&asked.question_id)).await;
     let beside = rig.manager.register_question(id, which("beside")).await;
     assert!(beside.is_none(), "one waits at a time");
@@ -1352,6 +1352,41 @@ async fn the_conversations_selection_is_the_sessions_options() {
         .expect("stored again after the change");
     assert_eq!(stored.mode_id.as_deref(), Some("build"));
     assert_eq!(stored.config_values["model"], "slow");
+}
+
+/// A client keeps a pick that came as a turn ran, however often it had to ask.
+#[tokio::test]
+async fn a_pick_during_a_turn_is_told_as_not_taken_and_taken_after_it() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    let id = live.connection_id.as_str();
+    let effort = ConfigOption {
+        apply: OptionApply::IdleOnly,
+        ..select("effort", OptionCategory::ThoughtLevel, "high", &["low", "high"])
+    };
+    let options = codeg_protocol::agent::SessionPatch {
+        options: Some(vec![effort]),
+        ..Default::default()
+    };
+    driver
+        .play(vec![FakeStep::Emit(AgentEvent::SessionPatch {
+            patch: Box::new(options),
+        })])
+        .await;
+    let pick = |request: &'static str| {
+        let request = Some(request.to_string());
+        rig.manager
+            .set_config_option_once(request, id, "effort".into(), "low".into())
+    };
+
+    rig.prompt(&live, "work").await.unwrap();
+    let turn = turn_of(&driver, 1).await;
+    assert!(!pick("p-1").await.unwrap());
+    assert!(!pick("p-1").await.unwrap(), "its answer had got lost");
+    end(&driver, turn).await;
+    settled(&live, 1).await;
+    assert!(!pick("p-1").await.unwrap(), "the same ask, set only once");
+    assert!(pick("p-2").await.unwrap());
 }
 
 /// Kept on the row to show, and not asked for when the conversation is opened

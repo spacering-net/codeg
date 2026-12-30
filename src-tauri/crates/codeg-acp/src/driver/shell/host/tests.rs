@@ -2186,7 +2186,7 @@ async fn option_changes_follow_the_options_apply_rule() {
         // `idle_only` mid-turn: nothing waits for the turn; not sent.
         let (reply, effort) = oneshot::channel();
         h.tx.send(set("effort", "high", reply)).await.unwrap();
-        assert_eq!(effort.await.unwrap(), Ok(SetterOutcome::NotExecuted));
+        assert_eq!(effort.await.unwrap(), Ok(SetterOutcome::TurnRuns));
 
         // `new_session`: not for this session; nothing sent, and said so.
         let (reply, sandbox) = oneshot::channel();

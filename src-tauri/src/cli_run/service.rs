@@ -3289,7 +3289,7 @@ fn expect_landed(flag: &str, requested: &str, outcome: &SetterOutcome) -> Result
             format!("{flag}: asked for {requested:?}, the agent settled on {current:?}"),
         )),
         SetterOutcome::Accepted => Ok(()),
-        SetterOutcome::NotExecuted => Err(CliError::usage(
+        SetterOutcome::NotExecuted | SetterOutcome::TurnRuns => Err(CliError::usage(
             "selection_not_applied",
             format!("{flag}: nothing was sent to the agent, so {requested:?} is not in effect"),
         )),

@@ -8,6 +8,12 @@ import type { PromptRewindTarget, PromptSendWatch } from "@/lib/api"
 import type { AgentType, PromptHandle, PromptInputBlock } from "@/lib/types"
 import type { SessionFailureAction } from "@/lib/session-failures"
 
+/** What became of an option pick. `false`: there is no connection any more, so
+ *  nobody took it. `"later"`: nor did the agent, as it takes it between turns
+ *  only and one has just begun; asked again after that, it does.
+ *  `"replaced"`: the option was picked again meanwhile, and that one counts. */
+export type PickTaken = boolean | "later" | "replaced"
+
 // ── Actions context (unchanged interface) ──
 
 export interface AcpActionsValue {
@@ -76,16 +82,15 @@ export interface AcpActionsValue {
    * Apply a config option pick. `saveAsDefault` also records it as the
    * new-conversation default — only an explicit pick in a DRAFT does that
    * (codeg#1179); a pick in an existing conversation is persisted on its row
-   * by the backend and never touches the default. Resolves to `false` when
-   * there is no connection any more, so that nobody took it; one the agent
-   * refuses goes back to what it was.
+   * by the backend and never touches the default. Resolves to whether it was
+   * taken ({@link PickTaken}); one the agent refuses goes back to what it was.
    */
   setConfigOption(
     contextKey: string,
     configId: string,
     valueId: string,
     opts?: { saveAsDefault?: boolean }
-  ): Promise<boolean>
+  ): Promise<PickTaken>
   /**
    * Record the composer's pending mode pick for a persisted conversation
    * (optimistic; rolled back when the backend refuses or vetoes it).

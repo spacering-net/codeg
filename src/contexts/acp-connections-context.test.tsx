@@ -1,3 +1,4 @@
+import type { PickTaken } from "@/contexts/acp/actions-context"
 import { useEffect } from "react"
 import { act, cleanup, render } from "@testing-library/react"
 import { useTranslations } from "next-intl"
@@ -32,6 +33,7 @@ import { saveConfigPreference } from "@/lib/selector-prefs-storage"
 import type { AttachHandlers } from "@/lib/transport/types"
 import type { AgentRequest } from "@/lib/agent-contract"
 import { acpGoalControl, acpPromptOutcome, acpSetConfigOption } from "@/lib/api"
+import { TurnBusyError } from "@/lib/turn-busy"
 import { getConversationSource } from "@/lib/api/conversation-source"
 import { getTranscriptSnapshot } from "@/lib/api/transcript"
 import { notifyRequestOpened } from "@/lib/request-notify"
@@ -3396,6 +3398,45 @@ describe("AcpConnectionsProvider boolean config option (cline auto-approve)", ()
     expect(h.store!.getConnection(TAB)!.status).not.toBe("disconnected")
   })
 
+  it("puts a pick back that came while a turn runs, and says it is for later", async () => {
+    const handlers = await connectClineOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_config_options",
+      config_options: clineOptions(false),
+    })
+    vi.mocked(acpSetConfigOption).mockResolvedValueOnce(false)
+    let taken: unknown
+    await act(async () => {
+      taken = await h.actions!.setConfigOption(TAB, "auto_approve", "true")
+    })
+    expect(taken).toBe("later")
+    expect(autoApproveValue()).toBe(false)
+  })
+
+  it("holds a message back that waited for a pick which wasn't taken", async () => {
+    const handlers = await connectClineOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_config_options",
+      config_options: clineOptions(false),
+    })
+    vi.mocked(acpPromptOutcome).mockClear()
+    let answer: (taken: boolean) => void = () => {}
+    vi.mocked(acpSetConfigOption).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = resolve))
+    )
+    await act(async () => {
+      void h.actions!.setConfigOption(TAB, "auto_approve", "true")
+      const sent = h.actions!.sendPrompt(TAB, [{ type: "text", text: "go" }])
+      answer(false)
+      await expect(sent).rejects.toBeInstanceOf(TurnBusyError)
+    })
+    expect(vi.mocked(acpPromptOutcome)).not.toHaveBeenCalled()
+  })
+
   it("sends a message after the pick that took the place of the one it waited for", async () => {
     const handlers = await connectClineOwner()
     emitAcpEvent(handlers, {
@@ -3413,7 +3454,7 @@ describe("AcpConnectionsProvider boolean config option (cline auto-approve)", ()
     vi.mocked(acpSetConfigOption).mockImplementation(
       (_connection, _option, _value, ask) =>
         new Promise((resolve, reject) => {
-          answers.push(resolve)
+          answers.push(() => resolve(true))
           ask?.signal?.addEventListener("abort", () => reject(new Error("off")))
         })
     )
@@ -3445,7 +3486,7 @@ describe("AcpConnectionsProvider boolean config option (cline auto-approve)", ()
     vi.mocked(acpSetConfigOption).mockRejectedValueOnce(
       new Error("connection not found: spawned-conn")
     )
-    let taken: boolean | undefined
+    let taken: PickTaken | undefined
     await act(async () => {
       taken = await h.actions!.setConfigOption(TAB, "auto_approve", "true")
     })

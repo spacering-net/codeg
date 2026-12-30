@@ -768,12 +768,15 @@ export async function acpSetMode(
   return getTransport().call("acp_set_mode", { connectionId, modeId })
 }
 
+/** Resolves to `false` when nobody took it: the agent takes it between turns
+ *  only and one runs, or the connection ended first. An older server says
+ *  nothing (`null`). */
 export async function acpSetConfigOption(
   connectionId: string,
   configId: string,
   valueId: string,
   options?: CallOptions
-): Promise<void> {
+): Promise<boolean | null> {
   return getTransport().call(
     "acp_set_config_option",
     // Asked again (`untilAnswered`), the server sets it only once.

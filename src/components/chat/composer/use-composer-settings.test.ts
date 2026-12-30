@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { __resetAgentOptionsCacheForTests } from "@/components/automations/use-agent-options"
 import { useConversationAgents } from "@/components/chat/source-menu/use-conversation-agents"
+import type { PickTaken } from "@/contexts/acp/actions-context"
 import type { UseConnectionReturn } from "@/hooks/use-connection"
 import { getLastAdvertisedCommands } from "@/lib/advertised-commands-store"
 import type {
@@ -211,11 +212,11 @@ const report = (instance: string, options?: ConfigOption[]) =>
 
 /** The next option set answers when told to. */
 function slowSet() {
-  let answer: (taken: boolean) => void = () => {}
+  let answer: (taken: PickTaken) => void = () => {}
   setConfigOption.mockImplementationOnce(
-    () => new Promise<boolean>((resolve) => (answer = resolve))
+    () => new Promise<PickTaken>((resolve) => (answer = resolve))
   )
-  return (taken: boolean) => act(async () => answer(taken))
+  return (taken: PickTaken) => act(async () => answer(taken))
 }
 
 beforeEach(() => {
@@ -703,6 +704,92 @@ describe("a pick made during a turn that has to end first", () => {
     )
     expect(setConfigOption).toHaveBeenCalledExactlyOnceWith("effort", "low")
     expect(useHeldPicksStore.getState().picks).toEqual({})
+  })
+
+  it("is kept, and keeps messages back, when another turn began first", async () => {
+    report("codex", [idleOnly("effort")])
+    const { result, rerender } = show(at("prompting"))
+    act(() => result.current.changeOption("effort", "low"))
+    const first = slowSet()
+    rerender(at("connected"))
+    await first("later")
+    expect(shown(result)).toMatchObject({ effort: "low" })
+    expect(result.current.holding).toBe(true)
+
+    // That turn shows here now, and ends.
+    rerender(at("prompting"))
+    expect(waiting(result)).toEqual(["effort"])
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    expect(setConfigOption).toHaveBeenCalledOnce()
+    await act(async () => rerender(at("connected")))
+    expect(setConfigOption).toHaveBeenCalledTimes(2)
+    expect(setConfigOption).toHaveBeenLastCalledWith("effort", "low")
+    expect(result.current.holding).toBe(false)
+  })
+
+  it("isn't taken for set by a view opened while it is asked for", async () => {
+    report("codex", [idleOnly("effort")])
+    const before = show(at("prompting"))
+    act(() => before.result.current.changeOption("effort", "low"))
+    const first = slowSet()
+    before.rerender(at("connected"))
+    before.unmount()
+    // Moved to another group: the connection shows the value asked for.
+    const again = slowSet()
+    const asking = {
+      ...CONVERSATION,
+      conn: ready("gpt-6", "low", { optionsUnanswered: true }),
+    }
+    const after = show(asking)
+    expect(setConfigOption).toHaveBeenCalledTimes(2)
+    await first("replaced")
+    expect(after.result.current.holding).toBe(true)
+    await again(true)
+    expect(after.result.current.holding).toBe(false)
+  })
+
+  it("is asked for again when that turn never shows here", async () => {
+    report("codex", [idleOnly("effort")])
+    const { result } = show(at("connected"))
+    const first = slowSet()
+    act(() => result.current.changeOption("effort", "low"))
+    const second = slowSet()
+    await first("later")
+    expect(result.current.holding).toBe(true)
+    await second("later")
+    expect(setConfigOption).toHaveBeenCalledTimes(2)
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 600)))
+    expect(setConfigOption).toHaveBeenCalledTimes(3)
+    expect(result.current.holding).toBe(false)
+  })
+
+  it("stays when the conversation goes on with another source meanwhile", async () => {
+    report("codex", [idleOnly("effort")])
+    const { result, rerender } = show(at("prompting"))
+    act(() => result.current.changeOption("effort", "low"))
+    const elsewhere = { source: "codex@work" as const, preview: null }
+    rerender({ ...at("prompting"), composerSource: elsewhere })
+    expect(waiting(result)).toEqual(["effort"])
+    await act(async () =>
+      rerender({ ...at("connected"), composerSource: elsewhere })
+    )
+    expect(setConfigOption).toHaveBeenCalledExactlyOnceWith("effort", "low")
+  })
+
+  it("has one place record it while two differ on what the session is set to", async () => {
+    lastRanWith()
+    report("codex", [idleOnly("model")])
+    const inTab = show(at("connected", "mini"))
+    const onCard = show({ ...at("connected"), contextKey: "card-1" })
+    await act(async () => {})
+    const recorded = () =>
+      useConversationSourceStore.getState().sources[5]?.settings?.options?.model
+    expect(recorded()).toBe("mini")
+    // The one left records it from then on.
+    inTab.unmount()
+    await act(async () => {})
+    expect(recorded()).toBe("gpt-6")
+    onCard.unmount()
   })
 
   it("leaves nothing to wait for once it is picked back", () => {
