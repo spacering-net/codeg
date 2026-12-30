@@ -58,7 +58,7 @@
 //!   `credential_binding` restarts when idle ([`CredentialsChanged`],
 //!   installed by the connection manager; nothing until then).
 //! - The instance's executable comes from [`ExecutableLocator`] (readiness /
-//!   the runtime store); without one, the catalog's command name on PATH.
+//!   the runtime store); without one, the sign-in fails as `NotInstalled`.
 //!
 //! # Signing out
 //!

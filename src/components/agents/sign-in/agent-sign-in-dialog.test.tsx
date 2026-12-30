@@ -479,6 +479,20 @@ describe("AgentSignInDialog", () => {
     expect(screen.queryByText(error)).toBeNull()
   })
 
+  it("error: names the agent that isn't installed, not the source", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue({
+      instance: "antigravity",
+      phase: "failed",
+      error: "Codeg found no antigravity it can run",
+      failure: "not_installed",
+    })
+    render(<Harness instance="antigravity" name="Follow the terminal" />)
+    const said = await screen.findByText(/^failed\.not_installed /)
+    expect(said).toHaveTextContent("Antigravity")
+    expect(said).not.toHaveTextContent("Follow the terminal")
+    expect(screen.getByRole("button", { name: "tryAgain" })).toBeInTheDocument()
+  })
+
   // #1610: Codeg knows no command to sign a custom agent in with.
   describe("a custom agent", () => {
     const DROID = "custom:factory-droid"

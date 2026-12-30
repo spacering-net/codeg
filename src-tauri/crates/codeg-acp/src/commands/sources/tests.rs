@@ -14,6 +14,7 @@ use tokio::sync::broadcast;
 use super::*;
 use crate::acp::connection::ConnectionCommand;
 use crate::acp::types::ConnectionStatus;
+use crate::agent_auth::hooks::ExecutableLocator;
 use crate::agent_auth::ClientOrigin;
 use crate::agents::resolver::managed_home_dir;
 use crate::app_error::AppErrorCode;
@@ -56,6 +57,16 @@ fn fill_home(home: &Path) {
 
 fn has_login(home: &Path) -> bool {
     home.join("auth.json").exists()
+}
+
+/// Finds every CLI, none of which is run.
+struct AllInstalled;
+
+#[async_trait]
+impl ExecutableLocator for AllInstalled {
+    async fn locate(&self, instance: &AgentInstanceId) -> Option<PathBuf> {
+        Some(Path::new("/fixture/bin").join(&*instance.kind().as_wire()))
+    }
 }
 
 /// An in-app sign-in nobody finishes.
@@ -102,11 +113,12 @@ impl Fixture {
         let db = fresh_in_memory_db().await;
         let broadcaster = Arc::new(WebEventBroadcaster::new());
         let events = broadcaster.subscribe();
-        let sign_in = SignInService::new(
+        let sign_in = SignInService::with_locator(
             handle(&db),
             data_dir.clone(),
             TerminalManager::new(),
             EventEmitter::Noop,
+            Arc::new(AllInstalled),
         );
         let fixture = Self {
             db,

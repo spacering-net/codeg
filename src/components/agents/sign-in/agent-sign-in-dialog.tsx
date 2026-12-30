@@ -292,7 +292,13 @@ function FlowStatus({ flow, agent }: { flow: SignInFlow; agent: string }) {
           title={t("failed.title")}
           body={
             failure && failure !== "unknown"
-              ? t(`failed.${failure}`, { agent })
+              ? t(`failed.${failure}`, {
+                  // What is missing is the agent, not the source.
+                  agent:
+                    failure === "not_installed"
+                      ? getAgentLabel(kindOf(flow.instance))
+                      : agent,
+                })
               : flow.error || t("failed.noDetail")
           }
         />

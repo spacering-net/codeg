@@ -135,6 +135,7 @@ export const SIGN_IN_FAILURES = [
   "command_failed",
   "no_sign_in",
   "needs_local_browser",
+  "not_installed",
   "unknown",
 ] as const
 export type SignInFailure = (typeof SIGN_IN_FAILURES)[number]

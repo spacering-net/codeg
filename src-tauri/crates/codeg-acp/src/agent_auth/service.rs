@@ -115,6 +115,8 @@ impl LaunchResolver for DbLaunchResolver {
     }
 }
 
+/// The launch of `instance`, its program the catalog's bare command name when
+/// the locator finds none ([`not_found`]).
 async fn resolve(
     db: &AppDatabase,
     data_dir: &Path,
@@ -274,6 +276,17 @@ impl SignInService {
         terminals: TerminalManager,
         emitter: EventEmitter,
     ) -> Self {
+        Self::with_locator(db, data_dir, terminals, emitter, Arc::new(InstalledLocator))
+    }
+
+    /// [`Self::new`] with what finds the programs handed in.
+    pub(crate) fn with_locator(
+        db: AppDatabase,
+        data_dir: PathBuf,
+        terminals: TerminalManager,
+        emitter: EventEmitter,
+        locator: Arc<dyn ExecutableLocator>,
+    ) -> Self {
         let sources = DbSources {
             db: AppDatabase {
                 conn: db.conn.clone(),
@@ -284,7 +297,7 @@ impl SignInService {
             resolver: Arc::new(DbLaunchResolver {
                 db,
                 data_dir: data_dir.clone(),
-                locator: Arc::new(InstalledLocator),
+                locator,
             }),
             terminal: Arc::new(PtyTerminal::new(terminals, emitter.clone())),
             listener: Arc::new(emitter),
@@ -671,6 +684,9 @@ impl Inner {
         if method != Method::Terminal {
             let login = lock(&self.logins).get(&kind).cloned();
             if let Some(login) = login {
+                if not_found(&launch.program) {
+                    return (not_installed(kind), false);
+                }
                 match self
                     .in_app(generation, login.as_ref(), launch, remote, cancel)
                     .await
@@ -767,6 +783,10 @@ impl Inner {
             Ok(None) => (command, None),
             Err(err) => return (Outcome::Failed(err.to_string()), false),
         };
+        // Only now: a factory may have found the program itself.
+        if not_found(&command.program) {
+            return (not_installed(kind), false);
+        }
         if cancel.is_cancelled() {
             return (Outcome::Cancelled, false);
         }
@@ -827,6 +847,20 @@ async fn acquire(
 
 fn no_sign_in(kind: AgentType) -> String {
     format!("{kind} has no sign-in Codeg can run")
+}
+
+/// Whether `program` is only a name ([`resolve`]). The locator has looked
+/// wherever a launch does, so a terminal would only say that there is no such
+/// command, or run another program of that name (Antigravity's IDE).
+fn not_found(program: &Path) -> bool {
+    program.parent().is_none_or(|dir| dir.as_os_str().is_empty())
+}
+
+fn not_installed(kind: AgentType) -> Outcome {
+    Outcome::Known(
+        SignInFailure::NotInstalled,
+        format!("Codeg found no {kind} it can run; install or update it first"),
+    )
 }
 
 fn is_final(phase: SignInPhase) -> bool {

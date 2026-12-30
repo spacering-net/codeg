@@ -15296,7 +15296,8 @@
       "still_signed_out": "{agent} still says it isn't signed in. Try again.",
       "command_failed": "The sign-in command ended with an error. Try again.",
       "no_sign_in": "Codeg can't sign {agent} in. Sign in with its own tools instead.",
-      "needs_local_browser": "This sign-in needs a browser on the computer Codeg runs on. Sign in to {agent} there."
+      "needs_local_browser": "This sign-in needs a browser on the computer Codeg runs on. Sign in to {agent} there.",
+      "not_installed": "Codeg found no {agent} it can run. Install or update it in the agent settings, then try again."
     },
     "cancelled": {
       "title": "Sign-in cancelled",

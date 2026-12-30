@@ -15296,7 +15296,8 @@
       "still_signed_out": "{agent} meldet weiterhin, nicht angemeldet zu sein. Versuche es erneut.",
       "command_failed": "Der Anmeldebefehl wurde mit einem Fehler beendet. Versuche es erneut.",
       "no_sign_in": "Codeg kann {agent} nicht anmelden. Melde dich mit dessen eigenen Werkzeugen an.",
-      "needs_local_browser": "Diese Anmeldung braucht einen Browser auf dem Computer, auf dem Codeg läuft. Melde dich dort bei {agent} an."
+      "needs_local_browser": "Diese Anmeldung braucht einen Browser auf dem Computer, auf dem Codeg läuft. Melde dich dort bei {agent} an.",
+      "not_installed": "Codeg hat kein {agent} gefunden, das es ausführen kann. Installiere oder aktualisiere es in den Agenten-Einstellungen und versuche es erneut."
     },
     "cancelled": {
       "title": "Anmeldung abgebrochen",

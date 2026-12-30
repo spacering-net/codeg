@@ -15296,7 +15296,8 @@
       "still_signed_out": "{agent} 仍顯示未登入，請再試一次。",
       "command_failed": "登入命令發生錯誤而結束，請再試一次。",
       "no_sign_in": "Codeg 無法替 {agent} 登入，請用它自己的工具登入。",
-      "needs_local_browser": "此登入需要使用執行 Codeg 的那台電腦上的瀏覽器，請在那台電腦上登入 {agent}。"
+      "needs_local_browser": "此登入需要使用執行 Codeg 的那台電腦上的瀏覽器，請在那台電腦上登入 {agent}。",
+      "not_installed": "Codeg 找不到可用的 {agent}。請先在智能體設定中安裝或更新，然後再試一次。"
     },
     "cancelled": {
       "title": "已取消登入",

@@ -40,8 +40,8 @@ pub trait CredentialsChanged: Send + Sync {
 /// Codeg's managed copy included).
 #[async_trait]
 pub trait ExecutableLocator: Send + Sync {
-    /// `None` when unknown: the sign-in then runs the catalog's command name
-    /// and lets the terminal's login shell find it on PATH.
+    /// `None` when there is none that can run: a sign-in then fails as not
+    /// installed.
     async fn locate(&self, instance: &AgentInstanceId) -> Option<PathBuf>;
 }
 

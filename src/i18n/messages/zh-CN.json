@@ -15296,7 +15296,8 @@
       "still_signed_out": "{agent} 仍显示未登录，请重试。",
       "command_failed": "登录命令出错退出，请重试。",
       "no_sign_in": "Codeg 无法为 {agent} 登录，请用它自己的工具登录。",
-      "needs_local_browser": "此登录需要用运行 Codeg 的那台电脑上的浏览器，请在那台电脑上登录 {agent}。"
+      "needs_local_browser": "此登录需要用运行 Codeg 的那台电脑上的浏览器，请在那台电脑上登录 {agent}。",
+      "not_installed": "Codeg 没有找到可用的 {agent}。请先在智能体设置中安装或更新，然后重试。"
     },
     "cancelled": {
       "title": "登录已取消",

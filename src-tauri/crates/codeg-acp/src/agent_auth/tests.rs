@@ -1187,6 +1187,40 @@ async fn a_failing_exit_or_a_signed_out_probe_fails_the_flow() {
     assert!(h.credentials.changed().is_empty());
 }
 
+/// The resolver gives the bare command name for a program nobody found: a
+/// terminal would only say that there is no such command.
+#[tokio::test]
+async fn an_agent_that_is_not_installed_opens_no_terminal() {
+    for raw in ["antigravity", "antigravity@work"] {
+        let instance = id(raw);
+        let mut missing = launch(raw, raw);
+        missing.program = PathBuf::from("antigravity");
+        let h = harness(FakeResolver::default().with(missing));
+        h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+        until_phase(&h, &instance, SignInPhase::Failed).await;
+        let flow = h.service.flow(&instance).unwrap();
+        assert_eq!(flow.failure, Some(SignInFailure::NotInstalled), "{raw}");
+        assert!(flow.interaction.is_none(), "{raw}");
+        assert!(h.terminal.spawned().is_empty(), "{raw}");
+        settle().await;
+        assert!(h.sources.signed_in().is_empty(), "{raw}");
+        assert!(h.credentials.changed().is_empty(), "{raw}");
+    }
+
+    // Nor does the kind's own sign-in begin.
+    let instance = id("claude_code");
+    let mut missing = launch("claude_code", "claude:own");
+    missing.program = PathBuf::from("claude");
+    let h = harness(FakeResolver::default().with(missing));
+    let login = FakeLogin::offering(paste_code());
+    h.service.register(AgentType::ClaudeCode, login.clone());
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Failed).await;
+    let flow = h.service.flow(&instance).unwrap();
+    assert_eq!(flow.failure, Some(SignInFailure::NotInstalled));
+    assert!(login.begins().is_empty());
+}
+
 #[tokio::test]
 async fn an_unknown_auth_state_after_exit_zero_succeeds() {
     let instance = id("pi@work");

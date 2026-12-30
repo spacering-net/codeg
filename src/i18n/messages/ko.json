@@ -15296,7 +15296,8 @@
       "still_signed_out": "{agent}은(는) 아직 로그인되지 않은 상태입니다. 다시 시도하세요.",
       "command_failed": "로그인 명령이 오류로 끝났습니다. 다시 시도하세요.",
       "no_sign_in": "Codeg에서는 {agent}에 로그인할 수 없습니다. 해당 도구에서 직접 로그인하세요.",
-      "needs_local_browser": "이 로그인에는 Codeg가 실행 중인 컴퓨터의 브라우저가 필요합니다. 그 컴퓨터에서 {agent}에 로그인하세요."
+      "needs_local_browser": "이 로그인에는 Codeg가 실행 중인 컴퓨터의 브라우저가 필요합니다. 그 컴퓨터에서 {agent}에 로그인하세요.",
+      "not_installed": "Codeg에서 실행할 수 있는 {agent}을(를) 찾지 못했습니다. 에이전트 설정에서 설치하거나 업데이트한 후 다시 시도하세요."
     },
     "cancelled": {
       "title": "로그인이 취소되었습니다",

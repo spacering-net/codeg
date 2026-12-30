@@ -254,3 +254,36 @@ impl SharedFolders for CodexShadows {
             .map_err(|error| error.message)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::binary_cache;
+
+    /// Codeg's own download is on nobody's `PATH`: signing in by the command's
+    /// name found nothing, or Antigravity's IDE.
+    #[tokio::test]
+    async fn a_sign_in_runs_the_copy_that_codeg_downloaded() {
+        let home = tempfile::tempdir().unwrap();
+        let vars = ["CODEG_HOME", "HOME"].map(|name| (name, Some(home.path())));
+        temp_env::async_with_vars(vars, async {
+            let kind = AgentType::Antigravity;
+            let key = binary_cache::agent_cache_key(kind);
+            // Newer than one in this computer's own cache, which is read, too.
+            let dir = binary_cache::binary_dir(&key, "9999.0.0").unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            let program = dir.join(binary_cache::executable_file_name("antigravity"));
+            // What a program of this system begins with.
+            let header: &[u8] = if cfg!(target_os = "macos") {
+                &[0xCF, 0xFA, 0xED, 0xFE]
+            } else if cfg!(windows) {
+                b"MZ\0\0"
+            } else {
+                b"\x7FELF"
+            };
+            std::fs::write(&program, header).unwrap();
+            assert_eq!(acp_program(kind).await, Some(program));
+        })
+        .await;
+    }
+}

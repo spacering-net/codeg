@@ -238,6 +238,8 @@ pub enum SignInFailure {
     NoSignIn,
     /// The agent only offers a browser on the computer Codeg runs on.
     NeedsLocalBrowser,
+    /// There is no program of the agent's that Codeg can run.
+    NotInstalled,
     #[serde(other)]
     Unknown,
 }

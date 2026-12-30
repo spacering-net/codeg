@@ -15296,7 +15296,8 @@
       "still_signed_out": "{agent} ainda aparece sem login. Tente novamente.",
       "command_failed": "O comando de login terminou com um erro. Tente novamente.",
       "no_sign_in": "O Codeg não consegue fazer login no {agent}. Use as ferramentas do próprio agente.",
-      "needs_local_browser": "Este login precisa de um navegador no computador em que o Codeg está em execução. Faça login no {agent} por lá."
+      "needs_local_browser": "Este login precisa de um navegador no computador em que o Codeg está em execução. Faça login no {agent} por lá.",
+      "not_installed": "O Codeg não encontrou uma versão do {agent} que possa executar. Instale-o ou atualize-o nas configurações de agentes e tente novamente."
     },
     "cancelled": {
       "title": "Login cancelado",

@@ -15296,7 +15296,8 @@
       "still_signed_out": "{agent} indique toujours ne pas être connecté. Réessayez.",
       "command_failed": "La commande de connexion s’est terminée par une erreur. Réessayez.",
       "no_sign_in": "Codeg ne peut pas connecter {agent}. Connectez-vous avec ses propres outils.",
-      "needs_local_browser": "Cette connexion nécessite un navigateur sur l’ordinateur où Codeg s’exécute. Connectez-vous à {agent} depuis celui-ci."
+      "needs_local_browser": "Cette connexion nécessite un navigateur sur l’ordinateur où Codeg s’exécute. Connectez-vous à {agent} depuis celui-ci.",
+      "not_installed": "Codeg n’a trouvé aucune version de {agent} qu’il puisse exécuter. Installez-le ou mettez-le à jour dans les paramètres des agents, puis réessayez."
     },
     "cancelled": {
       "title": "Connexion annulée",
