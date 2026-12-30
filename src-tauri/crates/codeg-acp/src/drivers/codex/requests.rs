@@ -319,7 +319,9 @@ pub fn open_async_questions(
         .enumerate()
         .map(|(index, spec)| Asked::from_spec(spec, index))
         .collect();
-    let id = RequestId::new(format!("codex:async:{}:{}", cx.thread_id, item.id));
+    // The card's id too: Codex may use the call's again in another turn, for a
+    // question an answer to this one must not reach.
+    let id = RequestId::new(format!("codex:async:{item_id}:{}", item.id));
     Some(Opened {
         request: Request {
             request_id: id.clone(),
@@ -2470,6 +2472,9 @@ mod tests {
             )
         );
         assert_eq!(refusal(&opened.pending), Refusal::Nothing);
+        // The same call id in another turn is another form.
+        let again = open_async_questions(&cx, ItemId::new("s0:codex:t:u2:m:0"), &item).unwrap();
+        assert_ne!(again.request.request_id, opened.request.request_id);
         // A single answer per question.
         assert!(answer(
             &opened.pending,

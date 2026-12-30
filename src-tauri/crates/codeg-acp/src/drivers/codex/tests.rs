@@ -1920,8 +1920,8 @@ async fn the_next_prompt_takes_the_plan_review_away() {
     assert_eq!(rig.host.log().withdrawn, [withdrawn]);
 }
 
-/// Answer an async question asked in the running turn `op-1` started.
-async fn answer_async_question(rig: &Rig) {
+/// Ask an async question in the running turn `op-1` started.
+async fn ask_async_question(rig: &Rig) -> Request {
     let native = running(rig).await;
     let question = json!({
         "type": "agentMessage", "id": "msg-1", "text": "", "phase": null, "delivery": "async",
@@ -1929,7 +1929,11 @@ async fn answer_async_question(rig: &Rig) {
     });
     item(&rig.fake, "item/completed", &native, question);
     until(&rig.host, "the question", |log| !log.opened.is_empty()).await;
-    let request_id = rig.host.log().opened[0].request_id.clone();
+    rig.host.log().opened[0].clone()
+}
+
+async fn answer_async_question(rig: &Rig) {
+    let request_id = ask_async_question(rig).await.request_id;
     let yes = RequestAnswer::Answers {
         answers: vec![QuestionReply {
             question_id: "q0".to_owned(),
@@ -1940,6 +1944,85 @@ async fn answer_async_question(rig: &Rig) {
         .respond(FENCE, &request_id, yes)
         .await
         .expect("answered");
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverting_an_async_question_withdraws_its_open_form() {
+    let rig = session(plain).await;
+    let question = ask_async_question(&rig).await;
+    let native = native_of("op-1");
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    assert!(rig.host.log().withdrawn.is_empty());
+    let prompt = history_id(SEGMENT, THREAD, &native, HistoryRef::Message { ordinal: 0 });
+    rig.driver
+        .rewinding()
+        .unwrap()
+        .rewind(FENCE, prompt, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.host.log().withdrawn,
+        [(question.request_id, CancelCause::AgentWithdrew)]
+    );
+}
+
+/// Echo exactly what the form sent. A native answer has no client id and
+/// must not take the next ordinary steer's place in the dispatch queue.
+#[tokio::test(start_paused = true)]
+async fn an_async_answer_updates_its_card_without_becoming_a_steer() {
+    let rig = session(plain).await;
+    answer_async_question(&rig).await;
+    let native = native_of("op-1");
+    let message = |ordinal| history_id(SEGMENT, THREAD, &native, HistoryRef::Message { ordinal });
+    let answer = params_of(&rig.fake, "turn/steer").await;
+    assert_eq!(answer["expectedTurnId"], native);
+    let echoed = json!({"type": "userMessage", "id": "answer", "content": answer["input"]});
+    let steering = rig.driver.steering().expect("steering");
+    let sent = steering.steer(FENCE, dispatch("next", "t1")).await.unwrap();
+    assert_eq!(sent, SteerOutcome::Injected);
+    item(&rig.fake, "item/started", &native, echoed.clone());
+    item(&rig.fake, "item/completed", &native, echoed);
+    item(
+        &rig.fake,
+        "item/completed",
+        &native,
+        agent_message("continue", "Done."),
+    );
+    shown(&rig.host, &message(3)).await;
+    {
+        let log = rig.host.log();
+        assert!(
+            upserted(&log, &message(2)).is_none(),
+            "the reply is not a bubble"
+        );
+        assert!(!log
+            .turns
+            .iter()
+            .any(|t| matches!(t, FakeTurnCall::SteerConsumed(_))));
+        let card = tool_call(&log, &message(1));
+        assert_eq!(card.canonical, ToolCanonical::Question);
+        assert_eq!(card.name, "request_user_input");
+        assert_eq!(card.input.unwrap()["questions"][0]["id"], "question_0");
+        let output: Value = serde_json::from_str(&card.output.unwrap()).unwrap();
+        assert_eq!(
+            output,
+            json!({"answers": {"question_0": {"answers": ["Yes"]}}})
+        );
+        assert_eq!(log.opened.len(), 1);
+        assert_eq!(log.opened[0].item_id.as_ref(), Some(&message(1)));
+    }
+    item(
+        &rig.fake,
+        "item/completed",
+        &native,
+        user_message("follow-up", None),
+    );
+    shown(&rig.host, &message(4)).await;
+    assert!(
+        matches!(upserted(&rig.host.log(), &message(4)).unwrap().body,
+        ItemBody::UserMessage { op_id: Some(id), .. } if id == "next")
+    );
 }
 
 /// The turn can settle just as the user answers: Codex takes no steer then.

@@ -10,7 +10,13 @@
  */
 
 import { noteToolUseChanges } from "@/lib/session-files"
-import type { ContentBlock, MessageTurn } from "@/lib/types"
+import { lastUserPrompt } from "@/lib/session-failures"
+import type {
+  AgentType,
+  ContentBlock,
+  MessageTurn,
+  PromptDraft,
+} from "@/lib/types"
 import type { Item, TranscriptPage, TurnId } from "@/lib/agent-contract"
 import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 import {
@@ -216,6 +222,28 @@ export function lastPromptIdOf(
     }
   }
   return last?.op_id
+}
+
+/** A late answer to a Codex question can start a turn of its own. If that
+ * turn fails, the previous prompt (even the composer's cached draft) belongs
+ * to a different task. Only a real follow-up makes that turn retryable. */
+export function retryPromptOf(
+  agent: AgentType,
+  views: readonly TimelineTurnView[],
+  sent: { id: string; draft: PromptDraft } | null,
+  detail: MessageTurn[] | undefined
+): PromptDraft | null {
+  const last = views[views.length - 1]
+  if (
+    agent === "codex" &&
+    last?.turn?.origin === "agent" &&
+    last.turn.stop_reason === "error" &&
+    userTurnsOfTimeline([last]).length === 0
+  ) {
+    return null
+  }
+  if (sent && sent.id === lastPromptIdOf(views)) return sent.draft
+  return lastUserPrompt(userTurnsOfTimeline(views)) ?? lastUserPrompt(detail)
 }
 
 /** The history above a loaded window, as the message navigator reads it. */

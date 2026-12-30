@@ -16,10 +16,12 @@
 //!
 //! **Drafts.** Agent messages, reasoning and plans stream. One that a
 //! `willRetry` error supersedes is closed `retracted`, as the next attempt
-//! says it again ([`Items::retract_drafts`]). One that a stop or a failure of
-//! its turn cuts off keeps what it said, which the user may be reading, and
+//! says it again; so is one that a turn which ended well never completed (an
+//! answer to an async question can interrupt it). A message gives its number
+//! back ([`Items::retract_drafts`]). One that a stop or a failure of its turn
+//! cuts off keeps what it said, which the user may be reading, and
 //! ends with the turn's status ([`Items::settle_turn`]). The rollout has
-//! neither, so the text is gone once the conversation is opened again.
+//! none of them, so the text is gone once the conversation is opened again.
 //! Nothing is sent for a retracted item after. One that completes blank
 //! (Codex sends reasoning without a summary, and empty messages between tool
 //! calls) is no item either, in history or here; an `agentMessage` keeps its
@@ -50,6 +52,8 @@
 //! **Text offsets** (`item.append_text.from`) are UTF-8 byte offsets into
 //! the item's text.
 
+mod questions;
+
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -59,6 +63,7 @@ use codeg_history::item_ids::codex::{self as ids, HistoryRef, LiveOrdinals};
 use codeg_history::parsers::codex_agent_message_text::{
     render_agent_message_text, AgentMessageTextStream,
 };
+use codeg_history::parsers::codex_async_questions::AsyncReply;
 use codeg_protocol::agent::{
     AgentEvent, BackgroundTaskKind, Failure, FileChange, FileOp, Image, Item, ItemBody, ItemId,
     ItemStatus, NoticeSeverity, TextChannel, TodoEntry, TodoStatus, ToolCall, ToolKind, TurnId,
@@ -66,6 +71,8 @@ use codeg_protocol::agent::{
 };
 use codeg_protocol::models::agent::AgentType;
 use serde_json::{json, Map, Value};
+
+pub(super) use questions::reply_of;
 
 use super::types::{
     CollabAgentTool, CollabAgentToolCallItem, CollabAgentToolCallStatus, CommandExecutionItem,
@@ -344,6 +351,8 @@ pub struct Items {
     cwd: String,
     ordinals: LiveOrdinals,
     tracked: HashMap<ItemId, Tracked>,
+    /// Async calls and the messages that answered them, per Codex thread.
+    questions: HashMap<String, questions::Questions>,
     /// Retracted items, `(thread, turn, native id)`: nothing more is sent
     /// for them. Keyed natively, since a retracted message's number goes to
     /// the next message.
@@ -365,6 +374,7 @@ impl Items {
             cwd: String::new(),
             ordinals: LiveOrdinals::new(),
             tracked: HashMap::new(),
+            questions: HashMap::new(),
             retracted: Vec::new(),
             turn_order: Vec::new(),
             stopped_turns: Vec::new(),
@@ -477,11 +487,16 @@ impl Items {
     }
 
     /// Forget the items of `turns` (reverted).
-    pub fn forget_turns(&mut self, thread: &str, turns: &[String]) {
+    pub fn forget_turns(&mut self, thread: &str, turns: &[String]) -> Vec<AgentEvent> {
         self.tracked
             .retain(|_, tracked| tracked.thread != thread || !turns.contains(&tracked.native_turn));
         self.turn_order
             .retain(|(known, turn)| known != thread || !turns.contains(turn));
+        self.questions
+            .get_mut(thread)
+            .map_or_else(Vec::new, |questions| {
+                questions.rewind(&mut self.tracked, turns)
+            })
     }
 
     fn saw_turn(&mut self, thread: &str, turn: &str) {
@@ -509,6 +524,18 @@ impl Items {
         completed: bool,
         at: Option<DateTime<Utc>>,
     ) -> Vec<AgentEvent> {
+        self.observe_with_reply(cx, item, completed, at, reply_of(item))
+    }
+
+    /// Live delivery needs to identify a reply before assigning a dispatch.
+    pub(super) fn observe_with_reply(
+        &mut self,
+        cx: &ItemCx<'_>,
+        item: &ThreadItem,
+        completed: bool,
+        at: Option<DateTime<Utc>>,
+        reply: Option<AsyncReply>,
+    ) -> Vec<AgentEvent> {
         let item_type = item.tag().unwrap_or("unknown").to_owned();
         let Some(native_id) = item.id().map(str::to_owned) else {
             return vec![self.unmodelled(cx, item)];
@@ -518,6 +545,15 @@ impl Items {
         }
         self.saw_turn(cx.thread, cx.native_turn);
         let id = self.live_id(cx.thread, cx.native_turn, &item_type, &native_id);
+        // Even a folded message keeps its ordinal, as it does in the rollout.
+        let display = if let Some(reply) = reply {
+            match self.answer_question(cx, &id, &native_id, reply) {
+                Ok(events) => return events,
+                Err(text) => Some(text),
+            }
+        } else {
+            None
+        };
         let existing = self.tracked.get(&id).cloned();
         if !completed && existing.as_ref().is_some_and(|known| !known.is_open()) {
             // A rejoin replay of an item that already completed.
@@ -537,6 +573,14 @@ impl Items {
             }
         }
         let (mut body, mut status) = map_item(cx, item, completed);
+        if let (Some(text), ItemBody::UserMessage { content, .. }) = (display, &mut body) {
+            *content = vec![UserBlock::Text { text }];
+        }
+        if let ThreadItem::AgentMessage(message) = item {
+            if let Some(card) = self.question_card(cx.thread, &id, message) {
+                body = card;
+            }
+        }
         if let ItemBody::ToolCall(call) = &mut body {
             name_call(call, &native_id);
         }
@@ -579,6 +623,7 @@ impl Items {
         }
         tracked.body = Some(body);
         tracked.status = status;
+        self.remember_after_answer(cx, &id);
         let event = tracked.item(&id).map(|item| AgentEvent::ItemUpsert { item });
         self.tracked.insert(id, tracked);
         event.into_iter().collect()
@@ -806,6 +851,7 @@ impl Items {
             })
             .collect();
         let body = ItemBody::Todo { entries };
+        self.remember_after_answer(cx, &id);
         let tracked = self.tracked.entry(id.clone()).or_insert_with(|| {
             let at = Some(Utc::now());
             Tracked::new(cx, "todo", TURN_PLAN_ID, ItemStatus::Completed, at)
@@ -817,9 +863,8 @@ impl Items {
         tracked.item(&id).map(|item| AgentEvent::ItemUpsert { item }).into_iter().collect()
     }
 
-    /// A `willRetry` error superseded the turn's streaming drafts: close them
-    /// retracted, and give their message numbers back (the retried reply
-    /// gets the number the rollout gives it).
+    /// A retry or a successful end superseded unfinished drafts. Their
+    /// messages never made it into the rollout, so return their ordinals.
     pub fn retract_drafts(&mut self, thread: &str, turn: &str) -> Vec<AgentEvent> {
         let drafts: Vec<ItemId> = self
             .tracked
@@ -830,11 +875,14 @@ impl Items {
             .map(|(id, _)| id.clone())
             .collect();
         let mut events = Vec::new();
-        // The last first: a retracted message renumbers only those after it.
-        for id in sorted(drafts).into_iter().rev() {
+        let mut messages = Vec::new();
+        for id in sorted(drafts) {
             let Some(tracked) = self.tracked.remove(&id) else {
                 continue;
             };
+            if let Some(questions) = self.questions.get_mut(thread) {
+                questions.retracted(&id);
+            }
             events.push(AgentEvent::ItemClose {
                 item_id: id,
                 status: ItemStatus::Retracted,
@@ -845,12 +893,17 @@ impl Items {
                 tracked.native_id.clone(),
             ));
             if tracked.item_type == "agentMessage" {
-                let rebinds =
-                    self.ordinals
-                        .retract(&self.segment, thread, turn, &tracked.native_id);
-                self.rebound(&rebinds);
-                events.extend(rebinds);
+                messages.push(tracked.native_id);
             }
+        }
+        // Close every draft before renumbering: a rebind can move another
+        // draft, and string order is not ordinal order (m:10 precedes m:9).
+        for native_id in messages {
+            let rebinds = self
+                .ordinals
+                .retract(&self.segment, thread, turn, &native_id);
+            self.rebound(&rebinds);
+            events.extend(rebinds);
         }
         events
     }
@@ -1186,6 +1239,13 @@ impl Items {
     /// cancelled; a background command is done as far as a stopped turn goes;
     /// a sub-agent at work goes on; everything else takes the turn's status.
     pub fn settle_turn(&mut self, thread: &str, turn: &str, status: ItemStatus) -> Vec<AgentEvent> {
+        // Answering a question can interrupt a streamed message without
+        // item/completed or willRetry. Only the replacement is in history.
+        let mut events = if status == ItemStatus::Completed {
+            self.retract_drafts(thread, turn)
+        } else {
+            Vec::new()
+        };
         let open: Vec<ItemId> = self
             .tracked
             .iter()
@@ -1194,13 +1254,11 @@ impl Items {
             })
             .map(|(id, _)| id.clone())
             .collect();
-        let mut events = Vec::new();
         for id in sorted(open) {
             let Some(tracked) = self.tracked.get_mut(&id) else {
                 continue;
             };
-            let dropped = status == ItemStatus::Completed || tracked.text.trim().is_empty();
-            let closed = if tracked.is_draft() && dropped {
+            let closed = if tracked.is_draft() && tracked.text.trim().is_empty() {
                 ItemStatus::Retracted
             } else if tracked.stopped {
                 ItemStatus::Cancelled
@@ -1353,6 +1411,9 @@ impl Items {
         for event in events {
             if let AgentEvent::ItemRebind { from, to } = event {
                 if let Some(tracked) = self.tracked.remove(from) {
+                    if let Some(questions) = self.questions.get_mut(&tracked.thread) {
+                        questions.rebind(from, to);
+                    }
                     self.tracked.insert(to.clone(), tracked);
                 }
             }
@@ -1372,6 +1433,7 @@ impl Items {
         }
         self.saw_turn(cx.thread, cx.native_turn);
         let id = self.live_id(cx.thread, cx.native_turn, item_type, native_id);
+        self.remember_after_answer(cx, &id);
         let tracked = self.tracked.entry(id.clone()).or_insert_with(|| {
             let at = Some(Utc::now());
             Tracked::new(cx, item_type, native_id, ItemStatus::InProgress, at)

@@ -13,6 +13,8 @@ import {
   earlierTurnsOf,
   lastPromptIdOf,
   legacyTurnOfMessage,
+  retryPromptOf,
+  userTurnsOfTimeline,
   type EarlierTurns,
 } from "./timeline-turns"
 import { timelineViewsOf } from "./timeline-views"
@@ -65,6 +67,57 @@ describe("lastPromptIdOf", () => {
     const sent = message("u1", { op_id: "op-1" })
     expect(idOf(sent, message("u2", {}))).toBeUndefined()
     expect(idOf()).toBeUndefined()
+  })
+})
+
+describe("retryPromptOf", () => {
+  const prompt: Item = {
+    id: "m0",
+    turn_id: "original",
+    type: "user_message",
+    source: "prompt",
+    status: "completed",
+    content: [{ type: "text", text: "Original task" }],
+    op_id: "op",
+  }
+  const sent = {
+    id: "op",
+    draft: { blocks: prompt.content, displayText: "Original task" },
+  }
+  const turns = [
+    { turn_id: "original", attempt: 1, stop_reason: "end_turn" },
+    { turn_id: "late", attempt: 1, origin: "agent", stop_reason: "error" },
+  ] as const
+  const failure: Item = {
+    type: "assistant_text",
+    id: "m1",
+    turn_id: "late",
+    text: "Working on the answer",
+    status: "failed",
+  }
+
+  it("does not rerun the previous task after an answer-only failure", () => {
+    const views = timelineViewsOf([prompt, failure], turns, false)
+    const history = userTurnsOfTimeline(views)
+    expect(retryPromptOf("codex", views, sent, history)).toBeNull()
+    expect(retryPromptOf("codex", views, null, history)).toBeNull()
+    expect(retryPromptOf("codex", [], null, history)).toEqual(sent.draft)
+    expect(retryPromptOf("codex", views.slice(0, 1), sent, [])).toBe(sent.draft)
+  })
+
+  it("still offers a later user follow-up", () => {
+    const followUp: Item = {
+      ...prompt,
+      id: "m2",
+      turn_id: "late",
+      source: "steer",
+      op_id: "op2",
+      content: [{ type: "text", text: "Follow-up" }],
+    }
+    const views = timelineViewsOf([prompt, followUp, failure], turns, false)
+    expect(retryPromptOf("codex", views, sent, [])?.displayText).toBe(
+      "Follow-up"
+    )
   })
 })
 

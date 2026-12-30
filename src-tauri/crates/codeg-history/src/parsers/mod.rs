@@ -9,7 +9,7 @@ pub mod codex;
 pub mod codex_agent_message_text;
 pub mod codex_code_mode;
 mod codex_desktop_attachments;
-mod codex_async_questions;
+pub mod codex_async_questions;
 mod codex_file_citations;
 mod codex_heartbeat;
 pub mod copilot;

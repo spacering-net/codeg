@@ -223,10 +223,7 @@ import {
   type PromptReroute,
   type UserMessageBlock,
 } from "@/lib/types"
-import {
-  lastUserPrompt,
-  type SessionFailureAction,
-} from "@/lib/session-failures"
+import type { SessionFailureAction } from "@/lib/session-failures"
 import { userPromptHistory } from "@/lib/composer-history"
 import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -269,7 +266,7 @@ import {
   selectTranscriptItem,
 } from "@/stores/conversation-runtime/selectors"
 import {
-  lastPromptIdOf,
+  retryPromptOf,
   userTurnsOfTimeline,
 } from "@/lib/adapters/timeline-turns"
 
@@ -3092,18 +3089,15 @@ export const ConversationTabView = memo(function ConversationTabView({
           // the detail had no user turn yet, so retry read null and silently
           // did nothing). Persisted detail is the fallback for a conversation
           // whose runtime session was evicted.
-          const sent = lastSentRef.current
-          const lastId = lastPromptIdOf(
+          const prompt = retryPromptOf(
+            selectedAgent,
             selectTimelineView(
               useConversationRuntimeStore.getState(),
               effectiveConversationId
-            )
+            ),
+            lastSentRef.current,
+            detailTurns
           )
-          const prompt =
-            sent && sent.id === lastId
-              ? sent.draft
-              : (lastUserPrompt(loadedUserTurns(effectiveConversationId)) ??
-                lastUserPrompt(detailTurns))
           if (!prompt) {
             // Nothing resendable is a dead end for this action — say so
             // instead of swallowing the click.
