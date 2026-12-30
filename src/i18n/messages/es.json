@@ -2358,16 +2358,15 @@
       "cancel": "Cancelar",
       "converted": "Convertida en conversación normal",
       "convertFailed": "No se pudo convertir la conversación",
-      "drawerTitle": "Conversación de pregunta",
-      "drawerDescription": "Una conversación aparte con una pregunta sobre esta conversación",
+      "collapse": "Contraer panel",
+      "resize": "Arrastra para cambiar el tamaño del panel de conversación",
       "pendingFirstMessage": "Tu pregunta espera a que el agente esté listo. Vuelve a hacerlo para descartarla.",
       "askThis": "Preguntar sobre esta sesión…",
       "askThisPlaceholder": "Pregunta sobre esta sesión…"
     },
     "checkConversations": {
       "title": "Conversaciones de comprobación",
-      "untitled": "Comprobación",
-      "drawerDescription": "Las comprobaciones del agente personal sobre mensajes de esta conversación"
+      "untitled": "Comprobación"
     },
     "conversationCard": {
       "untitledConversation": "Conversación sin título",

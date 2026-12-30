@@ -2358,16 +2358,15 @@
       "cancel": "キャンセル",
       "converted": "通常の会話に変換しました",
       "convertFailed": "通常の会話に変換できませんでした",
-      "drawerTitle": "質問の会話",
-      "drawerDescription": "この会話について質問する会話",
+      "collapse": "パネルを折りたたむ",
+      "resize": "ドラッグして会話パネルのサイズを変更",
       "pendingFirstMessage": "質問はエージェントの準備ができ次第送信されます。もう一度操作すると破棄されます。",
       "askThis": "このセッションについて質問…",
       "askThisPlaceholder": "このセッションについて質問…"
     },
     "checkConversations": {
       "title": "確認会話",
-      "untitled": "確認",
-      "drawerDescription": "この会話のメッセージをパーソナルエージェントが確認した過程"
+      "untitled": "確認"
     },
     "conversationCard": {
       "untitledConversation": "無題の会話",

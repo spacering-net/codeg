@@ -3,6 +3,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -29,6 +30,7 @@ import {
   type TranscriptSessions,
 } from "@/stores/conversation-runtime/transcript"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { AskPanelContext } from "@/components/conversations/ask-panel-slot"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useMessageTextareaKeys } from "@/hooks/use-message-textarea-keys"
@@ -282,11 +284,11 @@ interface MessageListViewProps {
    */
   renderAskComposer?: (selection: string, close: () => void) => ReactNode
   /**
-   * This surface sits beside the ask conversation drawer (the conversation
+   * This surface sits beside the ask conversation panel (the conversation
    * page mounts it): a check's "how it was checked" opens the check's
    * conversation there. Elsewhere it opens in a tab of its own.
    */
-  checksOpenInDrawer?: boolean
+  checksOpenInPanel?: boolean
   /**
    * Keep a text selection from this transcript as a note next to it. Only the
    * canvas has a board to put one on, so every other surface omits it and the
@@ -1940,7 +1942,7 @@ export function MessageListView({
   userTurnFooter = null,
   onQuoteSelection,
   renderAskComposer,
-  checksOpenInDrawer = false,
+  checksOpenInPanel = false,
   onSaveNoteSelection,
   onForkFromTurn,
   onEditUserTurn,
@@ -1996,12 +1998,14 @@ export function MessageListView({
   // automations) collapses the panel; it is only on screen on the
   // conversations route.
   const workbenchRoute = useOptionalWorkbenchRoute()
+  const question = useContext(AskPanelContext)
   const sessionDetailsShowing =
     insightsInSidebar &&
     isActive &&
     auxPanel !== null &&
     auxPanel.isOpen &&
     auxPanel.activeTab === "session_details" &&
+    !question &&
     (workbenchRoute === null || workbenchRoute.isConversations)
   const surfaceVisible = documentVisible && isVisible && !hostHidden
   const runtimeLive =
@@ -3188,7 +3192,7 @@ export function MessageListView({
         <DelegationStatusIndexProvider value={delegationStatusIndex}>
           <MessageChecksProvider
             conversationId={conversationId}
-            openInDrawer={checksOpenInDrawer}
+            openInPanel={checksOpenInPanel}
           >
             <RunningBackgroundAgentsProvider value={runningBackgroundAgents}>
               <TurnAgentProvider value={turnAgent}>

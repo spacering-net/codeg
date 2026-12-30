@@ -466,8 +466,10 @@ describe("a remounted view inherits its predecessor's runtime key", () => {
     expect(initStart).toBeGreaterThan(-1)
     expect(initEnd).toBeGreaterThan(initStart)
     const init = source.slice(initStart, initEnd)
+    // A remount keeps priority. A fresh tab may also be joining a live
+    // question whose original surface is still streaming under a draft id.
     expect(init).toMatch(
-      /remountedViewRuntimeConversationId\(\s*tabId\s*\)\s*\?\?\s*conversationId\s*\?\?/
+      /remountedViewRuntimeConversationId\(\s*tabId\s*\)\s*\?\?\s*mountedAskRuntimeId\(\s*conversationId\s*\)\s*\?\?\s*conversationId\s*\?\?/
     )
     expect(init).toMatch(
       /trackConversationView\(\s*tabId,\s*groupId,\s*effectiveConversationId\s*\)/

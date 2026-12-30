@@ -4,7 +4,10 @@ import type { ReactNode } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import type { DbConversationSummary } from "@/lib/types"
-import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
+import {
+  selectedAsk,
+  useAskConversationStore,
+} from "@/stores/ask-conversation-store"
 import { useConversationJumpStore } from "@/stores/conversation-jump-store"
 import { conversationRow, messageHit, titleHit } from "./test-fixtures"
 
@@ -66,11 +69,7 @@ describe("useOpenSearchHit", () => {
     vi.clearAllMocks()
     app.conversations = [MAIN]
     useConversationJumpStore.setState({ jump: null })
-    useAskConversationDrawerStore.setState({
-      target: null,
-      discardArmed: false,
-      creatingKey: null,
-    })
+    useAskConversationStore.getState().reset()
   })
 
   it("opens a conversation at the message that has the words", () => {
@@ -94,7 +93,7 @@ describe("useOpenSearchHit", () => {
     expect(jump()).toBeNull()
   })
 
-  it("opens an ask in the drawer beside its main conversation", () => {
+  it("opens an ask in the panel beside its main conversation", () => {
     opener()(messageHit(9, {}, ASK))
     expect(app.openTab).toHaveBeenCalledExactlyOnceWith(
       3,
@@ -102,7 +101,9 @@ describe("useOpenSearchHit", () => {
       "claude_code",
       true
     )
-    expect(useAskConversationDrawerStore.getState().target).toMatchObject({
+    expect(
+      selectedAsk(useAskConversationStore.getState(), MAIN.id)
+    ).toMatchObject({
       kind: "ask",
       parentConversationId: 7,
       conversationId: 9,
@@ -125,7 +126,9 @@ describe("useOpenSearchHit", () => {
       "claude_code",
       true
     )
-    expect(useAskConversationDrawerStore.getState().target).toMatchObject({
+    expect(
+      selectedAsk(useAskConversationStore.getState(), MAIN.id)
+    ).toMatchObject({
       conversationId: 9,
     })
   })
@@ -136,7 +139,7 @@ describe("useOpenSearchHit", () => {
     const open = opener()
     await act(async () => open(messageHit(9, {}, ASK)))
     expect(app.openTab).toHaveBeenCalledExactlyOnceWith(5, 9, "codex", true)
-    expect(useAskConversationDrawerStore.getState().target).toBeNull()
+    expect(selectedAsk(useAskConversationStore.getState(), MAIN.id)).toBeNull()
     expect(jump()).toEqual([9, { matchId: 900 }])
   })
 
@@ -153,13 +156,13 @@ describe("useOpenSearchHit", () => {
     open(messageHit(1))
     await act(async () => answer({ summary: MAIN }))
     expect(app.openTab).toHaveBeenCalledExactlyOnceWith(1, 1, "codex", true)
-    expect(useAskConversationDrawerStore.getState().target).toBeNull()
+    expect(selectedAsk(useAskConversationStore.getState(), MAIN.id)).toBeNull()
     expect(jump()).toEqual([1, { matchId: 100 }])
   })
 
-  it("leaves everything in place while the drawer holds an unsent question", () => {
-    useAskConversationDrawerStore.getState().openNew({
-      parentConversationId: 2,
+  it("leaves everything in place while the panel holds an unsent question", () => {
+    useAskConversationStore.getState().openNew({
+      parentConversationId: MAIN.id,
       agentType: "codex",
       folderId: 1,
       workingDir: null,
@@ -182,7 +185,9 @@ describe("useOpenSearchHit", () => {
     // Again, it is meant.
     open(messageHit(9, {}, ASK))
     expect(app.openTab).toHaveBeenCalledOnce()
-    expect(useAskConversationDrawerStore.getState().target).toMatchObject({
+    expect(
+      selectedAsk(useAskConversationStore.getState(), MAIN.id)
+    ).toMatchObject({
       conversationId: 9,
     })
   })

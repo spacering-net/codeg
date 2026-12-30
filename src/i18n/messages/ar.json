@@ -2358,16 +2358,15 @@
       "cancel": "إلغاء",
       "converted": "تم التحويل إلى محادثة عادية",
       "convertFailed": "تعذر تحويل المحادثة",
-      "drawerTitle": "محادثة سؤال",
-      "drawerDescription": "محادثة جانبية لطرح سؤال حول هذه المحادثة",
+      "collapse": "طي اللوحة",
+      "resize": "اسحب لتغيير حجم لوحة المحادثة",
       "pendingFirstMessage": "سؤالك بانتظار جاهزية الوكيل. كرّر الإجراء لتجاهله.",
       "askThis": "اسأل عن هذه الجلسة…",
       "askThisPlaceholder": "اسأل عن هذه الجلسة…"
     },
     "checkConversations": {
       "title": "محادثات التحقق",
-      "untitled": "تحقق",
-      "drawerDescription": "عمليات تحقق الوكيل الشخصي من رسائل هذه المحادثة"
+      "untitled": "تحقق"
     },
     "conversationCard": {
       "untitledConversation": "محادثة بدون عنوان",

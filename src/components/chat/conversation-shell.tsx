@@ -273,6 +273,10 @@ export function ConversationShell({
     <div
       className={cn(
         "relative flex h-full min-h-0 flex-col",
+        // In a short split row, scroll the permission card before it
+        // pushes the composer below the divider.
+        prompts?.permission &&
+          "[.stacked-ask_&>[data-decor-part=notice]]:max-h-1/2 [.stacked-ask_&>[data-decor-part=notice]]:overflow-y-auto",
         resizableWidth && "@container/chat-shell"
       )}
       style={resizableWidth ? chatGutterStyle : undefined}

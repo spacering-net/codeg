@@ -1477,3 +1477,125 @@ describe("going on with a turn that Codeg's closing cut off", () => {
     expect(opts.continuesCutOff).toBeUndefined()
   })
 })
+
+it("hands a queued first send to creating ownership before consuming it, through prompt admission", async () => {
+  lifecycle.conn = {
+    ...connection("codex", "connected"),
+    connectedWorkingDir: "/tmp/proj",
+  }
+  registry.agents = [agent("codex", "2.0.0")]
+  resetConversationRuntimeStore()
+  const events: string[] = []
+  let finishCreate!: (value: {
+    conversationId: number
+    folderId: number
+  }) => void
+  let finishSend!: () => void
+  const created = new Promise<{ conversationId: number; folderId: number }>(
+    (resolve) => {
+      finishCreate = resolve
+    }
+  )
+  const sent = new Promise<void>((resolve) => {
+    finishSend = resolve
+  })
+  lifecycle.handleSend.mockReturnValue(sent)
+  render(
+    <CanvasConversationSurface
+      contextKey="queued-ask"
+      conversationId={null}
+      agentType="codex"
+      draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
+      initialSend={{ draft, modeId: null }}
+      createDraftConversation={() => created}
+      onCreatingChange={(value) => events.push(`creating:${value}`)}
+      onInitialSendConsumed={() => events.push("consumed")}
+      isActive={false}
+      connectInBackground
+    />
+  )
+  expect(events).toEqual(["creating:true", "consumed"])
+  await act(async () => {
+    finishCreate({ conversationId: 42, folderId: 7 })
+  })
+  expect(events).toEqual(["creating:true", "consumed"])
+  await act(async () => {
+    finishSend()
+  })
+  expect(events).toEqual(["creating:true", "consumed", "creating:false"])
+})
+
+it("says a follow-up is on its way until the agent has it, overlapping ones as one", async () => {
+  lifecycle.conn = {
+    ...connection("codex", "connected"),
+    connectedWorkingDir: "/tmp/proj",
+  }
+  registry.agents = [agent("codex", "2.0.0")]
+  resetConversationRuntimeStore()
+  const answers: (() => void)[] = []
+  lifecycle.handleSend.mockImplementation(
+    () => new Promise<void>((resolve) => answers.push(resolve))
+  )
+  const sending = vi.fn()
+  render(
+    <CanvasConversationSurface
+      contextKey="ask"
+      conversationId={5}
+      agentType="codex"
+      draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
+      onCreatingChange={sending}
+    />
+  )
+  const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+  act(() => {
+    onSend(draft)
+    onSend(draft)
+  })
+  expect(answers).toHaveLength(2)
+  await act(async () => answers[0]())
+  expect(sending).toHaveBeenLastCalledWith(true)
+  await act(async () => answers[1]())
+  expect(sending).toHaveBeenLastCalledWith(false)
+})
+
+it("lists a follow-up that did not go out once its composer is off screen", async () => {
+  lifecycle.conn = {
+    ...connection("codex", "connected"),
+    connectedWorkingDir: "/tmp/proj",
+  }
+  registry.agents = [agent("codex", "2.0.0")]
+  resetConversationRuntimeStore()
+  resetUnsentPrompts()
+  let refuse!: () => void
+  lifecycle.handleSend.mockImplementation(
+    (
+      _draft: PromptDraft,
+      _modeId: unknown,
+      opts: { onTurnInProgress?: () => void }
+    ) =>
+      new Promise<void>((resolve) => {
+        refuse = () => {
+          opts.onTurnInProgress?.()
+          resolve()
+        }
+      })
+  )
+  const surface = (isActive: boolean) => (
+    <CanvasConversationSurface
+      contextKey="ask"
+      conversationId={5}
+      agentType="codex"
+      draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
+      isActive={isActive}
+    />
+  )
+  const view = render(surface(true))
+  const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+  act(() => onSend(draft))
+  view.rerender(surface(false))
+  await act(async () => refuse())
+  expect(shell.props?.injectContent).toBeNull()
+  expect(selectUnsent(useUnsentPromptsStore.getState(), 5)).toEqual([
+    expect.objectContaining({ draft, delivery: "not_sent" }),
+  ])
+})

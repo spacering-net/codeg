@@ -3,11 +3,13 @@
 import type { ComponentProps } from "react"
 
 import { Button } from "@/components/ui/button"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useChatAnimationsEnabled } from "@/hooks/use-appearance"
+import { isAskPanelElement } from "@/lib/ask-panel-focus"
 import { cn } from "@/lib/utils"
 import { ArrowDownIcon, DownloadIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useCallback, useEffect } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 
 /**
@@ -40,7 +42,36 @@ import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
  * scrolled back into history is never yanked forward.
  */
 const StickThroughViewportResize = () => {
-  const { scrollRef, scrollToBottom, state } = useStickToBottomContext()
+  const { scrollRef, scrollToBottom, state, stopScroll } =
+    useStickToBottomContext()
+  const hidden = useOverlayHostHidden()
+  const readingPosition = useRef<number | undefined>(undefined)
+
+  // The side column animates open from zero width. The browser clamps a
+  // scroll written that early to zero, so let the first real resize retry.
+  const restoreReadingPosition = useCallback(
+    (viewport: HTMLElement) => {
+      const top = readingPosition.current
+      if (top == null || !viewport.clientWidth || !viewport.clientHeight) return
+      readingPosition.current = undefined
+      stopScroll()
+      viewport.scrollTop = top
+    },
+    [stopScroll]
+  )
+
+  // A detached question measures zero high, so the content observer takes
+  // it to be at the bottom. Remember the last scroll event before that
+  // resize, and only give up the lock for a reader who had scrolled back.
+  useLayoutEffect(() => {
+    if (hidden) {
+      if (!state.isAtBottom && isAskPanelElement(scrollRef.current)) {
+        readingPosition.current = state.lastScrollTop ?? state.scrollTop
+      }
+      return
+    }
+    if (scrollRef.current) restoreReadingPosition(scrollRef.current)
+  }, [hidden, scrollRef, state, restoreReadingPosition])
 
   useEffect(() => {
     const viewport = scrollRef.current
@@ -49,6 +80,7 @@ const StickThroughViewportResize = () => {
     let previousHeight: number | undefined
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return
+      restoreReadingPosition(viewport)
       const { height } = entry.contentRect
       // First delivery reports the current size, not a change — same guard the
       // library uses on its own content observer.
@@ -80,7 +112,7 @@ const StickThroughViewportResize = () => {
     return () => {
       observer.disconnect()
     }
-  }, [scrollRef, scrollToBottom, state])
+  }, [scrollRef, scrollToBottom, state, restoreReadingPosition])
 
   return null
 }
