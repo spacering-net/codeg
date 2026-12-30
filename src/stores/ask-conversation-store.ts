@@ -57,6 +57,8 @@ interface AskState {
   discardArmed: string | null
   openExisting: (args: ExistingAsk, sourceId?: number) => boolean
   openNew: (args: NewAsk) => boolean
+  /** Bring back the ask selected for this source, as it is. */
+  showSelected: (parentId: number) => void
   setCreated: (
     key: string,
     conversationId: number,
@@ -176,6 +178,9 @@ export const useAskConversationStore = create<AskState>()((set, get) => {
         configValues,
         agentInstance
       ),
+    showSelected: (parentId) => {
+      if (selectedAsk(get(), parentId)) set({ reveal: { parentId } })
+    },
     setCreated: (
       key,
       conversationId,
@@ -206,12 +211,16 @@ export const useAskConversationStore = create<AskState>()((set, get) => {
       set({ targets, selected })
     },
     // Closing a source tab releases its editor. Switching tabs, or hiding
-    // one behind a route, leaves the whole selection intact.
+    // one behind a route, leaves the whole selection intact. So does closing
+    // it on a question with no conversation yet: its text is only here.
     retainSources: (openIds) => {
       const state = get()
       const closed = Object.keys(state.selected)
         .map(Number)
-        .filter((id) => !openIds.has(id))
+        .filter(
+          (id) =>
+            !openIds.has(id) && selectedAsk(state, id)?.conversationId !== null
+        )
       if (closed.length === 0) return
       const selected = { ...state.selected }
       for (const id of closed) delete selected[id]

@@ -65,9 +65,14 @@ vi.mock("motion/react", async () => {
 
 // The tab bodies are whole subsystems of their own; only which one shows
 // matters here.
-vi.mock("./aux-panel-session-details-tab", () => ({
-  SessionDetailsTab: () => <div data-testid="body-session_details" />,
-}))
+vi.mock("./aux-panel-session-details-tab", async () => {
+  const { useEffect } = await import("react")
+  function SessionDetailsTab() {
+    useEffect(() => scene.detailsUnmounted, [])
+    return <div data-testid="body-session_details" />
+  }
+  return { SessionDetailsTab }
+})
 vi.mock("./aux-panel-file-tree-tab", () => ({
   FileTreeTab: () => <div data-testid="body-file_tree" />,
 }))
@@ -147,6 +152,8 @@ const scene = vi.hoisted(() => ({
   provider: null as "github" | "gitlab" | "gitea" | null,
   /** Every folder the panel asked the forge lookup about, in order. */
   providerAsked: [] as (number | null)[],
+  /** Called as the details' effects are torn down. */
+  detailsUnmounted: vi.fn(),
 }))
 // A live selection and open state, so a press on the rail really switches the
 // panel, and a click that closes it really does.
@@ -404,36 +411,41 @@ describe("AuxPanel", () => {
     expect(container.closest('[role="tabpanel"]')).toHaveAccessibleName(
       "Session Details"
     )
-    expect(screen.queryByTestId("body-session_details")).toBeNull()
+    const details = screen.getByTestId("body-session_details")
+    expect(details.closest("[inert]")).not.toBeNull()
     await userEvent
       .setup()
       .click(within(rail()).getByRole("tab", { name: "Session Details" }))
     expect(container).not.toBeInTheDocument()
-    expect(screen.getByTestId("body-session_details")).toBeVisible()
+    expect(screen.getByTestId("body-session_details")).toBe(details)
+    expect(details.closest("[inert]")).toBeNull()
     expect(railTabs()).toEqual(BUILT_IN)
   })
 
-  it("returns from a sub-agent to the same navigator without a new tab", () => {
+  it("keeps the details' own state under a conversation read over them", () => {
     const container = document.createElement("div")
     const tree = (reading: boolean) => (
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <AskPanelContext.Provider
-          value={reading ? { container, keepNavigator: true } : null}
-        >
+        <AskPanelContext.Provider value={reading ? { container } : null}>
           <AuxPanel />
         </AskPanelContext.Provider>
       </NextIntlClientProvider>
     )
     const view = render(tree(false))
     const details = screen.getByTestId("body-session_details")
+    scene.detailsUnmounted.mockClear()
     view.rerender(tree(true))
-    expect(details).not.toBeVisible()
+    // Neither shown nor torn down: its effects go on, as an editor's must for
+    // its text to stay.
+    expect(details.closest("[inert]")).not.toBeNull()
+    expect(scene.detailsUnmounted).not.toHaveBeenCalled()
     expect(container).toBeInTheDocument()
     expect(railTabs()).toEqual(BUILT_IN)
     view.rerender(tree(false))
     expect(container).not.toBeInTheDocument()
     expect(screen.getByTestId("body-session_details")).toBe(details)
-    expect(details).toBeVisible()
+    expect(details.closest("[inert]")).toBeNull()
+    expect(scene.detailsUnmounted).not.toHaveBeenCalled()
   })
 
   it("names the selected tab in a tab seated on its island, the rail inside it", () => {

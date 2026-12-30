@@ -238,10 +238,9 @@ const AskPanelHost = memo(function AskPanelHost({
     node.className = "h-full min-h-0 min-w-0 select-text"
     return node
   })
-  const keepNavigator = delegation != null
   const slot = useMemo(
-    () => (visible && container ? { container, onBack, keepNavigator } : null),
-    [container, visible, onBack, keepNavigator]
+    () => (visible && container ? { container, onBack } : null),
+    [container, visible, onBack]
   )
   return (
     <AskPanelContext.Provider value={slot}>

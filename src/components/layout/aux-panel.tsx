@@ -1,7 +1,6 @@
 "use client"
 
 import {
-  Activity,
   useCallback,
   useContext,
   useEffect,
@@ -48,6 +47,7 @@ import { isDesktop } from "@/lib/platform"
 import { rightChromeReserve } from "@/lib/window-chrome"
 import { useExtensionWorkspaceActionsWidth } from "@/components/extensions/mounts/workspace-actions"
 import { cn } from "@/lib/utils"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import {
   useExtensionAuxTabs,
@@ -406,15 +406,22 @@ export function AuxPanel({
       <TabsContent
         value="session_details"
         forceMount
-        className="mt-0 flex-1 min-h-0 overflow-hidden"
+        className="relative mt-0 flex-1 min-h-0 overflow-hidden"
       >
-        {/* Returning from a child should leave the same message expanded.
-            Pause the hidden navigator's subscription to transcript changes. */}
-        {(!detail || detail.keepNavigator) && (
-          <Activity mode={detail ? "hidden" : "visible"}>
+        {/* The details stay as they were left, under the conversation read
+            over them: a question half typed, the open message, the scroll.
+            Laid out still, as a scroll area that isn't loses its place. */}
+        <div
+          className={cn(
+            "h-full min-h-0",
+            detail && "absolute inset-0 opacity-0"
+          )}
+          inert={detail !== null}
+        >
+          <OverlayHostHiddenProvider hidden={detail !== null}>
             <SessionDetailsTab />
-          </Activity>
-        )}
+          </OverlayHostHiddenProvider>
+        </div>
         {detail && <AskPanelSlot />}
       </TabsContent>
       <TabsContent

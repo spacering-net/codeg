@@ -467,6 +467,39 @@ describe("SessionDetailsInsights", () => {
         expect(activateConversationPane).not.toHaveBeenCalled()
       })
 
+      it("lists a question the agent has not taken yet, as the way back to it", () => {
+        renderAskable()
+        expect(
+          screen.queryByRole("button", { name: "New question" })
+        ).toBeNull()
+        fireEvent.click(
+          screen.getByRole("button", { name: "Ask about this session…" })
+        )
+        fireEvent.click(screen.getByRole("button", { name: "send-ask" }))
+        const { reveal } = useAskConversationStore.getState()
+        activateConversationPane.mockClear()
+        fireEvent.click(screen.getByRole("button", { name: "New question" }))
+        expect(useAskConversationStore.getState().reveal).toEqual({
+          parentId: PARENT,
+        })
+        expect(useAskConversationStore.getState().reveal).not.toBe(reveal)
+        expect(activateConversationPane).toHaveBeenCalledTimes(1)
+
+        // Taken, it is on the list the server keeps.
+        const { contextKey } = selectedAsk(
+          useAskConversationStore.getState(),
+          PARENT
+        )!
+        act(() =>
+          useAskConversationStore
+            .getState()
+            .setCreated(contextKey, 71, PARENT, -111)
+        )
+        expect(
+          screen.queryByRole("button", { name: "New question" })
+        ).toBeNull()
+      })
+
       it("keeps a question being typed while folded, drops it on close", () => {
         renderAskable()
         fireEvent.click(

@@ -175,6 +175,35 @@ describe("docked ask conversations", () => {
     expect(useDraftSourcesStore.getState().picks).toEqual({})
   })
 
+  it("keeps a question with no conversation yet when its source tab closes", () => {
+    openNew()
+    const store = useAskConversationStore.getState()
+    const { contextKey } = selectedAsk(store, 1)!
+    // The agent never came up: the text is back in the panel's composer.
+    store.consumeInitialSend(contextKey)
+    store.retainSources(new Set())
+    store.prune(contextKey)
+    const kept = selectedAsk(useAskConversationStore.getState(), 1)
+    expect(kept?.contextKey).toBe(contextKey)
+
+    store.setCreated(contextKey, 12, 1, -111)
+    store.retainSources(new Set())
+    expect(selectedAsk(useAskConversationStore.getState(), 1)).toBeNull()
+  })
+
+  it("brings back the ask selected for a source, only where there is one", () => {
+    const store = useAskConversationStore.getState()
+    store.showSelected(1)
+    expect(useAskConversationStore.getState().reveal).toBeNull()
+    openNew()
+    const before = useAskConversationStore.getState()
+    store.showSelected(1)
+    const after = useAskConversationStore.getState()
+    expect(after.reveal).toEqual({ parentId: 1 })
+    expect(after.reveal).not.toBe(before.reveal)
+    expect(selectedAsk(after, 1)).toBe(selectedAsk(before, 1))
+  })
+
   it("registers nothing when the new ask is refused", () => {
     openNew()
     const refused = useAskConversationStore.getState().openNew({

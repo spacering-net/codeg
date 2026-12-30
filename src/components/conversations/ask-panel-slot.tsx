@@ -52,7 +52,6 @@ export function resolveAskColumns({
 export const AskPanelContext = createContext<{
   container: HTMLElement
   onBack?: () => void
-  keepNavigator?: boolean
 } | null>(null)
 
 /** A check opened from inside an ask belongs in the same side panel. */

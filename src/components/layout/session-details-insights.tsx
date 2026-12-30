@@ -378,6 +378,13 @@ function LinkedConversationsSection({
   const openId = useAskConversationStore(
     (s) => selectedAsk(s, parentConversationId)?.conversationId ?? null
   )
+  // A question the agent has not taken yet is in no list: its row here is the
+  // way back to it, to answer what holds it up or send it again.
+  const unsent = useAskConversationStore((s) => {
+    const ask = kind === "ask" ? selectedAsk(s, parentConversationId) : null
+    return ask?.conversationId === null ? ask : null
+  })
+  const showSelected = useAskConversationStore((s) => s.showSelected)
   const revealPanel = useRevealAskPanel()
   // The row to confirm converting, kept after the dialog closes so its text
   // doesn't empty out while it animates away.
@@ -424,7 +431,7 @@ function LinkedConversationsSection({
     <InsightsSection
       icon={section.icon}
       title={tSection("title")}
-      summary={t("total", { count: rows.length })}
+      summary={t("total", { count: rows.length + (unsent ? 1 : 0) })}
       open={open}
       onOpenChange={setOpen}
     >
@@ -439,8 +446,30 @@ function LinkedConversationsSection({
           />
         </div>
       )}
-      {open && rows.length > 0 && (
+      {open && (rows.length > 0 || unsent) && (
         <ul className="space-y-px">
+          {unsent && (
+            <li className="flex h-7 min-w-0 items-center">
+              <button
+                type="button"
+                onClick={() => {
+                  showSelected(parentConversationId)
+                  revealPanel()
+                }}
+                className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-start outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex w-5 shrink-0 justify-center"
+                >
+                  <AgentIcon agentType={unsent.agentType} className="size-4" />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-primary">
+                  {tSection("untitled")}
+                </span>
+              </button>
+            </li>
+          )}
           {rows.map((ask) => {
             const title =
               formatConversationTitle(ask.title) || tSection("untitled")
