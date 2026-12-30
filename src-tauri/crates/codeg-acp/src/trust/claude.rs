@@ -28,12 +28,13 @@
 //!   trusted when its root or a folder above it inside the same repository is
 //!   (the bundle: "no trust dialog will appear there because a folder above it
 //!   is already trusted"); trust never crosses a `.git` into a nested
-//!   repository or submodule. The home folder's trust is never recorded ("the
-//!   home folder's trust is never recorded (its trust dialog's answer holds for
-//!   one session only)"), nor is that of a home folder that is itself the
-//!   checkout a folder belongs to, so it is asked at every start. Declining
-//!   writes nothing: the CLI exits ("No, exit"). Revoking sets the key back to
-//!   `false`, the value of a project entry nobody answered.
+//!   repository or submodule. An answer for the home folder is never recorded
+//!   ("the home folder's trust is never recorded (its trust dialog's answer
+//!   holds for one session only)"), nor does Codeg record one for a home folder
+//!   that is itself the checkout a folder belongs to, so it is asked at every
+//!   start. A record already there (written by hand) counts as any other does.
+//!   Declining writes nothing: the CLI exits ("No, exit"). Revoking sets the
+//!   key back to `false`, the value of a project entry nobody answered.
 //! - **`.mcp.json` servers** (from every folder between the filesystem root
 //!   and the working folder, the closer one winning) are asked one at a time
 //!   ("New MCP server found in this project"; `yes_all`, `yes`, `no`), skipping
@@ -48,7 +49,8 @@
 //!   is not owned by the current user (uid …), its .git entry (uid …), or its
 //!   .claude entry (uid …)"). A failed or impossible check, and every platform
 //!   without uid semantics (Windows: "canonicalization is POSIX-only"), keeps
-//!   the store at the session's folder ("the pre-canonicalization behavior").
+//!   the store at the session's folder ("the pre-canonicalization behavior");
+//!   so does a root that is the home folder, whose `.claude` is the user's own.
 //!   The session folder's own file, when it isn't the store, is read on top as
 //!   a legacy overlay. Answers are written only once the folder is trusted under
 //!   its own key: otherwise "your MCP server choices apply to this session only
@@ -468,7 +470,8 @@ struct Folder {
     /// The working folder or its trust root is the home directory.
     is_home: bool,
     /// The folder whose `.claude/settings.local.json` is the MCP consent
-    /// store: `root` when the ownership check lets it move there, else `cwd`.
+    /// store: `root` when it isn't the home directory and the ownership check
+    /// lets the store move there, else `cwd`.
     store: PathBuf,
     /// Scans stop here ([`ClaudeTrustHost::scan_boundary`]).
     boundary: Option<PathBuf>,
@@ -743,11 +746,11 @@ fn resolve_folder(
         }
     }
     // A home folder that is itself a checkout is the trust root of every
-    // folder in it: never recorded either.
+    // folder in it: its answer is never recorded either.
     let is_home = child_home(host, launch)
         .map(|home| canonical(&home))
         .is_some_and(|home| home == cwd || home == root);
-    let store = if root != cwd && root_owned(host, &root) {
+    let store = if root != cwd && !is_home && root_owned(host, &root) {
         root.clone()
     } else {
         cwd.clone()
@@ -1036,19 +1039,18 @@ fn local_settings(cwd: &Path) -> PathBuf {
 // ---------------------------------------------------------------------------
 
 /// Trusted under its own key or a folder above it inside the same
-/// repository; the home folder never is.
+/// repository. The home folder too: its answer is never recorded, but a
+/// record that is there counts.
 fn is_trusted(config: &Object, folder: &Folder) -> bool {
-    !folder.is_home
-        && folder
-            .trust_keys
-            .iter()
-            .any(|key| flag(project(config, key), TRUST_KEY))
+    folder
+        .trust_keys
+        .iter()
+        .any(|key| flag(project(config, key), TRUST_KEY))
 }
 
-/// Trusted under its own key (never the home folder's): only then does the
-/// CLI keep MCP answers.
+/// Trusted under its own key: only then are MCP answers kept.
 fn explicitly_trusted(config: &Object, folder: &Folder) -> bool {
-    !folder.is_home && flag(project(config, &folder.key), TRUST_KEY)
+    flag(project(config, &folder.key), TRUST_KEY)
 }
 
 fn imports_answered(config: &Object, folder: &Folder) -> bool {
@@ -2006,11 +2008,15 @@ fn revoke(
             }
             // The store itself, then every legacy overlay Codeg knows of over
             // it (an indexed session folder in the same repository): an
-            // approval left there would bring the answer back.
+            // approval left there would bring the answer back. The home folder
+            // is the store of no other folder: what the folders of a home
+            // checkout hold are answers of their own.
+            let is_home =
+                child_home(host, launch).is_some_and(|home| trust_key(&canonical(&home)) == key);
             let boundary = host.scan_boundary.as_deref().map(canonical);
             let overlays = indexed_folders(host, &location)
                 .into_iter()
-                .filter(|folder| folder != key)
+                .filter(|folder| !is_home && folder != key)
                 .filter(|folder| {
                     git_trust_root(Path::new(folder), boundary.as_deref())
                         .is_some_and(|root| trust_key(&root) == key)
@@ -2370,7 +2376,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_home_folder_is_asked_every_time_and_never_saved() {
+    async fn the_home_folders_answer_is_never_saved_but_a_record_counts() {
         let fx = Fixture::new();
         let store = fx.store();
         let launch = fx.launch();
@@ -2390,12 +2396,87 @@ mod tests {
             .unwrap()
             .is_none());
 
-        // A hand-made record for the home folder doesn't count either.
-        write(
-            &fx.config_file(),
-            &serde_json::json!({"projects": {key(&fx.home): {TRUST_KEY: true}}}).to_string(),
-        );
+        // `false` is no record; a hand-made `true` counts, as in the CLI,
+        // until it is revoked.
+        let record = |trusted: bool| {
+            write(
+                &fx.config_file(),
+                &serde_json::json!({"projects": {key(&fx.home): {TRUST_KEY: trusted}}})
+                    .to_string(),
+            );
+        };
+        record(false);
         assert!(store.pending_card(&launch, &fx.home, &[]).await.unwrap().is_some());
+        record(true);
+        assert!(store.pending_card(&launch, &fx.home, &[]).await.unwrap().is_none());
+        let listed = store.list(&launch).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        store.revoke(&launch, &listed[0]).await.unwrap();
+        assert!(store.pending_card(&launch, &fx.home, &[]).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_recorded_home_folder_keeps_mcp_answers_in_the_session_folder() {
+        for case in ["home", "subfolder", "worktree"] {
+            let fx = Fixture::new();
+            let folder = match case {
+                "subfolder" => {
+                    fs::create_dir_all(fx.home.join(".git")).unwrap();
+                    fx.dir("home/notes")
+                }
+                "worktree" => fx.linked_worktree("home", "worktree").1,
+                _ => fx.home.clone(),
+            };
+            let checkout = case != "home";
+            write(&folder.join(".mcp.json"), r#"{"mcpServers":{"alpha":{}}}"#);
+            write(
+                &fx.config_file(),
+                &serde_json::json!({"projects": {key(&fx.home): {TRUST_KEY: true}}}).to_string(),
+            );
+            let home_local = fx.home.join(".claude/settings.local.json");
+            if checkout {
+                // The home folder's own file decides nothing for a folder in it.
+                write(&home_local, r#"{"enabledMcpjsonServers":["alpha"]}"#);
+            }
+            let store = fx.store();
+            let launch = fx.launch();
+
+            let request = store.pending_card(&launch, &folder, &[]).await.unwrap().unwrap();
+            assert_eq!(card(&request).0, ApprovalSubject::McpServers);
+            let no = answer(ApprovalSubject::McpServers, OPTION_NO);
+            store.record(&launch, &folder, &no).await.unwrap();
+
+            let local = read_json(&folder.join(".claude/settings.local.json"));
+            assert_eq!(local[DISABLED_KEY], serde_json::json!(["alpha"]));
+            if checkout {
+                assert!(read_json(&home_local).get(DISABLED_KEY).is_none());
+            }
+            // Not asked again at the next start, and the answer holds.
+            assert!(store.pending_card(&launch, &folder, &[]).await.unwrap().is_none());
+            assert_eq!(
+                store
+                    .mcpjson_servers_to_disable(&launch, &folder, &[])
+                    .await
+                    .unwrap(),
+                ["alpha"]
+            );
+
+            if checkout {
+                // Revoking the home folder's own answer leaves this one.
+                let homes = mcp_record(&fx.home, ENABLED_KEY, "alpha");
+                assert!(store.list(&launch).await.unwrap().contains(&homes));
+                store.revoke(&launch, &homes).await.unwrap();
+                assert_eq!(read_json(&home_local)[ENABLED_KEY], serde_json::json!([]));
+                let local = read_json(&folder.join(".claude/settings.local.json"));
+                assert_eq!(local[DISABLED_KEY], serde_json::json!(["alpha"]));
+            }
+
+            // Listed under the folder that holds it, and revocable.
+            let mcp = mcp_record(&folder, DISABLED_KEY, "alpha");
+            assert!(store.list(&launch).await.unwrap().contains(&mcp));
+            store.revoke(&launch, &mcp).await.unwrap();
+            assert!(store.pending_card(&launch, &folder, &[]).await.unwrap().is_some());
+        }
     }
 
     #[tokio::test]
