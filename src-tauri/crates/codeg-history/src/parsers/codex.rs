@@ -4636,10 +4636,25 @@ impl CodexParser {
                                     continue;
                                 }
 
-                                let text = match codex_async_questions::take_reply(
-                                    &text,
-                                    &mut async_question_calls,
-                                ) {
+                                // A form reply is plain text. Preserve a user's attachment
+                                // even if its caption is a literal reply envelope.
+                                let attached = ["images", "local_images", "text_elements"]
+                                    .iter()
+                                    .any(|key| {
+                                        payload
+                                            .get(key)
+                                            .and_then(|v| v.as_array())
+                                            .is_some_and(|parts| !parts.is_empty())
+                                    });
+                                let reply = if attached {
+                                    ReplyMessage::NotAReply
+                                } else {
+                                    codex_async_questions::take_reply(
+                                        &text,
+                                        &mut async_question_calls,
+                                    )
+                                };
+                                let text = match reply {
                                     ReplyMessage::NotAReply => text,
                                     ReplyMessage::Display(display) => display,
                                     ReplyMessage::Answered(calls) => {
@@ -5299,7 +5314,7 @@ impl CodexParser {
                                                 tool_use_id: Some(id.clone()),
                                                 tool_name: codex_async_questions::CARD_TOOL_NAME
                                                     .to_string(),
-                                                input_preview: Some(call.card_input()),
+                                                input_preview: Some(call.card_input().to_string()),
                                                 status: None,
                                                 meta: None,
                                             }],
@@ -6034,13 +6049,18 @@ impl CodexParser {
                                 let mut blocks = blocks;
                                 // A reply to codex's async questions folds into
                                 // their card (see `codex_async_questions`).
-                                if is_user {
+                                if is_user
+                                    && matches!(blocks.as_slice(), [ContentBlock::Text { .. }])
+                                {
+                                    // As written: the clean-up for display can
+                                    // change a title, which then matches none.
                                     match codex_async_questions::take_reply(
-                                        &text,
+                                        &codex_item_text(payload),
                                         &mut async_question_calls,
                                     ) {
                                         ReplyMessage::NotAReply => {}
                                         ReplyMessage::Display(display) => {
+                                            let display = normalize_user_text(&display);
                                             blocks = vec![ContentBlock::Text {
                                                 text: display.clone(),
                                             }];
@@ -22260,6 +22280,68 @@ mod tests {
                 ("assistant", Some("Plain answer.".into())),
             ]
         );
+    }
+
+    #[test]
+    fn an_async_answer_quoted_with_an_image_is_still_user_input() {
+        let reply = serde_json::json!({
+            "questionItemId": serde_json::json!(["request_user_input_async", "call_1", 0]).to_string(),
+            "question": "Where?", "answer": "Test",
+        });
+        let text =
+            format!("<send_user_message_question_reply>{reply}</send_user_message_question_reply>");
+        let content = jsonl(&[record(
+            "2026-11-09T12:41:40.770Z",
+            "event_msg",
+            serde_json::json!({"type":"user_message", "message": text, "images":["data:image/png;base64,QUJD"]}),
+        )]);
+        let detail = parse_rollout("async-caption", &content, "ask-1");
+        assert_eq!(turn_texts(&detail), vec![("user", Some(text))]);
+        assert!(detail.turns[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. })));
+    }
+
+    /// The display clean-up drops `<image>` and folds spaces, in a reply's copy
+    /// of the title too: the reply is read before it.
+    #[test]
+    fn an_async_answer_to_a_title_the_clean_up_changes_stays_on_its_card() {
+        let title = "Keep <image>  in the SVG?";
+        let reply = serde_json::json!({
+            "questionItemId": serde_json::json!(["request_user_input_async", "call_1", 0]).to_string(),
+            "question": title, "answer": "Yes",
+        });
+        let text =
+            format!("<send_user_message_question_reply>{reply}</send_user_message_question_reply>");
+        let arguments = serde_json::json!({"questions": [{"title": title, "options": ["Yes", "No"]}]});
+        let content = jsonl(&[
+            record(
+                "2026-11-09T12:41:40.770Z",
+                "response_item",
+                serde_json::json!({"type": "function_call", "name": "request_user_input_async",
+                    "arguments": arguments.to_string(), "call_id": "call_1"}),
+            ),
+            record(
+                "2026-11-09T12:41:40.780Z",
+                "response_item",
+                serde_json::json!({"type": "function_call_output", "call_id": "call_1", "output": "{\"accepted\":true}"}),
+            ),
+            record(
+                "2026-11-09T12:41:41.800Z",
+                "response_item",
+                serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}),
+            ),
+        ]);
+        let detail = parse_rollout("async-title", &content, "ask-1");
+        let results = tool_results(&detail);
+        let output: serde_json::Value =
+            serde_json::from_str(results[0].1.as_deref().expect("output")).unwrap();
+        assert_eq!(
+            output,
+            serde_json::json!({"answers": {"question_0": {"answers": ["Yes"]}}})
+        );
+        assert!(turn_texts(&detail).iter().all(|(role, _)| *role != "user"));
     }
 
     /// codex 0.166's `request_user_input_async` through codex-acp 2.6.0,

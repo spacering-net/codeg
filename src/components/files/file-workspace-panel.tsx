@@ -1739,8 +1739,8 @@ function FileWorkspacePanelBody() {
       activeFileTab.loading && !hasTabContent(activeFileTab)
     return (
       <div className="h-full relative">
-        {activeFileTab.loading && (
-          <div className="absolute top-2 right-3 z-10 rounded-md bg-background/70 px-2 py-1 text-2xs text-muted-foreground backdrop-blur-sm">
+        {activeFileTab.loading && !richDiffColdLoad && (
+          <div className="pointer-events-none absolute bottom-2 end-3 z-10 rounded-md bg-background/70 px-2 py-1 text-2xs text-muted-foreground backdrop-blur-sm">
             {t("loading")}
           </div>
         )}
