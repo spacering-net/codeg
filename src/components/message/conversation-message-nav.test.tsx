@@ -18,6 +18,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import { OpenNavSubAgentContext } from "@/components/conversations/ask-panel-slot"
 import { MessageNavScrollContext } from "@/components/message/message-nav-scroll-context"
 import {
   SessionViewerHostContext,
@@ -187,14 +188,21 @@ function renderList(
   {
     host = true,
     scrollElement = null,
-  }: { host?: boolean; scrollElement?: HTMLElement | null } = {}
+    openInPanel = null,
+  }: {
+    host?: boolean
+    scrollElement?: HTMLElement | null
+    openInPanel?: ((source: DelegationCardSource) => void) | null
+  } = {}
 ) {
   const list: ReactNode = (
     <MessageNavList entries={entries} onSelect={vi.fn()} {...props} />
   )
   const tree: ReactNode = (
     <MessageNavScrollContext.Provider value={scrollElement}>
-      {list}
+      <OpenNavSubAgentContext.Provider value={openInPanel}>
+        {list}
+      </OpenNavSubAgentContext.Provider>
     </MessageNavScrollContext.Provider>
   )
   return render(
@@ -785,6 +793,22 @@ describe("MessageNavList", () => {
   })
 
   describe("sub-agents", () => {
+    it("uses the same row to dock a resumed child without also opening the drawer", () => {
+      const openInPanel = vi.fn()
+      const resumed = source("tu-r", { taskIdHint: "task-1" })
+      models.set("tu-r", { childConversationId: 9, status: "running" })
+      renderList(
+        { entries: [{ ...entries[1], subAgents: [source("tu-1"), resumed] }] },
+        { openInPanel }
+      )
+      const [unbound, child] = screen.getAllByTestId("nav-sub-agent")
+      expect(unbound.tagName).not.toBe("BUTTON")
+      expect(screen.getAllByTitle("Open conversation")).toHaveLength(1)
+      fireEvent.click(child)
+      expect(openInPanel).toHaveBeenCalledExactlyOnceWith(resumed)
+      expect(opened).toEqual([])
+    })
+
     it("opens a sub-agent's conversation from its card", () => {
       models.set("tu-1", {
         task: "Investigate the flaky test",

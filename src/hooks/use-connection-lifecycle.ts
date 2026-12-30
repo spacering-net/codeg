@@ -55,6 +55,8 @@ interface UseConnectionLifecycleOptions {
    */
   agentInstance?: AgentInstanceId
   isActive: boolean
+  /** Continue a queued first send while hidden, without taking activeKey. */
+  autoConnect?: boolean
   workingDir?: string
   sessionId?: string
   /**
@@ -270,6 +272,7 @@ export function useConnectionLifecycle({
   agentType,
   agentInstance,
   isActive,
+  autoConnect = isActive,
   workingDir,
   sessionId,
   conversationId,
@@ -398,7 +401,7 @@ export function useConnectionLifecycle({
   }, [isActive, contextKey, setActiveKey, touchActivity])
 
   // Auto-connect when tab becomes active and workingDir is available.
-  // Depends on isActive + workingDir + connectFor so that connections wait
+  // Depends on autoConnect + workingDir + connectFor so that connections wait
   // for folder info to load (workingDir transitions from undefined →
   // folder.path), and so that changing folders, or a draft's agent or source,
   // on an already-connected tab triggers a reconnect. The context's connect()
@@ -406,7 +409,7 @@ export function useConnectionLifecycle({
   // draft's agentType or source, differs. Status changes must NOT re-trigger
   // this to avoid infinite reconnect loops on transient errors.
   useEffect(() => {
-    if (!isActive) return
+    if (!autoConnect) return
     if (!workingDir) return
     const { agentType, agentInstance } = agentRef.current
     let cancelled = false
@@ -444,7 +447,7 @@ export function useConnectionLifecycle({
     return () => {
       cancelled = true
     }
-  }, [isActive, workingDir, connectFor])
+  }, [autoConnect, workingDir, connectFor])
 
   // Status-bar task for the two legs that precede a usable session:
   //   "preparing"  — the caller is resolving what to connect to (see `preparing`)

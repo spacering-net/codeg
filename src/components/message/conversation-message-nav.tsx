@@ -32,6 +32,7 @@ import {
 import { useLocale, useTranslations } from "next-intl"
 import { Virtualizer, type VirtualizerHandle } from "virtua"
 
+import { OpenNavSubAgentContext } from "@/components/conversations/ask-panel-slot"
 import { CompactDiff } from "@/components/diff/compact-diff"
 import { ViewModeToggle } from "@/components/diff/view-mode-toggle"
 import { RailIcon } from "@/components/message/activity/rail-icon"
@@ -928,6 +929,7 @@ const NavSubAgent = memo(function NavSubAgent({
   const t = useTranslations("Folder.chat.delegation")
   const tActivity = useTranslations("Folder.chat.activity")
   const viewerHost = useSessionViewerHost()
+  const openInPanel = useContext(OpenNavSubAgentContext)
   const {
     identity,
     task,
@@ -1007,7 +1009,10 @@ const NavSubAgent = memo(function NavSubAgent({
         type="button"
         data-testid="nav-sub-agent"
         title={t("openDetail")}
-        onClick={() => viewerHost.open({ kind: "delegation", source })}
+        onClick={() => {
+          if (openInPanel) openInPanel(source)
+          else viewerHost.open({ kind: "delegation", source })
+        }}
         className={cn(
           line,
           "group/agent text-start outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"

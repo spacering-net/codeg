@@ -197,7 +197,7 @@ export function LiveTranscriptView({
           connectionId={connectionId}
           prompts={prompts}
           agentType={transcriptAgent}
-          itemClassName="border-b border-border px-4 py-3"
+          itemClassName="border-b border-border px-4 py-3 [.stacked-ask_&]:max-h-1/2 [.stacked-ask_&]:overflow-y-auto"
         />
       )}
       {transcriptAgent ? (

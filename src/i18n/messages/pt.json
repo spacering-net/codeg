@@ -2360,16 +2360,15 @@
       "cancel": "Cancelar",
       "converted": "Convertida em conversa normal",
       "convertFailed": "Não foi possível converter a conversa",
-      "drawerTitle": "Conversa de pergunta",
-      "drawerDescription": "Uma conversa paralela com uma pergunta sobre esta conversa",
+      "collapse": "Recolher painel",
+      "resize": "Arraste para redimensionar o painel de conversa",
       "pendingFirstMessage": "Sua pergunta está aguardando o agente ficar pronto. Faça isso de novo para descartá-la.",
       "askThis": "Perguntar sobre esta sessão…",
       "askThisPlaceholder": "Pergunte sobre esta sessão…"
     },
     "checkConversations": {
       "title": "Conversas de verificação",
-      "untitled": "Verificação",
-      "drawerDescription": "As verificações do agente pessoal sobre mensagens desta conversa"
+      "untitled": "Verificação"
     },
     "conversationCard": {
       "untitledConversation": "Conversa sem título",

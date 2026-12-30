@@ -29,6 +29,7 @@ import {
   numberedTabIndexFromEvent,
   pickNumberedTabId,
 } from "@/lib/keyboard-shortcuts"
+import { isAskPanelElement } from "@/lib/ask-panel-focus"
 import {
   CLOSE_SHORTCUT_EVENT,
   closeShortcutOrigin,
@@ -57,7 +58,7 @@ export function WorkspaceChromeController() {
   const { activeFolder } = useActiveFolder()
   const isChatMode = useIsActiveChatMode()
   const { toggle } = useSidebarContext()
-  const { toggle: toggleAuxPanel } = useAuxPanelContext()
+  const { toggle: toggleAuxPanel, setOpen: setAuxOpen } = useAuxPanelContext()
   const { toggle: toggleTerminal } = useTerminalContext()
   const { openNewConversationTab, openTab, switchTab, closeTab } =
     useTabActions()
@@ -147,6 +148,10 @@ export function WorkspaceChromeController() {
         return
       }
       const origin = closeShortcutOrigin(payload.surfaceTabId)
+      if (origin.kind === "element" && isAskPanelElement(origin.element)) {
+        setAuxOpen(false)
+        return
+      }
       // A surface this document does not show: nothing here is safe to close.
       if (origin.kind === "unknown") return
       // The listener below heard it and had no tab to close.
@@ -180,6 +185,7 @@ export function WorkspaceChromeController() {
       mode,
       setActivePane,
       shortcuts.close_current_tab,
+      setAuxOpen,
     ]
   )
   const handleMenuCloseRef = useRef(handleMenuClose)
@@ -212,6 +218,16 @@ export function WorkspaceChromeController() {
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (
+        matchShortcutEvent(e, shortcuts.close_current_tab) &&
+        isAskPanelElement(
+          e.target instanceof Element ? e.target : document.activeElement
+        )
+      ) {
+        e.preventDefault()
+        setAuxOpen(false)
+        return
+      }
       if (matchShortcutEvent(e, shortcuts.toggle_search)) {
         e.preventDefault()
         setSearchOpen((prev) => !prev)
@@ -424,6 +440,7 @@ export function WorkspaceChromeController() {
     shortcuts,
     toggle,
     toggleAuxPanel,
+    setAuxOpen,
     toggleTerminal,
     isChatMode,
     tabs,

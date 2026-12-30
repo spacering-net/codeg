@@ -24,9 +24,14 @@ vi.mock("next-intl", () => ({
     params ? `${key}:${JSON.stringify(params)}` : key,
 }))
 
+const background = vi.hoisted(() => ({
+  setActiveKey: vi.fn(),
+  connect: vi.fn().mockResolvedValue(undefined),
+}))
+
 vi.mock("@/contexts/acp-connections-context", () => ({
   useAcpActions: () => ({
-    setActiveKey: vi.fn(),
+    setActiveKey: background.setActiveKey,
     releaseActiveKey: vi.fn(),
     touchActivity: vi.fn(),
   }),
@@ -79,7 +84,7 @@ vi.mock("@/hooks/use-connection", () => ({
     status: conn.status,
     agentType: conn.agentType,
     selectorsReady: conn.selectorsReady,
-    connect: vi.fn().mockResolvedValue(undefined),
+    connect: background.connect,
     disconnect: vi.fn().mockResolvedValue(undefined),
     sendPrompt: vi.fn().mockResolvedValue(undefined),
     setMode: vi.fn().mockResolvedValue(undefined),
@@ -231,4 +236,31 @@ describe("useConnectionLifecycle opening legs", () => {
     expect(tasks.live()).toEqual([])
     expect(result.current.selectorsPending).toBe(false)
   })
+})
+
+it("connects a hidden queued first send without taking the main active key", async () => {
+  background.connect.mockClear()
+  background.setActiveKey.mockClear()
+  const { rerender } = renderHook(
+    (props: { autoConnect: boolean }) =>
+      useConnectionLifecycle({
+        contextKey: "hidden-ask",
+        agentType: "codex",
+        isActive: false,
+        autoConnect: props.autoConnect,
+        workingDir: "/repo",
+      }),
+    { initialProps: { autoConnect: true } }
+  )
+  await act(async () => {})
+  expect(background.connect).toHaveBeenCalledWith(
+    "codex",
+    "/repo",
+    undefined,
+    undefined
+  )
+  expect(background.setActiveKey).not.toHaveBeenCalled()
+  background.connect.mockClear()
+  rerender({ autoConnect: false })
+  expect(background.connect).not.toHaveBeenCalled()
 })

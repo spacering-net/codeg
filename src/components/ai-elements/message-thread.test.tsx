@@ -11,6 +11,7 @@ const testState = vi.hoisted(() => ({
   stopScroll: vi.fn(),
   state: {
     isAtBottom: true,
+    lastScrollTop: undefined as number | undefined,
     escapedFromLock: false,
     resizeDifference: 0,
     animation: undefined as { ignoreEscapes: boolean } | undefined,
@@ -32,6 +33,7 @@ vi.mock("use-stick-to-bottom", () => ({
 }))
 
 import { MessageThread } from "@/components/ai-elements/message-thread"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 
 // jsdom has no ResizeObserver; capture the callback so a test can play a
 // viewport resize through it, and record what got observed/disconnected.
@@ -70,6 +72,7 @@ beforeEach(() => {
   testState.scrollToBottom.mockReset()
   testState.stopScroll.mockReset()
   testState.state.isAtBottom = true
+  testState.state.lastScrollTop = undefined
   testState.state.escapedFromLock = false
   testState.state.resizeDifference = 0
   testState.state.animation = undefined
@@ -95,6 +98,39 @@ afterEach(() => {
 })
 
 describe("MessageThread viewport resize", () => {
+  it.each([true, false])(
+    "restores only an unpinned question when shown again (pinned=%s)",
+    (pinned) => {
+      const thread = (hidden: boolean) => (
+        <OverlayHostHiddenProvider hidden={hidden}>
+          <MessageThread>
+            <span>reply</span>
+          </MessageThread>
+        </OverlayHostHiddenProvider>
+      )
+      testState.scrollRef.current!.setAttribute("data-ask-panel", "")
+      const view = render(thread(false))
+      testState.state.isAtBottom = pinned
+      testState.state.lastScrollTop = 1151
+      view.rerender(thread(true))
+      // The portal is out of layout and the library considers it pinned.
+      testState.state.isAtBottom = true
+      testState.scrollRef.current!.scrollTop = 0
+      view.rerender(thread(false))
+      expect(testState.stopScroll).not.toHaveBeenCalled()
+      Object.defineProperties(testState.scrollRef.current!, {
+        clientWidth: { value: 460 },
+        clientHeight: { value: 752 },
+      })
+      resizeTo(752)
+      expect(testState.stopScroll).toHaveBeenCalledTimes(pinned ? 0 : 1)
+      expect(testState.scrollRef.current!.scrollTop).toBe(pinned ? 0 : 1151)
+      testState.scrollRef.current!.scrollTop = 525
+      resizeTo(710)
+      expect(testState.scrollRef.current!.scrollTop).toBe(525)
+    }
+  )
+
   it("observes the scroll viewport and still renders its children", () => {
     mountThreadAt(400)
 

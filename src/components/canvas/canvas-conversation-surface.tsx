@@ -153,6 +153,8 @@ export type CanvasDraftTarget =
 
 interface CanvasConversationSurfaceProps {
   contextKey: string
+  /** A saved ask can be reopened under a different connection key. */
+  draftStorageKey?: string
   /** Persisted conversation, or `null` for a draft that hasn't been sent yet. */
   conversationId: number | null
   agentType: AgentType
@@ -167,7 +169,7 @@ interface CanvasConversationSurfaceProps {
   onConversationCreated?: (conversationId: number, folderId: number) => void
   /**
    * Replaces how a `kind: "folder"` draft creates its row on the first send
-   * (`createConversation` otherwise) — the ask drawer creates an ask
+   * (`createConversation` otherwise) — the ask panel creates an ask
    * conversation linked to its main one. `agentInstance` is what the draft
    * was set to by hand; without it the rules pick. Resolves to the new row
    * and the folder it landed in.
@@ -187,9 +189,11 @@ interface CanvasConversationSurfaceProps {
   initialSend?: { draft: PromptDraft; modeId: string | null } | null
   onInitialSendConsumed?: () => void
   /**
-   * True while the first send is minting the conversation row. The draft card
+   * True while a send is on its way: the first one, from minting the
+   * conversation row, or a later one until the agent has it. The draft card
    * hides its discard button for that window — the row and the prompt are
-   * already in flight and cannot be recalled.
+   * already in flight and cannot be recalled — and the ask panel keeps the
+   * surface, whose connection would end with it.
    */
   onCreatingChange?: (creating: boolean) => void
   /** Keep a text selection from this card's transcript as a note on the board.
@@ -202,10 +206,12 @@ interface CanvasConversationSurfaceProps {
    * instead — every card showed that tab's folder and switching moved that tab.
    */
   folderPickerOverride?: ConversationFolderPickerOverride
-  /** The surface is the ask drawer's: a check's "how it was checked" opens
-   *  in that drawer too (`MessageListView.checksOpenInDrawer`). A canvas card
-   *  has no drawer beside it and opens a tab. */
-  checksOpenInDrawer?: boolean
+  /** The surface is the ask panel's: a check's "how it was checked" opens
+   *  in that panel too (`MessageListView.checksOpenInPanel`). A canvas card
+   *  has no panel beside it and opens a tab. */
+  checksOpenInPanel?: boolean
+  /** Finish a queued first send while hidden, without claiming activeKey. */
+  connectInBackground?: boolean
   /** See `MessageListView.takesJumps`. */
   takesJumps?: boolean
   /** Focus/priority hint for the connection lifecycle and the transcript. */
@@ -256,6 +262,7 @@ function buildOptimisticUserTurn(draft: PromptDraft, fallback: string) {
 
 export function CanvasConversationSurface({
   contextKey,
+  draftStorageKey = `canvas-draft:${contextKey}`,
   conversationId,
   agentType,
   onAgentTypeChange,
@@ -267,9 +274,10 @@ export function CanvasConversationSurface({
   onCreatingChange,
   onSaveSelectionAsNote,
   folderPickerOverride,
-  checksOpenInDrawer = false,
+  checksOpenInPanel = false,
   takesJumps = false,
   isActive = true,
+  connectInBackground = false,
   className,
 }: CanvasConversationSurfaceProps) {
   const t = useTranslations("Canvas")
@@ -389,16 +397,38 @@ export function CanvasConversationSurface({
       mountedRef.current = false
     }
   }, [])
+  // Whether a message that did not go out can wait in this composer. Off
+  // screen (an ask another one took the place of) it may be gone before it
+  // has the text: the conversation's "not sent" list takes it then.
+  const composerShownRef = useRef(isActive)
+  useEffect(() => {
+    composerShownRef.current = isActive
+    return () => {
+      composerShownRef.current = false
+    }
+  }, [isActive])
   const [sendSignal, setSendSignal] = useState(0)
   const creatingRef = useRef(false)
-  // Mirrors `creatingRef` as state, purely so the card can refuse to be thrown
-  // away mid-creation: the row is already being written and the prompt is
-  // already on its way, so a discard here would leave a conversation nobody can
-  // see and an agent nobody asked to run.
+  // Counted: a second send can overlap the first's answer.
+  const sendsRef = useRef(0)
+  const reportSend = useCallback(
+    (begins: boolean) => {
+      sendsRef.current += begins ? 1 : -1
+      onCreatingChange?.(sendsRef.current > 0)
+    },
+    [onCreatingChange]
+  )
+  // Lock the source picker while the first send creates the conversation.
+  // Tell the panel synchronously, before it consumes the queued message.
   const [creating, setCreating] = useState(false)
-  useEffect(() => {
-    onCreatingChange?.(creating)
-  }, [creating, onCreatingChange])
+  const updateCreating = useCallback(
+    (value: boolean) => {
+      creatingRef.current = value
+      setCreating(value)
+      reportSend(value)
+    },
+    [reportSend]
+  )
   // Draft cards mint their chat scratch dir once, so the ACP cwd never moves
   // between the eager connect and the first send.
   const chatDirRef = useRef<string | null>(null)
@@ -455,7 +485,9 @@ export function CanvasConversationSurface({
 
   const workingDir =
     folderPath ??
-    (draftTarget?.kind === "folder" ? draftTarget.workingDir : null) ??
+    (draftTarget?.kind === "folder" && draftTarget.workingDir
+      ? draftTarget.workingDir
+      : null) ??
     chatDir ??
     undefined
 
@@ -465,7 +497,7 @@ export function CanvasConversationSurface({
   // leave a fresh scratch directory on disk on every single canvas visit, for a
   // card the user may never touch again.
   useEffect(() => {
-    if (!isActive) return
+    if (!isActive && !connectInBackground) return
     if (draftTarget?.kind !== "chat") return
     if (chatDirRef.current != null) return
     let cancelled = false
@@ -482,7 +514,7 @@ export function CanvasConversationSurface({
     return () => {
       cancelled = true
     }
-  }, [draftTarget?.kind, isActive])
+  }, [draftTarget?.kind, isActive, connectInBackground])
 
   // Which agent the next message goes to, and picking another one for it; a
   // draft's is the one its card names.
@@ -522,6 +554,11 @@ export function CanvasConversationSurface({
   const openRequests = useOpenRequests(effectiveConversationId)
   const openTrust = openTrustRequest(openRequests)
 
+  const canConnect =
+    workingDir != null &&
+    !awaitingHistoricalSessionId &&
+    !sessionHeld &&
+    !(selectedAgentNotInstalled && dbConversationId == null)
   const {
     conn,
     selectorsPending,
@@ -540,15 +577,11 @@ export function CanvasConversationSurface({
     // scratch dir lands); auto-connect would fire with an undefined dir. Nor
     // without a source it can use, which no other one stands in for, nor for a
     // draft whose agent isn't installed: its settings say so instead.
-    isActive:
-      isActive &&
-      workingDir != null &&
-      !awaitingHistoricalSessionId &&
-      !sessionHeld &&
-      !(selectedAgentNotInstalled && dbConversationId == null),
+    isActive: isActive && canConnect,
     // The historical-session wait is a WAIT, not idleness — surface it so the
     // card's composer shows selector placeholders instead of a bare row (the
     // cwd wait has nothing to report: a dormant draft card isn't opening).
+    autoConnect: (isActive || connectInBackground) && canConnect,
     preparing: isActive && awaitingHistoricalSessionId,
     asksTrust: openTrust !== null,
     workingDir,
@@ -932,7 +965,7 @@ export function CanvasConversationSurface({
             // Refused for what it runs on: the message waits in the composer
             // until that is settled. The card of the new conversation may
             // have taken this one's place meanwhile: then on its list.
-            if (tellSourceRefusal(error, rowId) && mountedRef.current) {
+            if (tellSourceRefusal(error, rowId) && composerShownRef.current) {
               sending.settled()
               putUnsentBack(draft.blocks)
             } else {
@@ -950,8 +983,7 @@ export function CanvasConversationSurface({
       // it was simply gone, with no notice either. Hand it back instead.
       const onTurnInProgress = () => {
         onSendFailed()
-        // The card is gone, and its composer with it.
-        if (!mountedRef.current && !opts?.continuesCutOff) {
+        if (!composerShownRef.current && !opts?.continuesCutOff) {
           tracked?.failed(null)
           return
         }
@@ -969,7 +1001,7 @@ export function CanvasConversationSurface({
       // composer; only a refusal is told about.
       const onPromptDenied = (error: PromptDeniedError) => {
         onSendFailed()
-        if (!mountedRef.current) {
+        if (!composerShownRef.current) {
           tracked?.failed(error)
           return
         }
@@ -999,16 +1031,23 @@ export function CanvasConversationSurface({
 
       const persistedId = dbConversationIdRef.current
       if (persistedId) {
-        lifecycleSend(draft, selectedModeIdArg, {
-          folderId: boundFolderId ?? undefined,
-          conversationId: persistedId,
-          clientMessageId: optimisticTurn.id,
-          continuesCutOff: opts?.continuesCutOff,
-          onAlreadyContinued,
-          onTurnInProgress,
-          onPromptDenied,
-          ...sendOutcome(persistedId),
-        })
+        reportSend(true)
+        void (async () => {
+          try {
+            await lifecycleSend(draft, selectedModeIdArg, {
+              folderId: boundFolderId ?? undefined,
+              conversationId: persistedId,
+              clientMessageId: optimisticTurn.id,
+              continuesCutOff: opts?.continuesCutOff,
+              onAlreadyContinued,
+              onTurnInProgress,
+              onPromptDenied,
+              ...sendOutcome(persistedId),
+            })
+          } finally {
+            reportSend(false)
+          }
+        })()
         return
       }
 
@@ -1016,8 +1055,7 @@ export function CanvasConversationSurface({
       // it instead of minting a duplicate (same ordering as the tab view). The
       // guard for this branch already ran above, before the optimistic turn.
       if (!draftTarget) return
-      creatingRef.current = true
-      setCreating(true)
+      updateCreating(true)
       // Lock the selectors for the whole first-send attempt (codeg#1179); one
       // `finally` releases it on every exit. Keyed by contextKey, so it
       // survives the card being replaced once the row exists.
@@ -1112,10 +1150,9 @@ export function CanvasConversationSurface({
             description: toErrorMessage(e),
           })
         } finally {
-          creatingRef.current = false
-          setCreating(false)
           if (handOver) await handOver
           connRef.current.releaseFirstSend(firstSendLock)
+          updateCreating(false)
         }
       })()
     },
@@ -1128,6 +1165,7 @@ export function CanvasConversationSurface({
       connSessionId,
       contextKey,
       createDraftConversation,
+      updateCreating,
       draftTarget,
       effectiveConversationId,
       lifecycleSend,
@@ -1137,6 +1175,7 @@ export function CanvasConversationSurface({
       refetchDetail,
       refreshConversations,
       removeOptimisticTurn,
+      reportSend,
       setDbConversationId,
       setExternalId,
       setSyncState,
@@ -1273,7 +1312,6 @@ export function CanvasConversationSurface({
     }
     if (!connectionReady || selectorsLoading) return
     initialSendDoneRef.current = true
-    onInitialSendConsumed?.()
     // Same rule as the composer's own send: a standalone mode applies only
     // where the agent has no config options — where it does, its mode is one
     // of them, already set at connect, and a (legacy) saved mode id pushed on
@@ -1283,6 +1321,7 @@ export function CanvasConversationSurface({
       pending.modeId ??
         (connectionConfigOptions.length === 0 ? selectedModeId : null)
     )
+    onInitialSendConsumed?.()
   }, [
     connStatus,
     connectionConfigOptions.length,
@@ -1523,7 +1562,7 @@ export function CanvasConversationSurface({
           }
           onSendHeld={agentSwitch.onSendHeld ?? needed.onSendHeld}
           onAttachmentsHeld={onAttachmentsHeld}
-          draftStorageKey={`canvas-draft:${contextKey}`}
+          draftStorageKey={draftStorageKey}
           injectContent={composerHandBacks[0] ?? null}
           onInjectConsumed={handleComposerHandBackConsumed}
           getSentHistory={getSentHistory}
@@ -1553,7 +1592,7 @@ export function CanvasConversationSurface({
               acpLoadError={acpLoadError}
               hideEmptyState={isDraft}
               onSaveNoteSelection={onSaveSelectionAsNote}
-              checksOpenInDrawer={checksOpenInDrawer}
+              checksOpenInPanel={checksOpenInPanel}
               takesJumps={takesJumps}
               liveRuns={liveRuns}
               stopped={stopped}
