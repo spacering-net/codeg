@@ -107,7 +107,8 @@ pub fn state() -> SessionState {
 ///
 /// Asked with `dbus-send`, under one budget for the whole question
 /// ([`SESSION_BUDGET`]); a service is asked only if it is running, so asking
-/// starts nothing.
+/// starts nothing — but for Cinnamon's, which is not there to be asked most of
+/// the time (see [`cinnamon_saver_resting`]).
 #[cfg(target_os = "linux")]
 pub fn state() -> SessionState {
     let deadline = std::time::Instant::now() + SESSION_BUDGET;
@@ -144,6 +145,11 @@ pub fn state() -> SessionState {
         return SessionState::Unknown;
     };
     let running = reply_strings(&running);
+    match locker_runs() {
+        Some(false) => {}
+        Some(true) => return SessionState::Locked,
+        None => return SessionState::Unknown,
+    }
     for (service, path) in SCREEN_SAVERS {
         if !running.iter().any(|name| name == service) {
             continue;
@@ -159,7 +165,77 @@ pub fn state() -> SessionState {
             None => continue,
         }
     }
+    if cinnamon_saver_resting(&running) {
+        let (service, path) = CINNAMON_SAVER;
+        let dest = format!("--dest={service}");
+        let method = format!("{service}.GetActive");
+        let deadline = std::time::Instant::now() + SAVER_START_BUDGET;
+        return match dbus_reply(deadline, &["--session", &dest, path, &method])
+            .as_deref()
+            .and_then(reply_bool)
+        {
+            Some(true) => SessionState::Locked,
+            Some(false) => SessionState::Unlocked,
+            None => SessionState::Unknown,
+        };
+    }
     SessionState::Unknown
+}
+
+/// The name Cinnamon itself has on the session bus.
+#[cfg(any(test, target_os = "linux"))]
+const CINNAMON: &str = "org.Cinnamon";
+
+/// Whether this is Cinnamon with its screen saver not running, which is how
+/// it is most of the time: the saver quits once idle for 30 seconds, and the
+/// bus starts it again for whoever calls it. So it is asked all the same —
+/// started by that, it says it is not on, and each question keeps it up for
+/// another 30 seconds. Where the person has set another screen saver in
+/// Cinnamon it quits instead of answering, and the session stays one that
+/// cannot be told. A locker Cinnamon was not told of is looked for by name
+/// ([`LOCKERS`]).
+#[cfg(any(test, target_os = "linux"))]
+fn cinnamon_saver_resting(running: &[String]) -> bool {
+    let runs = |name: &str| running.iter().any(|n| n == name);
+    runs(CINNAMON) && !runs(CINNAMON_SAVER.0)
+}
+
+/// Programs that run only while they cover the screen, and that no screen
+/// saver on the bus speaks for — as the kernel keeps their names, 15 bytes at
+/// most. Cinnamon's `cs-backup-locker` is there for as long as the screen is
+/// locked, and goes on covering it if the screen saver crashes: a saver started
+/// after that knows nothing of the lock. The others lock the screen without
+/// the desktop's own saver being told: `i3lock` (and what is built on it),
+/// `xsecurelock`, and `xscreensaver-gfx`, which XScreenSaver 6 blanks the
+/// screen with, locked or not.
+#[cfg(any(test, target_os = "linux"))]
+const LOCKERS: [&str; 4] = [
+    "cs-backup-locke",
+    "i3lock",
+    "xsecurelock",
+    "xscreensaver-gf",
+];
+
+/// Whether one of [`LOCKERS`] is running for this user. `None` when the
+/// processes cannot be listed.
+#[cfg(target_os = "linux")]
+fn locker_runs() -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: no arguments, cannot fail.
+    let me = unsafe { libc::getuid() };
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let entry = entry.ok()?;
+        // No name to read: not a process, or one that has ended since.
+        let Ok(name) = std::fs::read_to_string(entry.path().join("comm")) else {
+            continue;
+        };
+        // Another user's covers another session; one whose owner cannot be
+        // read is taken for this user's.
+        if LOCKERS.contains(&name.trim_end()) && !entry.metadata().is_ok_and(|m| m.uid() != me) {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// The screen savers the desktops run, by bus name and object: KDE and the
@@ -173,12 +249,22 @@ const SCREEN_SAVERS: [(&str, &str); 6] = [
     ),
     ("org.freedesktop.ScreenSaver", "/ScreenSaver"),
     ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
-    ("org.cinnamon.ScreenSaver", "/org/cinnamon/ScreenSaver"),
+    CINNAMON_SAVER,
     ("org.mate.ScreenSaver", "/org/mate/ScreenSaver"),
     ("org.xfce.ScreenSaver", "/org/xfce/ScreenSaver"),
 ];
 
-/// How long the whole question may take, every `dbus-send` together.
+/// Cinnamon's own screen saver.
+#[cfg(any(test, target_os = "linux"))]
+const CINNAMON_SAVER: (&str, &str) = ("org.cinnamon.ScreenSaver", "/org/cinnamon/ScreenSaver");
+
+/// How long Cinnamon's screen saver may take to start and answer: a Python
+/// program, slow to come up on a busy machine.
+#[cfg(target_os = "linux")]
+const SAVER_START_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long the whole question may take, every `dbus-send` together, unless
+/// Cinnamon's screen saver has to be started ([`SAVER_START_BUDGET`]).
 #[cfg(target_os = "linux")]
 const SESSION_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -299,5 +385,26 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    /// A longer name would never match: the kernel cuts it to 15 bytes.
+    #[test]
+    fn lockers_are_named_as_the_kernel_names_them() {
+        for name in LOCKERS {
+            assert!(name.len() <= 15, "{name}");
+        }
+    }
+
+    /// Cinnamon's screen saver is started to be asked only on Cinnamon, and
+    /// only when it is not running already.
+    #[test]
+    fn only_cinnamons_resting_saver_is_started() {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert!(cinnamon_saver_resting(&names(&["org.Cinnamon", ":1.4"])));
+        assert!(!cinnamon_saver_resting(&names(&[
+            "org.Cinnamon",
+            "org.cinnamon.ScreenSaver"
+        ])));
+        assert!(!cinnamon_saver_resting(&names(&["org.i3wm", ":1.4"])));
     }
 }

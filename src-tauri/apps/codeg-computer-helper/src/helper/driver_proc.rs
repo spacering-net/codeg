@@ -98,6 +98,29 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(target_os = "macos")]
 const MAX_PROBE_OUTPUT: u64 = 4096;
 
+/// Linux: keeps the driver from adding a pointer of its own to the X server.
+///
+/// For background input on X11, where it may write `/dev/uinput`, the driver
+/// plugs in a virtual mouse, adds a second master pointer and moves the mouse
+/// to it at once. A program that is still handling the first of these asks the
+/// server for the mouse, is told of a master it has not heard of yet, and in
+/// GTK 3 (`_gdk_device_add_slave`) and Cinnamon's window manager
+/// (`_clutter_input_device_add_slave`) reads through a null pointer: the
+/// desktop goes down, and applications nobody shared with it. Being the
+/// toolkit's doing, that is not one desktop's alone, so it is ruled out on all
+/// of them.
+///
+/// The driver has no switch for it but its own exception for Plasma on X11,
+/// where the same thing crashes Qt. This variable is read for that and nothing
+/// else — unlike the desktop's names, which also choose how the driver wakes
+/// accessibility and asks about the lock screen. Input then goes the way it
+/// does wherever `/dev/uinput` is not writable, as it is not by default:
+/// through accessibility, or refused where the application takes nothing else
+/// in the background. An application the driver starts inherits the variable;
+/// the desktop's name, which it is given too, is what applications look at
+/// first.
+const NO_SECOND_POINTER: (&str, &str) = ("KDE_FULL_SESSION", "true");
+
 /// Where the helper keeps the driver's per-launch home directories; codeg
 /// copies the helper app there too (`computer::local`).
 pub use crate::driver::helper_data_dir;
@@ -187,6 +210,7 @@ fn driver_environment_with(
         if let Some(data_home) = data_home {
             env.push(("XDG_DATA_HOME".into(), data_home));
         }
+        env.push((NO_SECOND_POINTER.0.into(), NO_SECOND_POINTER.1.into()));
     }
     env
 }
@@ -833,6 +857,9 @@ mod tests {
             ] {
                 assert_eq!(get(key), Some(format!("/hostile/{key}").as_str()));
             }
+            // On every desktop, whatever the session says of itself.
+            assert_eq!(get("KDE_FULL_SESSION"), Some("true"));
+            assert!(!asked.borrow().iter().any(|k| k == "KDE_FULL_SESSION"));
             // The user's own applications are found where they are, not in
             // the driver's home.
             assert_eq!(get("XDG_DATA_HOME"), Some("/hostile/XDG_DATA_HOME"));
