@@ -176,6 +176,9 @@ export function DiffViewer({
       fontFamily: editorFontStack,
       fontLigatures: editorLigatures,
       wordWrap: editorWordWrap ? "on" : "off",
+      // Inline, Monaco forces this to "off" on the hidden original editor and
+      // never takes it back, so the left pane would not wrap once side by side.
+      wordWrapOverride2: "inherit",
       minimap: { enabled: false },
       unicodeHighlight: MONACO_UNICODE_HIGHLIGHT_OPTIONS,
       scrollBeyondLastLine: false,
