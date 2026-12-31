@@ -300,6 +300,8 @@ pub enum AnswerOrigin {
     AssistantPage,
     /// An extension (`dev:` prefixed for a linked development folder).
     Extension { instance: String },
+    /// The agent's own reviewer, in place of the user (Codex's auto-review).
+    AutoReview,
     #[serde(other)]
     Other,
 }

@@ -108,14 +108,14 @@ use codeg_history::segments::{
     SegmentStore, Stretch,
 };
 use codeg_protocol::agent::{
-    AgentEvent, AgentInstanceId, AnswerOrigin, IntentAction, IntentScope, Item, ItemBody, ItemId,
-    ItemStatus, NoticeCode, NoticeSeverity, OlderCursor, OptionIntent, RequestId, ResolvedLaunch,
-    SessionPatch, ToolApproval, TranscriptItems, TranscriptPage, TranscriptSnapshot, TurnId,
-    TRANSCRIPT_TAIL_TURNS,
+    AgentEvent, AgentInstanceId, Item, ItemBody, ItemId, ItemStatus, NoticeCode, NoticeSeverity,
+    OlderCursor, ResolvedLaunch, SessionPatch, TranscriptItems, TranscriptPage,
+    TranscriptSnapshot, TurnId, TRANSCRIPT_TAIL_TURNS,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use crate::acp::delegation_shape::is_delegation_invocation;
+use crate::acp::items::recorded_approval;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::{StaleCursor, Transcript};
 use crate::acp::types::ToolApprovalInfo;
@@ -1224,41 +1224,9 @@ fn attach_approvals(events: &mut [AgentEvent], approvals: &[ToolApprovalInfo]) {
         }
         let record = native_call_id(call).and_then(|native| by_call.get(native).copied());
         if let Some(record) = record {
-            call.approval = Some(tool_approval(record));
+            call.approval = Some(recorded_approval(record));
         }
     }
-}
-
-/// An approval record as the call's answered approval. The record keeps no
-/// request id or option id: the request id is `approval:<tool call id>`.
-fn tool_approval(record: &ToolApprovalInfo) -> ToolApproval {
-    ToolApproval {
-        request_id: RequestId::new(format!("approval:{}", record.tool_call_id)),
-        option_id: None,
-        label: Some(record.option_name.clone()).filter(|label| !label.is_empty()),
-        intent: option_intent(&record.option_kind),
-        origin: Some(answer_origin(&record.origin)),
-        at: Some(record.decided_at),
-    }
-}
-
-/// An ACP option kind (`allow_once`, `reject_always`, …) as an intent.
-fn option_intent(kind: &str) -> Option<OptionIntent> {
-    let (action, scope) = match kind {
-        "allow_once" => (IntentAction::Allow, IntentScope::Once),
-        "allow_always" => (IntentAction::Allow, IntentScope::Always),
-        "reject_once" => (IntentAction::Reject, IntentScope::Once),
-        "reject_always" => (IntentAction::Reject, IntentScope::Always),
-        _ => return None,
-    };
-    Some(OptionIntent { action, scope })
-}
-
-/// A record's origin kind as the contract's origin; one whose details the
-/// record doesn't keep (a CLI run's id, an assistant's, an extension's) is
-/// `other`.
-fn answer_origin(kind: &str) -> AnswerOrigin {
-    serde_json::from_value(serde_json::json!({ "type": kind })).unwrap_or(AnswerOrigin::Other)
 }
 
 #[cfg(feature = "tauri-runtime")]

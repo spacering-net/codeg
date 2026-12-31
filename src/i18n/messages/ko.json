@@ -4195,7 +4195,10 @@
           "rejected": "거부됨",
           "viaChatChannel": "채팅 채널에서",
           "byPolicy": "실행 권한 정책에 따름",
-          "byAssistant": "어시스턴트가 대신 답함"
+          "byAssistant": "어시스턴트가 대신 답함",
+          "byExtension": "확장이 대신 답함",
+          "autoApproved": "자동 승인됨",
+          "autoRejected": "자동 검토에서 거부됨"
         }
       },
       "messageNav": {

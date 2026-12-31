@@ -4195,7 +4195,10 @@
           "rejected": "declined",
           "viaChatChannel": "via a chat channel",
           "byPolicy": "by the run's permission policy",
-          "byAssistant": "answered by an assistant for you"
+          "byAssistant": "answered by an assistant for you",
+          "byExtension": "answered by an extension",
+          "autoApproved": "auto-approved",
+          "autoRejected": "auto-review declined"
         }
       },
       "messageNav": {

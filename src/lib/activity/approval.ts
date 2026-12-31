@@ -9,9 +9,11 @@ import type { ToolApprovalInfo } from "@/lib/types"
 export interface ToolApproval {
   decision: ApprovalDecision
   /** The chosen option's label in the agent's own words ("Always Allow",
-   *  "Yes, and don't ask again for git commands"). */
+   *  "Yes, and don't ask again for git commands"); for an automatic review,
+   *  why it decided so. */
   optionName: string | null
-  /** `user`, `chat_channel`, `cli_policy`; anything else reads as unknown. */
+  /** `user`, `chat_channel`, `cli_policy`, `extension`, `auto_review` (the
+   *  agent's own reviewer); anything else reads as unknown. */
   origin: string | null
   /** ISO timestamp. */
   decidedAt: string | null

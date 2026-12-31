@@ -8,8 +8,8 @@ use chrono::{DateTime, Duration, SecondsFormat, TimeZone};
 use codeg_history::history_events::NATIVE_CALL_ID_KEY;
 use codeg_history::segments::{last_item, Boundary, Stretch};
 use codeg_protocol::agent::{
-    MoveMethod, MoveReason, StopReason, ToolCall, ToolCanonical, TurnOrigin, UserBlock,
-    UserMessageSource,
+    AnswerOrigin, IntentAction, IntentScope, MoveMethod, MoveReason, OptionIntent, RequestId,
+    StopReason, ToolApproval, ToolCall, ToolCanonical, TurnOrigin, UserBlock, UserMessageSource,
 };
 use sea_orm::{ActiveModelTrait, ActiveValue::NotSet, IntoActiveModel, Set, TransactionTrait};
 use serde_json::{json, Value};
@@ -554,7 +554,7 @@ fn approval_records_land_on_their_calls() {
             record("toolu_1", "allow_always", "user"),
             // A native id with a `:` in it.
             record("call:7", "reject_once", "cli_policy"),
-            record("call_1", "allow_once", "user"),
+            record("call_1", "allow_once", "auto_review"),
             record("1", "reject_always", "user"),
         ],
     );
@@ -593,6 +593,7 @@ fn approval_records_land_on_their_calls() {
     // Matched on the native id alone, never on a part of the item id.
     let cline = approval(3).expect("the cline call");
     assert_eq!(cline.request_id, RequestId::from("approval:call_1"));
+    assert_eq!(cline.origin, Some(AnswerOrigin::AutoReview));
     assert_eq!(
         cline.intent,
         Some(OptionIntent {

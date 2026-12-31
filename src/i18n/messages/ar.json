@@ -4195,7 +4195,10 @@
           "rejected": "رُفض",
           "viaChatChannel": "عبر قناة دردشة",
           "byPolicy": "بحسب سياسة أذونات التشغيل",
-          "byAssistant": "أجاب عنه مساعد نيابةً عنك"
+          "byAssistant": "أجاب عنه مساعد نيابةً عنك",
+          "byExtension": "أجاب عنه امتداد",
+          "autoApproved": "سُمح تلقائيًا",
+          "autoRejected": "رفضته المراجعة التلقائية"
         }
       },
       "messageNav": {

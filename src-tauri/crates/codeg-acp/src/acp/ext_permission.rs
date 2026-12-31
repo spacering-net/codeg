@@ -38,7 +38,7 @@
 //!
 //! An extension's answer is visible as the `origin` of `PermissionResolved`
 //! (`PermissionAnswerOrigin::Extension`) and of the tool approval record, and
-//! is told in the session ([`answered_notice`]). An "ask", a downgraded allow
+//! is said on that record ([`answered_label`]). An "ask", a downgraded allow
 //! ("extension X failed, so you decide") and a refused extension answer are
 //! told as `AcpEvent::SessionNotice` when the request goes to the user
 //! ([`ask_notice`], [`refused_notice`]): the card event has no field for a
@@ -615,20 +615,31 @@ pub fn refused_notice(instance: &codeg_extension::InstanceId, why: &str) -> Sess
     )
 }
 
+/// What the approval record of a call says when an extension's answer settled
+/// it (plan §7.4 "每次自动应答都在会话里留下记录"): the option's label, whose
+/// answer it was, and why.
+pub fn answered_label(
+    option_name: &str,
+    instance: &codeg_extension::InstanceId,
+    reason: Option<&str>,
+) -> String {
+    let why = reason
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(|reason| format!(": {reason}"))
+        .unwrap_or_default();
+    format!("{option_name} · {instance}{why}")
+}
+
 /// What the session is told when an extension's answer settled a request
-/// (plan §7.4 "每次自动应答都在会话里留下记录"; the approval record keeps
-/// the origin too).
+/// about no call, which has no record to say it.
 pub fn answered_notice(
     instance: &codeg_extension::InstanceId,
-    option: Option<&PermissionOptionInfo>,
     reason: Option<&str>,
 ) -> SessionNotice {
-    let answer = option
-        .map(|option| format!("\"{}\"", option.name))
-        .unwrap_or_else(|| "an option".to_owned());
     crate::acp::ext_launch::session_notice(
         "info",
-        format!("Extension {instance} answered a permission request with {answer}"),
+        format!("Extension {instance} answered a permission request"),
         reason
             .map(str::trim)
             .filter(|reason| !reason.is_empty())
@@ -1155,13 +1166,14 @@ mod tests {
         })
         .expect("told");
         assert!(mismatch.title.contains("allow_once"));
-        let answered = answered_notice(
-            &instance("acme.guard"),
-            Some(&option("yes", "allow_once")),
-            None,
+        let guard = instance("acme.guard");
+        assert_eq!(answered_label("Yes", &guard, None), "Yes · acme.guard");
+        assert_eq!(
+            answered_label("No", &guard, Some(" not on main ")),
+            "No · acme.guard: not on main"
         );
+        let answered = answered_notice(&guard, None);
         assert_eq!(answered.severity, "info");
-        assert!(answered.title.contains("\"yes\""));
         assert_eq!(answered.description, None);
     }
 

@@ -40,10 +40,10 @@ use chrono::{DateTime, Utc};
 use codeg_history::history_events::native_call_id;
 use codeg_protocol::agent::{
     AgentEvent, AnswerOrigin, ApprovalSubject, BackgroundTaskKind, Failure, FailureClass,
-    ForkSupport, Image, Item, ItemBody, ItemId, ItemStatus, Location, NoticeSeverity, Request,
-    RequestAnswer, RequestId, RequestPayload, RewindSupport, SessionPatch, SessionView,
-    SteeringMode, StopReason, TextChannel, TodoEntry, TodoStatus, ToolCall, ToolCanonical,
-    ToolKind, TurnId, TurnOrigin,
+    ForkSupport, Image, IntentAction, Item, ItemBody, ItemId, ItemStatus, Location,
+    NoticeSeverity, Request, RequestAnswer, RequestId, RequestPayload, RewindSupport,
+    SessionPatch, SessionView, SteeringMode, StopReason, TextChannel, TodoEntry, TodoStatus,
+    ToolCall, ToolCanonical, ToolKind, TurnId, TurnOrigin,
 };
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, RwLock};
@@ -273,7 +273,11 @@ impl Teller {
             AgentEvent::ItemUpsert { item } if item.status == ItemStatus::Retracted => {
                 self.gone_events()
             }
-            AgentEvent::ItemUpsert { item } => self.item_events(&item.id),
+            AgentEvent::ItemUpsert { item } => {
+                let mut events = self.item_events(&item.id);
+                events.extend(self.review_event(item));
+                events
+            }
             // Told once it is complete.
             AgentEvent::ItemAppendText {
                 channel: TextChannel::Input,
@@ -717,6 +721,32 @@ impl Teller {
             // what no reader inside Codeg has a use for.
             _ => Vec::new(),
         }
+    }
+
+    /// `item` came with what the agent's own reviewer decided about it: no
+    /// request was asked, so nothing else tells it. Also once the turn is
+    /// over, as a sub-agent may work on; a driver sends a decision once.
+    fn review_event(&mut self, item: &Item) -> Option<AcpEvent> {
+        let ItemBody::ToolCall(call) = &item.body else {
+            return None;
+        };
+        let review = call.approval.as_ref()?;
+        if review.origin != Some(AnswerOrigin::AutoReview) {
+            return None;
+        }
+        let kind = match review.intent?.action {
+            IntentAction::Allow => "allow_once",
+            IntentAction::Reject => "reject_once",
+        };
+        Some(AcpEvent::ToolApproval {
+            approval: ToolApprovalInfo {
+                tool_call_id: call_id(&self.items, &mut self.calls, &item.id),
+                option_kind: kind.to_owned(),
+                option_name: review.label.clone().unwrap_or_default(),
+                origin: "auto_review".to_owned(),
+                decided_at: review.at.unwrap_or_else(Utc::now),
+            },
+        })
     }
 
     /// The output of the call `id` grew by `added`, or was replaced.

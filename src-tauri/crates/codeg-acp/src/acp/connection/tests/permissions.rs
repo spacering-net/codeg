@@ -170,6 +170,7 @@ async fn the_transcript_has_the_requests_that_wait() {
             "yes".to_string(),
             PermissionAnswerOrigin::User,
             None,
+            None,
         )
         .await;
         assert!(settled.is_settled());
@@ -617,6 +618,7 @@ async fn ext_permission_first_answer_wins_between_hook_and_user() {
         "no".to_string(),
         PermissionAnswerOrigin::User,
         None,
+        None,
     )
     .await;
     assert_eq!(
@@ -670,6 +672,7 @@ async fn ext_permission_first_answer_wins_between_hook_and_user() {
         "b".to_string(),
         "no".to_string(),
         PermissionAnswerOrigin::User,
+        None,
         None,
     )
     .await;
@@ -775,8 +778,10 @@ async fn ext_permission_extension_answer_records_its_origin_and_approval() {
             if approval.origin == "extension"
                 && approval.tool_call_id == "call-a"
                 && approval.option_kind == "allow_once"
+                && approval.option_name.contains("acme.guard")
     )));
-    assert!(events
+    // The record on the call says it; no notice does as well.
+    assert!(!events
         .iter()
         .any(|event| matches!(event, AcpEvent::SessionNotice { .. })));
     assert_eq!(
@@ -1012,8 +1017,8 @@ async fn ext_permission_respond_decision_finds_a_request_still_deciding() {
     let told = x1_events(&state).await.into_iter().any(|event| {
         matches!(
             event,
-            AcpEvent::SessionNotice { notice }
-                if notice.description.as_deref() == Some("not on main")
+            AcpEvent::ToolApproval { approval }
+                if approval.option_name.ends_with("acme.guard: not on main")
         )
     });
     assert!(told);
@@ -1077,6 +1082,7 @@ async fn ext_permission_policy_owner_takes_over_a_request_whose_session_moved_un
         "a".to_string(),
         "no".to_string(),
         PermissionAnswerOrigin::ChatChannel,
+        None,
         None,
     )
     .await;

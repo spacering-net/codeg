@@ -579,6 +579,31 @@ describe("approval chips", () => {
     expect(within(row).getAllByText("declined")).toHaveLength(1)
   })
 
+  it("says that the agent's own reviewer decided, and why", () => {
+    const REVIEWED = turn([
+      toolUse("c1", "Bash", { command: "pnpm build" }),
+      toolResult("c1", "built"),
+      { type: "text", text: "And now:" },
+      toolUse("c2", "Bash", { command: "rm -rf build" }),
+      toolResult("c2", "Error: tool call was not run", true),
+    ])
+    const review = (toolCallId: string, optionKind: string) => ({
+      ...record(toolCallId, optionKind),
+      option_name: "Risk: low",
+      origin: "auto_review",
+    })
+    renderUi(<Round parts={parts(REVIEWED)} />, null, {
+      c1: review("c1", "allow_once"),
+      c2: review("c2", "reject_once"),
+    })
+    const chip = within(rowOf("pnpm build")).getByText("auto-approved")
+    expect(chip.getAttribute("title")).toMatch(/^Risk: low · /)
+    // The row says "declined"; the chip, that it was not the user.
+    expect(
+      within(rowOf("rm -rf build")).getByText("auto-review declined")
+    ).toBeTruthy()
+  })
+
   it("marks an approved call inside an opened group", () => {
     const RUN = turn([
       toolUse("c1", "Bash", { command: "pnpm lint" }),

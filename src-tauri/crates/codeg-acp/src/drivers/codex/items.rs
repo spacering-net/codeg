@@ -65,8 +65,9 @@ use codeg_history::parsers::codex_agent_message_text::{
 };
 use codeg_history::parsers::codex_async_questions::AsyncReply;
 use codeg_protocol::agent::{
-    AgentEvent, BackgroundTaskKind, Failure, FileChange, FileOp, Image, Item, ItemBody, ItemId,
-    ItemStatus, NoticeSeverity, TextChannel, TodoEntry, TodoStatus, ToolCall, ToolKind, TurnId,
+    AgentEvent, AnswerOrigin, BackgroundTaskKind, Failure, FileChange, FileOp, Image,
+    IntentAction, IntentScope, Item, ItemBody, ItemId, ItemStatus, NoticeSeverity, OptionIntent,
+    RequestId, TextChannel, TodoEntry, TodoStatus, ToolApproval, ToolCall, ToolKind, TurnId,
     UserBlock, UserMessageSource, UNMODELLED_PAYLOAD_CAP,
 };
 use codeg_protocol::models::agent::AgentType;
@@ -363,6 +364,8 @@ pub struct Items {
     stopped_turns: Vec<(String, String)>,
     /// The commands of the session's own thread that run in the background.
     background: Vec<Background>,
+    /// What Codex's reviewer decided about calls that don't show yet.
+    reviews: HashMap<ItemId, ToolApproval>,
     /// Counter for the ids of Codeg's own notices.
     notices: u64,
 }
@@ -379,6 +382,7 @@ impl Items {
             turn_order: Vec::new(),
             stopped_turns: Vec::new(),
             background: Vec::new(),
+            reviews: HashMap::new(),
             notices: 0,
         }
     }
@@ -624,9 +628,64 @@ impl Items {
         tracked.body = Some(body);
         tracked.status = status;
         self.remember_after_answer(cx, &id);
-        let event = tracked.item(&id).map(|item| AgentEvent::ItemUpsert { item });
+        let review = self.reviews.remove(&id);
+        let event = tracked.item(&id).map(|item| AgentEvent::ItemUpsert {
+            item: with_review(item, review),
+        });
         self.tracked.insert(id, tracked);
         event.into_iter().collect()
+    }
+
+    /// Codex's reviewer decided about the call `native_id`, for `why`: the
+    /// call as it shows, with that on it; one that doesn't show yet will have
+    /// it from the start. Told once: an upsert without an approval leaves the
+    /// one there is, so a later one of the user's stays.
+    pub fn reviewed(
+        &mut self,
+        thread: &str,
+        turn: &str,
+        native_id: &str,
+        approved: bool,
+        why: Option<String>,
+    ) -> Option<AgentEvent> {
+        let id = ids::history_id(
+            &self.segment,
+            thread,
+            turn,
+            HistoryRef::Other { native_id },
+        );
+        let review = ToolApproval {
+            request_id: RequestId::new(format!("review:{native_id}")),
+            option_id: None,
+            label: why,
+            intent: Some(OptionIntent {
+                action: if approved {
+                    IntentAction::Allow
+                } else {
+                    IntentAction::Reject
+                },
+                scope: IntentScope::Once,
+            }),
+            origin: Some(AnswerOrigin::AutoReview),
+            at: Some(Utc::now()),
+        };
+        let shown = self
+            .tracked
+            .get(&id)
+            .and_then(|tracked| Some((tracked.item(&id)?, &tracked.output)));
+        let Some((mut item, output)) = shown else {
+            self.reviews.insert(id, review);
+            return None;
+        };
+        if let ItemBody::ToolCall(call) = &mut item.body {
+            // What it printed so far: the body was sent before that.
+            if call.output.as_ref().map_or(0, String::len) < output.len() {
+                call.output = Some(output.clone());
+            }
+        }
+        Some(AgentEvent::ItemUpsert {
+            item: with_review(item, Some(review)),
+        })
     }
 
     /// What the sub-agent of the card `card` did changed. Its launch by an
@@ -1239,6 +1298,8 @@ impl Items {
     /// cancelled; a background command is done as far as a stopped turn goes;
     /// a sub-agent at work goes on; everything else takes the turn's status.
     pub fn settle_turn(&mut self, thread: &str, turn: &str, status: ItemStatus) -> Vec<AgentEvent> {
+        self.reviews
+            .retain(|id, _| turn_in_id(thread, id) != Some(turn));
         // Answering a question can interrupt a streamed message without
         // item/completed or willRetry. Only the replacement is in history.
         let mut events = if status == ItemStatus::Completed {
@@ -1513,6 +1574,14 @@ fn is_blank(body: &ItemBody) -> bool {
 fn asks(item: &ThreadItem) -> bool {
     matches!(item, ThreadItem::AgentMessage(message)
         if message.questions.as_ref().is_some_and(|questions| !questions.is_empty()))
+}
+
+/// `item` with what the reviewer decided about it, when it is a call.
+fn with_review(mut item: Item, review: Option<ToolApproval>) -> Item {
+    if let (Some(review), ItemBody::ToolCall(call)) = (review, &mut item.body) {
+        call.approval = Some(review);
+    }
+    item
 }
 
 /// Ids sorted, so events come in a stable order.

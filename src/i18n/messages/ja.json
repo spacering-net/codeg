@@ -4195,7 +4195,10 @@
           "rejected": "拒否",
           "viaChatChannel": "チャットチャネル経由",
           "byPolicy": "実行の権限ポリシーによる",
-          "byAssistant": "アシスタントが代わりに回答"
+          "byAssistant": "アシスタントが代わりに回答",
+          "byExtension": "拡張機能が代わりに回答",
+          "autoApproved": "自動承認済み",
+          "autoRejected": "自動レビューで不承認"
         }
       },
       "messageNav": {

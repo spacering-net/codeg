@@ -1666,9 +1666,9 @@ impl Inner {
             N::Warning(warning) if root => {
                 self.notice(thread, NoticeSeverity::Warning, warning.message, None)
             }
-            N::Unknown { method, params } if root && method == commands::REVIEW_COMPLETED => {
-                if let Some((severity, text, detail)) = commands::review_notice(&params) {
-                    self.notice(thread, severity, text, detail);
+            N::Unknown { method, params } if method == commands::REVIEW_COMPLETED => {
+                if let Some(review) = commands::review(&params) {
+                    self.reviewed(thread, root, review);
                 }
             }
             // Nothing to show: a sub-agent's, or one that changes nothing here.
@@ -1744,6 +1744,30 @@ impl Inner {
             }
             inner.flush();
         });
+    }
+
+    /// Codex's reviewer decided about an action in the user's place: the call
+    /// it was about carries that, as it does the user's own answer. Only a
+    /// refusal no call can carry (network access, more permissions, input to a
+    /// running command) is told in words: nothing else would say why the agent
+    /// was held back.
+    fn reviewed(&self, thread: &str, root: bool, review: commands::Review) {
+        if let Some((native, call)) = &review.call {
+            let mut state = self.state();
+            if state.closed {
+                return;
+            }
+            let event = state
+                .items
+                .reviewed(thread, native, call, review.approved, review.why);
+            state.emit_all(event.into_iter().collect());
+        } else if root && !review.approved {
+            let text = match review.action {
+                Some(action) => format!("Codex's auto-review declined: {action}"),
+                None => "Codex's auto-review declined an action".to_owned(),
+            };
+            self.notice(thread, NoticeSeverity::Warning, text, review.why);
+        }
     }
 
     fn notice(&self, thread: &str, severity: NoticeSeverity, text: String, detail: Option<String>) {

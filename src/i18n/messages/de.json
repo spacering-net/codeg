@@ -4195,7 +4195,10 @@
           "rejected": "abgelehnt",
           "viaChatChannel": "über einen Chat-Kanal",
           "byPolicy": "durch die Berechtigungsrichtlinie des Laufs",
-          "byAssistant": "von einem Assistenten für dich beantwortet"
+          "byAssistant": "von einem Assistenten für dich beantwortet",
+          "byExtension": "von einer Erweiterung beantwortet",
+          "autoApproved": "automatisch erlaubt",
+          "autoRejected": "von der automatischen Prüfung abgelehnt"
         }
       },
       "messageNav": {

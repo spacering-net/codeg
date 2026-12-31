@@ -422,7 +422,8 @@ pub struct ToolApproval {
     /// The chosen option's native id; absent while open or when withdrawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option_id: Option<String>,
-    /// The chosen option's label, in the agent's words.
+    /// The chosen option's label, in the agent's words; for a review
+    /// ([`AnswerOrigin::AutoReview`]), why it decided so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

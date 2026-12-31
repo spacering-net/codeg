@@ -4195,7 +4195,10 @@
           "rejected": "已拒絕",
           "viaChatChannel": "來自聊天頻道",
           "byPolicy": "由執行的權限原則決定",
-          "byAssistant": "由助理代答"
+          "byAssistant": "由助理代答",
+          "byExtension": "由擴充代答",
+          "autoApproved": "已自動核准",
+          "autoRejected": "自動審查未核准"
         }
       },
       "messageNav": {

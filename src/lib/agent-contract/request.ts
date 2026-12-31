@@ -166,6 +166,8 @@ export type AnswerOrigin =
   | { type: "assistant"; bot_id: number }
   | { type: "assistant_page" }
   | { type: "extension"; instance: string }
+  /** The agent's own reviewer, in place of the user (Codex's auto-review). */
+  | { type: "auto_review" }
   | { type: "other" }
 
 export const ANSWER_ORIGIN_TYPES = [
@@ -175,6 +177,7 @@ export const ANSWER_ORIGIN_TYPES = [
   "assistant",
   "assistant_page",
   "extension",
+  "auto_review",
   "other",
 ] as const satisfies readonly AnswerOrigin["type"][]
 
