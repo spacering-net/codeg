@@ -62,6 +62,8 @@ use crate::web::event_bridge::EventEmitter;
 
 use super::{announce, credential_fingerprint};
 
+mod vendors;
+
 /// Where Cursor's and Antigravity's CLIs keep their login on a Mac, as
 /// [`Uses::Ask`] names it.
 const KEYCHAIN: &str = "keychain";
@@ -956,23 +958,10 @@ pub(crate) async fn look(kind: AgentType, env: &EffectiveEnv) -> Look {
         .unwrap_or_else(|_| Look::unknown())
 }
 
-/// Whether [`look_at`] knows where `kind` keeps its login, or whom to ask.
+/// Whether [`look_at`] knows where `kind` keeps its login, or whom to ask: all
+/// but the agents a user adds.
 pub(super) fn tells_sign_in(kind: AgentType) -> bool {
-    matches!(
-        kind,
-        AgentType::ClaudeCode
-            | AgentType::Codex
-            | AgentType::Gemini
-            | AgentType::Antigravity
-            | AgentType::DeepSeek
-            | AgentType::KimiCode
-            | AgentType::Grok
-            | AgentType::Cursor
-            | AgentType::Copilot
-            | AgentType::Qoder
-            | AgentType::CodeBuddy
-            | AgentType::Pi
-    )
+    catalog::record(kind).is_some()
 }
 
 /// `keychain`: Claude Code and Antigravity keep their login in the system's
@@ -990,6 +979,15 @@ fn look_at(kind: AgentType, env: &EffectiveEnv, keychain: bool) -> Look {
         AgentType::Copilot => copilot(env),
         AgentType::Qoder => qoder(env),
         AgentType::CodeBuddy => code_buddy(env),
+        AgentType::Cline => vendors::cline(env),
+        AgentType::CommandCode => vendors::command_code(env),
+        AgentType::Hermes => vendors::hermes(env),
+        AgentType::Kiro => vendors::kiro(env),
+        AgentType::MiniMaxCode => vendors::minimax_code(env),
+        AgentType::OpenClaw => vendors::open_claw(env),
+        AgentType::OpenCode => vendors::open_code(env),
+        AgentType::Trae => vendors::trae(env),
+        AgentType::ZCode => vendors::zcode(env),
         AgentType::Pi => match pi::PiLocation::from_env(env) {
             Ok(place) => Uses::Ask {
                 place: place.agent_dir.display().to_string(),
@@ -998,7 +996,6 @@ fn look_at(kind: AgentType, env: &EffectiveEnv, keychain: bool) -> Look {
             .into(),
             Err(_) => Look::unknown(),
         },
-        // OpenCode runs without a login too, on its free models.
         _ => vendors_key(kind, env),
     }
 }
@@ -1108,10 +1105,6 @@ impl LoginFile {
 /// The files `kind`'s sign-in and the keys it was given are in, with `env`;
 /// none for a kind whose record lists none.
 pub(crate) fn sign_in_files(kind: AgentType, env: &BTreeMap<String, String>) -> Vec<PathBuf> {
-    // One for all of its folders, and in none of them.
-    if kind == AgentType::CodeBuddy {
-        return code_buddy_file(env).into_iter().collect();
-    }
     let Some((record, home)) = catalog::record(kind).zip(agent_home_dir(kind, env)) else {
         return Vec::new();
     };
@@ -1177,9 +1170,7 @@ pub(crate) async fn room_for_login(
         OwnSettings::Key { .. } if record.login_beside_settings => Ok(Room::Beside),
         OwnSettings::Key { .. } => Err(FolderTaken::OtherProvider),
         // Its files, which are known, are empty; what else it goes by isn't.
-        _ if !tells_sign_in(kind) && !sign_in_files(kind, env.overrides()).is_empty() => {
-            Ok(Room::Own)
-        }
+        _ if vendors::has_room(kind, env) => Ok(Room::Own),
         _ => Err(FolderTaken::Something),
     }
 }
@@ -1226,13 +1217,20 @@ pub(crate) async fn room_known(
     room_for_login(kind, &read, env.as_ref()).await
 }
 
-/// A fingerprint of what is in [`sign_in_files`]; `None` without any listed.
+/// A fingerprint of what is in [`sign_in_files`] and [`vendors::place`]; `None`
+/// where neither lists any.
 fn login_fingerprint(kind: AgentType, env: &EffectiveEnv) -> Option<String> {
-    let files = sign_in_files(kind, env.overrides());
-    if files.is_empty() {
+    let place = vendors::place(kind, env);
+    let mut files = sign_in_files(kind, env.overrides());
+    if files.is_empty() && !place.is_known() {
         return None;
     }
+    files.extend(place.files);
     let mut held = Vec::new();
+    for row in vendors::rows(kind, env) {
+        held.extend_from_slice(row.as_bytes());
+        held.push(0);
+    }
     for file in &files {
         match std::fs::read(file) {
             Ok(bytes) => {
@@ -2522,7 +2520,9 @@ impl LoginCheck for LoginFiles {
 
     async fn stamp(&self, launch: &ResolvedLaunch) -> Option<String> {
         let kind = launch.instance.kind();
-        let files = sign_in_files(kind, &launch_env_map(launch));
+        let env = EffectiveEnv::new(launch_env_map(launch));
+        let mut files = sign_in_files(kind, env.overrides());
+        files.extend(vendors::place(kind, &env).watched());
         let mut stamp = String::new();
         if place_in_keychain(launch).await.is_some() {
             stamp = (Utc::now().timestamp() / KEYCHAIN_EVERY_SECS).to_string();
@@ -2639,8 +2639,10 @@ fn code_buddy(env: &EffectiveEnv) -> Look {
         .into();
     };
     let base_url = vendors_key_address(kind, |name| Some(setting(name)?.0));
+    // One in the settings comes first whichever source is picked.
+    let is_settings = matches!(found_in, FoundIn::File { .. });
     Look {
-        login_beside: login.beside(),
+        login_beside: login.beside().filter(|_| !is_settings),
         uses: Uses::Endpoint(Endpoint {
             provider: None,
             protocol: None,
@@ -3634,11 +3636,6 @@ pub(super) mod tests {
         home.put(".auth/user", "b3BhcXVl");
         let qoders = room(AgentType::Qoder, "QODER_CONFIG_DIR", &home).await;
         assert_eq!(qoders, taken(None));
-
-        // Nobody knows its files, nor whether they hold a login.
-        let home = Home::with(&[]);
-        let kiros = room(AgentType::Kiro, "KIRO_HOME", &home).await;
-        assert_eq!(kiros, Err(FolderTaken::Something));
     }
 
     /// Every kind by the same rule: a login, nothing, or what can't be told;
@@ -3703,21 +3700,6 @@ pub(super) mod tests {
             home.put(file, "{");
             assert_eq!(now().await.state, AuthState::Unknown, "{kind}");
         }
-        // Nobody knows its files.
-        let home = Home::with(&[]);
-        let kiro = probe(AgentType::Kiro, "KIRO_HOME", home.text()).await;
-        assert_eq!(kiro, AuthReport::default());
-    }
-
-    #[test]
-    fn an_agent_whose_files_say_nothing_is_unknown_without_its_vendors_key() {
-        let home = Home::with(&[]);
-        let look = |shell: &[(&str, &str)]| {
-            look_at(AgentType::Kiro, &home.env("KIRO_HOME", shell), false)
-        };
-        assert_eq!(look(&[]).uses, Uses::Unknown);
-        let keyed = look(&[("KIRO_API_KEY", "key")]);
-        assert_eq!(endpoint_of(&keyed).key.as_deref(), Some("key"));
     }
 
     /// Its login is in no folder of its own, so its settings are given a folder
@@ -3739,7 +3721,7 @@ pub(super) mod tests {
         let env = home.env_with(&vars, &[]);
         let file = code_buddy_file(env.overrides()).unwrap();
         assert!(file.starts_with(&root), "{}", file.display());
-        let listed = sign_in_files(AgentType::CodeBuddy, env.overrides());
+        let listed = vendors::place(AgentType::CodeBuddy, &env).watched();
         assert_eq!(listed.as_slice(), std::slice::from_ref(&file));
         let put = |text: &str| {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -3754,6 +3736,7 @@ pub(super) mod tests {
 
         settings.put("settings.json", r#"{"env": {"CODEBUDDY_API_KEY": "stored"}}"#);
         assert_eq!(endpoint_of(&look(&[])).key.as_deref(), Some("stored"));
+        assert_eq!(look(&[]).login_beside, None);
         settings.put("settings.json", r#"{"apiKeyHelper": "/bin/token"}"#);
         assert_eq!(endpoint_of(&look(&[])).key, None);
         let token = look(&[("CODEBUDDY_AUTH_TOKEN", "tok")]);

@@ -212,6 +212,24 @@ fn stored_keys(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Every credential in the database that is switched on, as it is stored, or
+/// those the environment hands OpenCode in their place.
+pub fn credential_rows(location: &OpenCodeLocation) -> Vec<String> {
+    if let Some(document) = location.inline() {
+        let is_empty = document.as_object().is_none_or(|entries| entries.is_empty());
+        return if is_empty { Vec::new() } else { vec![document.to_string()] };
+    }
+    let conn = location.database.as_deref().and_then(open);
+    let read = |conn: Connection| -> rusqlite::Result<Vec<String>> {
+        let query = "SELECT integration_id || ' ' || value FROM credential \
+                     WHERE active IS NOT 0 ORDER BY id";
+        let mut stored = conn.prepare(query)?;
+        let rows = stored.query_map([], |row| row.get(0))?;
+        rows.collect()
+    };
+    conn.and_then(|conn| read(conn).ok()).unwrap_or_default()
+}
+
 /// Whether OpenCode has a credential of its own for the provider `id`: it
 /// takes that one before the key in its config.
 pub fn has_credential(location: &OpenCodeLocation, id: &str) -> bool {
