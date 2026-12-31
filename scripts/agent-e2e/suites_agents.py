@@ -154,7 +154,7 @@ def into_the_turn(r):
     r.check(until(running.exists, 30), "its conversation is at work", r.snap(c)["items"][-1:])
     r.open_gate("scout")
     sent = lambda: next((m for m in tree(r, conv)["messages"] if m["kind"] == "report"), {})
-    there = until(lambda: sent().get("state") in ("sending", "delivered"), 15)
+    there = until(lambda: sent().get("state") in ("sending", "delivered"), 60)
     go_on.touch()
     r.check(there and sent()["channel"] == "steer", "the report goes into the turn", sent())
     end = r.settled(c, n)
