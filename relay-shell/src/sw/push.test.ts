@@ -206,6 +206,7 @@ describe("buildNotification", () => {
       [["fr-CA"], "Un agent a terminé de répondre"],
       [["pt-BR"], "Um agente terminou de responder"],
       [["ar-EG"], "أنهى أحد الوكلاء الاستجابة"],
+      [["ru-RU"], "Агент завершил ответ"],
       [["nl-NL", "de"], "Ein Agent hat die Antwort abgeschlossen"],
       [["nl-NL"], "An agent has finished responding"],
       [[], "An agent has finished responding"],

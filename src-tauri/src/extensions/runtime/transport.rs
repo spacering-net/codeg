@@ -1165,6 +1165,7 @@ mod tests {
             (r#"{"mode":"manual","language":"zh_tw"}"#, "zh-TW"),
             (r#"{"mode":"manual","language":"pt"}"#, "pt"),
             (r#"{"mode":"manual","language":"ar"}"#, "ar"),
+            (r#"{"mode":"manual","language":"ru"}"#, "ru"),
             (r#"{"mode":"system","language":"ja"}"#, "en"),
             ("not json", "en"),
         ];

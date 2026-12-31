@@ -21,6 +21,7 @@ const withNextIntl = createNextIntlPlugin({
         "fr",
         "pt",
         "ar",
+        "ru",
       ],
       precompile: true,
     },

@@ -21,7 +21,8 @@
     "german": "독일어",
     "french": "프랑스어",
     "portuguese": "포르투갈어",
-    "arabic": "아랍어"
+    "arabic": "아랍어",
+    "russian": "러시아어"
   },
   "GitCredentialDialog": {
     "title": "인증 필요",
@@ -5146,7 +5147,8 @@
       "de": "독일어",
       "fr": "프랑스어",
       "pt": "포르투갈어",
-      "ar": "아랍어"
+      "ar": "아랍어",
+      "ru": "러시아어"
     },
     "moreActions": "{name} 추가 작업"
   },

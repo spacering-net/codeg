@@ -10,6 +10,7 @@ import fr from "@/i18n/messages/fr.json"
 import ja from "@/i18n/messages/ja.json"
 import ko from "@/i18n/messages/ko.json"
 import pt from "@/i18n/messages/pt.json"
+import ru from "@/i18n/messages/ru.json"
 import zhCN from "@/i18n/messages/zh-CN.json"
 import zhTW from "@/i18n/messages/zh-TW.json"
 import type { HarnessReason } from "@/lib/harness/mcp-install-types"
@@ -30,6 +31,7 @@ const LOCALES = [
   ["ja", ja],
   ["ko", ko],
   ["pt", pt],
+  ["ru", ru],
   ["zh-CN", zhCN],
   ["zh-TW", zhTW],
 ] as const

@@ -19,8 +19,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The locales Codeg's own interface ships, in the spelling manifests use
 /// (the BCP 47 form next-intl uses: `zh-CN`, not the settings value `zh_cn`).
-pub const APP_LOCALES: [&str; 10] = [
-    "en", "zh-CN", "zh-TW", "ja", "ko", "es", "de", "fr", "pt", "ar",
+pub const APP_LOCALES: [&str; 11] = [
+    "en", "zh-CN", "zh-TW", "ja", "ko", "es", "de", "fr", "pt", "ar", "ru",
 ];
 
 /// The locale tried when the current one has no entry.

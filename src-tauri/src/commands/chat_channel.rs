@@ -262,7 +262,7 @@ pub async fn set_chat_message_language_core(
 ) -> Result<(), AppCommandError> {
     // Validate language code
     let valid = [
-        "en", "zh-cn", "zh-tw", "ja", "ko", "es", "de", "fr", "pt", "ar",
+        "en", "zh-cn", "zh-tw", "ja", "ko", "es", "de", "fr", "pt", "ar", "ru",
     ];
     let lang_lower = language.to_lowercase();
     if !valid.contains(&lang_lower.as_str()) {

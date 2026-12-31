@@ -163,7 +163,7 @@ pub fn format_daily_report(report: &DailyReportData, lang: Lang) -> RichMessage 
 mod agent_error_tests {
     use super::*;
 
-    const LANGS: [Lang; 10] = [
+    const LANGS: [Lang; 11] = [
         Lang::En,
         Lang::ZhCn,
         Lang::ZhTw,
@@ -174,6 +174,7 @@ mod agent_error_tests {
         Lang::Fr,
         Lang::Pt,
         Lang::Ar,
+        Lang::Ru,
     ];
 
     fn body(code: Option<&str>, lang: Lang) -> String {

@@ -13,7 +13,7 @@
 # Icons are lucide-react icon names referenced by the frontend.
 # display_name and description fall back to "en" when a locale is missing.
 # Supported locales match the frontend i18n set:
-#   en, zh-CN, zh-TW, ja, ko, es, de, fr, pt, ar
+#   en, zh-CN, zh-TW, ja, ko, es, de, fr, pt, ar, ru
 
 [[skill]]
 id = "scientific-brainstorming"
@@ -33,6 +33,7 @@ de = "Wissenschaftliches Brainstorming"
 fr = "Brainstorming scientifique"
 pt = "Brainstorming científico"
 ar = "العصف الذهني العلمي"
+ru = "Научный мозговой штурм"
 
 [skill.description]
 en = "Open-ended research ideation — explore interdisciplinary links, challenge assumptions, and surface research gaps."
@@ -45,6 +46,7 @@ de = "Offene Forschungsideen — interdisziplinäre Verbindungen erkunden, Annah
 fr = "Idéation de recherche ouverte : explorer les liens interdisciplinaires, questionner les hypothèses, repérer les lacunes."
 pt = "Ideação aberta de pesquisa: explore conexões interdisciplinares, questione premissas e revele lacunas."
 ar = "توليد أفكار بحثية مفتوحة: استكشاف الروابط متعددة التخصصات وتحدّي الافتراضات وكشف الفجوات البحثية."
+ru = "Свободный поиск идей для исследований: междисциплинарные связи, проверка допущений и выявление пробелов."
 
 
 [[skill]]
@@ -65,6 +67,7 @@ de = "Hypothesengenerierung"
 fr = "Génération d'hypothèses"
 pt = "Geração de hipóteses"
 ar = "توليد الفرضيات"
+ru = "Формулирование гипотез"
 
 [skill.description]
 en = "Turn observations into testable hypotheses with predictions, mechanisms, and experiments to test them."
@@ -77,6 +80,7 @@ de = "Beobachtungen in prüfbare Hypothesen mit Vorhersagen, Mechanismen und Exp
 fr = "Transformer des observations en hypothèses testables avec prédictions, mécanismes et expériences de test."
 pt = "Transforme observações em hipóteses testáveis com previsões, mecanismos e experimentos para testá-las."
 ar = "تحويل الملاحظات إلى فرضيات قابلة للاختبار مع تنبؤات وآليات وتجارب لاختبارها."
+ru = "Превращает наблюдения в проверяемые гипотезы с прогнозами, механизмами и экспериментами для проверки."
 
 
 [[skill]]
@@ -97,6 +101,7 @@ de = "Versuchsplanung"
 fr = "Plan d'expérience"
 pt = "Delineamento experimental"
 ar = "تصميم التجارب"
+ru = "Планирование эксперимента"
 
 [skill.description]
 en = "Design rigorous studies before collecting data — randomization, blocking, controls, and factorial/DOE layouts."
@@ -109,6 +114,7 @@ de = "Rigorose Studien vor der Datenerhebung planen — Randomisierung, Blockbil
 fr = "Concevoir des études rigoureuses avant la collecte : randomisation, blocs, contrôles et plans factoriels/DOE."
 pt = "Planeje estudos rigorosos antes de coletar dados: aleatorização, blocagem, controles e delineamentos fatoriais/DOE."
 ar = "تصميم دراسات دقيقة قبل جمع البيانات: العشوائية والتجميع والضوابط وتصاميم العوامل/DOE."
+ru = "Проектирование строгих исследований до сбора данных: рандомизация, блоки, контроли, факторные и DOE-планы."
 
 
 [[skill]]
@@ -129,6 +135,7 @@ de = "Teststärke"
 fr = "Puissance statistique"
 pt = "Poder estatístico"
 ar = "القوة الإحصائية"
+ru = "Статистическая мощность"
 
 [skill.description]
 en = "Sample-size and power analysis — how many subjects you need, minimum detectable effects, and power curves."
@@ -141,6 +148,7 @@ de = "Stichprobengröße und Teststärke — benötigte Fallzahl, minimal nachwe
 fr = "Analyse de la taille d'échantillon et de la puissance : effectifs nécessaires, effets minimaux détectables, courbes de puissance."
 pt = "Análise de tamanho amostral e poder: quantos sujeitos são necessários, efeitos mínimos detectáveis e curvas de poder."
 ar = "تحليل حجم العينة والقوة الإحصائية: عدد المشاركين اللازم، وأصغر تأثير قابل للكشف، ومنحنيات القوة."
+ru = "Анализ размера выборки и мощности: сколько нужно участников, минимальный обнаружимый эффект и кривые мощности."
 
 
 [[skill]]
@@ -161,6 +169,7 @@ de = "Statistische Analyse"
 fr = "Analyse statistique"
 pt = "Análise estatística"
 ar = "التحليل الإحصائي"
+ru = "Статистический анализ"
 
 [skill.description]
 en = "Guided statistical analysis — test selection, assumption checks, effect sizes, and APA-style reporting."
@@ -173,6 +182,7 @@ de = "Geführte statistische Analyse — Testauswahl, Annahmenprüfung, Effektst
 fr = "Analyse statistique guidée : choix du test, vérification des hypothèses, tailles d'effet et rapport au format APA."
 pt = "Análise estatística guiada: seleção de testes, verificação de pressupostos, tamanhos de efeito e relato no estilo APA."
 ar = "تحليل إحصائي موجَّه: اختيار الاختبار، والتحقق من الافتراضات، وأحجام الأثر، والتقارير بأسلوب APA."
+ru = "Статистический анализ с пошаговой помощью: выбор критерия, проверка допущений, размеры эффекта и отчет в стиле APA."
 
 
 [[skill]]
@@ -193,6 +203,7 @@ de = "Explorative Datenanalyse"
 fr = "Analyse exploratoire des données"
 pt = "Análise exploratória de dados"
 ar = "تحليل البيانات الاستكشافي"
+ru = "Разведочный анализ данных"
 
 [skill.description]
 en = "Bounded, local profiling of supported scientific data files — structure, missingness and outlier audits, and an EDA report."
@@ -205,6 +216,7 @@ de = "Begrenzte, lokale Exploration unterstützter wissenschaftlicher Datendatei
 fr = "Exploration locale et bornée des fichiers de données scientifiques pris en charge : structure, audit des valeurs manquantes et aberrantes, et rapport EDA."
 pt = "Exploração local e delimitada de arquivos de dados científicos suportados: estrutura, auditoria de valores ausentes e outliers, e relatório de EDA."
 ar = "استكشاف محلي ومحدود لملفات البيانات العلمية المدعومة: البنية، وتدقيق القيم المفقودة والشاذة، وتقرير تحليل استكشافي."
+ru = "Ограниченное по объему локальное профилирование поддерживаемых файлов научных данных: структура, пропуски, выбросы и EDA-отчет."
 
 
 [[skill]]
@@ -225,6 +237,7 @@ de = "Wissenschaftliche Visualisierung"
 fr = "Visualisation scientifique"
 pt = "Visualização científica"
 ar = "التصور العلمي"
+ru = "Научная визуализация"
 
 [skill.description]
 en = "Truthful, accessible publication figures — multi-panel layouts, uncertainty displays, color/contrast audits, and journal export planning."
@@ -237,6 +250,7 @@ de = "Wahrheitsgetreue, barrierearme Publikationsabbildungen — Mehrfeld-Layout
 fr = "Figures de publication fidèles et accessibles : dispositions multipanneaux, représentation de l'incertitude, audit couleur et contraste, et planification de l'export pour les revues."
 pt = "Figuras de publicação fiéis e acessíveis: layouts multipainel, exibição da incerteza, auditoria de cor e contraste, e planejamento de exportação para periódicos."
 ar = "أشكال نشر صادقة وسهلة الوصول: تخطيطات متعددة اللوحات، وعرض عدم اليقين، وتدقيق الألوان والتباين، وتخطيط التصدير للمجلات."
+ru = "Достоверные и доступные рисунки для публикаций: многопанельные макеты, отображение неопределенности, проверка цвета и контраста, план экспорта для журнала."
 
 
 [[skill]]
@@ -256,6 +270,7 @@ de = "Kritisches Denken"
 fr = "Pensée critique"
 pt = "Pensamento crítico"
 ar = "التفكير النقدي"
+ru = "Критическое мышление"
 
 [skill.description]
 en = "Appraise scientific claims and evidence quality — spot biases and confounders, apply GRADE and risk-of-bias frameworks."
@@ -268,6 +283,7 @@ de = "Wissenschaftliche Aussagen und Evidenzqualität beurteilen — Verzerrunge
 fr = "Évaluer les affirmations scientifiques et la qualité des preuves : repérer biais et facteurs de confusion, appliquer GRADE."
 pt = "Avalie alegações científicas e a qualidade da evidência: identifique vieses e confundidores e aplique GRADE."
 ar = "تقييم الادعاءات العلمية وجودة الأدلة: رصد التحيّزات والعوامل المربكة وتطبيق أطر GRADE ومخاطر التحيّز."
+ru = "Оценка научных утверждений и качества доказательств: выявление смещений и вмешивающихся факторов, применение GRADE и шкал риска смещения."
 
 
 [[skill]]
@@ -288,6 +304,7 @@ de = "Publikationssuche"
 fr = "Recherche d'articles"
 pt = "Busca de artigos"
 ar = "البحث عن الأوراق البحثية"
+ru = "Поиск публикаций"
 
 [skill.description]
 en = "Search 18 scholarly APIs (PubMed, arXiv, OpenAlex, Crossref…) for papers, citations, and open-access full text."
@@ -300,6 +317,7 @@ de = "18 wissenschaftliche APIs (PubMed, arXiv, OpenAlex, Crossref…) nach Arti
 fr = "Rechercher dans 18 API savantes (PubMed, arXiv, OpenAlex, Crossref…) articles, citations et texte intégral en libre accès."
 pt = "Pesquise em 18 APIs acadêmicas (PubMed, arXiv, OpenAlex, Crossref…) artigos, citações e texto completo de acesso aberto."
 ar = "البحث في 18 واجهة برمجية أكاديمية (PubMed وarXiv وOpenAlex وCrossref…) عن الأوراق والاستشهادات والنص الكامل المفتوح."
+ru = "Поиск статей, цитирований и полных текстов открытого доступа через 18 научных API (PubMed, arXiv, OpenAlex, Crossref…)."
 
 
 [[skill]]
@@ -320,6 +338,7 @@ de = "Peer-Review"
 fr = "Évaluation par les pairs"
 pt = "Revisão por pares"
 ar = "مراجعة الأقران"
+ru = "Рецензирование"
 
 [skill.description]
 en = "Structured, checklist-based manuscript and grant review with CONSORT/STROBE compliance and constructive feedback."
@@ -332,6 +351,7 @@ de = "Strukturierte, checklistenbasierte Manuskript- und Antragsbegutachtung mit
 fr = "Évaluation structurée de manuscrits et de projets par listes de contrôle, conforme CONSORT/STROBE, avec retours constructifs."
 pt = "Revisão estruturada de manuscritos e projetos baseada em checklists, com conformidade CONSORT/STROBE e feedback construtivo."
 ar = "مراجعة منظَّمة للمخطوطات والمنح قائمة على قوائم التحقق مع الامتثال لـ CONSORT/STROBE وملاحظات بنّاءة."
+ru = "Структурированное рецензирование рукописей и грантов по чек-листу с проверкой на соответствие CONSORT/STROBE и конструктивными замечаниями."
 
 
 [[skill]]
@@ -352,6 +372,7 @@ de = "Zitationsverwaltung"
 fr = "Gestion des citations"
 pt = "Gestão de citações"
 ar = "إدارة الاستشهادات"
+ru = "Управление цитированием"
 
 [skill.description]
 en = "Find papers, verify metadata, and generate accurate BibTeX — DOI-to-BibTeX and reference validation."
@@ -364,6 +385,7 @@ de = "Artikel finden, Metadaten prüfen und korrektes BibTeX erzeugen — DOI-zu
 fr = "Trouver des articles, vérifier les métadonnées et générer un BibTeX exact : conversion DOI-vers-BibTeX et validation des références."
 pt = "Encontre artigos, verifique metadados e gere BibTeX preciso: conversão DOI-para-BibTeX e validação de referências."
 ar = "العثور على الأوراق والتحقق من البيانات الوصفية وتوليد BibTeX دقيق: تحويل DOI إلى BibTeX والتحقق من المراجع."
+ru = "Поиск статей, проверка метаданных и создание точного BibTeX: преобразование DOI в BibTeX и проверка ссылок."
 
 
 [[skill]]
@@ -384,6 +406,7 @@ de = "Wissenschaftliche Bewertung"
 fr = "Évaluation académique"
 pt = "Avaliação acadêmica"
 ar = "التقييم الأكاديمي"
+ru = "Оценка научных работ"
 
 [skill.description]
 en = "Qualitative-first, evidence-traceable developmental review of scholarly work — never for ranking people or high-stakes decisions."
@@ -396,6 +419,7 @@ de = "Qualitativ ausgerichtete, belegbare Entwicklungsbegutachtung wissenschaftl
 fr = "Évaluation formative des travaux savants, qualitative d'abord et traçable aux preuves — jamais pour classer des personnes ni pour des décisions à fort enjeu."
 pt = "Revisão formativa de trabalhos acadêmicos, qualitativa e com evidências rastreáveis — nunca para ranquear pessoas nem para decisões de alto impacto."
 ar = "مراجعة تطويرية للأعمال البحثية نوعية أولًا وقابلة لتتبع الأدلة، ولا تُستخدم أبدًا لترتيب الأشخاص أو للقرارات المصيرية."
+ru = "Преимущественно качественный развивающий разбор научной работы с опорой на проверяемые данные; не для ранжирования людей и не для решений с высокими ставками."
 
 
 [[skill]]
@@ -417,6 +441,7 @@ de = "Wissenschaftliche Schemata"
 fr = "Schémas scientifiques"
 pt = "Esquemas científicos"
 ar = "الرسوم التخطيطية العلمية"
+ru = "Научные схемы"
 
 [skill.description]
 en = "Generate publication-quality diagrams with AI (needs an OpenRouter key) — pathways, architectures, and flowcharts."
@@ -429,3 +454,4 @@ de = "Publikationsreife Diagramme mit KI erzeugen (OpenRouter-Schlüssel nötig)
 fr = "Générer des schémas de qualité publication avec l'IA (clé OpenRouter requise) : voies, architectures et organigrammes."
 pt = "Gere diagramas com qualidade de publicação usando IA (requer chave OpenRouter): vias, arquiteturas e fluxogramas."
 ar = "توليد رسوم تخطيطية بجودة النشر بالذكاء الاصطناعي (يتطلب مفتاح OpenRouter): المسارات والبنى ومخططات التدفق."
+ru = "Создание диаграмм публикационного качества с помощью ИИ (нужен ключ OpenRouter): пути, архитектуры и блок-схемы."

@@ -30,6 +30,7 @@ const SECRET_WORDS: &[&str] = &[
     "passwort",
     "senha",
     "كلمة المرور",
+    "пароль",
 ];
 
 /// A tree with every secret's value taken out, and what is known of each

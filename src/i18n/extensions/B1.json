@@ -108,5 +108,16 @@
     "searchFailed": "فشل البحث",
     "attachFailed": "تعذّر على {extension} إرفاق العنصر",
     "moreActions": "إجراءات الامتدادات"
+  },
+  "ru": {
+    "slashFailed": "{extension}: не удалось выполнить /{name}",
+    "commandFailed": "{extension}: не удалось выполнить команду",
+    "panelUnavailable": "Панель расширения {extension} недоступна",
+    "searchPlaceholder": "Поиск",
+    "searching": "Поиск…",
+    "searchEmpty": "Ничего не найдено",
+    "searchFailed": "Поиск не удался",
+    "attachFailed": "{extension}: не удалось прикрепить элемент",
+    "moreActions": "Действия расширений"
   }
 }

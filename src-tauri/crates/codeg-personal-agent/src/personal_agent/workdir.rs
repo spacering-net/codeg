@@ -4810,6 +4810,7 @@ mod tests {
             (AppLocale::Ja, "# ペルソナ", "# ユーザー"),
             (AppLocale::ZhTw, "# 人設", "# 主人"),
             (AppLocale::Ar, "# الشخصية", "# المستخدم"),
+            (AppLocale::Ru, "# Персона", "# Владелец"),
         ] {
             let dir = tmp.path().join(format!("{locale:?}"));
             ensure_initialized(&dir, locale).await.unwrap();

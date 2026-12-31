@@ -143,7 +143,7 @@ my-board/                  project root
   it when the code needs a later Codeg, or check `codeg.has(method)` first.
 - **id**: `<publisher>.<name>`, lowercase letters, digits and `-`.
 - **Localized text** is an object by locale (`en`, `zh-CN`, `zh-TW`, `ja`,
-  `ko`, `es`, `de`, `fr`, `pt`, `ar`); always include `en`.
+  `ko`, `es`, `de`, `fr`, `pt`, `ar`, `ru`); always include `en`.
 - **runtime**: `{ "node": ">=20", "main": "dist/index.js" }`, or
   `{ "binary": { "darwin-aarch64": "bin/darwin-aarch64/ext", … } }` with one
   executable per platform (`darwin-aarch64`, `darwin-x86_64`,

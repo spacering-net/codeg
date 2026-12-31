@@ -37,6 +37,7 @@ const LANGUAGE_NAMES: Record<AppLocale, string> = {
   fr: "Français",
   pt: "Português",
   ar: "العربية",
+  ru: "Русский",
 }
 
 const SYSTEM_VALUE = "system"

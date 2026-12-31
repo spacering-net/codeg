@@ -21,7 +21,8 @@
     "german": "德语",
     "french": "法语",
     "portuguese": "葡萄牙语",
-    "arabic": "阿拉伯语"
+    "arabic": "阿拉伯语",
+    "russian": "俄语"
   },
   "GitCredentialDialog": {
     "title": "需要身份验证",
@@ -5166,7 +5167,8 @@
       "de": "德语",
       "fr": "法语",
       "pt": "葡萄牙语",
-      "ar": "阿拉伯语"
+      "ar": "阿拉伯语",
+      "ru": "俄语"
     },
     "moreActions": "{name} 的更多操作"
   },

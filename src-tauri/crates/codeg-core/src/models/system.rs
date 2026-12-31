@@ -26,6 +26,7 @@ pub enum AppLocale {
     Fr,
     Pt,
     Ar,
+    Ru,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

@@ -31,6 +31,7 @@ describe("harnessLang", () => {
     ["fr", "en"],
     ["pt", "en"],
     ["ar", "en"],
+    ["ru", "en"],
   ] as const)("%s reads the catalog's %s", (locale, lang) => {
     expect(harnessLang(locale)).toBe(lang)
   })

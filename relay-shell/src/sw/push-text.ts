@@ -220,4 +220,23 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     test: "إشعارات الدفع تعمل بشكل صحيح",
     fallback: "هناك نشاط جديد على جهاز الكمبيوتر",
   },
+  ru: {
+    appName: "Codeg",
+    turnComplete: "{agent} завершил ответ",
+    turnCompleteGeneric: "Агент завершил ответ",
+    permissionRequest: "{agent} запрашивает ваше разрешение",
+    permissionRequestGeneric: "Агент запрашивает ваше разрешение",
+    questionRequest: "{agent} ждет вашего ответа",
+    questionRequestGeneric: "Агент ждет вашего ответа",
+    stopLimit:
+      "{source}: лимит использования исчерпан. Выберите, как продолжить",
+    stopBalance: "{source}: закончился баланс. Выберите, как продолжить",
+    stopSignIn: "{source}: нужно войти снова",
+    stopUnusable: "{source} сейчас недоступен. Выберите, как продолжить",
+    stopGeneric: "Разговор остановлен. Выберите, как продолжить",
+    error: "{agent}: произошла ошибка",
+    errorGeneric: "У агента произошла ошибка",
+    test: "Push-уведомления работают",
+    fallback: "На вашем компьютере есть новые события",
+  },
 }

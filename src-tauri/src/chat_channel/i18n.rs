@@ -16,6 +16,7 @@ pub enum Lang {
     Fr,
     Pt,
     Ar,
+    Ru,
 }
 
 impl Lang {
@@ -31,6 +32,7 @@ impl Lang {
             "fr" => Lang::Fr,
             "pt" => Lang::Pt,
             "ar" => Lang::Ar,
+            "ru" | "ru-RU" | "ru_RU" => Lang::Ru,
             _ => Lang::En,
         }
     }
@@ -49,6 +51,7 @@ pub fn turn_complete_title(lang: Lang) -> &'static str {
         Lang::Fr => "Session terminée",
         Lang::Pt => "Sessão concluída",
         Lang::Ar => "اكتملت الجلسة",
+        Lang::Ru => "Ход завершен",
         Lang::En => "Turn Complete",
     }
 }
@@ -64,6 +67,7 @@ pub fn turn_complete_body(lang: Lang, agent_type: &str) -> String {
         Lang::Fr => format!("Session {agent_type} terminée"),
         Lang::Pt => format!("Sessão {agent_type} concluída"),
         Lang::Ar => format!("اكتملت جلسة {agent_type}"),
+        Lang::Ru => format!("Сессия {agent_type} завершена"),
         Lang::En => format!("{agent_type} session completed"),
     }
 }
@@ -79,6 +83,7 @@ pub fn stop_reason_label(lang: Lang) -> &'static str {
         Lang::Fr => "Raison de fin",
         Lang::Pt => "Motivo do término",
         Lang::Ar => "سبب الانتهاء",
+        Lang::Ru => "Причина остановки",
         Lang::En => "Stop Reason",
     }
 }
@@ -94,6 +99,7 @@ pub fn stop_reason_end_turn(lang: Lang) -> &'static str {
         Lang::Fr => "Terminé normalement",
         Lang::Pt => "Finalizado",
         Lang::Ar => "انتهى بشكل طبيعي",
+        Lang::Ru => "Завершено",
         Lang::En => "Completed",
     }
 }
@@ -109,6 +115,7 @@ pub fn stop_reason_cancelled(lang: Lang) -> &'static str {
         Lang::Fr => "Annulé",
         Lang::Pt => "Cancelado",
         Lang::Ar => "تم الإلغاء",
+        Lang::Ru => "Отменено",
         Lang::En => "Cancelled",
     }
 }
@@ -124,6 +131,7 @@ pub fn agent_error_title(lang: Lang) -> &'static str {
         Lang::Fr => "Erreur de l'agent",
         Lang::Pt => "Erro do agente",
         Lang::Ar => "خطأ في الوكيل",
+        Lang::Ru => "Ошибка агента",
         Lang::En => "Agent Error",
     }
 }
@@ -154,6 +162,7 @@ fn agent_failed(lang: Lang, agent_type: &str) -> String {
         Lang::Fr => format!("{agent_type} a rencontré une erreur"),
         Lang::Pt => format!("{agent_type} encontrou um erro"),
         Lang::Ar => format!("حدث خطأ في {agent_type}"),
+        Lang::Ru => format!("В работе {agent_type} произошла ошибка"),
         Lang::En => format!("{agent_type} encountered an error"),
     }
 }
@@ -184,6 +193,7 @@ fn agent_closed(lang: Lang, agent: &str) -> String {
             "{agent} encerrou inesperadamente. Envie uma mensagem na conversa para continuar."
         ),
         Lang::Ar => format!("توقف {agent} بشكل غير متوقع. أرسل رسالة في محادثته للمتابعة."),
+        Lang::Ru => format!("Работа {agent} неожиданно завершилась. Отправьте сообщение в разговоре с этим агентом, чтобы продолжить."),
         Lang::En => {
             format!("{agent} closed unexpectedly. Send a message in its conversation to go on.")
         }
@@ -227,6 +237,7 @@ fn agent_signed_out(lang: Lang, agent: &str) -> String {
             "يحتاج {agent} إلى تسجيل الدخول. سجّل الدخول في Codeg من الإعدادات ← الوكلاء ← \
              {agent}، ثم أعد إرسال الرسالة."
         ),
+        Lang::Ru => format!("Для {agent} нужно войти в учетную запись. Сделайте это в Codeg: Настройки → Агенты → {agent}, затем отправьте сообщение еще раз."),
         Lang::En => format!(
             "{agent} needs you to sign in. Do that in Codeg under Settings → Agents → {agent}, \
              then send the message again."
@@ -283,6 +294,7 @@ fn custom_agent_signed_out(lang: Lang, agent: &str) -> String {
             "يحتاج {agent} إلى تسجيل الدخول، ولا يستطيع Codeg فعل ذلك نيابةً عنك. سجّل الدخول \
              بالأمر الخاص بـ {agent} على الحاسوب الذي يعمل عليه Codeg، ثم أعد إرسال الرسالة."
         ),
+        Lang::Ru => format!("Для {agent} нужно войти в учетную запись, и Codeg не может сделать это за вас. Войдите собственной командой {agent} на компьютере, где запущен Codeg, затем отправьте сообщение еще раз."),
         Lang::En => format!(
             "{agent} needs you to sign in, and Codeg can't do that for you. Sign in with \
              {agent}'s own command on the computer that runs Codeg, then send the message again."
@@ -329,6 +341,7 @@ fn agent_outdated(lang: Lang, agent: &str) -> String {
             "{agent} قديم جدًا بالنسبة إلى هذا الإصدار من Codeg. حدّثه في Codeg من الإعدادات ← \
              الوكلاء ← {agent}، ثم أعد إرسال الرسالة."
         ),
+        Lang::Ru => format!("Версия {agent} слишком старая для этой версии Codeg. Обновите ее в Codeg: Настройки → Агенты → {agent}, затем отправьте сообщение еще раз."),
         Lang::En => format!(
             "{agent} is too old for this version of Codeg. Update it in Codeg under Settings → \
              Agents → {agent}, then send the message again."
@@ -374,6 +387,7 @@ fn agent_on_another_connection(lang: Lang, agent: &str) -> String {
             "لا يعمل {agent} على الاتصال الذي تستخدمه محادثته، لذلك لم يُرسَل أي شيء. افتح \
              المحادثة في Codeg واختر اتصالًا آخر."
         ),
+        Lang::Ru => format!("{agent} работает не через то подключение, которое использует разговор, поэтому ничего не отправлено. Откройте разговор в Codeg и выберите другое подключение."),
         Lang::En => format!(
             "{agent} isn't running on the connection its conversation uses, so nothing was sent. \
              Open the conversation in Codeg and choose another connection."
@@ -419,6 +433,7 @@ fn agent_in_an_untrusted_folder(lang: Lang, agent: &str) -> String {
             "لم يبدأ {agent}: اخترتَ عدم الوثوق بالمجلد. للمتابعة، أعد إرسال الرسالة وثِق به عندما \
              يسألك Codeg."
         ),
+        Lang::Ru => format!("{agent} не запущен: вы решили не доверять этой папке. Чтобы продолжить, отправьте сообщение еще раз и подтвердите доверие к папке, когда Codeg спросит."),
         Lang::En => format!(
             "{agent} didn't start: you chose not to trust the folder. To go on, send the message \
              again and trust the folder when Codeg asks."
@@ -437,6 +452,7 @@ pub fn error_message_label(lang: Lang) -> &'static str {
         Lang::Fr => "Message d'erreur",
         Lang::Pt => "Mensagem de erro",
         Lang::Ar => "رسالة الخطأ",
+        Lang::Ru => "Сообщение об ошибке",
         Lang::En => "Error Message",
     }
 }
@@ -454,6 +470,7 @@ pub fn permission_request_title(lang: Lang) -> &'static str {
         Lang::Fr => "Demande d'autorisation",
         Lang::Pt => "Solicitação de permissão",
         Lang::Ar => "طلب إذن",
+        Lang::Ru => "Запрос разрешения",
         Lang::En => "Permission Request",
     }
 }
@@ -469,6 +486,7 @@ pub fn permission_request_body(lang: Lang) -> &'static str {
         Lang::Fr => "Un agent demande une autorisation. Vérifiez-la et approuvez-la dans Codeg.",
         Lang::Pt => "Um agente está solicitando permissão. Revise e aprove no Codeg.",
         Lang::Ar => "يطلب أحد الوكلاء إذنًا. يرجى مراجعته والموافقة عليه في Codeg.",
+        Lang::Ru => "Агент запрашивает разрешение. Проверьте и разрешите в Codeg.",
         Lang::En => "An agent is requesting permission. Review and approve it in Codeg.",
     }
 }
@@ -484,6 +502,7 @@ pub fn permission_operation_label(lang: Lang) -> &'static str {
         Lang::Fr => "Opération demandée",
         Lang::Pt => "Operação solicitada",
         Lang::Ar => "العملية المطلوبة",
+        Lang::Ru => "Запрошенная операция",
         Lang::En => "Requested operation",
     }
 }
@@ -501,6 +520,7 @@ pub fn user_message_title(lang: Lang) -> &'static str {
         Lang::Fr => "Message de l'utilisateur",
         Lang::Pt => "Mensagem do usuário",
         Lang::Ar => "رسالة المستخدم",
+        Lang::Ru => "Сообщение пользователя",
         Lang::En => "User Message",
     }
 }
@@ -518,6 +538,7 @@ pub fn question_request_title(lang: Lang) -> &'static str {
         Lang::Fr => "Question de l'agent",
         Lang::Pt => "Pergunta do agente",
         Lang::Ar => "سؤال من الوكيل",
+        Lang::Ru => "Вопрос агента",
         Lang::En => "Agent Question",
     }
 }
@@ -533,6 +554,7 @@ pub fn question_request_body(lang: Lang) -> &'static str {
         Lang::Fr => "Un agent vous pose une question. Répondez-y dans Codeg.",
         Lang::Pt => "Um agente está fazendo uma pergunta. Responda no Codeg.",
         Lang::Ar => "يطرح أحد الوكلاء سؤالاً. يرجى الإجابة عليه في Codeg.",
+        Lang::Ru => "Агент задает вопрос. Ответьте на него в Codeg.",
         Lang::En => "An agent is asking a question. Answer it in Codeg.",
     }
 }
@@ -549,6 +571,7 @@ pub fn question_label(lang: Lang) -> &'static str {
         Lang::Fr => "Question",
         Lang::Pt => "Pergunta",
         Lang::Ar => "سؤال",
+        Lang::Ru => "Вопрос",
         Lang::En => "Question",
     }
 }
@@ -566,6 +589,7 @@ pub fn daily_report_title(lang: Lang) -> &'static str {
         Lang::Fr => "Rapport de codage quotidien",
         Lang::Pt => "Relatório diário de codificação",
         Lang::Ar => "تقرير البرمجة اليومي",
+        Lang::Ru => "Ежедневный отчет о разработке",
         Lang::En => "Daily Coding Report",
     }
 }
@@ -581,6 +605,7 @@ pub fn daily_report_summary(lang: Lang, date: &str) -> String {
         Lang::Fr => format!("Résumé de l'activité de codage ({date})"),
         Lang::Pt => format!("Resumo da atividade de codificação ({date})"),
         Lang::Ar => format!("ملخص نشاط البرمجة ({date})"),
+        Lang::Ru => format!("Сводка работы за день ({date})"),
         Lang::En => format!("Daily coding activity summary ({date})"),
     }
 }
@@ -596,6 +621,7 @@ pub fn total_sessions(lang: Lang, count: u32) -> String {
         Lang::Fr => format!("Sessions totales : {count}"),
         Lang::Pt => format!("Total de sessões: {count}"),
         Lang::Ar => format!("إجمالي الجلسات: {count}"),
+        Lang::Ru => format!("Всего сессий: {count}"),
         Lang::En => format!("Total sessions: {count}"),
     }
 }
@@ -611,6 +637,7 @@ pub fn by_agent_label(lang: Lang) -> &'static str {
         Lang::Fr => "Par agent :",
         Lang::Pt => "Por agente:",
         Lang::Ar => "حسب الوكيل:",
+        Lang::Ru => "По агентам:",
         Lang::En => "By agent:",
     }
 }
@@ -626,6 +653,7 @@ pub fn agent_session_count(lang: Lang, agent: &str, count: u32) -> String {
         Lang::Fr => format!("{agent} - {count} sessions"),
         Lang::Pt => format!("{agent} - {count} sessões"),
         Lang::Ar => format!("{agent} - {count} جلسات"),
+        Lang::Ru => format!("{agent} - сессий: {count}"),
         Lang::En => format!("{agent} - {count} sessions"),
     }
 }
@@ -641,6 +669,7 @@ pub fn projects_label(lang: Lang, projects: &str) -> String {
         Lang::Fr => format!("Projets : {projects}"),
         Lang::Pt => format!("Projetos: {projects}"),
         Lang::Ar => format!("المشاريع: {projects}"),
+        Lang::Ru => format!("Проекты: {projects}"),
         Lang::En => format!("Projects: {projects}"),
     }
 }
@@ -656,6 +685,7 @@ pub fn key_activities_label(lang: Lang) -> &'static str {
         Lang::Fr => "Activités principales :",
         Lang::Pt => "Atividades principais:",
         Lang::Ar => "الأنشطة الرئيسية:",
+        Lang::Ru => "Основные действия:",
         Lang::En => "Key activities:",
     }
 }
@@ -673,6 +703,7 @@ pub fn query_failed_title(lang: Lang) -> &'static str {
         Lang::Fr => "Échec de la requête",
         Lang::Pt => "Falha na consulta",
         Lang::Ar => "فشل الاستعلام",
+        Lang::Ru => "Ошибка запроса",
         Lang::En => "Query Failed",
     }
 }
@@ -688,6 +719,7 @@ pub fn untitled(lang: Lang) -> &'static str {
         Lang::Fr => "(Sans titre)",
         Lang::Pt => "(Sem título)",
         Lang::Ar => "(بدون عنوان)",
+        Lang::Ru => "(Без названия)",
         Lang::En => "(Untitled)",
     }
 }
@@ -703,6 +735,7 @@ pub fn search_no_results(lang: Lang, keyword: &str) -> String {
         Lang::Fr => format!("Aucune session trouvée avec \"{keyword}\""),
         Lang::Pt => format!("Nenhuma sessão encontrada com \"{keyword}\""),
         Lang::Ar => format!("لم يتم العثور على جلسات تحتوي على \"{keyword}\""),
+        Lang::Ru => format!("Разговоры по запросу «{keyword}» не найдены"),
         Lang::En => format!("No conversations found matching \"{keyword}\""),
     }
 }
@@ -718,6 +751,7 @@ pub fn search_results_title(lang: Lang) -> &'static str {
         Lang::Fr => "Résultats",
         Lang::Pt => "Resultados",
         Lang::Ar => "نتائج البحث",
+        Lang::Ru => "Результаты поиска",
         Lang::En => "Search Results",
     }
 }
@@ -733,6 +767,7 @@ pub fn search_results_count_title(lang: Lang, keyword: &str, count: usize) -> St
         Lang::Fr => format!("Recherche \"{keyword}\" - {count} résultats"),
         Lang::Pt => format!("Busca \"{keyword}\" - {count} resultados"),
         Lang::Ar => format!("بحث \"{keyword}\" - {count} نتائج"),
+        Lang::Ru => format!("Поиск «{keyword}» - результатов: {count}"),
         Lang::En => format!("Search \"{keyword}\" - {count} results"),
     }
 }
@@ -748,6 +783,7 @@ pub fn no_activity_today(lang: Lang) -> &'static str {
         Lang::Fr => "Aucune activité de codage aujourd'hui",
         Lang::Pt => "Nenhuma atividade de codificação hoje",
         Lang::Ar => "لا يوجد نشاط برمجة اليوم",
+        Lang::Ru => "Сегодня работы с кодом не было",
         Lang::En => "No coding activity today",
     }
 }
@@ -763,6 +799,7 @@ pub fn today_activity_title(lang: Lang) -> &'static str {
         Lang::Fr => "Activité du jour",
         Lang::Pt => "Atividade de hoje",
         Lang::Ar => "نشاط اليوم",
+        Lang::Ru => "Активность за сегодня",
         Lang::En => "Today's Activity",
     }
 }
@@ -778,6 +815,7 @@ pub fn today_activity_date_title(lang: Lang, date: &str) -> String {
         Lang::Fr => format!("Activité du jour ({date})"),
         Lang::Pt => format!("Atividade de hoje ({date})"),
         Lang::Ar => format!("نشاط اليوم ({date})"),
+        Lang::Ru => format!("Активность за сегодня ({date})"),
         Lang::En => format!("Today's Activity ({date})"),
     }
 }
@@ -788,7 +826,7 @@ pub fn agent_count(lang: Lang, agent: &str, count: u32) -> String {
         Lang::ZhTw => format!("{agent} - {count} 個"),
         Lang::Ja => format!("{agent} - {count} 件"),
         Lang::Ko => format!("{agent} - {count}개"),
-        Lang::Es | Lang::De | Lang::Fr | Lang::Pt | Lang::Ar | Lang::En => {
+        Lang::Es | Lang::De | Lang::Fr | Lang::Pt | Lang::Ar | Lang::Ru | Lang::En => {
             format!("{agent} - {count}")
         }
     }
@@ -805,6 +843,7 @@ pub fn recent_activity_label(lang: Lang) -> &'static str {
         Lang::Fr => "Activité récente :",
         Lang::Pt => "Atividade recente:",
         Lang::Ar => "النشاط الأخير:",
+        Lang::Ru => "Недавняя активность:",
         Lang::En => "Recent activity:",
     }
 }
@@ -820,6 +859,7 @@ pub fn no_active_channels(lang: Lang) -> &'static str {
         Lang::Fr => "Aucun canal actif",
         Lang::Pt => "Nenhum canal ativo",
         Lang::Ar => "لا توجد قنوات نشطة",
+        Lang::Ru => "Нет активных каналов",
         Lang::En => "No active channels",
     }
 }
@@ -835,6 +875,7 @@ pub fn channel_status_title(lang: Lang) -> &'static str {
         Lang::Fr => "Statut des canaux",
         Lang::Pt => "Status dos canais",
         Lang::Ar => "حالة القنوات",
+        Lang::Ru => "Состояние каналов",
         Lang::En => "Channel Status",
     }
 }
@@ -850,6 +891,7 @@ pub fn help_title(lang: Lang) -> &'static str {
         Lang::Fr => "Aide Codeg Bot",
         Lang::Pt => "Ajuda do Codeg Bot",
         Lang::Ar => "مساعدة Codeg Bot",
+        Lang::Ru => "Справка бота Codeg",
         Lang::En => "Codeg Bot Help",
     }
 }
@@ -1009,6 +1051,23 @@ pub fn help_body(lang: Lang, prefix: &str) -> String {
              \n\
              عندما تكون الجلسة نشطة، ارسل نصا لمتابعة المحادثة"
         ),
+        Lang::Ru => format!(
+            "{prefix}folder - Выбрать рабочую папку\n\
+             {prefix}agent - Выбрать агента\n\
+             {prefix}task <desc> - Создать сессию и запустить задачу\n\
+             {prefix}sessions - Активные сессии в папке\n\
+             {prefix}resume [ID] - Недавние разговоры / возобновить сессию\n\
+             {prefix}cancel - Отменить текущую задачу\n\
+             {prefix}approve [always] - Разрешить действие\n\
+             {prefix}deny - Отклонить запрос разрешения\n\
+             \n\
+             {prefix}search <keyword> - Поиск по разговорам\n\
+             {prefix}today - Сводка за сегодня\n\
+             {prefix}status - Состояние подключения каналов\n\
+             {prefix}help - Показать справку\n\
+             \n\
+             Когда сессия активна, просто напишите текст, чтобы продолжить разговор"
+        ),
         Lang::En => format!(
             "{prefix}folder - Select working folder\n\
              {prefix}agent - Select agent\n\
@@ -1042,6 +1101,7 @@ pub fn invalid_args_title(lang: Lang) -> &'static str {
         Lang::Fr => "Arguments invalides",
         Lang::Pt => "Argumentos inválidos",
         Lang::Ar => "وسيطات غير صالحة",
+        Lang::Ru => "Неверные аргументы",
         Lang::En => "Invalid Arguments",
     }
 }
@@ -1057,6 +1117,7 @@ pub fn search_usage(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Utilisation : {prefix}search <mot-clé>"),
         Lang::Pt => format!("Uso: {prefix}search <palavra>"),
         Lang::Ar => format!("الاستخدام: {prefix}search <كلمة>"),
+        Lang::Ru => format!("Использование: {prefix}search <keyword>"),
         Lang::En => format!("Usage: {prefix}search <keyword>"),
     }
 }
@@ -1080,6 +1141,7 @@ pub fn unknown_command(lang: Lang, prefix: &str, command: &str) -> String {
             format!("Comando desconhecido: {prefix}{command}\nDigite {prefix}help para ajuda")
         }
         Lang::Ar => format!("أمر غير معروف: {prefix}{command}\nاكتب {prefix}help لعرض المساعدة"),
+        Lang::Ru => format!("Неизвестная команда: {prefix}{command}\nВведите {prefix}help, чтобы увидеть список команд"),
         Lang::En => {
             format!("Unknown command: {prefix}{command}\nType {prefix}help for available commands")
         }
@@ -1097,6 +1159,7 @@ pub fn unknown_command_title(lang: Lang) -> &'static str {
         Lang::Fr => "Commande inconnue",
         Lang::Pt => "Comando desconhecido",
         Lang::Ar => "أمر غير معروف",
+        Lang::Ru => "Неизвестная команда",
         Lang::En => "Unknown Command",
     }
 }
@@ -1115,6 +1178,7 @@ pub fn folder_title(lang: Lang) -> &'static str {
         Lang::Fr => "Dossier de travail",
         Lang::Pt => "Pasta de trabalho",
         Lang::Ar => "مجلد العمل",
+        Lang::Ru => "Рабочая папка",
         Lang::En => "Working Folder",
     }
 }
@@ -1130,6 +1194,7 @@ pub fn no_folders_found(lang: Lang) -> &'static str {
         Lang::Fr => "Aucun dossier trouvé.",
         Lang::Pt => "Nenhuma pasta encontrada.",
         Lang::Ar => "لم يتم العثور على مجلدات.",
+        Lang::Ru => "Папки не найдены.",
         Lang::En => "No folders found.",
     }
 }
@@ -1145,6 +1210,7 @@ pub fn folder_select_hint(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Répondez {prefix}folder <numéro> pour sélectionner."),
         Lang::Pt => format!("Responda {prefix}folder <número> para selecionar."),
         Lang::Ar => format!("أجب بـ {prefix}folder <رقم> للاختيار."),
+        Lang::Ru => format!("Для выбора ответьте {prefix}folder <номер>."),
         Lang::En => format!("Reply {prefix}folder <number> to select."),
     }
 }
@@ -1160,6 +1226,7 @@ pub fn index_starts_from_one(lang: Lang) -> &'static str {
         Lang::Fr => "L'index commence à 1.",
         Lang::Pt => "O índice começa em 1.",
         Lang::Ar => "يبدأ الفهرس من 1.",
+        Lang::Ru => "Нумерация начинается с 1.",
         Lang::En => "Index starts from 1.",
     }
 }
@@ -1179,6 +1246,7 @@ pub fn folder_index_out_of_range(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Index hors limites. Utilisez {prefix}folder pour lister."),
         Lang::Pt => format!("Índice fora de intervalo. Use {prefix}folder para listar."),
         Lang::Ar => format!("الفهرس خارج النطاق. استخدم {prefix}folder لعرض القائمة."),
+        Lang::Ru => format!("Номер вне диапазона. Список: {prefix}folder."),
         Lang::En => format!("Index out of range. Use {prefix}folder to list."),
     }
 }
@@ -1194,6 +1262,7 @@ pub fn folder_selected_title(lang: Lang) -> &'static str {
         Lang::Fr => "Dossier sélectionné",
         Lang::Pt => "Pasta selecionada",
         Lang::Ar => "تم اختيار المجلد",
+        Lang::Ru => "Папка выбрана",
         Lang::En => "Folder Selected",
     }
 }
@@ -1209,6 +1278,7 @@ pub fn folder_not_found(lang: Lang) -> &'static str {
         Lang::Fr => "Dossier introuvable.",
         Lang::Pt => "Pasta não encontrada.",
         Lang::Ar => "المجلد غير موجود.",
+        Lang::Ru => "Папка не найдена.",
         Lang::En => "Folder not found.",
     }
 }
@@ -1224,6 +1294,7 @@ pub fn folder_not_found_with_hint(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Dossier introuvable. Utilisez {prefix}folder pour sélectionner."),
         Lang::Pt => format!("Pasta não encontrada. Use {prefix}folder para selecionar."),
         Lang::Ar => format!("المجلد غير موجود. استخدم {prefix}folder للاختيار."),
+        Lang::Ru => format!("Папка не найдена. Выберите ее командой {prefix}folder."),
         Lang::En => format!("Folder not found. Use {prefix}folder to select."),
     }
 }
@@ -1241,6 +1312,7 @@ pub fn no_folder_selected(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Aucun dossier sélectionné. Utilisez d'abord {prefix}folder."),
         Lang::Pt => format!("Nenhuma pasta selecionada. Use {prefix}folder primeiro."),
         Lang::Ar => format!("لم يتم اختيار مجلد. استخدم {prefix}folder أولاً."),
+        Lang::Ru => format!("Папка не выбрана. Сначала используйте {prefix}folder."),
         Lang::En => format!("No folder selected. Use {prefix}folder first."),
     }
 }
@@ -1257,6 +1329,7 @@ pub fn agent_title(lang: Lang) -> &'static str {
         Lang::Fr => "Sélection d'agent",
         Lang::Pt => "Seleção de agente",
         Lang::Ar => "اختيار الوكيل",
+        Lang::Ru => "Выбор агента",
         Lang::En => "Agent Selection",
     }
 }
@@ -1282,6 +1355,7 @@ pub fn agent_select_hint(lang: Lang, prefix: &str) -> String {
             format!("Responda {prefix}agent <número> ou {prefix}agent <nome> para selecionar.")
         }
         Lang::Ar => format!("أجب بـ {prefix}agent <رقم> أو {prefix}agent <اسم> للاختيار."),
+        Lang::Ru => format!("Для выбора ответьте {prefix}agent <номер> или {prefix}agent <имя>."),
         Lang::En => format!("Reply {prefix}agent <number> or {prefix}agent <name> to select."),
     }
 }
@@ -1299,6 +1373,7 @@ pub fn agent_index_out_of_range(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Index hors limites. Utilisez {prefix}agent pour lister."),
         Lang::Pt => format!("Índice fora de intervalo. Use {prefix}agent para listar."),
         Lang::Ar => format!("الفهرس خارج النطاق. استخدم {prefix}agent لعرض القائمة."),
+        Lang::Ru => format!("Номер вне диапазона. Список: {prefix}agent."),
         Lang::En => format!("Index out of range. Use {prefix}agent to list."),
     }
 }
@@ -1314,6 +1389,7 @@ pub fn agent_selected_title(lang: Lang) -> &'static str {
         Lang::Fr => "Agent sélectionné",
         Lang::Pt => "Agente selecionado",
         Lang::Ar => "تم اختيار الوكيل",
+        Lang::Ru => "Агент выбран",
         Lang::En => "Agent Selected",
     }
 }
@@ -1329,6 +1405,7 @@ pub fn unknown_agent_label(lang: Lang) -> &'static str {
         Lang::Fr => "Agent inconnu : ",
         Lang::Pt => "Agente desconhecido: ",
         Lang::Ar => "وكيل غير معروف: ",
+        Lang::Ru => "Неизвестный агент: ",
         Lang::En => "Unknown agent: ",
     }
 }
@@ -1345,6 +1422,7 @@ pub fn task_usage(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Usage : {prefix}task <description>"),
         Lang::Pt => format!("Uso: {prefix}task <descrição>"),
         Lang::Ar => format!("الاستخدام: {prefix}task <الوصف>"),
+        Lang::Ru => format!("Использование: {prefix}task <описание>"),
         Lang::En => format!("Usage: {prefix}task <description>"),
     }
 }
@@ -1360,6 +1438,7 @@ pub fn no_agent_selected(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Aucun agent sélectionné. Utilisez {prefix}agent ou définissez un agent par défaut sur le dossier."),
         Lang::Pt => format!("Nenhum agente selecionado. Use {prefix}agent para escolher ou defina um padrão na pasta."),
         Lang::Ar => format!("لم يتم اختيار وكيل. استخدم {prefix}agent لاختيار واحد أو حدد وكيلًا افتراضيًا للمجلد."),
+        Lang::Ru => format!("Агент не выбран. Выберите его командой {prefix}agent или задайте агента по умолчанию для папки."),
         Lang::En => format!("No agent selected. Use {prefix}agent to pick one or set a default on the folder."),
     }
 }
@@ -1375,6 +1454,7 @@ pub fn failed_to_start_agent_label(lang: Lang) -> &'static str {
         Lang::Fr => "Échec du démarrage de l'agent : ",
         Lang::Pt => "Falha ao iniciar o agente: ",
         Lang::Ar => "فشل بدء الوكيل: ",
+        Lang::Ru => "Не удалось запустить агента: ",
         Lang::En => "Failed to start agent: ",
     }
 }
@@ -1390,6 +1470,7 @@ pub fn task_started_title(lang: Lang) -> &'static str {
         Lang::Fr => "Tâche démarrée",
         Lang::Pt => "Tarefa iniciada",
         Lang::Ar => "تم بدء المهمة",
+        Lang::Ru => "Задача запущена",
         Lang::En => "Task Started",
     }
 }
@@ -1406,6 +1487,7 @@ pub fn sessions_title(lang: Lang) -> &'static str {
         Lang::Fr => "Sessions",
         Lang::Pt => "Sessões",
         Lang::Ar => "الجلسات",
+        Lang::Ru => "Сессии",
         Lang::En => "Sessions",
     }
 }
@@ -1421,6 +1503,7 @@ pub fn no_active_sessions_in_folder(lang: Lang) -> &'static str {
         Lang::Fr => "Aucune session active dans ce dossier.",
         Lang::Pt => "Nenhuma sessão ativa nesta pasta.",
         Lang::Ar => "لا توجد جلسات نشطة في هذا المجلد.",
+        Lang::Ru => "В этой папке нет активных сессий.",
         Lang::En => "No active sessions in this folder.",
     }
 }
@@ -1436,6 +1519,7 @@ pub fn sessions_resume_hint(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Répondez {prefix}resume <id> pour continuer."),
         Lang::Pt => format!("Responda {prefix}resume <id> para continuar."),
         Lang::Ar => format!("أجب بـ {prefix}resume <المعرف> للاستمرار."),
+        Lang::Ru => format!("Чтобы продолжить, ответьте {prefix}resume <id>."),
         Lang::En => format!("Reply {prefix}resume <id> to continue."),
     }
 }
@@ -1452,6 +1536,7 @@ pub fn conversation_not_found(lang: Lang) -> &'static str {
         Lang::Fr => "Conversation introuvable.",
         Lang::Pt => "Conversa não encontrada.",
         Lang::Ar => "المحادثة غير موجودة.",
+        Lang::Ru => "Разговор не найден.",
         Lang::En => "Conversation not found.",
     }
 }
@@ -1494,6 +1579,7 @@ pub fn conversation_in_another_chat(lang: Lang, prefix: &str, id: i32) -> String
             "لم تُرسل الرسالة: المحادثة #{id} قيد الاستخدام في دردشة أخرى. \
              أجب بـ {prefix}resume {id} للمتابعة هنا."
         ),
+        Lang::Ru => format!("Сообщение не отправлено: разговор #{id} используется в другом чате. Ответьте {prefix}resume {id}, чтобы продолжить его здесь."),
         Lang::En => format!(
             "Message not sent: conversation #{id} is in use in another chat. \
              Reply {prefix}resume {id} to continue it here."
@@ -1512,6 +1598,7 @@ pub fn session_resumed_title(lang: Lang) -> &'static str {
         Lang::Fr => "Session reprise",
         Lang::Pt => "Sessão retomada",
         Lang::Ar => "تم استئناف الجلسة",
+        Lang::Ru => "Сессия возобновлена",
         Lang::En => "Session Resumed",
     }
 }
@@ -1527,6 +1614,7 @@ pub fn no_conversations_found(lang: Lang) -> &'static str {
         Lang::Fr => "Aucune conversation trouvée.",
         Lang::Pt => "Nenhuma conversa encontrada.",
         Lang::Ar => "لا توجد محادثات.",
+        Lang::Ru => "Разговоры не найдены.",
         Lang::En => "No conversations found.",
     }
 }
@@ -1542,6 +1630,7 @@ pub fn recent_conversations_title(lang: Lang) -> &'static str {
         Lang::Fr => "Conversations récentes",
         Lang::Pt => "Conversas recentes",
         Lang::Ar => "المحادثات الأخيرة",
+        Lang::Ru => "Недавние разговоры",
         Lang::En => "Recent Conversations",
     }
 }
@@ -1557,6 +1646,7 @@ pub fn recent_resume_hint(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Répondez {prefix}resume <id> pour reprendre une session."),
         Lang::Pt => format!("Responda {prefix}resume <id> para retomar uma sessão."),
         Lang::Ar => format!("أجب بـ {prefix}resume <المعرف> لاستئناف الجلسة."),
+        Lang::Ru => format!("Чтобы возобновить сессию, ответьте {prefix}resume <id>."),
         Lang::En => format!("Reply {prefix}resume <id> to resume a session."),
     }
 }
@@ -1573,6 +1663,7 @@ pub fn no_active_session_to_cancel(lang: Lang) -> &'static str {
         Lang::Fr => "Aucune session active à annuler.",
         Lang::Pt => "Nenhuma sessão ativa para cancelar.",
         Lang::Ar => "لا توجد جلسة نشطة للإلغاء.",
+        Lang::Ru => "Нет активной сессии для отмены.",
         Lang::En => "No active session to cancel.",
     }
 }
@@ -1588,6 +1679,7 @@ pub fn task_cancelled_body(lang: Lang) -> &'static str {
         Lang::Fr => "La tâche en cours a été annulée.",
         Lang::Pt => "A tarefa atual foi cancelada.",
         Lang::Ar => "تم إلغاء المهمة الحالية.",
+        Lang::Ru => "Текущая задача отменена.",
         Lang::En => "Current task has been cancelled.",
     }
 }
@@ -1603,6 +1695,7 @@ pub fn task_cancelled_title(lang: Lang) -> &'static str {
         Lang::Fr => "Tâche annulée",
         Lang::Pt => "Tarefa cancelada",
         Lang::Ar => "تم إلغاء المهمة",
+        Lang::Ru => "Задача отменена",
         Lang::En => "Task Cancelled",
     }
 }
@@ -1619,6 +1712,7 @@ pub fn no_active_session(lang: Lang) -> &'static str {
         Lang::Fr => "Aucune session active.",
         Lang::Pt => "Nenhuma sessão ativa.",
         Lang::Ar => "لا توجد جلسة نشطة.",
+        Lang::Ru => "Нет активной сессии.",
         Lang::En => "No active session.",
     }
 }
@@ -1634,6 +1728,7 @@ pub fn no_active_session_found(lang: Lang) -> &'static str {
         Lang::Fr => "Aucune session active trouvée.",
         Lang::Pt => "Nenhuma sessão ativa encontrada.",
         Lang::Ar => "لم يتم العثور على جلسة نشطة.",
+        Lang::Ru => "Активная сессия не найдена.",
         Lang::En => "No active session found.",
     }
 }
@@ -1649,6 +1744,7 @@ pub fn no_pending_permission(lang: Lang) -> &'static str {
         Lang::Fr => "Aucune demande d'autorisation en attente.",
         Lang::Pt => "Nenhuma solicitação de permissão pendente.",
         Lang::Ar => "لا توجد طلبات أذونات معلقة.",
+        Lang::Ru => "Нет ожидающих запросов разрешения.",
         Lang::En => "No pending permission request.",
     }
 }
@@ -1664,6 +1760,7 @@ pub fn no_allow_once_option(lang: Lang) -> &'static str {
         Lang::Fr => "Cette demande ne propose pas d'autoriser une seule fois, et le chat n'accorde pas d'autorisation permanente. Répondez-y dans Codeg.",
         Lang::Pt => "Esta solicitação não oferece permitir só desta vez, e pelo chat não se concede permissão permanente. Responda no Codeg.",
         Lang::Ar => "لا يتضمن هذا الطلب خيار السماح لمرة واحدة، ولا تمنح الدردشة إذنًا دائمًا. يرجى الرد عليه في Codeg.",
+        Lang::Ru => "В этом запросе нет варианта разового разрешения, а через чат постоянное разрешение не выдается. Ответьте на запрос в Codeg.",
         Lang::En => "This request has no allow-once option, and chat won't grant a standing permission. Answer it in Codeg.",
     }
 }
@@ -1679,6 +1776,7 @@ pub fn no_reject_once_option(lang: Lang) -> &'static str {
         Lang::Fr => "Cette demande ne propose pas de refuser une seule fois, et le chat ne crée pas de règle permanente. Répondez-y dans Codeg.",
         Lang::Pt => "Esta solicitação não oferece recusar só desta vez, e pelo chat não se cria regra permanente. Responda no Codeg.",
         Lang::Ar => "لا يتضمن هذا الطلب خيار الرفض لمرة واحدة، ولا تنشئ الدردشة قاعدة دائمة. يرجى الرد عليه في Codeg.",
+        Lang::Ru => "В этом запросе нет варианта разового отклонения, а через чат постоянное правило не задается. Ответьте на запрос в Codeg.",
         Lang::En => "This request has no reject-once option, and chat won't set a standing rule. Answer it in Codeg.",
     }
 }
@@ -1694,6 +1792,7 @@ pub fn failed_permission_response_label(lang: Lang) -> &'static str {
         Lang::Fr => "Échec de la réponse à l'autorisation : ",
         Lang::Pt => "Falha ao responder à permissão: ",
         Lang::Ar => "فشل الاستجابة للإذن: ",
+        Lang::Ru => "Не удалось ответить на запрос разрешения: ",
         Lang::En => "Failed to respond to permission: ",
     }
 }
@@ -1709,6 +1808,7 @@ pub fn approved_label(lang: Lang) -> &'static str {
         Lang::Fr => "Approuvé",
         Lang::Pt => "Aprovado",
         Lang::Ar => "تمت الموافقة",
+        Lang::Ru => "Разрешено",
         Lang::En => "Approved",
     }
 }
@@ -1724,6 +1824,7 @@ pub fn denied_label(lang: Lang) -> &'static str {
         Lang::Fr => "Refusé",
         Lang::Pt => "Negado",
         Lang::Ar => "تم الرفض",
+        Lang::Ru => "Отклонено",
         Lang::En => "Denied",
     }
 }
@@ -1739,6 +1840,7 @@ pub fn auto_approve_enabled(lang: Lang) -> &'static str {
         Lang::Fr => "Approbation automatique activée pour cette session.",
         Lang::Pt => "Aprovação automática ativada para esta sessão.",
         Lang::Ar => "تم تفعيل الموافقة التلقائية لهذه الجلسة.",
+        Lang::Ru => "Автоматическое разрешение включено для этой сессии.",
         Lang::En => "Auto-approve enabled for this session.",
     }
 }
@@ -1754,6 +1856,7 @@ pub fn permission_response_title(lang: Lang) -> &'static str {
         Lang::Fr => "Réponse d'autorisation",
         Lang::Pt => "Resposta de permissão",
         Lang::Ar => "استجابة الإذن",
+        Lang::Ru => "Ответ на запрос разрешения",
         Lang::En => "Permission Response",
     }
 }
@@ -1772,6 +1875,7 @@ pub fn no_active_session_use_task(lang: Lang, prefix: &str) -> String {
         Lang::Fr => format!("Aucune session active. Utilisez {prefix}task pour en démarrer une."),
         Lang::Pt => format!("Nenhuma sessão ativa. Use {prefix}task para iniciar uma."),
         Lang::Ar => format!("لا توجد جلسة نشطة. استخدم {prefix}task لبدء واحدة."),
+        Lang::Ru => format!("Нет активной сессии. Начните ее командой {prefix}task."),
         Lang::En => format!("No active session. Use {prefix}task to start one."),
     }
 }
@@ -1787,6 +1891,7 @@ pub fn failed_to_send_message_label(lang: Lang) -> &'static str {
         Lang::Fr => "Échec de l'envoi du message : ",
         Lang::Pt => "Falha ao enviar mensagem: ",
         Lang::Ar => "فشل إرسال الرسالة: ",
+        Lang::Ru => "Не удалось отправить сообщение: ",
         Lang::En => "Failed to send message: ",
     }
 }
@@ -1802,6 +1907,7 @@ pub fn message_sent(lang: Lang) -> &'static str {
         Lang::Fr => "Message envoyé.",
         Lang::Pt => "Mensagem enviada.",
         Lang::Ar => "تم إرسال الرسالة.",
+        Lang::Ru => "Сообщение отправлено.",
         Lang::En => "Message sent.",
     }
 }
@@ -1825,6 +1931,7 @@ pub fn agent_busy_retry(lang: Lang) -> &'static str {
             "O agente ainda está processando a mensagem anterior; envie novamente em instantes."
         }
         Lang::Ar => "لا يزال الوكيل يعالج الرسالة السابقة، يرجى إعادة الإرسال بعد قليل.",
+        Lang::Ru => "Агент еще обрабатывает предыдущее сообщение. Отправьте снова чуть позже.",
         Lang::En => {
             "The agent is still processing the previous message — please send again in a moment."
         }
@@ -1845,6 +1952,7 @@ pub fn prompt_denied_label(lang: Lang) -> &'static str {
         Lang::Fr => "Une extension a refusé le message, il n'a pas été envoyé : ",
         Lang::Pt => "Uma extensão recusou a mensagem e ela não foi enviada: ",
         Lang::Ar => "رفضت إضافة الرسالة ولم يتم إرسالها: ",
+        Lang::Ru => "Расширение отклонило сообщение, поэтому оно не отправлено: ",
         Lang::En => "An extension refused the message, so it was not sent: ",
     }
 }
@@ -1864,6 +1972,7 @@ pub fn task_deferred_busy(lang: Lang) -> &'static str {
         Lang::Fr => "L'agent est occupé ; la tâche démarrera automatiquement à la fin du tour en cours.",
         Lang::Pt => "O agente está ocupado; a tarefa começará automaticamente quando o turno atual terminar.",
         Lang::Ar => "الوكيل مشغول؛ ستبدأ المهمة تلقائيًا عند انتهاء الجولة الحالية.",
+        Lang::Ru => "Агент занят. Ваша задача запустится автоматически, когда завершится текущий ход.",
         Lang::En => {
             "The agent is busy — your task will start automatically once the current turn finishes."
         }
@@ -1882,6 +1991,7 @@ pub fn failed_to_list_folders_label(lang: Lang) -> &'static str {
         Lang::Fr => "Échec de la liste des dossiers : ",
         Lang::Pt => "Falha ao listar pastas: ",
         Lang::Ar => "فشل عرض المجلدات: ",
+        Lang::Ru => "Не удалось получить список папок: ",
         Lang::En => "Failed to list folders: ",
     }
 }
@@ -1897,6 +2007,7 @@ pub fn failed_to_add_folder_label(lang: Lang) -> &'static str {
         Lang::Fr => "Échec de l'ajout du dossier : ",
         Lang::Pt => "Falha ao adicionar pasta: ",
         Lang::Ar => "فشل إضافة المجلد: ",
+        Lang::Ru => "Не удалось добавить папку: ",
         Lang::En => "Failed to add folder: ",
     }
 }
@@ -1912,6 +2023,7 @@ pub fn failed_to_load_context_label(lang: Lang) -> &'static str {
         Lang::Fr => "Échec du chargement du contexte : ",
         Lang::Pt => "Falha ao carregar contexto: ",
         Lang::Ar => "فشل تحميل السياق: ",
+        Lang::Ru => "Не удалось загрузить контекст: ",
         Lang::En => "Failed to load context: ",
     }
 }
@@ -1927,6 +2039,7 @@ pub fn failed_to_create_conversation_label(lang: Lang) -> &'static str {
         Lang::Fr => "Échec de la création de la conversation : ",
         Lang::Pt => "Falha ao criar conversa: ",
         Lang::Ar => "فشل إنشاء المحادثة: ",
+        Lang::Ru => "Не удалось создать разговор: ",
         Lang::En => "Failed to create conversation: ",
     }
 }
@@ -1942,6 +2055,7 @@ pub fn failed_to_list_sessions_label(lang: Lang) -> &'static str {
         Lang::Fr => "Échec de la liste des sessions : ",
         Lang::Pt => "Falha ao listar sessões: ",
         Lang::Ar => "فشل عرض الجلسات: ",
+        Lang::Ru => "Не удалось получить список сессий: ",
         Lang::En => "Failed to list sessions: ",
     }
 }
@@ -1961,6 +2075,7 @@ pub fn agent_responding(lang: Lang, agent_label: &str) -> String {
         // FSI/PDI (U+2068/U+2069) isolate Latin agent name inside the Arabic RTL run so
         // bidi reordering stays predictable across Telegram/Lark/WeiXin clients.
         Lang::Ar => format!("\u{2068}{agent_label}\u{2069} يستجيب..."),
+        Lang::Ru => format!("{agent_label} отвечает..."),
         Lang::En => format!("{agent_label} is responding..."),
     }
 }
@@ -1978,6 +2093,7 @@ pub fn agent_paused_title(lang: Lang) -> &'static str {
         Lang::Fr => "En pause",
         Lang::Pt => "Em pausa",
         Lang::Ar => "متوقف مؤقتًا",
+        Lang::Ru => "Приостановлено",
         Lang::En => "Paused",
     }
 }
@@ -2015,6 +2131,7 @@ pub fn waits_for_the_limit(lang: Lang, time: &str) -> String {
             "في انتظار حد الاستخدام، المتابعة {time}. \
              أرسل رسالة للمتابعة الآن."
         ),
+        Lang::Ru => format!("Ожидание лимита запросов, продолжение: {time}. Отправьте сообщение, чтобы продолжить сейчас."),
         Lang::En => format!(
             "Waiting for the usage limit, continues {time}. \
              Send a message to continue now."
@@ -2039,6 +2156,9 @@ pub fn asks_how_to_go_on(lang: Lang) -> &'static str {
         }
         Lang::Pt => "Escolha no Codeg como continuar, ou envie uma mensagem para continuar agora.",
         Lang::Ar => "اختر في Codeg كيفية المتابعة، أو أرسل رسالة للمتابعة الآن.",
+        Lang::Ru => {
+            "Выберите в Codeg, как продолжить, или отправьте сообщение, чтобы продолжить сейчас."
+        }
         Lang::En => "Choose in Codeg how to continue, or send a message to continue now.",
     }
 }
@@ -2189,6 +2309,20 @@ fn no_source_words(lang: Lang) -> NoSourceWords {
             turned_off: "«{name}» متوقف",
             not_here: "لا يستخدم هذا المجلد «{name}»",
             gone: "يتعذّر استخدام «{name}» الآن",
+        },
+        Lang::Ru => NoSourceWords {
+            none: "У {agent} пока нет подключения",
+            all_off: "Все подключения {agent} отключены",
+            not_in_folder: "В этой папке нет доступного подключения {agent}",
+            signed_out: "Для {agent} нужно войти снова",
+            all_out: "У {agent} исчерпаны все доступные квоты",
+            back_at: "первым восстановится {name}: {time}",
+            unusable: "Сейчас нет доступных подключений {agent}",
+            ask: "{name} не используется автоматически",
+            removed: "Подключение «{name}» удалено",
+            turned_off: "Подключение «{name}» отключено",
+            not_here: "Эта папка не использует «{name}»",
+            gone: "Подключение «{name}» сейчас недоступно",
         },
         Lang::En => NoSourceWords {
             none: "{agent} has no connection yet",

@@ -4,7 +4,7 @@
 # Icons are lucide-react icon names referenced by the frontend.
 # display_name and description fall back to "en" when a locale is missing.
 # Supported locales match the frontend i18n set:
-#   en, zh-CN, zh-TW, ja, ko, es, de, fr, pt, ar
+#   en, zh-CN, zh-TW, ja, ko, es, de, fr, pt, ar, ru
 
 [[expert]]
 id = "brainstorming"
@@ -23,6 +23,7 @@ de = "Brainstorming"
 fr = "Brainstorming"
 pt = "Brainstorming"
 ar = "العصف الذهني"
+ru = "Мозговой штурм"
 
 [expert.description]
 en = "Explores user intent, requirements, and design before any creative work."
@@ -35,6 +36,7 @@ de = "Erkundet Nutzerabsicht, Anforderungen und Design vor jeder kreativen Arbei
 fr = "Explore l'intention utilisateur, les besoins et la conception avant tout travail créatif."
 pt = "Explora a intenção do usuário, os requisitos e o design antes de qualquer trabalho criativo."
 ar = "يستكشف نية المستخدم والمتطلبات والتصميم قبل أي عمل إبداعي."
+ru = "Выясняет намерения пользователя, требования и дизайн перед любой творческой работой."
 
 
 [[expert]]
@@ -54,6 +56,7 @@ de = "Pläne schreiben"
 fr = "Rédaction de plans"
 pt = "Escrever planos"
 ar = "كتابة الخطط"
+ru = "Составление планов"
 
 [expert.description]
 en = "Creates concise implementation plans with explicit interfaces, file paths, and verification steps."
@@ -66,6 +69,7 @@ de = "Erstellt kompakte Implementierungspläne mit klaren Schnittstellen, Dateip
 fr = "Crée des plans d'implémentation concis avec interfaces, chemins de fichiers et étapes de vérification explicites."
 pt = "Cria planos de implementação concisos com interfaces, caminhos de arquivo e etapas de verificação explícitos."
 ar = "ينشئ خطط تنفيذ موجزة بواجهات ومسارات ملفات وخطوات تحقق واضحة."
+ru = "Создает краткие планы реализации с явными интерфейсами, путями к файлам и шагами проверки."
 
 
 [[expert]]
@@ -85,6 +89,7 @@ de = "Pläne ausführen"
 fr = "Exécution de plans"
 pt = "Executar planos"
 ar = "تنفيذ الخطط"
+ru = "Выполнение планов"
 
 [expert.description]
 en = "Executes a plan directly in the current session with per-task verification, a progress ledger, and a final review."
@@ -97,6 +102,7 @@ de = "Führt einen Plan direkt in der aktuellen Sitzung aus, mit Prüfung je Auf
 fr = "Exécute un plan dans la session actuelle avec vérification par tâche, journal de progression et revue finale."
 pt = "Executa um plano na sessão atual com verificação por tarefa, registro de progresso e revisão final."
 ar = "ينفذ الخطة مباشرة في الجلسة الحالية مع تحقق لكل مهمة وسجل تقدم ومراجعة نهائية."
+ru = "Выполняет план прямо в текущей сессии с проверкой каждой задачи, журналом хода работы и финальным ревью."
 
 
 [[expert]]
@@ -116,6 +122,7 @@ de = "Subagent-gesteuerte Entwicklung"
 fr = "Développement piloté par sous-agents"
 pt = "Desenvolvimento guiado por subagentes"
 ar = "تطوير بقيادة العملاء الفرعيين"
+ru = "Разработка с субагентами"
 
 [expert.description]
 en = "Dispatches fresh subagents per task, reviews spec compliance and code quality, then reviews the whole branch."
@@ -128,6 +135,7 @@ de = "Weist pro Aufgabe frische Subagenten zu, prüft Spezifikation und Codequal
 fr = "Distribue de nouveaux sous-agents par tâche, vérifie la conformité et la qualité du code, puis révise toute la branche."
 pt = "Despacha novos subagentes por tarefa, revisa conformidade e qualidade do código e depois toda a branch."
 ar = "يرسل عملاء فرعيين جددًا لكل مهمة ويراجع مطابقة المواصفات وجودة الكود ثم يراجع الفرع بالكامل."
+ru = "Поручает каждую задачу новому субагенту, проверяет соответствие спецификации и качество кода, затем проводит ревью всей ветки."
 
 
 [[expert]]
@@ -147,6 +155,7 @@ de = "Parallel-Agenten versenden"
 fr = "Dispatch d'agents parallèles"
 pt = "Despacho de agentes paralelos"
 ar = "إرسال العملاء المتوازيين"
+ru = "Параллельный запуск агентов"
 
 [expert.description]
 en = "Run 2+ independent tasks in parallel with no shared state or sequential dependencies."
@@ -159,6 +168,7 @@ de = "Führt zwei oder mehr unabhängige Aufgaben parallel aus, ohne geteilten Z
 fr = "Exécute en parallèle deux tâches ou plus, indépendantes, sans état partagé ni dépendance séquentielle."
 pt = "Executa duas ou mais tarefas independentes em paralelo, sem estado compartilhado ou dependências sequenciais."
 ar = "يشغّل مهمتين أو أكثر مستقلتين بالتوازي بدون حالة مشتركة أو تبعيات تسلسلية."
+ru = "Выполняет 2 и более независимые задачи параллельно, без общего состояния и последовательных зависимостей."
 
 
 [[expert]]
@@ -178,6 +188,7 @@ de = "Git-Worktrees verwenden"
 fr = "Utilisation des Git Worktrees"
 pt = "Usando Git Worktrees"
 ar = "استخدام Git Worktrees"
+ru = "Работа с Git worktree"
 
 [expert.description]
 en = "Creates isolated git worktrees for feature work with safety verification."
@@ -190,6 +201,7 @@ de = "Erstellt isolierte Git-Worktrees für Feature-Arbeit mit Sicherheitsprüfu
 fr = "Crée des worktrees git isolés pour le travail de fonctionnalités avec vérification de sécurité."
 pt = "Cria worktrees git isolados para trabalho em funcionalidades com verificação de segurança."
 ar = "ينشئ مساحات عمل git معزولة للعمل على الميزات مع التحقق من السلامة."
+ru = "Создает изолированные git worktree для работы над функциями с проверками безопасности."
 
 
 [[expert]]
@@ -209,6 +221,7 @@ de = "Testgetriebene Entwicklung"
 fr = "Développement piloté par les tests"
 pt = "Desenvolvimento guiado por testes"
 ar = "التطوير الموجه بالاختبارات"
+ru = "Разработка через тестирование"
 
 [expert.description]
 en = "RED-GREEN-REFACTOR cycle: write failing test first, then minimal code to pass."
@@ -221,6 +234,7 @@ de = "RED-GREEN-REFACTOR-Zyklus: zuerst einen fehlschlagenden Test schreiben, da
 fr = "Cycle RED-GREEN-REFACTOR : écrire d'abord un test qui échoue, puis le code minimal pour le faire passer."
 pt = "Ciclo RED-GREEN-REFACTOR: escreva primeiro um teste que falha, depois o código mínimo para passar."
 ar = "دورة أحمر-أخضر-إعادة هيكلة: اكتب اختبارًا فاشلًا أولًا، ثم الحد الأدنى من الكود لاجتيازه."
+ru = "Цикл RED-GREEN-REFACTOR: сначала падающий тест, затем минимальный код для его прохождения."
 
 
 [[expert]]
@@ -240,6 +254,7 @@ de = "Verifikation vor dem Abschluss"
 fr = "Vérification avant achèvement"
 pt = "Verificação antes da conclusão"
 ar = "التحقق قبل الإنجاز"
+ru = "Проверка перед завершением"
 
 [expert.description]
 en = "Run verification commands and confirm output before claiming work is complete."
@@ -252,6 +267,7 @@ de = "Führt Verifikationsbefehle aus und bestätigt die Ausgabe, bevor Arbeit a
 fr = "Exécute les commandes de vérification et confirme la sortie avant de déclarer le travail terminé."
 pt = "Executa comandos de verificação e confirma a saída antes de declarar o trabalho concluído."
 ar = "يشغّل أوامر التحقق ويؤكد الإخراج قبل الإعلان عن اكتمال العمل."
+ru = "Запускает команды проверки и убеждается в результате, прежде чем объявить работу завершенной."
 
 
 [[expert]]
@@ -271,6 +287,7 @@ de = "Systematisches Debugging"
 fr = "Débogage systématique"
 pt = "Depuração sistemática"
 ar = "تصحيح الأخطاء المنهجي"
+ru = "Системная отладка"
 
 [expert.description]
 en = "Root cause investigation with a four-phase process before proposing fixes."
@@ -283,6 +300,7 @@ de = "Untersucht die Ursache in einem vierstufigen Prozess, bevor Fixes vorgesch
 fr = "Enquête sur la cause racine via un processus en quatre phases avant de proposer des correctifs."
 pt = "Investiga a causa raiz com um processo de quatro fases antes de propor correções."
 ar = "يحقق في السبب الجذري عبر عملية من أربع مراحل قبل اقتراح الإصلاحات."
+ru = "Поиск первопричины в четыре этапа до того, как предлагать исправления."
 
 
 [[expert]]
@@ -302,6 +320,7 @@ de = "Code-Review anfordern"
 fr = "Demande de revue de code"
 pt = "Solicitação de revisão de código"
 ar = "طلب مراجعة الكود"
+ru = "Запрос ревью кода"
 
 [expert.description]
 en = "Dispatch a code reviewer subagent after completing tasks or major features."
@@ -314,6 +333,7 @@ de = "Weist nach Abschluss von Aufgaben oder Hauptfunktionen einen Code-Review-S
 fr = "Distribue un sous-agent de revue de code après l'achèvement des tâches ou des fonctionnalités majeures."
 pt = "Despacha um subagente revisor após concluir tarefas ou funcionalidades principais."
 ar = "يرسل عميلًا فرعيًا لمراجعة الكود بعد إكمال المهام أو الميزات الرئيسية."
+ru = "Запускает субагента-рецензента после завершения задач или крупных функций."
 
 
 [[expert]]
@@ -333,6 +353,7 @@ de = "Code-Review entgegennehmen"
 fr = "Réception de revue de code"
 pt = "Receber revisão de código"
 ar = "تلقي مراجعة الكود"
+ru = "Обработка замечаний ревью"
 
 [expert.description]
 en = "Respond to review feedback with technical rigor instead of performative agreement."
@@ -345,6 +366,7 @@ de = "Beantwortet Review-Feedback mit technischer Strenge statt mit performative
 fr = "Répond aux retours de revue avec rigueur technique plutôt qu'avec un accord de façade."
 pt = "Responde ao feedback de revisão com rigor técnico, não com concordância superficial."
 ar = "يستجيب لملاحظات المراجعة بصرامة تقنية بدلاً من الموافقة الشكلية."
+ru = "Отвечает на замечания ревью с технической строгостью, а не с показным согласием."
 
 
 [[expert]]
@@ -364,6 +386,7 @@ de = "Entwicklungs-Branch abschließen"
 fr = "Finalisation d'une branche de développement"
 pt = "Finalização de branch de desenvolvimento"
 ar = "إنهاء فرع التطوير"
+ru = "Завершение ветки разработки"
 
 [expert.description]
 en = "Verify tests and present structured options for merge, PR, keep, or discard."
@@ -376,6 +399,7 @@ de = "Verifiziert Tests und präsentiert strukturierte Optionen für Merge, PR, 
 fr = "Vérifie les tests et propose des options structurées pour merger, créer une PR, conserver ou jeter."
 pt = "Verifica os testes e apresenta opções estruturadas para merge, PR, manter ou descartar."
 ar = "يتحقق من الاختبارات ويقدم خيارات منظمة للدمج أو طلب السحب أو الحفظ أو الإلغاء."
+ru = "Проверяет тесты и предлагает четкие варианты: слить, открыть PR, сохранить или отбросить."
 
 
 [[expert]]
@@ -395,6 +419,7 @@ de = "Superpowers verwenden"
 fr = "Utilisation de Superpowers"
 pt = "Usando Superpowers"
 ar = "استخدام Superpowers"
+ru = "Использование superpowers"
 
 [expert.description]
 en = "Establishes how to find and use skills at the start of any conversation."
@@ -407,6 +432,7 @@ de = "Legt fest, wie Skills zu Beginn jeder Unterhaltung gefunden und genutzt we
 fr = "Définit comment trouver et utiliser les compétences au début de chaque conversation."
 pt = "Define como descobrir e usar habilidades no início de qualquer conversa."
 ar = "يحدد كيفية اكتشاف واستخدام المهارات في بداية أي محادثة."
+ru = "Задает порядок поиска и использования навыков в начале любого разговора."
 
 
 [[expert]]
@@ -426,6 +452,7 @@ de = "Skills schreiben"
 fr = "Rédaction de compétences"
 pt = "Criação de habilidades"
 ar = "كتابة المهارات"
+ru = "Написание навыков"
 
 [expert.description]
 en = "Create, edit, and verify skill documents via TDD before deployment."
@@ -438,6 +465,7 @@ de = "Skill-Dokumente vor dem Deployment mittels TDD erstellen, bearbeiten und v
 fr = "Créer, éditer et vérifier les documents de compétences via TDD avant le déploiement."
 pt = "Cria, edita e verifica documentos de habilidades via TDD antes do deploy."
 ar = "إنشاء وتحرير والتحقق من مستندات المهارات عبر التطوير الموجه بالاختبارات قبل النشر."
+ru = "Создание, редактирование и проверка документов навыков через TDD перед развертыванием."
 
 
 [[expert]]
@@ -457,6 +485,7 @@ de = "Superpowers-Diagnose"
 fr = "Diagnostic de Superpowers"
 pt = "Diagnóstico do Superpowers"
 ar = "تشخيص Superpowers"
+ru = "Диагностика superpowers"
 
 [expert.description]
 en = "Investigates session problems with transcript evidence; exports redacted bundles or files issues only on request and approval."
@@ -469,3 +498,4 @@ de = "Untersucht Sitzungsprobleme anhand von Protokollbelegen; exportiert berein
 fr = "Analyse les problèmes à partir des traces de session ; exporte des données expurgées ou crée un ticket sur demande et après approbation."
 pt = "Investiga problemas com evidências da sessão; exporta dados expurgados ou abre issues apenas mediante solicitação e aprovação."
 ar = "يفحص مشكلات الجلسة بأدلة من السجل؛ ولا يصدر حزمًا منقحة أو يفتح بلاغات إلا عند الطلب والموافقة."
+ru = "Разбирает проблемы сессии по данным из расшифровки; выгружает обезличенные архивы и создает issue только по запросу и с разрешения."
