@@ -2275,8 +2275,8 @@ mod tests {
             })
         };
         assert!(serve(listener.clone(), commit("nope")).await.is_null());
-        let still = serve(listener.clone(), check()).await;
-        assert!(still.get("agent_messages").is_some(), "a stranger confirms nothing");
+        assert!(feedback.committed.lock().await.is_empty(), "a stranger confirms nothing");
+        assert!(!telling.is_finished(), "nor that it arrived");
         assert!(serve(listener.clone(), commit("tok")).await.is_null());
         assert_eq!(said(telling.await.unwrap())["status"], "delivered");
         assert_eq!(feedback.committed.lock().await.len(), 1);

@@ -5,6 +5,7 @@ What an agent says is held back until its gate is opened, so nothing here
 depends on who is faster."""
 
 import json
+import re
 import time
 from urllib.parse import quote
 
@@ -93,7 +94,8 @@ def report(r, name, status, words=None):
 def is_told(r, c, text, what, mark=0, secs=60):
     """`text` gets to the model, and the turn it does so in ends."""
     told = until(lambda: heard(r, text, mark), secs)
-    r.check(told and told[-1].count(text) == 1, what, told and told[-1][-600:])
+    seen = told or ["\n".join(words for _, words in list(turns_of(r).values())[-1])]
+    r.check(told and told[-1].count(text) == 1, what, seen[-1][-900:])
     r.settled(c, len(r.snap(c)["turns"]), 30)
     return told
 
@@ -112,10 +114,13 @@ def reports_back(r):
     asked = until(lambda: r.llm_log("ui-1 all done"), 60)
     can = set(asked[-1]["codeg"]) if asked else {"nothing"}
     r.check(not can & {"start_agent", "ask_user_question"}, "it can't start any itself, nor ask the user", can)
-    behind = lambda: [a["name"] for a in r.must("acp_get_session_snapshot", {"connectionId": c})["agents_at_work"]]
+    snapshot = lambda: r.must("acp_get_session_snapshot", {"connectionId": c})
+    behind = lambda: [a["name"] for a in snapshot().get("agents_at_work", [])]
     r.check(until(lambda: behind() == ["ui"], 5), "its conversation waits for it", behind())
     r.check(conv in r.must("get_collab_at_work")["roots"], "and is listed as at work")
-    in_the_list(r, conv, "in_progress", "and in the list")
+    # A turn that is over with that behind it reads as at work there.
+    waits = lambda: [work["kind"] for work in r.row(conv).get("background_work") or []]
+    r.check(until(lambda: "agent" in waits(), 5), "and in the list", r.row(conv))
 
     r.open_gate("ui-1")
     is_told(r, c, report(r, "ui", "completed", "all done"), "its last words come back as a report")
@@ -143,7 +148,9 @@ def into_the_turn(r):
     running, go_on = r.ws / "at-work", r.ws / "go-on"
     n = len(r.snap(c)["turns"]) + 1
     quiet = r.answering_in_the_background(c)
-    r.prompt(c, conv, "RUN touch at-work; until [ -f go-on ]; do sleep 0.2; done")
+    # In Full Access Codex refuses to be asked for more.
+    order = "DO" if r.agent == "codex" else "RUN"
+    r.prompt(c, conv, f"{order} touch at-work; until [ -f go-on ]; do sleep 0.2; done")
     r.check(until(running.exists, 30), "its conversation is at work", r.snap(c)["items"][-1:])
     r.open_gate("scout")
     sent = lambda: next((m for m in tree(r, conv)["messages"] if m["kind"] == "report"), {})
@@ -233,16 +240,21 @@ def with_options(r):
     conv, c, s = parent(r)
     kind = next((o["kind"] for o in s["config_options"] if o["id"] == "model"), {})
     offered = [*kind.get("options", []), *(x for group in kind.get("groups", []) for x in group["options"])]
-    model = next((x["value"] for x in offered if x["value"].endswith("fake-2")), None)
+    others = [x["value"] for x in offered if x["value"] != kind.get("current_value")]
+    model = next((x for x in others if x.endswith("fake-2")), others[0] if others else None)
+    if r.agent == "zcode" and not model:
+        return  # It offers the one its provider was added with.
     if not r.check(model, "another model is offered", kind):
         return
+    # As the provider calls it.
+    called = re.split(r"[\\/]", model)[-1]
     named = f"model={quote(model, safe='')}"
     mention = f"[@Helper · Fake 2](codeg://agent/{r.agent}?{named})"
     says(r, c, conv, f"{mention}\nSTART picked SAY another model", "an agent is mentioned with a model")
     run = came_to(r, conv, "picked", "completed")
     r.check(run, "it is started", tree(r, conv))
     asked = {x["model"] for x in r.llm_log("another model")}
-    r.check(asked == {"fake-2"}, "and runs on that model", asked)
+    r.check(asked == {called}, "and runs on that model", asked)
     asked = {x["model"] for x in r.llm_log("picked SAY another model")}
     r.check(asked == {"fake-1"}, "while its conversation stays on its own", asked)
     is_told(r, c, report(r, "picked", "completed", "another model"), "its report arrives")

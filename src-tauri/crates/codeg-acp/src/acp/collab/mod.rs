@@ -110,14 +110,15 @@ pub struct Me {
 }
 
 impl Me {
-    /// The process's own (`runtimes::start`). One that got none can't tell who
-    /// else is there, and takes nothing from anyone.
+    /// The process's own (`runtimes::start`); alone when it never asked for
+    /// one. One that was refused takes nothing from anyone.
     pub fn current() -> Self {
         match codeg_core::runtimes::current() {
             Some(runtime) => Self {
                 id: runtime.id().to_owned(),
                 is_alive: Box::new(move |id| runtime.is_alive(id)),
             },
+            None if !codeg_core::runtimes::was_refused() => Self::alone(),
             None => Self {
                 is_alive: Box::new(|_| true),
                 ..Self::alone()

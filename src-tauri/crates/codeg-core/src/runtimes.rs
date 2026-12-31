@@ -9,6 +9,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use crate::runtime_lock::locking_unsupported;
@@ -112,18 +113,26 @@ fn lock_path(dir: &Path, id: &str) -> PathBuf {
 }
 
 static CURRENT: OnceLock<Runtime> = OnceLock::new();
+static REFUSED: AtomicBool = AtomicBool::new(false);
 
 /// Start this process's runtime on `data_dir`. The first call counts.
 pub fn start(data_dir: &Path) -> io::Result<&'static Runtime> {
     if let Some(runtime) = CURRENT.get() {
         return Ok(runtime);
     }
-    let runtime = Runtime::start(data_dir)?;
+    let runtime = Runtime::start(data_dir)
+        .inspect_err(|_| REFUSED.store(true, Ordering::Release))?;
     Ok(CURRENT.get_or_init(|| runtime))
 }
 
 pub fn current() -> Option<&'static Runtime> {
     CURRENT.get()
+}
+
+/// Whether this process tried to start its runtime and couldn't: it can't tell
+/// who else is there.
+pub fn was_refused() -> bool {
+    CURRENT.get().is_none() && REFUSED.load(Ordering::Acquire)
 }
 
 #[cfg(test)]
