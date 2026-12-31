@@ -1069,6 +1069,8 @@ mod relay_tests {
     use std::time::Instant;
     use tokio::sync::{mpsc, Mutex};
 
+    type Head = (String, Vec<String>);
+
     /// Channel backend that records every message body sent to it, so tests can
     /// assert the EXACT number/content of channel lines (token consumption alone
     /// can't catch a duplicate that re-creates the token).
@@ -1076,7 +1078,7 @@ mod relay_tests {
     pub(super) struct Recorder {
         msgs: Arc<Mutex<Vec<String>>>,
         /// The title and the fields' values of each.
-        heads: Arc<Mutex<Vec<(String, Vec<String>)>>>,
+        heads: Arc<Mutex<Vec<Head>>>,
     }
     struct RecordingBackend {
         rec: Recorder,
