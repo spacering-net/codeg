@@ -58,10 +58,16 @@ pub async fn save_pasted_attachment(
     session_id: Option<String>,
     data_base64: String,
 ) -> Result<crate::web::handlers::files::UploadAttachmentResult, AppCommandError> {
-    use crate::web::handlers::files::{store_attachment_bytes, upload_too_large, UPLOAD_MAX_BYTES};
+    use crate::web::handlers::files::{
+        store_attachment_bytes, upload_max_file_bytes, upload_too_large,
+    };
 
     // The longest padded base64 of a file exactly at the cap.
-    let max_base64_len = (UPLOAD_MAX_BYTES as usize).div_ceil(3) * 4;
+    let max_file = upload_max_file_bytes();
+    let max_base64_len = usize::try_from(max_file)
+        .unwrap_or(usize::MAX)
+        .div_ceil(3)
+        .saturating_mul(4);
     if data_base64.len() > max_base64_len {
         return Err(upload_too_large((data_base64.len() / 4 * 3) as u64));
     }

@@ -201,7 +201,9 @@ pub async fn budget_after(blocks: &[PromptInputBlock]) -> u64 {
     for b in blocks {
         used = used.saturating_add(block_size(b).await.unwrap_or(0));
     }
-    READ_ALONG_BYTES.min(crate::acp::prompt_hydration::HYDRATION_TOTAL_MAX_BYTES.saturating_sub(used))
+    READ_ALONG_BYTES.min(
+        crate::acp::prompt_hydration::hydration_total_max_bytes().saturating_sub(used),
+    )
 }
 
 /// Add `more` to `blocks` for a turn of an assistant's own session: text as
@@ -213,6 +215,7 @@ pub async fn read_along(
     more: Vec<PromptInputBlock>,
     budget: &mut u64,
 ) -> usize {
+    let max_file = crate::web::upload_limit::upload_max_file_bytes();
     let mut left_out = 0;
     for b in more {
         if matches!(b, PromptInputBlock::Text { .. }) {
@@ -223,7 +226,7 @@ pub async fn read_along(
             continue;
         }
         match block_size(&b).await {
-            Some(n) if n <= *budget && n <= crate::web::upload_limit::UPLOAD_MAX_BYTES => {
+            Some(n) if n <= *budget && n <= max_file => {
                 *budget -= n;
                 blocks.push(b);
             }

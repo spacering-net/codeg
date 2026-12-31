@@ -5993,12 +5993,12 @@ export async function listDirectoryWithFiles(
   return getTransport().call("list_directory_with_files", { path })
 }
 
-// Hard ceiling for a single attachment, kept in lockstep with the server's
-// `UPLOAD_MAX_BYTES` (`web/handlers/files.rs`, mirrored in
-// `commands/remote_proxy.rs`). Sized to match the desktop drag-drop image
+// Default ceiling for a single attachment (50 MiB), kept in lockstep with the
+// server's default `UPLOAD_MAX_BYTES` (`web/upload_limit.rs`, overridable via
+// `CODEG_UPLOAD_MAX_FILE_BYTES`). Sized to match the desktop drag-drop image
 // limit (`DRAG_DROP_IMAGE_MAX_BYTES`) so the same screenshot attaches in
 // every mode; oversize is rejected up front with a visible toast.
-export const UPLOAD_MAX_BYTES = 20 * 1024 * 1024
+export const UPLOAD_MAX_BYTES = 50 * 1024 * 1024
 
 // `btoa` only accepts a binary string, and `String.fromCharCode(...bytes)`
 // hits the call-stack limit somewhere around a few hundred KB. Chunk the

@@ -40,19 +40,24 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 
 use crate::acp::error::AcpError;
 use crate::acp::types::PromptInputBlock;
-use crate::web::upload_limit::UPLOAD_MAX_BYTES;
+use crate::web::upload_limit::upload_max_file_bytes;
 
-/// Aggregate ceiling on the raw bytes one prompt may hydrate, summed across
-/// every marker occurrence — the SAME file referenced N times counts N times,
-/// because each occurrence becomes its own base64 copy in the block list and
-/// again in the viewer broadcast projection.
+/// Default aggregate ceiling on the raw bytes one prompt may hydrate, summed
+/// across every marker occurrence — the SAME file referenced N times counts N
+/// times, because each occurrence becomes its own base64 copy in the block list
+/// and again in the viewer broadcast projection.
 ///
-/// Without this, the 2 MiB HTTP body limit stops being a memory backstop: a
-/// ~2 KiB body carrying many markers to one 20 MiB upload would expand to
-/// hundreds of MiB server-side. The value allows a realistic prompt (a
-/// handful of large screenshots) while bounding the worst case to
-/// ~85 MiB of base64 (+ one clone for the viewer projection).
-pub const HYDRATION_TOTAL_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Sized to `4 * 50 MiB = 200 MiB` so a prompt carrying four full-size uploaded
+/// images hydrates cleanly while still bounding memory amplification. When
+/// `CODEG_UPLOAD_MAX_FILE_BYTES` is raised above the default,
+/// [`hydration_total_max_bytes`] scales to `max(this, 4 * per_file_limit)`.
+pub const HYDRATION_TOTAL_MAX_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Active aggregate hydration byte limit for one prompt, scaling with
+/// `CODEG_UPLOAD_MAX_FILE_BYTES` when operators raise the per-file cap.
+pub fn hydration_total_max_bytes() -> u64 {
+    HYDRATION_TOTAL_MAX_BYTES.max(upload_max_file_bytes().saturating_mul(4))
+}
 
 /// Global bound on prompts hydrating CONTENT concurrently. The per-connection
 /// prompt lock (held at the call site) already serializes hydration within a
@@ -90,6 +95,8 @@ pub async fn hydrate_prompt_blocks(
     uploads_root: &Path,
 ) -> Result<(), AcpError> {
     // Pass 1: resolve each marker to a validated canonical path.
+    let max_file_bytes = upload_max_file_bytes();
+    let total_max_bytes = hydration_total_max_bytes();
     let mut resolved: Vec<(usize, std::path::PathBuf)> = Vec::new();
     let mut canonical_root: Option<std::path::PathBuf> = None;
     let mut total_bytes: u64 = 0;
@@ -156,17 +163,17 @@ pub async fn hydrate_prompt_blocks(
         // Mirrors the upload-side per-file cap: nothing bigger can have been
         // uploaded through the endpoint, so anything bigger here is a
         // hand-placed file we refuse to base64 into memory.
-        if meta.len() > UPLOAD_MAX_BYTES {
+        if meta.len() > max_file_bytes {
             return Err(AcpError::protocol(format!(
                 "image attachment unavailable: {} exceeds the {} byte upload limit",
                 canonical.display(),
-                UPLOAD_MAX_BYTES
+                max_file_bytes
             )));
         }
         total_bytes = total_bytes.saturating_add(meta.len());
-        if total_bytes > HYDRATION_TOTAL_MAX_BYTES {
+        if total_bytes > total_max_bytes {
             return Err(AcpError::protocol(format!(
-                "image attachments exceed the {HYDRATION_TOTAL_MAX_BYTES} byte total limit for one prompt"
+                "image attachments exceed the {total_max_bytes} byte total limit for one prompt"
             )));
         }
         resolved.push((idx, canonical));
@@ -424,19 +431,22 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_when_duplicate_markers_exceed_the_aggregate_cap() {
-        // One legitimate ≤20 MiB upload referenced enough times to blow the
-        // 64 MiB aggregate: 4 × 18 MiB = 72 MiB. The cap must count every
+        // One legitimate upload referenced enough times to blow the aggregate
+        // cap (5 × 45 MiB = 225 MiB > 200 MiB). The cap must count every
         // marker occurrence (each becomes its own base64 copy), and reject in
         // pass 1 — before any content read — so a tiny HTTP body cannot
         // amplify into hundreds of MiB of server memory.
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("big.png");
+        let per_file = upload_max_file_bytes();
+        let chunk = per_file.min(45 * 1024 * 1024);
+        let count = (hydration_total_max_bytes() / chunk) as usize + 1;
         let f = std::fs::File::create(&file).unwrap();
-        f.set_len(18 * 1024 * 1024).unwrap();
+        f.set_len(chunk).unwrap();
         drop(f);
 
         let uri = to_file_uri(&file);
-        let mut blocks = (0..4)
+        let mut blocks = (0..count)
             .map(|_| image_block("", Some(&uri)))
             .collect::<Vec<_>>();
         let err = hydrate_prompt_blocks(&mut blocks, root.path())
@@ -446,7 +456,7 @@ mod tests {
             err.to_string().contains("total limit"),
             "unexpected error: {err}"
         );
-        // Nothing was hydrated — all four blocks still carry empty data.
+        // Nothing was hydrated — all markers still carry empty data.
         for b in &blocks {
             match b {
                 PromptInputBlock::Image { data, .. } => assert!(data.is_empty()),
@@ -487,7 +497,7 @@ mod tests {
         // Sparse-ish: metadata length is what matters; write real bytes only
         // up to a small amount then set_len past the cap.
         let f = std::fs::File::create(&file).unwrap();
-        f.set_len(UPLOAD_MAX_BYTES + 1).unwrap();
+        f.set_len(upload_max_file_bytes() + 1).unwrap();
         drop(f);
 
         let mut blocks = vec![image_block("", Some(&to_file_uri(&file)))];

@@ -204,7 +204,7 @@ pub async fn create_file_tree_entry(
 // Attachment upload
 // ---------------------------------------------------------------------------
 
-pub use crate::web::upload_limit::UPLOAD_MAX_BYTES;
+pub use crate::web::upload_limit::{upload_max_file_bytes, UPLOAD_MAX_BYTES};
 
 /// Env-controlled cap on the *total* bytes resident under
 /// `uploads_root/`. Per-file `UPLOAD_MAX_BYTES` bounds one payload; this
@@ -340,6 +340,49 @@ impl std::error::Error for UploadQuotaStrictError {}
 /// directory and listener are resolved. Cheap: two env reads + one
 /// `eprintln!`.
 pub fn log_upload_quota_config_at_startup() {
+    use crate::web::upload_limit::{
+        message_body_limit_config, upload_max_file_bytes_config, ByteLimitConfig,
+        DEFAULT_MESSAGE_BODY_LIMIT, MAX_MESSAGE_BODY_BYTES_ENV, UPLOAD_MAX_FILE_BYTES_ENV,
+    };
+
+    match upload_max_file_bytes_config() {
+        ByteLimitConfig::Unset => {
+            tracing::info!(
+                "[uploads] per-file cap: {UPLOAD_MAX_BYTES} bytes (default; override with {UPLOAD_MAX_FILE_BYTES_ENV})"
+            );
+        }
+        ByteLimitConfig::Configured(cap) => {
+            tracing::info!(
+                "[uploads] per-file cap: {cap} bytes ({UPLOAD_MAX_FILE_BYTES_ENV})"
+            );
+        }
+        ByteLimitConfig::Invalid(raw) => {
+            tracing::warn!(
+                "[uploads][WARN] {UPLOAD_MAX_FILE_BYTES_ENV}={raw:?} is not a positive integer; \
+                 falling back to default {UPLOAD_MAX_BYTES} bytes."
+            );
+        }
+    }
+
+    match message_body_limit_config() {
+        ByteLimitConfig::Unset => {
+            tracing::info!(
+                "[uploads] message body cap: {DEFAULT_MESSAGE_BODY_LIMIT} bytes (default; override with {MAX_MESSAGE_BODY_BYTES_ENV})"
+            );
+        }
+        ByteLimitConfig::Configured(cap) => {
+            tracing::info!(
+                "[uploads] message body cap: {cap} bytes ({MAX_MESSAGE_BODY_BYTES_ENV})"
+            );
+        }
+        ByteLimitConfig::Invalid(raw) => {
+            tracing::warn!(
+                "[uploads][WARN] {MAX_MESSAGE_BODY_BYTES_ENV}={raw:?} is not a positive integer; \
+                 falling back to default {DEFAULT_MESSAGE_BODY_LIMIT} bytes."
+            );
+        }
+    }
+
     let config = upload_quota_config_from_env();
     let strict = upload_quota_strict_from_env();
     match &config {
@@ -749,9 +792,10 @@ pub async fn purge_upload_staging() {
 /// worst-case reservation, which over-rejects near the cap but never
 /// under-reserves.
 fn upload_reservation_bytes(content_length: Option<u64>) -> u64 {
+    let max_file = upload_max_file_bytes();
     content_length
-        .map(|cl| cl.min(UPLOAD_MAX_BYTES))
-        .unwrap_or(UPLOAD_MAX_BYTES)
+        .map(|cl| cl.min(max_file))
+        .unwrap_or(max_file)
 }
 
 pub async fn upload_attachment(
@@ -820,7 +864,8 @@ async fn store_attachment_bytes_in(
     bytes: &[u8],
 ) -> Result<UploadAttachmentResult, AppCommandError> {
     let size = bytes.len() as u64;
-    if size > UPLOAD_MAX_BYTES {
+    let max_file = upload_max_file_bytes();
+    if size > max_file {
         return Err(upload_too_large(size));
     }
     // Held to the end, like `upload_attachment`'s.
@@ -883,14 +928,15 @@ async fn reserve_upload_quota(
     }
 }
 
-/// The error for an attachment over [`UPLOAD_MAX_BYTES`], whichever layer
+/// The error for an attachment over the per-file upload limit, whichever layer
 /// notices first; they all carry the same i18n key, so the toast reads alike.
 pub(crate) fn upload_too_large(size: u64) -> AppCommandError {
+    let limit = upload_max_file_bytes();
     let mut params = BTreeMap::new();
     params.insert("size".to_string(), size.to_string());
-    params.insert("limit".to_string(), UPLOAD_MAX_BYTES.to_string());
+    params.insert("limit".to_string(), limit.to_string());
     AppCommandError::io_error("Upload exceeds the maximum allowed size")
-        .with_detail(format!("size={size} limit={UPLOAD_MAX_BYTES}"))
+        .with_detail(format!("size={size} limit={limit}"))
         .with_i18n(UPLOAD_I18N_KEY_TOO_LARGE, params)
 }
 
@@ -1019,12 +1065,13 @@ async fn stream_and_finalize(
                         AppCommandError::io_error("Failed to create staging file")
                             .with_detail(e.to_string())
                     })?;
+                let max_file = upload_max_file_bytes();
                 while let Some(chunk) = field.chunk().await.map_err(|e| {
                     AppCommandError::io_error("Failed to read upload chunk")
                         .with_detail(e.to_string())
                 })? {
                     let new_total = written.saturating_add(chunk.len() as u64);
-                    if new_total > UPLOAD_MAX_BYTES {
+                    if new_total > max_file {
                         // Symmetric with the proxy's pre/post-decode caps
                         // in `commands/remote_proxy.rs`: any of the three
                         // layers can fire first depending on how the

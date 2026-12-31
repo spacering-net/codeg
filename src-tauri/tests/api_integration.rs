@@ -1008,3 +1008,71 @@ async fn create_chat_conversation_endpoint_broadcasts_folder_before_conversation
 
     assert!(rx.try_recv().is_err(), "no unexpected trailing events");
 }
+
+// ────────────────────────────────────────────────────────────────────────────
+// Multimodal message body limits (> Axum's 2 MiB default)
+// ────────────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn multimodal_message_routes_accept_bodies_larger_than_axum_default_2mib() {
+    let (server, _data, _static) = build_test_server().await;
+
+    // Simulate four attached base64 images totaling ~3 MiB — larger than Axum's
+    // 2 MiB DefaultBodyLimit, well within MESSAGE_BODY_LIMIT (96 MiB).
+    let image_chunk = "A".repeat(768 * 1024);
+    let blocks: Vec<Value> = (0..4)
+        .map(|_| {
+            json!({
+                "type": "image",
+                "data": image_chunk,
+                "mime_type": "image/png",
+            })
+        })
+        .collect();
+
+    let pa_resp = server
+        .post("/api/personal_agent_send")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({
+            "text": "four attached images",
+            "blocks": blocks,
+        }))
+        .await;
+    assert_ne!(
+        pa_resp.status_code(),
+        413,
+        "personal_agent_send must not reject >2 MiB body with 413: {}",
+        pa_resp.text()
+    );
+
+    let acp_resp = server
+        .post("/api/acp_prompt")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({
+            "connectionId": "missing-conn",
+            "blocks": blocks,
+        }))
+        .await;
+    assert_ne!(
+        acp_resp.status_code(),
+        413,
+        "acp_prompt must not reject >2 MiB body with 413: {}",
+        acp_resp.text()
+    );
+
+    let acp_send_resp = server
+        .post("/api/acp_send_prompt")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({
+            "connectionId": "missing-conn",
+            "blocks": blocks,
+            "clientMessageId": "msg-large-1",
+        }))
+        .await;
+    assert_ne!(
+        acp_send_resp.status_code(),
+        413,
+        "acp_send_prompt must not reject >2 MiB body with 413: {}",
+        acp_send_resp.text()
+    );
+}
