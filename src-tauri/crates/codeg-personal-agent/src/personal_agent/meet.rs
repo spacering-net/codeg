@@ -108,6 +108,7 @@ fn words(locale: AppLocale) -> Words {
             "Quer me dar um nome?",
             "- Chamar de: ",
         ),
+        AppLocale::Ru => ("Как мне вас называть?", "Дадите мне имя?", "- Обращение: "),
         AppLocale::Ar => ("بماذا أناديك؟", "هل تختار لي اسمًا؟", "- يُنادى: "),
     };
     Words {

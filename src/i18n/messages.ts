@@ -26,6 +26,8 @@ async function loadMessages(locale: AppLocale): Promise<AbstractIntlMessages> {
       return (await import("@/i18n/messages/pt.json")).default
     case "ar":
       return (await import("@/i18n/messages/ar.json")).default
+    case "ru":
+      return (await import("@/i18n/messages/ru.json")).default
     case "en":
     default:
       return enMessages

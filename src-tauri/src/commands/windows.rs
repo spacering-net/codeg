@@ -880,6 +880,16 @@ fn window_titles_for(locale: crate::models::system::AppLocale) -> WindowTitles {
             import_sessions: "استيراد الجلسات المحلية",
             welcome: "مرحبًا",
         },
+        AppLocale::Ru => WindowTitles {
+            settings: "Настройки",
+            commit: "Коммит",
+            merge: "Разрешение конфликтов",
+            stash: "Stash",
+            push: "Push",
+            project_boot: "Запуск проекта",
+            import_sessions: "Импорт локальных сессий",
+            welcome: "Добро пожаловать",
+        },
         AppLocale::En => WindowTitles {
             settings: "Settings",
             commit: "Commit",
@@ -3146,6 +3156,12 @@ fn tray_labels_for(locale: crate::models::system::AppLocale) -> TrayLabels {
             quit: "إنهاء Codeg",
             recent: "المساعدون الأخيرون",
             settings: "الإعدادات…",
+        },
+        AppLocale::Ru => TrayLabels {
+            show_workspace: "Показать рабочую область",
+            quit: "Выйти из Codeg",
+            recent: "Недавние ассистенты",
+            settings: "Настройки…",
         },
         AppLocale::En => TrayLabels {
             show_workspace: "Show Workspace",

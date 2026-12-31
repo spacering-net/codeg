@@ -225,7 +225,17 @@ describe("prefersChineseReleaseNotes", () => {
   })
 
   it("leaves every other shipped locale on English", () => {
-    for (const locale of ["en", "ja", "ko", "es", "de", "fr", "pt", "ar"]) {
+    for (const locale of [
+      "en",
+      "ja",
+      "ko",
+      "es",
+      "de",
+      "fr",
+      "pt",
+      "ar",
+      "ru",
+    ]) {
       expect(prefersChineseReleaseNotes(locale)).toBe(false)
     }
   })

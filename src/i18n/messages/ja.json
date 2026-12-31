@@ -21,7 +21,8 @@
     "german": "ドイツ語",
     "french": "フランス語",
     "portuguese": "ポルトガル語",
-    "arabic": "アラビア語"
+    "arabic": "アラビア語",
+    "russian": "ロシア語"
   },
   "GitCredentialDialog": {
     "title": "認証が必要です",
@@ -5146,7 +5147,8 @@
       "de": "ドイツ語",
       "fr": "フランス語",
       "pt": "ポルトガル語",
-      "ar": "アラビア語"
+      "ar": "アラビア語",
+      "ru": "ロシア語"
     },
     "moreActions": "{name} のその他の操作"
   },

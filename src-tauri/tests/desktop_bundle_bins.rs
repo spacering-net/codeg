@@ -283,7 +283,7 @@ fn the_macos_bundle_can_ask_for_the_microphone_and_apple_events() {
             Some(format!("macos/lproj/{name}").as_str()),
         );
     }
-    assert_eq!(languages, 10);
+    assert_eq!(languages, 11);
 }
 
 /// The release workflow gives `tauri build` no features of its own: one named

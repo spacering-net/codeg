@@ -38,5 +38,9 @@
   "ar": {
     "fromExtension": "من الامتداد {name}",
     "unnamedSource": "استخدام الامتداد"
+  },
+  "ru": {
+    "fromExtension": "Из расширения {name}",
+    "unnamedSource": "Расход расширения"
   }
 }

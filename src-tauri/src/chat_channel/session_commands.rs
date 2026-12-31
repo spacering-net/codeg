@@ -1845,6 +1845,7 @@ fn topic_has_active_session(lang: Lang, prefix: &str) -> String {
         Lang::ZhCn | Lang::ZhTw => {
             format!("当前 topic 已有活跃会话。请继续发送 follow-up，或先使用 {prefix}cancel。")
         }
+        Lang::Ru => format!("В этой теме уже есть активная сессия. Отправьте следующее сообщение или сначала используйте {prefix}cancel."),
         _ => format!(
             "This topic already has an active session. Send a follow-up or use {prefix}cancel first."
         ),
@@ -1856,6 +1857,7 @@ fn no_topic_session_use_task_or_resume(lang: Lang, prefix: &str) -> String {
         Lang::ZhCn | Lang::ZhTw => {
             format!("当前 topic 尚未绑定会话。使用 {prefix}task <描述> 开始，或 {prefix}resume <id> 恢复。")
         }
+        Lang::Ru => format!("К этой теме не привязана сессия. Используйте {prefix}task <описание> или {prefix}resume <id>."),
         _ => format!(
             "This topic is not bound to a session. Use {prefix}task <description> or {prefix}resume <id>."
         ),
@@ -1867,6 +1869,7 @@ fn topic_create_failed(lang: Lang, detail: &str) -> String {
         Lang::ZhCn | Lang::ZhTw => format!(
             "创建 Telegram topic 失败：{detail}\n请确认当前 chat 是 forum supergroup，且 bot 拥有管理 topics 权限。"
         ),
+        Lang::Ru => format!("Не удалось создать тему Telegram: {detail}\nУбедитесь, что этот чат - супергруппа с темами и у бота есть право управлять темами."),
         _ => format!(
             "Failed to create Telegram topic: {detail}\nMake sure this chat is a forum supergroup and the bot can manage topics."
         ),
@@ -1878,6 +1881,7 @@ fn topic_resume_failed(lang: Lang, conversation_id: i32, detail: &str) -> String
         Lang::ZhCn | Lang::ZhTw => {
             format!("当前 topic 已绑定会话 #{conversation_id}，但恢复 agent 失败：{detail}")
         }
+        Lang::Ru => format!("Эта тема привязана к разговору #{conversation_id}, но возобновить агента не удалось: {detail}"),
         _ => format!(
             "This topic is bound to conversation #{conversation_id}, but failed to resume the agent: {detail}"
         ),
@@ -1897,6 +1901,10 @@ fn general_topic_task_created_message(
                 agent_type, conversation_id, folder_name
             )
         }
+        Lang::Ru => format!(
+            "Создана новая тема и запущена задача: [{}] #{} @ {}",
+            agent_type, conversation_id, folder_name
+        ),
         _ => format!(
             "Created a new topic and started task: [{}] #{} @ {}",
             agent_type, conversation_id, folder_name
@@ -1910,6 +1918,9 @@ fn callback_expired_or_invalid(lang: Lang, prefix: &str) -> String {
         Lang::ZhCn | Lang::ZhTw => {
             format!("这个按钮已失效。请重新发送 {prefix}folder 或 {prefix}agent。")
         }
+        Lang::Ru => format!(
+            "Эта кнопка больше не действует. Отправьте {prefix}folder или {prefix}agent еще раз."
+        ),
         _ => format!("This button is no longer valid. Send {prefix}folder or {prefix}agent again."),
     }
 }

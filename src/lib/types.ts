@@ -7553,6 +7553,7 @@ export type AppLocale =
   | "en"
   | "zh_cn"
   | "zh_tw"
+  | "ru"
   | "ja"
   | "ko"
   | "es"

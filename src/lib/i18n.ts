@@ -11,6 +11,7 @@ export const APP_LOCALES: readonly AppLocale[] = [
   "fr",
   "pt",
   "ar",
+  "ru",
 ]
 const FALLBACK_APP_LOCALE: AppLocale = "en"
 export const LANGUAGE_SETTINGS_STORAGE_KEY = "codeg.system_language_settings"
@@ -27,6 +28,7 @@ export type IntlLocale =
   | "fr"
   | "pt"
   | "ar"
+  | "ru"
 
 export const DEFAULT_LANGUAGE_SETTINGS: SystemLanguageSettings = {
   mode: "system",
@@ -44,6 +46,7 @@ export const APP_LOCALE_TO_INTL_LOCALE: Record<AppLocale, IntlLocale> = {
   fr: "fr",
   pt: "pt",
   ar: "ar",
+  ru: "ru",
 }
 
 export const INTL_LOCALE_TO_APP_LOCALE: Record<IntlLocale, AppLocale> = {
@@ -57,6 +60,7 @@ export const INTL_LOCALE_TO_APP_LOCALE: Record<IntlLocale, AppLocale> = {
   fr: "fr",
   pt: "pt",
   ar: "ar",
+  ru: "ru",
 }
 
 export function isAppLocale(value: unknown): value is AppLocale {
@@ -74,7 +78,8 @@ export function isIntlLocale(value: unknown): value is IntlLocale {
     value === "de" ||
     value === "fr" ||
     value === "pt" ||
-    value === "ar"
+    value === "ar" ||
+    value === "ru"
   )
 }
 
@@ -123,6 +128,7 @@ export function mapLocaleTagToAppLocale(localeTag: string): AppLocale | null {
   if (normalized.startsWith("fr")) return "fr"
   if (normalized.startsWith("pt")) return "pt"
   if (normalized.startsWith("ar")) return "ar"
+  if (normalized.startsWith("ru")) return "ru"
 
   return null
 }

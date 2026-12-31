@@ -296,6 +296,7 @@ impl HostServices {
             AppLocale::Fr => "fr",
             AppLocale::Pt => "pt",
             AppLocale::Ar => "ar",
+            AppLocale::Ru => "ru",
         };
         locale.to_owned()
     }

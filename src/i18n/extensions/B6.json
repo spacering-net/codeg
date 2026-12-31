@@ -138,5 +138,19 @@
     "applyFailed": "تعذّر تطبيق الاختيار: {message}",
     "startsFrom": "يبدأ من {ref}",
     "startFromHead": "البدء من HEAD بدلًا من ذلك"
+  },
+  "ru": {
+    "fromExtension": "Из расширения {name}",
+    "choose": "Выбрать…",
+    "loading": "Загрузка…",
+    "noOptions": "Нет вариантов",
+    "searchPlaceholder": "Поиск…",
+    "noResults": "Нет результатов",
+    "resultsLabel": "Результаты для {title}",
+    "chosen": "Выбрано: {title}",
+    "optionsFailed": "Не удалось загрузить варианты: {message}",
+    "applyFailed": "Не удалось применить выбор: {message}",
+    "startsFrom": "Начинается с {ref}",
+    "startFromHead": "Начать с HEAD"
   }
 }

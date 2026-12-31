@@ -19,7 +19,8 @@
         "Resources/de.lproj": "macos/lproj/de.lproj",
         "Resources/fr.lproj": "macos/lproj/fr.lproj",
         "Resources/pt.lproj": "macos/lproj/pt.lproj",
-        "Resources/ar.lproj": "macos/lproj/ar.lproj"
+        "Resources/ar.lproj": "macos/lproj/ar.lproj",
+        "Resources/ru.lproj": "macos/lproj/ru.lproj"
       },
       "entitlements": "macos/codeg.entitlements"
     }

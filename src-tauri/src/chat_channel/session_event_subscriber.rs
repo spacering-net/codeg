@@ -258,6 +258,7 @@ async fn handle_acp_envelope(
                                         "无法启动任务：该智能体会话已归属于另一个对话。"
                                             .to_string()
                                     }
+                                    Lang::Ru => "Не удалось запустить задачу: эта сессия агента уже принадлежит другому разговору.".to_string(),
                                     _ => "Could not start the task: this agent session \
                                           already belongs to another conversation."
                                         .to_string(),
@@ -603,6 +604,9 @@ async fn handle_acp_envelope(
                     Lang::ZhCn | Lang::ZhTw => {
                         format!("Agent 请求权限: {tool_desc}\n\n{prefix}approve 批准 | {prefix}deny 拒绝 | {prefix}approve always 自动批准")
                     }
+                    Lang::Ru => {
+                        format!("Агент запрашивает разрешение: {tool_desc}\n\n{prefix}approve разрешить | {prefix}deny отклонить | {prefix}approve always разрешать автоматически")
+                    }
                     _ => {
                         format!("Agent requests permission: {tool_desc}\n\n{prefix}approve | {prefix}deny | {prefix}approve always")
                     }
@@ -613,6 +617,7 @@ async fn handle_acp_envelope(
                         Lang::ZhCn | Lang::ZhTw => {
                             "\n\n自动批准跳过了这个请求：它没有「只允许这一次」的选项。"
                         }
+                        Lang::Ru => "\n\nАвтоматическое разрешение пропустило этот запрос: в нем нет варианта разового разрешения.",
                         _ => "\n\nAuto-approve skipped this request: it has no allow-once option.",
                     });
                 }
@@ -620,6 +625,7 @@ async fn handle_acp_envelope(
                 let msg = RichMessage {
                     title: Some(match lang {
                         Lang::ZhCn | Lang::ZhTw => "权限请求".to_string(),
+                        Lang::Ru => "Запрос разрешения".to_string(),
                         _ => "Permission Request".to_string(),
                     }),
                     body,
@@ -668,6 +674,8 @@ async fn handle_acp_envelope(
                     .with_title(match (lang, failed) {
                         (Lang::ZhCn | Lang::ZhTw, false) => "任务完成",
                         (Lang::ZhCn | Lang::ZhTw, true) => "任务失败",
+                        (Lang::Ru, false) => "Ход завершен",
+                        (Lang::Ru, true) => "Ошибка хода",
                         (_, false) => "Turn Complete",
                         (_, true) => "Turn Failed",
                     })
@@ -675,6 +683,7 @@ async fn handle_acp_envelope(
                     .with_field(
                         match lang {
                             Lang::ZhCn | Lang::ZhTw => "结束原因",
+                            Lang::Ru => "Причина остановки",
                             _ => "Stop Reason",
                         },
                         match failure {
@@ -965,6 +974,7 @@ fn format_completion(content: &str, tool_count: usize, lang: Lang) -> String {
     if content.is_empty() {
         return match lang {
             Lang::ZhCn | Lang::ZhTw => format!("(无文本输出, {tool_count} 次工具调用)"),
+            Lang::Ru => format!("(Нет текстового вывода, вызовов инструментов: {tool_count})"),
             _ => format!("(No text output, {tool_count} tool calls)"),
         };
     }
@@ -973,11 +983,11 @@ fn format_completion(content: &str, tool_count: usize, lang: Lang) -> String {
         let mut body = content.to_string();
         if tool_count > 0 {
             body.push_str(&format!(
-                "\n\n[{} {}]",
-                tool_count,
+                "\n\n[{}]",
                 match lang {
-                    Lang::ZhCn | Lang::ZhTw => "次工具调用",
-                    _ => "tool calls",
+                    Lang::ZhCn | Lang::ZhTw => format!("{tool_count} 次工具调用"),
+                    Lang::Ru => format!("вызовов инструментов: {tool_count}"),
+                    _ => format!("{tool_count} tool calls"),
                 }
             ));
         }
@@ -1003,6 +1013,12 @@ fn format_completion(content: &str, tool_count: usize, lang: Lang) -> String {
         Lang::ZhCn | Lang::ZhTw => {
             format!(
                 "{head}\n\n...\n\n{tail}\n\n[完整回复: {} 字符, {tool_count} 次工具调用]",
+                content.len()
+            )
+        }
+        Lang::Ru => {
+            format!(
+                "{head}\n\n...\n\n{tail}\n\n[Полный ответ: символов {}, вызовов инструментов: {tool_count}]",
                 content.len()
             )
         }
@@ -1091,6 +1107,15 @@ fn localize_stop_reason(reason: &str, lang: Lang) -> String {
             "max_tokens" => "تم بلوغ الحد الأقصى",
             "error" => "خطأ",
             "timeout" => "انتهت المهلة",
+            other => other,
+        },
+        Lang::Ru => match reason {
+            "end_turn" => "Завершено",
+            "cancelled" => "Отменено",
+            "max_tokens" => "Достигнута максимальная длина",
+            "stop_sequence" => "Стоп-последовательность",
+            "error" => "Ошибка",
+            "timeout" => "Время ожидания истекло",
             other => other,
         },
         Lang::En => match reason {

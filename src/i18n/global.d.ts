@@ -13,6 +13,7 @@ declare module "next-intl" {
       | "fr"
       | "pt"
       | "ar"
+      | "ru"
     Messages: typeof enMessages
   }
 }

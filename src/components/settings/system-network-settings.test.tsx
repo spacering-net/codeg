@@ -122,6 +122,7 @@ import frMessages from "@/i18n/messages/fr.json"
 import jaMessages from "@/i18n/messages/ja.json"
 import koMessages from "@/i18n/messages/ko.json"
 import ptMessages from "@/i18n/messages/pt.json"
+import ruMessages from "@/i18n/messages/ru.json"
 import zhCNMessages from "@/i18n/messages/zh-CN.json"
 import zhTWMessages from "@/i18n/messages/zh-TW.json"
 import {
@@ -855,6 +856,7 @@ describe("SystemNetworkSettings — proxy bypass hint in every locale", () => {
     ["ja", jaMessages],
     ["ko", koMessages],
     ["pt", ptMessages],
+    ["ru", ruMessages],
     ["zh-CN", zhCNMessages],
     ["zh-TW", zhTWMessages],
   ] as const)(

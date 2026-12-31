@@ -78,5 +78,13 @@
       "usage": "اكتب /codeg-extension-authoring متبوعًا بما يجب أن يفعله الامتداد، مثل /codeg-extension-authoring عنصر في شريط الحالة يعدّ الأوامر المحظورة اليوم. في Codex استخدم $codeg-extension-authoring. يفحص الوكيل عمله باستخدام codeg-cli extension validate ويحمّله باستخدام codeg-cli extension dev، الذي يتطلب تشغيل الوصول عبر سطر الأوامر. تتوفر المهارة للوكيل في المحادثات التي تبدأ بعد تفعيلها.",
       "nameTaken": "مهارة لك باسم codeg-extension-authoring تعترض الطريق. أعد تسميتها في المهارات › يديرها Codeg لتستخدم المهارة المدمجة."
     }
+  },
+  "ru": {
+    "authoringSkill": {
+      "name": "Разработка расширений",
+      "description": "Учит агента писать расширения Codeg с помощью SDK, затем проверять и загружать их через codeg-cli.",
+      "usage": "Введите /codeg-extension-authoring и опишите, что должно делать расширение, например: /codeg-extension-authoring элемент строки состояния, считающий заблокированные за сегодня команды. В Codex используйте $codeg-extension-authoring. Агент проверяет свою работу командой codeg-cli extension validate и загружает ее командой codeg-cli extension dev, для которой нужен включенный доступ из командной строки. Агент получает навык в разговорах, начатых после его включения.",
+      "nameTaken": "Мешает ваш навык с именем codeg-extension-authoring. Переименуйте его в «Навыки › Под управлением Codeg», чтобы использовать встроенный."
+    }
   }
 }

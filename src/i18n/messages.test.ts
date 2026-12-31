@@ -9,6 +9,7 @@ import fr from "./messages/fr.json"
 import ja from "./messages/ja.json"
 import ko from "./messages/ko.json"
 import pt from "./messages/pt.json"
+import ru from "./messages/ru.json"
 import zhCN from "./messages/zh-CN.json"
 import zhTW from "./messages/zh-TW.json"
 
@@ -39,6 +40,7 @@ describe("i18n locale key parity vs en.json", () => {
     ["ja", ja],
     ["ko", ko],
     ["pt", pt],
+    ["ru", ru],
     ["zh-CN", zhCN],
     ["zh-TW", zhTW],
   ] as const)("%s has the same key set as en", (_locale, messages) => {

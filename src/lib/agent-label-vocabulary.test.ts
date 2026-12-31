@@ -12,6 +12,7 @@ import fr from "@/i18n/messages/fr.json"
 import ja from "@/i18n/messages/ja.json"
 import ko from "@/i18n/messages/ko.json"
 import pt from "@/i18n/messages/pt.json"
+import ru from "@/i18n/messages/ru.json"
 import zhCN from "@/i18n/messages/zh-CN.json"
 import zhTW from "@/i18n/messages/zh-TW.json"
 import type { ApprovalOption } from "@/lib/agent-contract"
@@ -352,6 +353,7 @@ const LANGUAGES: Array<
   ["de", de, /^Ja/, /^Nein/],
   ["fr", fr, /^Oui/, /^Non/],
   ["pt", pt, /^Sim/, /^Não/],
+  ["ru", ru, /^Да/, /^Нет/],
   ["ar", ar, /^نعم/, /^لا/],
 ]
 

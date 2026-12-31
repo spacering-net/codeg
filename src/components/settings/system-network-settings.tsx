@@ -222,6 +222,7 @@ export function SystemNetworkSettings() {
       fr: tLanguage("french"),
       pt: tLanguage("portuguese"),
       ar: tLanguage("arabic"),
+      ru: tLanguage("russian"),
     }),
     [tLanguage]
   )
@@ -863,6 +864,7 @@ export function SystemNetworkSettings() {
                 <SelectItem value="fr">{languageLabels.fr}</SelectItem>
                 <SelectItem value="pt">{languageLabels.pt}</SelectItem>
                 <SelectItem value="ar">{languageLabels.ar}</SelectItem>
+                <SelectItem value="ru">{languageLabels.ru}</SelectItem>
               </SelectContent>
             </Select>
           </div>

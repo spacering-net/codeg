@@ -50,6 +50,7 @@ describe("pickLocale", () => {
     expect(pickLocale(["ja-JP"])).toBe("ja")
     expect(pickLocale(["pt-BR"])).toBe("pt")
     expect(pickLocale(["ar-EG"])).toBe("ar")
+    expect(pickLocale(["ru-RU"])).toBe("ru")
   })
 
   it("splits Chinese by script and region", () => {

@@ -25,6 +25,7 @@ const SUPPORTED_LANGUAGES = [
   "fr",
   "pt",
   "ar",
+  "ru",
 ] as const
 
 export function ChannelOtherTab() {

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Push notifications (CodegMessagingService). -->
+<resources>
+    <string name="push_channel_name">События агентов</string>
+    <string name="push_channel_description">Готовые ответы, запросы разрешений и вопросы от агентов на ваших компьютерах</string>
+    <string name="push_turn_complete">%1$s: ответ готов</string>
+    <string name="push_turn_complete_generic">Агент закончил отвечать</string>
+    <string name="push_permission_request">%1$s: требуется ваше разрешение</string>
+    <string name="push_permission_request_generic">Агенту требуется ваше разрешение</string>
+    <string name="push_question_request">%1$s ждет вашего ответа</string>
+    <string name="push_question_request_generic">Агент ждет вашего ответа</string>
+    <string name="push_stop_limit">%1$s: лимит использования исчерпан. Выберите, как продолжить</string>
+    <string name="push_stop_balance">%1$s: на балансе не осталось средств. Выберите, как продолжить</string>
+    <string name="push_stop_sign_in">%1$s: требуется повторный вход</string>
+    <string name="push_stop_unusable">%1$s сейчас недоступен. Выберите, как продолжить</string>
+    <string name="push_stop_generic">Разговор остановлен. Выберите, как продолжить</string>
+    <string name="push_error">%1$s: произошла ошибка</string>
+    <string name="push_error_generic">У агента произошла ошибка</string>
+    <string name="push_test">Push-уведомления работают</string>
+</resources>

@@ -10,6 +10,7 @@ import frMessages from "@/i18n/messages/fr.json"
 import jaMessages from "@/i18n/messages/ja.json"
 import koMessages from "@/i18n/messages/ko.json"
 import ptMessages from "@/i18n/messages/pt.json"
+import ruMessages from "@/i18n/messages/ru.json"
 import zhCNMessages from "@/i18n/messages/zh-CN.json"
 import zhTWMessages from "@/i18n/messages/zh-TW.json"
 import { opencodeListIntegrations, opencodeProviderCatalog } from "@/lib/api"
@@ -133,6 +134,7 @@ describe("the tokens kept free", () => {
     ["ja", jaMessages],
     ["ko", koMessages],
     ["pt", ptMessages],
+    ["ru", ruMessages],
     ["zh-CN", zhCNMessages],
     ["zh-TW", zhTWMessages],
   ] as const)("are explained in %s the way the field takes them", (_, all) => {

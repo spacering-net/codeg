@@ -64,6 +64,12 @@
             "state": "translated",
             "value": "واجه %@ خطأً"
           }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: произошла ошибка"
+          }
         }
       }
     },
@@ -129,6 +135,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "واجه أحد الوكلاء خطأً"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У агента произошла ошибка"
           }
         }
       }
@@ -196,6 +208,12 @@
             "state": "translated",
             "value": "هناك إشعار لا يمكن عرضه"
           }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На вашем компьютере есть новые события"
+          }
         }
       }
     },
@@ -261,6 +279,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ يحتاج إلى إذنك"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ запрашивает ваше разрешение"
           }
         }
       }
@@ -328,6 +352,12 @@
             "state": "translated",
             "value": "يحتاج أحد الوكلاء إلى إذنك"
           }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Агент запрашивает ваше разрешение"
+          }
         }
       }
     },
@@ -393,6 +423,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ ينتظر إجابتك"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ждет вашего ответа"
           }
         }
       }
@@ -460,6 +496,12 @@
             "state": "translated",
             "value": "ينتظر أحد الوكلاء إجابتك"
           }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Агент ждет вашего ответа"
+          }
         }
       }
     },
@@ -525,6 +567,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "نفد رصيد %@. اختر كيفية المتابعة"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: закончился баланс. Выберите, как продолжить"
           }
         }
       }
@@ -592,6 +640,12 @@
             "state": "translated",
             "value": "توقفت محادثة. اختر كيفية المتابعة"
           }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разговор остановлен. Выберите, как продолжить"
+          }
         }
       }
     },
@@ -657,6 +711,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "بلغ %@ حد الاستخدام. اختر كيفية المتابعة"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: лимит использования исчерпан. Выберите, как продолжить"
           }
         }
       }
@@ -724,6 +784,12 @@
             "state": "translated",
             "value": "يحتاج %@ إلى تسجيل الدخول من جديد"
           }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: нужно войти снова"
+          }
         }
       }
     },
@@ -789,6 +855,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "يتعذّر استخدام %@ الآن. اختر كيفية المتابعة"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ сейчас недоступен. Выберите, как продолжить"
           }
         }
       }
@@ -856,6 +928,12 @@
             "state": "translated",
             "value": "إشعارات الدفع تعمل بشكل صحيح"
           }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Push-уведомления работают"
+          }
         }
       }
     },
@@ -918,6 +996,12 @@
           }
         },
         "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codeg"
+          }
+        },
+        "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Codeg"
@@ -988,6 +1072,12 @@
             "state": "translated",
             "value": "%@ أنهى الاستجابة"
           }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ завершил ответ"
+          }
         }
       }
     },
@@ -1053,6 +1143,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "أنهى أحد الوكلاء الاستجابة"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Агент завершил ответ"
           }
         }
       }

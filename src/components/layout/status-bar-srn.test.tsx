@@ -569,6 +569,7 @@ describe("StatusBarSrn — what each state shows", () => {
       "fr",
       "pt",
       "ar",
+      "ru",
     ]
     const strings = (node: unknown): string[] =>
       typeof node === "string"

@@ -1,5 +1,17 @@
 import type { Locale } from "date-fns"
-import { ar, de, enUS, es, fr, ja, ko, ptBR, zhCN, zhTW } from "date-fns/locale"
+import {
+  ar,
+  de,
+  enUS,
+  es,
+  fr,
+  ja,
+  ko,
+  ptBR,
+  ru,
+  zhCN,
+  zhTW,
+} from "date-fns/locale"
 import type { IntlLocale } from "@/lib/i18n"
 
 /**
@@ -28,6 +40,7 @@ const BY_LOCALE: Record<IntlLocale, Locale> = {
   fr,
   pt: ptBR,
   ar,
+  ru,
 }
 
 export function dateFnsLocale(locale: string): Locale {

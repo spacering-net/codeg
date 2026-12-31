@@ -1,0 +1,5 @@
+/* Permission prompts; the English text is also in Info.ios.plist. */
+"NSCameraUsageDescription" = "Codeg сканирует код сопряжения, который показывает ваш компьютер, чтобы добавить его.";
+"NSLocalNetworkUsageDescription" = "Codeg подключается к Codeg на вашем компьютере по локальной сети.";
+"NSMicrophoneUsageDescription" = "Codeg записывает вашу речь для голосового ввода. Запись отправляется на компьютер с Codeg, к которому вы подключены.";
+"NSPhotoLibraryAddUsageDescription" = "Codeg сохраняет выбранные вами изображения в вашу медиатеку.";

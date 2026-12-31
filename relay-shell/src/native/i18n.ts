@@ -13,6 +13,7 @@ import fr from "./locales/fr.json"
 import ja from "./locales/ja.json"
 import ko from "./locales/ko.json"
 import pt from "./locales/pt.json"
+import ru from "./locales/ru.json"
 import zhCN from "./locales/zh-CN.json"
 import zhTW from "./locales/zh-TW.json"
 
@@ -31,6 +32,7 @@ export const NATIVE_MESSAGES: Record<Locale, NativeMessages> = {
   fr,
   pt,
   ar,
+  ru,
 }
 
 export function nativeTranslator(locale: Locale): T {

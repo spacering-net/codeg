@@ -88,5 +88,14 @@
     "badge": {
       "label": "{title}: {text}"
     }
+  },
+  "ru": {
+    "view": {
+      "heading": "Вид боковой панели",
+      "conversations": "Разговоры"
+    },
+    "badge": {
+      "label": "{title}: {text}"
+    }
   }
 }

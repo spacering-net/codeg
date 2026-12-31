@@ -75,6 +75,7 @@
 		734BFFEAF7E6708BD61A59DF /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		74726E1433AFF947AD1B990B /* NotificationService.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		74F30CF026ACA24F4DDCEC09 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
+		7A1C9E4B2D6F4A8B9C0D1E2F /* ru */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		7E5F12B34E62CCCC2ACF64CF /* push_open.rs */ = {isa = PBXFileReference; path = push_open.rs; sourceTree = "<group>"; };
 		7E6E142221FDA705AD0BA43F /* fr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = fr; path = fr.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		80D42A2FC065641895E73487 /* native.rs */ = {isa = PBXFileReference; path = native.rs; sourceTree = "<group>"; };
@@ -330,6 +331,7 @@
 				ja,
 				ko,
 				pt,
+				ru,
 				"zh-Hans",
 				"zh-Hant",
 			);
@@ -455,6 +457,7 @@
 				A0F2C4B4312540F0D8F95ED7 /* ja */,
 				E2743B6A233D7876712D72A4 /* ko */,
 				0701AADC597487005E59064A /* pt */,
+				7A1C9E4B2D6F4A8B9C0D1E2F /* ru */,
 				5FAAE590AE9336834DB740A3 /* zh-Hans */,
 				EE1B45A4B7A582B69A08C830 /* zh-Hant */,
 			);

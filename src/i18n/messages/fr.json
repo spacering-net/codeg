@@ -21,7 +21,8 @@
     "german": "Allemand",
     "french": "Français",
     "portuguese": "Portugais",
-    "arabic": "Arabe"
+    "arabic": "Arabe",
+    "russian": "Russe"
   },
   "GitCredentialDialog": {
     "title": "Authentification requise",
@@ -5146,7 +5147,8 @@
       "de": "Allemand",
       "fr": "Français",
       "pt": "Portugais",
-      "ar": "Arabe"
+      "ar": "Arabe",
+      "ru": "Russe"
     },
     "moreActions": "Autres actions pour {name}"
   },

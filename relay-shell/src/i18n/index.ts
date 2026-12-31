@@ -12,6 +12,7 @@ import fr from "./locales/fr.json"
 import ja from "./locales/ja.json"
 import ko from "./locales/ko.json"
 import pt from "./locales/pt.json"
+import ru from "./locales/ru.json"
 import zhCN from "./locales/zh-CN.json"
 import zhTW from "./locales/zh-TW.json"
 
@@ -29,6 +30,7 @@ export const LOCALES = [
   "fr",
   "pt",
   "ar",
+  "ru",
 ] as const
 
 export type Locale = (typeof LOCALES)[number]
@@ -44,6 +46,7 @@ export const MESSAGES: Record<Locale, Messages> = {
   fr,
   pt,
   ar,
+  ru,
 }
 
 const TRADITIONAL_CHINESE = /^zh-(?:tw|hk|mo|hant)(?:-|$)|^zh-[a-z]+-hant/
