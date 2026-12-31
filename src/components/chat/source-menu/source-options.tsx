@@ -45,12 +45,14 @@ export function menuRow(phone: boolean): string {
 
 /** What the row of one to go on with says, and whether it can be picked. A
  *  provider without an address for the agent never can, nor one of which
- *  nothing is read yet, what it costs included. */
+ *  nothing is read yet, what it costs included. `keepAll` as in
+ *  `SourceWords.goesOn`. */
 export function switchChoice(
   words: SourceWords,
   option: SwitchOption | undefined,
   item: SourceItem | null,
-  now: number
+  now: number,
+  keepAll = false
 ): Pick<SourceRow, "standing" | "detail" | "disabled"> {
   const isLost = item?.source.no_address === true
   const standing = item ? words.standing(item, now) : ""
@@ -63,7 +65,7 @@ export function switchChoice(
             option.until
           )
         : standing,
-    detail: option && !isLost ? words.goesOn(option) : null,
+    detail: option && !isLost ? words.goesOn(option, keepAll) : null,
     disabled: item === null || isLost || option?.carried === undefined,
   }
 }
@@ -159,11 +161,14 @@ export function SourceRows({
 export function SourceOptions({
   kind,
   options,
+  keepAll,
   onPick,
   phone,
 }: {
   kind: AgentType
   options: readonly SwitchOption[]
+  /** All of the conversation is to go along where it can. */
+  keepAll?: boolean
   onPick: (option: SwitchOption) => void
   phone?: boolean
 }) {
@@ -177,7 +182,7 @@ export function SourceOptions({
       id,
       name: item?.name ?? nameOf(id),
       color: item?.source.color,
-      ...switchChoice(words, option, item, now),
+      ...switchChoice(words, option, item, now, keepAll),
     }
   })
   return (

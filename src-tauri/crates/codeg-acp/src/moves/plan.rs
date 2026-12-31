@@ -36,9 +36,13 @@ pub(super) fn returns_to_sessions(kind: AgentType) -> bool {
 /// |---|---|
 /// | `Refuse` | target not ready |
 /// | `ResumeInGroup` | the session goes on there |
+/// | `CopyThenResume` | it would, were it in the target's folder; it can be copied there, and is to be |
 /// | `Refuse` | no saved transcript: there is nothing to tell |
 /// | `ResumeWithHandoff` | one the conversation was in before goes on there |
 /// | `FreshWithHandoff` | otherwise |
+///
+/// A session is copied only where the user said so or it was before
+/// ([`MoveFacts::keeps_all`]).
 ///
 /// No session goes from one agent to another. On the source it is on the session
 /// is opened again when there is nothing to tell.
@@ -56,6 +60,9 @@ pub fn plan_move(
     let why = match goes_on(facts) {
         _ if source.kind() != target.kind() => HandoffReason::OtherAgent,
         Ok(()) => return MovePlan::ResumeInGroup,
+        Err(HandoffReason::OtherFolder) if facts.can_copy && facts.keeps_all => {
+            return MovePlan::CopyThenResume
+        }
         Err(why) => why,
     };
     if facts.nothing_saved {
@@ -116,6 +123,8 @@ mod tests {
             session_gone: false,
             nothing_saved: false,
             goes_back: false,
+            can_copy: false,
+            keeps_all: false,
             target_ready: true,
             native_file_changed: false,
         }
@@ -226,6 +235,47 @@ mod tests {
             };
             assert_eq!(plan_move(&a, &a, &nothing), MovePlan::ResumeInGroup);
         }
+    }
+
+    /// Only when both are so, and only for the folder's sake.
+    #[test]
+    fn a_session_is_copied_where_it_can_be_and_is_to_be() {
+        let kind = AgentType::ClaudeCode;
+        for (can_copy, keeps_all) in [(true, false), (false, true), (true, true)] {
+            for goes_back in [false, true] {
+                let facts = MoveFacts {
+                    can_copy,
+                    keeps_all,
+                    goes_back,
+                    ..elsewhere()
+                };
+                let why = HandoffReason::OtherFolder;
+                let expected = match (can_copy && keeps_all, goes_back) {
+                    (true, _) => MovePlan::CopyThenResume,
+                    (false, true) => MovePlan::ResumeWithHandoff { why },
+                    (false, false) => told(why),
+                };
+                assert_eq!(plan(kind, &facts), expected, "{facts:?}");
+            }
+        }
+        let whole = |facts: MoveFacts| MoveFacts {
+            can_copy: true,
+            keeps_all: true,
+            ..facts
+        };
+        assert_eq!(plan(kind, &whole(same_folder())), MovePlan::ResumeInGroup);
+        for (facts, why) in in_the_way() {
+            if why != HandoffReason::OtherFolder {
+                assert_eq!(plan(kind, &whole(facts)), told(why));
+            }
+        }
+        let codex = AgentInstanceId::default_for(AgentType::Codex);
+        let claude = AgentInstanceId::default_for(kind);
+        let elsewhere = whole(elsewhere());
+        assert_eq!(
+            plan_move(&codex, &claude, &elsewhere),
+            told(HandoffReason::OtherAgent)
+        );
     }
 
     #[test]

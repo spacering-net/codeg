@@ -168,6 +168,16 @@ pub fn time(value: Option<&Value>) -> Option<DateTime<Utc>> {
     }
 }
 
+/// Whether a login file is one with nothing in it. An empty file isn't: it may
+/// be being written.
+pub(crate) fn holds_nothing(raw: &str) -> bool {
+    match serde_json::from_str(raw.trim()) {
+        Ok(Value::Null) => true,
+        Ok(Value::Object(fields)) => fields.is_empty(),
+        _ => false,
+    }
+}
+
 /// The claims of a JWT. Read locally, never verified: they only label an
 /// account and key its figures.
 pub(crate) fn jwt_claims(token: &str) -> Option<Value> {

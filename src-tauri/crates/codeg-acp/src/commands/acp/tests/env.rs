@@ -3200,8 +3200,14 @@ async fn an_agent_that_is_set_up_takes_nothing_from_the_login_shell() {
             &[],
             &[("GOOGLE_API_KEY", "sk-shell")],
         ),
+        (
+            AgentType::Qoder,
+            &[],
+            &[(".auth/user", "b3BhcXVl")],
+            &[("QODER_PERSONAL_ACCESS_TOKEN", "pat")],
+        ),
         // Nobody can tell whether it is signed in.
-        (AgentType::Qoder, &[], &[], &[("QODER_PERSONAL_ACCESS_TOKEN", "pat")]),
+        (AgentType::Kiro, &[], &[], &[("KIRO_API_KEY", "key")]),
         (AgentType::OpenCode, &[], &[], &[("OPENAI_API_KEY", "sk-shell")]),
     ];
     for (kind, env, files, shell) in cases {

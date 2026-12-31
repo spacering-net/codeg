@@ -2,7 +2,11 @@
 
 import { useEffect, useState } from "react"
 
-import { AskingCard, type StopFix } from "@/components/chat/stop-card/stop-card"
+import {
+  AskingCard,
+  NOTHING_TICKED,
+  type StopFix,
+} from "@/components/chat/stop-card/stop-card"
 import type {
   AgentInstanceId,
   KindSources,
@@ -41,12 +45,14 @@ export function ConversationGoneCard({
   note: string | null
   busy: boolean
   error: string | null
-  onSwitch: (option: SwitchOption) => void
+  /** `keepAll`: the whole conversation goes along. */
+  onSwitch: (option: SwitchOption, keepAll: boolean) => void
   onFix: (fix: StopFix) => void
   onDismiss?: () => void
 }) {
   const goneTitle = useGoneTitle()
   const [read, setRead] = useState<SwitchOption[] | null>(null)
+  const [choice, setChoice] = useState(NOTHING_TICKED)
   useEffect(() => {
     let live = true
     getSwitchOptions(conversationId).then(
@@ -64,28 +70,35 @@ export function ConversationGoneCard({
     // `current`: one added or turned on since is an option too.
   }, [conversationId, current])
   if (read === null) return null
-  // They leave out the one it runs on.
+  // They leave out the one it runs on, but for one it only waits on.
+  const others = read.filter(({ instance: to }) => to !== stayOn)
   const options: SwitchOption[] =
-    stayOn === null ? read : [{ instance: stayOn, carried: "native" }, ...read]
-  const offers = options.flatMap(({ instance: to, carried, model, blocked }) =>
-    carried && !blocked
-      ? [{ instance: to, carried, ...(model ? { model } : {}) }]
-      : []
-  )
+    stayOn === null
+      ? others
+      : [{ instance: stayOn, carried: "native" }, ...others]
+  const offers = options.flatMap((option) => {
+    const { instance: to, carried, can_keep_all, model, blocked } = option
+    if (!carried || blocked) return []
+    return [
+      { instance: to, carried, can_keep_all, ...(model ? { model } : {}) },
+    ]
+  })
   return (
     <AskingCard
       kind={current.kind}
-      stop={{ instance, offers }}
+      stop={{ conversation_id: conversationId, instance, offers }}
       reason={because}
       title={picked ? goneTitle(instance, because) : undefined}
       source={findSource([current], instance)}
       note={note}
       fixing={busy}
       error={error}
+      choice={choice}
+      onChoice={setChoice}
       onAnswer={(action) => {
         if (action.type !== "switch") return
         const option = options.find((one) => one.instance === action.to)
-        if (option) onSwitch(option)
+        if (option) onSwitch(option, action.keep_all === true)
       }}
       onFix={onFix}
       onDismiss={onDismiss}

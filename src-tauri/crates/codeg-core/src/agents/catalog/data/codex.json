@@ -96,5 +96,7 @@
     ],
     "lock_dirs": ["thread-writer-locks", "mcp-oauth-locks"]
   },
-  "login_files": ["auth.json"]
+  "login_files": ["auth.json"],
+  "login_beside_settings": true,
+  "session_copy": true
 }

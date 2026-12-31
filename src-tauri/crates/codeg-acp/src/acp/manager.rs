@@ -327,7 +327,7 @@ fn wait_for_reap(cell: &std::sync::atomic::AtomicU32, budget: Duration) -> bool 
 /// `SIGTERM` is both catchable and ignorable, so "the call returned" is not
 /// "the agent is finished". That does not matter at quit — the OS cleans up
 /// whatever is left — but it does for a caller that is about to touch state the
-/// agent also writes (see [`ConnectionManager::disconnect_by_agent_type`]). So:
+/// agent also writes (see [`ConnectionManager::disconnect_source`]). So:
 /// signal, give it the grace it deserves, then escalate.
 ///
 /// Between the signals it waits on the pid CELL rather than re-signalling.
@@ -569,6 +569,7 @@ async fn wait_for_session_started(
 /// A connection that has left the map while its process may still be running.
 struct DrainingChild {
     agent: AgentType,
+    source: AgentInstanceId,
     /// The connection's live pid cell. `on_spawn` publishes the pid and
     /// `on_exit` zeroes it on a real reap.
     pid: Arc<std::sync::atomic::AtomicU32>,
@@ -5742,6 +5743,7 @@ impl ConnectionManager {
         prune_reaped(&mut draining);
         draining.push(DrainingChild {
             agent: conn.agent_type,
+            source: conn.instance().clone(),
             pid: conn.child_pid.clone(),
             hosted: hosted::of(&conn.id).map(|_| conn.id.clone()),
             parked_at: std::time::Instant::now(),
@@ -6083,14 +6085,13 @@ impl ConnectionManager {
         disconnected
     }
 
-    /// End every live connection running `agent_type` and report how many there
-    /// were, not returning until this agent's processes — the ones just ended
+    /// End every live connection running on `source` and report how many there
+    /// were, not returning until their processes — the ones just ended
     /// AND any it already had exiting — have been put past running, as far as
     /// the OS lets that be established ([`kill_tree_and_wait`] is precise about
     /// where that stops).
     ///
-    /// Added for the Antigravity sign-out, and the reason is the shape of that
-    /// agent's credential store rather than anything about connections. An
+    /// For signing a source out: an agent may keep its login in memory. An
     /// Antigravity process caches its OAuth credentials in memory and writes
     /// them back to the keychain (or token file) on every silent refresh,
     /// behind a lock that is per-PROCESS. So a connection still running while
@@ -6136,12 +6137,12 @@ impl ConnectionManager {
     /// Callers that need no new connection to appear behind them must hold
     /// [`Self::lock_out_new_connections`] BEFORE calling, as `disconnect_all`'s
     /// shutdown caller does by construction.
-    pub async fn disconnect_by_agent_type(&self, agent_type: AgentType) -> usize {
+    pub async fn disconnect_source(&self, source: &AgentInstanceId) -> usize {
         let cmd_txs: Vec<tokio::sync::mpsc::Sender<ConnectionCommand>> = {
             let mut connections = self.connections.lock().await;
             let ids: Vec<String> = connections
                 .iter()
-                .filter(|(_, conn)| conn.agent_type == agent_type)
+                .filter(|(_, conn)| conn.instance() == source)
                 .map(|(id, _)| id.clone())
                 .collect();
 
@@ -6166,11 +6167,10 @@ impl ConnectionManager {
             let _ = cmd_tx.try_send(ConnectionCommand::Disconnect);
         }
         tracing::info!(target: "codeg_lib::acp::manager", 
-            "[ACP] disconnect by agent type agent={:?} count={}",
-            agent_type, disconnected
+            "[ACP] disconnect source={source} count={disconnected}"
         );
 
-        // Every child that could still be running as this agent: the ones just
+        // Every child that could still be running on this source: the ones just
         // parked above AND the ones an earlier teardown left draining. Cells,
         // not pids — each pid is loaded at the last possible moment, inside the
         // sweep.
@@ -6179,7 +6179,7 @@ impl ConnectionManager {
             prune_reaped(&mut draining);
             draining
                 .iter()
-                .filter(|c| c.agent == agent_type)
+                .filter(|c| c.source == *source)
                 .map(|c| c.pid.clone())
                 .collect()
         };
@@ -6199,15 +6199,13 @@ impl ConnectionManager {
         {
             Ok(0) => {}
             Ok(unconfirmed) => tracing::warn!(target: "codeg_lib::acp::manager", 
-                "[ACP] disconnect by agent type agent={:?}: {} process(es) could not be confirmed gone",
-                agent_type, unconfirmed
+                "[ACP] disconnect source={source}: {unconfirmed} process(es) could not be confirmed gone"
             ),
             // Only reachable if the sweep panicked or the runtime is shutting
             // down under it. Nothing to retry against — but it must not pass
             // silently for "everything was confirmed".
             Err(e) => tracing::warn!(target: "codeg_lib::acp::manager", 
-                "[ACP] disconnect by agent type agent={:?}: sweep did not finish: {e}",
-                agent_type
+                "[ACP] disconnect source={source}: sweep did not finish: {e}"
             ),
         }
 
@@ -10004,7 +10002,7 @@ mod tests {
             .await;
 
         assert_eq!(
-            mgr.disconnect_by_agent_type(AgentType::Antigravity).await,
+            mgr.disconnect_source(&AgentInstanceId::default_for(AgentType::Antigravity)).await,
             2
         );
         let left: Vec<String> = mgr
@@ -10026,7 +10024,7 @@ mod tests {
         // Nothing of that type left: a second pass is a no-op rather than an
         // error, which is what makes the sign-out safe to retry.
         assert_eq!(
-            mgr.disconnect_by_agent_type(AgentType::Antigravity).await,
+            mgr.disconnect_source(&AgentInstanceId::default_for(AgentType::Antigravity)).await,
             0
         );
     }
@@ -10299,7 +10297,7 @@ mod tests {
     /// is unavailable: this process can only die from the sweep.
     #[cfg(unix)]
     #[tokio::test]
-    async fn disconnect_by_agent_type_sweeps_a_child_left_draining_by_an_earlier_teardown() {
+    async fn disconnect_source_sweeps_a_child_left_draining_by_an_earlier_teardown() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (mut child, gpid) = spawn_process_tree(&dir.path().join("g.pid")).await;
 
@@ -10321,7 +10319,7 @@ mod tests {
         // Nothing live to end, so nothing to report — but its process is still
         // there, and that is what has to be gone.
         assert_eq!(
-            mgr.disconnect_by_agent_type(AgentType::Antigravity).await,
+            mgr.disconnect_source(&AgentInstanceId::default_for(AgentType::Antigravity)).await,
             0
         );
         assert!(
@@ -10337,7 +10335,7 @@ mod tests {
     /// A process that ignores `SIGTERM` must still end up dead, via `SIGKILL`.
     #[cfg(unix)]
     #[tokio::test]
-    async fn disconnect_by_agent_type_escalates_to_sigkill_for_a_child_that_ignores_sigterm() {
+    async fn disconnect_source_escalates_to_sigkill_for_a_child_that_ignores_sigterm() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (mut child, gpid) = spawn_sigterm_proof_tree(&dir.path().join("g.pid")).await;
 
@@ -10353,7 +10351,7 @@ mod tests {
             .store(child.id(), std::sync::atomic::Ordering::SeqCst);
 
         assert_eq!(
-            mgr.disconnect_by_agent_type(AgentType::Antigravity).await,
+            mgr.disconnect_source(&AgentInstanceId::default_for(AgentType::Antigravity)).await,
             1
         );
 
@@ -10406,8 +10404,8 @@ mod tests {
         assert!(closed_window.is_cancelled(), "disconnect_by_owner_window");
 
         let signed_out = connect(&mgr, "signed-out", AgentType::Antigravity).await;
-        mgr.disconnect_by_agent_type(AgentType::Antigravity).await;
-        assert!(signed_out.is_cancelled(), "disconnect_by_agent_type");
+        mgr.disconnect_source(&AgentInstanceId::default_for(AgentType::Antigravity)).await;
+        assert!(signed_out.is_cancelled(), "disconnect_source");
 
         let quit = connect(&mgr, "quit", AgentType::Codex).await;
         mgr.disconnect_all_with(Vec::new).await;

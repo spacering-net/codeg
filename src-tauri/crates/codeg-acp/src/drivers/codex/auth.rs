@@ -21,6 +21,7 @@
 //!   neither). Codeg never calls
 //!   `account/logout` here.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
@@ -165,7 +166,7 @@ pub async fn probe_lease(lease: &ServerLease, launch: &ResolvedLaunch) -> AuthRe
     AuthReport {
         state,
         account,
-        expires_at: None,
+        ..AuthReport::default()
     }
 }
 
@@ -305,6 +306,11 @@ impl AccountLogin for CodexAccountLogin {
             interaction,
             attempt: Arc::new(attempt),
         })
+    }
+
+    /// The app-server a sign-in or a check started stays for the next one.
+    async fn leave(&self, home: &Path) {
+        self.pool.end_in(home).await;
     }
 }
 

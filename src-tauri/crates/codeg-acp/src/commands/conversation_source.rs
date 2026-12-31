@@ -99,13 +99,16 @@ pub async fn conversation_source_get_core(
         conversation_source_service::unsettled(&db.conn, conversation_id).await?
     };
     let remembered = conversation_source_service::get(&db.conn, conversation_id).await?;
+    let waits = waits_on(&row, &instance)?;
     let next = remembered
         .as_ref()
         .and_then(conversation_source_service::next_of)
-        .filter(|next| next.instance != instance)
+        // The one it waits on is picked again to have all of it there.
+        .filter(|next| next.instance != instance || (next.keep_all && waits))
         .map(|next| NextPick {
             instance: next.instance,
             model: next.model,
+            keep_all: next.keep_all,
             start: next.start,
         });
     let reason = if has_session(&row) && home != instance {
@@ -142,8 +145,23 @@ pub async fn conversation_source_get_core(
     })
 }
 
+/// Whether the conversation waits on `on`, in a new session that is to know only
+/// the latest, for its next message.
+fn waits_on(row: &conversation::Model, on: &AgentInstanceId) -> Result<bool, AppCommandError> {
+    Ok(has_session(row) && source_of(row).map_err(failed)? != *on)
+}
+
+/// `next`, another agent's source: nothing of this one's can be copied there.
+fn without_all(next: NextSource) -> NextSource {
+    NextSource {
+        keep_all: false,
+        ..next
+    }
+}
+
 /// How the conversation would go on with each of its agent's other sources,
-/// in the order of the list.
+/// in the order of the list. The one it only waits on is among them while all of
+/// the conversation could be kept there instead.
 #[codeg_macros::boxed_async]
 pub async fn source_switch_options_core(
     manager: &ConnectionManager,
@@ -153,7 +171,8 @@ pub async fn source_switch_options_core(
     let Some(moves) = manager.moves() else {
         return Ok(Vec::new());
     };
-    let (_, on) = in_use(manager, &db.conn, conversation_id).await?;
+    let (row, on) = in_use(manager, &db.conn, conversation_id).await?;
+    let waits = waits_on(&row, &on)?;
     let kind = on.kind();
     // The list shows the agent's own settings and the source that is the same
     // as one.
@@ -164,11 +183,13 @@ pub async fn source_switch_options_core(
         .iter()
         .filter(|row| row.enabled)
         .filter_map(|row| agent_instance_service::id_of(row).ok())
-        .filter(|id| *id != on)
+        .filter(|id| *id != on || waits)
         .filter(|id| same.is_none() || *id != own)
         .filter(|id| on != own || Some(id) != same.as_ref())
         .collect();
-    switch::options(manager, conversation_id, &targets).await
+    let mut options = switch::options(manager, conversation_id, &targets).await?;
+    options.retain(|option| option.instance != on || option.can_keep_all);
+    Ok(options)
 }
 
 /// How the conversation would go on with each other agent that is turned on, in
@@ -296,6 +317,7 @@ pub async fn source_switch_core(
     model: Option<String>,
     when: SwitchWhen,
     stop_background_work: bool,
+    keep_all: bool,
     start: SwitchStart,
 ) -> Result<ConversationSource, AppCommandError> {
     let conn = &db.conn;
@@ -310,6 +332,7 @@ pub async fn source_switch_core(
             true => moves.at_work(conversation_id).await,
             false => Vec::new(),
         },
+        keep_all,
         ..NextSource::new(to.clone(), model.clone())
     };
     let sent = conversation_source_service::unsettled(conn, conversation_id).await?;
@@ -325,6 +348,7 @@ pub async fn source_switch_core(
     }
     let (row, on) = in_use(manager, conn, conversation_id).await?;
     if switch::changes_agent(&row, &on, &to) || moves.is_changing(conversation_id) {
+        let next = without_all(next);
         pick_agent(&moves, &row, &on, next).await?;
         return conversation_source_get_core(manager, db, conversation_id).await;
     }
@@ -336,8 +360,8 @@ pub async fn source_switch_core(
     if when == SwitchWhen::Now {
         // Before the lock, which opening the conversation again takes.
         let instead = instead_of(&moves, conversation_id, &on, &to, model.as_ref()).await;
-        let picked =
-            stops::picked(conversation_id, &to, model.clone(), stop_background_work).await?;
+        let (model, stops_work) = (model.clone(), stop_background_work);
+        let picked = stops::picked(conversation_id, &to, model, stops_work, keep_all).await?;
         match picked {
             MenuPick::NoStop => {}
             MenuPick::GoesOn => {
@@ -353,17 +377,22 @@ pub async fn source_switch_core(
     if switch::changes_agent(&row, &on, &to) {
         // It went to another agent meanwhile.
         drop(deciding);
+        let next = without_all(next);
         pick_agent(&moves, &row, &on, next).await?;
         return conversation_source_get_core(manager, db, conversation_id).await;
     }
-    if to == on {
-        let picked = moves.next(conversation_id).await.map(|next| next.instance);
+    // The new session that waits there gives way to all of the conversation.
+    let gives_way = keep_all && to == on && waits_on(&row, &on)?;
+    if to == on && !gives_way {
+        let picked = moves.next(conversation_id).await;
+        // To have all of it there after all isn't as it stays.
+        let picked = picked.map(|next| (next.instance, next.keep_all));
         // What waits there for the next message stays picked. So does what a
         // conversation is to begin on: it may be there by the rules only.
         let stays = !has_session(&row) || source_of(&row).map_err(failed)? != to;
-        let next = stays.then_some(to);
+        let next = stays.then_some((to, false));
         if picked != next {
-            let next = next.map(|instance| NextSource::new(instance, None));
+            let next = next.map(|(instance, _)| NextSource::new(instance, None));
             conversation_source_service::set_next(conn, conversation_id, next.as_ref()).await?;
             announce_conversation_source(emitter, conversation_id);
         }
@@ -385,6 +414,7 @@ pub async fn source_switch_core(
             model,
             stop_background: stop_background_work,
             start,
+            keep_all,
             ..SwitchRequest::new(conversation_id, to.clone(), PickReason::ByHand)
         };
         match switch::switch(manager, request).await {
@@ -504,6 +534,7 @@ pub async fn source_switch(
     model: Option<String>,
     when: SwitchWhen,
     stop_background_work: Option<bool>,
+    keep_all: Option<bool>,
     start: Option<SwitchStart>,
     manager: tauri::State<'_, ConnectionManager>,
     db: tauri::State<'_, AppDatabase>,
@@ -518,6 +549,7 @@ pub async fn source_switch(
         model,
         when,
         stop_background_work.unwrap_or_default(),
+        keep_all.unwrap_or_default(),
         start.unwrap_or_default(),
     )
     .await

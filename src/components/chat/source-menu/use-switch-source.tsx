@@ -20,10 +20,13 @@ import { BusyQuestion } from "./busy-question"
 import { SourceModelDialog } from "./source-model-dialog"
 import { needsModel } from "./source-words"
 
-type Going = Pick<SwitchSourceInput, "to" | "model" | "stopBackgroundWork">
+type Going = Pick<
+  SwitchSourceInput,
+  "to" | "model" | "stopBackgroundWork" | "keepAll"
+>
 
 type Question =
-  | { type: "model"; to: AgentInstanceId }
+  | { type: "model"; going: Going }
   /** Background work still runs, which going there now would stop. */
   | { type: "busy"; going: Going; tasks: string[] }
 
@@ -43,9 +46,10 @@ function reloadTranscript(conversationId: number): void {
 type Target = Pick<SwitchOption, "instance" | "same_model" | "model">
 
 export interface SwitchSource {
-  /** Goes on with `option`, once what has to be asked first is answered.
-   *  Answers whether it did: not when that was cancelled, or failed. */
-  pick: (option: Target) => Promise<boolean>
+  /** Goes on with `option`, once what has to be asked first is answered; with
+   *  `keepAll` the whole conversation is copied there. Answers whether it did:
+   *  not when that was cancelled, or failed. */
+  pick: (option: Target, keepAll?: boolean) => Promise<boolean>
   /** Stays on the one in use after all. */
   stay: (current: AgentInstanceId) => Promise<boolean>
   /** The one it is going to now. */
@@ -117,11 +121,14 @@ export function useSwitchSource(conversationId: number | null): SwitchSource {
     })
 
   return {
-    pick: (option) =>
+    pick: (option, keepAll = false) =>
       ask(() => {
-        const to = option.instance
-        if (needsModel(option)) setQuestion({ type: "model", to })
-        else void go({ to })
+        const going: Going = {
+          to: option.instance,
+          ...(keepAll ? { keepAll } : {}),
+        }
+        if (needsModel(option)) setQuestion({ type: "model", going })
+        else void go(going)
       }),
     stay: (current) => ask(() => void go({ to: current }, "next_message")),
     switching,
@@ -129,8 +136,8 @@ export function useSwitchSource(conversationId: number | null): SwitchSource {
       <>
         {question?.type === "model" ? (
           <SourceModelDialog
-            source={question.to}
-            onPicked={(model) => answer({ to: question.to, model })}
+            source={question.going.to}
+            onPicked={(model) => answer({ ...question.going, model })}
             onClose={giveUp}
           />
         ) : null}

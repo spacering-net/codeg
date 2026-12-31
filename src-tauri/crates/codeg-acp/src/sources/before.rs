@@ -413,11 +413,13 @@ async fn to_next(
         instance,
         model,
         start,
+        keep_all,
         ..
     } = next;
     let request = SwitchRequest {
         model,
         start,
+        keep_all,
         owner: owner.map(str::to_owned),
         ..SwitchRequest::new(conversation_id, instance.clone(), PickReason::ByHand)
     };
@@ -512,7 +514,11 @@ impl Ahead {
             .as_ref()
             .and_then(conversation_source_service::next_of)
             .filter(|next| next.instance.kind() == on.kind());
-        if let Some(next) = next.clone().filter(|next| next.instance != on) {
+        // One that waits there with the latest only gives way to all of it.
+        let elsewhere = |next: &NextSource| {
+            next.instance != on || (next.keep_all && self.host.is_moving())
+        };
+        if let Some(next) = next.clone().filter(elsewhere) {
             return to_next(moves, id, next, None).await;
         }
         if let Some(because) = is_gone(moves, &on, folder).await {

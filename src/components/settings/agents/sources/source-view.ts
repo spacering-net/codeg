@@ -240,20 +240,7 @@ export function afterLine(
   return byHand ? { type: "ask", to: byHand } : { type: "nothing_else" }
 }
 
-/**
- * Whether adding `added` leaves something to ask: it is the agent's second
- * one, and the answer would change what happens when one can't be used. With
- * a third the user has made up their mind.
- */
-export function asksAboutUse(
-  current: KindSources,
-  added: SourceSummary
-): boolean {
-  if (current.sources.length !== 2) return false
-  const { when_out } = current.policy
-  if (when_out === "wait_for_reset" || when_out === "stop") return false
-  return when_out === "ask" || !added.auto_use
-}
+export { asksAboutUse } from "@/lib/source-use"
 
 /**
  * Removing `source` takes the agent's own settings out of the list as well:

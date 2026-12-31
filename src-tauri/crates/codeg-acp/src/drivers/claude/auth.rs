@@ -226,8 +226,7 @@ fn report(status: &Value, binding: &CredentialBinding) -> AuthReport {
     if !logged_in && !elsewhere && !keyed {
         return AuthReport {
             state: AuthState::SignedOut,
-            account: None,
-            expires_at: None,
+            ..AuthReport::default()
         };
     }
     let on_account = logged_in && !elsewhere;
@@ -243,6 +242,7 @@ fn report(status: &Value, binding: &CredentialBinding) -> AuthReport {
         } else {
             None
         },
+        login: None,
     }
 }
 

@@ -5,7 +5,7 @@ The last user text decides the reply:
   SAY <text>    the text
   RUN <cmd>     a shell tool call, then "ran it" once its result is back
   DO <cmd>      the same, without asking to leave the sandbox (Codex)
-  WRITE <file> <word>  the same with the tool that writes a file (ZCode)
+  WRITE <file> <word>  the same with the tool that writes a file (Claude Code, ZCode)
   BG <cmd>      the same, left running in the background (not Pi)
   KEEP <cmd>    the same, for whoever uses it once the agent is done (OpenCode)
   AGENT <order> a sub-agent told <order>, not waited for (not Pi)

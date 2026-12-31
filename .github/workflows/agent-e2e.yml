@@ -76,12 +76,12 @@ jobs:
       fail-fast: false
       matrix:
         # Windows takes the longest, so no push or pull request waits for it.
-        # Only the natively driven ones but ZCode run there, with two suites
+        # Only the natively driven ones but ZCode run there, with three suites
         # (run.py).
         os: >-
           ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
           && !contains(fromJSON('["zcode", "kimi_code", "cline", "grok", "copilot"]'), inputs.agent)
-          && contains(fromJSON('["all", "basics", "trouble"]'), inputs.suite || 'all')
+          && contains(fromJSON('["all", "basics", "trouble", "keep"]'), inputs.suite || 'all')
           && '["ubuntu-22.04", "macos-latest", "windows-latest"]'
           || '["ubuntu-22.04", "macos-latest"]') }}
     steps:

@@ -9,7 +9,10 @@
   "home_vars": [["COPILOT_HOME"]],
   "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
-  "login": { "args": ["login"] },
+  "login": {
+    "args": ["login"],
+    "code_pattern": "[A-Z0-9]{4}-[A-Z0-9]{4}"
+  },
   "static_caps": {
     "fork": "tip",
     "rewind": "none",

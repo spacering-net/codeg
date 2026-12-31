@@ -15273,38 +15273,34 @@
     "waiting": "正在等待登录…",
     "verifying": "正在检查登录状态…",
     "browser": {
-      "title": "在浏览器中继续",
-      "body": "Codeg 已打开你的浏览器。在浏览器里完成登录后，此窗口会自动更新。",
-      "fallback": "浏览器没有打开？使用这个链接：",
-      "bodyWeb": "登录页面会在新标签页中打开。在那里完成登录后，此窗口会自动更新。",
-      "open": "打开登录页面"
+      "body": "在浏览器里完成登录。",
+      "elsewhere": "这次登录开在运行 Codeg 的那台电脑的浏览器里。请在那里完成，或改用代码登录。",
+      "reopen": "重新打开页面"
     },
     "deviceCode": {
-      "title": "输入此代码",
-      "body": "在任意设备上打开下面的页面并登录，按提示输入此代码。",
-      "copy": "复制代码",
+      "body": "在任意设备上打开登录页面，登录后输入这个代码。",
       "copied": "已复制代码",
-      "codexHint": "首次使用前，请先在 ChatGPT 的安全设置中开启设备代码登录。"
+      "codexHint": "首次使用前，请先在 ChatGPT 的安全设置中开启设备代码登录。",
+      "copyAndOpen": "复制代码并打开页面"
     },
     "pasteCode": {
-      "title": "粘贴代码",
-      "body": "在任意设备上打开下面的页面并登录，然后把页面显示的代码粘贴到这里。",
+      "body": "在任意设备上打开登录页面并登录，然后把页面给出的代码或最后的网址粘贴到这里。",
       "label": "登录代码",
       "placeholder": "粘贴代码",
-      "submit": "继续"
+      "submit": "继续",
+      "paste": "粘贴"
     },
     "terminal": {
-      "title": "在终端中登录",
-      "body": "按下方终端里的步骤操作，完成后 Codeg 会检查登录状态。",
-      "done": "我已完成",
-      "checking": "正在检查登录状态…",
-      "notYet": "Codeg 还没有检测到登录。请先在终端里完成步骤，再试一次。",
-      "cantTell": "Codeg 无法检查这个智能体的登录状态。如果已经完成步骤，可以关闭此窗口。",
-      "checkFailed": "无法检查登录状态：{error}"
+      "body": "按下面终端里的步骤操作。",
+      "done": "我已登录好",
+      "starting": "正在启动登录命令…",
+      "show": "查看终端"
     },
     "ownCommand": {
       "title": "用 {agent} 自己的命令登录",
-      "body": "Codeg 不能替 {agent} 登录，请在运行 Codeg 的电脑上打开终端完成登录。如果 {agent} 支持 API 密钥，也可以填到 设置 → 智能体 → {agent} → 高级 → 环境变量。"
+      "body": "Codeg 不能替 {agent} 登录，请在运行 Codeg 的电脑上打开终端完成登录。如果 {agent} 支持 API 密钥，也可以填到 设置 → 智能体 → {agent} → 高级 → 环境变量。",
+      "notYet": "还显示未登录。请先完成登录，再试一次。",
+      "checkFailed": "无法检查登录状态：{error}"
     },
     "unknown": {
       "title": "无法在这里显示此登录方式",
@@ -15313,16 +15309,22 @@
     "useTerminal": "改用终端",
     "succeeded": {
       "title": "已登录",
-      "body": "{agent} 已登录，可以关闭此窗口。"
+      "body": "{agent} 已登录，可以关闭此窗口。",
+      "as": "已登录 {account}",
+      "changed": "原来是 {before}，现在是 {now}。"
     },
     "failed": {
       "title": "登录未完成",
       "noDetail": "智能体没有说明原因，请重试。",
-      "still_signed_out": "{agent} 仍显示未登录，请重试。",
-      "command_failed": "登录命令出错退出，请重试。",
+      "still_signed_out": "{agent} 仍显示未登录，可能没选账号，或中途退出了。",
+      "command_failed": "登录命令出错退出，原因可以看下面终端里的输出。",
       "no_sign_in": "Codeg 无法为 {agent} 登录，请用它自己的工具登录。",
       "needs_local_browser": "此登录需要用运行 Codeg 的那台电脑上的浏览器，请在那台电脑上登录 {agent}。",
-      "not_installed": "Codeg 没有找到可用的 {agent}。请先在智能体设置中安装或更新，然后重试。"
+      "not_installed": "Codeg 没有找到可用的 {agent}。请先在智能体设置中安装或更新，然后重试。",
+      "cannotTellTitle": "登录好了吗？",
+      "cannot_tell": "{agent} 已经退出，没有说明是否登录成功。如果已经登录好了，点「我已登录好」就行。",
+      "timed_out": "15 分钟没有完成，已自动结束。",
+      "own_folder_only": "这个账号只能登录到 {agent} 自己的文件夹（~/.gemini），不能放在单独的文件夹里。"
     },
     "cancelled": {
       "title": "登录已取消",
@@ -15330,12 +15332,28 @@
     },
     "done": "完成",
     "close": "关闭",
-    "cancel": "取消",
+    "cancel": "取消登录",
     "tryAgain": "重试",
     "useCode": "改用代码登录",
     "errors": {
       "codeRefused": "登录代码未被接受：{reason}",
       "notRunning": "这次登录已经结束，请重新开始。"
+    },
+    "openPage": "打开登录页面",
+    "openPageBody": "在任意设备上打开登录页面，并在那里完成登录。",
+    "copyLink": "复制链接",
+    "linkCopied": "已复制链接",
+    "goesOn": "关掉这个窗口也会继续登录，完成后会提醒你。",
+    "otherWays": "登录不了？",
+    "turnOn": "打开并继续",
+    "install": "安装或更新",
+    "signInAgain": "重新登录",
+    "waitingFor": "正在等「{name}」登录完成…",
+    "cancelOther": "取消那一次",
+    "notice": {
+      "done": "「{name}」已登录",
+      "question": "另一个用不了时，可以自动用它吗？",
+      "yes": "可以"
     }
   },
   "WorkspaceTrust": {
@@ -15574,6 +15592,7 @@
       "shared_folder_repaired": "已修复共享文件夹：{moved}",
       "request_declined": "{agent} 请求了此版本 Codeg 不支持的功能（{name}），已拒绝。更新 Codeg 也许能解决。",
       "not_switched": "没能换到 {name}，会话留在原来的接入方式上：{error}",
+      "not_kept_whole": "没能保留完整对话，{name} 只带了最近内容继续。",
       "history_unreadable": "会话中有一部分已经无法从智能体的文件里读到。"
     },
     "segmentBoundary": {
@@ -15843,7 +15862,7 @@
       "used_up_until": "已用完，{time} 重置",
       "needs_repair": "共享文件夹需要修复",
       "checking": "正在检查…",
-      "unknown": "没能确认登录状态",
+      "unknown": "使用时确认登录",
       "no_address": "供应商没有它能用的地址",
       "key_refused": "密钥不可用",
       "no_balance": "余额不足",
@@ -15883,7 +15902,8 @@
       "inTerminal": "和终端共用",
       "autoUse": "自动使用",
       "autoUseHint": "关掉后，只有你点它才会用",
-      "autoUseOne": "自动使用 {name}"
+      "autoUseOne": "自动使用 {name}",
+      "defaultFolder": "默认"
     },
     "actions": {
       "repair": "修复",
@@ -15999,16 +16019,25 @@
       "add": "添加"
     },
     "login": {
-      "inBrowser": "点「登录」后在浏览器里完成；在手机或别的电脑上打开时，会给一个链接和授权码。",
-      "inTerminal": "点「登录」后会在这里打开终端，并运行好登录命令。",
-      "nothingLeft": "没登录完就关掉，不会留下任何东西。",
-      "advanced": "高级选项",
-      "history": "会话历史",
-      "historyOwn": "单独一份",
-      "historyShared": "和 {name} 共用",
-      "folder": "文件夹",
-      "folderPlaceholder": "留空则新建文件夹",
-      "signIn": "登录"
+      "folder": "配置文件夹",
+      "folderPlaceholder": "文件夹的完整路径",
+      "signIn": "登录",
+      "starting": "正在开始登录…",
+      "signInTo": "登录到：{place}",
+      "change": "更改",
+      "placeDefault": "默认文件夹",
+      "placeDefaultHint": "终端里也会登录这个账号",
+      "placeMade": "自动新建文件夹",
+      "placeMadeHint": "设置和历史单独一份",
+      "placeChosen": "自定义文件夹…",
+      "placeShared": "与「{name}」共用历史",
+      "placeSharedHint": "两边的会话可以直接接着聊",
+      "takenBy": "默认文件夹已有 {account}",
+      "takenByLogin": "默认文件夹已有登录",
+      "takenBySomething": "默认文件夹可能已有登录或密钥",
+      "takenBySignIn": "默认文件夹正在登录",
+      "otherProvider": "默认文件夹设置了其他供应商",
+      "endsOther": "会结束正在浏览器里进行的「{name}」登录。"
     },
     "provider": {
       "loading": "正在读取模型供应商…",
@@ -16032,11 +16061,6 @@
       "cancel": "取消",
       "ready": "接好了，可以开始用",
       "added": "已添加「{name}」",
-      "checking": "正在检查登录状态…",
-      "unsureTitle": "登录完成了吗？",
-      "unsureHint": "没能确认登录状态。如果你已经登录好了，就保留它。",
-      "unsureDrop": "不添加",
-      "unsureKeep": "已登录，保留",
       "sameTitle": "「{name}」就是这个账号",
       "sameHint": "它已经在列表里了。只有这个账号有不止一个套餐时，才需要再加一条。",
       "sameKeep": "仍然添加",
@@ -16051,7 +16075,8 @@
       "setToSwitch": "已设为：用完自动换，按顺序",
       "questionFor": "另一个用不了时，可以自动用它吗？它现在是下面智能体的第二个接入方式：",
       "questionForHint": "新会话和后台任务也一样。以后可以在各智能体的页面里改。",
-      "questionPaid": "它按量付费，自动用它也会计费。"
+      "questionPaid": "它按量付费，自动用它也会计费。",
+      "signedIn": "已登录 {name}"
     },
     "remove": {
       "title": "移除「{name}」？",
@@ -16084,7 +16109,7 @@
       "signedIn": "已登录",
       "signedInAs": "已登录 {account}",
       "signedOut": "还没登录，或登录已失效",
-      "signInUnknown": "没能确认登录状态，可以直接试试。",
+      "signInUnknown": "发第一条消息时会确认登录",
       "signInChecking": "正在检查…",
       "signInAgain": "重新登录",
       "recheck": "重新检查",
@@ -16104,7 +16129,7 @@
       "otherWays": "其他方式",
       "otherWaysHint": "写进 {agent} 的配置文件",
       "advanced": "高级",
-      "folder": "文件夹",
+      "folder": "配置文件夹",
       "id": "ID",
       "env": "环境变量",
       "envHint": "每行一个 NAME=value，叠加在智能体自己的变量之上。",
@@ -16116,7 +16141,11 @@
       "turnOff": "关闭",
       "turnOn": "启用",
       "remove": "移除",
-      "useInTerminal": "让终端也用它"
+      "useInTerminal": "让终端也用它",
+      "signInNotTold": "{agent} 不提供登录状态，需要登录时会提醒你",
+      "folderDefault": "默认文件夹，终端里也用它",
+      "folderCopy": "复制路径",
+      "folderCopied": "已复制路径"
     },
     "models": {
       "title": "模型对应表",
@@ -16133,7 +16162,8 @@
       "signOutFailed": "无法退出登录",
       "repairFailed": "无法修复共享文件夹",
       "repaired": "共享文件夹已修复。原本挡在那里的内容已保留，并以 .codeg-conflict 重命名。",
-      "savedAsProvider": "已存进「模型供应商」，其他智能体也能用；这一条不变"
+      "savedAsProvider": "已存进「模型供应商」，其他智能体也能用；这一条不变",
+      "cancelSignInFailed": "无法取消登录"
     },
     "terminal": {
       "title": "让终端也用「{name}」？",
@@ -16155,13 +16185,25 @@
     },
     "errors": {
       "loginShared": "还有别的接入方式在用这个登录，所以不能在这里退出。",
-      "noOwnLogin": "这个接入方式没有自己的登录，无需退出。"
+      "noOwnLogin": "这个接入方式没有自己的登录，无需退出。",
+      "defaultTaken": "默认文件夹里已经有登录或密钥，请换一个文件夹。",
+      "folderInUse": "「{owner}」已经在用这个文件夹，请换一个。"
+    },
+    "signingIn": {
+      "name": "新账号",
+      "goesOn": "正在登录…",
+      "failed": "登录没有完成",
+      "cancel": "取消登录",
+      "drop": "不添加",
+      "goOn": "继续",
+      "again": "重试"
     }
   },
   "SourceMenu": {
     "left": "剩 {percent}%",
     "carried": {
       "native": "接着原会话",
+      "copied": "复制并接着原会话",
       "recent": "只带最近内容",
       "since_then": "接着它原来的会话，补上之后的内容"
     },
@@ -16171,6 +16213,11 @@
     "keep": "正在使用，点一下就不换了",
     "stays": "这个会话不自动换",
     "staysFailed": "没能更改这项设置",
+    "keepAll": {
+      "label": "保留完整对话",
+      "hint": "复制会话到对方的文件夹。对方要重读整个会话，会多用一些额度。",
+      "hintTokens": "复制会话到对方的文件夹。对方要重读约 {tokens} token，会多用一些额度。"
+    },
     "manage": "管理接入方式…",
     "unread": "无法确认换过去会怎样：{error}",
     "out": {
@@ -16312,7 +16359,8 @@
       "detail": "继续用 {agent}，会话留在那里，这条消息不会重发；回到 {before}，这条消息放回输入框。",
       "stay": "继续用 {agent}",
       "back": "回到 {agent}"
-    }
+    },
+    "goOn": "继续"
   },
   "SourceNeeded": {
     "none": "{agent} 还没有接入方式",

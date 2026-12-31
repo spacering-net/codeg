@@ -352,6 +352,117 @@ describe("the menu of another agent picked for the next message", () => {
   })
 })
 
+describe("keeping the whole conversation", () => {
+  const APART: SwitchOption[] = [
+    {
+      instance: HOME.id,
+      carried: "recent",
+      can_keep_all: true,
+      same_model: true,
+    },
+    { instance: ZHIPU.id, carried: "recent", model: "glm-5" },
+  ]
+  const keep = () =>
+    screen.queryByRole("switch", { name: "Keep the whole conversation" })
+  const COPIED = "Copies the session and continues it"
+
+  it("isn't offered where nothing could be copied", async () => {
+    await open(OPEN)
+    expect(keep()).toBeNull()
+  })
+
+  it.each(SURFACES)("is asked for before the pick %s", async (_at, around) => {
+    const user = await open(OPEN, APART, around)
+    expect(keep()).not.toBeChecked()
+    expect(row("home")).toHaveTextContent("Takes only the latest messages")
+    await user.click(keep()!)
+    expect(row("home")).toHaveTextContent(COPIED)
+    // It changes nothing for one that can't.
+    expect(row("zhipu")).toHaveTextContent("Takes only the latest messages")
+    await user.click(row("home"))
+    expect(switched()).toEqual([
+      { conversationId: 5, to: HOME.id, keepAll: true, when: "now" },
+    ])
+  })
+
+  it("isn't kept for the next time, nor for one that can't", async () => {
+    const user = await open(OPEN, APART)
+    await user.click(keep()!)
+    await user.click(row("zhipu"))
+    expect(switched()).toEqual([
+      { conversationId: 5, to: ZHIPU.id, when: "now" },
+    ])
+    await waitFor(() => expect(rows()).toEqual([]))
+    await waitFor(() => expect(chip()).toBeEnabled())
+    await user.click(chip()!)
+    await waitFor(() => expect(keep()).not.toBeChecked())
+  })
+
+  it("can be changed for the one picked for the next message", async () => {
+    const picked = { ...OPEN, next: { instance: HOME.id, keep_all: true } }
+    const user = await open(picked, APART)
+    expect(keep()).toBeChecked()
+    expect(row("home")).toHaveTextContent(COPIED)
+    // As it stands: nothing to change.
+    await user.click(row("home"))
+    await waitFor(() => expect(rows()).toEqual([]))
+    expect(switched()).toEqual([])
+    await user.click(chip()!)
+    await waitFor(() => expect(keep()).toBeChecked())
+    await user.click(keep()!)
+    await user.click(row("home"))
+    expect(switched()).toEqual([
+      { conversationId: 5, to: HOME.id, when: "now" },
+    ])
+  })
+
+  it("can still be asked for where the conversation only waits", async () => {
+    const waits: SwitchOption[] = [
+      ...APART,
+      {
+        instance: WORK.id,
+        carried: "recent",
+        can_keep_all: true,
+        same_model: true,
+      },
+    ]
+    const user = await open(OPEN, waits)
+    expect(row("work")).not.toHaveTextContent("Takes only the latest messages")
+    await user.click(keep()!)
+    expect(row("work")).toHaveTextContent(COPIED)
+    await user.click(row("work"))
+    expect(switched()).toEqual([
+      { conversationId: 5, to: WORK.id, keepAll: true, when: "now" },
+    ])
+  })
+
+  it("is shown there once it is picked, and can be taken back", async () => {
+    const waits: SwitchOption[] = [
+      ...APART,
+      { instance: WORK.id, carried: "recent", can_keep_all: true },
+    ]
+    const picked = { ...OPEN, next: { instance: WORK.id, keep_all: true } }
+    const user = await open(picked, waits)
+    expect(chip()).toHaveAccessibleName(
+      "Connection: Work, Keep the whole conversation · from the next message on"
+    )
+    expect(keep()).toBeChecked()
+    expect(row("work")).toHaveTextContent(COPIED)
+    // As it stands.
+    await user.click(row("work"))
+    await waitFor(() => expect(rows()).toEqual([]))
+    expect(switched()).toEqual([])
+
+    await user.click(chip()!)
+    await waitFor(() => expect(keep()).toBeChecked())
+    await user.click(keep()!)
+    await user.click(row("work"))
+    expect(switched()).toEqual([
+      { conversationId: 5, to: WORK.id, when: "next_message" },
+    ])
+  })
+})
+
 describe("the menu of a conversation", () => {
   it("says how it would go on with each of the others", async () => {
     useUsageLimitsStore.setState({

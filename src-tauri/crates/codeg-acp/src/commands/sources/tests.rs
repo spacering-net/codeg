@@ -225,9 +225,7 @@ impl Fixture {
         &self,
         input: serde_json::Value,
     ) -> Result<AgentInstanceId, AppCommandError> {
-        source_add_login_core(&self.db, &self.sign_in, &self.data_dir, sent(input))
-            .await
-            .map(|added| added.id)
+        source_add_login_core(&self.db, &self.sign_in, &self.data_dir, sent(input)).await
     }
 
     async fn update(
@@ -257,6 +255,7 @@ impl Fixture {
             &self.data_dir,
             id(raw),
             sign_out,
+            false,
         )
         .await
     }
@@ -394,33 +393,69 @@ fn the_frontend_shapes_deserialize() {
 #[test]
 fn a_login_never_goes_where_one_is_replaced() {
     use AccountMode::{SameFolder, SeparateFolder, ShareHistory};
-    let key = OwnSettings::Key {
-        host: None,
-        key_hint: None,
-        found_in: codeg_protocol::agent::FoundIn::Unknown,
-    };
-    let login = OwnSettings::Login { account: None };
-    let (nothing, unknown) = (OwnSettings::Nothing, OwnSettings::Unknown);
     let both: &[AccountMode] = &[ShareHistory, SeparateFolder];
     let shared: &[AccountMode] = &[ShareHistory];
-    let one: &[AccountMode] = &[];
-    for (own, beside, modes, place) in [
+    let taken = Err(FolderTaken::Something);
+    for (room, modes, place) in [
         // Nothing is there: the terminal is signed in with it.
-        (&nothing, false, both, Some(Place::Own)),
-        (&nothing, false, one, Some(Place::Own)),
-        (&login, false, both, Some(Place::Beside(SeparateFolder))),
-        (&key, false, both, Some(Place::Beside(SeparateFolder))),
-        (&unknown, false, both, Some(Place::Beside(SeparateFolder))),
-        (&login, false, shared, Some(Place::Beside(ShareHistory))),
-        // A kind with one login: only beside a key.
-        (&key, false, one, Some(Place::Beside(SameFolder))),
-        (&key, true, one, None),
-        (&login, false, one, None),
-        // It can't be told: the CLI's own sign-in knows.
-        (&unknown, false, one, Some(Place::Own)),
+        (&Ok(Room::Own), both, Some(Place::Own)),
+        (&Ok(Room::Own), &[], Some(Place::Own)),
+        (&Ok(Room::Beside), both, Some(Place::Beside(SameFolder))),
+        (&Ok(Room::Beside), &[], Some(Place::Beside(SameFolder))),
+        (&taken, both, Some(Place::Beside(SeparateFolder))),
+        (&taken, shared, Some(Place::Beside(ShareHistory))),
+        // A kind with one login.
+        (&taken, &[], None),
     ] {
-        assert_eq!(place_of_login(own, beside, modes), place, "{own:?} {beside} {modes:?}");
+        assert_eq!(place_of_login(room, modes), place, "{room:?} {modes:?}");
     }
+}
+
+/// The agent's own folder is chosen as such, or by its path, and is refused
+/// once something is in it.
+#[tokio::test]
+async fn the_agents_own_folder_can_be_chosen_while_it_is_free() {
+    let f = Fixture::new(&[AgentType::Codex]).await;
+    let home = f.own_home(AgentType::Codex);
+    let chosen = json!({ "kind": "codex", "accountMode": "same_folder" });
+    assert_eq!(f.add_login(chosen.clone()).await.unwrap(), id("codex"));
+    let written = json!({ "kind": "codex", "homeDir": home.join(".") });
+    assert_eq!(f.add_login(written.clone()).await.unwrap(), id("codex"));
+
+    // Beside a provider of its settings it is a source of its own, without a
+    // folder that is spelled out.
+    let provider = "model_provider = \"gw\"\n[model_providers.gw]\nname = \"gw\"\n\
+                    base_url = \"https://gw.example/v1\"\nexperimental_bearer_token = \"sk\"\n";
+    fs::write(home.join("config.toml"), provider).unwrap();
+    let beside = f.add_login(written.clone()).await.unwrap();
+    let row = f.row(&beside.to_string()).await.expect("a row of its own");
+    assert_eq!(row.account_mode.as_deref(), Some("same_folder"));
+    assert_eq!(row.home_dir, None);
+    signed_in(&f.db, &f.emitter, &beside).await.unwrap();
+    // Its login is gone again: signing in brings the same source back.
+    assert_eq!(f.add_login(chosen.clone()).await.unwrap(), beside);
+
+    // Whose folder it is has to be clear.
+    let both = json!({
+        "kind": "codex",
+        "accountMode": "same_folder",
+        "shareWith": beside.to_string(),
+    });
+    let error = f.add_login(both).await.unwrap_err();
+    assert!(refused_as(&error, AppErrorCode::InvalidInput), "{error:?}");
+
+    fs::write(home.join("auth.json"), r#"{"OPENAI_API_KEY":"sk-own"}"#).unwrap();
+    for input in [chosen, written] {
+        let error = f.add_login(input).await.unwrap_err();
+        assert!(refused_as(&error, AppErrorCode::AlreadyExists), "{error:?}");
+        assert_eq!(
+            error.i18n_key.as_deref(),
+            Some("SourceSettings.errors.defaultTaken")
+        );
+    }
+    let elsewhere = f.add_login(json!({ "kind": "codex" })).await.unwrap();
+    let row = f.row(&elsewhere.to_string()).await.unwrap();
+    assert_eq!(row.account_mode.as_deref(), Some("separate_folder"));
 }
 
 #[tokio::test]
@@ -445,17 +480,14 @@ async fn a_login_is_a_source_once_it_is_signed_in_to() {
     assert!(f.told().is_empty(), "nothing is in a list yet");
 
     // Looked at while it isn't being signed in to: found signed in all the same.
-    found_signed_in(&f.db, &f.emitter, &work, false).await.unwrap();
+    found_signed_in(&f.db, &f.emitter, &work).await.unwrap();
     assert_eq!(f.listed(AgentType::Codex).await, ["codex@work"]);
     assert_eq!(f.told(), ["codex"]);
-    // The user's "I'm signed in" says nothing new.
-    source_add_finish_core(&f.db, &f.emitter, work).await.unwrap();
-    assert!(f.told().is_empty());
 
-    // The next one, without a name, and finished by the user's word.
+    // The next one, without a name, and finished by its sign-in.
     let next = f.add_login(json!({ "kind": "codex" })).await.unwrap();
     assert_eq!(next, id("codex@account"));
-    source_add_finish_core(&f.db, &f.emitter, next).await.unwrap();
+    signed_in(&f.db, &f.emitter, &next).await.unwrap();
     let row = f.row("codex@account").await.unwrap();
     assert!(row.auto_use, "the user signed in for it");
     assert_eq!(f.listed(AgentType::Codex).await, ["codex@work", "codex@account"]);
@@ -465,14 +497,14 @@ async fn a_login_is_a_source_once_it_is_signed_in_to() {
 async fn the_own_settings_are_a_source_when_signed_in_to_but_not_again_by_themselves() {
     let mut f = Fixture::new(&[AgentType::Codex]).await;
     let own = id("codex");
-    found_signed_in(&f.db, &f.emitter, &own, false).await.unwrap();
+    found_signed_in(&f.db, &f.emitter, &own).await.unwrap();
     assert_eq!(f.listed(AgentType::Codex).await, ["codex"]);
     assert_eq!(f.told(), ["codex"]);
     f.remove("codex").await;
     f.told();
 
     // Removed by the user, they stay away until the user signs in to them.
-    found_signed_in(&f.db, &f.emitter, &own, false).await.unwrap();
+    found_signed_in(&f.db, &f.emitter, &own).await.unwrap();
     assert!(f.listed(AgentType::Codex).await.is_empty());
     assert!(f.told().is_empty());
     signed_in(&f.db, &f.emitter, &own).await.unwrap();
@@ -572,7 +604,12 @@ async fn a_kind_with_one_login_takes_no_second() {
     let f = Fixture::new(&[]).await;
     let kind = AgentType::CodeBuddy;
     let home = f.own_home(kind);
-    f.turn_on(kind, &home, &[("CODEBUDDY_API_KEY", "ck-a1b2c3d4e5")])
+    // Its login is below the user's home, not in its own.
+    let users = (
+        if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+        f.tmp.path().to_str().unwrap(),
+    );
+    f.turn_on(kind, &home, &[("CODEBUDDY_API_KEY", "ck-a1b2c3d4e5"), users])
         .await;
     let login = f.add_login(json!({ "kind": "code_buddy" })).await.unwrap();
     let row = f.row(&login.to_string()).await.unwrap();
@@ -646,9 +683,12 @@ async fn a_login_given_up_leaves_nothing() {
     let home = f.made_home("codex@account");
     fill_home(&home);
     f.login("codex@there").await;
-    let cancel = |id: AgentInstanceId| source_add_cancel_core(&f.db, &f.sign_in, &f.data_dir, id);
+    let cancel = |id: AgentInstanceId| {
+        let (db, data_dir) = (&f.db, &f.data_dir);
+        async move { super::given_up(db, &EventEmitter::Noop, data_dir, &id, &|| true).await }
+    };
 
-    cancel(given_up.clone()).await.expect("given up");
+    cancel(given_up.clone()).await;
     assert!(f.row("codex@account").await.is_none());
     assert!(!home.exists());
     let trashed = f.trashed();
@@ -657,7 +697,7 @@ async fn a_login_given_up_leaves_nothing() {
 
     // One that is a source, the own settings, and one that is gone: nothing.
     for other in [given_up, id("codex@there"), id("codex")] {
-        cancel(other).await.expect("nothing to do");
+        cancel(other).await;
     }
     assert_eq!(f.listed(AgentType::Codex).await, ["codex@there"]);
 
@@ -668,7 +708,7 @@ async fn a_login_given_up_leaves_nothing() {
         .add_login(json!({ "kind": "codex", "name": "Mine", "homeDir": mine }))
         .await
         .unwrap();
-    cancel(named).await.expect("given up");
+    cancel(named).await;
     assert!(has_login(&mine));
     assert!(f.told().is_empty());
 }
@@ -690,44 +730,66 @@ async fn a_sign_in_has_its_folder_and_an_empty_one_just_goes() {
         .expect("begun");
     assert!(home.is_dir());
 
-    source_add_cancel_core(&f.db, &f.sign_in, &f.data_dir, added)
-        .await
-        .expect("given up");
+    f.sign_in.cancel_and_wait(&added).await;
+    assert!(f.row(&added.to_string()).await.is_none(), "its end clears it up");
     assert!(!home.exists());
     assert!(f.trashed().is_empty());
 }
 
-/// A login that is still being added, its window closed maybe, doesn't keep
-/// the folder from the next one; a source does.
+/// A login that is still being added goes on without its page: whoever adds one
+/// in the same folder gets that sign-in, and one that is over leaves it.
 #[tokio::test]
-async fn an_abandoned_login_leaves_the_folder_to_the_next() {
-    let f = Fixture::new(&[AgentType::Codex, AgentType::Pi]).await;
+async fn a_second_login_in_a_folder_joins_the_first() {
+    let mut f = Fixture::new(&[AgentType::Codex, AgentType::Pi]).await;
     let mine = f.tmp.path().join("mine");
     fill_home(&mine);
-    let add = |kind: &str, name: &str| {
-        f.add_login(json!({ "kind": kind, "name": name, "homeDir": mine }))
-    };
-    let pi = add("pi", "Other").await.unwrap();
-    let abandoned = add("codex", "First").await.unwrap();
+    let add = |name: &str| json!({ "kind": "codex", "name": name, "homeDir": mine });
     f.sign_in.register(AgentType::Codex, Arc::new(Unfinished));
-    f.sign_in
-        .start(abandoned.clone(), None, ClientOrigin::Desktop)
-        .await
-        .expect("begun");
+    let begin = |input: serde_json::Value| {
+        let (db, sign_in, data_dir, emitter) = (&f.db, &f.sign_in, &f.data_dir, &f.emitter);
+        async move {
+            let origin = ClientOrigin::Desktop;
+            source_sign_in_core(db, sign_in, data_dir, emitter, sent(input), None, origin).await
+        }
+    };
+    let first = begin(add("First")).await.expect("begun");
+    assert_eq!(first.id, id("codex@first"));
 
     // However the folder is written.
     let same = json!({ "kind": "codex", "name": "Second", "homeDir": mine.join(".") });
-    let next = f.add_login(same).await.expect("the folder is free");
-    assert!(f.row("codex@first").await.is_none());
-    let flow = f.sign_in.flow(&abandoned).expect("how it ended");
-    assert_eq!(flow.phase, SignInPhase::Cancelled);
-    assert!(f.row(&pi.to_string()).await.is_some(), "another agent's");
-    assert!(has_login(&mine), "the folder is the user's");
+    let second = begin(same).await.expect("the same one");
+    assert_eq!((&second.id, second.flow.id), (&first.id, first.flow.id));
+    // Another agent's login would lie beside it under the same name.
+    let pis = f.add_login(json!({ "kind": "pi", "homeDir": mine })).await.unwrap_err();
+    assert!(refused_as(&pis, AppErrorCode::AlreadyExists), "{pis:?}");
 
+    f.sign_in.cancel_and_wait(&first.id).await;
+    assert!(f.row("codex@first").await.is_none());
+    assert!(has_login(&mine), "the folder is the user's");
+    let next = f.add_login(add("Third")).await.expect("the folder is free");
     signed_in(&f.db, &f.emitter, &next).await.unwrap();
-    let error = add("codex", "Third").await.unwrap_err();
+    let error = f.add_login(add("Fourth")).await.unwrap_err();
     assert!(refused_as(&error, AppErrorCode::AlreadyExists), "{error:?}");
-    assert_eq!(f.listed(AgentType::Codex).await, ["codex@second"]);
+    assert_eq!(f.listed(AgentType::Codex).await, ["codex@third"]);
+    f.told();
+}
+
+/// What was given up is dropped only while it is that: the next one may have
+/// its id by then. And one that is gone doesn't come back signed in.
+#[tokio::test]
+async fn a_login_given_up_late_takes_nothing_with_it() {
+    let f = Fixture::new(&[AgentType::Codex]).await;
+    let apart = json!({ "kind": "codex", "accountMode": "separate_folder" });
+    let added = f.add_login(apart).await.unwrap();
+    let drop = |still: bool| {
+        let (db, data_dir, id) = (&f.db, &f.data_dir, added.clone());
+        async move { super::given_up(db, &EventEmitter::Noop, data_dir, &id, &|| still).await }
+    };
+    drop(false).await;
+    assert!(f.row(&added.to_string()).await.is_some());
+    drop(true).await;
+    assert!(f.row(&added.to_string()).await.is_none());
+    assert!(signed_in(&f.db, &f.emitter, &added).await.is_err());
 }
 
 /// Signing in there would replace the login that is in it.
@@ -737,7 +799,6 @@ async fn a_folder_another_source_runs_in_is_no_home_for_a_login() {
     for kind in [AgentType::Codex, AgentType::Gemini] {
         let f = Fixture::new(&[kind]).await;
         let made = f.login(&format!("{}@work", kind.as_wire())).await;
-        let own = f.own_home(kind);
         #[cfg(unix)]
         let other_name = {
             let link = f.tmp.path().join("link");
@@ -746,16 +807,19 @@ async fn a_folder_another_source_runs_in_is_no_home_for_a_login() {
         };
         #[cfg(not(unix))]
         let other_name = made.clone();
-        for dir in [own.clone(), own.join("."), made.join("."), other_name] {
+        for dir in [made.join("."), other_name] {
             let login = json!({ "kind": kind, "homeDir": dir });
             let error = f.add_login(login).await.unwrap_err();
             assert!(refused_as(&error, AppErrorCode::AlreadyExists), "{error:?}");
         }
     }
     let f = Fixture::new(&[AgentType::Codex, AgentType::Pi]).await;
-    // Another agent's folder has no login of this one.
+    // Another agent keeps its login under the same name.
     let pis = json!({ "kind": "codex", "homeDir": f.own_home(AgentType::Pi) });
-    f.add_login(pis).await.expect("free");
+    let error = f.add_login(pis).await.unwrap_err();
+    assert!(refused_as(&error, AppErrorCode::AlreadyExists), "{error:?}");
+    let owner = error.i18n_params.unwrap()["owner"].clone();
+    assert_eq!(owner, AgentType::Pi.to_string());
 }
 
 #[tokio::test]
@@ -1210,6 +1274,52 @@ async fn the_own_settings_go_with_the_source_that_stands_for_them() {
     }
 }
 
+/// But not with what was just added and turned out to be the same account:
+/// they are listed as they were.
+#[tokio::test]
+async fn the_own_settings_stay_when_the_same_account_was_added_again() {
+    let f = Fixture::new(&[AgentType::Codex]).await;
+    let home = f.own_home(AgentType::Codex);
+    fs::write(home.join("auth.json"), r#"{"OPENAI_API_KEY":"sk-gateway-a1b2"}"#).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        "openai_base_url = \"https://gw.example/v1\"\n",
+    )
+    .unwrap();
+    agent_instance_service::put_own(&f.db.conn, AgentType::Codex, true)
+        .await
+        .unwrap();
+    let provider = f.provider("Gateway", ProviderProtocol::OpenaiResponses).await;
+    let protocol = ProviderProtocol::OpenaiResponses;
+    let binding = checked_binding(&provider, AgentType::Codex, protocol, None).unwrap();
+    f.put(NewInstance::provider(AgentType::Codex, "gw", binding))
+        .await;
+    let listed = || async {
+        let kinds = list::kind_sources(&f.db, &f.data_dir, Some(AgentType::Codex))
+            .await
+            .unwrap();
+        let ids = kinds[0].sources.iter().map(|source| source.id.to_string());
+        ids.collect::<Vec<_>>()
+    };
+    assert_eq!(listed().await, ["codex@gw"]);
+
+    let rest = remove_source(
+        &f.db,
+        &f.manager,
+        &f.sign_in,
+        &f.emitter,
+        &f.data_dir,
+        id("codex@gw"),
+        false,
+        true,
+    )
+    .await
+    .expect("removed");
+    rest.expect("something left to do").await.unwrap();
+    assert!(f.is_removed("codex@gw").await);
+    assert_eq!(listed().await, ["codex"]);
+}
+
 async fn fix_an_automation(f: &Fixture, name: &str, on: &str) -> i32 {
     let now = Utc::now();
     automation::ActiveModel {
@@ -1430,8 +1540,8 @@ async fn an_unreferenced_folder_goes_to_the_trash() {
     assert!(moved.join("sessions").join("rollout.jsonl").is_file());
 }
 
-/// The sign-in of an agent Codeg can't sign out goes too, wherever in the
-/// folder that agent keeps it.
+/// The sign-in goes too, wherever in the folder the agent keeps it, signed
+/// out or not.
 #[tokio::test]
 async fn a_folder_in_the_trash_has_no_sign_in_of_any_agent() {
     for (kind, secret) in [
@@ -1444,7 +1554,6 @@ async fn a_folder_in_the_trash_has_no_sign_in_of_any_agent() {
         let file = f.login(&raw).await.join(secret);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "token").unwrap();
-        assert!(!f.impact(&raw).await.can_sign_out, "{raw}");
 
         f.remove(&raw).await;
         let names = f.trashed();
@@ -1631,10 +1740,7 @@ async fn a_running_sign_in_ends_with_its_source() {
     f.remove("codex").await;
     let flow = f.sign_in.flow(&own).expect("how it ended");
     assert_eq!(flow.phase, SignInPhase::Cancelled);
-    let signing_in = f.sign_in.under_way(&own);
-    found_signed_in(&f.db, &f.emitter, &own, signing_in)
-        .await
-        .unwrap();
+    found_signed_in(&f.db, &f.emitter, &own).await.unwrap();
     assert!(f.is_removed("codex").await);
 }
 

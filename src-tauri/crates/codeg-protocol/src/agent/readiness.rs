@@ -211,8 +211,19 @@ pub enum SignInInteraction {
     DeviceCode { url: String, user_code: String },
     /// Open `url` anywhere, then paste the code it shows back into Codeg.
     PasteCode { url: String },
-    /// Run `command` in Codeg's terminal; readiness re-detects when it exits.
-    Terminal { command: String },
+    /// `command` runs in Codeg's terminal.
+    Terminal {
+        command: String,
+        /// The page it asks to open, once its output shows one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        /// The code it asks to enter there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_code: Option<String>,
+        /// It begins with a question: the terminal has to be seen.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        asks: bool,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -221,6 +232,10 @@ pub enum SignInInteraction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignInFlow {
     pub instance: AgentInstanceId,
+    /// Which sign-in of `instance` this is: what is done to it names it, so a
+    /// page that shows an earlier one does nothing to this. 0: not said.
+    #[serde(default)]
+    pub id: u64,
     pub phase: SignInPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction: Option<SignInInteraction>,
@@ -229,6 +244,21 @@ pub struct SignInFlow {
     /// What `error` says, where Codeg has words for it in every language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<SignInFailure>,
+    /// While it starts: the source whose sign-in to the same login it waits
+    /// for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<OtherSignIn>,
+    /// Codeg may not notice that it is done: the user can say so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_confirm: bool,
+}
+
+/// The sign-in that another one waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherSignIn {
+    pub instance: AgentInstanceId,
+    /// Its [`SignInFlow::id`].
+    pub id: u64,
 }
 
 /// Why a sign-in failed, where Codeg itself found out. Open: unknown reads as
@@ -247,6 +277,13 @@ pub enum SignInFailure {
     NeedsLocalBrowser,
     /// There is no program of the agent's that Codeg can run.
     NotInstalled,
+    /// Nobody finished it in time.
+    TimedOut,
+    /// It ended, and nothing says whether somebody signed in: the user does
+    /// (`SignInFlow::can_confirm`).
+    CannotTell,
+    /// The agent signs this account in to its own folder only.
+    OwnFolderOnly,
     #[serde(other)]
     Unknown,
 }

@@ -20,6 +20,7 @@ import {
   type SourcePolicy,
   type SourceSummary,
 } from "@/lib/agent-contract"
+import { cancelAgentSignIn } from "@/lib/api/agent-auth"
 import { refreshAgentReadiness } from "@/lib/api/agent-readiness"
 import {
   addFoundSource,
@@ -163,6 +164,7 @@ function SourcesHolder({
   const [adding, setAdding] = useState<{
     open: boolean
     start?: AddStart
+    resume?: AgentInstanceId
   }>({ open: false })
   const [found, setFound] = useState<FoundSource["which"] | null>(null)
   const [signingIn, setSigningIn] = useState<Asked | null>(null)
@@ -495,6 +497,13 @@ function SourcesHolder({
       repair: (id) => void repair(id),
       recheck: (id) =>
         void run(id, () => recheck(id), t("toasts.recheckFailed")),
+      resumeSignIn: (id) => setAdding({ open: true, resume: id }),
+      cancelSignIn: ({ id, flow }) =>
+        void run(
+          id,
+          () => cancelAgentSignIn(id, flow),
+          t("toasts.cancelSignInFailed")
+        ),
     },
     busy,
     order: { preview, commit, move },
@@ -525,6 +534,7 @@ function SourcesHolder({
           kind={kind}
           open={adding.open}
           start={adding.start}
+          resume={adding.resume}
           onOpenChange={(open) => setAdding((held) => ({ ...held, open }))}
           onOpenOther={onOpenOther}
         />
@@ -536,8 +546,8 @@ function SourcesHolder({
             onOpenChange={(open) => {
               setSigningIn({ ...signingIn, open })
               if (open) return
-              // However it ended: the account may be another one now.
-              recheck(signingIn.item.source.id).catch(() => {})
+              // The account may be another one now. The backend looks at it
+              // again by itself once the sign-in is over.
               void refreshSources(kind)
             }}
           />

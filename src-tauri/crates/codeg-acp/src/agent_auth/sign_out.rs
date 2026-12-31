@@ -1,6 +1,8 @@
 //! Signing an account out: the kind's own command (the catalog's
 //! `logout_args`), which also ends the login at the vendor's and empties a
-//! keychain, and then the login files still at the top of its home.
+//! keychain, and then the login files still in its home. A kind without a
+//! command loses the files that hold nothing but its login
+//! (`sign_out_files`); one whose files may hold more can't be signed out.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -16,7 +18,13 @@ const LIMIT: Duration = Duration::from_secs(30);
 
 /// Whether Codeg can sign an account of `record`'s kind out.
 pub(crate) fn supported(record: &AgentRecord) -> bool {
-    !logout_args(record).is_empty() || !record.login_files.is_empty()
+    !logout_args(record).is_empty() || files(record).next().is_some()
+}
+
+/// What goes from an account's home: never `secret_files` as such, where other
+/// keys and settings of the user's may be.
+fn files(record: &AgentRecord) -> impl Iterator<Item = &String> {
+    record.login_files.iter().chain(&record.sign_out_files)
 }
 
 fn logout_args(record: &AgentRecord) -> &[String] {
@@ -40,13 +48,13 @@ pub(super) async fn sign_out(launch: &ResolvedLaunch) -> Result<(), String> {
     } else {
         run_command(record, launch).await
     };
-    if let Some(home) = catalog_home(record, launch) {
-        shadow_home::remove_login(home, &record.login_files).map_err(|err| err.to_string())?;
+    if let Some(home) = catalog_home(record, launch).map(|home| record.sign_in_root(home)) {
+        shadow_home::remove_login(home, files(record)).map_err(|err| err.to_string())?;
     }
     asked
 }
 
-/// The directory of the first home variable, where the login files are.
+/// The directory of the first home variable, where the agent's files are.
 fn catalog_home<'a>(
     record: &AgentRecord,
     launch: &'a ResolvedLaunch,
@@ -98,7 +106,14 @@ mod tests {
                 home.to_string_lossy().into_owned(),
             )]),
             env_remove: Vec::new(),
-            home: BTreeMap::from([(home_var.to_owned(), home.to_path_buf())]),
+            home: BTreeMap::from([(
+                home_var.to_owned(),
+                // As the resolver has it.
+                match home_var {
+                    "GEMINI_CLI_HOME" => home.join(".gemini"),
+                    _ => home.to_path_buf(),
+                },
+            )]),
             credential_binding: CredentialBinding::new("fixture"),
             provider_binding: None,
         }
@@ -116,6 +131,23 @@ mod tests {
             .expect("signed out");
         assert!(!home.path().join("auth.json").exists());
         assert!(home.path().join("settings.json").exists());
+    }
+
+    /// Its folder may be one the user chose: nothing else in there is touched.
+    #[tokio::test]
+    async fn only_the_files_that_are_nothing_but_a_login_go() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join(".gemini");
+        fs::create_dir(&folder).unwrap();
+        for file in ["oauth_creds.json", "settings.json", ".env"] {
+            fs::write(folder.join(file), "{}").unwrap();
+        }
+        let no_cli = PathBuf::from("/fixture/bin/gemini");
+        sign_out(&launch("gemini@work", "GEMINI_CLI_HOME", home.path(), &no_cli))
+            .await
+            .expect("signed out");
+        assert!(!folder.join("oauth_creds.json").exists());
+        assert!(folder.join("settings.json").exists() && folder.join(".env").exists());
     }
 
     #[cfg(unix)]
@@ -156,10 +188,13 @@ mod tests {
     #[tokio::test]
     async fn a_kind_with_neither_says_so() {
         let home = tempfile::tempdir().unwrap();
-        let no_cli = PathBuf::from("/fixture/bin/gemini");
-        let error = sign_out(&launch("gemini@work", "GEMINI_CLI_HOME", home.path(), &no_cli))
+        let keys = home.path().join(".env");
+        fs::write(&keys, "KEY=1").unwrap();
+        let no_cli = PathBuf::from("/fixture/bin/hermes");
+        let error = sign_out(&launch("hermes@work", "HERMES_HOME", home.path(), &no_cli))
             .await
             .unwrap_err();
         assert!(error.contains("no sign-out"), "{error}");
+        assert!(keys.exists());
     }
 }

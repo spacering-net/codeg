@@ -1,6 +1,10 @@
 import { createContext, useContext, type ReactNode } from "react"
 
-import type { AgentInstanceId, KindSources } from "@/lib/agent-contract"
+import type {
+  AgentInstanceId,
+  KindSources,
+  SigningIn,
+} from "@/lib/agent-contract"
 import type { AgentType } from "@/lib/types"
 
 import type { SourceItem } from "./source-view"
@@ -63,6 +67,10 @@ export interface SourceActions {
   repair: (id: AgentInstanceId) => void
   /** Finds out again whether it can be used. */
   recheck: (id: AgentInstanceId) => void
+  /** Shows the sign-in of a login on its way, or starts it again. */
+  resumeSignIn: (id: AgentInstanceId) => void
+  /** Ends it: nothing is left of that login. */
+  cancelSignIn: (one: SigningIn) => void
 }
 
 /** Dragging the sources into another order: shown at once, saved when the

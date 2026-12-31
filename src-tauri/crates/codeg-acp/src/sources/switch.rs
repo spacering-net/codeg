@@ -21,7 +21,7 @@ use super::before;
 use super::picker::{self, ModelsThere, Standing};
 use super::{announce, announce_conversation_source, route};
 use crate::acp::account_moves::{
-    drop_mode, opens_by_itself, source_of, AccountMoves, ModelGoes, ModelNow, OneLook,
+    drop_mode, opens_by_itself, source_of, tell_not_whole, AccountMoves, ModelGoes, ModelNow, OneLook,
     MODEL_OPTION,
 };
 use crate::acp::connection::session_host::SessionHost;
@@ -79,6 +79,9 @@ pub struct SwitchRequest {
     /// switch was decided on: once something else is, it is
     /// [`SwitchError::Stale`]. `None`: it goes there whatever is picked.
     pub goes_by: Option<Option<NextSource>>,
+    /// Copy the whole conversation to `to`, where that keeps its sessions in
+    /// another folder and it can be done ([`MoveOpts::keep_all`]).
+    pub keep_all: bool,
 }
 
 impl SwitchRequest {
@@ -99,6 +102,7 @@ impl SwitchRequest {
             owner: None,
             start: SwitchStart::default(),
             goes_by: None,
+            keep_all: false,
         }
     }
 }
@@ -367,7 +371,7 @@ fn may_come_back(
 /// How the conversation goes on by `plan`; `None`: it can't.
 fn carried_in(plan: &MovePlan) -> Option<Carried> {
     match plan {
-        MovePlan::ResumeInGroup => Some(Carried::Native),
+        MovePlan::ResumeInGroup | MovePlan::CopyThenResume => Some(Carried::Native),
         MovePlan::FreshWithHandoff { .. } => Some(Carried::Recent),
         MovePlan::ResumeWithHandoff { .. } => Some(Carried::SinceThen),
         _ => None,
@@ -501,6 +505,7 @@ impl AccountMoves {
             owner,
             start,
             goes_by,
+            keep_all,
         } = request;
         let conn = &self.db.conn;
         let row = self.row(conversation_id).await?;
@@ -606,6 +611,7 @@ impl AccountMoves {
             start,
             goes_by,
             owner,
+            keep_all,
             ..MoveOpts::new(move_reason)
         };
         let outcome = if leaves {
@@ -643,6 +649,11 @@ impl AccountMoves {
         }
         if !as_it_was && self.hosting(conversation_id).await.is_none() {
             self.save_model(conversation_id, opened.as_deref()).await;
+        }
+        if outcome.not_whole {
+            if let Some((_, host)) = self.hosting(conversation_id).await {
+                tell_not_whole(&host, &to);
+            }
         }
         announce_conversation_source(&self.emitter, conversation_id);
         Ok(self.switched(conversation_id, outcome, opened).await)
@@ -917,6 +928,7 @@ impl AccountMoves {
         let mut option = SwitchOption {
             instance: to.clone(),
             carried: None,
+            can_keep_all: false,
             model: None,
             same_model: false,
             blocked: None,
@@ -941,14 +953,17 @@ impl AccountMoves {
             return Ok(option);
         }
         let goes = self.model_on(row.id, now, to).await;
-        let plan = moves::move_plan(&self.db.conn, look, row.id, to)
+        let offer = moves::move_offer(&self.db.conn, look, row.id, to)
             .await
             .inspect_err(|error| {
                 tracing::info!(target: "codeg_lib::sources::switch",
                     conversation_id = row.id, %to, %error,
                     "how the conversation would go on there can't be told");
             });
-        option.carried = plan.ok().as_ref().and_then(carried_in);
+        if let Ok(offer) = offer {
+            option.carried = carried_in(&offer.plan);
+            option.can_keep_all = offer.can_keep_all;
+        }
         if option.carried.is_none() {
             option.blocked = Some(OutReason::Other);
             return Ok(option);

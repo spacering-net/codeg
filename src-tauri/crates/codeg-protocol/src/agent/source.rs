@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::failure::Failure;
 use super::instance::{AccountMode, AgentInstanceId};
+use super::readiness::SignInPhase;
 use crate::models::agent::AgentType;
 
 /// What a source runs on.
@@ -69,6 +70,10 @@ pub struct SourceSummary {
     /// The agent's own settings can be made this one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_use_in_terminal: bool,
+    /// Codeg can sign it out: a login with a folder of its own, which nothing
+    /// else runs in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_sign_out: bool,
     /// The account it is signed in to, when known (an e-mail address).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
@@ -92,9 +97,9 @@ pub struct SourceSummary {
     /// How a login keeps its account; absent for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_mode: Option<AccountMode>,
-    /// The folder of a login that has one of its own.
+    /// The folder with its settings, its login and its conversations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub home_dir: Option<String>,
+    pub folder: Option<SourceFolder>,
     /// Its model provider (`provider` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<SourceProvider>,
@@ -115,6 +120,30 @@ pub struct SourceSummary {
     /// its conversations still readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_at: Option<DateTime<Utc>>,
+}
+
+/// Where a source keeps its settings, its login and its conversations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceFolder {
+    pub place: FolderPlace,
+    /// As a launch has it; absent for an agent whose folder Codeg doesn't
+    /// know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// [`Self::path`] with `~` for the home of whoever runs Codeg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderPlace {
+    /// The agent's own, which a terminal uses too.
+    Default,
+    /// One Codeg made.
+    Made,
+    /// One the user chose.
+    Chosen,
 }
 
 /// What a source is out for that neither its usage report nor its readiness
@@ -242,7 +271,27 @@ pub struct KindSources {
     /// adds it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub found: Vec<FoundSource>,
+    /// Sign-ins going on, or failed a moment ago, of logins that aren't in the
+    /// list yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signing_in: Vec<SigningIn>,
     pub add: AddWays,
+}
+
+/// A login that is being added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SigningIn {
+    pub id: AgentInstanceId,
+    /// The user's name for it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub phase: SignInPhase,
+    /// [`SignInFlow::id`](super::SignInFlow::id).
+    pub flow: u64,
+    /// It uses the browser of the computer Codeg runs on, which another one
+    /// that does ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_browser_here: bool,
 }
 
 /// Something a CLI is set up with that isn't in its list of sources.
@@ -281,6 +330,9 @@ pub struct AddWays {
     /// The kind has a login at all.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub login: bool,
+    /// Codeg can tell whether it is signed in, by its files or by asking it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tells_sign_in: bool,
     /// The provider formats the kind can talk (`ProviderProtocol` names);
     /// empty: it takes no model provider.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -288,6 +340,41 @@ pub struct AddWays {
     /// The kind takes a key of its vendor's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<KeyForm>,
+    /// The agent's own folder, for a login; absent for a kind without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_folder: Option<DefaultFolder>,
+}
+
+/// The agent's own folder as somewhere to sign in to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultFolder {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
+    /// Why no login goes there; absent: one can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<FolderTaken>,
+}
+
+/// Why the agent's own folder takes no login: it would replace what is there,
+/// or not be used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FolderTaken {
+    /// A login is in it.
+    Login {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
+    /// Its sign-in files hold something: a key, or what can't be read.
+    Something,
+    /// A sign-in to it is going on.
+    SigningIn,
+    /// It is set up with another provider, which the agent would go on using.
+    OtherProvider,
+    #[serde(other)]
+    Unknown,
 }
 
 /// The variables a vendor's key and what goes with it are passed in.
@@ -643,6 +730,9 @@ pub struct ConversationStop {
 pub struct StopOffer {
     pub instance: AgentInstanceId,
     pub carried: Carried,
+    /// As in [`SwitchOption::can_keep_all`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_keep_all: bool,
     /// The model it goes on with, when that is another one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -671,6 +761,9 @@ pub enum StopAction {
         /// Stop the background work still running instead of waiting for it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stop_background_work: bool,
+        /// Copy the whole conversation there, where that can be done.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_all: bool,
         /// What another agent starts with.
         #[serde(default, skip_serializing_if = "SwitchStart::is_empty")]
         start: SwitchStart,
@@ -753,6 +846,10 @@ pub struct SwitchOption {
     /// How it would go on; absent when it can't be picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried: Option<Carried>,
+    /// It keeps its sessions in another folder, and the conversation can be
+    /// copied there whole: then it goes on as [`Carried::Native`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_keep_all: bool,
     /// The model it would go on with, when that is another one; the user is
     /// asked when neither this nor `same_model` says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -816,6 +913,9 @@ pub struct NextPick {
     pub instance: AgentInstanceId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The whole conversation is copied there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_all: bool,
     /// What another agent starts with.
     #[serde(default, skip_serializing_if = "SwitchStart::is_empty")]
     pub start: SwitchStart,
@@ -1025,6 +1125,7 @@ mod tests {
             to: AgentInstanceId::new(AgentType::Codex, "work").unwrap(),
             model: None,
             stop_background_work: false,
+            keep_all: false,
             start: SwitchStart::default(),
         });
         assert_eq!(

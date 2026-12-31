@@ -1,5 +1,5 @@
-//! Signing a source in (start, hand over a pasted code, cancel, how it
-//! stands) and out. Each command is a `_core` fn over the [`SignInService`],
+//! Signing a source in (start, hand over a pasted code, say that it is done,
+//! cancel, how it stands) and out. Each command is a `_core` fn over the [`SignInService`],
 //! shared by its Tauri command (the desktop webview: a local client) and its
 //! web handler (`web::handlers::agent_auth`, which tells local from remote by
 //! the request); the frontend calls them through `src/lib/api/agent-auth.ts`
@@ -8,17 +8,19 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use codeg_protocol::agent::{AgentInstanceId, SignInFlow, SignInInteraction};
+use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch, SignInFlow, SignInInteraction};
 
+use crate::acp::manager::ConnectionManager;
 use crate::agent_auth::service::launch_to_sign_out;
 use crate::agent_auth::{ClientOrigin, SignInError, SignInService};
+use crate::agents::catalog;
 use crate::app_error::AppCommandError;
-use crate::commands::sources::check_sign_out;
+use crate::commands::sources::{check_sign_out, given_up, placing};
 use crate::db::AppDatabase;
 use crate::sources::announce;
 use crate::web::event_bridge::EventEmitter;
 
-fn command_error(err: SignInError) -> AppCommandError {
+pub(super) fn command_error(err: SignInError) -> AppCommandError {
     match err {
         SignInError::Resolve(message) => AppCommandError::configuration_invalid(message),
         SignInError::NotRunning(_) => AppCommandError::not_found(err.to_string())
@@ -45,32 +47,64 @@ pub async fn agent_auth_start_core(
     interaction: Option<SignInInteraction>,
     origin: ClientOrigin,
 ) -> Result<SignInFlow, AppCommandError> {
+    // Not while a login is being dropped that this one would sign in to.
+    let _placing = placing().await;
     service
         .start(instance, interaction, origin)
         .await
         .map_err(command_error)
 }
 
-/// Hand the code the user pasted to the running sign-in.
+/// Hand the code the user pasted to the running sign-in. `flow`: the one the
+/// page shows (`SignInFlow::id`), here and below; without it, whichever runs.
 #[codeg_macros::boxed_async]
 pub async fn agent_auth_submit_code_core(
     service: &SignInService,
     instance: AgentInstanceId,
+    flow: Option<u64>,
     code: String,
 ) -> Result<SignInFlow, AppCommandError> {
     service
-        .submit_code(&instance, &code)
+        .submit_code(&instance, flow, &code)
         .await
         .map_err(command_error)
 }
 
-/// Cancel the running sign-in; nothing when none runs.
-pub fn agent_auth_cancel_core(
+/// Cancel the running sign-in, or let go of one that failed: a login that was
+/// being added goes with it. Nothing when another one than `flow` runs.
+#[codeg_macros::boxed_async]
+pub async fn agent_auth_cancel_core(
+    service: &SignInService,
+    db: &AppDatabase,
+    data_dir: &Path,
+    emitter: &EventEmitter,
+    instance: AgentInstanceId,
+    flow: Option<u64>,
+) -> Result<(), AppCommandError> {
+    let last = service.flow(&instance).map(|last| last.id);
+    if flow.is_some_and(|flow| last.is_some_and(|last| last != flow)) {
+        return Ok(());
+    }
+    // The service clears up after the one it has.
+    service.cancel(&instance, flow);
+    if last.is_none() {
+        let still = || service.flow(&instance).is_none();
+        given_up(db, emitter, data_dir, &instance, &still).await;
+    }
+    Ok(())
+}
+
+/// The user says that a sign-in is done which Codeg can't tell.
+#[codeg_macros::boxed_async]
+pub async fn agent_auth_confirm_core(
     service: &SignInService,
     instance: AgentInstanceId,
-) -> Result<(), AppCommandError> {
-    service.cancel(&instance);
-    Ok(())
+    flow: Option<u64>,
+) -> Result<SignInFlow, AppCommandError> {
+    service
+        .confirm(&instance, flow)
+        .await
+        .map_err(command_error)
 }
 
 /// How the sign-in stands, or how the last one ended, for a client that was
@@ -82,11 +116,34 @@ pub fn agent_auth_flow_core(
     service.flow(&instance)
 }
 
+/// Sign the account of `launch` out with nothing running on it.
+///
+/// An agent over ACP keeps its login in memory and writes it back when it
+/// refreshes it, so its sessions on the source end first, those that are gone
+/// from every list but not yet from the computer too, and none starts until the
+/// login is gone. A native driver's restart as after a sign-in.
+pub(super) async fn sign_out_quietly(
+    service: &SignInService,
+    manager: &ConnectionManager,
+    launch: &ResolvedLaunch,
+) -> Result<(), SignInError> {
+    let kind = launch.instance.kind();
+    if catalog::record(kind).is_some_and(|record| record.protocol.is_native()) {
+        return service.sign_out(launch).await;
+    }
+    // Before its sessions are looked up: one that starts meanwhile would have
+    // the login too.
+    let _lockout = manager.lock_out_new_connections().await;
+    manager.disconnect_source(&launch.instance).await;
+    service.sign_out(launch).await
+}
+
 /// Sign a login out; the source stays. Only one with a folder of its own that
 /// no other source runs in: nothing else is signed out with it.
 #[codeg_macros::boxed_async]
 pub async fn agent_auth_sign_out_core(
     service: &SignInService,
+    manager: &ConnectionManager,
     db: &AppDatabase,
     data_dir: &Path,
     emitter: &EventEmitter,
@@ -96,7 +153,7 @@ pub async fn agent_auth_sign_out_core(
     let launch = launch_to_sign_out(db, data_dir, &instance)
         .await
         .map_err(AppCommandError::configuration_invalid)?;
-    let done = service.sign_out(&launch).await.map_err(command_error);
+    let done = sign_out_quietly(service, manager, &launch).await.map_err(command_error);
     // One that failed may have been half way.
     service.look_again(&instance).await;
     announce(emitter, instance.kind());
@@ -118,18 +175,34 @@ pub async fn agent_auth_start(
 pub async fn agent_auth_submit_code(
     service: tauri::State<'_, std::sync::Arc<SignInService>>,
     instance: AgentInstanceId,
+    flow: Option<u64>,
     code: String,
 ) -> Result<SignInFlow, AppCommandError> {
-    agent_auth_submit_code_core(&service, instance, code).await
+    agent_auth_submit_code_core(&service, instance, flow, code).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn agent_auth_confirm(
+    service: tauri::State<'_, std::sync::Arc<SignInService>>,
+    instance: AgentInstanceId,
+    flow: Option<u64>,
+) -> Result<SignInFlow, AppCommandError> {
+    agent_auth_confirm_core(&service, instance, flow).await
 }
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn agent_auth_cancel(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
     service: tauri::State<'_, std::sync::Arc<SignInService>>,
     instance: AgentInstanceId,
+    flow: Option<u64>,
 ) -> Result<(), AppCommandError> {
-    agent_auth_cancel_core(&service, instance)
+    let data_dir = crate::commands::sources::app_data_dir(&app);
+    let emitter = EventEmitter::from_app(&app);
+    agent_auth_cancel_core(&service, &db, &data_dir, &emitter, instance, flow).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -138,11 +211,13 @@ pub async fn agent_auth_sign_out(
     app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
     service: tauri::State<'_, std::sync::Arc<SignInService>>,
+    manager: tauri::State<'_, ConnectionManager>,
     instance: AgentInstanceId,
 ) -> Result<(), AppCommandError> {
     let data_dir = crate::commands::sources::app_data_dir(&app);
     agent_auth_sign_out_core(
         &service,
+        &manager,
         &db,
         &data_dir,
         &EventEmitter::from_app(&app),

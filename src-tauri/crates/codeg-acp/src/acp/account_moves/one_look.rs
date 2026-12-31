@@ -7,9 +7,10 @@ use codeg_protocol::agent::{
 use tokio::sync::OnceCell;
 
 use super::AccountMoves;
+use crate::models::agent::AgentType;
 use crate::moves::{
-    GoOnTurn, InstanceView, LiveState, MoveRuntime, NotOpened, OnModel, Released, ResumePlan,
-    Resumed,
+    GoOnTurn, InstanceView, LiveState, MoveRuntime, NativeStore, NotOpened, OnModel, Released,
+    ResumePlan, Resumed, SessionFiles,
 };
 
 /// [`AccountMoves`] for a number of plans of one conversation
@@ -19,6 +20,10 @@ pub(crate) struct OneLook<'a> {
     moves: &'a AccountMoves,
     state: OnceCell<LiveState>,
     items: OnceCell<Vec<Item>>,
+    /// Its session's files, by the session's id, and whether anything can be told
+    /// of what was said.
+    files: OnceCell<(String, Option<SessionFiles>)>,
+    nothing: OnceCell<bool>,
 }
 
 impl<'a> OneLook<'a> {
@@ -27,6 +32,8 @@ impl<'a> OneLook<'a> {
             moves,
             state: OnceCell::new(),
             items: OnceCell::new(),
+            files: OnceCell::new(),
+            nothing: OnceCell::new(),
         }
     }
 }
@@ -54,6 +61,33 @@ impl MoveRuntime for OneLook<'_> {
 
     async fn saved_end(&self, conversation_id: i32) -> Option<ItemId> {
         self.moves.saved_end(conversation_id).await
+    }
+
+    async fn session_files(
+        &self,
+        kind: AgentType,
+        store: NativeStore,
+        session_id: String,
+    ) -> Option<SessionFiles> {
+        let id = session_id.clone();
+        let of_its_own = store.clone();
+        let read = || async move {
+            let files = self.moves.session_files(kind, of_its_own, id.clone()).await;
+            (id, files)
+        };
+        let (of, files) = self.files.get_or_init(read).await;
+        if *of == session_id {
+            return files.clone();
+        }
+        // It went on in another one meanwhile.
+        self.moves.session_files(kind, store, session_id).await
+    }
+
+    async fn nothing_to_tell(&self, conversation_id: i32) -> bool {
+        let nothing = self
+            .nothing
+            .get_or_init(|| self.moves.nothing_to_tell(conversation_id));
+        *nothing.await
     }
 
     async fn resume_under(

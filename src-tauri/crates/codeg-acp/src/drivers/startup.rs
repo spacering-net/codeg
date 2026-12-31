@@ -9,12 +9,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use codeg_protocol::agent::{AgentInstanceId, AuthState, CredentialBinding};
+use codeg_protocol::agent::{AgentInstanceId, CredentialBinding};
 
 use super::codex::auth::{CodexAccountLogin, CodexAuthProbe};
 use super::codex::pool::CodexPool;
 use super::runtime::{self, NativeClis};
 use crate::acp::account_moves;
+use crate::acp::antigravity_login::AntigravityLogin;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::registry::{self, AgentDistribution};
 use crate::agent_auth::hooks::{
@@ -32,7 +33,7 @@ use crate::readiness::{
     detected_path, install_shared_folders, register_auth_probe, ReadinessService, SharedFolders,
 };
 use crate::runtime_store::{Cli, RuntimeStore};
-use crate::sources::own::CopilotAuthProbe;
+use crate::sources::own::FilesAuthProbe;
 use crate::sources::stops::{self, LiveStops, Stops};
 use crate::trust::{self, TrustStores};
 use crate::web::event_bridge::EventEmitter;
@@ -89,6 +90,11 @@ pub fn install(startup: Startup<'_>) {
         pool.clone(),
     ));
 
+    // Who is signed in is told by the agent's files, unless something better is
+    // registered for it below.
+    for record in catalog::all() {
+        register_auth_probe(record.kind, Arc::new(FilesAuthProbe));
+    }
     // Sign-in, and who is signed in. Pi signs in from the terminal
     // (`pi auth login`): it has a probe and no in-app sign-in.
     sign_in.register(
@@ -101,8 +107,8 @@ pub fn install(startup: Startup<'_>) {
     );
     register_auth_probe(AgentType::Pi, super::pi::auth::auth_probe());
     sign_in.register(AgentType::ClaudeCode, super::claude::auth::account_login());
+    sign_in.register(AgentType::Antigravity, Arc::new(AntigravityLogin));
     register_auth_probe(AgentType::ClaudeCode, super::claude::auth::auth_probe());
-    register_auth_probe(AgentType::Copilot, Arc::new(CopilotAuthProbe));
 
     manager.install_history(db.conn.clone(), data_dir.clone());
     // Moving conversations between accounts, and what happens to one whose
@@ -161,14 +167,14 @@ struct Refresh(Arc<ReadinessService>);
 
 #[async_trait]
 impl ReadinessRefresh for Refresh {
-    async fn refresh(&self, instance: &AgentInstanceId) -> AuthState {
-        match self.0.refresh_instance(instance).await {
-            Ok(snapshot) => snapshot.auth,
-            Err(error) => {
-                tracing::warn!(target: "codeg_lib::drivers::startup",
-                    %instance, %error, "readiness could not be refreshed after a sign-in");
-                AuthState::Unknown
-            }
+    async fn refresh(&self, instance: &AgentInstanceId, anew: bool) {
+        if !anew {
+            self.0.look_again(instance).await;
+            return;
+        }
+        if let Err(error) = self.0.refresh_instance(instance).await {
+            tracing::warn!(target: "codeg_lib::drivers::startup",
+                %instance, %error, "readiness could not be refreshed after a sign-in");
         }
     }
 }

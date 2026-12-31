@@ -63,8 +63,7 @@ pub async fn agent_readiness_list_core(
 }
 
 /// Detect and probe again: `instance`, or every one. One found signed in is a
-/// source from here on, if it was being signed in to: some sign-ins end in
-/// the agent's own terminal, and this is how the user says it is done.
+/// source from here on, if it was being added.
 #[codeg_macros::boxed_async]
 pub async fn agent_readiness_refresh_core(
     service: &ReadinessService,
@@ -73,15 +72,15 @@ pub async fn agent_readiness_refresh_core(
     emitter: &EventEmitter,
     instance: Option<AgentInstanceId>,
 ) -> Result<Vec<ReadinessSnapshot>, AppCommandError> {
-    // Before the look: the dialog may close, and cancel, while it lasts.
-    let signing_in = instance.as_ref().is_some_and(|id| sign_in.under_way(id));
     let snapshots = service.refresh(instance.as_ref()).await?;
     if let Some(id) = &instance {
         let found = snapshots
             .iter()
             .any(|snapshot| snapshot.instance == *id && snapshot.auth == AuthState::SignedIn);
-        if found {
-            found_signed_in(db, emitter, id, signing_in).await?;
+        // While it is being signed in to, that sign-in says when it is done: a
+        // login that is there may be one a session just wrote again.
+        if found && !sign_in.under_way(id) {
+            found_signed_in(db, emitter, id).await?;
         }
     }
     Ok(snapshots)

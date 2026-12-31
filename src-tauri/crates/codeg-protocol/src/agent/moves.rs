@@ -13,6 +13,9 @@ pub enum MoveMethod {
     /// Same history group: resume natively under the target.
     #[serde(alias = "transplant")]
     ResumeInGroup,
+    /// Its files copied to where the target keeps its sessions, the same session
+    /// resumed there whole.
+    ResumeCopied,
     /// A new native session under the target, told the latest of the
     /// conversation as text ahead of its first message.
     #[serde(alias = "fresh_with_history")]
@@ -76,6 +79,7 @@ pub enum MoveActor {
 pub enum MovePlan {
     Refuse { reason: RefuseReason },
     ResumeInGroup,
+    CopyThenResume,
     FreshWithHandoff { why: HandoffReason },
     ResumeWithHandoff { why: HandoffReason },
     #[serde(other)]
@@ -175,6 +179,15 @@ pub struct MoveFacts {
     /// looked at when the session can't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goes_back: bool,
+    /// The session's files can be copied to where the target keeps its sessions,
+    /// and the target reads what is in them. Only looked at when that is another
+    /// folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_copy: bool,
+    /// All of it is to go along where it can: the user said so, or it came this
+    /// way whole before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_all: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub target_ready: bool,
     /// The native session file changed since the driver last saw it (an
@@ -210,6 +223,9 @@ pub struct MoveOutcome {
     pub pending: bool,
     /// How many requests that outlive the turn were withdrawn.
     pub withdrawn_requests: u32,
+    /// All of the conversation was to go along, and only a part did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_whole: bool,
     /// The background work that was stopped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stopped_tasks: Vec<String>,

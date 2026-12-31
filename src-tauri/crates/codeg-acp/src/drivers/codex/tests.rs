@@ -889,6 +889,84 @@ async fn resume_sends_the_path_and_never_a_model_provider() {
     assert!(rig.fake.requests("thread/unsubscribe").is_empty());
 }
 
+/// What a copied fork goes on from is opened before it, by its id, and let go of
+/// again; one that is put away, or open in a terminal, Codex knows already.
+#[tokio::test(start_paused = true)]
+async fn what_a_copied_thread_goes_on_from_is_opened_first() {
+    let rig = rig(|fake: &FakeCodex, frame: &Value| {
+        let why = match frame["params"]["threadId"].as_str() {
+            Some("thread-away") => "session thread-away is archived",
+            Some("thread-open") => "thread thread-open already has an active writer",
+            _ => return false,
+        };
+        fake.respond_error(frame, -32600, why);
+        true
+    })
+    .await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    let ancestors = ["thread-old", "thread-away", "thread-open", "thread-mid"];
+    let open = open_session();
+    let ids = ancestors.map(str::to_owned);
+    let learned = rig.driver.learn_sessions(FENCE, &ids, &open).await;
+    learned.expect("opened, or known");
+    let resume = ResumeSession {
+        session_id: "thread-r".to_owned(),
+        store: None,
+        open,
+    };
+    rig.driver.resume_session(FENCE, resume).await.expect("resumed");
+    let of = |method: &str| -> Vec<Value> {
+        let frames = rig.fake.requests(method);
+        frames.iter().map(|frame| frame["params"]["threadId"].clone()).collect()
+    };
+    assert_eq!(of("thread/resume")[..4], ancestors);
+    assert_eq!(of("thread/resume")[4], "thread-r");
+    for frame in rig.fake.requests("thread/resume") {
+        assert!(frame["params"].get("path").is_none(), "{frame}");
+    }
+    assert_eq!(of("thread/unsubscribe"), ["thread-old", "thread-mid"]);
+    assert!(rig.fake.requests("thread/unarchive").is_empty());
+}
+
+/// A fork without its past isn't opened as if it had none.
+#[tokio::test(start_paused = true)]
+async fn a_past_codex_does_not_open_stops_the_copied_thread() {
+    let rig = rig(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "thread/resume" {
+            return false;
+        }
+        fake.respond_error(frame, -32600, "no rollout found for thread id thread-old");
+        true
+    })
+    .await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    let ancestors = ["thread-old".to_owned()];
+    let learned = rig.driver.learn_sessions(FENCE, &ancestors, &open_session()).await;
+    assert!(matches!(learned, Err(DriverError::Failed(_))), "{learned:?}");
+}
+
+/// A copy may be taken for another thread: nothing is sent to that.
+#[tokio::test(start_paused = true)]
+async fn a_thread_that_opens_as_another_one_is_refused() {
+    let rig = rig(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "thread/resume" {
+            return false;
+        }
+        fake.respond(frame, json!({ "thread": { "id": "thread-x" }, "model": MODEL }));
+        true
+    })
+    .await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    let resume = ResumeSession {
+        session_id: "thread-r".to_owned(),
+        store: None,
+        open: open_session(),
+    };
+    let refused = rig.driver.resume_session(FENCE, resume).await;
+    assert!(matches!(refused, Err(DriverError::Failed(_))), "{refused:?}");
+    assert_eq!(rig.fake.requests("thread/unsubscribe").len(), 1);
+}
+
 /// A trusted project has settings of its own: what they say of approvals is
 /// sent with the thread, and not what the user's say elsewhere.
 #[tokio::test(start_paused = true)]

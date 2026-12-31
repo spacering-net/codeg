@@ -87,5 +87,7 @@
     ["auto", "auto"],
     ["bypassPermissions", "full"]
   ],
-  "login_files": [".credentials.json"]
+  "login_files": [".credentials.json"],
+  "login_beside_settings": true,
+  "session_copy": true
 }

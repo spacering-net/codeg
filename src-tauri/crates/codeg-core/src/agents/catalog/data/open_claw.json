@@ -8,7 +8,7 @@
   "tested_version": "2026.9.8",
   "account_modes": [],
   "sign_in": ["terminal"],
-  "login": { "args": ["onboard"] },
+  "login": { "args": ["onboard"], "whole_app": true },
   "static_caps": {
     "fork": "tip",
     "rewind": "none",

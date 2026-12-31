@@ -242,22 +242,14 @@ pub use self::settings::{
     codex_bundled_catalog, opencode_provider_catalog,
 };
 pub use self::settings_auth::{
-    acp_antigravity_login_cancel_core, acp_antigravity_login_finish_core,
-    acp_antigravity_login_start_core, acp_antigravity_sign_out_core, acp_cursor_auth_status_core,
-    acp_cursor_list_models_core, acp_qoder_auth_status_core,
+    acp_cursor_auth_status_core, acp_cursor_list_models_core, acp_qoder_auth_status_core,
 };
 #[cfg(feature = "tauri-runtime")]
 pub use self::settings_auth::{
-    __cmd__acp_antigravity_login_cancel, __cmd__acp_antigravity_login_finish,
-    __cmd__acp_antigravity_login_start, __cmd__acp_antigravity_sign_out,
     __cmd__acp_cursor_auth_status, __cmd__acp_cursor_list_models, __cmd__acp_qoder_auth_status,
-    __tauri_command_name_acp_antigravity_login_cancel,
-    __tauri_command_name_acp_antigravity_login_finish,
-    __tauri_command_name_acp_antigravity_login_start, __tauri_command_name_acp_antigravity_sign_out,
     __tauri_command_name_acp_cursor_auth_status, __tauri_command_name_acp_cursor_list_models,
-    __tauri_command_name_acp_qoder_auth_status, acp_antigravity_login_cancel,
-    acp_antigravity_login_finish, acp_antigravity_login_start, acp_antigravity_sign_out,
-    acp_cursor_auth_status, acp_cursor_list_models, acp_qoder_auth_status,
+    __tauri_command_name_acp_qoder_auth_status, acp_cursor_auth_status, acp_cursor_list_models,
+    acp_qoder_auth_status,
 };
 pub use self::settings_trust::acp_cursor_trust_workspace_core;
 #[cfg(feature = "tauri-runtime")]

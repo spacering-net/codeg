@@ -21,6 +21,8 @@ pub struct Model {
     /// JSON names: the background work the user agreed ends with the switch.
     #[sea_orm(column_type = "Text", nullable)]
     pub next_stops_work: Option<String>,
+    /// The whole conversation is to be copied to the source picked.
+    pub next_keep_all: bool,
     /// JSON `LastRoute`: what the last turn really ran on.
     #[sea_orm(column_type = "Text", nullable)]
     pub last_route_json: Option<String>,

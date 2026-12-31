@@ -9,17 +9,11 @@ import {
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { useState } from "react"
-import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
-import {
-  DEFAULT_SOURCE_POLICY,
-  type AuthState,
-  type KindSources,
-} from "@/lib/agent-contract"
+import { DEFAULT_SOURCE_POLICY, type KindSources } from "@/lib/agent-contract"
 import { listProviderModels } from "@/lib/api"
-import { refreshAgentReadiness } from "@/lib/api/agent-readiness"
 import {
   createModelProvider,
   listModelProviders,
@@ -30,8 +24,6 @@ import {
   addKeySource,
   addLoginSource,
   addProviderSource,
-  cancelAddSource,
-  finishAddSource,
   listBuiltInProviders,
   listSources,
   removeSource,
@@ -40,12 +32,12 @@ import {
 } from "@/lib/api/sources"
 import { nativeProviderLabel } from "@/lib/source-label"
 import type { ModelProviderInfo } from "@/lib/types"
-import { resetSourcesForTest } from "@/stores/sources-store"
+import { refreshSources, resetSourcesForTest } from "@/stores/sources-store"
 
 import { AddSourceDialog, type AddStart } from "./add-source-dialog"
 import { modelValueFor } from "./source-models"
 import { waysOf } from "./source-ways"
-import { claude, ready, source } from "./test-fixtures"
+import { claude, source } from "./test-fixtures"
 
 vi.mock("@/lib/api/sources", async (orig) => ({
   ...(await orig<typeof import("@/lib/api/sources")>()),
@@ -54,16 +46,11 @@ vi.mock("@/lib/api/sources", async (orig) => ({
   addKeySource: vi.fn(),
   addLoginSource: vi.fn(),
   addProviderSource: vi.fn(),
-  cancelAddSource: vi.fn(),
-  finishAddSource: vi.fn(),
   listBuiltInProviders: vi.fn(),
   listSources: vi.fn(),
   removeSource: vi.fn(),
   setSourcePolicy: vi.fn(),
   updateSource: vi.fn(),
-}))
-vi.mock("@/lib/api/agent-readiness", () => ({
-  refreshAgentReadiness: vi.fn(),
 }))
 vi.mock("@/lib/api/model-providers", async (orig) => ({
   ...(await orig<typeof import("@/lib/api/model-providers")>()),
@@ -95,33 +82,35 @@ vi.mock("sonner", () => ({
 
 interface SignInStubProps {
   instance: string
-  open: boolean
-  onOpenChange: (open: boolean) => void
+  started?: { id?: number } | null
+  onClose: () => void
   onSucceeded?: () => void
+  onStartOver?: () => void
 }
 vi.mock("@/components/agents/sign-in", () => ({
-  AgentSignInDialog: ({
+  SignInPanel: ({
     instance,
-    open,
-    onOpenChange,
+    started,
+    onClose,
     onSucceeded,
-  }: SignInStubProps) =>
-    open ? (
-      <div data-testid="sign-in" data-instance={instance}>
-        <button
-          type="button"
-          onClick={() => {
-            onSucceeded?.()
-            onOpenChange(false)
-          }}
-        >
-          succeed
-        </button>
-        <button type="button" onClick={() => onOpenChange(false)}>
-          leave
-        </button>
-      </div>
-    ) : null,
+    onStartOver,
+  }: SignInStubProps) => (
+    <div
+      data-testid="sign-in"
+      data-instance={instance}
+      data-flow={started?.id ?? "joined"}
+    >
+      <button type="button" onClick={onSucceeded}>
+        succeed
+      </button>
+      <button type="button" onClick={onClose}>
+        leave
+      </button>
+      <button type="button" onClick={onStartOver}>
+        start over
+      </button>
+    </div>
+  ),
 }))
 
 const WORK = source("claude_code@work", {
@@ -170,7 +159,15 @@ function serve(...kinds: KindSources[]) {
   vi.mocked(listSources).mockResolvedValue(kinds)
 }
 
-function Host({ kind, start }: { kind: string; start?: AddStart }) {
+function Host({
+  kind,
+  start,
+  resume,
+}: {
+  kind: string
+  start?: AddStart
+  resume?: string
+}) {
   const [open, setOpen] = useState(true)
   return (
     <>
@@ -179,6 +176,7 @@ function Host({ kind, start }: { kind: string; start?: AddStart }) {
         open={open}
         onOpenChange={setOpen}
         start={start}
+        resume={resume}
         onAdded={onAdded}
       />
       {open ? null : <p>closed</p>}
@@ -186,10 +184,10 @@ function Host({ kind, start }: { kind: string; start?: AddStart }) {
   )
 }
 
-function show(start?: AddStart, kind = "claude_code") {
+function show(start?: AddStart, kind = "claude_code", resume?: string) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <Host kind={kind} start={start} />
+      <Host kind={kind} start={start} resume={resume} />
     </NextIntlClientProvider>
   )
 }
@@ -211,29 +209,29 @@ async function choose(name: RegExp) {
   await userEvent.click(option)
 }
 
-/** Starts a login; its own dialog is shown then. */
+/** Where a further login goes unless the user says something else. */
+const MADE = { kind: "claude_code", accountMode: "separate_folder" }
+
+/** Starts a login; the same window shows its sign-in then. */
 async function toSignIn() {
   show("login")
   await press("Sign in")
-  expect(await screen.findByTestId("sign-in")).toHaveAttribute(
-    "data-instance",
-    HOME.id
-  )
+  const panel = await screen.findByTestId("sign-in")
+  expect(panel).toHaveAttribute("data-instance", HOME.id)
+  expect(panel).toHaveAttribute("data-flow", "7")
+  expect(screen.getAllByRole("dialog")).toHaveLength(1)
 }
 
-/** Closes the sign-in before it said it was done. */
-async function leave(auth: AuthState) {
-  vi.mocked(refreshAgentReadiness).mockResolvedValue([ready(HOME.id, { auth })])
-  await press("leave")
-}
+const begun = (instance: string) => ({
+  id: instance,
+  flow: { instance, id: 7, phase: "starting" as const },
+})
 
 beforeEach(() => {
   resetSourcesForTest()
   vi.clearAllMocks()
   serve(claude([WORK]))
-  vi.mocked(addLoginSource).mockResolvedValue({ id: HOME.id })
-  vi.mocked(cancelAddSource).mockResolvedValue()
-  vi.mocked(finishAddSource).mockResolvedValue()
+  vi.mocked(addLoginSource).mockResolvedValue(begun(HOME.id))
   vi.mocked(updateSource).mockResolvedValue(HOME)
   vi.mocked(setSourcePolicy).mockResolvedValue()
   vi.mocked(removeSource).mockResolvedValue()
@@ -250,12 +248,12 @@ afterEach(() => {
 })
 
 describe("a login", () => {
-  it("asks whether it may be used by itself, and sets up both ends of that", async () => {
+  it("goes through in one window, up to whether it may be used by itself", async () => {
     await toSignIn()
-    expect(addLoginSource).toHaveBeenCalledWith({ kind: "claude_code" })
+    expect(addLoginSource).toHaveBeenCalledExactlyOnceWith(MADE)
     serve(claude([WORK, HOME]))
     await press("succeed")
-    expect(await screen.findByText("“Home” was added")).toBeInTheDocument()
+    expect(await screen.findByText("Signed in: Home")).toBeInTheDocument()
     expect(onAdded).toHaveBeenCalledWith(HOME.id)
     await press("Yes")
     expect(await screen.findByText("closed")).toBeInTheDocument()
@@ -264,89 +262,27 @@ describe("a login", () => {
       ...DEFAULT_SOURCE_POLICY,
       when_out: "switch_in_order",
     })
-    expect(cancelAddSource).not.toHaveBeenCalled()
   })
 
-  it("leaves nothing behind when it wasn't finished", async () => {
-    await toSignIn()
-    await leave("signed_out")
-    expect(await screen.findByText("closed")).toBeInTheDocument()
-    expect(cancelAddSource).toHaveBeenCalledWith(HOME.id)
-    expect(onAdded).not.toHaveBeenCalled()
+  it("is joined where it goes on, or tried again where it failed", async () => {
+    show(undefined, "claude_code", HOME.id)
+    const panel = await screen.findByTestId("sign-in")
+    expect(panel).toHaveAttribute("data-instance", HOME.id)
+    expect(panel).toHaveAttribute("data-flow", "joined")
+    expect(addLoginSource).not.toHaveBeenCalled()
+    // It took too long: there is none any more, and another is added.
+    await press("start over")
+    await press("Sign in")
+    await waitFor(() => expect(addLoginSource).toHaveBeenCalledTimes(1))
   })
-
-  it("is kept when it went through all the same", async () => {
-    await toSignIn()
-    serve(claude([WORK, HOME]))
-    await leave("signed_in")
-    expect(await screen.findByText("“Home” was added")).toBeInTheDocument()
-    expect(finishAddSource).toHaveBeenCalledWith(HOME.id)
-    expect(cancelAddSource).not.toHaveBeenCalled()
-  })
-
-  it("asks when nobody can tell whether it went through", async () => {
-    await toSignIn()
-    await leave("unknown")
-    expect(
-      await screen.findByText("Did the sign-in go through?")
-    ).toBeInTheDocument()
-    serve(claude([WORK, HOME]))
-    await press("Keep it")
-    expect(await screen.findByText("“Home” was added")).toBeInTheDocument()
-    expect(finishAddSource).toHaveBeenCalledWith(HOME.id)
-    expect(cancelAddSource).not.toHaveBeenCalled()
-  })
-
-  it("is dropped when the user says it didn't", async () => {
-    await toSignIn()
-    await leave("unknown")
-    await press("Don't add it")
-    expect(await screen.findByText("closed")).toBeInTheDocument()
-    expect(cancelAddSource).toHaveBeenCalledWith(HOME.id)
-    expect(finishAddSource).not.toHaveBeenCalled()
-  })
-
-  it("is dropped with the page it was started on", async () => {
-    await toSignIn()
-    cleanup()
-    expect(cancelAddSource).toHaveBeenCalledWith(HOME.id)
-  })
-
-  const LEFT: {
-    how: string
-    start?: AddStart
-    leaveIt: () => Promise<unknown>
-  }[] = [
-    { how: "Back", leaveIt: () => press("Back") },
-    { how: "closing it", start: "login", leaveIt: () => press("Cancel") },
-    { how: "another page", start: "login", leaveIt: async () => cleanup() },
-  ]
-  it.each(LEFT)(
-    "is dropped as soon as it is there when $how came first",
-    async ({ start, leaveIt }) => {
-      let answer: (added: { id: string }) => void = () => {}
-      vi.mocked(addLoginSource).mockReturnValue(
-        new Promise((resolve) => {
-          answer = resolve
-        })
-      )
-      show(start)
-      if (!start) await press(/^Sign in to another account/)
-      await press("Sign in")
-      await leaveIt()
-      expect(cancelAddSource).not.toHaveBeenCalled()
-      await act(async () => answer({ id: HOME.id }))
-      expect(cancelAddSource).toHaveBeenCalledExactlyOnceWith(HOME.id)
-      expect(screen.queryByTestId("sign-in")).toBeNull()
-    }
-  )
 
   it("isn't asked about when it is the third one", async () => {
     await toSignIn()
     serve(claude([WORK, ZHIPU, HOME]))
     await press("succeed")
+    expect(await screen.findByText("Signed in: Home")).toBeInTheDocument()
+    await press("Done")
     expect(await screen.findByText("closed")).toBeInTheDocument()
-    expect(toast.success).toHaveBeenCalledWith("Added “Home”")
     expect(updateSource).not.toHaveBeenCalled()
   })
 
@@ -360,13 +296,55 @@ describe("a login", () => {
     expect(onAdded).not.toHaveBeenCalled()
     await press("Don't add it again")
     expect(await screen.findByText("closed")).toBeInTheDocument()
-    expect(removeSource).toHaveBeenCalledWith(HOME.id)
+    expect(removeSource).toHaveBeenCalledWith(HOME.id, false, true)
     expect(onAdded).toHaveBeenCalledWith(WORK.id)
+  })
+
+  it.each([
+    ["before", false],
+    ["after", true],
+  ])(
+    "asks so of the terminal's, listed as one %s it looks",
+    async (_, early) => {
+      const own = source("claude_code", {
+        source_type: "own",
+        account_mode: undefined,
+        account: "me@example.com",
+      })
+      serve(claude([own]))
+      await toSignIn()
+      const again = { ...HOME, name: undefined, account: own.account }
+      serve(claude([{ ...again, in_terminal: true }], { own_as: HOME.id }))
+      if (early) await act(() => refreshSources("claude_code"))
+      await press("succeed")
+      expect(
+        await screen.findByText("“me@example.com” is the same account")
+      ).toBeInTheDocument()
+      // It may be another plan of the same address: only the user knows.
+      expect(removeSource).not.toHaveBeenCalled()
+      expect(screen.getByText("Add it anyway")).toBeInTheDocument()
+      await press("Don't add it again")
+      expect(await screen.findByText("closed")).toBeInTheDocument()
+      expect(removeSource).toHaveBeenCalledExactlyOnceWith(HOME.id, false, true)
+      expect(onAdded).toHaveBeenCalledWith("claude_code")
+    }
+  )
+
+  it("takes none back that was there before the terminal's had a login", async () => {
+    serve(claude([]))
+    vi.mocked(addLoginSource).mockResolvedValue(begun("claude_code"))
+    show("login")
+    await screen.findByTestId("sign-in")
+    serve(claude([{ ...WORK, in_terminal: true }], { own_as: WORK.id }))
+    await press("succeed")
+    expect(await screen.findByText("Signed in: Work")).toBeInTheDocument()
+    expect(screen.queryByText("Don't add it again")).not.toBeInTheDocument()
+    expect(removeSource).not.toHaveBeenCalled()
   })
 
   it("is all there is to it when it is the first one", async () => {
     serve(claude([]))
-    vi.mocked(addLoginSource).mockResolvedValue({ id: "claude_code" })
+    vi.mocked(addLoginSource).mockResolvedValue(begun("claude_code"))
     show("login")
     // Nothing to share with, and no folder to choose: it starts at once.
     expect(await screen.findByTestId("sign-in")).toHaveAttribute(
@@ -379,23 +357,103 @@ describe("a login", () => {
     const own = source("claude_code", {
       source_type: "own",
       account_mode: undefined,
+      account: "me@example.com",
     })
     serve(claude([own]))
     await press("succeed")
-    expect(await screen.findByText("closed")).toBeInTheDocument()
+    expect(
+      await screen.findByText("Signed in: me@example.com")
+    ).toBeInTheDocument()
     expect(updateSource).not.toHaveBeenCalled()
-    expect(toast.success).toHaveBeenCalledWith("Connected. You can start now.")
   })
 
   it("says why the first one couldn't be started, and tries again", async () => {
     serve(claude([]))
     vi.mocked(addLoginSource)
       .mockRejectedValueOnce(new Error("disk full"))
-      .mockResolvedValue({ id: "claude_code" })
+      .mockResolvedValue(begun("claude_code"))
     show("login")
     expect(await screen.findByText("disk full")).toBeInTheDocument()
     await press("Sign in")
     expect(await screen.findByTestId("sign-in")).toBeInTheDocument()
+  })
+})
+
+describe("where a login goes", () => {
+  const add = (more: Partial<KindSources["add"]>) => ({
+    add: { ...claude([]).add, ...more },
+  })
+  const own = { path: "/home/me/.claude", short: "~/.claude" }
+
+  it("is the agent's own folder while that is free", async () => {
+    serve(claude([WORK], add({ default_folder: own })))
+    show("login")
+    expect(
+      await screen.findByText("Sign in to: The agent’s own folder")
+    ).toHaveTextContent("~/.claude")
+    await press("Sign in")
+    await waitFor(() =>
+      expect(addLoginSource).toHaveBeenCalledWith({
+        kind: "claude_code",
+        accountMode: "same_folder",
+      })
+    )
+  })
+
+  it("is a new one where that is taken, and says by whom", async () => {
+    const taken = { type: "login" as const, account: "a@example.com" }
+    serve(claude([WORK], add({ default_folder: { ...own, taken } })))
+    show("login")
+    expect(await screen.findByText(/^Sign in to: A new folder/)).toBeVisible()
+    expect(screen.getByText(/signed in to a@example\.com/)).toBeVisible()
+    await press("Change")
+    expect(
+      screen.getByRole("radio", { name: /^The agent’s own folder/ })
+    ).toBeDisabled()
+    expect(screen.getByRole("radio", { name: /^A new folder/ })).toBeChecked()
+  })
+
+  it("is what the user names, or beside another login", async () => {
+    serve(claude([WORK]))
+    show("login")
+    await press("Change")
+    await userEvent.click(
+      screen.getByRole("radio", { name: /^Another folder/ })
+    )
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDisabled()
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "/srv/claude " },
+    })
+    vi.mocked(addLoginSource).mockRejectedValueOnce(new Error("in use"))
+    await press("Sign in")
+    expect(await screen.findByText("in use")).toBeInTheDocument()
+    expect(addLoginSource).toHaveBeenCalledWith({
+      ...MADE,
+      homeDir: "/srv/claude",
+    })
+    await userEvent.click(
+      screen.getByRole("radio", { name: /^With the history of “Work”/ })
+    )
+    await press("Sign in")
+    expect(addLoginSource).toHaveBeenLastCalledWith({
+      kind: "claude_code",
+      accountMode: "share_history",
+      shareWith: WORK.id,
+    })
+  })
+
+  it("says which sign-in in the browser it ends", async () => {
+    const line = {
+      id: "claude_code@new",
+      name: "Side",
+      phase: "waiting" as const,
+      flow: 3,
+    }
+    serve(claude([WORK], { signing_in: [{ ...line, in_browser_here: true }] }))
+    show("login")
+    expect(
+      await screen.findByText(/^This ends the sign-in of “Side”/)
+    ).toBeInTheDocument()
   })
 })
 

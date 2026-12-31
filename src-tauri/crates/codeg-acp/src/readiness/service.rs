@@ -126,7 +126,13 @@ struct Entry {
     auth: Option<AuthReport>,
     /// What it runs on instead of a login ([`SourceAuth::Known`]).
     credential: Option<String>,
+    /// What the agent itself last said ([`ReadinessService::report_auth`]):
+    /// the answer where a check can't tell.
+    said: Option<AuthState>,
     auth_failed: bool,
+    /// The login that was there when it was refused ([`AuthReport::login`]),
+    /// once a check after that has read it.
+    refused: Option<String>,
     shared_conflict: bool,
     /// The user chose the copy the last detection looked for.
     source_chosen: bool,
@@ -145,11 +151,20 @@ impl Entry {
             auth_by: 0,
             auth: None,
             credential: None,
+            said: None,
             auth_failed: false,
+            refused: None,
             shared_conflict: false,
             source_chosen: false,
             last: None,
         }
+    }
+}
+
+impl Entry {
+    /// Whether its sign-in is told by the agent's files alone.
+    fn told_by_files(&self) -> bool {
+        self.auth.as_ref().is_some_and(|report| report.login.is_some())
     }
 }
 
@@ -504,6 +519,7 @@ impl ReadinessService {
             for id in &targets {
                 if let Some(entry) = state.entries.get_mut(id) {
                     entry.auth_failed = false;
+                    entry.said = None;
                 }
             }
         }
@@ -527,10 +543,18 @@ impl ReadinessService {
             .ok_or_else(|| ReadinessError::UnknownInstance(instance.clone()))
     }
 
+    /// Look at `instance` again without forgetting what was refused.
+    pub(crate) async fn look_again(&self, instance: &AgentInstanceId) {
+        if self.lock().entries.contains_key(instance) {
+            self.evaluate(instance, true).await;
+        }
+    }
+
     /// Probe the checked instances of `kind` again under its new settings.
     /// What they show stands until the answer is there; an auth failure
     /// reported under the old settings is forgotten, a refused key's once
-    /// there is another one.
+    /// there is another one, and that of a login its files tell of once those
+    /// changed.
     pub(crate) async fn settings_changed(&self, kind: AgentType) {
         let checked: Vec<AgentInstanceId> = {
             let mut state = self.lock();
@@ -538,7 +562,8 @@ impl ReadinessService {
             of_kind
                 .filter(|(_, entry)| entry.detected.is_some())
                 .map(|(id, entry)| {
-                    if entry.credential.is_none() {
+                    entry.said = None;
+                    if entry.credential.is_none() && !entry.told_by_files() {
                         entry.auth_failed = false;
                     }
                     id.clone()
@@ -600,19 +625,36 @@ impl ReadinessService {
 
     /// A launch failed to authenticate: the instance reads signed out (and
     /// needs a sign-in) until a probe finds it signed in, its key is saved
-    /// again or another one, it answers, or the user refreshes it. For the
-    /// shell and the drivers.
+    /// again or another one, it answers, or the user refreshes it. Files that
+    /// hold a login don't say it is good, so where they are the probe another
+    /// login has to be in them. For the shell and the drivers.
     pub fn report_auth_failure(&self, instance: &AgentInstanceId) {
-        self.lock()
-            .entries
-            .entry(instance.clone())
-            .or_insert_with(|| Entry::new(true))
-            .auth_failed = true;
+        let by_files = {
+            let mut state = self.lock();
+            let entry = state
+                .entries
+                .entry(instance.clone())
+                .or_insert_with(|| Entry::new(true));
+            entry.auth_failed = true;
+            entry.refused = None;
+            entry.told_by_files()
+        };
         self.publish(std::slice::from_ref(instance));
+        if !by_files {
+            return;
+        }
+        // The CLI may have written to them since the last look: which login it
+        // was is read now, before the user signs in again.
+        let service = self.me.upgrade();
+        if let Some((service, runtime)) = service.zip(tokio::runtime::Handle::try_current().ok()) {
+            let instance = instance.clone();
+            runtime.spawn(async move { service.evaluate(&instance, true).await });
+        }
     }
 
     /// An agent that tells its own sign-in told it (ACP `auth/status`): the
-    /// answer of the instance's sign-in probe until the next one. Signed in
+    /// answer of the instance's sign-in probe until the next one, and beyond
+    /// where that can't tell. Signed in
     /// also ends an auth failure reported before. An instance that isn't
     /// listed has no readiness to change, and one that runs on a key has no
     /// login the agent could speak of.
@@ -630,8 +672,10 @@ impl ReadinessService {
             if auth == AuthState::SignedIn {
                 entry.auth_failed = false;
             }
+            entry.said = Some(auth);
             entry.auth = Some(AuthReport {
                 state: auth,
+                login: entry.auth.take().and_then(|report| report.login),
                 ..AuthReport::default()
             });
             entry.auth_by = now;
@@ -1712,14 +1756,28 @@ impl ReadinessService {
                     entry.shared_conflict = shared_conflict;
                     entry.source_chosen = source_chosen;
                 }
-                if let Some((report, credential)) = told.filter(|_| number > entry.auth_by) {
+                if let Some((mut report, credential)) =
+                    told.filter(|_| number > entry.auth_by)
+                {
                     entry.auth_by = number;
                     // A login the probe finds is a new answer; a key that is
-                    // still there is the one that was refused.
+                    // still there is the one that was refused, and so is the
+                    // login its files still hold.
                     let changed = entry.auth.is_some() && entry.credential != credential;
-                    let signed_in = credential.is_none() && report.state == AuthState::SignedIn;
-                    if changed || signed_in {
+                    let works = credential.is_none()
+                        && match &report.login {
+                            None => report.state == AuthState::SignedIn,
+                            Some(login) if entry.auth_failed => {
+                                let refused = entry.refused.get_or_insert_with(|| login.clone());
+                                refused != login
+                            }
+                            Some(_) => false,
+                        };
+                    if changed || works {
                         entry.auth_failed = false;
+                    }
+                    if report.state == AuthState::Unknown && credential.is_none() {
+                        report.state = entry.said.unwrap_or(AuthState::Unknown);
                     }
                     entry.auth = Some(report);
                     entry.credential = credential;

@@ -89,6 +89,8 @@ export interface SwitchSourceInput {
   when: SwitchWhen
   /** Stop the background work still running instead of refusing for it. */
   stopBackgroundWork?: boolean
+  /** Copy the whole conversation there (`SwitchOption.can_keep_all`). */
+  keepAll?: boolean
   /** What another agent starts with. */
   start?: SwitchStart
 }
@@ -100,6 +102,7 @@ export async function switchSource({
   model,
   when,
   stopBackgroundWork,
+  keepAll,
   start,
 }: SwitchSourceInput): Promise<ConversationSource> {
   return answered(
@@ -111,6 +114,7 @@ export async function switchSource({
         model: model ?? null,
         when,
         stopBackgroundWork: stopBackgroundWork ?? false,
+        keepAll: keepAll ?? false,
         start: start ?? null,
       },
       { timeoutMs: SWITCH_ANSWER_MS }

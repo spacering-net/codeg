@@ -14,10 +14,13 @@ import { billingOf } from "@/components/settings/agents/sources/source-view"
 import {
   parseAgentInstanceId,
   type AgentInstanceId,
+  type ConversationStop,
   type SourceSummary,
   type StopAction,
   type StopAnswered,
 } from "@/lib/agent-contract"
+import { subscribeAgentSignIn } from "@/lib/api/agent-auth"
+import { listAgentReadiness } from "@/lib/api/agent-readiness"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { findSource } from "@/lib/source-label"
@@ -42,6 +45,39 @@ import {
   type StopFix,
 } from "./stop-card"
 import { switchOptionOf } from "./switch-option"
+
+/**
+ * Whether what `stop` stopped on for want of a sign-in was signed in to since:
+ * in a window that was closed meanwhile, in settings, on another device.
+ */
+function useSignedInSince(stop: ConversationStop | null): boolean {
+  const [since, setSince] = useState<string | null>(null)
+  const of = stop?.reason === "signed_out" ? stop.attempt_id : null
+  const instance = stop?.instance
+  useEffect(() => {
+    if (of === null) return
+    let live = true
+    const isIn = () => {
+      if (live) setSince(of)
+    }
+    // It reads signed out from the refusal on, until there is another login.
+    listAgentReadiness().then(
+      (list) => {
+        const one = list.find((snapshot) => snapshot.instance === instance)
+        if (one?.launch.type === "ready") isIn()
+      },
+      () => {}
+    )
+    const off = subscribeAgentSignIn((flow) => {
+      if (flow.instance === instance && flow.phase === "succeeded") isIn()
+    })
+    return () => {
+      live = false
+      off()
+    }
+  }, [of, instance])
+  return of !== null && since === of
+}
 
 /**
  * Over the composer of a conversation that is stopped (`StopCard`), and
@@ -76,6 +112,7 @@ export function ConversationStopCard({
   useEffect(() => {
     if (attemptId !== undefined) readOptions()
   }, [attemptId, readOptions])
+  const signedIn = useSignedInSince(stop)
   const [answering, setAnswering] = useState<StopAction | null>(null)
   /** Of the attempt it was said about: the next stop is another matter. */
   const [failed, setFailed] = useState<{ of: string; why: string } | null>(null)
@@ -83,7 +120,7 @@ export function ConversationStopCard({
    *  its place. */
   const [asking, setAsking] = useState<{
     of: string
-    to: AgentInstanceId
+    action: Extract<StopAction, { type: "switch" }>
     choice: StopChoice
   } | null>(null)
 
@@ -162,16 +199,15 @@ export function ConversationStopCard({
     choice: StopChoice
   ) => {
     const option = await switchOptionOf(conversationId, to)
-    if (needsModel(option)) {
-      setAsking({ of, to, choice })
-      return
-    }
     const { model } = option
-    await answer(
-      of,
-      { type: "switch", to, ...(model ? { model } : {}) },
-      choice
-    )
+    const action = {
+      type: "switch" as const,
+      to,
+      ...(model ? { model } : {}),
+      ...(choice.keepAll ? { keep_all: true } : {}),
+    }
+    if (needsModel(option)) setAsking({ of, action, choice })
+    else await answer(of, action, choice)
   }
 
   const ready = (options?.agents ?? []).flatMap((option): ReadyAgent[] => {
@@ -275,6 +311,7 @@ export function ConversationStopCard({
           // There is no waiting for one that is gone, or trying it again.
           reason={gone ?? stop.reason}
           source={findSource(kinds, stop.instance)}
+          signedIn={signedIn}
           answering={answering}
           front={front?.of === stop.attempt_id ? front.to : null}
           fixing={fixes.busy}
@@ -295,11 +332,11 @@ export function ConversationStopCard({
       {fixes.dialogs}
       {asking ? (
         <SourceModelDialog
-          source={asking.to}
+          source={asking.action.to}
           onPicked={(model) => {
-            const { of, to, choice } = asking
+            const { of, action, choice } = asking
             setAsking(null)
-            void answer(of, { type: "switch", to, model }, choice)
+            void answer(of, { ...action, model }, choice)
           }}
           onClose={() => setAsking(null)}
         />

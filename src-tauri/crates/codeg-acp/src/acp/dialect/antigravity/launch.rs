@@ -548,9 +548,3 @@ pub fn antigravity_launch_env(runtime_env: &BTreeMap<String, String>) -> Vec<(St
     apply_antigravity_env_policy(&mut merged, runtime_env);
     merged
 }
-
-/// The auth method ids Antigravity advertises, for callers that must validate a
-/// method id before acting on it.
-pub fn is_antigravity_auth_method(method_id: &str) -> bool {
-    ANTIGRAVITY_AUTH_METHODS.contains(&method_id)
-}

@@ -476,11 +476,13 @@ impl Acting {
                     to,
                     model,
                     stop_background_work,
+                    keep_all,
                     start,
                 } => {
                     stop_tasks = *stop_background_work;
                     NextSource {
                         start: start.clone(),
+                        keep_all: *keep_all,
                         ..NextSource::new(to.clone(), model.clone())
                     }
                 }
@@ -716,6 +718,7 @@ impl Acting {
                 owner: None,
                 start: next.start.clone(),
                 goes_by: None,
+                keep_all: next.keep_all,
             };
             let switched = self.switch(request).await?;
             if by == By::Next {
@@ -1046,6 +1049,7 @@ fn switch_to(next: NextSource, stop_background_work: bool) -> StopAction {
         to: next.instance,
         model: next.model,
         stop_background_work,
+        keep_all: next.keep_all,
         start: next.start,
     }
 }

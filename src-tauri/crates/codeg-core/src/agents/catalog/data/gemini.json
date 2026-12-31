@@ -9,7 +9,7 @@
   "home_vars": [["GEMINI_CLI_HOME"]],
   "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
-  "login": { "args": [] },
+  "login": { "args": [], "whole_app": true },
   "static_caps": {
     "fork": "tip",
     "rewind": "none",
@@ -45,5 +45,7 @@
   "secret_files": [
     ".gemini/oauth_creds.json",
     ".gemini/gemini-credentials.json"
-  ]
+  ],
+  "sign_out_files": [".gemini/oauth_creds.json", ".gemini/gemini-credentials.json"],
+  "folder_in_home": ".gemini"
 }

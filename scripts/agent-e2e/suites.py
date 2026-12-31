@@ -308,8 +308,10 @@ def begins_to_sign_in(r):
     """The sign-in of a login in a folder Codeg makes gets as far as it can
     here: Codex to asking OpenAI, which it can't reach, and Pi to asking which
     provider, in the terminal."""
-    id = r.must("source_add_login", {"input": {"kind": r.agent, "accountMode": "separate_folder"}})["id"]
-    r.must("agent_auth_start", {"instance": id})
+    added = r.must("source_add_login", {"input": {"kind": r.agent, "accountMode": "separate_folder"}})
+    id = added["id"]
+    listed = lambda: [x["id"] for x in r.must("sources_list", {"kind": r.agent})[0].get("signing_in", [])]
+    r.check(id in listed(), "a sign-in has a line in the list", listed())
 
     def flow(*phases):
         now = r.must("agent_auth_flow", {"instance": id}) or {}
@@ -323,9 +325,12 @@ def begins_to_sign_in(r):
         begun = until(lambda: flow("waiting", "failed"), 90) or {}
         started = begun and "could not start" not in (begun.get("error") or "")
         r.check(started, "a sign-in starts the agent in the login's own folder", begun)
-    r.must("source_add_cancel", {"id": id})
+    r.must("agent_auth_cancel", {"instance": id, "flow": added["flow"]["id"]})
     folder = r.root / "data/agent-homes" / id
-    r.check(not folder.exists(), "  and given up it leaves no folder", folder)
+    r.check(until(lambda: not folder.exists() and id not in listed(), 20), "  and given up it leaves nothing", listed())
+    # Nor does what ran there write it again.
+    time.sleep(3)
+    r.check(not folder.exists(), "  for good", [str(x) for x in folder.rglob("*")][:9])
 
 
 def another_key(r, conv, c):

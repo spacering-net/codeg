@@ -13,7 +13,7 @@
   "home_vars": [["CODEBUDDY_CONFIG_DIR"]],
   "account_modes": [],
   "sign_in": ["terminal"],
-  "login": { "args": [] },
+  "login": { "args": [], "whole_app": true },
   "own_key": {
     "env": "CODEBUDDY_API_KEY",
     "extra": ["CODEBUDDY_INTERNET_ENVIRONMENT", "CODEBUDDY_BASE_URL"]

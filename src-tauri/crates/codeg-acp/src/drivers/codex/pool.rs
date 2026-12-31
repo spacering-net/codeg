@@ -600,6 +600,8 @@ struct PoolState {
     /// Processes that were to be replaced and weren't seen to go. No new one
     /// starts for their key before they are.
     lingering: HashMap<PoolKey, Gone>,
+    /// Processes that were told to end, and their home, until they are gone.
+    ending: Vec<(PathBuf, Gone)>,
 }
 
 struct Slot {
@@ -685,7 +687,7 @@ impl CodexPool {
             }
         };
         if let Some(stale) = stale {
-            stale.transport.close();
+            inner.close(&stale.key.codex_home, &stale.transport);
         }
         let server = inner.start(&plan, epoch, mtime, login).await?;
         Ok(inner.insert(server, plan.connection_env, true))
@@ -714,9 +716,51 @@ impl CodexPool {
             );
         }
         if let Some(server) = idle {
-            server.transport.close();
+            self.inner.close(&key.codex_home, &server.transport);
         }
         drained
+    }
+
+    /// End every process that runs in `home`, whoever holds it, and wait until
+    /// they are gone. The one that is just starting there, too.
+    pub async fn end_in(&self, home: &Path) {
+        let keys: Vec<PoolKey> = {
+            let locks = self.inner.start_locks.lock();
+            let locks = locks.unwrap_or_else(PoisonError::into_inner);
+            let there = locks.keys().filter(|key| key.codex_home() == Some(home));
+            there.cloned().collect()
+        };
+        // Held until all are gone: none starts there meanwhile.
+        let mut starting = Vec::new();
+        for key in keys {
+            starting.push(self.inner.start_lock(&key).lock_owned().await);
+            let servers: Vec<Arc<Server>> = {
+                let mut state = self.inner.lock();
+                let on_it = state.slots.values().filter(|slot| slot.server.key == key);
+                let servers: Vec<_> = on_it.map(|slot| slot.server.clone()).collect();
+                for server in &servers {
+                    take_out(&mut state, server);
+                }
+                servers
+            };
+            for server in servers {
+                self.inner.close(&key.codex_home, &server.transport);
+            }
+        }
+        // Those that were told so before, too.
+        let ends: Vec<Gone> = {
+            let state = self.inner.lock();
+            let there = state.ending.iter().filter(|(at, _)| at == home);
+            there.map(|(_, gone)| gone.clone()).collect()
+        };
+        let gone = tokio::time::timeout(END_WAIT, futures::future::join_all(ends)).await;
+        if !gone.is_ok_and(|gone| gone.into_iter().all(|gone| gone)) {
+            tracing::warn!(
+                target: "codeg_lib::drivers::codex::pool",
+                "[codex] an app-server in {} isn't seen to end",
+                home.display()
+            );
+        }
     }
 
     /// Close the live processes no lease holds.
@@ -734,7 +778,7 @@ impl CodexPool {
                 .collect()
         };
         for server in idle {
-            server.transport.close();
+            self.inner.close(&server.key.codex_home, &server.transport);
         }
     }
 
@@ -842,11 +886,11 @@ impl PoolInner {
         let handshake = match handshake {
             Ok(Ok(handshake)) => handshake,
             Ok(Err(error)) => {
-                transport.close();
+                self.close(&plan.key.codex_home, &transport);
                 return Err(PoolError::Handshake(error));
             }
             Err(_) => {
-                transport.close();
+                self.close(&plan.key.codex_home, &transport);
                 return Err(PoolError::HandshakeTimeout(timeout));
             }
         };
@@ -918,6 +962,7 @@ impl PoolInner {
     /// End `server`, which nobody gets a lease on any more, and wait until it
     /// is gone. `_starting` is its key's start lock, held as long.
     async fn end(&self, server: &Server, _starting: OwnedMutexGuard<()>) -> Result<(), PoolError> {
+        self.close(&server.key.codex_home, &server.transport);
         let gone = server.transport.end();
         if let Ok(true) = tokio::time::timeout(END_WAIT, gone.clone()).await {
             return Ok(());
@@ -958,7 +1003,7 @@ impl PoolInner {
             replaced
         };
         if let Some(replaced) = replaced {
-            replaced.transport.close();
+            self.close(&replaced.key.codex_home, &replaced.transport);
         }
         self.watch(&server);
         ServerLease {
@@ -966,6 +1011,16 @@ impl PoolInner {
             server,
             connection_env,
             reserved: None,
+        }
+    }
+
+    /// Tell a process in `home` to end, and keep in mind that it does.
+    fn close(&self, home: &Option<PathBuf>, transport: &CodexTransport) {
+        let gone = transport.end();
+        let mut state = self.lock();
+        state.ending.retain(|(_, gone)| gone.clone().now_or_never().is_none());
+        if let Some(home) = home {
+            state.ending.push((home.clone(), gone));
         }
     }
 
@@ -984,7 +1039,7 @@ impl PoolInner {
             }
         };
         if let Some(server) = closing {
-            server.transport.close();
+            self.close(&server.key.codex_home, &server.transport);
         }
     }
 }
@@ -1614,6 +1669,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_folder_that_goes_is_left_by_every_process() {
+        let (pool, spawner) = pool(PoolMode::Shared);
+        let idle = lease(&pool).await;
+        let (key, transport) = (idle.key().clone(), idle.transport().clone());
+        drop(idle);
+        // Without a lease it stays, for the next one.
+        assert!(!transport.is_closed());
+        pool.end_in(Path::new("/nowhere/else")).await;
+        assert!(!transport.is_closed());
+
+        pool.end_in(key.codex_home().expect("a home")).await;
+        assert!(transport.is_closed());
+        assert_eq!(pool.live_generation(&key), None);
+
+        // Held or not.
+        let held = lease(&pool).await;
+        assert_eq!(spawner.spawned().len(), 2);
+        pool.end_in(key.codex_home().expect("a home")).await;
+        assert!(held.transport().is_closed());
+    }
+
+    #[tokio::test]
     async fn a_lease_taken_at_the_deadline_is_not_killed() {
         let (pool, _spawner) = pool(PoolMode::Shared);
         let mut stopping = lease(&pool).await;
@@ -1672,6 +1749,24 @@ mod tests {
         spawner.let_go.notify_one();
         let next = next.await.expect("a new server");
         assert_ne!(next.generation().id, old.generation().id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_folder_that_goes_waits_for_one_that_was_told_to_end_before() {
+        let spawner = Arc::new(Stubborn::default());
+        let pool = CodexPool::with_spawner(PoolConfig::default(), spawner.clone());
+        let idle = lease(&pool).await;
+        let home = idle.key().codex_home().expect("a home").to_owned();
+        drop(idle);
+        pool.close_idle();
+        let left = {
+            let pool = pool.clone();
+            tokio::spawn(async move { pool.end_in(&home).await })
+        };
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!left.is_finished());
+        spawner.let_go.notify_one();
+        left.await.expect("left");
     }
 
     #[tokio::test(start_paused = true)]

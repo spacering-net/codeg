@@ -23,7 +23,10 @@ const PHASE_ORDER: Record<SignInPhase, number> = {
 export type FlowSource = "event" | "response"
 
 /**
- * Whether `next` replaces `current`, the backend's last word on this attempt.
+ * Whether `next` replaces `current`, the backend's last word.
+ *
+ * A later sign-in of the same source replaces an earlier one, whoever started
+ * it: its id is higher. Of one sign-in:
  *
  * A finished flow stays finished: only the user starts another one. A pushed
  * event is always the newest word. A request's answer can be overtaken by
@@ -37,6 +40,8 @@ export function acceptFlow(
   source: FlowSource
 ): boolean {
   if (!current) return true
+  const later = (next.id ?? 0) - (current.id ?? 0)
+  if (later !== 0) return later > 0
   if (isFinished(current.phase)) return false
   return (
     source === "event" || PHASE_ORDER[next.phase] >= PHASE_ORDER[current.phase]
@@ -59,22 +64,24 @@ export const OTHER_METHODS: Record<OtherMethod, SignInInteraction> = {
 }
 
 /**
- * The other method a sign-in of `kind` showing `interaction` offers. Codex
- * has a code to enter for a browser that can't reach this computer, and no
- * terminal: `codex login` signs the account out before it asks anything.
+ * The other methods a sign-in of `kind` showing `interaction` offers: a code
+ * for a browser that can't reach the computer Codeg runs on, and the agent's
+ * own command. Codex has no terminal: `codex login` signs the account out
+ * before it asks anything.
  */
-export function otherMethod(
+export function otherMethods(
   kind: string,
   interaction: SignInInteraction | undefined
-): OtherMethod | null {
+): OtherMethod[] {
+  const inTerminal: OtherMethod[] = kind === CODEX_KIND ? [] : ["terminal"]
   switch (interaction?.type) {
     case "browser":
-      return kind === CODEX_KIND ? "code" : "terminal"
+      return ["code", ...inTerminal]
     case "device_code":
     case "paste_code":
-      return kind === CODEX_KIND ? null : "terminal"
+      return inTerminal
     default:
-      return null
+      return []
   }
 }
 

@@ -94,7 +94,7 @@ fn picked_by(row: &MoveRow) -> Option<PickReason> {
 /// How much of the conversation goes along with `method`.
 pub(crate) fn carried_by(method: MoveMethod) -> Carried {
     match method {
-        MoveMethod::ResumeInGroup => Carried::Native,
+        MoveMethod::ResumeInGroup | MoveMethod::ResumeCopied => Carried::Native,
         MoveMethod::FreshWithHandoff => Carried::Recent,
         MoveMethod::ResumeWithHandoff => Carried::SinceThen,
     }
@@ -326,6 +326,76 @@ pub(super) async fn session_shared(
     };
     Ok(named.iter().any(|row| {
         is(&row.from_external_id, &row.from_instance) || is(&row.to_external_id, &row.to_instance)
+    }))
+}
+
+/// The sources of the other conversations that go on from the native session
+/// `external_id` of an agent of `kind`, or may go back to it, deleted ones included:
+/// the one it is written on, and those they left it on for another. What one of them
+/// had before it was copied away it doesn't read any more. `None`: one of them isn't
+/// known.
+pub(super) async fn others_on(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    external_id: &str,
+    kind: AgentType,
+) -> Result<Option<Vec<AgentInstanceId>>, DbError> {
+    let on_it = conversation::Entity::find()
+        .filter(conversation::Column::Id.ne(conversation_id))
+        .filter(conversation::Column::ExternalId.eq(external_id))
+        .filter(conversation::Column::AgentType.eq(kind.as_wire().into_owned()))
+        .all(conn)
+        .await?;
+    let left = conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::ConversationId.ne(conversation_id))
+        .filter(conversation_instance_move::Column::Status.ne(MoveStatus::RolledBack))
+        .filter(
+            Condition::any()
+                .add(conversation_instance_move::Column::FromExternalId.eq(external_id))
+                .add(conversation_instance_move::Column::ToExternalId.eq(external_id)),
+        )
+        .all(conn)
+        .await?;
+    let on_rows = on_it.iter().map(|row| match row.agent_instance.as_deref() {
+        Some(instance) => instance.parse().ok(),
+        None => Some(AgentInstanceId::default_for(kind)),
+    });
+    let on_moves = left.iter().filter(|row| fresh_method_of(row).is_some()).flat_map(|row| {
+        let from = (&row.from_external_id, &row.from_instance);
+        let to = (&row.to_external_id, &row.to_instance);
+        [from, to]
+            .into_iter()
+            .filter(move |(session, _)| session.as_deref() == Some(external_id))
+            .map(|(_, instance)| instance.parse::<AgentInstanceId>().ok())
+    });
+    let mut found: Vec<AgentInstanceId> = Vec::new();
+    for instance in on_rows.chain(on_moves) {
+        let Some(instance) = instance else {
+            return Ok(None);
+        };
+        if instance.kind() == kind && !found.contains(&instance) {
+            found.push(instance);
+        }
+    }
+    Ok(Some(found))
+}
+
+/// Whether the conversation's native session `external_id` was copied between the
+/// two sources before, either way.
+pub(super) async fn was_copied_between(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    external_id: &str,
+    one: &AgentInstanceId,
+    other: &AgentInstanceId,
+) -> Result<bool, DbError> {
+    let (one, other) = (one.to_string(), other.to_string());
+    let rows = committed(conn, conversation_id).await?;
+    Ok(rows.iter().any(|row| {
+        let between = (&row.from_instance, &row.to_instance);
+        method_of(row) == Some(MoveMethod::ResumeCopied)
+            && row.to_external_id.as_deref() == Some(external_id)
+            && (between == (&one, &other) || between == (&other, &one))
     }))
 }
 

@@ -26,7 +26,7 @@ use crate::agents::resolver::{
 use crate::db::service::agent_instance_service;
 use crate::driver::AuthProbe;
 use crate::models::model_provider::host_of;
-use crate::sources::own::{self, CopilotAuthProbe};
+use crate::sources::own::{self, FilesAuthProbe};
 use crate::usage_limits::model::NotApplicable;
 use crate::usage_limits::ownership::BindingView;
 use crate::usage_limits::service::{account_of, Discovered, LaunchAccount};
@@ -823,7 +823,7 @@ pub(super) async fn resolve_for_spawn_with(
 /// it is signed in to.
 async fn check_own_login(launch: &ResolvedLaunch) -> Result<(), AcpError> {
     if launch.instance.kind() != AgentType::Copilot
-        || CopilotAuthProbe.probe(launch).await.state != AuthState::SignedOut
+        || FilesAuthProbe.probe(launch).await.state != AuthState::SignedOut
     {
         return Ok(());
     }

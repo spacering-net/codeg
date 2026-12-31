@@ -873,6 +873,7 @@ async fn an_answer_can_take_it_to_another_agent() {
         to: to.instance.clone(),
         model: to.model.clone(),
         stop_background_work: false,
+        keep_all: false,
         start: to.start.clone(),
     };
     assert!(stage.answer_all(&stop, action, true, Vec::new()).await[0].done);
@@ -904,6 +905,7 @@ async fn an_answer_goes_by_what_was_picked_when_it_was_given() {
         to: to.instance.clone(),
         model: None,
         stop_background_work: false,
+        keep_all: false,
         start: SwitchStart::default(),
     };
     for before in [None, Some(NextSource::new(to.instance.clone(), Some("gpt".to_owned())))] {
@@ -933,6 +935,7 @@ async fn an_agent_that_cannot_take_it_leaves_the_card_with_the_reason() {
         to: elsewhere(&stage).await,
         model: None,
         stop_background_work: false,
+        keep_all: false,
         start: SwitchStart::default(),
     };
     let live = stage.open(ONE).await;
@@ -958,7 +961,7 @@ async fn an_agent_that_cannot_take_it_leaves_the_card_with_the_reason() {
 /// The user picks `slug` in the conversation's menu.
 async fn picks(stage: &Stage, live: &FakeLive, slug: &str) -> MenuPick {
     let to = id(slug);
-    let picked = stage.stops.picked(live.conversation_id, &to, None, false);
+    let picked = stage.stops.picked(live.conversation_id, &to, None, false, false);
     picked.await.expect("picked")
 }
 
@@ -1292,6 +1295,7 @@ async fn the_user_can_say_now_or_think_again() {
         to: id(THREE),
         model: None,
         stop_background_work: true,
+        keep_all: false,
         start: SwitchStart::default(),
     };
     assert!(stage.answer(&stop, now).await.done);

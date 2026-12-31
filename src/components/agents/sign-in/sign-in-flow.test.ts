@@ -5,7 +5,7 @@ import type { SignInFlow, SignInInteraction } from "@/lib/agent-contract"
 import {
   acceptFlow,
   isFinished,
-  otherMethod,
+  otherMethods,
   signInTerminalId,
   type TerminalInteraction,
 } from "./sign-in-flow"
@@ -78,22 +78,32 @@ describe("acceptFlow", () => {
       expect(acceptFlow(flow(done), flow("verifying"), "response")).toBe(false)
     }
   })
+
+  it("goes by the later sign-in, whatever became of the earlier one", () => {
+    const of = (id: number, phase: SignInFlow["phase"]) => ({
+      ...flow(phase),
+      id,
+    })
+    const [first, second] = [of(1, "succeeded"), of(2, "starting")]
+    expect(acceptFlow(first, second, "event")).toBe(true)
+    expect(acceptFlow(second, of(1, "cancelled"), "event")).toBe(false)
+  })
 })
 
-describe("otherMethod", () => {
-  it("is the terminal for every method but the terminal itself", () => {
-    expect(otherMethod("claude_code", BROWSER)).toBe("terminal")
-    expect(otherMethod("claude_code", PASTE)).toBe("terminal")
-    expect(otherMethod("open_code", DEVICE)).toBe("terminal")
-    expect(otherMethod("pi", TERMINAL)).toBeNull()
-    expect(otherMethod("pi", { type: "unknown" })).toBeNull()
-    expect(otherMethod("pi", undefined)).toBeNull()
+describe("otherMethods", () => {
+  it("offers a code and the terminal for whom the shown way fails", () => {
+    expect(otherMethods("claude_code", BROWSER)).toEqual(["code", "terminal"])
+    expect(otherMethods("claude_code", PASTE)).toEqual(["terminal"])
+    expect(otherMethods("open_code", DEVICE)).toEqual(["terminal"])
+    expect(otherMethods("pi", TERMINAL)).toEqual([])
+    expect(otherMethods("pi", { type: "unknown" })).toEqual([])
+    expect(otherMethods("pi", undefined)).toEqual([])
   })
 
-  it("is a code beside Codex's browser, and never a terminal", () => {
-    expect(otherMethod("codex", BROWSER)).toBe("code")
-    for (const shown of [DEVICE, PASTE, TERMINAL, undefined]) {
-      expect(otherMethod("codex", shown)).toBeNull()
+  it("never offers Codex a terminal", () => {
+    expect(otherMethods("codex", BROWSER)).toEqual(["code"])
+    for (const shown of [DEVICE, PASTE]) {
+      expect(otherMethods("codex", shown)).toEqual([])
     }
   })
 })

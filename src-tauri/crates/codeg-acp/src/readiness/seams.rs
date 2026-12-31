@@ -319,8 +319,9 @@ pub trait AgentSettler: Send + Sync {
     async fn settle(&self, facts: &[AgentFact]) -> Result<Option<AgentPlan>, DbError>;
 }
 
-/// The sign-in probes by kind (`AuthProbe`, the D lane registers theirs). A
-/// kind without one reads `unknown`.
+/// The sign-in probes by kind (`AuthProbe`): the drivers register theirs, and
+/// every other built-in kind gets the one that reads its files
+/// (`sources::own::FilesAuthProbe`). A kind without one reads `unknown`.
 #[derive(Default)]
 pub struct AuthProbes {
     probes: RwLock<HashMap<AgentType, Arc<dyn AuthProbe>>>,

@@ -50,6 +50,12 @@ describe("the buttons of a stop", () => {
     expect(of(reason, source)).toEqual(expected)
   })
 
+  it("goes on once it was signed in to", () => {
+    const stop = { offers: [HOME] }
+    const buttons = stopButtons(stop, "signed_out", WORK, NOW, true)
+    expect(buttons.map(({ type }) => type)).toEqual(["go_on", "switch"])
+  })
+
   it("wait for the reset, or try again when that isn't known or passed", () => {
     const offers = [HOME]
     expect(of("usage_limit", WORK, { until: LATER, offers })).toEqual([

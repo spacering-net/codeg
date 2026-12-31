@@ -39,12 +39,12 @@ Codeg takes. What needs an account of Z.ai's or BigModel's isn't checked here:
 signing in, their plans and limits.
 
 An agent's suites run one after the other, side by side with those of other
-agents. The last six below don't wait for their agent's: each runs as soon as
+agents. The last nine below don't wait for their agent's: each runs as soon as
 there is room.
 
 On Windows it runs a part, for Claude Code, Codex, Pi and OpenCode: `basics`,
-and of `trouble` quitting, `kill -9` and, with Codex and OpenCode, a command
-left running. It needs Git for Windows, and a machine that can be thrown away:
+`keep`, and of `trouble` quitting, `kill -9` and, with Codex and OpenCode, a
+command left running. It needs Git for Windows, and a machine that can be thrown away:
 Codeg and some of the CLIs find the account's own home there, whatever the
 environment says.
 What differs between the systems, the longer time limits too, is in
@@ -60,10 +60,12 @@ What differs between the systems, the longer time limits too, is in
 | `provider` | Kimi Code, Cline, Grok and GitHub Copilot alone: a conversation on settings of the user's own goes to a model provider of Codeg's, takes its new key, goes on to a second provider, is reopened there and goes back; each request with the key, the address and the model of its source, and the user's settings as they were. Copilot's starts on the provider and stays with Codeg's. With Grok also a message during a turn, an edited one and a fork after an earlier reply |
 | `switch` | another agent in the middle of a conversation, with several agents in one home. From Claude Code: to Codex, back and there again, with all of it found by the search, to OpenCode; picked during a turn, taken back, kept over a restart; a command left running; `kill -9` before and after the new agent has the message, and while nobody knows whether it has (Kimi Code), with both answers; a client that knew the old connection, one that went away; a usage limit beside a pick, and one answered with another agent; a fork, then both back; full access and asking first. From Codex: to Claude Code, back and there again, to Pi; an agent that doesn't start. From ZCode: to Claude Code, back and there again; a command left running; a fork, then both back; full access and asking first |
 | `commands` | Claude Code alone, what Codeg answers in its place: `/status`; `/plugin` with a marketplace in a folder, on a login in a folder of its own, and stopped while it fetches; a plugin installed from the page beside an idle and a busy conversation |
+| `keep` | keeping the whole conversation on a source with a folder of its own. Claude Code and Pi: there, back and there again, in one session with every message once, for the model, the page, the history, the search and the usage, and the first copy as it was; with nobody having it open; picked for the next message; a copy that something was added to meanwhile, which stays; with Claude Code also a file put back after it. Codex, whose logins only talk to OpenAI, without Codeg: its rollouts in another home are all of a thread, a fork's with the one it was forked from, and one brought up to date in the home that knows it |
 | `restart` | Claude Code, Codex, OpenCode and ZCode: a turn that was cut off and a command that was lost, by quitting and by `kill -9`, are offered, and nothing goes on by itself |
 | `restart-on` | the same agents with "go on after a restart" turned on: a turn that quitting or `kill -9` cut off, an open approval, a lost sub-agent go on once and by themselves, two on one source one after the other; one whose source is used up shows its card |
 | `delivery` | Claude Code, Codex, Pi, OpenCode and ZCode: a message whose answer got lost is asked about and sent again, and goes out once: one that never arrived, one sent twice at once and again later, one whose sender hung up, one on a connection from before a restart, one Codeg quit in the answer to, one it was killed with (`kill -9`), with the agent frozen and not |
 | `scheduled` | Claude Code alone: a job it scheduled runs with nobody looking at the conversation, while an agent with none to come is ended |
+| `sign-in` | with stand-ins for GitHub Copilot and Antigravity, as nobody can sign in here: a page and a code that a terminal shows, joined by a second page, and done by the login that comes while the command runs on; a link that takes one code, a wrong one and a page from before; signing out; given up, and cut off by a restart |
 | `questions` | Claude Code, Codex and OpenCode: a question asked with Codeg's own tool is a card of the conversation, whose answer reaches the agent, and a stop takes it away |
 
 Every run also fails when the server's log names a kind of frame or request

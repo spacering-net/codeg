@@ -43,5 +43,7 @@
     ["acceptEdits", "edits"],
     ["auto", "auto"],
     ["yolo", "full"]
-  ]
+  ],
+  "secret_files": [".auth/user"],
+  "sign_out_files": [".auth/user"]
 }

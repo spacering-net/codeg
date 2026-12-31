@@ -466,7 +466,7 @@ describe("a conversation on one that is gone", () => {
     await show(GONE)
     expect(buttons()).not.toContain("Continue with Work")
     await press("Continue with Home")
-    expect(h.pick).toHaveBeenCalledExactlyOnceWith(home)
+    expect(h.pick).toHaveBeenCalledExactlyOnceWith(home, false)
     cleanup()
     h.options = []
     await show(GONE)

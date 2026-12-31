@@ -805,6 +805,7 @@ impl Stops {
         to: &AgentInstanceId,
         model: Option<String>,
         stop_background_work: bool,
+        keep_all: bool,
     ) -> Result<MenuPick, AppCommandError> {
         let row = rows::get(self.conn(), id).await?;
         let Some(row) = row.filter(|row| Stop::of(row).is_some_and(|stop| stop.instance != *to))
@@ -819,6 +820,7 @@ impl Stops {
             to: to.clone(),
             model,
             stop_background_work,
+            keep_all,
             start: SwitchStart::default(),
         };
         let answered = self.answer(asked, action, false, Vec::new()).await?;
@@ -948,11 +950,13 @@ impl Stops {
         };
         stop.memo.waits = 0;
         let action = match action {
-            // Its own model there, and its own background work.
-            StopAction::Switch { to, .. } => StopAction::Switch {
+            // Its own model there, and its own background work. Each goes along
+            // whole where it can.
+            StopAction::Switch { to, keep_all, .. } => StopAction::Switch {
                 to: to.clone(),
                 model: None,
                 stop_background_work: false,
+                keep_all: *keep_all,
                 start: SwitchStart::default(),
             },
             action => action.clone(),

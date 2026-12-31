@@ -117,14 +117,14 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 
 **智能体的固定资料**（协议、最低与推荐版本、主目录变量、账号方式、登录方式、能力、设置分区）在 `codeg-core/src/agents/catalog/data/*.json`，读这里，不要新写按 `AgentType` 的 `match`。
 
-**接入方式（代码里叫 source）。** 一个智能体用谁的额度运行，是它有序列表里的一项，即 `agent_instance` 的一行：id 为 `<kind>`（`own`：它在终端里自己的设置）或 `<kind>@<slug>`（`login` 登录或厂商密钥、`provider` 模型供应商、`built_in` CLI 自带的服务）；`account_mode` 决定会话存在哪个文件夹。移除只写 `removed_at`，旧会话还要认得它。会话的 `agent_instance` 为空表示按规则选。凡是要知道「用哪个登录、哪个主目录」的地方都传 `AgentInstanceId`，不要只传 `AgentType`；启动、登录、额度、设置页都经 `codeg-core/src/agents/resolver.rs` 解析成 `ResolvedLaunch`，不要自己拼环境变量。地址和密钥只在接入方式或模型供应商上，不写进 `agent_setting`。共享历史由 `history_group.rs`、`shadow_home.rs` 处理；v0.60.0 及以前的设置由 `source_conversion.rs` 一次性转换。
+**接入方式（代码里叫 source）。** 一个智能体用谁的额度运行，是它有序列表里的一项，即 `agent_instance` 的一行：id 为 `<kind>`（`own`：它在终端里自己的设置）或 `<kind>@<slug>`（`login` 登录或厂商密钥、`provider` 模型供应商、`built_in` CLI 自带的服务）；`account_mode` 决定会话存在哪个文件夹。移除只写 `removed_at`，旧会话还要认得它。会话的 `agent_instance` 为空表示按规则选。凡是要知道「用哪个登录、哪个主目录」的地方都传 `AgentInstanceId`，不要只传 `AgentType`；启动、登录、额度、设置页都经 `codeg-core/src/agents/resolver.rs` 解析成 `ResolvedLaunch`，不要自己拼环境变量。地址和密钥只在接入方式或模型供应商上，不写进 `agent_setting`。有没有登录由 `sources/own.rs` 从智能体自己的文件里看（没有专用探针的智能体用 `FilesAuthProbe`），只有「确认没有」才拦启动，读不出算不知道；登录能不能放进智能体的默认文件夹也由它判断（`room_for_login`），默认文件夹存成 `same_folder`，不写路径。共享历史由 `history_group.rs`、`shadow_home.rs` 处理；v0.60.0 及以前的设置由 `source_conversion.rs` 一次性转换。
 
 围绕它们的模块：
 
 - **`runtime_store/`** — 查找、安装、升级、回滚 Claude Code、Codex、Pi、OpenCode 的 CLI（ZCode 用的是用户自己装的应用）；**`readiness/`** — 每个接入方式能否启动、差哪一步，前端只读它的快照；它还定时升级 Codeg 自己安装的副本（`spawn_upgrade_loop`，只升级正在使用的，运行中的会话保持原版本）
-- **`agent_auth/`** — 应用内登录；**`trust/`** — 工作区信任，只读写智能体自己的文件，Codeg 不另存名单
+- **`agent_auth/`** — 登录：每次登录由后端负责到底（关掉页面不会中断，15 分钟没完成自动结束，添加到一半的登录取消或超时后什么都不留）。没有自带应用内登录的智能体在终端里跑自己的登录命令，登录好了没有由 `LoginCheck` 看登录文件（或钥匙串）判断，判断不了才问用户；**`trust/`** — 工作区信任，只读写智能体自己的文件，Codeg 不另存名单
 - **`sources/`** — 接入方式：选用（`picker.rs`，唯一一处）、换（`switch.rs`，唯一一处；会话怎么接着进行由 **`moves/`** 定，见下）、用不了时怎么办（`stops/`：每个停下的会话是 `conversation_stop` 的一行，重启后还在；同一个逻辑回合里换另一个、等恢复、或者问人）。会话的 `instance_pinned`（「留在此接入方式」）只挡自动切换
-- **`moves/`** — 换过去后会话怎么接着进行，所有智能体、账号、平台同一条规则（`plan.rs`）：现在的会话在那边确定能接就接；否则回到离开过的、确定能接的那个会话，补上之后发生的；否则开新会话，带最多 2 万 token 的文字。不搬会话文件，也不试着打开没把握的会话
+- **`moves/`** — 换过去后会话怎么接着进行，所有智能体、账号、平台同一条规则（`plan.rs`）：现在的会话在那边确定能接就接；否则回到离开过的、确定能接的那个会话，补上之后发生的；否则开新会话，带最多 2 万 token 的文字。不试着打开没把握的会话。只有用户选了「保留完整对话」才把会话文件复制到对方的文件夹（`moves/copy.rs`；哪些智能体能复制看目录里的 `session_copy`），之后沿原路来回自动跟上；目标那份只有是源文件的开头才会被替换
 - **会话换智能体** — 选了只是记下（`conversation_source` 的 `next_*`），用户的下一条消息才把会话带过去（`sources/another_agent.rs` → `sources/switch.rs` → `moves/`）；从不自动换智能体。换过的会话是一串分段（`codeg-history/src/segments.rs`），每段由一个智能体写；`conversation.agent_type` 只是现在这一个，读历史按分段来
 - **`native_cutover.rs`** — 适配器时代保存的程序路径与选项的一次性转换；再改选项 id 时要考虑它、旧备份和配置同步的导入
 

@@ -44,5 +44,6 @@
     "mcp",
     "advanced"
   ],
-  "secret_files": ["antigravity-cli/antigravity-oauth-token"]
+  "secret_files": ["antigravity-cli/antigravity-oauth-token"],
+  "sign_out_files": ["antigravity-cli/antigravity-oauth-token"]
 }

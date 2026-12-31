@@ -10,6 +10,7 @@ import {
   Wrench,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 
 import { SourceColorPicker } from "@/components/agents/source-picker"
 import { OutdatedNotice } from "@/components/settings/agents/page/save-row"
@@ -34,6 +35,7 @@ import type {
   FoundIn,
   KeyForm,
   KindSources,
+  SourceFolder,
   SourceSummary,
 } from "@/lib/agent-contract"
 import { getSourceEnv, type SourcePatch } from "@/lib/api/sources"
@@ -46,6 +48,7 @@ import {
 } from "@/lib/source-label"
 import { orderWindows } from "@/lib/usage-limits/format"
 import { useNow } from "@/lib/usage-limits/use-now"
+import { copyTextToClipboard } from "@/lib/utils"
 
 import { formatEnv, parseEnvLines } from "./env-lines"
 import { KeyFields, filledIn } from "./key-fields"
@@ -138,6 +141,7 @@ export function SourceDetail(props: SourceDetailProps) {
       />
       {isOwn ? <FoundInRow foundIn={source.found_in} /> : null}
       {hasSignIn(source) ? <SignInRow {...props} /> : null}
+      {source.folder?.path ? <FolderRow folder={source.folder} /> : null}
       <QuotaRow item={item} />
 
       {source.provider ? (
@@ -314,6 +318,8 @@ function FoundInRow({ foundIn }: { foundIn: FoundIn | undefined }) {
 
 function SignInRow({
   item,
+  current,
+  agent,
   auth,
   busy,
   onSignIn,
@@ -332,7 +338,13 @@ function SignInRow({
   } else if (auth === "signed_out") {
     state = t("signedOut")
   } else {
-    state = auth === "unknown" ? t("signInUnknown") : t("signInChecking")
+    // Not a warning: whoever isn't signed in is told so by the first message.
+    state =
+      auth !== "unknown"
+        ? t("signInChecking")
+        : current.add.tells_sign_in
+          ? t("signInUnknown")
+          : t("signInNotTold", { agent })
   }
   return (
     <SettingRow
@@ -352,9 +364,7 @@ function SignInRow({
             </Button>
           ) : null}
           {/* One in the agent's own folder is the terminal's login too. */}
-          {signedIn &&
-          (source.account_mode === "separate_folder" ||
-            source.account_mode === "share_history") ? (
+          {signedIn && source.can_sign_out ? (
             <Button
               type="button"
               size="sm"
@@ -525,7 +535,39 @@ function LoadError({ children }: { children: string }) {
   )
 }
 
-/** What few need of a login: its folder, its variables, its id. */
+/** Where its settings, its login and its conversations are. */
+function FolderRow({ folder }: { folder: SourceFolder }) {
+  const t = useTranslations("SourceSettings.detail")
+  const { path = "", place } = folder
+  const copy = async () => {
+    if (await copyTextToClipboard(path)) toast.success(t("folderCopied"))
+  }
+  return (
+    <SettingRow
+      title={t("folder")}
+      description={
+        <>
+          <Mono>{path}</Mono>
+          {place === "default" ? (
+            <span className="block">{t("folderDefault")}</span>
+          ) : null}
+        </>
+      }
+      control={
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => void copy()}
+        >
+          {t("folderCopy")}
+        </Button>
+      }
+    />
+  )
+}
+
+/** What few need of a login: its variables, its id. */
 function Advanced({ kind, source, busy, onUpdate }: RowProps) {
   const t = useTranslations("SourceSettings.detail")
   // Variables typed before are shown, not hidden in it.
@@ -540,12 +582,6 @@ function Advanced({ kind, source, busy, onUpdate }: RowProps) {
         />
       </CollapsibleTrigger>
       <CollapsibleContent className="divide-y divide-border/60 border-t border-border/60">
-        {source.home_dir ? (
-          <SettingRow
-            title={t("folder")}
-            description={<Mono>{source.home_dir}</Mono>}
-          />
-        ) : null}
         <SettingRow title={t("id")} description={<Mono>{source.id}</Mono>} />
         <EnvRow kind={kind} source={source} busy={busy} onUpdate={onUpdate} />
       </CollapsibleContent>

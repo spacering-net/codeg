@@ -258,6 +258,67 @@ describe("a usage limit", () => {
   })
 })
 
+describe("keeping the whole conversation", () => {
+  const APART = { ...TO_HOME, carried: "recent" as const, can_keep_all: true }
+  const FAR = { instance: TO_GLM.instance }
+  const keep = () =>
+    screen.queryByRole("checkbox", { name: /^Keep the whole conversation/ })
+
+  it("is a tick beside the ways to go on", () => {
+    show(stopOf())
+    expect(keep()).toBeNull()
+    cleanup()
+    show(stopOf({ offers: [APART, TO_GLM] }))
+    fireEvent.click(keep()!)
+    press("Switch to Home and continue")
+    expect(onAnswer).toHaveBeenLastCalledWith(
+      { type: "switch", to: "codex@home", keep_all: true },
+      { ...NONE, keepAll: true }
+    )
+    // What was ticked is passed on: the backend decides for each conversation.
+    press("Other")
+    fireEvent.click(screen.getByText("GLM").closest("button") as HTMLElement)
+    expect(onAnswer).toHaveBeenLastCalledWith(
+      {
+        type: "switch",
+        to: "codex@glm",
+        model: "glm-5.2",
+        keep_all: true,
+      },
+      { ...NONE, keepAll: true }
+    )
+  })
+
+  it("goes for the others too, when only they can", () => {
+    const others = [{ conversation_id: 6, attempt_id: "a6" }]
+    show(
+      stopOf({
+        offers: [
+          { ...TO_HOME, others },
+          { ...APART, ...FAR },
+        ],
+      })
+    )
+    fireEvent.click(keep()!)
+    fireEvent.click(screen.getByLabelText(/^Do the same/))
+    press("Switch 2 conversations to Home and continue")
+    expect(onAnswer).toHaveBeenLastCalledWith(
+      { type: "switch", to: "codex@home", keep_all: true },
+      expect.objectContaining({ keepAll: true })
+    )
+  })
+
+  it("is there while it waits, too", () => {
+    show(stopOf({ phase: "waiting", offers: [APART] }))
+    fireEvent.click(keep()!)
+    press("Use Home instead")
+    expect(onAnswer).toHaveBeenLastCalledWith(
+      { type: "switch", to: "codex@home", keep_all: true },
+      NONE
+    )
+  })
+})
+
 describe("the other conversations stopped there, and the rule", () => {
   const others = [6, 7, 8, 9, 10].map((id) => ({
     conversation_id: id,

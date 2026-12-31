@@ -36,8 +36,9 @@ export interface SourceWords {
   /** How it stands: what is wrong with it, else what is left of it, else how
    *  it charges. */
   standing: (item: SourceItem, now: number) => string
-  /** What becomes of the conversation there; `null` when it can't go on. */
-  goesOn: (option: SwitchOption) => string | null
+  /** What becomes of the conversation there; `null` when it can't go on.
+   *  `keepAll`: all of it is to go along where it can. */
+  goesOn: (option: SwitchOption, keepAll?: boolean) => string | null
   /** Why it is the one in use; `null` when the user picked it, or nothing is
    *  known. */
   why: (reason: PickReason) => string | null
@@ -90,9 +91,10 @@ export function useSourceWords(kind: AgentType): SourceWords {
         }
         return sourceStatusText(status, tStatus, locale, now)
       },
-      goesOn: (option) => {
+      goesOn: (option, keepAll = false) => {
         if (!option.carried) return null
-        const parts = [t(`carried.${option.carried}`)]
+        const copied = keepAll && option.can_keep_all
+        const parts = [t(`carried.${copied ? "copied" : option.carried}`)]
         const model = modelLabel(option.model)
         if (model) parts.push(t("switchModel", { model }))
         else if (needsModel(option)) parts.push(t("askModel"))

@@ -13,8 +13,9 @@ use codeg_protocol::agent::{
     SwitchStart,
 };
 
-use super::files;
+use super::session::{self, SessionFiles};
 use super::store::NativeStore;
+use super::{files, history};
 use crate::agents::history_group::{self, StoreKey};
 use crate::driver::shell::NativeFileCheck;
 use crate::driver::TurnRef;
@@ -98,6 +99,20 @@ pub enum ResumePlan {
         /// Pi `--session`). Pi's driver checks `get_state.sessionFile` against
         /// it.
         store: Option<PathBuf>,
+    },
+    /// Resume the native session, whose files were copied to the target's folder
+    /// (`ResumeCopied`). It is opened there whoever has the conversation open: a
+    /// copy that doesn't open gives way to a new session, which nobody could see to
+    /// later on.
+    Copied {
+        session_id: String,
+        /// As in [`Self::Existing`].
+        store: Option<PathBuf>,
+        /// The sessions it goes on from, the oldest first: opened before it
+        /// ([`crate::driver::AgentDriver::learn_sessions`]).
+        ancestors: Vec<String>,
+        /// As in [`Self::NewSession`].
+        owner: Option<String>,
     },
     /// Resume a native session the conversation left as a new segment
     /// (`ResumeWithHandoff`): what the session holds already belongs to earlier
@@ -221,6 +236,26 @@ pub trait MoveRuntime: Send + Sync {
         tokio::task::spawn_blocking(look).await.unwrap_or(false)
     }
 
+    /// The files of the session `session_id` of `kind` in `store`; `None`: it isn't
+    /// there. Reads names and headers.
+    async fn session_files(
+        &self,
+        kind: AgentType,
+        store: NativeStore,
+        session_id: String,
+    ) -> Option<SessionFiles> {
+        let find = move || session::find(kind, &store, &session_id);
+        tokio::task::spawn_blocking(find).await.ok().flatten()
+    }
+
+    /// Whether nothing can be read of the conversation that a new session could be
+    /// told.
+    async fn nothing_to_tell(&self, conversation_id: i32) -> bool {
+        let items = self.transcript_items(conversation_id).await;
+        let look = move || history::carried(&items, None).is_empty();
+        tokio::task::spawn_blocking(look).await.unwrap_or(true)
+    }
+
     /// Open the conversation under `target`, on `model`. On an error nothing of
     /// the target's is left running, and a new session is tried when that says so
     /// ([`NotOpened::session`]): not once somebody closed the conversation, nor
@@ -329,6 +364,8 @@ pub struct FakeState {
     pub resume_error: Option<MoveError>,
     /// What stops a session there is from being opened again, not a new one.
     pub reopen_error: Option<MoveError>,
+    /// The session the agent opens in the place of one it was given.
+    pub opens_instead: Option<String>,
     /// The id a new session gets.
     pub new_session_id: String,
     pub dispatch: DispatchOutcome,
@@ -350,6 +387,7 @@ impl Default for FakeState {
             release_error: None,
             resume_error: None,
             reopen_error: None,
+            opens_instead: None,
             new_session_id: "fresh-session".to_owned(),
             dispatch: DispatchOutcome::Accepted,
             items: Vec::new(),
@@ -476,7 +514,10 @@ impl MoveRuntime for FakeMoveRuntime {
         Ok(Resumed {
             session_id: match plan {
                 ResumePlan::Existing { session_id, .. }
-                | ResumePlan::Returned { session_id, .. } => session_id,
+                | ResumePlan::Copied { session_id, .. }
+                | ResumePlan::Returned { session_id, .. } => {
+                    state.opens_instead.clone().unwrap_or(session_id)
+                }
                 ResumePlan::NewSession { .. } => state.new_session_id.clone(),
             },
         })

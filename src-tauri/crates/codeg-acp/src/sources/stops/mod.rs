@@ -238,12 +238,13 @@ pub(crate) async fn picked(
     to: &AgentInstanceId,
     model: Option<String>,
     stop_background_work: bool,
+    keep_all: bool,
 ) -> Result<MenuPick, AppCommandError> {
     let Some(stops) = installed() else {
         return Ok(MenuPick::NoStop);
     };
     stops
-        .picked(conversation_id, to, model, stop_background_work)
+        .picked(conversation_id, to, model, stop_background_work, keep_all)
         .await
 }
 

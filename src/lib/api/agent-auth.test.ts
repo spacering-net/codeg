@@ -16,6 +16,7 @@ vi.mock("@/lib/platform", () => ({
 import {
   AGENT_SIGN_IN_FLOW_EVENT,
   cancelAgentSignIn,
+  confirmAgentSignIn,
   getAgentSignIn,
   startAgentSignIn,
   submitAgentSignInCode,
@@ -82,11 +83,22 @@ describe("agent-auth api", () => {
       instance: "claude_code",
       phase: "verifying",
     })
-    const flow = await submitAgentSignInCode("claude_code", "fixture-code")
+    const flow = await submitAgentSignInCode("claude_code", 7, "fixture-code")
     expect(flow.phase).toBe("verifying")
-    expect(mocks.call).toHaveBeenCalledWith("agent_auth_submit_code", {
-      instance: "claude_code",
-      code: "fixture-code",
+    expect(mocks.call).toHaveBeenCalledWith(
+      "agent_auth_submit_code",
+      { instance: "claude_code", flow: 7, code: "fixture-code" },
+      { timeoutMs: 240_000 }
+    )
+  })
+
+  it("says that a sign-in is done", async () => {
+    mocks.call.mockResolvedValue({ instance: "gemini", phase: "succeeded" })
+    const flow = await confirmAgentSignIn("gemini", 7)
+    expect(flow.phase).toBe("succeeded")
+    expect(mocks.call).toHaveBeenCalledWith("agent_auth_confirm", {
+      instance: "gemini",
+      flow: 7,
     })
   })
 
@@ -106,9 +118,10 @@ describe("agent-auth api", () => {
 
   it("cancels", async () => {
     mocks.call.mockResolvedValue(null)
-    await expect(cancelAgentSignIn("codex@work")).resolves.toBeUndefined()
+    await expect(cancelAgentSignIn("codex@work", 7)).resolves.toBeUndefined()
     expect(mocks.call).toHaveBeenCalledWith("agent_auth_cancel", {
       instance: "codex@work",
+      flow: 7,
     })
   })
 

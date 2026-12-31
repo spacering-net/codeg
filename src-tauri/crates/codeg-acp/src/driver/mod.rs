@@ -50,7 +50,7 @@ use codeg_protocol::agent::{
     AgentEvent, ApprovalSubject, AuthState, CancelCause, ConfigOption, DispatchOutcome, Failure,
     GoalAction, InitialOption, InitialOptionResult, ItemId, OptionValue, Request,
     RequestAnswer, RequestId, ResolvedLaunch, SessionCapabilities, SetterOutcome,
-    SignInInteraction, SteerOutcome, StopReason, TrustRecord, TurnId,
+    SignInFailure, SignInInteraction, SteerOutcome, StopReason, TrustRecord, TurnId,
 };
 
 use self::capabilities::CapabilityError;
@@ -397,6 +397,21 @@ pub trait AgentDriver: Send + Sync {
         StopVerdict::Settle
     }
 
+    /// The files of the session [`Self::resume_session`] opens next with `open` were
+    /// just copied here, and it goes on from `ancestors` (their ids, the oldest
+    /// first), which the agent may know already or not. One that knows the past of a
+    /// session only once it has opened what that is in opens each of them, and lets
+    /// it go again; one that may open another session in the place of a file it
+    /// doesn't take sees to it that it didn't.
+    async fn learn_sessions(
+        &self,
+        _fence: Fence,
+        _ancestors: &[String],
+        _open: &OpenSession,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
     /// Something was said in the session [`Self::resume_session`] opens next:
     /// a driver that would open an empty one in the place of one it finds
     /// nothing of refuses instead
@@ -596,6 +611,10 @@ pub enum DriverError {
     NotRecorded,
     #[error("{0}")]
     Failed(Box<Failure>),
+    /// `AccountLogin::begin`: it can't be signed in to this way, for a reason
+    /// that the page has words for.
+    #[error("{message}")]
+    SignIn { why: SignInFailure, message: String },
     #[error(transparent)]
     Capability(#[from] CapabilityError),
 }
@@ -619,6 +638,10 @@ pub struct AuthReport {
     pub account: Option<AccountIdentity>,
     /// When the credential expires (a readiness advisory).
     pub expires_at: Option<DateTime<Utc>>,
+    /// Where only files tell it: what they hold, as a fingerprint. That there
+    /// is a login doesn't say it is good: the same one again is the one the
+    /// agent refused. `None` for an answer of the agent's own.
+    pub login: Option<String>,
 }
 
 impl Default for AuthReport {
@@ -628,6 +651,7 @@ impl Default for AuthReport {
             state: AuthState::Unknown,
             account: None,
             expires_at: None,
+            login: None,
         }
     }
 }
@@ -722,6 +746,11 @@ pub trait AccountLogin: Send + Sync {
     ) -> Result<LoginStart, DriverError> {
         Err(DriverError::Unsupported { op: "sign_in" })
     }
+
+    /// `home`, which was made for one login, is about to go: end what the
+    /// driver keeps running there, and return once that is gone. Sessions
+    /// have ended by then.
+    async fn leave(&self, _home: &Path) {}
 }
 
 /// A started sign-in: what to show, and the attempt to drive.
@@ -741,6 +770,11 @@ pub trait LoginAttempt: Send + Sync {
     /// looking at it: a cancel now comes too late.
     fn stored(&self) -> bool {
         false
+    }
+    /// After a code was refused: what to show now, where the agent takes one
+    /// code for each link. `None`: what is shown stands.
+    fn renewed(&self) -> Option<SignInInteraction> {
+        None
     }
 }
 

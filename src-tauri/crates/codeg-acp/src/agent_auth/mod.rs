@@ -31,10 +31,20 @@
 //!   arguments (`remote_args` for a remote client: Pi `--no-browser`), plus
 //!   only the instance arguments the login needs (the catalog's allowed `-c`
 //!   overrides; nothing for Pi), under the launch's env, in Codeg's terminal
-//!   `agent-sign-in-<instance>` (`:` for its `@`) ([`terminal`]). When it exits, readiness
-//!   re-probes; exit 0 and not signed out is `Succeeded`, anything else
-//!   `Failed` with the exit code. Never for Codex: `codex login` signs the
-//!   account out before it starts. Asked for its terminal, it gives the code.
+//!   `agent-sign-in-<instance>` (`:` for its `@`) ([`terminal`]). The page and
+//!   the code it shows go into the flow (`output.rs`). It succeeded when the
+//!   command, one that only signs in, exits with 0 and nothing says that the
+//!   agent is signed out; or, also while it runs on, when a login is there
+//!   ([`LoginCheck`]) that wasn't before. A session that refreshes its token
+//!   writes to the same files, so the same account says nothing: where Codeg
+//!   can't tell, the user does ([`SignInService::confirm`]). Never for Codex:
+//!   `codex login` signs the account out before it starts. Asked for its
+//!   terminal, it gives the code.
+//!
+//! A page that goes away ends nothing: the sign-in goes on here until it is
+//! done, cancelled ([`SignInService::cancel`]) or has taken a quarter of an
+//! hour. Whoever comes back asks for the flow, and names it by its id in what
+//! it does to it.
 //!
 //! # Serialization
 //!
@@ -52,6 +62,9 @@
 //!
 //! - A sign-in that succeeded settles its source before `Succeeded` goes out
 //!   ([`SignedIn`]: a login being added is listed only from then on).
+//! - A login being added whose sign-in was cancelled or not finished in time
+//!   goes ([`SignedIn::given_up`]); one that failed stays as long to be tried
+//!   again.
 //! - After every flow ends, readiness re-probes the instance
 //!   ([`ReadinessRefresh`], installed by B7; nothing without it).
 //! - After a sign-in succeeds, every live process on that
@@ -71,6 +84,7 @@
 
 pub mod hooks;
 pub mod origin;
+mod output;
 pub mod service;
 pub(crate) mod sign_out;
 pub mod terminal;
@@ -80,7 +94,7 @@ mod tests;
 
 pub use hooks::{
     install_credentials_changed, install_executable_locator, install_readiness_refresh,
-    CredentialsChanged, ExecutableLocator, ReadinessRefresh, SignedIn,
+    CredentialsChanged, ExecutableLocator, LoginCheck, ReadinessRefresh, SignedIn,
 };
 pub use origin::ClientOrigin;
 pub use service::{

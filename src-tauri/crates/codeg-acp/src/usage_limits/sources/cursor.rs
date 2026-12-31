@@ -32,7 +32,6 @@ const DEFAULT_API: &str = "https://api2.cursor.sh";
 /// cursor-agent's keychain item on macOS (`cli-credentials`, domain
 /// `cursor`: `{domain}-access-token` / `{domain}-user`).
 const KEYCHAIN_SERVICE: &str = "cursor-access-token";
-#[cfg(target_os = "macos")]
 const KEYCHAIN_ACCOUNT: &str = "cursor-user";
 /// Electron safeStorage ciphertext only Cursor can open.
 const ENCRYPTED_PREFIX: &str = "cursor-safe-storage:";
@@ -424,13 +423,19 @@ async fn keychain_read() -> CliRead {
 }
 
 /// Whether cursor-agent has a login in the keychain; `None` when the keychain
+/// didn't say.
+pub(crate) async fn keychain_has_login() -> Option<bool> {
+    keychain_has(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).await
+}
+
+/// Whether the keychain has an item of `service` for `account`; `None` when it
 /// didn't say. Asks for the item without its value, which needs no permission
 /// of the user's.
 #[cfg(target_os = "macos")]
-pub(crate) async fn keychain_has_login() -> Option<bool> {
+pub(crate) async fn keychain_has(service: &str, account: &str) -> Option<bool> {
     let mut command = crate::process::tokio_command("/usr/bin/security");
     command
-        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT])
+        .args(["find-generic-password", "-s", service, "-a", account])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
@@ -446,7 +451,7 @@ pub(crate) async fn keychain_has_login() -> Option<bool> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) async fn keychain_has_login() -> Option<bool> {
+pub(crate) async fn keychain_has(_service: &str, _account: &str) -> Option<bool> {
     None
 }
 

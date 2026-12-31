@@ -3,11 +3,12 @@
 //! no network.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use codeg_protocol::agent::{
-    AddWays, AgentInstanceId, FoundIn, FoundSource, FoundWhich, KindSources, LastRoute, OutReason,
-    OwnSettings, SourceOut, SourceSummary, SourceType,
+    AccountMode, AddWays, AgentInstanceId, DefaultFolder, FolderPlace, FolderTaken, FoundIn,
+    FoundSource, FoundWhich, KindSources, LastRoute, OutReason, OwnSettings, SignInFlow,
+    SignInPhase, SigningIn, SourceFolder, SourceOut, SourceSummary, SourceType,
 };
 use futures_util::future::try_join_all;
 
@@ -16,9 +17,12 @@ use super::picker::{self, Looked};
 use super::{credential_fingerprint, out, route, terminal};
 use crate::acp::provider_binding::{binding_protocols, ResolvedBinding};
 use crate::acp::registry;
-use crate::agents::catalog;
+use crate::agent_auth::sign_out;
+use crate::agents::{catalog, history_group};
+use crate::agents::resolver::managed_home_dir;
 use crate::app_error::AppCommandError;
-use crate::commands::sources::account_modes_beside;
+use crate::commands::acp::agent_native_home;
+use crate::commands::sources::{account_modes_beside, sign_ins_of};
 use crate::db::entities::agent_instance;
 use crate::db::service::{agent_instance_service, agent_setting_service, model_provider_service};
 use crate::db::AppDatabase;
@@ -92,6 +96,9 @@ async fn of_kind(
         .filter(|id| !id.is_default())
         .collect();
     let account_modes = account_modes_beside(own_launch.as_ref(), data_dir, kind);
+    let own_folder = own_env
+        .as_ref()
+        .and_then(|env| agent_native_home(kind, env.overrides()));
     let mut looked = Looked::at(db, data_dir, ids).await;
     if let Some(launch) = own_launch {
         looked.add_own(launch, &read);
@@ -132,6 +139,7 @@ async fn of_kind(
     let terminal = own_env.as_ref().map(|env| own::in_terminal(kind, env));
     let mut sources = Vec::new();
     for mut summary in live {
+        summary.folder = Some(folder_of(data_dir, &added, &summary.id, own_folder.as_deref()));
         if summary.id.is_default() {
             if twin.is_none() {
                 fill_own(&mut summary, &read);
@@ -142,6 +150,10 @@ async fn of_kind(
         }
         if let Some(added) = added.get(&summary.id) {
             fill_added(&mut summary, added);
+            summary.can_sign_out = summary.source_type == SourceType::Login
+                && has_own_folder(&added.row)
+                && history_group::in_folder_of(&rows, &summary.id).is_empty()
+                && catalog::record(kind).is_some_and(sign_out::supported);
             summary.out = out_of(&looked, &summary.id);
             let route = added.route.as_ref();
             summary.can_use_in_terminal =
@@ -151,6 +163,23 @@ async fn of_kind(
         sources.push(summary);
     }
 
+    let flows = sign_ins_of(kind);
+    let pending = match flows.is_empty() {
+        true => Vec::new(),
+        false => agent_instance_service::pending_rows(&db.conn).await?,
+    };
+    let has_login = catalog::record(kind).is_some_and(|record| !record.sign_in.is_empty());
+    let default_folder = match has_login {
+        true => Some(DefaultFolder {
+            path: own_folder.as_deref().map(shown),
+            short: own_folder.as_deref().map(short),
+            taken: match to_own_folder(&flows, &pending) {
+                true => Some(FolderTaken::SigningIn),
+                false => own::room_for_login(kind, &read, own_env.as_ref()).await.err(),
+            },
+        }),
+        false => None,
+    };
     let policy = agent_instance_service::policy_of(&db.conn, kind).await?;
     let (next, by_left) = picker::next_and_by_left(&looked, kind, rows, policy.new_session);
     Ok(KindSources {
@@ -162,16 +191,119 @@ async fn of_kind(
         next,
         by_left,
         found,
+        signing_in: signing_in(flows, &pending, own_listed),
         add: AddWays {
             account_modes,
-            login: catalog::record(kind).is_some_and(|record| !record.sign_in.is_empty()),
+            login: has_login,
+            tells_sign_in: own::tells_sign_in(kind),
             protocols: binding_protocols(kind)
                 .iter()
                 .map(|protocol| protocol.as_str().to_owned())
                 .collect(),
             key: catalog::own_key(kind).cloned(),
+            default_folder,
         },
     })
+}
+
+/// Where the source `id` keeps its files: its own folder, that of the one it
+/// runs in, or `own`, the folder of the kind's own settings.
+fn folder_of(
+    data_dir: &Path,
+    added: &HashMap<AgentInstanceId, Added>,
+    id: &AgentInstanceId,
+    own: Option<&Path>,
+) -> SourceFolder {
+    let mut at = Some(id.clone());
+    let mut found = (FolderPlace::Default, own.map(Path::to_path_buf));
+    // No longer than there are sources, whatever the rows say.
+    for _ in 0..=added.len() {
+        let Some((id, row)) = at.and_then(|id| added.get(&id).map(|one| (id, &one.row))) else {
+            break;
+        };
+        if has_own_folder(row) {
+            found = match &row.home_dir {
+                Some(dir) => (FolderPlace::Chosen, Some(PathBuf::from(dir))),
+                None => (FolderPlace::Made, Some(managed_home_dir(data_dir, &id))),
+            };
+            break;
+        }
+        at = row.share_with.as_deref().and_then(|other| other.parse().ok());
+    }
+    let (place, path) = found;
+    SourceFolder {
+        place,
+        path: path.as_deref().map(shown),
+        short: path.as_deref().map(short),
+    }
+}
+
+fn has_own_folder(row: &agent_instance::Model) -> bool {
+    let mode = row
+        .account_mode
+        .as_deref()
+        .and_then(agent_instance_service::parse_account_mode);
+    matches!(mode, Some(AccountMode::SeparateFolder | AccountMode::ShareHistory))
+}
+
+fn shown(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// `path` with `~` for the home of whoever runs Codeg.
+fn short(path: &Path) -> String {
+    let below = dirs::home_dir().and_then(|home| Some(path.strip_prefix(home).ok()?.to_owned()));
+    match below {
+        Some(below) if below.as_os_str().is_empty() => "~".to_owned(),
+        Some(below) => format!("~{}{}", std::path::MAIN_SEPARATOR, below.display()),
+        None => shown(path),
+    }
+}
+
+fn goes_on(phase: SignInPhase) -> bool {
+    matches!(
+        phase,
+        SignInPhase::Starting | SignInPhase::Waiting | SignInPhase::Verifying
+    )
+}
+
+/// Whether a sign-in goes on in the folder of the kind's own settings.
+fn to_own_folder(flows: &[(SignInFlow, bool)], pending: &[agent_instance::Model]) -> bool {
+    flows.iter().any(|(flow, _)| {
+        let id = &flow.instance;
+        let row = pending.iter().find(|row| row.id == id.to_string());
+        goes_on(flow.phase) && (id.is_default() || row.is_some_and(|row| !has_own_folder(row)))
+    })
+}
+
+/// The logins being signed in to that have no line of their own: the ones
+/// being added, one whose sign-in failed among them for as long as it can be
+/// tried again, and that of the kind's own settings while they are in no list.
+fn signing_in(
+    flows: Vec<(SignInFlow, bool)>,
+    pending: &[agent_instance::Model],
+    own_listed: bool,
+) -> Vec<SigningIn> {
+    let mut lines: Vec<SigningIn> = flows
+        .into_iter()
+        .filter_map(|(flow, in_browser_here)| {
+            let id = flow.instance;
+            let name = if id.is_default() {
+                (goes_on(flow.phase) && !own_listed).then(String::new)?
+            } else {
+                pending.iter().find(|row| row.id == id.to_string())?.name.clone()
+            };
+            Some(SigningIn {
+                id,
+                name,
+                phase: flow.phase,
+                flow: flow.id,
+                in_browser_here,
+            })
+        })
+        .collect();
+    lines.sort_by_key(|line| line.flow);
+    lines
 }
 
 fn fill_own(summary: &mut SourceSummary, read: &OwnRead) {
@@ -374,6 +506,102 @@ mod tests {
     fn in_settings(home: &Home) -> Option<FoundIn> {
         let path = home.path("settings.json").to_string_lossy().into_owned();
         Some(FoundIn::File { path })
+    }
+
+    fn flow(raw: &str, phase: SignInPhase, id: u64) -> (SignInFlow, bool) {
+        let flow = SignInFlow {
+            instance: raw.parse().unwrap(),
+            id,
+            phase,
+            interaction: None,
+            error: None,
+            failure: None,
+            waiting_for: None,
+            can_confirm: false,
+        };
+        (flow, false)
+    }
+
+    /// A line for what is in no list yet; a source that is signed in to again
+    /// has its own.
+    #[tokio::test]
+    async fn the_logins_being_added_have_a_line() {
+        let home = Home::with(&[]);
+        let codex = AgentType::Codex;
+        let db = db_with(codex, &[("CODEX_HOME", home.text().as_str())]).await;
+        for (slug, pending) in [("new", true), ("there", false)] {
+            let new = NewInstance {
+                name: "Work".to_owned(),
+                pending,
+                ..NewInstance::login(codex, slug)
+            };
+            agent_instance_service::create(&db.conn, new).await.unwrap();
+        }
+        let pending = agent_instance_service::pending_rows(&db.conn).await.unwrap();
+        let flows = |own: SignInPhase| {
+            vec![
+                flow("codex@there", SignInPhase::Waiting, 3),
+                flow("codex@new", SignInPhase::Failed, 2),
+                flow("codex", own, 1),
+            ]
+        };
+        let ids = |own, own_listed| -> Vec<String> {
+            let lines = signing_in(flows(own), &pending, own_listed);
+            lines.iter().map(|line| line.id.to_string()).collect()
+        };
+        assert_eq!(ids(SignInPhase::Waiting, false), ["codex", "codex@new"]);
+        assert_eq!(ids(SignInPhase::Waiting, true), ["codex@new"]);
+        assert_eq!(ids(SignInPhase::Succeeded, false), ["codex@new"]);
+        assert!(to_own_folder(&flows(SignInPhase::Waiting), &pending));
+        assert!(!to_own_folder(&flows(SignInPhase::Failed), &pending));
+    }
+
+    #[tokio::test]
+    async fn each_source_says_where_its_files_are() {
+        let home = Home::with(&[]);
+        let codex = AgentType::Codex;
+        let db = db_with(codex, &[("CODEX_HOME", home.text().as_str())]).await;
+        let chosen = home.path("mine");
+        let key_in = |slug: &str, other: &str| NewInstance {
+            account_mode: AccountMode::SameFolder,
+            share_with: Some(other.parse().unwrap()),
+            ..NewInstance::login(codex, slug)
+        };
+        for new in [
+            NewInstance::login(codex, "made"),
+            NewInstance {
+                home_dir: Some(chosen.to_string_lossy().into_owned()),
+                ..NewInstance::login(codex, "chosen")
+            },
+            key_in("beside", "codex"),
+            key_in("inside", "codex@chosen"),
+        ] {
+            agent_instance_service::create(&db.conn, new).await.unwrap();
+        }
+        let list = sources_of(&db, &home, codex).await;
+        let folder = |raw: &str| {
+            let mut sources = list.sources.iter();
+            let source = sources.find(|source| source.id.to_string() == raw).unwrap();
+            let folder = source.folder.clone().unwrap();
+            (folder.place, PathBuf::from(folder.path.unwrap()))
+        };
+        let id = "codex@made".parse().unwrap();
+        let made = managed_home_dir(&home.path("data"), &id);
+        assert_eq!(folder("codex@made"), (FolderPlace::Made, made));
+        assert_eq!(folder("codex@chosen"), (FolderPlace::Chosen, chosen.clone()));
+        assert_eq!(folder("codex@inside"), (FolderPlace::Chosen, chosen));
+        assert_eq!(folder("codex@beside"), (FolderPlace::Default, home.path("")));
+        let room = list.add.default_folder.unwrap();
+        assert_eq!((room.path.map(PathBuf::from), room.taken), (Some(home.path("")), None));
+    }
+
+    #[test]
+    fn a_path_at_home_is_shown_with_a_tilde() {
+        let home = dirs::home_dir().unwrap();
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(short(&home), "~");
+        assert_eq!(short(&home.join(".codex")), format!("~{sep}.codex"));
+        assert_eq!(short(Path::new("/srv/codex")), "/srv/codex");
     }
 
     #[tokio::test]

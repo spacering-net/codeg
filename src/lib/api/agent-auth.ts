@@ -38,17 +38,37 @@ export async function startAgentSignIn(
   return readFlow(value)
 }
 
+/** Some agents exchange the code with their vendor before they answer. */
+const CODE_TIMEOUT_MS = 240_000
+
 /**
  * Hand the code the user pasted (`paste_code`) to the running sign-in. A
- * refused code fails the call and leaves the flow waiting for another.
+ * refused code fails the call and leaves the flow waiting for another. `flow`
+ * is the one on screen (`SignInFlow.id`), here and below: the call does
+ * nothing to another.
  */
 export async function submitAgentSignInCode(
   instance: AgentInstanceId,
+  flow: number | undefined,
   code: string
 ): Promise<SignInFlow> {
-  const value = await getTransport().call<unknown>("agent_auth_submit_code", {
+  const value = await getTransport().call<unknown>(
+    "agent_auth_submit_code",
+    { instance, flow: flow ?? null, code },
+    { timeoutMs: CODE_TIMEOUT_MS }
+  )
+  return readFlow(value)
+}
+
+/** The user says that a sign-in is done which Codeg can't tell
+ *  (`SignInFlow.can_confirm`). */
+export async function confirmAgentSignIn(
+  instance: AgentInstanceId,
+  flow: number | undefined
+): Promise<SignInFlow> {
+  const value = await getTransport().call<unknown>("agent_auth_confirm", {
     instance,
-    code,
+    flow: flow ?? null,
   })
   return readFlow(value)
 }
@@ -64,11 +84,16 @@ export async function getAgentSignIn(
   return value == null ? null : readFlow(value)
 }
 
-/** Cancel the running sign-in; nothing when none runs. */
+/** Cancel the running sign-in, or let go of one that failed: a login that was
+ *  being added goes with it. */
 export async function cancelAgentSignIn(
-  instance: AgentInstanceId
+  instance: AgentInstanceId,
+  flow?: number
 ): Promise<void> {
-  await getTransport().call<void>("agent_auth_cancel", { instance })
+  await getTransport().call<void>("agent_auth_cancel", {
+    instance,
+    flow: flow ?? null,
+  })
 }
 
 /**

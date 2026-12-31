@@ -39,5 +39,6 @@
   "secret_files": [
     "credentials/kimi-code.json",
     "credentials/kimi-code-env-0e4f99c69cc27850.json"
-  ]
+  ],
+  "sign_out_files": ["credentials/kimi-code.json", "credentials/kimi-code-env-0e4f99c69cc27850.json"]
 }

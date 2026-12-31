@@ -9,14 +9,28 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use codeg_protocol::agent::{AgentInstanceId, AuthState, CredentialBinding};
+use codeg_protocol::agent::{AgentInstanceId, CredentialBinding, ResolvedLaunch};
+
+use crate::driver::AuthReport;
 
 /// Readiness as the sign-in service reaches it.
 #[async_trait]
 pub trait ReadinessRefresh: Send + Sync {
-    /// Re-probe `instance` now and publish its new snapshot; its sign-in
-    /// state, `Unknown` when the probe can't tell.
-    async fn refresh(&self, instance: &AgentInstanceId) -> AuthState;
+    /// Re-probe `instance` now and publish its new snapshot. `anew`: what was
+    /// refused before is over, somebody signed in again (or out); without it
+    /// a sign-in was only tried.
+    async fn refresh(&self, instance: &AgentInstanceId, anew: bool);
+}
+
+/// Whether a login is there, asked beside readiness: nothing it shows changes,
+/// and that the login was refused before doesn't count.
+#[async_trait]
+pub trait LoginCheck: Send + Sync {
+    async fn look(&self, launch: &ResolvedLaunch) -> AuthReport;
+    /// Something that is another one once [`Self::look`] may say something
+    /// else, for much less than that costs; `None` where only it can tell, and
+    /// then it is asked at a sign-in's end alone.
+    async fn stamp(&self, launch: &ResolvedLaunch) -> Option<String>;
 }
 
 /// The kinds' sources as the sign-in service reaches them.
@@ -26,7 +40,16 @@ pub trait SignedIn: Send + Sync {
     /// any other from here on, and one in the kind's own folder makes those
     /// settings one.
     async fn signed_in(&self, instance: &AgentInstanceId) -> Result<(), String>;
+
+    /// The sign-in of `instance` was cancelled, or nobody finished it: nothing
+    /// is left of a login that was being added. Any other source stays, and so
+    /// does one that `still` says no to once nothing else can begin there:
+    /// another sign-in did meanwhile.
+    async fn given_up(&self, instance: &AgentInstanceId, still: StillGivenUp<'_>);
 }
+
+/// Whether what is about to go is still what was given up.
+pub type StillGivenUp<'a> = &'a (dyn Fn() -> bool + Send + Sync);
 
 /// The live agent processes as the sign-in service reaches them.
 pub trait CredentialsChanged: Send + Sync {
@@ -73,16 +96,15 @@ pub fn install_executable_locator(hook: Arc<dyn ExecutableLocator>) {
     let _ = LOCATOR.set(hook);
 }
 
-/// The installed [`ReadinessRefresh`], read at call time: `Unknown` without
+/// The installed [`ReadinessRefresh`], read at call time: nothing without
 /// one.
 pub struct InstalledReadiness;
 
 #[async_trait]
 impl ReadinessRefresh for InstalledReadiness {
-    async fn refresh(&self, instance: &AgentInstanceId) -> AuthState {
-        match READINESS.get() {
-            Some(hook) => hook.refresh(instance).await,
-            None => AuthState::Unknown,
+    async fn refresh(&self, instance: &AgentInstanceId, anew: bool) {
+        if let Some(hook) = READINESS.get() {
+            hook.refresh(instance, anew).await;
         }
     }
 }

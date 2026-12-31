@@ -17,6 +17,8 @@ export type StopButton =
   /** Go on by itself at `until`. */
   | { type: "wait"; until: string }
   | { type: "retry" }
+  /** What it stopped for is put right by now. */
+  | { type: "go_on" }
   | { type: "sign_in" }
   | { type: "change_key" }
   | { type: "turn_on" }
@@ -33,13 +35,14 @@ export function resetsAt(
 
 /**
  * The buttons for a stop of `reason`, best first. `source` is the one it ran
- * on, as far as it is known.
+ * on, as far as it is known; `signedIn`: it was signed in to since.
  */
 export function stopButtons(
   stop: Pick<ConversationStop, "until" | "offers">,
   reason: OutCause,
   source: SourceSummary | null,
-  now: number
+  now: number,
+  signedIn = false
 ): StopButton[] {
   const [best] = stop.offers ?? []
   const go: StopButton[] = best ? [{ type: "switch", offer: best }] : []
@@ -52,7 +55,7 @@ export function stopButtons(
     case "no_balance":
       return [...go, retry]
     case "signed_out":
-      return [{ type: "sign_in" }, ...go]
+      return [{ type: signedIn ? "go_on" : "sign_in" }, ...go]
     case "key_refused":
     case "no_key":
       return [

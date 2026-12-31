@@ -492,6 +492,9 @@ pub enum NoticeCode {
     /// was, though nobody asked for that. Params: `to` (an instance id),
     /// `error`.
     NotSwitched,
+    /// The user had all of the conversation go along to another source, and only
+    /// the latest did. Params: `to` (an instance id).
+    NotKeptWhole,
     /// Requests that outlive the turn were withdrawn by a move (§5B).
     /// Params: `count`.
     RequestsWithdrawn,

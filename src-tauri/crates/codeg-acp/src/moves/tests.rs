@@ -1,6 +1,7 @@
 //! The move engine end to end: a fake runtime, tempdir stores, an in-memory
 //! database. Never the real home.
 
+mod keep_all;
 mod other_agent;
 
 use std::fs;
@@ -373,6 +374,7 @@ fn outcome(method: MoveMethod, pending: bool) -> MoveOutcome {
     MoveOutcome {
         method,
         pending,
+        not_whole: false,
         withdrawn_requests: 0,
         stopped_tasks: Vec::new(),
     }

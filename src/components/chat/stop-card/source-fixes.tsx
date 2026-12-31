@@ -141,6 +141,7 @@ export function useSourceFixes(kind: AgentType): SourceFixes {
         open
         onOpenChange={onOpenChange}
         onSucceeded={() => fixed(dialog.id)}
+        closeWhenDone
       />
     ) : dialog.type === "key" ? (
       <ChangeKeyDialog

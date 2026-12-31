@@ -15273,38 +15273,34 @@
     "waiting": "正在等待登入…",
     "verifying": "正在檢查登入狀態…",
     "browser": {
-      "title": "在瀏覽器中繼續",
-      "body": "Codeg 已開啟你的瀏覽器。請在瀏覽器中完成登入，這個視窗會自動更新。",
-      "fallback": "瀏覽器沒有開啟？請使用此連結：",
-      "bodyWeb": "登入頁面會在新分頁中開啟。在那裡完成登入後，這個視窗會自動更新。",
-      "open": "開啟登入頁面"
+      "body": "在瀏覽器裡完成登入。",
+      "elsewhere": "這次登入開在執行 Codeg 的那台電腦的瀏覽器裡。請在那裡完成，或改用代碼登入。",
+      "reopen": "重新開啟頁面"
     },
     "deviceCode": {
-      "title": "輸入此代碼",
-      "body": "在任何裝置上開啟下方頁面並登入，出現提示時輸入此代碼。",
-      "copy": "複製代碼",
+      "body": "在任何裝置上開啟登入頁面，登入後輸入這個代碼。",
       "copied": "已複製代碼",
-      "codexHint": "首次使用前，請先在 ChatGPT 的安全性設定中開啟裝置代碼登入。"
+      "codexHint": "首次使用前，請先在 ChatGPT 的安全性設定中開啟裝置代碼登入。",
+      "copyAndOpen": "複製代碼並開啟頁面"
     },
     "pasteCode": {
-      "title": "貼上代碼",
-      "body": "在任何裝置上開啟下方頁面並登入，然後把頁面顯示的代碼貼到這裡。",
+      "body": "在任何裝置上開啟登入頁面並登入，然後把頁面提供的代碼或最後的網址貼到這裡。",
       "label": "登入代碼",
       "placeholder": "貼上代碼",
-      "submit": "繼續"
+      "submit": "繼續",
+      "paste": "貼上"
     },
     "terminal": {
-      "title": "在終端機中登入",
-      "body": "請依照下方終端機中的步驟操作，完成後 Codeg 會檢查登入狀態。",
-      "done": "我完成了",
-      "checking": "正在檢查登入狀態…",
-      "notYet": "Codeg 還沒有偵測到登入。請先在終端機中完成步驟，再試一次。",
-      "cantTell": "Codeg 無法檢查這個智能體的登入狀態。如果你已完成步驟，可以關閉這個視窗。",
-      "checkFailed": "無法檢查登入狀態：{error}"
+      "body": "按照下方終端機裡的步驟操作。",
+      "done": "我已登入",
+      "starting": "正在啟動登入指令…",
+      "show": "檢視終端機"
     },
     "ownCommand": {
       "title": "用 {agent} 自己的命令登入",
-      "body": "Codeg 不能替 {agent} 登入，請在執行 Codeg 的電腦上開啟終端機完成登入。如果 {agent} 支援 API 金鑰，也可以填到 設定 → 智能體 → {agent} → 進階 → 環境變數。"
+      "body": "Codeg 不能替 {agent} 登入，請在執行 Codeg 的電腦上開啟終端機完成登入。如果 {agent} 支援 API 金鑰，也可以填到 設定 → 智能體 → {agent} → 進階 → 環境變數。",
+      "notYet": "仍顯示未登入。請先完成登入，再試一次。",
+      "checkFailed": "無法檢查登入狀態：{error}"
     },
     "unknown": {
       "title": "無法在這裡顯示這種登入方式",
@@ -15313,16 +15309,22 @@
     "useTerminal": "改用終端機",
     "succeeded": {
       "title": "已登入",
-      "body": "{agent} 已登入，你可以關閉這個視窗。"
+      "body": "{agent} 已登入，你可以關閉這個視窗。",
+      "as": "已登入 {account}",
+      "changed": "原本是 {before}，現在是 {now}。"
     },
     "failed": {
       "title": "登入未完成",
       "noDetail": "智能體沒有說明原因，請再試一次。",
-      "still_signed_out": "{agent} 仍顯示未登入，請再試一次。",
-      "command_failed": "登入命令發生錯誤而結束，請再試一次。",
+      "still_signed_out": "{agent} 仍顯示未登入，可能沒選帳號，或中途離開了。",
+      "command_failed": "登入指令出錯結束，原因可以看下方終端機的輸出。",
       "no_sign_in": "Codeg 無法替 {agent} 登入，請用它自己的工具登入。",
       "needs_local_browser": "此登入需要使用執行 Codeg 的那台電腦上的瀏覽器，請在那台電腦上登入 {agent}。",
-      "not_installed": "Codeg 找不到可用的 {agent}。請先在智能體設定中安裝或更新，然後再試一次。"
+      "not_installed": "Codeg 找不到可用的 {agent}。請先在智能體設定中安裝或更新，然後再試一次。",
+      "cannotTellTitle": "登入好了嗎？",
+      "cannot_tell": "{agent} 已經結束，沒有說明是否登入成功。如果已經登入，按「我已登入」即可。",
+      "timed_out": "15 分鐘沒有完成，已自動結束。",
+      "own_folder_only": "這個帳號只能登入到 {agent} 自己的資料夾（~/.gemini），不能放在單獨的資料夾裡。"
     },
     "cancelled": {
       "title": "已取消登入",
@@ -15330,12 +15332,28 @@
     },
     "done": "完成",
     "close": "關閉",
-    "cancel": "取消",
+    "cancel": "取消登入",
     "tryAgain": "再試一次",
     "useCode": "改用代碼登入",
     "errors": {
       "codeRefused": "登入代碼未被接受：{reason}",
       "notRunning": "這次登入已經結束，請重新開始。"
+    },
+    "openPage": "開啟登入頁面",
+    "openPageBody": "在任何裝置上開啟登入頁面，並在那裡完成登入。",
+    "copyLink": "複製連結",
+    "linkCopied": "已複製連結",
+    "goesOn": "關閉這個視窗也會繼續登入，完成後會提醒你。",
+    "otherWays": "無法登入？",
+    "turnOn": "開啟並繼續",
+    "install": "安裝或更新",
+    "signInAgain": "重新登入",
+    "waitingFor": "正在等「{name}」登入完成…",
+    "cancelOther": "取消那一次",
+    "notice": {
+      "done": "「{name}」已登入",
+      "question": "另一個不能用時，可以自動用它嗎？",
+      "yes": "可以"
     }
   },
   "WorkspaceTrust": {
@@ -15574,6 +15592,7 @@
       "shared_folder_repaired": "已修復共用資料夾：{moved}",
       "request_declined": "{agent} 請求了此版本 Codeg 不支援的功能（{name}），已拒絕。更新 Codeg 也許能解決。",
       "not_switched": "無法換到 {name}，會話留在原來的接入方式上：{error}",
+      "not_kept_whole": "無法保留完整對話，{name} 只帶了最近內容繼續。",
       "history_unreadable": "會話中有一部分已經無法從智能體的檔案裡讀到。"
     },
     "segmentBoundary": {
@@ -15843,7 +15862,7 @@
       "used_up_until": "已用完，{time} 重置",
       "needs_repair": "共用資料夾需要修復",
       "checking": "正在檢查…",
-      "unknown": "無法確認登入狀態",
+      "unknown": "使用時確認登入",
       "no_address": "供應商沒有它能用的位址",
       "key_refused": "金鑰無法使用",
       "no_balance": "餘額不足",
@@ -15883,7 +15902,8 @@
       "inTerminal": "和終端機共用",
       "autoUse": "自動使用",
       "autoUseHint": "關掉後，只有你點它才會用",
-      "autoUseOne": "自動使用 {name}"
+      "autoUseOne": "自動使用 {name}",
+      "defaultFolder": "預設"
     },
     "actions": {
       "repair": "修復",
@@ -15999,16 +16019,25 @@
       "add": "新增"
     },
     "login": {
-      "inBrowser": "點「登入」後在瀏覽器裡完成；在手機或別的電腦上開啟時，會給一個連結和授權碼。",
-      "inTerminal": "點「登入」後會在這裡開啟終端機，並執行好登入命令。",
-      "nothingLeft": "沒登入完就關掉，不會留下任何東西。",
-      "advanced": "進階選項",
-      "history": "會話歷史",
-      "historyOwn": "單獨一份",
-      "historyShared": "和 {name} 共用",
-      "folder": "資料夾",
-      "folderPlaceholder": "留空則建立新資料夾",
-      "signIn": "登入"
+      "folder": "設定資料夾",
+      "folderPlaceholder": "資料夾的完整路徑",
+      "signIn": "登入",
+      "starting": "正在開始登入…",
+      "signInTo": "登入到：{place}",
+      "change": "變更",
+      "placeDefault": "預設資料夾",
+      "placeDefaultHint": "終端機裡也會登入這個帳號",
+      "placeMade": "自動新增資料夾",
+      "placeMadeHint": "設定和歷史單獨一份",
+      "placeChosen": "自訂資料夾…",
+      "placeShared": "與「{name}」共用歷史",
+      "placeSharedHint": "兩邊的會話可以直接接著聊",
+      "takenBy": "預設資料夾已有 {account}",
+      "takenByLogin": "預設資料夾已有登入",
+      "takenBySomething": "預設資料夾可能已有登入或金鑰",
+      "takenBySignIn": "預設資料夾正在登入",
+      "otherProvider": "預設資料夾設定了其他供應商",
+      "endsOther": "會結束正在瀏覽器裡進行的「{name}」登入。"
     },
     "provider": {
       "loading": "正在讀取模型供應商…",
@@ -16032,11 +16061,6 @@
       "cancel": "取消",
       "ready": "接好了，可以開始用",
       "added": "已新增「{name}」",
-      "checking": "正在檢查登入狀態…",
-      "unsureTitle": "登入完成了嗎？",
-      "unsureHint": "無法確認登入狀態。如果你已經登入好了，就保留它。",
-      "unsureDrop": "不新增",
-      "unsureKeep": "已登入，保留",
       "sameTitle": "「{name}」就是這個帳號",
       "sameHint": "它已經在清單裡了。只有這個帳號有不止一個套餐時，才需要再加一條。",
       "sameKeep": "仍然新增",
@@ -16051,7 +16075,8 @@
       "setToSwitch": "已設為：用完自動換，按順序",
       "questionFor": "另一個用不了時，可以自動用它嗎？它現在是下面智慧體的第二個接入方式：",
       "questionForHint": "新會話和背景工作也一樣。以後可以在各智慧體的頁面裡改。",
-      "questionPaid": "它按量付費，自動用它也會計費。"
+      "questionPaid": "它按量付費，自動用它也會計費。",
+      "signedIn": "已登入 {name}"
     },
     "remove": {
       "title": "移除「{name}」？",
@@ -16084,7 +16109,7 @@
       "signedIn": "已登入",
       "signedInAs": "已登入 {account}",
       "signedOut": "還沒登入，或登入已失效",
-      "signInUnknown": "無法確認登入狀態，可以直接試試。",
+      "signInUnknown": "傳送第一則訊息時會確認登入",
       "signInChecking": "正在檢查…",
       "signInAgain": "重新登入",
       "recheck": "重新檢查",
@@ -16104,7 +16129,7 @@
       "otherWays": "其他方式",
       "otherWaysHint": "寫進 {agent} 的設定檔",
       "advanced": "進階",
-      "folder": "資料夾",
+      "folder": "設定資料夾",
       "id": "ID",
       "env": "環境變數",
       "envHint": "每行一個 NAME=value，會加到智能體自己的變數之上。",
@@ -16116,7 +16141,11 @@
       "turnOff": "關閉",
       "turnOn": "啟用",
       "remove": "移除",
-      "useInTerminal": "讓終端機也用它"
+      "useInTerminal": "讓終端機也用它",
+      "signInNotTold": "{agent} 不提供登入狀態，需要登入時會提醒你",
+      "folderDefault": "預設資料夾，終端機裡也用它",
+      "folderCopy": "複製路徑",
+      "folderCopied": "已複製路徑"
     },
     "models": {
       "title": "模型對應表",
@@ -16133,7 +16162,8 @@
       "signOutFailed": "無法登出",
       "repairFailed": "無法修復共用資料夾",
       "repaired": "共用資料夾已修復。原本擋住位置的內容都已保留，並在名稱後加上 .codeg-conflict。",
-      "savedAsProvider": "已存進「模型供應商」，其他智能體也能用；這一條不變"
+      "savedAsProvider": "已存進「模型供應商」，其他智能體也能用；這一條不變",
+      "cancelSignInFailed": "無法取消登入"
     },
     "terminal": {
       "title": "讓終端機也用「{name}」？",
@@ -16155,13 +16185,25 @@
     },
     "errors": {
       "loginShared": "還有別的接入方式在用這個登入，所以不能在這裡登出。",
-      "noOwnLogin": "這個接入方式沒有自己的登入，無需登出。"
+      "noOwnLogin": "這個接入方式沒有自己的登入，無需登出。",
+      "defaultTaken": "預設資料夾裡已經有登入或金鑰，請換一個資料夾。",
+      "folderInUse": "「{owner}」已經在用這個資料夾，請換一個。"
+    },
+    "signingIn": {
+      "name": "新帳號",
+      "goesOn": "正在登入…",
+      "failed": "登入沒有完成",
+      "cancel": "取消登入",
+      "drop": "不新增",
+      "goOn": "繼續",
+      "again": "重試"
     }
   },
   "SourceMenu": {
     "left": "剩 {percent}%",
     "carried": {
       "native": "接著原會話",
+      "copied": "複製並接著原會話",
       "recent": "只帶最近內容",
       "since_then": "接著它原來的會話，補上之後的內容"
     },
@@ -16171,6 +16213,11 @@
     "keep": "使用中，點一下就不換了",
     "stays": "這個會話不自動換",
     "staysFailed": "無法變更這項設定",
+    "keepAll": {
+      "label": "保留完整對話",
+      "hint": "複製會話到對方的資料夾。對方要重讀整個會話，會多用一些額度。",
+      "hintTokens": "複製會話到對方的資料夾。對方要重讀約 {tokens} token，會多用一些額度。"
+    },
     "manage": "管理接入方式…",
     "unread": "無法確認換過去會怎樣：{error}",
     "out": {
@@ -16312,7 +16359,8 @@
       "detail": "繼續用 {agent}，會話留在那裡，這則訊息不會重新傳送；回到 {before}，這則訊息放回輸入框。",
       "stay": "繼續用 {agent}",
       "back": "回到 {agent}"
-    }
+    },
+    "goOn": "繼續"
   },
   "SourceNeeded": {
     "none": "{agent} 還沒有接入方式",

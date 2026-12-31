@@ -32,9 +32,12 @@ pub(crate) mod tools;
 mod tests;
 
 /// How long the handshake waits for an API-key `authenticate`. Google sign-in
-/// may run the CLI's own browser flow, so it gets the browser-free sign-in's
-/// time limit instead ([`crate::acp::antigravity_login::LOGIN_EXPIRES_SECS`]).
+/// may run the CLI's own browser flow, so it gets
+/// [`ANTIGRAVITY_HANDSHAKE_GOOGLE_TIMEOUT`] instead.
 pub(crate) const ANTIGRAVITY_HANDSHAKE_AUTH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the user has for Google's page while a session starts.
+pub(crate) const ANTIGRAVITY_HANDSHAKE_GOOGLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub struct Antigravity;
 
@@ -140,7 +143,7 @@ impl AcpDialect for Antigravity {
         Some(HandshakeAuth {
             method_id: method.to_string(),
             timeout: if google {
-                Duration::from_secs(crate::acp::antigravity_login::LOGIN_EXPIRES_SECS)
+                ANTIGRAVITY_HANDSHAKE_GOOGLE_TIMEOUT
             } else {
                 ANTIGRAVITY_HANDSHAKE_AUTH_TIMEOUT
             },

@@ -74,7 +74,8 @@ async fn pick_with(
     start: SwitchStart,
 ) -> Result<ConversationSource, AppCommandError> {
     let (emitter, now) = (EventEmitter::Noop, SwitchWhen::Now);
-    source_switch_core(&rig.manager, &rig.db, &emitter, id, to.clone(), None, now, stops, start)
+    let (manager, db, to) = (&rig.manager, &rig.db, to.clone());
+    source_switch_core(manager, db, &emitter, id, to, None, now, stops, false, start)
         .await
 }
 

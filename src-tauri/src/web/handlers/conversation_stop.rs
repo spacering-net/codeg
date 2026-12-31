@@ -72,7 +72,7 @@ mod tests {
         let params: SourceStopAnswerParams = serde_json::from_value(serde_json::json!({
             "conversationId": 7,
             "attemptId": "turn/2",
-            "action": {"type": "switch", "to": "codex@work", "stop_background_work": true},
+            "action": {"type": "switch", "to": "codex@work", "stop_background_work": true, "keep_all": true},
             "remember": false,
             "others": [{"conversation_id": 8, "attempt_id": "turn/1"}]
         }))
@@ -85,6 +85,7 @@ mod tests {
                 to: "codex@work".parse().unwrap(),
                 model: None,
                 stop_background_work: true,
+                keep_all: true,
                 start: SwitchStart::default(),
             }
         );

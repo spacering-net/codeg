@@ -1,0 +1,9 @@
+{
+  "instance": "claude_code@two",
+  "id": 1767139200125,
+  "phase": "starting",
+  "waiting_for": {
+    "instance": "claude_code@one",
+    "id": 1767139200124
+  }
+}

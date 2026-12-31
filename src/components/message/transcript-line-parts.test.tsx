@@ -104,6 +104,22 @@ describe("NoticePart", () => {
     expect(screen.getByRole("note").textContent).not.toContain("@")
   })
 
+  it("says where only the latest went along", () => {
+    renderEn(
+      <NoticePart
+        part={notice({
+          severity: "warning",
+          text: "not whole",
+          code: "not_kept_whole",
+          params: { to: "claude_code@work" },
+        })}
+      />
+    )
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "The whole conversation couldn't be kept: work continues with only the latest messages."
+    )
+  })
+
   it("says that a part of the conversation is missing", () => {
     renderEn(
       <NoticePart

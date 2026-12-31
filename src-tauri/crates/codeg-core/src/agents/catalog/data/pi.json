@@ -81,5 +81,6 @@
       "model_scoped": true
     }
   ],
-  "login_files": ["auth.json"]
+  "login_files": ["auth.json"],
+  "session_copy": true
 }

@@ -11,12 +11,12 @@ import {
 } from "@/lib/agent-contract"
 import {
   cancelAgentSignIn,
+  confirmAgentSignIn,
   getAgentSignIn,
   startAgentSignIn,
   submitAgentSignInCode,
   subscribeAgentSignIn,
 } from "@/lib/api/agent-auth"
-import { refreshAgentReadiness } from "@/lib/api/agent-readiness"
 import {
   toErrorMessage,
   toLocalizedErrorMessage,
@@ -25,61 +25,57 @@ import {
 import { onTransportReconnect } from "@/lib/platform"
 
 import { acceptFlow, isFinished, type FlowSource } from "./sign-in-flow"
-
-/** What "I'm done" (a terminal sign-in) found when it re-detected. */
-export type RecheckState =
-  | { state: "idle" }
-  | { state: "checking" }
-  // Readiness says signed out: the steps in the terminal aren't finished.
-  | { state: "signed_out" }
-  // Readiness can't tell; `unknown` is never shown as signed out.
-  | { state: "unknown" }
-  | { state: "error"; message: string }
+import { watchSignIn } from "./sign-in-watch"
 
 export interface AgentSignIn {
-  /**
-   * The flow to show: the backend's, except that once "I'm done" finds the
-   * instance signed in it shows `succeeded` whatever the backend says next.
-   */
+  /** The flow to show, the backend's. */
   flow: SignInFlow
+  /** A pasted code, or "I'm signed in", is on its way. */
   submitting: boolean
-  /** Why the last pasted code couldn't be sent (the request itself failed). */
+  /** Why that couldn't be sent, or wasn't taken. */
   submitError: string | null
-  recheck: RecheckState
   submitCode(code: string): void
+  /** The user says that it is done, where Codeg can't tell. */
+  confirm(): void
   /** Starts over; `interaction` asks the backend for a particular method. */
   restart(interaction?: SignInInteraction): void
-  /** "I'm done": re-detects the instance's sign-in. */
-  recheckSignIn(): void
+  /** Ends it: nothing is left of a login that was being added. */
+  cancel(): void
+  /** Ends the one it waits for. */
+  cancelOther(): void
 }
 
 /**
- * One sign-in, for as long as the component using it is mounted: it starts on
- * mount and is cancelled on unmount unless the backend already finished it.
- * Nothing is started again without the user asking.
+ * One sign-in as the backend tells it, for as long as the component using it
+ * is mounted. Mounting starts it, or joins the one that goes on; `started` is
+ * one the caller has just started itself. Unmounting ends nothing: only
+ * `cancel` does, and nothing is started again without the user asking.
  */
-export function useAgentSignIn(instance: AgentInstanceId): AgentSignIn {
+export function useAgentSignIn(
+  instance: AgentInstanceId,
+  started?: SignInFlow | null
+): AgentSignIn {
   const tRoot = useTranslations()
-  const [flow, setFlow] = useState<SignInFlow>(() => ({
-    instance,
-    phase: "starting",
-  }))
-  const [confirmed, setConfirmed] = useState(false)
+  const [flow, setFlow] = useState<SignInFlow>(
+    () => started ?? { instance, phase: "starting" }
+  )
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const [recheck, setRecheck] = useState<RecheckState>({ state: "idle" })
 
-  // The backend's last word on the current attempt (`null` until it has said
-  // anything), read by the merge rule and by the cancel on unmount.
-  const latest = useRef<SignInFlow | null>(null)
+  // The backend's last word on the current attempt; `null` until it has said
+  // anything.
+  const latest = useRef<SignInFlow | null>(started ?? null)
   // Bumped per start and on unmount: answers to an older one are dropped.
   const attempt = useRef(0)
-  // Whether this mount sent a start, so unmount knows there is one to cancel.
-  const requested = useRef(false)
-  // Whether this attempt's start has been answered. A `cancelled` pushed
-  // before that is the tail of the flow it replaced (or that the last close
-  // cancelled), not news about this one.
-  const acknowledged = useRef(false)
+  // Whether this attempt's start has been answered. How one ended that is
+  // pushed before that is the tail of an earlier flow.
+  const acknowledged = useRef(Boolean(started))
+  const startedRef = useRef(Boolean(started))
+  // How a flow ended before the start was answered: this one's, when that was
+  // quick, or an earlier one's.
+  const early = useRef<SignInFlow | null>(null)
+  /** Which flow the start on its way is; `undefined`: it failed. */
+  const starting = useRef<Promise<number | undefined> | null>(null)
 
   const receive = useCallback((next: SignInFlow, source: FlowSource) => {
     if (!acceptFlow(latest.current, next, source)) return
@@ -90,17 +86,29 @@ export function useAgentSignIn(instance: AgentInstanceId): AgentSignIn {
   const begin = useCallback(
     (interaction?: SignInInteraction) => {
       const token = ++attempt.current
-      requested.current = true
       acknowledged.current = false
       latest.current = null
+      early.current = null
       const settle = (next: SignInFlow) => {
         if (token !== attempt.current) return
         acknowledged.current = true
         receive(next, "response")
+        const ended = early.current
+        early.current = null
+        if (ended && ended.id === next.id) receive(ended, "event")
       }
-      startAgentSignIn(instance, interaction).then(
-        (answer) => settle(parseSignInFlow(answer) ?? failed(instance)),
-        (error: unknown) => settle(failed(instance, toErrorMessage(error)))
+      starting.current = startAgentSignIn(instance, interaction).then(
+        (answer) => {
+          const next = parseSignInFlow(answer) ?? failed(instance)
+          settle(next)
+          return next.id
+        },
+        (error: unknown) => {
+          // Which flow that was isn't known: another window may have begun one
+          // since. It has its line in the list, and goes by itself.
+          settle(failed(instance, toErrorMessage(error)))
+          return undefined
+        }
       )
     },
     [instance, receive]
@@ -110,12 +118,14 @@ export function useAgentSignIn(instance: AgentInstanceId): AgentSignIn {
     const unsubscribe = subscribeAgentSignIn((pushed) => {
       const next = parseSignInFlow(pushed)
       if (!next || next.instance !== instance) return
-      if (next.phase === "cancelled" && !acknowledged.current) return
+      if (!acknowledged.current && isFinished(next.phase)) {
+        early.current = next
+        return
+      }
       receive(next, "event")
     })
-    // Whatever was said while the connection was gone was missed: on a phone
-    // that is the whole sign-in, done in its browser.
-    const offReconnect = onTransportReconnect(() => {
+    /** Asks how it stands: what was said meanwhile was missed. */
+    const catchUp = () => {
       // Until the start is answered, the backend's last flow may be another.
       if (!acknowledged.current) return
       const token = attempt.current
@@ -126,53 +136,59 @@ export function useAgentSignIn(instance: AgentInstanceId): AgentSignIn {
           // Without one the backend was restarted: nothing waits any more. An
           // event since then is newer than the answer.
           receive(
-            current ?? { instance, phase: "cancelled" },
+            current ?? { instance, id: known?.id, phase: "cancelled" },
             latest.current === known ? "event" : "response"
           )
         },
         () => {}
       )
-    })
+    }
+    // On a phone that is the whole sign-in, done in its browser.
+    const offReconnect = onTransportReconnect(catchUp)
+    const release = watchSignIn(instance)
     // A tick later, so that React's development double mount (mount, unmount,
-    // mount in one go) sends one start rather than start, cancel, start —
-    // requests that could reach the backend out of order.
-    const timer = setTimeout(() => begin(), 0)
+    // mount in one go) sends one start.
+    const timer = setTimeout(() => {
+      // One that was started before this listened may have gone on since.
+      if (startedRef.current) catchUp()
+      else begin()
+    }, 0)
     return () => {
       clearTimeout(timer)
+      release()
       offReconnect?.()
       unsubscribe()
       attempt.current += 1
-      const last = latest.current
-      if (requested.current && !(last && isFinished(last.phase))) {
-        cancelAgentSignIn(instance).catch(() => {})
-      }
-      requested.current = false
     }
   }, [instance, begin, receive])
 
   const restart = useCallback(
     (interaction?: SignInInteraction) => {
       setFlow({ instance, phase: "starting" })
-      setConfirmed(false)
       setSubmitting(false)
       setSubmitError(null)
-      setRecheck({ state: "idle" })
       begin(interaction)
     },
     [instance, begin]
   )
 
-  const submitCode = useCallback(
-    (code: string) => {
+  /** Sends what the user did about the flow on screen. */
+  const send = useCallback(
+    (request: (flow: number | undefined) => Promise<SignInFlow>) => {
       const token = attempt.current
       setSubmitting(true)
       setSubmitError(null)
-      submitAgentSignInCode(instance, code).then(
+      request(latest.current?.id).then(
         (answer) => {
           if (token !== attempt.current) return
           setSubmitting(false)
           const next = parseSignInFlow(answer)
-          if (next) receive(next, "response")
+          if (!next) return
+          // The user's word on one that had ended without a clear end.
+          if (next.phase === "succeeded") {
+            latest.current = next
+            setFlow(next)
+          } else receive(next, "response")
         },
         (error: unknown) => {
           if (token !== attempt.current) return
@@ -186,40 +202,41 @@ export function useAgentSignIn(instance: AgentInstanceId): AgentSignIn {
         }
       )
     },
-    [instance, receive, tRoot]
+    [receive, tRoot]
+  )
+  const submitCode = useCallback(
+    (code: string) =>
+      send((flowId) => submitAgentSignInCode(instance, flowId, code)),
+    [instance, send]
+  )
+  const confirm = useCallback(
+    () => send((flowId) => confirmAgentSignIn(instance, flowId)),
+    [instance, send]
   )
 
-  const recheckSignIn = useCallback(() => {
-    const token = attempt.current
-    setRecheck({ state: "checking" })
-    refreshAgentReadiness(instance).then(
-      (snapshots) => {
-        if (token !== attempt.current) return
-        const auth = snapshots.find((s) => s.instance === instance)?.auth
-        if (auth === "signed_in") {
-          setConfirmed(true)
-          setRecheck({ state: "idle" })
-        } else {
-          setRecheck({
-            state: auth === "signed_out" ? "signed_out" : "unknown",
-          })
-        }
-      },
-      (error: unknown) => {
-        if (token !== attempt.current) return
-        setRecheck({ state: "error", message: toErrorMessage(error) })
-      }
-    )
+  const cancel = useCallback(() => {
+    // Only by its name, or it could end a later one: before the start is
+    // answered it has none yet.
+    const end = (id: number | undefined) => {
+      if (id !== undefined) cancelAgentSignIn(instance, id).catch(() => {})
+    }
+    if (latest.current) end(latest.current.id)
+    else void starting.current?.then(end)
   }, [instance])
+  const cancelOther = useCallback(() => {
+    const other = latest.current?.waiting_for
+    if (other) cancelAgentSignIn(other.instance, other.id).catch(() => {})
+  }, [])
 
   return {
-    flow: confirmed ? { instance, phase: "succeeded" } : flow,
+    flow,
     submitting,
     submitError,
-    recheck,
     submitCode,
+    confirm,
     restart,
-    recheckSignIn,
+    cancel,
+    cancelOther,
   }
 }
 

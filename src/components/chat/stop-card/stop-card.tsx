@@ -6,10 +6,12 @@ import { useLocale, useTranslations } from "next-intl"
 
 import { useSourceName } from "@/components/agents/source-picker"
 import {
+  canKeepAll,
   menuRow,
   SourceOptions,
   SourcePopover,
   SourcePopoverRule,
+  useKeepAllHint,
 } from "@/components/chat/source-menu"
 import { useAgentSourceName } from "@/components/message/use-agent-source-name"
 import { billingOf } from "@/components/settings/agents/sources/source-view"
@@ -51,6 +53,8 @@ export interface StopChoice {
   remember: boolean
   /** The others stopped here as well; `null`: only this one. */
   others: TickedOthers | null
+  /** All of the conversation goes along where it can be copied. */
+  keepAll?: boolean
 }
 
 export const NOTHING_TICKED: StopChoice = { remember: false, others: null }
@@ -76,6 +80,8 @@ export interface StopCardProps {
   reason: OutReason
   /** What it ran on, as far as it is known. */
   source: SourceSummary | null
+  /** It was signed in to since: a sign-in whose window was closed. */
+  signedIn?: boolean
   /** This client's own answer, on its way. */
   answering: StopAction | null
   /** The offer to show first, instead of the best one. */
@@ -172,6 +178,7 @@ export function AskingCard({
   reason: why,
   title,
   source,
+  signedIn,
   front,
   fixing,
   error,
@@ -186,7 +193,13 @@ export function AskingCard({
 }: Omit<StopCardProps, "stop" | "answering"> & {
   stop: Pick<
     ConversationStop,
-    "instance" | "until" | "failure" | "error" | "offers" | "running_tasks"
+    | "conversation_id"
+    | "instance"
+    | "until"
+    | "failure"
+    | "error"
+    | "offers"
+    | "running_tasks"
   >
   /** Instead of the one for `reason`. */
   title?: string
@@ -212,7 +225,8 @@ export function AskingCard({
     { until: stop.until, offers },
     reason,
     source,
-    words.now
+    words.now,
+    signedIn
   )
   // Another offer in front, or other costs: they have to be ticked again.
   const ticked =
@@ -223,6 +237,7 @@ export function AskingCard({
   const others = (ticked?.refs ?? best?.others ?? []).length
   // One source or none: there is no rule to change.
   const canRemember = reason === "usage_limit" && best !== undefined
+  const canKeep = canKeepAll(offers)
   const tasks = stop.running_tasks?.length ?? 0
 
   const titleText = () => {
@@ -287,6 +302,8 @@ export function AskingCard({
         return t("wait", { time: words.clock(button.until) })
       case "retry":
         return reason === "no_balance" ? t("toppedUp") : t("retry")
+      case "go_on":
+        return t("goOn")
       case "sign_in":
         return t("signIn")
       case "change_key":
@@ -301,10 +318,11 @@ export function AskingCard({
   const press = (button: StopButton) => {
     switch (button.type) {
       case "switch":
-        return onAnswer(switchTo(button.offer), choice)
+        return onAnswer(switchTo(button.offer, choice.keepAll), choice)
       case "wait":
         return onAnswer({ type: "wait" }, choice)
       case "retry":
+      case "go_on":
         return onAnswer({ type: "retry" }, choice)
       default:
         return onFix(button.type, choice)
@@ -314,7 +332,7 @@ export function AskingCard({
   const pick = (offer: StopOffer) => {
     if (ticked && onFront && !tickHolds(ticked, offer, isPaid(offer))) {
       onFront(offer.instance)
-    } else onAnswer(switchTo(offer), choice)
+    } else onAnswer(switchTo(offer, choice.keepAll), choice)
   }
 
   const said = detail()
@@ -365,6 +383,7 @@ export function AskingCard({
               kind={kind}
               label={t("other")}
               offers={rest}
+              keepAll={choice.keepAll}
               agents={agents}
               disabled={fixing}
               onPick={pick}
@@ -387,8 +406,16 @@ export function AskingCard({
         </>
       }
     >
-      {others > 0 || canRemember ? (
+      {others > 0 || canRemember || canKeep ? (
         <div className="mt-3 space-y-2">
+          {canKeep ? (
+            <KeepAllTick
+              conversationId={stop.conversation_id}
+              checked={choice.keepAll === true}
+              disabled={elsewhere}
+              onChange={(keepAll) => onChoice?.({ ...choice, keepAll })}
+            />
+          ) : null}
           {best && others > 0 ? (
             <Tick
               checked={ticked !== null}
@@ -439,6 +466,7 @@ function Waiting({
   const at = resetsAt(stop, words.now)
   const offers = stop.offers ?? []
   const [only] = offers
+  const [keepAll, setKeepAll] = useState(false)
   return (
     <AttentionCard
       slot="stop-card"
@@ -460,7 +488,7 @@ function Waiting({
               variant="outline"
               className={ACTION_CLASS}
               disabled={!words.isKnown(only)}
-              onClick={() => onAnswer(switchTo(only), NOTHING_TICKED)}
+              onClick={() => onAnswer(switchTo(only, keepAll), NOTHING_TICKED)}
             >
               {words.noted(
                 t("instead.plain", { name: words.nameOf(only.instance) }),
@@ -473,8 +501,11 @@ function Waiting({
               kind={kind}
               label={t("instead.any")}
               offers={offers}
+              keepAll={keepAll}
               disabled={fixing}
-              onPick={(offer) => onAnswer(switchTo(offer), NOTHING_TICKED)}
+              onPick={(offer) =>
+                onAnswer(switchTo(offer, keepAll), NOTHING_TICKED)
+              }
               onAdd={() => onFix("add", NOTHING_TICKED)}
             />
           ) : null}
@@ -490,7 +521,17 @@ function Waiting({
           </Button>
         </>
       }
-    />
+    >
+      {canKeepAll(offers) ? (
+        <div className="mt-3">
+          <KeepAllTick
+            conversationId={stop.conversation_id}
+            checked={keepAll}
+            onChange={setKeepAll}
+          />
+        </div>
+      ) : null}
+    </AttentionCard>
   )
 }
 
@@ -546,8 +587,15 @@ function GoingOn({
   )
 }
 
-function switchTo({ instance, model }: StopOffer): StopAction {
-  return { type: "switch", to: instance, ...(model ? { model } : {}) }
+/** `keepAll` as it was ticked, whatever this conversation can do: the others that
+ *  go along may each be able to. */
+function switchTo({ instance, model }: StopOffer, keepAll = false): StopAction {
+  return {
+    type: "switch",
+    to: instance,
+    ...(model ? { model } : {}),
+    ...(keepAll ? { keep_all: true } : {}),
+  }
 }
 
 /** The agent that was picked already, beside what the card offers. */
@@ -615,6 +663,7 @@ function OfferMenu({
   kind,
   label,
   offers,
+  keepAll,
   agents,
   disabled,
   onPick,
@@ -623,6 +672,7 @@ function OfferMenu({
   kind: AgentType
   label: string
   offers: readonly StopOffer[]
+  keepAll?: boolean
   agents?: OtherAgents
   disabled?: boolean
   onPick: (offer: StopOffer) => void
@@ -642,6 +692,7 @@ function OfferMenu({
                   ...offer,
                   same_model: offer.model === undefined,
                 }))}
+                keepAll={keepAll}
                 onPick={({ instance }) => {
                   const offer = offers.find((one) => one.instance === instance)
                   close()
@@ -716,6 +767,26 @@ function CardMenu({
     >
       {children(phone, () => setOpen(false))}
     </SourcePopover>
+  )
+}
+
+/** "Keep the whole conversation", and what that costs. */
+function KeepAllTick({
+  conversationId,
+  ...tick
+}: {
+  conversationId: number
+  checked: boolean
+  disabled?: boolean
+  onChange: (checked: boolean) => void
+}) {
+  const t = useTranslations("SourceMenu.keepAll")
+  const hint = useKeepAllHint(conversationId)
+  return (
+    <Tick {...tick}>
+      {t("label")}
+      <span className="block opacity-80">{hint}</span>
+    </Tick>
   )
 }
 

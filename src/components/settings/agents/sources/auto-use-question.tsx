@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from "react"
+import { CheckCircle2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -14,15 +15,15 @@ import {
   type KindSources,
   type SourceSummary,
 } from "@/lib/agent-contract"
-import { setSourcePolicy, updateSource } from "@/lib/api/sources"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { findSource, hasSignIn, sourceLabel } from "@/lib/source-label"
+import { answerUse, asksAboutUse } from "@/lib/source-use"
 import type { AgentType } from "@/lib/types"
 import { refreshSources, useSourcesStore } from "@/stores/sources-store"
 
 import { mainModelOf } from "./source-models"
-import { asksAboutUse, billingOf } from "./source-view"
+import { billingOf } from "./source-view"
 
 /** A source just added, with the list it is in. */
 export interface AddedSource {
@@ -68,12 +69,15 @@ function modelOf({ current, source }: AddedSource): string | null {
 export function AutoUseQuestion({
   asked,
   kind,
+  signedIn = false,
   onAnswered,
 }: {
   /** What {@link toAskAbout} answered; not empty. */
   asked: readonly AddedSource[]
   /** The agent whose settings this is asked in: it needn't be named. */
   kind?: AgentType
+  /** It was just signed in to, which is said first. */
+  signedIn?: boolean
   onAnswered: () => void
 }) {
   const t = useTranslations("SourceSettings.add")
@@ -87,20 +91,7 @@ export function AutoUseQuestion({
     try {
       let switches = false
       for (const one of asked) {
-        const { current, source } = one
-        const model = yes ? modelOf(one) : null
-        await updateSource(source.id, {
-          autoUse: yes,
-          ...(model ? { fallbackModel: model } : {}),
-        })
-        if (yes && current.policy.when_out === "ask") {
-          await setSourcePolicy(current.kind, {
-            ...current.policy,
-            when_out: "switch_in_order",
-          })
-          switches = true
-        }
-        await refreshSources(current.kind)
+        if (await answerUse(one, yes, modelOf(one))) switches = true
       }
       if (switches) toast.success(t("setToSwitch"))
       onAnswered()
@@ -130,7 +121,15 @@ export function AutoUseQuestion({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{t("questionTitle", { name })}</DialogTitle>
+        <DialogTitle className="flex items-center gap-2 break-words">
+          {signedIn ? (
+            <CheckCircle2
+              aria-hidden
+              className="size-5 shrink-0 text-emerald-500"
+            />
+          ) : null}
+          {t(signedIn ? "signedIn" : "questionTitle", { name })}
+        </DialogTitle>
       </DialogHeader>
       {isHere ? (
         <div className="space-y-1">
