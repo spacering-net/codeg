@@ -65,7 +65,10 @@ impl Runtime {
         if self._lock.is_none() {
             return false;
         }
-        let file = match OpenOptions::new().write(true).open(lock_path(&self.dir, id)) {
+        let file = match OpenOptions::new()
+            .write(true)
+            .open(lock_path(&self.dir, id))
+        {
             Ok(file) => file,
             // Not to be told from one that runs: its work isn't taken.
             Err(error) => return error.kind() != io::ErrorKind::NotFound,
@@ -120,8 +123,8 @@ pub fn start(data_dir: &Path) -> io::Result<&'static Runtime> {
     if let Some(runtime) = CURRENT.get() {
         return Ok(runtime);
     }
-    let runtime = Runtime::start(data_dir)
-        .inspect_err(|_| REFUSED.store(true, Ordering::Release))?;
+    let runtime =
+        Runtime::start(data_dir).inspect_err(|_| REFUSED.store(true, Ordering::Release))?;
     Ok(CURRENT.get_or_init(|| runtime))
 }
 
