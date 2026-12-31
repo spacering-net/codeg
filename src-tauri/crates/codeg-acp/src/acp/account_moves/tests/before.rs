@@ -550,30 +550,6 @@ async fn a_codex_session_of_another_provider_is_not_gone_on_with() {
     assert_eq!(live.dividers(), [(here.clone(), here, MoveReason::SourceChanged)]);
 }
 
-/// What a compaction left is only read back by the login it was written for: the
-/// session isn't opened on another one, whoever opens the conversation.
-#[tokio::test]
-async fn a_compacted_codex_session_is_not_opened_on_another_login() {
-    let rig = Rig::of(AgentType::Codex).await;
-    let here = rig.here();
-    rig.save_in("home", SESSION, Some("fix the build"));
-    let id = rig.saved(&here, SESSION).await;
-    let login = |account: &str| route(None, None, Some(account));
-    let last = login("me@example.com");
-    conversation_source_service::set_last_route(&rig.db.conn, id, Some(&last))
-        .await
-        .unwrap();
-    rig.accounts.leads_to(&here, login("you@example.com"));
-    assert!(rig.moves.leads_elsewhere(id, &here).await);
-    assert!(!rig.moves.wrote_elsewhere(id, &here).await, "nothing was compacted");
-
-    let file = session_file(rig.kind, &rig.dir("home"), SESSION);
-    let compacted = json!({"type": "compacted", "payload": {"message": ""}});
-    let session = std::fs::read_to_string(&file).unwrap();
-    write(&file, &format!("{session}{compacted}\n"));
-    assert!(rig.moves.wrote_elsewhere(id, &here).await);
-}
-
 // ── The source is known to be used up ───────────────────────────────────
 
 #[tokio::test]

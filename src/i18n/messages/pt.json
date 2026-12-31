@@ -15603,7 +15603,7 @@
       "switched": "{why}; trocou para <to>{name}</to>",
       "wentBack": "<to>{name}</to> voltou a funcionar; a conversa voltou para lá",
       "sourceChanged": "<to>{name}</to> agora usa outra conta ou outro provedor",
-      "historyRefused": "<to>{name}</to> não conseguiu ler a sessão anterior",
+      "historyRefused": "<to>{name}</to> não conseguiu ler a sessão anterior e continua em uma nova",
       "billing": " ({billing})",
       "out": {
         "five_hour": "{name} atingiu o limite de 5 horas",
@@ -16208,6 +16208,13 @@
       "copied": "Copia a sessão e a continua",
       "recent": "Leva só o mais recente",
       "since_then": "Continua a sua sessão anterior, com o que aconteceu desde então"
+    },
+    "recent": {
+      "provider_mismatch": "Não consegue abrir a sessão com outro provedor: leva só o mais recente",
+      "refused": "Não conseguiu ler a sessão: leva só o mais recente",
+      "other_folder": "Guarda as sessões em outra pasta: leva só o mais recente",
+      "session_taken": "Outra conversa está usando a sessão: leva só o mais recente",
+      "history_unreadable": "A sessão não pode mais ser aberta: leva só o mais recente"
     },
     "switchModel": "com {model}",
     "askModel": "você escolhe um modelo",

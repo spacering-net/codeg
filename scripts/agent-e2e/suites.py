@@ -269,18 +269,23 @@ def accounts(r):
         return zcode_settings(r, conv, c)
     if r.agent == "codex":
         c = shared_history(r, conv, c)
+        cannot_read(r)
+        built_in(r)
 
     other = elsewhere(r)
     codex = r.agent == "codex"
     where = "at another address" if codex else "on another login"
     session = r.session_of(conv)
     move(r, conv, other, c)
-    # What each agent has said by now, and what of it that session has.
+    # What each agent has said by now.
     said = ["one", *([] if r.agent == "pi" else ["elsewhere", "home"]), *(["two", "three"] if codex else [])]
-    own = [word for word in said if not (codex and word == "elsewhere")]
     reaches(r, c, conv, "four", "sk-two", f"it goes on {where}")
-    holds(r, "four", [], said)
-    r.check(r.session_of(conv) != session, "in a session of its own", session)
+    # Codex's sources are in one folder, whatever their address.
+    holds(r, "four", *(said, []) if codex else ([], said))
+    if codex:
+        goes_on_in(r, conv, session, "in the same session")
+    else:
+        r.check(r.session_of(conv) != session, "in a session of its own", session)
     n = len(r.snap(c)["turns"])
     r.check(n >= 2, f"with its earlier turns shown ({n})")
 
@@ -298,7 +303,7 @@ def accounts(r):
 
     move(r, conv, r.source, c)
     reaches(r, c, conv, "five", "sk-one", "and back on the first one")
-    holds(r, "five", own, ["four"])
+    holds(r, "five", *([*said, "four"], []) if codex else (said, ["four"]))
     goes_on_in(r, conv, session, "in the session it had there")
     if codex:
         usage_limit(r, conv, c, other)
@@ -334,18 +339,110 @@ def begins_to_sign_in(r):
 
 
 def another_key(r, conv, c):
-    """Another provider in the same folder: the same session, whole. Codex
-    ties a thread to its provider, so there each has one of its own."""
-    session, codex = r.session_of(conv), r.agent == "codex"
+    """Another provider in the same folder: the same session, whole. Codex ties a
+    thread to its provider's id, which Codeg then gives the other one."""
+    session = r.session_of(conv)
     second = r.add_provider("second", "sk-two")
     move(r, conv, second, c)
     reaches(r, c, conv, "elsewhere", "sk-two", "it goes on with another provider's key")
-    holds(r, "elsewhere", *([], ["one"]) if codex else (["one"], []))
+    holds(r, "elsewhere", ["one"])
     move(r, conv, r.source, c)
     reaches(r, c, conv, "home", "sk-one", "and back with the first one")
-    holds(r, "home", *(["one"], ["elsewhere"]) if codex else (["one", "elsewhere"], []))
+    holds(r, "home", ["one", "elsewhere"])
     goes_on_in(r, conv, session, "in the session it began in")
     r.must("source_remove", {"id": second, "signOut": False})
+
+
+def cannot_read(r):
+    """Another provider can't read what the session holds, which only its answer
+    says. The conversation starts over there by itself; from then on nothing is
+    tried again, and each of them has the session it had."""
+    other = r.add_provider("Picky", "sk-two")
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY early\nSEALED sk-two", "a session another provider can't read")
+    first, mark = r.session_of(conv), len(r.llm_log())
+    move(r, conv, other, c)
+    goes_on_in(r, conv, first, "it is tried there")
+    reaches(r, c, conv, "late", "sk-two", "refused, the message is answered all the same")
+    holds_told(r, "late", ["early"])
+    second = r.session_of(conv)
+    r.check(second != first, "in a new session", second)
+    # What the page says of it: that it went there with the session it had, and that
+    # this couldn't be read there.
+    said = lambda items: [[x["from_instance"], x["to_instance"], x["reason"], x["method"]]
+                          for x in items if x["type"] == "segment_boundary"]
+    wants = [[r.source, other, "manual", "resume_in_group"], [other, other, "history_refused", "fresh_with_handoff"]]
+    shown = said(r.items(c, "segment_boundary"))
+    r.check(shown == wants, "and the page says so", shown)
+    saved = lambda: said(r.must("conversation_history_transcript", {"conversationId": conv}).get("items") or [])
+    r.check(until(lambda: saved() == wants, 10), "  also once it is opened again", saved())
+    for n, (to, key, session, missed) in enumerate([
+        (r.source, "sk-one", first, "late"),
+        (other, "sk-two", second, "back0"),
+        (r.source, "sk-one", first, "back1"),
+    ]):
+        move(r, conv, to, c)
+        reaches(r, c, conv, f"back{n}", key, f"and once more on {to}")
+        goes_on_in(r, conv, session, "  in the session it had there")
+        holds_told(r, f"back{n}", [missed])
+    tried = [x for x in r.asked_since(mark) if x["key"] == "sk-two" and x["arg"] == "late"]
+    r.check(len(tried) == 2, "it was refused once", tried)
+    twos = [x for x in r.asked_since(mark) if x["key"] == "sk-two"]
+    r.check(len(twos) == 3, "and never tried again", twos)
+    r.must("acp_disconnect", {"connectionId": c})
+    r.must("source_remove", {"id": other, "signOut": False})
+
+
+def holds_told(r, word, missed):
+    """The message `SAY <word>` came behind a record of exactly the messages
+    `missed`."""
+    given = turns_of(r)[r.llm_log(word)[-1]["n"]]
+    last = next(text for role, text in reversed(given) if role == "user" and f"SAY {word}" in text)
+    record, _, _ = last.rpartition(RECORD_ENDS)
+    told = [line[len("User: SAY "):] for line in record.splitlines() if line.startswith("User: SAY ")]
+    r.check(told == list(missed), f"  told of {missed}", told)
+
+
+def built_in(r):
+    """Codex's own settings run on its built-in provider, with a key as a login has
+    its tokens: a thread of theirs goes on at a provider of Codeg's, on that one's key,
+    and one of that provider's on them. No key is written anywhere."""
+    home = r.home / ".codex"
+    settings, login = home / "config.toml", home / "auth.json"
+    before = settings.read_text() if settings.exists() else None
+    settings.write_text(f'model = "fake-1"\nopenai_base_url = "http://127.0.0.1:{r.llm}/v1"\n')
+    login.write_text(json.dumps({"OPENAI_API_KEY": "sk-own"}))
+    signed_in = login.read_text()
+    try:
+        r.must("source_add_found", {"kind": "codex", "which": "own"})
+        # The files were written behind Codeg's back.
+        r.must("agent_readiness_refresh", {"instance": "codex"})
+        r.wait_ready("codex")
+        for on, to, keys in (("codex", r.source, ("sk-own", "sk-one")), (r.source, "codex", ("sk-one", "sk-own"))):
+            conv = r.new(agentInstance=on)
+            c, _ = r.connect(conv)
+            word = "own" if on == "codex" else "lent"
+            reaches(r, c, conv, word, keys[0], f"a conversation on {on}")
+            session = r.session_of(conv)
+            move(r, conv, to, c)
+            reaches(r, c, conv, f"{word}2", keys[1], f"  goes on on {to}")
+            holds(r, f"{word}2", [word])
+            goes_on_in(r, conv, session, "  in the same session")
+            c = r.reopen(conv, c)
+            reaches(r, c, conv, f"{word}3", keys[1], "  also once it is opened again")
+            move(r, conv, on, c)
+            reaches(r, c, conv, f"{word}4", keys[0], "  and back")
+            holds(r, f"{word}4", [word, f"{word}2", f"{word}3"])
+            r.must("acp_disconnect", {"connectionId": c})
+        r.check(login.read_text() == signed_in, "the login is as it was")
+        # That the folder is trusted is the user's own word.
+        now = settings.read_text()
+        r.check("sk-" not in now and "model_provider" not in now, "and no provider got into the settings", now)
+    finally:
+        r.must("source_remove", {"id": "codex", "signOut": False})
+        login.unlink(missing_ok=True)
+        settings.write_text(before) if before is not None else settings.unlink()
 
 
 def opencode_settings(r, conv, c):

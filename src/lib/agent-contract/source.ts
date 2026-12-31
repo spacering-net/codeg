@@ -369,6 +369,8 @@ export interface ConversationStop {
 export interface StopOffer {
   instance: AgentInstanceId
   carried: Carried
+  /** As in `SwitchOption.why`. */
+  why?: HandoffReason
   /** As in `SwitchOption.can_keep_all`. */
   can_keep_all?: boolean
   /** The model it goes on with, when that is another one. */
@@ -413,11 +415,31 @@ export interface StopAnswered {
  */
 export type Carried = "native" | "recent" | "since_then"
 
+/**
+ * Why a conversation doesn't go on in the session it is in: the agent opens that
+ * only on the provider it was started with (`provider_mismatch`), the other source
+ * couldn't read it or one like it (`refused`) or keeps its own in another folder
+ * (`other_folder`), another conversation has it there (`session_taken`), it can't be
+ * opened again (`history_unreadable`), it is another agent's (`other_agent`), or one
+ * the conversation left holds more (`holds_less`). Open: more may come.
+ */
+export type HandoffReason =
+  | "provider_mismatch"
+  | "refused"
+  | "other_folder"
+  | "session_taken"
+  | "history_unreadable"
+  | "other_agent"
+  | "holds_less"
+  | "other"
+
 /** One row of a conversation's source menu. */
 export interface SwitchOption {
   instance: AgentInstanceId
   /** How it would go on; absent when it can't be picked. */
   carried?: Carried
+  /** Why only the latest would go along (`recent`). */
+  why?: HandoffReason
   /** It keeps its sessions in another folder, and the conversation can be
    *  copied there whole: then it goes on in the session it has. */
   can_keep_all?: boolean

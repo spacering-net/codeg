@@ -62,6 +62,7 @@ impl Stops {
             Some(StopOffer {
                 instance: offer.instance,
                 carried: option.carried?,
+                why: option.why,
                 can_keep_all: option.can_keep_all,
                 model: (!offer.model.same).then_some(offer.model.value),
                 others: Vec::new(),

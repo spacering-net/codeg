@@ -225,7 +225,8 @@ fn classify(
     if failure.native_code.is_none() {
         failure.native_code = info.and_then(CodexErrorInfo::native_code);
     }
-    failure.history_incompatible |= history_incompatible(message, details);
+    failure.history_incompatible |=
+        history_incompatible(message, details) || wont_compact(cx, message);
     failure
 }
 
@@ -393,6 +394,25 @@ fn limited_model(message: &str) -> Option<String> {
 fn retryable(mut failure: Failure) -> Failure {
     failure.retryable = true;
     failure
+}
+
+/// Whether a thread can't be compacted at a model provider. Codex has the server do it
+/// for one it takes for OpenAI's, as it does for a login's thread that went on at
+/// another address, and few others can. Without it the thread is full for good. One
+/// that failed for something else may be compacted the next time.
+fn wont_compact(cx: &LimitCx<'_>, message: &str) -> bool {
+    let text = message.to_ascii_lowercase();
+    cx.provider != OPENAI
+        && text.contains("remote compact")
+        && [
+            "compaction output item",
+            "unexpected status 400",
+            "unexpected status 404",
+            "unexpected status 405",
+            "unexpected status 422",
+        ]
+        .iter()
+        .any(|words| text.contains(words))
 }
 
 /// Whether the history can't go on at this provider ([`refuses_history`]).
@@ -1052,6 +1072,40 @@ mod tests {
             "additionalDetails": null
         }));
         assert!(classify_turn_error(&cx(&b, None), &error).history_incompatible);
+    }
+
+    /// A login's thread at another address, which Codex has compact it all the same.
+    #[test]
+    fn a_provider_that_cannot_compact_is_history_incompatible() {
+        let b = binding();
+        let login = cx(&b, None);
+        let provider = LimitCx {
+            provider: "codeg-0a1b2c3d4e",
+            ..cx(&b, None)
+        };
+        let failed = |why: &str| {
+            turn_error(json!({
+                "message": format!("Error running remote compact task: {why}"),
+                "codexErrorInfo": "other",
+                "additionalDetails": null
+            }))
+        };
+        for (why, never) in [
+            // As Codex 0.180.0 says it.
+            (
+                "Fatal error: remote compaction v2 expected exactly one compaction output \
+                 item, got 0 from 1 output items",
+                true,
+            ),
+            ("unexpected status 404 Not Found: no such route", true),
+            ("stream disconnected before completion", false),
+            ("unexpected status 503 Service Unavailable", false),
+        ] {
+            let error = failed(why);
+            let at_provider = classify_turn_error(&provider, &error);
+            assert_eq!(at_provider.history_incompatible, never, "{why}");
+            assert!(!classify_turn_error(&login, &error).history_incompatible, "{why}");
+        }
     }
 
     #[test]

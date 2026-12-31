@@ -15603,7 +15603,7 @@
       "switched": "{why}, switched to <to>{name}</to>",
       "wentBack": "<to>{name}</to> can be used again, switched back",
       "sourceChanged": "<to>{name}</to> now uses another account or provider",
-      "historyRefused": "<to>{name}</to> couldn't read the earlier session",
+      "historyRefused": "<to>{name}</to> couldn't read the earlier session and went on in a new one",
       "billing": " ({billing})",
       "out": {
         "five_hour": "{name} reached its 5-hour limit",
@@ -16208,6 +16208,13 @@
       "copied": "Copies the session and continues it",
       "recent": "Takes only the latest messages along",
       "since_then": "Continues its earlier session, told what happened since"
+    },
+    "recent": {
+      "provider_mismatch": "Can't open the session with another provider: takes only the latest messages along",
+      "refused": "Couldn't read the session: takes only the latest messages along",
+      "other_folder": "Keeps its sessions in another folder: takes only the latest messages along",
+      "session_taken": "Another conversation is using the session: takes only the latest messages along",
+      "history_unreadable": "The session can't be opened any more: takes only the latest messages along"
     },
     "switchModel": "with {model}",
     "askModel": "you pick a model",

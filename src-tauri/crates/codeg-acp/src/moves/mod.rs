@@ -171,7 +171,7 @@ pub use self::runtime::{
     GoOnTurn, InstanceView, LiveState, MoveRuntime, NotOpened, OnModel, Released, ResumePlan,
     Resumed,
 };
-pub(crate) use self::session::codex_provider_of;
+pub(crate) use self::session::{codex_provider_of, CodexRoute};
 pub use self::session::SessionFiles;
 pub use self::store::NativeStore;
 

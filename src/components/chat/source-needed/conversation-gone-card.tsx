@@ -77,10 +77,10 @@ export function ConversationGoneCard({
       ? others
       : [{ instance: stayOn, carried: "native" }, ...others]
   const offers = options.flatMap((option) => {
-    const { instance: to, carried, can_keep_all, model, blocked } = option
+    const { instance: to, carried, why, can_keep_all, model, blocked } = option
     if (!carried || blocked) return []
     return [
-      { instance: to, carried, can_keep_all, ...(model ? { model } : {}) },
+      { instance: to, carried, why, can_keep_all, ...(model ? { model } : {}) },
     ]
   })
   return (

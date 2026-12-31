@@ -461,9 +461,10 @@ const CODEX_RESERVED_PROVIDERS: &[&str] = &[
     "gcp",
 ];
 
-/// The id a build of Codeg gave OpenAI's own service in the launches of
-/// several accounts over one `config.toml`; threads name it.
-pub const CODEX_OPENAI_ALIAS: &str = "codeg-openai";
+/// How the ids start that Codeg has given providers in Codex's launches, which
+/// threads name: a model provider's of its own, and `codeg-openai`, by which a build
+/// of Codeg called OpenAI's service.
+const CODEX_CODEG_PROVIDERS: &str = "codeg-";
 
 /// Names that make Codex take a definition for the vendor's own: it signs the
 /// requests of "Amazon Bedrock" with AWS credentials, and takes "OpenAI" for
@@ -1558,9 +1559,11 @@ fn without_set_names(
 /// `recorded` is the provider id the thread this launch resumes was started
 /// with, when it resumes one. Codex keeps a thread on that id for good: it
 /// refuses the thread when nothing defines the id, and goes on at whatever
-/// address and key a definition left in `config.toml` has. So under a
-/// `provider` source that id is this provider too. Codex's own ids can't be
-/// defined; such a thread doesn't go on under a provider.
+/// address and key a definition left in `config.toml` has. So that id is what the
+/// source runs on too, where Codex lets it be ([`codex_opens_thread`]). Codex's
+/// built-in provider can't be defined, only sent to another address: with that one a
+/// thread goes on under a `provider` on its key as Codex's own login, which whoever
+/// starts Codex signs in with ([`codex_built_in_key`]).
 ///
 /// Only the keys the catalog lets Codeg pass go on argv
 /// (`config_override_keys`).
@@ -1597,17 +1600,31 @@ pub fn route_codex_launch(
             set("openai_base_url", text(""));
             set("chatgpt_base_url", text(CODEX_CHATGPT_BASE_URL));
             set("forced_login_method", text("chatgpt"));
-            if recorded == Some(CODEX_OPENAI_ALIAS) {
-                // No address: Codex picks OpenAI's by the name.
-                let field = |name: &str| format!("model_providers.{CODEX_OPENAI_ALIAS}.{name}");
-                set(&field("name"), text("OpenAI"));
-                set(&field("wire_api"), text("responses"));
-                set(&field("requires_openai_auth"), "true".to_owned());
+            let alias = recorded.filter(|id| {
+                *id != CODEX_BUILT_IN_PROVIDER && codex_opens_thread(false, id)
+            });
+            if let Some(alias) = alias {
+                // Whatever `config.toml` says of the id, now or later: the login goes
+                // nowhere else.
+                let address = format!("{CODEX_CHATGPT_BASE_URL}codex");
+                for (key, value) in openai_as(alias, Some(&address)) {
+                    set(&key, value);
+                }
             }
+        }
+        (_, Some(provider)) if recorded == Some(CODEX_BUILT_IN_PROVIDER) => {
+            set("model_provider", text(CODEX_BUILT_IN_PROVIDER));
+            set("openai_base_url", text(provider.base_url));
+            set("forced_login_method", text("api"));
+            set("cli_auth_credentials_store", text("ephemeral"));
+            launch_env.env_set.insert(
+                CODEX_PROVIDER_KEY_VAR.to_owned(),
+                provider.api_key.to_owned(),
+            );
         }
         (_, Some(provider)) => {
             set("model_provider", text(provider.id));
-            let alias = codex_thread_alias(recorded, provider.id);
+            let alias = recorded.filter(|id| *id != provider.id && codex_opens_thread(true, id));
             let name = codex_provider_name(provider.id, provider.name);
             for id in std::iter::once(provider.id).chain(alias) {
                 let field = |name: &str| format!("model_providers.{id}.{name}");
@@ -1641,18 +1658,59 @@ pub fn route_codex_launch(
     launch_env.env_remove = without_set_names(remove, &launch_env.env_set, case_insensitive);
 }
 
-/// The id a resumed thread names (`recorded`), when a launch on the provider
-/// `id` has to define it: another one than its own, that Codex takes a
-/// definition of.
-fn codex_thread_alias<'a>(recorded: Option<&'a str>, id: &str) -> Option<&'a str> {
-    recorded.filter(|recorded| {
-        *recorded != id
-            && !CODEX_RESERVED_PROVIDERS.contains(recorded)
-            && !recorded.is_empty()
-            && recorded
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    })
+/// Have the agent's own settings, which run on Codex's built-in provider, open a thread
+/// that was started with the provider `recorded`: that is the built-in one under
+/// another name, at `address` where they have another one for it. Only for one that
+/// `config.toml` doesn't define ([`codex_opens_thread`]).
+pub fn route_own_codex_thread(plan: &mut InstancePlan, recorded: &str, address: Option<&str>) {
+    let kind = plan.instance.kind();
+    for (key, value) in openai_as(recorded, address) {
+        plan.args.extend(config_override(kind, &key, &value));
+    }
+}
+
+/// The settings that make `id` Codex's built-in provider, on the login or key that has;
+/// without an `address` at OpenAI's, which Codex picks by the name.
+fn openai_as(id: &str, address: Option<&str>) -> Vec<(String, String)> {
+    let field = |name: &str| format!("model_providers.{id}.{name}");
+    let mut settings = vec![(field("name"), toml_string("OpenAI"))];
+    settings.extend(address.map(|address| (field("base_url"), toml_string(address))));
+    settings.extend([
+        (field("wire_api"), toml_string("responses")),
+        (field("requires_openai_auth"), "true".to_owned()),
+    ]);
+    settings
+}
+
+/// Whether a launch of Codeg's own on a source ([`route_codex_launch`]) opens a thread
+/// that was started with the provider `recorded`. `on_provider`: the source is a model
+/// provider of Codeg's; else it is a login, the agent's own settings with one included.
+/// A login is only put in the place of a provider of Codeg's: any other one the user
+/// may have, with an address and a key of its own.
+pub fn codex_opens_thread(on_provider: bool, recorded: &str) -> bool {
+    if CODEX_RESERVED_PROVIDERS.contains(&recorded) {
+        return recorded == CODEX_BUILT_IN_PROVIDER;
+    }
+    // One segment of a `-c` key.
+    let is_plain = recorded
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    !recorded.is_empty()
+        && is_plain
+        && (on_provider || recorded.starts_with(CODEX_CODEG_PROVIDERS))
+}
+
+/// The key Codex is to be signed in with before a thread is opened, for a launch with
+/// these `-c` settings and variables: one that runs a model provider in the place of
+/// Codex's built-in one ([`route_codex_launch`]), which takes no key from a variable.
+pub fn codex_built_in_key<'a>(
+    config: &BTreeMap<String, String>,
+    env_set: &'a BTreeMap<String, String>,
+) -> Option<&'a str> {
+    let picked = config.get("model_provider")?.trim().trim_matches('"');
+    (picked == CODEX_BUILT_IN_PROVIDER)
+        .then(|| env_set.get(CODEX_PROVIDER_KEY_VAR).map(String::as_str))
+        .flatten()
 }
 
 /// What Codex is told the provider `id` is called: its `name`, or the id where
@@ -2974,9 +3032,21 @@ mod tests {
 
         // The same id, or one Codex takes no definition of: nothing more.
         let plain = launch("codex@gw", None);
-        for recorded in ["codeg-new", "openai", "ollama", "lmstudio", "my.gw", ""] {
+        for recorded in ["codeg-new", "ollama", "lmstudio", "my.gw", ""] {
             assert_eq!(launch("codex@gw", Some(recorded)), plain, "{recorded}");
         }
+
+        // Codex's built-in one: sent to this provider, and to no login.
+        let args = launch("codex@gw", Some("openai"));
+        assert_eq!(
+            overrides(&args),
+            [
+                r#"model_provider="openai""#,
+                r#"openai_base_url="https://gw.example/v1""#,
+                r#"forced_login_method="api""#,
+                r#"cli_auth_credentials_store="ephemeral""#,
+            ]
+        );
 
         // Another one, whatever config.toml says of it: this provider.
         for recorded in ["codeg", "codeg-4", "mine"] {
@@ -3001,15 +3071,36 @@ mod tests {
         // A login: OpenAI's own, under the other name it had.
         let plain = launch("codex@work", None);
         assert_eq!(launch("codex@work", Some("openai")), plain);
-        let args = launch("codex@work", Some("codeg-openai"));
-        assert_eq!(
-            overrides(&args[plain.len()..]),
-            [
-                r#"model_providers.codeg-openai.name="OpenAI""#,
-                r#"model_providers.codeg-openai.wire_api="responses""#,
-                "model_providers.codeg-openai.requires_openai_auth=true",
-            ]
-        );
+        for recorded in ["codeg-openai", "codeg-0123456789"] {
+            let args = launch("codex@work", Some(recorded));
+            let define = |field: &str| format!("model_providers.{recorded}.{field}");
+            assert_eq!(
+                overrides(&args[plain.len()..]),
+                [
+                    define(r#"name="OpenAI""#),
+                    define(r#"base_url="https://chatgpt.com/backend-api/codex""#),
+                    define(r#"wire_api="responses""#),
+                    define("requires_openai_auth=true"),
+                ]
+            );
+        }
+        // What `config.toml` may have an address for never gets the login.
+        for recorded in ["codeg", "mine", "ollama", ""] {
+            assert_eq!(launch("codex@work", Some(recorded)), plain, "{recorded}");
+        }
+    }
+
+    #[test]
+    fn a_key_is_handed_over_only_for_codexs_built_in_provider() {
+        let key = map(&[(CODEX_PROVIDER_KEY_VAR, "sk-gw")]);
+        for (config, env, handed) in [
+            (map(&[("model_provider", r#""openai""#)]), &key, Some("sk-gw")),
+            (map(&[("model_provider", r#""codeg-new""#)]), &key, None),
+            (map(&[("model_provider", r#""openai""#)]), &BTreeMap::new(), None),
+            (map(&[]), &key, None),
+        ] {
+            assert_eq!(codex_built_in_key(&config, env), handed, "{config:?}");
+        }
     }
 
     #[test]
@@ -3037,8 +3128,9 @@ mod tests {
         for (raw, recorded, runs_on) in [
             ("codex@gw", None, &["codeg-new"][..]),
             ("codex@gw", Some("codeg"), &["codeg-new", "codeg"][..]),
-            // Codex's own ids can't be defined.
-            ("codex@gw", Some("openai"), &["codeg-new"][..]),
+            // Codex's built-in one can't be defined, only led there.
+            ("codex@gw", Some("openai"), &["openai"][..]),
+            ("codex@gw", Some("ollama"), &["codeg-new"][..]),
             ("codex@work", None, &["openai"][..]),
             ("codex@work", Some("codeg"), &["openai"][..]),
             ("codex@work", Some("codeg-openai"), &["openai", "codeg-openai"][..]),

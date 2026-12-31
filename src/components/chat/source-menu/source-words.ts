@@ -13,7 +13,11 @@ import {
   type SourceItem,
 } from "@/components/settings/agents/sources/source-view"
 import { useModelLabels } from "@/hooks/use-model-labels"
-import type { PickReason, SwitchOption } from "@/lib/agent-contract"
+import type {
+  HandoffReason,
+  PickReason,
+  SwitchOption,
+} from "@/lib/agent-contract"
 import {
   accountWindows,
   sourceStatusText,
@@ -30,14 +34,24 @@ export function needsModel(
   return !option.same_model && !option.model
 }
 
+/** The reasons that are said of a source only the latest goes along to. The others
+ *  go without saying, or nobody knows. */
+const SAID = [
+  "provider_mismatch",
+  "refused",
+  "other_folder",
+  "session_taken",
+  "history_unreadable",
+] as const satisfies readonly HandoffReason[]
+
 export interface SourceWords {
   /** Why it can't be used, with when it can again where that is known. */
   out: (reason: OutCause, now: number, until?: string) => string
   /** How it stands: what is wrong with it, else what is left of it, else how
    *  it charges. */
   standing: (item: SourceItem, now: number) => string
-  /** What becomes of the conversation there; `null` when it can't go on.
-   *  `keepAll`: all of it is to go along where it can. */
+  /** What becomes of the conversation there, and why no more of it goes along;
+   *  `null` when it can't go on. `keepAll`: all of it is to go along where it can. */
   goesOn: (option: SwitchOption, keepAll?: boolean) => string | null
   /** Why it is the one in use; `null` when the user picked it, or nothing is
    *  known. */
@@ -94,7 +108,12 @@ export function useSourceWords(kind: AgentType): SourceWords {
       goesOn: (option, keepAll = false) => {
         if (!option.carried) return null
         const copied = keepAll && option.can_keep_all
-        const parts = [t(`carried.${copied ? "copied" : option.carried}`)]
+        const why = SAID.find((reason) => reason === option.why)
+        const parts = [
+          option.carried === "recent" && !copied && why
+            ? t(`recent.${why}`)
+            : t(`carried.${copied ? "copied" : option.carried}`),
+        ]
         const model = modelLabel(option.model)
         if (model) parts.push(t("switchModel", { model }))
         else if (needsModel(option)) parts.push(t("askModel"))

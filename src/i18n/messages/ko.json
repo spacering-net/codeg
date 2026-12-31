@@ -15603,7 +15603,7 @@
       "switched": "{why}. <to>{name}</to>(으)로 바꿨습니다",
       "wentBack": "<to>{name}</to>을(를) 다시 쓸 수 있어 되돌렸습니다",
       "sourceChanged": "<to>{name}</to>의 계정 또는 제공업체가 바뀌었습니다",
-      "historyRefused": "<to>{name}</to>에서 이전 세션을 읽지 못했습니다",
+      "historyRefused": "<to>{name}</to>에서 이전 세션을 읽지 못해 새 세션에서 이어 갑니다",
       "billing": " ({billing})",
       "out": {
         "five_hour": "{name}의 5시간 한도를 모두 사용했습니다",
@@ -16208,6 +16208,13 @@
       "copied": "복사해서 같은 세션을 이어서 진행",
       "recent": "최근 내용만 가져감",
       "since_then": "이전 세션을 이어서, 그 뒤의 내용을 알려 줌"
+    },
+    "recent": {
+      "provider_mismatch": "다른 제공업체로는 원래 세션을 열 수 없어 최근 내용만 가져감",
+      "refused": "원래 세션을 읽을 수 없어 최근 내용만 가져감",
+      "other_folder": "세션 폴더가 달라 최근 내용만 가져감",
+      "session_taken": "다른 대화가 원래 세션을 쓰고 있어 최근 내용만 가져감",
+      "history_unreadable": "원래 세션을 더는 열 수 없어 최근 내용만 가져감"
     },
     "switchModel": "{model}(으)로 변경",
     "askModel": "모델을 선택해야 함",

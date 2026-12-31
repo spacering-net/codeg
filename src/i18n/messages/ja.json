@@ -15603,7 +15603,7 @@
       "switched": "{why}。<to>{name}</to> に切り替えました",
       "wentBack": "<to>{name}</to> がまた使えるようになったため、元に戻しました",
       "sourceChanged": "<to>{name}</to> のアカウントまたはプロバイダーが変わりました",
-      "historyRefused": "<to>{name}</to> は以前のセッションを読み込めませんでした",
+      "historyRefused": "<to>{name}</to> は以前のセッションを読み込めなかったため、新しいセッションで続けています",
       "billing": "（{billing}）",
       "out": {
         "five_hour": "{name} の 5 時間枠を使い切りました",
@@ -16208,6 +16208,13 @@
       "copied": "コピーして同じセッションを続ける",
       "recent": "最近の内容だけ引き継ぐ",
       "since_then": "以前のセッションを続け、その後の内容を補う"
+    },
+    "recent": {
+      "provider_mismatch": "別のプロバイダーでは元のセッションを開けないため、最近の内容だけ引き継ぐ",
+      "refused": "元のセッションを読めないため、最近の内容だけ引き継ぐ",
+      "other_folder": "セッションのフォルダーが異なるため、最近の内容だけ引き継ぐ",
+      "session_taken": "元のセッションを別の会話が使用中のため、最近の内容だけ引き継ぐ",
+      "history_unreadable": "元のセッションを開けなくなったため、最近の内容だけ引き継ぐ"
     },
     "switchModel": "{model} に変更",
     "askModel": "モデルを選びます",

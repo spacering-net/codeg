@@ -9,6 +9,7 @@ pub(super) mod pi;
 
 use std::path::{Component, Path, PathBuf};
 
+pub(crate) use self::codex::CodexRoute;
 use super::store::{NativeStore, CODEX_ROLLOUT_DIRS};
 use crate::models::agent::AgentType;
 
@@ -21,9 +22,6 @@ pub struct SessionFiles {
     /// The model provider it runs under, when that matters and it says
     /// (Codex `model_provider`).
     pub(super) provider: Option<String>,
-    /// The files its history is in, where a compaction in it matters
-    /// ([`SessionFiles::compacted`]).
-    history: Vec<PathBuf>,
     /// What a copy of it has to have. `None`: one of the files isn't there, or
     /// can't be read, or Codeg doesn't know where the kind keeps them.
     pub(super) records: Option<Records>,
@@ -45,14 +43,6 @@ pub(super) struct Ancestor {
     pub path: PathBuf,
     /// Up to which record, by its number and without it.
     pub until: u64,
-}
-
-impl SessionFiles {
-    /// Whether the session was ever compacted: its summary is then part of the
-    /// history (Codex). Reads its files.
-    pub fn compacted(&self) -> bool {
-        self.history.iter().any(|path| codex::holds_compaction(path))
-    }
 }
 
 /// The files of `session_id` in `store`; `None` when it isn't there. Of a kind

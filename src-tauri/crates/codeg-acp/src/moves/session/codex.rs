@@ -26,9 +26,9 @@ use std::sync::LazyLock;
 
 use chrono::{DateTime, Local};
 use codeg_history::parsers::codex::inherited_history_pointer;
-use regex::bytes::Regex;
 
 use super::{Ancestor, Records, SessionFiles};
+use crate::agents::resolver::codex_opens_thread;
 use crate::moves::files::{open_decoded, read_lines};
 use crate::moves::remember::{Remembered, Stamp};
 use crate::moves::store::{NativeStore, CODEX_ROLLOUT_DIRS as ROLLOUT_DIRS};
@@ -123,39 +123,6 @@ fn read_header(path: &Path) -> Header {
             .or_else(|| text(payload.pointer("/source/subagent/thread_spawn/parent_thread_id"))),
         model_provider: text(payload.get("model_provider")),
     }
-}
-
-static COMPACTIONS: LazyLock<Remembered<Stamp, bool>> = LazyLock::new(Remembered::default);
-
-/// Whether a rollout has a `compacted` record. One that can't be read may.
-pub(super) fn holds_compaction(path: &Path) -> bool {
-    COMPACTIONS.or_read(Stamp::of(path), || {
-        look_for_compaction(path).unwrap_or_else(|error| {
-            tracing::info!(target: "codeg_lib::moves::session::codex",
-                path = %path.display(), %error,
-                "whether a rollout was compacted couldn't be read");
-            true
-        })
-    })
-}
-
-fn look_for_compaction(path: &Path) -> io::Result<bool> {
-    static WORD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new("\"compacted\"").expect("a valid pattern"));
-    let mut rollout = open_decoded(path)?;
-    let mut line = Vec::new();
-    while rollout.read_until(b'\n', &mut line)? > 0 {
-        // Only a line that has the word is worth parsing.
-        let is_one = WORD.is_match(&line)
-            && serde_json::from_slice::<serde_json::Value>(&line).is_ok_and(|record| {
-                record.get("type").and_then(serde_json::Value::as_str) == Some("compacted")
-            });
-        if is_one {
-            return Ok(true);
-        }
-        line.clear();
-    }
-    Ok(false)
 }
 
 /// How many bytes of a rollout its records before the one numbered `until` take;
@@ -278,6 +245,44 @@ fn newest_of<'a>(rollouts: &'a [Rollout], thread_id: &str) -> Option<&'a Rollout
         })
 }
 
+/// Where a `config.toml` has Codex's threads go.
+#[derive(Debug, Default)]
+pub(crate) struct CodexRoute {
+    /// The provider it picks; `None`: Codex's built-in one.
+    pub provider: Option<String>,
+    /// Another address of the built-in one.
+    pub address: Option<String>,
+    defined: Vec<String>,
+}
+
+impl CodexRoute {
+    /// Of the one in `home`; `None`: it can't be read, and Codex can't either.
+    pub fn read(home: &Path) -> Option<Self> {
+        let config = match fs::read_to_string(home.join("config.toml")) {
+            Ok(config) => config.parse::<toml::Table>().ok()?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => toml::Table::new(),
+            Err(_) => return None,
+        };
+        let setting = |name: &str| {
+            let value = config.get(name)?.as_str()?.trim();
+            (!value.is_empty()).then(|| value.to_owned())
+        };
+        let defined = config.get("model_providers").and_then(toml::Value::as_table);
+        Some(Self {
+            provider: setting("model_provider"),
+            address: setting("openai_base_url"),
+            defined: defined.into_iter().flat_map(|all| all.keys().cloned()).collect(),
+        })
+    }
+
+    /// Whether Codex's built-in provider, on the login or key it has here, can take the
+    /// place of the one a thread was started with. Not of one the file defines: what it
+    /// says of that holds beside what a launch does.
+    pub fn stands_in_for(&self, started_on: &str) -> bool {
+        codex_opens_thread(false, started_on) && !self.defined.iter().any(|id| id == started_on)
+    }
+}
+
 /// The model provider `thread_id` was started with: the database's, else its
 /// newest rollout's. Reads no other thread's file.
 pub(super) fn provider_of(home: &Path, sqlite_home: &Path, thread_id: &str) -> Option<String> {
@@ -288,9 +293,9 @@ pub(super) fn provider_of(home: &Path, sqlite_home: &Path, thread_id: &str) -> O
     header_of(&newest_of(&rollouts, thread_id)?.path).model_provider
 }
 
-/// The files the thread's history is in: its own, and those they go on from. And
-/// what of them a copy has to have, when all of that is there and can be read.
-fn history_of(rollouts: &[Rollout], thread_id: &str) -> (Vec<PathBuf>, Option<Records>) {
+/// What a copy of the thread has to have of its own files and of those they go on
+/// from, when all of that is there and can be read.
+fn records_of(rollouts: &[Rollout], thread_id: &str) -> Option<Records> {
     let mut pending: Vec<&Rollout> = rollouts
         .iter()
         .filter(|rollout| rollout.thread_id == thread_id)
@@ -299,12 +304,10 @@ fn history_of(rollouts: &[Rollout], thread_id: &str) -> (Vec<PathBuf>, Option<Re
         .iter()
         .map(|rollout| rollout.rollout_id.clone())
         .collect();
-    let mut found = Vec::new();
     let mut is_whole = !pending.is_empty();
     // The rollouts of others it goes on from, and up to where.
     let mut needed: HashMap<String, u64> = HashMap::new();
     while let Some(rollout) = pending.pop() {
-        found.push(rollout.path.clone());
         let header = header_of(&rollout.path);
         is_whole &= header.is_read;
         let from = match header.goes_on_from {
@@ -345,7 +348,7 @@ fn history_of(rollouts: &[Rollout], thread_id: &str) -> (Vec<PathBuf>, Option<Re
         .filter(|rollout| rollout.thread_id == thread_id)
         .map(|rollout| rollout.path.clone())
         .collect();
-    (found, is_whole.then_some(Records { own, ancestors }))
+    is_whole.then_some(Records { own, ancestors })
 }
 
 /// The rollouts of the sub-agents that the thread, whose own rollouts are `own`,
@@ -441,7 +444,7 @@ pub(super) fn find(store: &NativeStore, thread_id: &str) -> Option<SessionFiles>
         thread_row(&store.codex_sqlite_home().ok()?, thread_id).unwrap_or_default();
     let newest = || newest_of(&rollouts, thread_id).map(|rollout| rollout.path.clone());
     let current = recorded.filter(|path| path.is_file()).or_else(newest)?;
-    let (history, records) = history_of(&rollouts, thread_id);
+    let records = records_of(&rollouts, thread_id);
     Some(SessionFiles {
         provider: provider.or_else(|| header_of(&current).model_provider),
         records: records.filter(|records| {
@@ -450,7 +453,6 @@ pub(super) fn find(store: &NativeStore, thread_id: &str) -> Option<SessionFiles>
             records.own.iter().any(|own| own.file_name() == name)
         }),
         current: Some(current),
-        history,
     })
 }
 
@@ -554,7 +556,7 @@ mod tests {
         let files = found(&store(&home));
         let day = home.join("sessions/2026/12/20");
         let segment = format!("rollout-2026-12-20T12-00-00-{THREAD}_{SEGMENT}.jsonl");
-        let mut expected = vec![
+        let mut expected = [
             day.join(format!("rollout-2026-12-20T09-00-00-{ROOT}.jsonl")),
             day.join(format!("rollout-2026-12-20T10-00-00-{PARENT}.jsonl.zst")),
             day.join(format!("rollout-2026-12-20T11-00-00-{THREAD}.jsonl")),
@@ -562,9 +564,6 @@ mod tests {
             day.join(format!("{segment}.zst")),
         ];
         expected.sort();
-        let mut history = files.history.clone();
-        history.sort();
-        assert_eq!(history, expected);
         // Without a database, the newest segment is current.
         assert_eq!(files.current, Some(day.join(&segment)));
         assert_eq!(files.provider.as_deref(), Some("openai"));
@@ -583,46 +582,6 @@ mod tests {
         assert_eq!(provider_of(&home, &home, OTHER), None, "its header names none");
         let empty = root.path().join("b");
         assert_eq!(provider_of(&empty, &empty, THREAD), None);
-    }
-
-    #[test]
-    fn a_compaction_counts_in_the_threads_history_not_in_a_sub_agents() {
-        let root = tempfile::tempdir().unwrap();
-        let a = root.path().join("a");
-        fixture(&a);
-        let compacted = |home: &Path| found(&store(home)).compacted();
-        let append = |rel: String, line: serde_json::Value| {
-            use std::io::Write;
-            let path = a.join("sessions/2026/12").join(rel);
-            let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
-            writeln!(file, "{line}").unwrap();
-        };
-        let record = serde_json::json!({
-            "timestamp": "2026-12-20T11:00:00.000Z", "type": "compacted",
-            "payload": {"message": ""}
-        });
-        append(
-            format!("21/rollout-2026-12-21T08-00-00-{CHILD}.jsonl"),
-            record.clone(),
-        );
-        append(
-            format!("20/rollout-2026-12-20T13-00-00-{OTHER}.jsonl"),
-            record.clone(),
-        );
-        append(
-            format!("20/rollout-2026-12-20T11-00-00-{THREAD}.jsonl"),
-            serde_json::json!({
-                "type": "event_msg",
-                "payload": {"type": "user_message", "message": "grep for \"compacted\""}
-            }),
-        );
-        assert!(!compacted(&a));
-        // In the thread it was forked from.
-        append(
-            format!("20/rollout-2026-12-20T09-00-00-{ROOT}.jsonl"),
-            record,
-        );
-        assert!(compacted(&a));
     }
 
     #[test]
@@ -705,15 +664,6 @@ mod tests {
         fs::remove_file(&parent).unwrap();
         assert_eq!(forked(Some(7), None), None, "not without the one it needs");
         assert_eq!(forked(None, None), Some(vec![]));
-    }
-
-    #[test]
-    fn what_cannot_be_read_counts_as_compacted() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(holds_compaction(&root.path().join("gone.jsonl")));
-        let torn = root.path().join("torn.jsonl.zst");
-        fs::write(&torn, "not zstd").unwrap();
-        assert!(holds_compaction(&torn));
     }
 
     #[test]

@@ -15603,7 +15603,7 @@
       "switched": "{why}，已换到 <to>{name}</to>",
       "wentBack": "<to>{name}</to> 又能用了，已换回来",
       "sourceChanged": "<to>{name}</to> 换了账号或供应商",
-      "historyRefused": "<to>{name}</to> 读不了原来的会话",
+      "historyRefused": "<to>{name}</to> 读不了原来的会话，已在新会话里继续",
       "billing": "（{billing}）",
       "out": {
         "five_hour": "{name} 5 小时额度用完",
@@ -16208,6 +16208,13 @@
       "copied": "复制并接着原会话",
       "recent": "只带最近内容",
       "since_then": "接着它原来的会话，补上之后的内容"
+    },
+    "recent": {
+      "provider_mismatch": "不能换供应商打开原来的会话，只带最近内容",
+      "refused": "读不了原来的会话，只带最近内容",
+      "other_folder": "会话文件夹不同，只带最近内容",
+      "session_taken": "原来的会话正被另一个会话使用，只带最近内容",
+      "history_unreadable": "原来的会话打不开了，只带最近内容"
     },
     "switchModel": "换成 {model}",
     "askModel": "要选一个模型",

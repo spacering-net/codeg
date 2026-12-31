@@ -543,6 +543,7 @@ impl StopRuntime for FakeRuntime {
             .map(|instance| SwitchOption {
                 instance: instance.clone(),
                 carried: Some(Carried::Native),
+                why: None,
                 can_keep_all: false,
                 model: None,
                 same_model: true,

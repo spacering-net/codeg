@@ -198,31 +198,29 @@ async fn a_session_another_conversation_has_in_that_folder_is_not_touched() {
     }
 }
 
-/// Codex keeps a thread on its provider, and what a login's server encrypted into
-/// it is that login's.
+/// Whoever wrote it, and compacted or not: the target says itself what it can't read.
 #[tokio::test]
-async fn a_codex_thread_is_copied_only_where_it_can_be_read() {
-    let compaction = "{\"type\":\"compacted\",\"payload\":{\"message\":\"\"}}\n";
-    for (provider, compacted, copies) in [
-        ("openai", false, true),
-        ("openai", true, false),
-        ("codeg-relay", false, false),
+async fn a_codex_thread_is_copied_wherever_codex_opens_it() {
+    for (session, provider, copies) in [
+        ("openai", "openai", true),
+        ("openai", "codeg-0a1b2c3d4e", true),
+        ("codeg-5f6a7b8c9d", "codeg-0a1b2c3d4e", true),
+        ("codeg-5f6a7b8c9d", "openai", true),
+        ("relay", "openai", false),
     ] {
         let h = Harness::new().await;
-        let (conv, a) = h.codex_shared(Some(provider)).await;
+        let (conv, a) = h.codex_shared(None).await;
         let b = h.dir("codex-b");
         let target = work(AgentType::Codex);
-        h.instance(&target, CODEX_HOME, &b);
+        let there = on_provider(view(&target, CODEX_HOME, &b), Some(provider));
         h.runtime.set(|state| {
-            let view = state.views.get_mut(&target).unwrap();
-            view.provider = Some(provider.to_owned());
+            state.views.insert(target.clone(), there);
         });
         let thread = rollout(&a, "09-00-00", ROOT);
-        if compacted {
-            append(&thread, compaction);
-        }
+        write(&thread, &meta(serde_json::json!({"id": ROOT, "model_provider": session})));
+        append(&thread, "{\"type\":\"compacted\",\"payload\":{\"message\":\"\"}}\n");
         let offered = offer(&h, conv, &target).await;
-        assert_eq!(offered.can_keep_all, copies, "{provider} {compacted}");
+        assert_eq!(offered.can_keep_all, copies, "{session} to {provider}");
         let done = h.move_to(conv, &target, all_of_it()).await.unwrap();
         if !copies {
             assert_eq!(done, only_the_latest(true));
@@ -239,6 +237,51 @@ async fn a_codex_thread_is_copied_only_where_it_can_be_read() {
         };
         assert_eq!(h.opened(), [opened]);
     }
+}
+
+/// What it was copied from is still there, with all that was said until then.
+#[tokio::test]
+async fn where_a_copy_was_refused_each_keeps_its_own() {
+    let h = Harness::new().await;
+    let (conv, a, b) = h.claude().await;
+    let ends = |id: &str| {
+        h.runtime.set(|state| state.saved_end = Some(ItemId::new(id)));
+    };
+    ends("a1");
+    h.move_to(conv, &there(), all_of_it()).await.unwrap();
+    h.runtime.set(|state| {
+        state.items.push(assistant("on-b", "Said on b"));
+        state.new_session_id = "short".to_owned();
+    });
+    ends("on-b");
+    let over = start_over(&h.db.conn, &h.runtime, conv, refused()).await;
+    assert!(over.unwrap().is_some());
+    assert!(matches!(h.send(conv, "go on").await, HandoffSend::Committed(_)));
+    write(&claude_file(&b, "short"), &claude_line("short", "go on"));
+
+    let before = session(&a);
+    for (n, (to, id, why)) in [
+        (home(), CLAUDE_ID, HandoffReason::OtherFolder),
+        (there(), "short", HandoffReason::Refused),
+        (home(), CLAUDE_ID, HandoffReason::OtherFolder),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let last = format!("s{}:claude:it:a1", n + 2);
+        let answer = assistant(&last, &format!("answer {n}"));
+        h.runtime.set(|state| state.items.push(answer));
+        ends(&last);
+        let offered = offer(&h, conv, &to).await;
+        let back = MovePlan::ResumeWithHandoff { why };
+        assert_eq!((offered.plan, offered.can_keep_all), (back, false), "{n}");
+        h.move_to(conv, &to, by_the_rules(Some("go on"))).await.unwrap();
+        assert_eq!(h.conv(conv).await.external_id.as_deref(), Some(id), "{n}");
+        let (told, _) = h.sent();
+        assert!(told.contains(&format!("answer {n}")), "{told}");
+        assert_eq!(told.contains("Said on b"), n == 0, "{told}");
+    }
+    assert_eq!(session(&a), before, "nothing is copied over it");
 }
 
 #[tokio::test]

@@ -133,11 +133,12 @@ pub enum Ineligible {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum HandoffReason {
-    /// The target is another service, address or key than the session's.
+    /// The agent opens the session only on the provider it was started with,
+    /// which isn't there on the target.
     ProviderMismatch,
-    /// The session was compacted under another login, which alone can read
-    /// the summary.
-    Compacted,
+    /// The target couldn't read what the session, or one written where it was,
+    /// holds.
+    Refused,
     /// The target keeps its sessions in another folder.
     OtherFolder,
     /// Another conversation has the session on the target.
@@ -147,23 +148,27 @@ pub enum HandoffReason {
     HistoryUnreadable,
     /// The target is another agent.
     OtherAgent,
+    /// It would, but it was only told the latest when it began, and the one
+    /// that has the rest goes on there.
+    HoldsLess,
     #[serde(other)]
     Other,
 }
 
-/// What a move's planning read (the session's files, the provider); re-checked
+/// What a move's planning read (the session's files, the moves before); re-checked
 /// under the conversation lock before executing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveFacts {
     /// Source and target share a history group (§5A).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub same_history_group: bool,
-    /// Who the session was written with, seen from the target.
-    #[serde(default)]
-    pub issuer: Issuer,
-    /// The session holds a compaction's summary (Codex: encrypted).
+    /// The agent doesn't open the session on the target's provider.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub compacted: bool,
+    pub wont_open: bool,
+    /// The target couldn't read the session before, or another one that was
+    /// written where this one was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
     /// Another conversation on the target already holds the session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held_on_target: bool,
@@ -175,8 +180,8 @@ pub struct MoveFacts {
     /// session can't go on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_saved: bool,
-    /// One of the sessions the conversation left goes on on the target. Only
-    /// looked at when the session can't.
+    /// One of the sessions the conversation left goes on on the target, and is
+    /// the one to go on in: the session it is in can't, or holds less.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goes_back: bool,
     /// The session's files can be copied to where the target keeps its sessions,
@@ -194,23 +199,6 @@ pub struct MoveFacts {
     /// external writer, §16.8): reload from history before continuing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_file_changed: bool,
-}
-
-/// Who a session was written with, seen from the target of a move. What a
-/// server encrypted into it (Codex's reasoning, a compaction's summary) is
-/// only read back by the account that got it. One of an agent that hands its
-/// sessions to anybody is always [`Issuer::Same`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Issuer {
-    /// The same account, or the same key at the same address.
-    Same,
-    /// The same service, signed in with another account.
-    OtherLogin,
-    /// Another service, address or key.
-    #[default]
-    #[serde(other)]
-    Other,
 }
 
 /// What a move did.

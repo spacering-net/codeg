@@ -366,6 +366,22 @@ describe("keeping the whole conversation", () => {
     screen.queryByRole("switch", { name: "Keep the whole conversation" })
   const COPIED = "Copies the session and continues it"
 
+  it("says why only the latest goes along, and no more once it is copied", async () => {
+    const user = await open(OPEN, [
+      { ...APART[0], why: "other_folder" },
+      { ...APART[1], why: "refused" },
+    ])
+    expect(row("home")).toHaveTextContent(
+      "Keeps its sessions in another folder: takes only the latest messages along"
+    )
+    await user.click(keep()!)
+    expect(row("home")).toHaveTextContent(COPIED)
+    expect(row("home")).not.toHaveTextContent("another folder")
+    expect(row("zhipu")).toHaveTextContent(
+      "Couldn't read the session: takes only the latest messages along · with glm-5"
+    )
+  })
+
   it("isn't offered where nothing could be copied", async () => {
     await open(OPEN)
     expect(keep()).toBeNull()

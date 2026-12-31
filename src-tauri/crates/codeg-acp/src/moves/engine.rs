@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_history::segments::segment_label;
 use codeg_protocol::agent::{
-    AgentInstanceId, DispatchOutcome, HandoffReason, Issuer, LastRoute, MoveError, MoveFacts,
-    MoveMethod, MoveOutcome, MovePlan, MoveReason, RefuseReason, SwitchStart,
+    AgentInstanceId, DispatchOutcome, HandoffReason, LastRoute, MoveError, MoveFacts, MoveMethod,
+    MoveOutcome, MovePlan, MoveReason, RefuseReason, SwitchStart,
 };
 use sea_orm::DatabaseConnection;
 
@@ -20,23 +20,21 @@ use super::eligibility::{move_eligibility, ConvState, RowFacts};
 use super::handoff::{handoff, Told, FOOTER};
 use super::history::{self, room_ahead_of};
 use super::plan::{goes_on, plan_move, returns_to_sessions};
-use super::record::{self, Commit, MoveRow, NewMove, Pick};
+use super::record::{self, Commit, MoveRow, NewMove, Past, Pick, Place};
 use super::runtime::{
     GoOnTurn, InstanceView, LiveState, MoveRuntime, NotOpened, OnModel, Released, ResumePlan,
     Resumed,
 };
-use super::session::{self, SessionFiles};
+use super::session::{self, CodexRoute, SessionFiles};
 use super::store::{row_lock_key, NativeStore, CODEX_HOME};
 use super::{conversation_lock, store_lock, MoveOpts};
-use crate::acp::provider_binding::PROVIDER_ID_START;
-use crate::agents::resolver::{CODEX_BUILT_IN_PROVIDER, CODEX_OPENAI_ALIAS};
+use crate::agents::resolver::{codex_opens_thread, CODEX_BUILT_IN_PROVIDER};
 use crate::db::entities::conversation::ConversationKind;
 use crate::db::error::DbError;
 use crate::db::service::conversation_source_service::{self, NextSource};
 use crate::db::service::personal_agent_service::stored_instance;
 use crate::driver::shell::NativeFileCheck;
 use crate::models::agent::AgentType;
-use crate::sources::route;
 use crate::sources::stops::last_text;
 
 use self::other_agent::{waiting, Arrival, Opening, Waiting};
@@ -117,8 +115,6 @@ struct NativeSession {
     /// The source it is on, and its store.
     view: InstanceView,
     store: Option<NativeStore>,
-    /// Where its last turn went.
-    last_route: Option<LastRoute>,
 }
 
 /// A session a conversation left, and goes back to.
@@ -131,38 +127,42 @@ struct Earlier {
 }
 
 /// The session of those the conversation left that it goes back to on the target:
-/// the latest that goes on there ([`goes_on`]), of which is known where it is and
+/// the latest that goes on there, one that has all of it before one that was begun with
+/// less ([`Past::has_the_rest`]) ([`goes_on`]), of which is known where it is and
 /// where it ended, that is as it was left ([`MoveRuntime::is_as_left`]), and that no
-/// other conversation has.
+/// other conversation has. `past`: the conversation's moves; `there`: where the target
+/// leads.
 async fn earlier_session(
     conn: &DatabaseConnection,
     runtime: &dyn MoveRuntime,
     subject: &Subject,
     target: &InstanceView,
+    past: &Past,
+    there: &Place,
 ) -> Result<Option<Earlier>, MoveError> {
     let conversation_id = subject.conversation_id;
     let kind = target.launch.instance.kind();
     if !returns_to_sessions(kind) {
         return Ok(None);
     }
-    let left = record::sessions_left(conn, conversation_id, kind)
-        .await
-        .map_err(db_failed)?;
-    // The one it is in was looked at.
-    let mut seen: HashSet<String> = subject.external_id.iter().cloned().collect();
-    for row in left {
+    // One that was copied is in two folders, and ended in each of them where it was
+    // left there last.
+    let mut seen = HashSet::new();
+    let mut shorter = None;
+    for row in past.sessions_left(kind) {
         let Some(id) = row.from_external_id.clone() else {
             continue;
         };
-        // It ended where it was left last. What was refused once isn't tried again.
-        let refused = record::reason_of(&row) == Some(MoveReason::HistoryRefused);
-        let last_route = record::left_route(&row);
-        if !seen.insert(id.clone()) || refused {
+        // The one it is in was looked at. What was refused once isn't tried again.
+        if subject.external_id.as_ref() == Some(&id)
+            || !seen.insert((id.clone(), row.from_store.clone()))
+            || past.refuses(there, &id, None)
+        {
             continue;
         }
         let then = NativeStore::from_row(kind, row.from_store.as_deref());
         let on = row.from_instance.parse::<AgentInstanceId>();
-        let (Some(end), Ok(on)) = (row.from_end, on) else {
+        let (Some(end), Ok(on)) = (row.from_end.clone(), on) else {
             continue;
         };
         let Ok(view) = runtime.instance_view(&on).await else {
@@ -182,20 +182,25 @@ async fn earlier_session(
             id: id.clone(),
             view,
             store: store.clone(),
-            last_route,
         };
         let target = target.clone();
-        let looked = blocking(move || session.look(&target, session.files())).await?;
+        let looked = blocking(move || session.look(&target, session.files(), false)).await?;
         let (Ok(()), Some(store)) = (goes_on(&looked.facts(held)), store) else {
             continue;
         };
         let current = looked.current;
         let left = runtime.is_as_left(kind, store.segment, id.clone(), end.clone());
-        if left.await {
-            return Ok(Some(Earlier { id, current, end }));
+        if !left.await {
+            continue;
         }
+        let holds_less = past.has_the_rest(there, &id);
+        let earlier = Earlier { id, current, end };
+        if !holds_less {
+            return Ok(Some(earlier));
+        }
+        shorter.get_or_insert(earlier);
     }
-    Ok(None)
+    Ok(shorter)
 }
 
 /// What [`gather`] read, beyond the facts themselves.
@@ -211,93 +216,36 @@ struct Gathered {
     /// The conversation has something to go on with. Without a session, or
     /// with one nothing was said in, another agent starts it.
     begun: bool,
-    /// Where its session doesn't go on: the one it goes back to.
+    /// Where its session doesn't go on, or holds less: the one it goes back to.
     earlier: Option<Earlier>,
 }
 
-/// Who wrote the session, seen from the target. Only Codex's holds what no other
-/// account can read: Claude Code leaves foreign thinking out itself, the others
-/// take a session over from anybody. Codex says who it was in the session
-/// (`session`: its `model_provider`), else its source does. Reads files.
-///
-/// `last`: where its last turn went. The files say what the agent's own
-/// settings are now, and a tool that swaps those keeps the provider's id. When
-/// nobody saw to that, a session on the source it was on is its login's own.
-fn issuer(
+/// Whether the agent opens the session on the target. Only Codex keeps one on the
+/// provider it was started with, which the session names (`session`), else its source
+/// does. A launch of Codeg's puts the target's provider in that one's place where Codex
+/// lets it ([`codex_opens_thread`]); of the agent's own settings only the built-in one,
+/// for the rest is the user's. Reads files.
+fn opens(
     kind: AgentType,
     session: Option<&str>,
-    last: Option<&LastRoute>,
     source: &InstanceView,
     target: &InstanceView,
-) -> Issuer {
+) -> bool {
     if kind != AgentType::Codex {
-        return Issuer::Same;
+        return true;
     }
-    let wrote = CodexEndpoint::of(session.or(source.provider.as_deref()), source);
-    let goes_on = CodexEndpoint::of(target.provider.as_deref(), target);
-    let routes = last.zip(target.route.as_ref());
-    if wrote != goes_on || routes.is_some_and(|(last, now)| !route::same_address(last, now)) {
-        return Issuer::Other;
+    let started_on = session.or(source.provider.as_deref()).unwrap_or(CODEX_BUILT_IN_PROVIDER);
+    if target.launch.provider_binding.is_some() {
+        return codex_opens_thread(true, started_on);
     }
-    let same = match wrote {
-        CodexEndpoint::Provider(..) => {
-            routes.is_none_or(|(last, now)| last.credential == now.credential)
-        }
-        CodexEndpoint::Login(_) => routes.map_or_else(
-            || source.launch.instance == target.launch.instance,
-            |(last, now)| route::same(last, now),
-        ),
-    };
-    if same {
-        Issuer::Same
-    } else {
-        Issuer::OtherLogin
-    }
-}
-
-/// What a Codex provider id stands for on a source.
-#[derive(Debug, PartialEq)]
-enum CodexEndpoint {
-    /// OpenAI, where every login is its own; or, at this address, what the
-    /// agent's own settings put in its place (`openai_base_url`). Under a
-    /// login it always is OpenAI's (`resolver::route_codex_launch`), so a
-    /// thread of another address never goes on there.
-    Login(Option<String>),
-    /// A provider with one address and key for whoever uses it: one of
-    /// Codeg's, whose id says the address, or one the agent's own
-    /// `config.toml` defines, as it does.
-    Provider(String, Option<toml::Value>),
-}
-
-impl CodexEndpoint {
-    fn of(id: Option<&str>, on: &InstanceView) -> Self {
-        let own = on.launch.instance.is_default();
-        match id.unwrap_or(CODEX_BUILT_IN_PROVIDER) {
-            CODEX_BUILT_IN_PROVIDER => Self::Login(own.then(|| openai_base_url(on)).flatten()),
-            CODEX_OPENAI_ALIAS => Self::Login(None),
-            id => {
-                let codegs = id.starts_with(PROVIDER_ID_START);
-                let defined = (own && !codegs)
-                    .then(|| codex_config(on))
-                    .flatten()
-                    .and_then(|config| config.get("model_providers")?.get(id).cloned());
-                Self::Provider(id.to_owned(), defined)
-            }
+    if target.launch.instance.is_default() {
+        let picked = target.provider.as_deref().unwrap_or(CODEX_BUILT_IN_PROVIDER);
+        if started_on == picked || picked != CODEX_BUILT_IN_PROVIDER {
+            return started_on == picked;
         }
     }
-}
-
-/// The `config.toml` a Codex account reads.
-fn codex_config(on: &InstanceView) -> Option<toml::Table> {
-    let config = on.launch.home.get(CODEX_HOME)?.join("config.toml");
-    std::fs::read_to_string(config).ok()?.parse().ok()
-}
-
-/// Its `openai_base_url`.
-fn openai_base_url(on: &InstanceView) -> Option<String> {
-    let config = codex_config(on)?;
-    let url = config.get("openai_base_url")?.as_str()?.trim();
-    (!url.is_empty()).then(|| url.to_owned())
+    let route = target.launch.home.get(CODEX_HOME).and_then(|home| CodexRoute::read(home));
+    route.is_some_and(|route| route.stands_in_for(started_on))
 }
 
 /// What a native session says to a move that may go on in it.
@@ -305,8 +253,9 @@ fn openai_base_url(on: &InstanceView) -> Option<String> {
 struct Looked {
     same_group: bool,
     gone: bool,
-    issuer: Issuer,
-    compacted: bool,
+    wont_open: bool,
+    /// The target is known not to read it ([`Past::refuses`]).
+    refused: bool,
     current: Option<PathBuf>,
     /// It is in another folder, and can be copied to the target's.
     copies: bool,
@@ -317,8 +266,8 @@ impl Looked {
     fn facts(&self, held: bool) -> MoveFacts {
         MoveFacts {
             same_history_group: self.same_group,
-            issuer: self.issuer,
-            compacted: self.compacted,
+            wont_open: self.wont_open,
+            refused: self.refused,
             held_on_target: held,
             session_gone: self.gone,
             nothing_saved: false,
@@ -341,37 +290,21 @@ impl NativeSession {
         }
     }
 
-    /// Look at it, whose `files` are these, from the target. In another folder all
-    /// that matters is whether it can be copied there.
-    fn look(&self, target: &InstanceView, files: Option<SessionFiles>) -> Looked {
+    /// Look at it, whose `files` are these, from the target. `refused`: that is known
+    /// not to read it.
+    fn look(&self, target: &InstanceView, files: Option<SessionFiles>, refused: bool) -> Looked {
         let kind = target.launch.instance.kind();
         let same_group = self.view.group_key() == target.group_key();
-        let Some(files) = files else {
-            return Looked {
-                same_group,
-                gone: true,
-                ..Looked::default()
-            };
-        };
-        if !same_group && !self.may_fit(target, &files) {
-            return Looked::default();
-        }
-        let last = self.last_route.as_ref();
-        let issuer = issuer(kind, files.provider.as_deref(), last, &self.view, target);
-        // It only matters between two logins, and reads the whole session.
-        let compacted = issuer == Issuer::OtherLogin && files.compacted();
-        let goes_on = match issuer {
-            Issuer::Same => true,
-            Issuer::OtherLogin => !compacted,
-            Issuer::Other => false,
-        };
+        let provider = files.as_ref().and_then(|files| files.provider.as_deref());
+        let wont_open = !opens(kind, provider, &self.view, target);
+        let fits = |files: &SessionFiles| !same_group && self.may_fit(target, files);
         Looked {
             same_group,
-            gone: false,
-            issuer,
-            compacted,
-            current: files.current,
-            copies: !same_group && goes_on,
+            gone: files.is_none(),
+            wont_open,
+            refused,
+            copies: !wont_open && !refused && files.as_ref().is_some_and(fits),
+            current: files.and_then(|files| files.current),
         }
     }
 
@@ -431,6 +364,8 @@ async fn gather(
     let target_view = runtime.instance_view(target).await?;
     let live = runtime.conversation_state(conversation_id).await;
 
+    let past = Past::of(conn, conversation_id).await.map_err(db_failed)?;
+    let there = Place::new(target, target_view.route.clone());
     let source_store = source_view.store().ok();
     let target_store = target_view.store().ok();
     let session = subject.external_id.clone().filter(|_| !other_agent);
@@ -450,20 +385,20 @@ async fn gather(
                 // Nobody can say where it is, only whether both read the same.
                 None => Some(SessionFiles::default()),
             };
+            let on = Place::new(&subject.source, subject.last_route.clone());
+            let refused = past.refuses(&there, &id, Some(&on));
             let session = NativeSession {
                 id,
                 view: source_view,
                 store: source_store.clone(),
-                last_route: subject.last_route.clone(),
             };
             let target = target_view.clone();
-            blocking(move || session.look(&target, files)).await?
+            blocking(move || session.look(&target, files, refused)).await?
         }
         // No agent has another one's; a conversation without one has nothing to be
         // apart from.
         None => Looked {
             same_group: !other_agent,
-            issuer: Issuer::Same,
             ..Looked::default()
         },
     };
@@ -483,13 +418,21 @@ async fn gather(
     }
     let mut begun = subject.external_id.is_some();
     let mut earlier = None;
-    if begun && goes_on(&facts).is_err() {
+    let goes_on = goes_on(&facts).is_ok();
+    let has_the_rest = || {
+        let session = subject.external_id.as_deref();
+        session.is_some_and(|id| past.has_the_rest(&there, id))
+    };
+    if begun && (!goes_on || has_the_rest()) {
         // It only goes along as what can be read of it.
         let nothing = runtime.nothing_to_tell(conversation_id).await;
-        begun = !other_agent || !nothing || subject.messages > 0;
-        facts.nothing_saved = nothing && begun;
+        if !goes_on {
+            begun = !other_agent || !nothing || subject.messages > 0;
+            facts.nothing_saved = nothing && begun;
+        }
         if !nothing {
-            earlier = earlier_session(conn, runtime, subject, &target_view).await?;
+            let back = earlier_session(conn, runtime, subject, &target_view, &past, &there);
+            earlier = back.await?;
             facts.goes_back = earlier.is_some();
         }
     }
@@ -1203,8 +1146,9 @@ async fn leave_waiting(
 /// - To the instance it is on, its session is opened again on what that is
 ///   now. One that can't go on there starts over
 ///   ([`MoveReason::HistoryRefused`], when the reason was only to reopen).
-/// - Where its session doesn't go on, it goes back to the latest it left that
-///   does, told what happened since ([`plan_move`]).
+/// - Where its session doesn't go on, or was begun with less than one it left holds
+///   that the target can go on in, it goes back to the latest it left that does,
+///   told what happened since ([`plan_move`]).
 /// - A session that was to go on and doesn't open after all gives way to a new
 ///   one that is told the conversation. When that doesn't open either, the
 ///   conversation is where it was.
@@ -1483,7 +1427,7 @@ async fn execute(
             && method == MoveMethod::FreshWithHandoff,
         ..outcome(method, &released, stopped)
     };
-    if method.opens_segment() {
+    if method.opens_segment() || method == MoveMethod::ResumeCopied {
         run.note_end().await;
     }
 

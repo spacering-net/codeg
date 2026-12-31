@@ -378,6 +378,7 @@ async fn the_menu_has_every_other_source_that_is_on() {
     let there = SwitchOption {
         instance: rig.there(),
         carried: Some(Carried::Native),
+        why: None,
         can_keep_all: false,
         model: None,
         same_model: true,

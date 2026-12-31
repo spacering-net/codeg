@@ -15603,7 +15603,7 @@
       "switched": "{why}, gewechselt zu <to>{name}</to>",
       "wentBack": "<to>{name}</to> ist wieder nutzbar, zurückgewechselt",
       "sourceChanged": "<to>{name}</to> verwendet jetzt ein anderes Konto oder einen anderen Anbieter",
-      "historyRefused": "<to>{name}</to> konnte die bisherige Sitzung nicht lesen",
+      "historyRefused": "<to>{name}</to> konnte die bisherige Sitzung nicht lesen und macht in einer neuen weiter",
       "billing": " ({billing})",
       "out": {
         "five_hour": "{name} hat das 5-Stunden-Limit erreicht",
@@ -16208,6 +16208,13 @@
       "copied": "Kopiert die Sitzung und setzt sie fort",
       "recent": "Nimmt nur das Neueste mit",
       "since_then": "Setzt seine frühere Sitzung fort und erfährt, was seitdem geschah"
+    },
+    "recent": {
+      "provider_mismatch": "Kann die Sitzung nicht mit einem anderen Anbieter öffnen: nimmt nur das Neueste mit",
+      "refused": "Konnte die Sitzung nicht lesen: nimmt nur das Neueste mit",
+      "other_folder": "Hat seine Sitzungen in einem anderen Ordner: nimmt nur das Neueste mit",
+      "session_taken": "Eine andere Unterhaltung nutzt die Sitzung: nimmt nur das Neueste mit",
+      "history_unreadable": "Die Sitzung lässt sich nicht mehr öffnen: nimmt nur das Neueste mit"
     },
     "switchModel": "mit {model}",
     "askModel": "du wählst ein Modell",

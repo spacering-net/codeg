@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::failure::Failure;
 use super::instance::{AccountMode, AgentInstanceId};
+use super::moves::HandoffReason;
 use super::readiness::SignInPhase;
 use crate::models::agent::AgentType;
 
@@ -730,6 +731,9 @@ pub struct ConversationStop {
 pub struct StopOffer {
     pub instance: AgentInstanceId,
     pub carried: Carried,
+    /// As in [`SwitchOption::why`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<HandoffReason>,
     /// As in [`SwitchOption::can_keep_all`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_keep_all: bool,
@@ -846,6 +850,9 @@ pub struct SwitchOption {
     /// How it would go on; absent when it can't be picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried: Option<Carried>,
+    /// Why only the latest would go along ([`Carried::Recent`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<HandoffReason>,
     /// It keeps its sessions in another folder, and the conversation can be
     /// copied there whole: then it goes on as [`Carried::Native`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

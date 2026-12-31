@@ -476,7 +476,7 @@ impl AccountMoves {
     }
 
     /// Whether a Codex session doesn't open on what `on` is now: by its own files
-    /// it ran on something else, or was compacted for another login or key.
+    /// it was started with another provider.
     pub(crate) async fn wrote_elsewhere(
         &self,
         conversation_id: i32,
@@ -486,7 +486,7 @@ impl AccountMoves {
         matches!(
             plan,
             Ok(MovePlan::FreshWithHandoff { why } | MovePlan::ResumeWithHandoff { why })
-                if matches!(why, HandoffReason::ProviderMismatch | HandoffReason::Compacted)
+                if why == HandoffReason::ProviderMismatch
         )
     }
 
@@ -928,6 +928,7 @@ impl AccountMoves {
         let mut option = SwitchOption {
             instance: to.clone(),
             carried: None,
+            why: None,
             can_keep_all: false,
             model: None,
             same_model: false,
@@ -962,6 +963,10 @@ impl AccountMoves {
             });
         if let Ok(offer) = offer {
             option.carried = carried_in(&offer.plan);
+            option.why = match offer.plan {
+                MovePlan::FreshWithHandoff { why } => Some(why),
+                _ => None,
+            };
             option.can_keep_all = offer.can_keep_all;
         }
         if option.carried.is_none() {

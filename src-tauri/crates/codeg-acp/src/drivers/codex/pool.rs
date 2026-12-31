@@ -53,7 +53,8 @@ use futures::FutureExt;
 use tokio::sync::OwnedMutexGuard;
 
 use super::transport::{CodexTransport, Gone, Handshake, RequestError, TransportConfig};
-use super::types::InitializeParams;
+use super::types::{AccountLoginStart, InitializeParams, LoginAccountParams};
+use crate::agents::resolver::codex_built_in_key;
 use crate::driver::process::LaunchSpec;
 use crate::usage_limits::sources::codex::AuthFile;
 
@@ -552,6 +553,8 @@ pub enum PoolError {
     Handshake(#[source] RequestError),
     #[error("codex app-server did not answer initialize within {0:?}")]
     HandshakeTimeout(Duration),
+    #[error("codex app-server did not take the model provider's key: {0}")]
+    Key(#[source] RequestError),
     #[error("the codex app-server that stopped responding is still running, so no new one starts")]
     StillRunning,
 }
@@ -894,6 +897,22 @@ impl PoolInner {
                 return Err(PoolError::HandshakeTimeout(timeout));
             }
         };
+        if let Some(key) = codex_built_in_key(&plan.key.config, &plan.key.env_set) {
+            // Kept in memory (`cli_auth_credentials_store`).
+            let params = LoginAccountParams::ApiKey {
+                api_key: key.to_owned(),
+            };
+            let signed_in = transport.call::<AccountLoginStart>(&params);
+            let refused = match tokio::time::timeout(timeout, signed_in).await {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(PoolError::Key(error)),
+                Err(_) => Some(PoolError::HandshakeTimeout(timeout)),
+            };
+            if let Some(error) = refused {
+                self.close(&plan.key.codex_home, &transport);
+                return Err(error);
+            }
+        }
         let generation = Generation {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
             program: plan.key.program.clone(),
@@ -1595,6 +1614,41 @@ mod tests {
             });
         });
         CodexPool::with_spawner(PoolConfig::default(), spawner)
+    }
+
+    /// A model provider in the place of Codex's built-in one: its key is Codex's login
+    /// before anybody gets the server, and nowhere but there.
+    #[tokio::test]
+    async fn a_key_for_the_built_in_provider_is_handed_over_first() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let takes = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (seen, ok) = (asked.clone(), takes.clone());
+        let pool = scripted(move |_, fake, frame| {
+            seen.lock().unwrap().push((frame["method"].clone(), frame["params"].clone()));
+            if ok.load(Ordering::Relaxed) {
+                fake.respond(frame, json!({"type": "apiKey"}));
+            } else {
+                fake.respond_error(frame, -32600, "API key login is disabled");
+            }
+        });
+        let mut launch = with_args(
+            launch("/fixture/h1", None),
+            &["-c", r#"model_provider="openai""#, "-c", r#"openai_base_url="https://gw.example/v1""#],
+        );
+        drop(pool.acquire(&launch).await.expect("a login's or the user's own: nothing to do"));
+        assert!(asked.lock().unwrap().is_empty());
+
+        let key = crate::agents::resolver::CODEX_PROVIDER_KEY_VAR;
+        launch.env_set.insert(key.to_owned(), "sk-gw".to_owned());
+        drop(pool.acquire(&launch).await.expect("a lease"));
+        let login = json!({"type": "apiKey", "apiKey": "sk-gw"});
+        assert_eq!(*asked.lock().unwrap(), [(json!("account/login/start"), login)]);
+
+        takes.store(false, Ordering::Relaxed);
+        pool.close_idle();
+        let refused = pool.acquire(&launch).await.expect_err("it isn't signed in");
+        assert!(matches!(refused, PoolError::Key(_)), "{refused}");
+        assert!(!refused.to_string().contains("sk-gw"));
     }
 
     async fn lease(pool: &CodexPool) -> ServerLease {
