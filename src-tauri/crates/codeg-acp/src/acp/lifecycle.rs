@@ -349,10 +349,6 @@ pub async fn handle_event(
                 let snap = state_arc.read().await;
                 (snap.conversation_id, snap.known_conversation_id(), snap.agent_type)
             };
-            // What the user hasn't answered yet shows on it again.
-            if let Some(cid) = opened_for {
-                manager.show_questions(db_conn, cid).await;
-            }
             if let Some(cid) = conversation_id {
                 // Guarded bind: the row may already be bound to a DIFFERENT
                 // session. That is legitimate for a fork (which has already
@@ -367,6 +363,7 @@ pub async fn handle_event(
                     .bind_session(db_conn, cid, &envelope.connection_id, kind, session_id)
                     .await?;
                 if !bound {
+                    manager.show_questions(db_conn, cid).await;
                     return Ok(());
                 }
                 // The external_id just landed on the row. The create-time
@@ -380,6 +377,11 @@ pub async fn handle_event(
                     &emitter, db_conn, preserved,
                 )
                 .await;
+            }
+            // What the user hasn't answered yet shows on it again: after the
+            // session is on the row, which others read there.
+            if let Some(cid) = opened_for {
+                manager.show_questions(db_conn, cid).await;
             }
             Ok(())
         }

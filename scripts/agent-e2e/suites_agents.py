@@ -94,7 +94,11 @@ def report(r, name, status, words=None):
 def is_told(r, c, text, what, mark=0, secs=60):
     """`text` gets to the model, and the turn it does so in ends."""
     told = until(lambda: heard(r, text, mark), secs)
-    seen = told or ["\n".join(words for _, words in list(turns_of(r).values())[-1])]
+    seen = told
+    if not seen:
+        # What the last request with tools had instead.
+        last = [x["n"] for x in r.asked_since(mark) if x["codeg"]][-1:]
+        seen = ["\n".join(words for _, words in turns_of(r).get(n, [])) for n in last] or [""]
     r.check(told and told[-1].count(text) == 1, what, seen[-1][-900:])
     r.settled(c, len(r.snap(c)["turns"]), 30)
     return told

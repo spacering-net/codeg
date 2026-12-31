@@ -280,7 +280,7 @@ def accounts(r):
     own = [word for word in said if not (codex and word == "elsewhere")]
     reaches(r, c, conv, "four", "sk-two", f"it goes on {where}")
     holds(r, "four", [], said)
-    r.check(r.session_of(conv) != session, "in a session of its own", session)
+    r.check(until(lambda: r.session_of(conv) != session, 5), "in a session of its own", session)
     n = len(r.snap(c)["turns"])
     r.check(n >= 2, f"with its earlier turns shown ({n})")
 
