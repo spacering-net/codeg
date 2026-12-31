@@ -41,10 +41,6 @@ impl PersonalAgentBridge for AcpSide {
         super::note_owner_prompt(connection_id, conversation_id);
     }
 
-    async fn note_ask_for(&self, connection_id: &str, for_input: Option<String>) {
-        super::note_ask_for(connection_id, for_input).await;
-    }
-
     async fn note_owner_cancel(&self, connection_id: &str) -> Result<bool, String> {
         super::stop::note_owner_cancel(connection_id).await
     }
@@ -100,7 +96,6 @@ mod tests {
         assert_eq!(out.text, crate::acp::pa_bridge::NOT_RUNNING);
         assert_eq!(AcpSide.note_owner_cancel("c").await, Ok(false));
         AcpSide.note_owner_prompt("c", None);
-        AcpSide.note_ask_for("c", None).await;
         assert!(!BoardSide.running());
         BoardSide.task_connection_opened("c").await;
     }

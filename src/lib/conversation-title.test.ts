@@ -22,6 +22,14 @@ describe("formatConversationTitle", () => {
     ).toBe("README.md")
   })
 
+  it("names an agent with what was picked for it", () => {
+    expect(
+      formatConversationTitle(
+        "ask [@Codex · High](codeg://agent/codex?effort=high) to look"
+      )
+    ).toBe("ask @Codex · High to look")
+  })
+
   it("keeps surrounding text around a reference link", () => {
     expect(
       formatConversationTitle(

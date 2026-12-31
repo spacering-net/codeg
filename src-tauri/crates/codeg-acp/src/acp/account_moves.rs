@@ -454,7 +454,7 @@ impl AccountMoves {
             )
             .await;
             host.finish_move();
-            let _ = self.manager.disconnect(&live.id).await;
+            let _ = self.manager.let_go(&live.id).await;
         }
     }
 
@@ -798,7 +798,7 @@ impl AccountMoves {
                     connection_id = %live.id, %error,
                     "the chat's session couldn't be opened again");
                 host.finish_move();
-                let _ = self.manager.disconnect(&live.id).await;
+                let _ = self.manager.let_go(&live.id).await;
                 return Err(error);
             }
         }
@@ -863,7 +863,7 @@ impl AccountMoves {
             wait_until_open(&host).await.then_some(host)
         };
         let Some(host) = ready.await else {
-            let _ = self.manager.disconnect(&id).await;
+            let _ = self.manager.let_go(&id).await;
             return Err(failed("the new session couldn't be opened"));
         };
         self.manager
@@ -881,7 +881,7 @@ impl AccountMoves {
             Err(error) => Err(failed(error)),
         };
         if let Err(error) = released {
-            let _ = self.manager.disconnect(&id).await;
+            let _ = self.manager.let_go(&id).await;
             return Err(error);
         }
         Ok(host)
@@ -1193,7 +1193,7 @@ impl MoveRuntime for AccountMoves {
         let Some(host) = session_host::of(&live.id) else {
             // Closing already: its process writes the conversation until it is
             // gone.
-            let _ = self.manager.disconnect(&live.id).await;
+            let _ = self.manager.let_go(&live.id).await;
             let gone = async {
                 while live.child_pid.load(Ordering::SeqCst) != 0 {
                     tokio::time::sleep(POLL).await;
@@ -1579,11 +1579,7 @@ async fn acp_state(live: &LiveConnection) -> LiveState {
         connected: true,
         latest_turn: running_turn.clone(),
         running_turn,
-        turn_requests: u32::from(
-            state.pending_permission.is_some()
-                || state.pending_question.is_some()
-                || state.pending_plan_approval.is_some(),
-        ),
+        turn_requests: u32::from(state.waits_on_answer()),
         ..LiveState::default()
     }
 }

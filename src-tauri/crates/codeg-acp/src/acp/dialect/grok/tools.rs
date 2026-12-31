@@ -146,18 +146,17 @@ pub(crate) fn grok_live_tool_output(
     }
     // MCP calls (Grok's `use_tool` envelope): the result text lives under
     // `output.<*Output>` instead (see grok_mcp_output_text). Without this a
-    // finished MCP call — e.g. the `delegate_to_agent` ack carrying
-    // `task_id=…` — would surface no output at all.
+    // finished MCP call — e.g. `start_agent`, whose answer carries the
+    // `run_id` — would surface no output at all.
     grok_mcp_output_text(raw)
 }
 
 /// Grok wraps every MCP tool invocation in a generic `use_tool` envelope whose
 /// `raw_input` is `{"tool_name": "<server>__<tool>", "tool_input": {..real args..}}`.
-/// Peel it so the call is correlated (delegation `lifecycle.rs`), classified, and
-/// parsed as a direct MCP call — identical to how hosts like Claude Code surface
-/// MCP tools. Without this, Grok's `delegate_to_agent` (and the other codeg-mcp
-/// companion tools) never resolve to their dedicated cards, and the delegation
-/// broker can't correlate the parent tool call to bind the sub-session.
+/// Peel it so the call is classified and parsed as a direct MCP call — identical
+/// to how hosts like Claude Code surface MCP tools. Without this, Grok's
+/// `start_agent` (and the other codeg-mcp companion tools) never resolve to their
+/// dedicated cards.
 ///
 /// Returns `(inner_tool_name, inner_tool_input)` only for the envelope shape —
 /// a non-empty string `tool_name` plus a `tool_input` value — so Grok's native

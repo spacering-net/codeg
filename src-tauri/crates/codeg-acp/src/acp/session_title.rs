@@ -12,6 +12,7 @@ pub use codeg_history::acp::session_title::*;
 
 use std::sync::Arc;
 
+use codeg_history::acp::agent_messages::begins_like_one;
 use tokio::sync::RwLock;
 
 use crate::acp::emit::emit_with_state_built;
@@ -39,11 +40,17 @@ use crate::web::event_bridge::EventEmitter;
 /// (`title_locked`) row, on an unchanged value, and once the conversation has
 /// gone on in another session — so repeats that do get past the skip-cache
 /// still cost nothing and can never overwrite a name the user chose.
+///
+/// Many agents name a session after its first message. One that an agent wrote
+/// to another names nothing.
 pub async fn publish_native_title(
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,
     title: String,
 ) {
+    if begins_like_one(&title) {
+        return;
+    }
     emit_with_state_built(state, emitter, |s| {
         let admit =
             s.conversation_id.is_some() && s.last_native_title.as_deref() != Some(title.as_str());
@@ -137,6 +144,19 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_message_between_agents_names_nothing() {
+        let state = title_state(Some(7));
+        for title in [
+            "You are `ui`, started by another agent session (`parent`). Your last reply...",
+            "<agent-report from=\"ui\" status=\"completed\"> Done",
+        ] {
+            publish_native_title(&state, &EventEmitter::Noop, title.into()).await;
+        }
+        publish_native_title(&state, &EventEmitter::Noop, "Build the page".into()).await;
+        assert_eq!(emitted(&state).await, vec!["Build the page".to_string()]);
+    }
+
     /// A title published before the first prompt binds the row has nowhere to
     /// land, so it is dropped — and deliberately NOT remembered, or the retry
     /// that follows `ConversationLinked` would be swallowed and the row would
@@ -159,7 +179,6 @@ mod tests {
                 conversation_id: 7,
                 folder_id: 1,
                 parent_conversation_id: None,
-                parent_tool_use_id: None,
             });
 
         publish_native_title(&state, &EventEmitter::Noop, "Fix the login flow".into()).await;

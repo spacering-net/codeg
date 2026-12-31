@@ -14,7 +14,8 @@
 //! that went. An ACP connection's requests are the manager's and the
 //! connection loop's, which the transcript only shows (`acp::mirror`): the
 //! answer goes to the path the request came from, where the first one wins
-//! whoever gave it.
+//! whoever gave it. A question Codeg keeps (`acp::kept_questions`) is answered
+//! by its id, with a connection or without one.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -32,6 +33,7 @@ use crate::acp::mirror::plan_decision;
 use crate::acp::session_state::RequestResolution;
 use crate::acp::types::{AnswerOrigin as RecordedOrigin, AnswerOutcome, PermissionAnswerOrigin};
 use crate::app_error::AppCommandError;
+use crate::db::service::pending_question_service;
 use crate::driver::shell::{question_answer, ConnectionShell, RespondError, TranscriptError};
 
 /// The i18n key of a page asked with a stale cursor.
@@ -132,6 +134,7 @@ pub async fn conversation_transcript_items_core(
 }
 
 /// Answer the open request `request_id` (its id as published) as the user.
+/// `connection_id` says nothing for a question Codeg keeps.
 #[codeg_macros::boxed_async]
 pub async fn conversation_request_respond_core(
     manager: &ConnectionManager,
@@ -139,6 +142,9 @@ pub async fn conversation_request_respond_core(
     request_id: RequestId,
     answer: RequestAnswer,
 ) -> Result<RespondOutcome, AppCommandError> {
+    if pending_question_service::is_kept(request_id.as_str()) {
+        return respond_to_kept(manager, &request_id, answer).await;
+    }
     let shell = shell(manager, connection_id).await?;
     let answered = shell
         .respond(&request_id, answer.clone(), AnswerOrigin::User)
@@ -151,6 +157,39 @@ pub async fn conversation_request_respond_core(
         Err(error @ RespondError::Refused(_)) => {
             Err(AppCommandError::invalid_input(error.to_string()))
         }
+    }
+}
+
+async fn respond_to_kept(
+    manager: &ConnectionManager,
+    request_id: &RequestId,
+    answer: RequestAnswer,
+) -> Result<RespondOutcome, AppCommandError> {
+    if !matches!(
+        answer,
+        RequestAnswer::Answers { .. } | RequestAnswer::Decline { .. }
+    ) {
+        return Err(misfit(request_id));
+    }
+    let payload = RequestPayload::Question {
+        questions: Vec::new(),
+    };
+    let answer = question_answer(&payload, &answer);
+    let outcome = manager
+        .answer_kept(request_id.as_str(), &answer, RecordedOrigin::User)
+        .await?;
+    Ok(respond_outcome(&outcome))
+}
+
+fn misfit(request_id: &RequestId) -> AppCommandError {
+    AppCommandError::invalid_input(format!("the answer does not fit the request {request_id}"))
+}
+
+fn respond_outcome(outcome: &AnswerOutcome) -> RespondOutcome {
+    match outcome {
+        AnswerOutcome::Answered(_) => RespondOutcome::Applied,
+        AnswerOutcome::AlreadyAnswered(_) => RespondOutcome::AlreadyResolved,
+        AnswerOutcome::Withdrawn => RespondOutcome::Gone,
     }
 }
 
@@ -172,11 +211,7 @@ async fn respond_over_acp(
     let Some(payload) = asked else {
         return Ok(settled_outcome(shell, request_id));
     };
-    let refused = || {
-        AppCommandError::invalid_input(format!(
-            "the answer does not fit the request {request_id}"
-        ))
-    };
+    let refused = || misfit(request_id);
     let id = request_id.as_str();
     let outcome = match &payload {
         RequestPayload::Approval {
@@ -243,11 +278,7 @@ async fn respond_over_acp(
         }
         _ => return Err(refused()),
     };
-    Ok(match outcome {
-        AnswerOutcome::Answered(_) => RespondOutcome::Applied,
-        AnswerOutcome::AlreadyAnswered(_) => RespondOutcome::AlreadyResolved,
-        AnswerOutcome::Withdrawn => RespondOutcome::Gone,
-    })
+    Ok(respond_outcome(&outcome))
 }
 
 /// What a late answer to `request_id` comes to.
@@ -517,6 +548,46 @@ mod tests {
         assert_eq!(unknown.expect("answered"), RespondOutcome::Gone);
         let outcome = asked.answer_rx.await.expect("the agent's tool gets it");
         assert_eq!(outcome.answers[0].selected, ["B"]);
+    }
+
+    /// One Codeg keeps is no turn's: the card stays when that ends.
+    #[tokio::test]
+    async fn a_kept_question_outlives_the_turn_on_acp() {
+        let manager = ConnectionManager::new();
+        let id = "transcript-cmd-acp-kept";
+        let (shell, state) = acp_connection(&manager, id).await;
+        let tell = |event| emit_with_state(&state, &EventEmitter::Noop, event);
+        let kept = pending_question_service::new_id();
+        for question_id in ["own".to_string(), kept.clone()] {
+            tell(AcpEvent::StatusChanged {
+                status: ConnectionStatus::Prompting,
+            })
+            .await;
+            tell(AcpEvent::QuestionRequest {
+                question_id,
+                questions: Vec::new(),
+            })
+            .await;
+            tell(AcpEvent::TurnComplete {
+                origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
+                session_id: "s".to_string(),
+                stop_reason: "end_turn".to_string(),
+                agent_type: "grok".to_string(),
+            })
+            .await;
+        }
+        let open: Vec<_> = shell.read_transcript(|transcript| transcript.open_requests().to_vec());
+        assert_eq!(open.len(), 1, "the agent's own went with its turn: {open:?}");
+        assert_eq!(open[0].request_id.as_str(), kept);
+        assert!(open[0].outlives_turn);
+        tell(AcpEvent::QuestionResolved {
+            question_id: kept,
+            resolution: None,
+        })
+        .await;
+        assert!(shell.read_transcript(|transcript| transcript.open_requests().is_empty()));
     }
 
     #[tokio::test]

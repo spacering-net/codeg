@@ -80,13 +80,13 @@ use chrono::Utc;
 use codeg_extension::hooks::PermissionDecision;
 use codeg_history::segments::Boundary;
 use codeg_protocol::agent::{
-    AgentEvent, AnswerOrigin, ApprovalOption, ApprovalSubject, CancelCause, ConfigOption,
-    DispatchOutcome, Failure, FailureClass, ForkSupport, GoalAction, InitialOption,
-    InitialOptionResult, IntentAction, IntentScope, Item, ItemBody, ItemId, ItemStatus, NoticeCode,
-    NoticeSeverity, OptionApply, OptionCategory, OptionIntent, OptionKind, OptionValue, Request,
-    RequestAnswer, RequestId, RequestPayload, ResolvedLaunch, RespondOutcome, RewindSupport,
-    SessionCapabilities, SessionPatch, SetterOutcome as DriverSetterOutcome,
-    SteerOutcome as DriverSteerOutcome, SteeringMode, StopReason, TurnId, TurnOrigin, ValueSource,
+    AgentEvent, ApprovalOption, ApprovalSubject, CancelCause, ConfigOption, DispatchOutcome,
+    Failure, FailureClass, ForkSupport, GoalAction, InitialOption, InitialOptionResult,
+    IntentAction, IntentScope, Item, ItemBody, ItemId, ItemStatus, NoticeCode, NoticeSeverity,
+    OptionApply, OptionCategory, OptionIntent, OptionKind, OptionValue, Request, RequestAnswer,
+    RequestId, RequestPayload, ResolvedLaunch, RespondOutcome, RewindSupport, SessionCapabilities,
+    SessionPatch, SetterOutcome as DriverSetterOutcome, SteerOutcome as DriverSteerOutcome,
+    SteeringMode, TurnId, TurnOrigin, ValueSource,
 };
 use futures::future::LocalBoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -95,15 +95,16 @@ use tokio::sync::{mpsc, RwLock};
 use tokio::time::Instant;
 
 use super::feed::Feed;
+use super::unanswered::Lookout;
 use super::{
-    lock, request_id_for, AttemptOrder, CloseCause, ConnectionShell, DriverRequests,
-    HistoryArrival, HistoryAt, HistorySource, LiveSession, NativeFileCheck, ReloadHistoryError,
-    ReloadReply, RespondError, SessionOrder, Signal, Take,
+    contract_permission_origin, lock, request_id_for, AttemptOrder, CloseCause, ConnectionShell,
+    DriverRequests, HistoryArrival, HistoryAt, HistorySource, LiveSession, NativeFileCheck,
+    ReloadHistoryError, ReloadReply, RespondError, SessionOrder, Signal, Take,
 };
-use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes};
+use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes, delivery_of};
 use crate::acp::connection::{
-    hosted, ConnectionCommand, DelegationInjection, GoalControlAction, SetterOutcome, SetterReply,
-    SteerOutcome, GOAL_CONTROL_FAILED_ERROR_CODE,
+    hosted, ConnectionCommand, GoalControlAction, SetterOutcome, SetterReply, SteerOutcome,
+    GOAL_CONTROL_FAILED_ERROR_CODE,
 };
 use crate::acp::emit::emit_with_state;
 use crate::acp::error::{AcpError, SOURCE_NOT_IN_EFFECT};
@@ -204,7 +205,6 @@ pub struct HostLaunch {
     pub trust_store: Option<Arc<dyn TrustStore>>,
     pub state: Arc<RwLock<SessionState>>,
     pub emitter: EventEmitter,
-    pub delegation: Option<DelegationInjection>,
     /// Where the conversation's history is read: the transcript starts with
     /// it. `None`: it starts empty, and holds what the driver replays.
     pub history: Option<Arc<dyn HistorySource>>,
@@ -246,7 +246,6 @@ impl HostLaunch {
             trust_store,
             state,
             emitter,
-            delegation: None,
             history: None,
             history_arrival: None,
             one_shot: None,
@@ -702,7 +701,6 @@ struct Host<'a> {
     trust_store: Option<Arc<dyn TrustStore>>,
     state: Arc<RwLock<SessionState>>,
     emitter: EventEmitter,
-    delegation: Option<DelegationInjection>,
     history: Option<Arc<dyn HistorySource>>,
     /// Until the transcript starts with it.
     history_arrival: Option<HistoryArrival>,
@@ -801,7 +799,6 @@ impl<'a> Host<'a> {
             trust_store,
             state,
             emitter,
-            delegation,
             history,
             history_arrival,
             one_shot,
@@ -820,7 +817,6 @@ impl<'a> Host<'a> {
             trust_store,
             state,
             emitter,
-            delegation,
             history,
             history_arrival,
             one_shot,
@@ -891,7 +887,11 @@ impl<'a> Host<'a> {
             }
         }
         // The driver's native request ids, published per generation.
-        let requests: Arc<dyn BrokerHandle> = Arc::new(DriverRequests(Arc::clone(&shell.requests)));
+        let lookout = Lookout::of(shell, &self.state).await;
+        let requests: Arc<dyn BrokerHandle> = Arc::new(DriverRequests {
+            broker: Arc::clone(&shell.requests),
+            lookout: lookout.clone(),
+        });
         let ctx = DriverContext {
             events: Arc::clone(&shell.published) as Arc<dyn EventSink>,
             turns: Arc::clone(&self.turns) as Arc<dyn TurnHandle>,
@@ -905,6 +905,9 @@ impl<'a> Host<'a> {
         )
         .await?;
         let driver = created.map_err(|source| HostError::Driver { op: "create", source })?;
+        if let Some(lookout) = lookout {
+            lookout.answers_to(&driver);
+        }
         shell.set_driver(Some((fence, Arc::clone(&driver))));
         self.live = Some(Live {
             fence,
@@ -1178,7 +1181,7 @@ impl<'a> Host<'a> {
             tokio::select! {
                 biased;
                 Some(signal) = self.signals.recv() => {
-                    if self.on_signal(signal, &mut ops) {
+                    if self.on_signal(signal) {
                         // The held prompt's turn was stopped and settled, but
                         // its call may never return: it finishes on the side
                         // (its delivery evidence still lands) and no longer
@@ -1196,7 +1199,7 @@ impl<'a> Host<'a> {
                         SessionOrder::Reconnect { request, reply } => {
                             // The dispatch out belongs to the old session.
                             in_flight = None;
-                            let fence = self.reconnect(*request, &mut ops).await?;
+                            let fence = self.reconnect(*request).await?;
                             let _ = reply.send(fence);
                         }
                         SessionOrder::Release {
@@ -1205,11 +1208,11 @@ impl<'a> Host<'a> {
                             reply,
                         } => {
                             in_flight = None;
-                            let released = self.release(end, withdraw, &mut ops).await?;
+                            let released = self.release(end, withdraw).await?;
                             let _ = reply.send(released);
                         }
                         SessionOrder::Open { swap, reply } => {
-                            let opened = self.open_released(*swap, &mut ops).await?;
+                            let opened = self.open_released(*swap).await?;
                             let _ = reply.send(opened);
                         }
                     }
@@ -1229,7 +1232,7 @@ impl<'a> Host<'a> {
                     // that didn't answer.
                     if let Some(turn) = restart {
                         in_flight = None;
-                        self.restart(turn, &mut ops).await?;
+                        self.restart(turn).await?;
                     }
                 }
                 done = async { in_flight.as_mut().expect("guarded by is_some").await },
@@ -1247,12 +1250,12 @@ impl<'a> Host<'a> {
                         }
                         Done::Lost(op) => {
                             if let Some(turn) = self.restarts_on_exit() {
-                                self.restart(turn, &mut ops).await?;
+                                self.restart(turn).await?;
                                 continue;
                             }
                             // Its process may be why: then in its words.
                             if let Some(failure) = exited(self.live.as_ref()).now_or_never() {
-                                return Err(self.on_exit(failure, None, &mut ops));
+                                return Err(self.on_exit(failure, None));
                             }
                             return Err(HostError::Driver {
                                 op,
@@ -1266,10 +1269,10 @@ impl<'a> Host<'a> {
                 // command would reach a driver that is gone.
                 failure = exited(self.live.as_ref()) => {
                     let Some(turn) = self.restarts_on_exit() else {
-                        return Err(self.on_exit(failure, in_flight.take(), &mut ops));
+                        return Err(self.on_exit(failure, in_flight.take()));
                     };
                     in_flight = None;
-                    self.restart(turn, &mut ops).await?;
+                    self.restart(turn).await?;
                 }
                 command = shell.next_command(take) => {
                     // Every sender is gone: nobody can reach the connection.
@@ -1294,12 +1297,11 @@ impl<'a> Host<'a> {
         &mut self,
         failure: Failure,
         in_flight: Option<LocalBoxFuture<'a, Done>>,
-        ops: &mut Ops<'a>,
     ) -> Halt {
         // Told before the process went, after the loop last looked: a settled
         // turn, delivery evidence, the answer of the dispatch held out.
         while let Ok(signal) = self.signals.try_recv() {
-            self.on_signal(signal, ops);
+            self.on_signal(signal);
         }
         if let Some(dispatch) = in_flight {
             let _ = dispatch.now_or_never();
@@ -1317,7 +1319,7 @@ impl<'a> Host<'a> {
 
     /// `true` when the turn of the prompt dispatch held out settled after a
     /// cancel: the dispatch is to be let go.
-    fn on_signal(&mut self, signal: Signal, ops: &mut Ops<'a>) -> bool {
+    fn on_signal(&mut self, signal: Signal) -> bool {
         match signal {
             Signal::Delivery { op_id, outcome } => {
                 self.on_delivery(&op_id, &outcome);
@@ -1328,16 +1330,6 @@ impl<'a> Host<'a> {
                 self.shell.refresh_native_file();
                 self.log_end(&record);
                 self.after_turn(&record);
-                // As the ACP loop: a turn that didn't end normally detaches
-                // its delegation bookkeeping (its running children stay).
-                if record.outcome.stop_reason != StopReason::EndTurn {
-                    if let Some(delegation) = self.delegation.clone() {
-                        let parent = self.shell.connection_id().to_string();
-                        ops.push(aside(async move {
-                            delegation.broker.detach_parent_turn(&parent).await
-                        }));
-                    }
-                }
                 let release =
                     record.cancel_requested && self.prompt_turn.as_ref() == Some(&record.turn);
                 if release {
@@ -1558,10 +1550,12 @@ impl<'a> Host<'a> {
                             lock(receipts.as_ref()).insert(op_id.clone(), receipt);
                         }
                         let mut input = blocks;
-                        // Who the prompt mentions, as the ACP path tells it.
-                        let delegation_enabled = state.read().await.delegation_enabled;
-                        append_agent_routes(&mut input, delegation_enabled);
-                        append_assistant_routes(&mut input, delegation_enabled);
+                        // Who the prompt mentions, as the ACP path tells it
+                        // (`prepare_agent_bound_prompt`).
+                        let routes = state.read().await.delegation_enabled
+                            && delivery_of(input.iter().chain(&internal_suffix)).is_none();
+                        append_agent_routes(&mut input, routes);
+                        append_assistant_routes(&mut input, routes);
                         input.extend(agent_bound_suffix(internal_suffix, extension_frames));
                         let dispatch = Dispatch {
                             op_id: op_id.clone(),
@@ -1587,6 +1581,7 @@ impl<'a> Host<'a> {
                 admitted_turns_completed,
                 blocks,
                 expect_turns_completed,
+                only_into_turn,
                 extension_frames,
                 reply,
                 recorded,
@@ -1611,6 +1606,10 @@ impl<'a> Host<'a> {
                 };
                 let input = steer_wire_blocks(&blocks, extension_frames).into_owned();
                 let Some(turn) = turn else {
+                    if only_into_turn {
+                        let _ = reply.send(Err(AcpError::NoActiveTurn));
+                        return Next::Continue;
+                    }
                     // No turn takes it (idle, or the agent queues mid-turn
                     // prompts): it goes out as the next prompt.
                     let _ = reply.send(Ok(SteerOutcome::Submitted));
@@ -1638,7 +1637,9 @@ impl<'a> Host<'a> {
                                     }
                                     // Not consumed, and the turn is being
                                     // stopped by now: as above, the caller's.
-                                    DriverSteerOutcome::PromptRequired if stopping(shell) => {
+                                    DriverSteerOutcome::PromptRequired
+                                        if only_into_turn || stopping(shell) =>
+                                    {
                                         let _ = reply.send(Err(AcpError::NoActiveTurn));
                                         Done::Idle
                                     }
@@ -1692,12 +1693,6 @@ impl<'a> Host<'a> {
                     _ => shell.turns.request_cancel(None),
                 };
                 if stop_work {
-                    if let Some(delegation) = self.delegation.clone() {
-                        let parent = shell.connection_id().to_string();
-                        ops.push(aside(async move {
-                            delegation.broker.cancel_children_of_parent(&parent).await
-                        }));
-                    }
                     self.stop_background(&driver, fence, ops);
                 }
                 if let Some(turn) = stopped {
@@ -2301,7 +2296,7 @@ impl<'a> Host<'a> {
     ///
     /// The turn may have ended just now, on the driver's own threads: the
     /// process goes all the same, as a [`StopVerdict::Restart`] promises.
-    async fn restart(&mut self, turn: TurnRef, ops: &mut Ops<'a>) -> Result<(), Halt> {
+    async fn restart(&mut self, turn: TurnRef) -> Result<(), Halt> {
         let shell = self.shell;
         tracing::warn!(target: "codeg_lib::driver::shell::host",
             "[shell][{}] the agent left a stop unanswered: restarting it",
@@ -2316,7 +2311,7 @@ impl<'a> Host<'a> {
             end: SessionEnd::Restarting,
             ..Reconnect::default()
         };
-        self.reconnect(restart, ops).await?;
+        self.reconnect(restart).await?;
         let mut text = format!(
             "{} didn't respond to the stop, so it was restarted. The conversation can go on.",
             self.launch.instance
@@ -2365,14 +2360,14 @@ impl<'a> Host<'a> {
     // ── Generations ─────────────────────────────────────────────────────
 
     /// Both halves of a swap (module docs, 3).
-    async fn reconnect(&mut self, request: Reconnect, ops: &mut Ops<'a>) -> Result<Fence, Halt> {
+    async fn reconnect(&mut self, request: Reconnect) -> Result<Fence, Halt> {
         let Reconnect {
             end,
             withdraw,
             launch,
             session,
         } = request;
-        let previous = self.release(end, withdraw, ops).await?.previous;
+        let previous = self.release(end, withdraw).await?.previous;
         let session = session
             .or(previous.map(|previous| previous.session))
             .unwrap_or(SessionTarget::New);
@@ -2392,7 +2387,6 @@ impl<'a> Host<'a> {
         &mut self,
         end: SessionEnd,
         withdraw: CancelCause,
-        ops: &mut Ops<'a>,
     ) -> Result<ReleasedSession, Halt> {
         let shell = self.shell;
         self.stop_unanswered();
@@ -2448,7 +2442,7 @@ impl<'a> Host<'a> {
         // The rest is read as the loop would have (no dispatch is held out,
         // so none is let go).
         for signal in queued {
-            self.on_signal(signal, ops);
+            self.on_signal(signal);
         }
         let previous = self.released.as_mut().and_then(|released| {
             released.since = Instant::now();
@@ -2522,7 +2516,6 @@ impl<'a> Host<'a> {
     async fn open_released(
         &mut self,
         swap: SessionSwap,
-        ops: &mut Ops<'a>,
     ) -> Result<Result<SwappedSession, OpenSessionError>, Halt> {
         let shell = self.shell;
         if self.released.is_none() {
@@ -2534,7 +2527,7 @@ impl<'a> Host<'a> {
             Err(Halt::Stopped) => return Err(Halt::Stopped),
             Err(Halt::Failed(error)) => error,
         };
-        self.release(SessionEnd::Continued, CancelCause::SessionEnded, ops)
+        self.release(SessionEnd::Continued, CancelCause::SessionEnded)
             .await?;
         // A turn its agent started as it opened is nobody's to carry on.
         if let Some(turn) = shell.turns.current() {
@@ -3065,7 +3058,11 @@ async fn answer_option(
         feedback: None,
     };
     let result = shell
-        .respond(&RequestId::new(request_id), answer, answer_origin(origin))
+        .respond(
+            &RequestId::new(request_id),
+            answer,
+            contract_permission_origin(&origin),
+        )
         .await;
     settlement(result)
 }
@@ -3093,7 +3090,7 @@ async fn answer_decision(
         Err(reason) => return (PermissionSettlement::InvalidState { reason }, None),
     };
     let result = shell
-        .respond(&request_id, answer, answer_origin(origin))
+        .respond(&request_id, answer, contract_permission_origin(&origin))
         .await;
     (settlement(result), picked)
 }
@@ -3150,19 +3147,6 @@ fn settlement(result: Result<RespondOutcome, RespondError>) -> PermissionSettlem
         Ok(_) | Err(RespondError::NotHosted) => PermissionSettlement::NotFound,
         Err(RespondError::Refused(refused)) => PermissionSettlement::InvalidState {
             reason: refused.to_string(),
-        },
-    }
-}
-
-fn answer_origin(origin: PermissionAnswerOrigin) -> AnswerOrigin {
-    match origin {
-        PermissionAnswerOrigin::User => AnswerOrigin::User,
-        PermissionAnswerOrigin::ChatChannel => AnswerOrigin::ChatChannel,
-        PermissionAnswerOrigin::CliPolicy { run_id } => AnswerOrigin::CliPolicy { run_id },
-        PermissionAnswerOrigin::Assistant { bot_id } => AnswerOrigin::Assistant { bot_id },
-        PermissionAnswerOrigin::AssistantPage => AnswerOrigin::AssistantPage,
-        PermissionAnswerOrigin::Extension { instance } => AnswerOrigin::Extension {
-            instance: instance.to_string(),
         },
     }
 }

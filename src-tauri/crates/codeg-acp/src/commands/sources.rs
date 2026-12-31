@@ -1286,7 +1286,7 @@ async fn remove_in<C: ConnectionTrait>(
 async fn tell_removed(emitter: &EventEmitter, removed: &[AgentInstanceId]) {
     if let Some(service) = delegation::service::current() {
         for id in removed {
-            service.broker().source_removed(id).await;
+            service.collab().source_removed(id);
         }
     }
     let kinds: BTreeSet<AgentType> = removed.iter().map(AgentInstanceId::kind).collect();

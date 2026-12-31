@@ -4,6 +4,7 @@
 
 import type {
   AgentType,
+  AgentAtWork,
   AskDelegate,
   AsyncTaskDelta,
   BackgroundOutstandingTask,
@@ -101,12 +102,13 @@ export type Action =
       tasks: readonly BackgroundOutstandingTask[]
     }
   | {
-      // A codeg delegation this connection started began (`running`) or
-      // finished. Idempotent, so a replayed event changes nothing.
-      type: "DELEGATION_RUNNING"
+      // What the agents this connection's conversation started have left
+      // (`agents_at_work` event): the whole of it, not a change.
+      type: "AGENTS_AT_WORK"
       contextKey: string
-      childConnectionId: string
-      running: boolean
+      agents: AgentAtWork[]
+      mail: boolean
+      asks: boolean
     }
   | {
       // What an answered permission request decided about its tool call
@@ -251,24 +253,22 @@ export type Action =
     }
   | {
       /**
-       * Synthesize a ConnectionState for a delegation-spawned child so
-       * its acp://event stream lands in the reducer the same way a
-       * user-driven connect() does. contextKey == connectionId for these
-       * entries — the child has no user-facing tab to anchor a separate
-       * key against.
+       * Synthesize a ConnectionState for a connection shown without being
+       * driven from here (an agent of the conversation's, a work task's), so
+       * its acp://event stream lands in the reducer the same way a user-driven
+       * connect() does. contextKey == connectionId for these entries: there is
+       * no tab to anchor a separate key against.
        */
       type: "DELEGATION_CHILD_ATTACH"
       contextKey: string
       connectionId: string
       agentType: AgentType
       parentConnectionId: string
-      parentToolUseId: string
     }
   | {
       /**
-       * Remove the synthetic child entry once the delegation has wound
-       * down (delegation_completed) and any grace window has elapsed.
-       * No-op when the entry is already gone.
+       * Remove the synthetic entry once nothing shows it any more. No-op
+       * when it is already gone.
        */
       type: "DELEGATION_CHILD_DETACH"
       contextKey: string

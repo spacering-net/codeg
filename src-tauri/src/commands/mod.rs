@@ -50,6 +50,8 @@ pub mod computer;
 /// The computer-use switches. Like `browser_tools`, compiled in both runtimes:
 /// the shared codeg-mcp plumbing reads them.
 pub mod computer_tools;
+/// The agents that agents start, for the interface (both runtimes).
+pub mod collab;
 pub mod config_sync;
 pub use codeg_core::commands::conversation_ops;
 pub mod conversation_tags;

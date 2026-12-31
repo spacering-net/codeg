@@ -766,7 +766,7 @@ describe("DelegationAgentDefaultsPanel agent picker and notices", () => {
   })
 
   /** The agents a delegation can go to, in the user's order — a disabled one
-   *  is not in `delegate_to_agent`'s enum — with the ones carrying overrides
+   *  is not in `start_agent`'s enum — with the ones carrying overrides
    *  marked, so nobody has to open each agent to find them. */
   it("offers the agents that can be delegated to and marks the ones with overrides", async () => {
     describeAgentOptions.mockResolvedValue(answer(`picker-${unique()}`))

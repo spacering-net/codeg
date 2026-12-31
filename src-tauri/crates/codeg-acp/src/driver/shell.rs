@@ -50,18 +50,18 @@ use std::task::{Context, Poll, Waker};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
-use codeg_history::history_events::native_call_id;
 use codeg_protocol::agent::{
     AgentEvent, AnswerOrigin, BackgroundTaskKind, CancelCause, DispatchOutcome, EventEnvelope,
     Failure, FailureClass, Item, ItemBody, ItemId, ItemStatus, MoveMethod, OlderCursor, Request,
-    RequestAnswer, RequestId, RequestPayload, RespondOutcome, ResponseRoute, SessionPatch,
-    TranscriptPage, TranscriptSnapshot, TurnId, TurnOrigin, UserBlock,
+    RequestAnswer, RequestId, RequestPayload, RespondOutcome, SessionPatch, TranscriptPage,
+    TranscriptSnapshot, TurnId, TurnOrigin, UserBlock,
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch, RwLock};
 
 use self::acp::Acp;
 use self::feed::Feed;
+use self::unanswered::Lookout;
 use super::broker::{
     AnswerError, AnswerRoute, Claim, Delivery, OpenError, RequestBroker, ShellCard,
 };
@@ -70,7 +70,8 @@ use super::{AgentDriver, BrokerHandle, Dispatch, DriverError, EventSink, Fence, 
 use crate::acp::connection::{AgentConnection, ConnectionCommand, DelegationInjection, SpawnSeed};
 use crate::acp::emit::{emit_with_state, emit_with_state_built};
 use crate::acp::error::AcpError;
-use crate::acp::items::{delegation_body, delegation_status};
+use crate::acp::kept_questions::open_request;
+use crate::acp::question::QuestionSpec;
 use crate::acp::rewind::{MessagePlace, Unanswered};
 use crate::acp::session_state::{SessionState, StaleCursor, Transcript};
 use crate::acp::types::{AcpEvent, ConnectionStatus};
@@ -83,6 +84,7 @@ mod acp;
 mod feed;
 mod history;
 mod host;
+mod unanswered;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod on_fake;
 #[cfg(test)]
@@ -484,18 +486,6 @@ impl Published {
         lock(&self.outbox).queue.push_back(envelope);
     }
 
-    /// Publish what `build` makes of the transcript as it is: Codeg's own
-    /// word, which no generation of the agent has a part in.
-    fn emit_own(&self, build: impl FnOnce(&Transcript) -> Vec<AgentEvent>) {
-        {
-            let mut state = lock(&self.state);
-            for event in build(&state.transcript) {
-                self.push(&mut state, event);
-            }
-        }
-        self.flush();
-    }
-
     /// Send what is queued, unless someone else is.
     fn flush(&self) {
         let mut next = {
@@ -756,16 +746,31 @@ fn native_request(published: &RequestId) -> Option<(Fence, RequestId)> {
 /// The broker as a driver sees it: the driver opens and withdraws requests
 /// under its native ids, and the broker holds them under the published ones
 /// ([`request_id_for`]).
-struct DriverRequests(Arc<RequestBroker>);
+struct DriverRequests {
+    broker: Arc<RequestBroker>,
+    /// Looks after them, where nobody may be there to answer.
+    lookout: Option<Lookout>,
+}
 
 impl BrokerHandle for DriverRequests {
     fn open(&self, fence: Fence, mut request: Request) -> bool {
         request.request_id = request_id_for(fence, &request.request_id);
-        self.0.open(fence, request)
+        let Some(lookout) = &self.lookout else {
+            return self.broker.open(fence, request);
+        };
+        let unseen = lookout.may_answer(&request);
+        let opened = match unseen {
+            true => self.broker.open_unseen(fence, request.clone()),
+            false => self.broker.open_request(fence, request.clone()),
+        };
+        if let Some(claim) = opened {
+            lookout.opened(claim, request, unseen);
+        }
+        opened.is_some()
     }
 
     fn withdraw(&self, fence: Fence, request_id: &RequestId, cause: CancelCause) {
-        self.0
+        self.broker
             .withdraw(fence, &request_id_for(fence, request_id), cause);
     }
 }
@@ -1297,19 +1302,6 @@ impl<C> ConnectionShell<C> {
         })
     }
 
-    // ── Codeg's own sub-agents ──────────────────────────────────────────
-
-    /// A child conversation the agent delegated to started or ended (`event`,
-    /// its broker's word): shown under the call that asked for it, as on an
-    /// ACP connection (`acp::items`) and in history. The driver knows nothing
-    /// of it. Nothing on a connection no driver hosts.
-    pub(crate) fn tell_delegation(&self, event: &AcpEvent) {
-        if self.is_hosting() {
-            self.published
-                .emit_own(|transcript| delegation_events(transcript, event));
-        }
-    }
-
     // ── Answers and generations ─────────────────────────────────────────
 
     /// Whether a native driver is (or was) hosted by this shell
@@ -1319,9 +1311,8 @@ impl<C> ConnectionShell<C> {
     }
 
     /// The items that are not finished, in order: the open turn's, and what
-    /// outlived the turn that started it (background work, its subagents). A
-    /// delegated child is not among them: Codeg runs it, and it goes on
-    /// whatever becomes of the session.
+    /// outlived the turn that started it (background work, its subagents). Not
+    /// a delegation of older history: that is as its conversation left it.
     fn unfinished_items(&self) -> Vec<ItemId> {
         self.published.read(|transcript| {
             transcript
@@ -1412,24 +1403,36 @@ impl<C> ConnectionShell<C> {
         })
     }
 
-    /// Ask the user `payload` for a tool of Codeg's own, which no driver
-    /// stands behind (codeg-mcp's `ask_user_question`): a card of the hosted
-    /// session, answered through [`Self::respond`] like the agent's own
-    /// requests. It ends with the running turn, or once the [`ShellCard`] is
-    /// dropped.
+    /// Show the question `id` that Codeg keeps itself (`acp::kept_questions`):
+    /// a card of the hosted session no driver stands behind. It stays when the
+    /// turn ends, and is answered by its id where it is kept, never through
+    /// [`Self::respond`]; [`Self::settle_card`] says so here. It goes once the
+    /// [`ShellCard`] is dropped.
     pub(crate) fn ask(
         &self,
-        native: &RequestId,
-        payload: RequestPayload,
+        id: &str,
+        questions: Vec<QuestionSpec>,
     ) -> Result<ShellCard, OpenError> {
-        self.requests.open_card(Request {
-            request_id: request_id_for(self.current(), native),
-            turn_id: self.turns.current().map(|turn| turn.turn_id),
-            item_id: None,
-            response_route: ResponseRoute::Live,
-            outlives_turn: false,
-            payload,
-        })
+        self.requests.open_card(open_request(id, questions))
+    }
+
+    /// The question `id` of [`Self::ask`] got `answer`. Whether its card was
+    /// still there to say so.
+    pub(crate) fn settle_card(
+        &self,
+        id: &str,
+        answer: RequestAnswer,
+        origin: AnswerOrigin,
+    ) -> bool {
+        let answered = self
+            .requests
+            .answer(self.current(), &RequestId::new(id), answer, origin);
+        answered.is_ok()
+    }
+
+    /// Wait until the rest of Codeg heard everything published so far.
+    pub(crate) async fn told(&self) {
+        self.published.fed().await;
     }
 
     /// [`AgentDriver::went_on_since`] of the hosted session. Nothing is known of
@@ -1649,77 +1652,6 @@ impl<C> ConnectionShell<C> {
     }
 }
 
-/// What a delegation's `event` is in `transcript`: nothing when the call that
-/// asked for it is not there. The child's conversation tells its row, which
-/// goes on when the child is resumed; the agent may use the call's id again
-/// while the child works.
-fn delegation_events(transcript: &Transcript, event: &AcpEvent) -> Vec<AgentEvent> {
-    let rows = |child: i32| {
-        transcript.items().filter(move |item| {
-            matches!(
-                item.body,
-                ItemBody::Delegation { child_conversation_id: Some(id), .. } if id == child
-            )
-        })
-    };
-    match event {
-        AcpEvent::DelegationStarted {
-            parent_tool_use_id,
-            child_conversation_id,
-            ..
-        } => {
-            let Some(body) = delegation_body(event) else {
-                return Vec::new();
-            };
-            let (id, turn_id, parent_id) = if let Some(row) = rows(*child_conversation_id).next() {
-                (row.id.clone(), row.turn_id.clone(), row.parent_id.clone())
-            } else {
-                // The newest with the id the feed told the call by.
-                let asked = transcript.items().filter(|item| match &item.body {
-                    ItemBody::ToolCall(call) => {
-                        native_call_id(call).unwrap_or(item.id.as_str()) == parent_tool_use_id
-                    }
-                    _ => false,
-                });
-                let Some(call) = asked.last() else {
-                    return Vec::new();
-                };
-                let id = ItemId::new(format!("{}:delegation", call.id));
-                (id, call.turn_id.clone(), Some(call.id.clone()))
-            };
-            let item = Item {
-                id,
-                turn_id,
-                parent_id,
-                status: ItemStatus::InProgress,
-                at: Some(Utc::now()),
-                body,
-            };
-            vec![AgentEvent::ItemUpsert { item }]
-        }
-        AcpEvent::DelegationCompleted {
-            child_connection_id,
-            child_conversation_id,
-            result,
-            ..
-        } => rows(*child_conversation_id)
-            .filter(|row| match &row.body {
-                // Resumed since, on another connection.
-                ItemBody::Delegation {
-                    child_connection_id: Some(known),
-                    ..
-                } => known == child_connection_id,
-                _ => true,
-            })
-            .map(|row| AgentEvent::ItemClose {
-                item_id: row.id.clone(),
-                status: delegation_status(result),
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// A user message item's text: its text blocks, joined.
 fn user_message_text(item: &Item) -> Option<String> {
     let ItemBody::UserMessage { content, .. } = &item.body else {
@@ -1837,6 +1769,7 @@ pub fn seed_state(
     state.opened_conversation_id = seed.conversation_id;
     state.opened_folder_id = seed.folder_id;
     state.from_elsewhere = seed.from_elsewhere;
+    state.stand_in = seed.stand_in.take();
     (state, session_started)
 }
 
@@ -2020,10 +1953,9 @@ impl ConnectionShell {
             selection.finalize(conn_id, &state).await;
         }
 
-        // Revoke the per-launch token + cascade cancel any still-pending
-        // delegations AND questions owned by this parent connection. All are
-        // best-effort: a missing token entry is a no-op, and both
-        // `cancel_by_parent` calls are safe on an empty pending map.
+        // Revoke the per-launch token, and let go of the questions this
+        // connection waits on. The agents its conversation started go on
+        // (`acp::collab`): whoever ends the work says so.
         if let Some(inj) = delegation {
             let token = {
                 let snap = state.read().await;
@@ -2034,10 +1966,8 @@ impl ConnectionShell {
                 // Extension seam (§7.7): the launch's tool bindings go with it.
                 crate::acp::ext_tools::release_launch_tools(&tok);
             }
-            inj.broker.cancel_by_parent(conn_id).await;
-            // Reclaim a parked `ask_user_question` instead of waiting for the
-            // companion's ask socket to close (which a reparented/hard-killed
-            // agent may never do); the dropped sender declines the tool cleanly.
+            // Reclaim a parked question of the agent's own; the dropped sender
+            // declines it cleanly.
             inj.questions.cancel_questions_by_parent(conn_id).await;
             // Likewise reclaim a parked Grok `exit_plan_mode` approval; the
             // dropped sender replies disconnect so grok keeps plan mode active.
@@ -2547,6 +2477,7 @@ mod tests {
                 admitted_turns_completed: 0,
                 blocks: Vec::new(),
                 expect_turns_completed: None,
+                only_into_turn: false,
                 extension_frames: Vec::new(),
                 reply: oneshot::channel::<Result<SteerOutcome, AcpError>>().0,
                 recorded: oneshot::channel().1,

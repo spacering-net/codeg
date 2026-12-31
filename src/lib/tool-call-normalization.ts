@@ -25,6 +25,9 @@ import { WAIT_TOOL_NAME, WRITE_STDIN_TOOL_NAME } from "@/lib/shell-session-tool"
  * prefix and separator vary by host (`mcp__codeg-mcp__<tool>`,
  * `codeg-mcp/<tool>`, `codeg.<tool>`), so a name is matched by its suffix
  * after any separator. `ask_user_question` draws the question row.
+ *
+ * The names of {@link AGENT_TOOLS} are not here: other agents have tools of
+ * their own called the same.
  */
 const CODEG_TOOLS: Readonly<Record<string, string>> = {
   delegate_to_agent: "delegate_to_agent",
@@ -48,10 +51,33 @@ const CODEG_TOOL_SUFFIX_RE = new RegExp(
   `(?:^|[^a-z0-9])(${Object.keys(CODEG_TOOLS).join("|")})$`
 )
 
+/** The tools agents have for one another. */
+export const AGENT_TOOLS = [
+  "start_agent",
+  "tell_agent",
+  "list_agents",
+  "stop_agent",
+] as const
+export type AgentTool = (typeof AGENT_TOOLS)[number]
+
+export function isAgentTool(name: string): name is AgentTool {
+  return AGENT_TOOLS.some((tool) => tool === name)
+}
+
+/** One of them behind the name of Codeg's server (`codeg-mcp`, `codeg` in
+ *  Pi), in any host's spelling. Only an `mcp`, and the `Run` of Antigravity's
+ *  titles, may stand ahead of the server: `other-codeg` is another one. */
+const AGENT_TOOL_RE = new RegExp(
+  "^(?:run\\s+)?(?:mcp[^a-z0-9]+)?" +
+    `codeg(?:[-_]mcp)?[^a-z0-9]+(${AGENT_TOOLS.join("|")})$`
+)
+
 /** The Codeg tool `name` spells, in its render name; null for any other. */
 export function codegToolName(name: string): string | null {
-  const match = CODEG_TOOL_SUFFIX_RE.exec(name.trim().toLowerCase())
-  return match ? (CODEG_TOOLS[match[1]!] ?? null) : null
+  const spelled = name.trim().toLowerCase()
+  const match = CODEG_TOOL_SUFFIX_RE.exec(spelled)
+  if (match) return CODEG_TOOLS[match[1]!] ?? null
+  return AGENT_TOOL_RE.exec(spelled)?.[1] ?? null
 }
 
 /**
@@ -236,7 +262,11 @@ export function codegOperation(
   const named = codegToolName(call.name)
   if (named) return named
   const enveloped = envelopeToolName(call.input)
-  return enveloped ? codegToolName(enveloped) : null
+  if (enveloped) return codegToolName(enveloped)
+  // Without its server a name says nothing by itself: the backend's word that
+  // the call is Codeg's does (Kiro names no server).
+  const bare = call.name.trim().toLowerCase()
+  return isAgentTool(bare) ? bare : null
 }
 
 /**

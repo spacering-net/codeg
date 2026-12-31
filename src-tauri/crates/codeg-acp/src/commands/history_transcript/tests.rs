@@ -2333,6 +2333,93 @@ async fn the_search_reads_the_items_the_view_shows() {
     assert_eq!(items(&read), items(&view));
 }
 
+/// A message in the history says that agents sent it by the frame in it, which
+/// anybody can copy: it is taken for one where there was such a delivery.
+#[tokio::test]
+async fn a_message_between_agents_is_one_that_was_delivered() {
+    use crate::db::entities::collab_message::{self, Channel, MessageKind, MessageState};
+
+    let report = "<agent-report from=\"ui\" status=\"completed\">\nDone.\n</agent-report>";
+    let said = |uuid: &str, second: i64, delivery: Option<&str>| {
+        let mut content = vec![json!({"type": "text", "text": report})];
+        content.extend(delivery.map(|id| {
+            let frame = crate::acp::agent_mentions::render_operation_frame(id).expect("a frame");
+            json!({"type": "text", "text": frame})
+        }));
+        json!({"type": "user", "uuid": uuid, "sessionId": "x", "timestamp": stamp(second),
+               "message": {"role": "user", "content": content}})
+    };
+    let mut records = Vec::new();
+    let sent = [Some("cd-1"), Some("cd-2"), Some("cd-3"), None];
+    for (n, delivery) in (1i64..).zip(sent) {
+        records.push(said(&format!("xu{n}"), n * 10, delivery));
+        let answer = json!([{"type": "text", "text": "Good."}]);
+        records.push(reply("x", &format!("xa{n}"), n * 10 + 1, answer));
+    }
+    let home = tempfile::tempdir().expect("tempdir");
+    write_session(home.path(), "x", &records);
+    let db = fresh_in_memory_db().await;
+    let id = conversation_in(&db, home.path(), "x").await;
+    let (other, _) = moved_conversation(&db, "z", "claude_code").await;
+    let delivered = |to: i32, delivery: &str, lost: Option<&str>| collab_message::ActiveModel {
+        id: NotSet,
+        root_id: Set(to),
+        from_id: Set(None),
+        to_id: Set(to),
+        kind: Set(MessageKind::Report),
+        body: Set("Done.".to_owned()),
+        about: Set(None),
+        run_id: Set(None),
+        question_id: Set(None),
+        state: Set(MessageState::Delivered),
+        dropped: Set(None),
+        delivery_id: Set(Some(delivery.to_owned())),
+        lost_delivery_id: Set(lost.map(str::to_owned)),
+        channel: Set(Some(Channel::Turn)),
+        epoch: Set(0),
+        again: Set(lost.is_some()),
+        created_at: Set(Utc::now()),
+        settled_at: Set(None),
+    };
+    delivered(id, "cd-1", None).insert(&db.conn).await.expect("a message");
+    // Its history stayed behind when that conversation was forked.
+    delivered(other, "cd-3", None).insert(&db.conn).await.expect("a message");
+
+    let data_dir = home.path().join("data");
+    let sources = |transcript: &Transcript| -> Vec<(String, bool, Option<String>)> {
+        let messages = transcript.items().filter_map(|item| match &item.body {
+            ItemBody::UserMessage {
+                source,
+                content,
+                op_id,
+            } => {
+                // Either way nobody sees the frame.
+                let text = report.to_owned();
+                assert_eq!(content, &[UserBlock::Text { text }], "{}", item.id);
+                let collab = *source == UserMessageSource::Collab;
+                Some((item.id.to_string(), collab, op_id.clone()))
+            }
+            _ => None,
+        });
+        messages.collect()
+    };
+    let is = |n: usize, delivery: Option<&str>| {
+        let id = format!("s0:claude:x:u:xu{n}");
+        (id, delivery.is_some(), delivery.map(str::to_owned))
+    };
+    let expected = [is(1, Some("cd-1")), is(2, None), is(3, Some("cd-3")), is(4, None)];
+    let view = conversation_transcript(&db, &data_dir, id).await.expect("the view's");
+    assert_eq!(sources(&view), expected);
+    let search = saved_transcript(&db, &data_dir, id).await.expect("the search's");
+    assert_eq!(sources(&search.transcript), expected);
+
+    // It went out again under another id: it is known by both.
+    delivered(id, "cd-9", Some("cd-2")).insert(&db.conn).await.expect("a message");
+    let view = conversation_transcript(&db, &data_dir, id).await.expect("the view's");
+    let expected = [is(1, Some("cd-1")), is(2, Some("cd-2")), is(3, Some("cd-3")), is(4, None)];
+    assert_eq!(sources(&view), expected);
+}
+
 /// An agent's CLI deleted the session: nothing was said, and nothing failed.
 #[tokio::test]
 async fn a_session_that_is_gone_reads_as_empty() {

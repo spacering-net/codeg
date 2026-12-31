@@ -1778,6 +1778,7 @@ impl PersonalAgentEngine {
         let batch = self.current_batch().await;
         // A turn whose connection is gone already is stopped as it is; what
         // it set going is stopped all the same.
+        self.owner_stops().await;
         if let Err(e) = self.cancel_turn().await {
             tracing::info!(target: "codeg_lib::personal_agent::messages", "[personal_agent] stopping the turn: {e}");
         }
@@ -1806,6 +1807,7 @@ impl PersonalAgentEngine {
     /// The roster's "stop everything": all this assistant has going.
     pub async fn stop_all(self: &Arc<Self>) -> Result<(), String> {
         let turn = self.current_batch().await.is_some();
+        self.owner_stops().await;
         if let Err(e) = self.cancel_turn().await {
             tracing::info!(target: "codeg_lib::personal_agent::messages", "[personal_agent] stopping the turn: {e}");
         }

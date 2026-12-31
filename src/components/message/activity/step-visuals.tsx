@@ -8,6 +8,7 @@ import {
   BotIcon,
   BrainIcon,
   CircleCheckIcon,
+  CircleStopIcon,
   CodeIcon,
   FilePenLineIcon,
   FilePlusIcon,
@@ -24,6 +25,7 @@ import {
   ListTodoIcon,
   MapIcon,
   MessageCircleQuestionMarkIcon,
+  MessageSquareShareIcon,
   MessagesSquareIcon,
   PlugIcon,
   SearchIcon,
@@ -98,7 +100,14 @@ export function toolIcon(tool: ToolDescriptor): ActivityIcon {
       return ListTodoIcon
     case "agent":
     case "collab-agent":
+    case "start-agent":
       return BotIcon
+    case "tell-agent":
+      return MessageSquareShareIcon
+    case "list-agents":
+      return UsersIcon
+    case "stop-agent":
+      return CircleStopIcon
     case "delegation":
     case "delegation-status":
     case "delegation-cancel":

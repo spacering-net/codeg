@@ -167,6 +167,7 @@ pub(super) async fn handle_fork_or_exit(
     let resumed = if supports_resume {
         let resume_req = resume_request_with_system_prompt(
             build_resume_session_request(
+                agent_type,
                 SessionId::new(new_sid.clone()),
                 cwd,
                 mcp_servers.to_vec(),

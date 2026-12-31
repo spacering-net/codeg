@@ -4754,8 +4754,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // * 挂进来的 MCP server 单次工具调用期限从 60 s 改成定时器上限（约 24.8 天，
             //   #15）：实测 75 s 的 MCP 工具在 0.11.0 第 60 秒以 `Request timed out`
             //   失败，在 0.12.0 正常返回；`session/cancel` 仍能立刻结束卡住的调用。
-            //   codeg-mcp 的 `ask_user_question`、无限等待的 `get_delegation_status`
-            //   以前在 DeepSeek 上满 60 秒就被掐断，现在不会了。
+            //   codeg-mcp 的 `ask_user_question` 以前在 DeepSeek 上满 60 秒就被掐断，
+            //   现在不会了。
             // * 内容安全拒答以 `end_turn` 结算，并追加一段不带 `messageId` 的说明文字
             //   （0.11.0 是 `-32603`）。
             // * 新增的 `DEEPSEEK_ACP_PLUGINS` codeg 不设置。实测（替身 Anthropic 端点
@@ -5390,8 +5390,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // detached `node --eval` helper that also kills the servers when
             // Qoder itself dies and then exits. codeg-mcp therefore no longer
             // sees stdin close, but codeg ends Qoder's whole process tree on
-            // disconnect, helper included, as before, and its
-            // `cancel_by_parent` cascade settles delegations either way.
+            // disconnect, helper included, as before.
             // Compaction now first records the messages it has not yet
             // written (the changelog's lost tool results on resume),
             // background-task status attachments are written between turns,

@@ -9,7 +9,7 @@
  * Isolation guarantees (critical — see the v2 plan):
  *   1. Options come from a LIVE probe (`describeAgentOptions`), not from what
  *      the chat remembers (`known-agent-options`). What the user sees here is
- *      what codeg-mcp will actually receive when it spawns a subagent.
+ *      what an agent started by another one will actually run with.
  *   2. Saving a value here does NOT call `acpSetConfigOption` or write to
  *      `selector-prefs-storage.ts` localStorage. The chat input's own
  *      selectors are untouched. Persistence happens through the parent's
@@ -144,8 +144,8 @@ export function DelegationAgentDefaultsPanel({
   onShowGeneral,
 }: DelegationAgentDefaultsPanelProps) {
   const t = useTranslations("AcpAgentSettings.multiAgent")
-  // Custom ACP agents are delegation targets too (codeg-mcp advertises them
-  // in `delegate_to_agent`'s enum), so the registry's list — in the user's
+  // Custom ACP agents can be started by another agent too (codeg-mcp names
+  // them in `start_agent`'s enum), so the registry's list — in the user's
   // agent order — is the list offered. A disabled agent is left out of the
   // enum, so it is not offered here either.
   const { agents } = useAcpAgents()

@@ -294,8 +294,9 @@ pub async fn acp_disconnect(
             .await
             .map(Some)
     } else {
+        // A client's way to open the conversation anew: what it started goes on.
         manager
-            .disconnect(&params.connection_id)
+            .let_go(&params.connection_id)
             .await
             .map(|()| None)
     };
@@ -703,7 +704,7 @@ pub async fn acp_cancel(
     }
     let manager = &state.connection_manager;
     manager
-        .cancel(&state.db.conn, &params.connection_id)
+        .user_cancels(&state.db.conn, &params.connection_id)
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(()))
@@ -1982,7 +1983,7 @@ mod tests {
         let crate::acp::types::PromptInputBlock::Text { text } = &blocks[1] else {
             panic!("expected a routing text block");
         };
-        assert!(text.contains(r#"{"agentType":"antigravity"}"#));
+        assert!(text.contains(r#"{"agent_type":"antigravity"}"#));
         assert!(!text.contains("codex"));
     }
 }

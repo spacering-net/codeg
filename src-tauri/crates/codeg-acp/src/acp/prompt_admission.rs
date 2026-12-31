@@ -134,6 +134,7 @@ pub struct PromptSource {
     supersedes: Vec<PromptHandle>,
     going_on: bool,
     by_client: bool,
+    between_agents: bool,
 }
 
 impl PromptSource {
@@ -143,6 +144,7 @@ impl PromptSource {
             supersedes: Vec::new(),
             going_on: false,
             by_client: false,
+            between_agents: false,
         }
     }
 
@@ -177,6 +179,25 @@ impl PromptSource {
         Self::of(Origin::Delegation)
     }
 
+    /// A message between agents, or Codeg's word to one (`acp::collab`): nobody
+    /// typed it. `asks`: it asks for work, which extensions may refuse like
+    /// any other; one that only tells is for no hook to keep back.
+    pub(crate) fn between_agents(asks: bool) -> Self {
+        let source = if asks {
+            Self::delegation()
+        } else {
+            Self::internal()
+        };
+        Self {
+            between_agents: true,
+            ..source
+        }
+    }
+
+    pub(crate) fn is_between_agents(&self) -> bool {
+        self.between_agents
+    }
+
     /// A headless `codeg-cli run`.
     pub fn cli() -> Self {
         Self::of(Origin::Cli)
@@ -195,6 +216,7 @@ impl PromptSource {
             supersedes: Vec::new(),
             going_on: false,
             by_client: false,
+            between_agents: false,
         }
     }
 
@@ -274,6 +296,7 @@ impl PromptSource {
             supersedes: Vec::new(),
             going_on: self.going_on,
             by_client: false,
+            between_agents: self.between_agents,
         }
     }
 }
@@ -393,6 +416,8 @@ pub struct PromptExtras {
     pub extension_frames: Vec<PromptInputBlock>,
     /// See [`PromptSource::event_origin`].
     pub origin: Option<Origin>,
+    /// The delivery it is, of `acp::collab`'s.
+    pub delivery: Option<String>,
 }
 
 /// What admission decided.

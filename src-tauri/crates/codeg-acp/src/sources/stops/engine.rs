@@ -1014,14 +1014,26 @@ impl Stops {
     /// What was being acted on when Codeg ended asks again. Where nobody can
     /// answer, the work it belongs to ends.
     async fn after_restart(self: &Arc<Self>) -> Result<(), DbError> {
-        rows::ask_again(self.conn()).await?;
-        for row in rows::list(self.conn()).await? {
+        for mut row in rows::list(self.conn()).await? {
             let id = row.conversation_id;
+            if row.state == StopState::Taken {
+                // It may have been sent or not. Another runtime may be at it
+                // still.
+                if !self.runtime.takes_on(id).await {
+                    continue;
+                }
+                let (from, to) = (StopState::Taken, StopState::Asking);
+                rows::change(self.conn(), id, &row.attempt_id, from, to, None).await?;
+                row.state = to;
+            }
             if self.conversation(id).await?.is_none() {
                 rows::clear(self.conn(), id, None).await?;
                 continue;
             }
             if !row.unattended || row.state != StopState::Asking {
+                continue;
+            }
+            if !self.runtime.takes_on(id).await {
                 continue;
             }
             if let Some(stop) = Stop::of(&row) {
@@ -1059,6 +1071,10 @@ impl Stops {
                 // Taken, it would have the next run skipped.
                 true => continue,
             };
+            // Two processes on one database: whoever runs its agents goes on.
+            if !self.runtime.takes_on(row.conversation_id).await {
+                continue;
+            }
             match rows::take(self.conn(), &row).await {
                 Ok(true) => {
                     tokio::spawn(self.act(stop, task));

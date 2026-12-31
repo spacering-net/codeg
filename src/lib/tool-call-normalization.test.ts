@@ -29,6 +29,63 @@ function render(
   return toolRenderName(call)
 }
 
+describe("the tools agents have for one another", () => {
+  const args = { name: "ui", task: "Build the page" }
+
+  it("knows them behind Codeg's server, however a host spells it", () => {
+    for (const name of [
+      "mcp__codeg-mcp__start_agent",
+      "codeg-mcp/start_agent",
+      "codeg-mcp: start_agent",
+      "codeg-mcp_start_agent",
+      "codeg-mcp__start_agent",
+      "mcp__codeg_mcp__start_agent",
+      "mcp.codeg-mcp.start_agent",
+      // Antigravity's.
+      "mcp_codeg-mcp_start_agent",
+      "Run mcp_codeg-mcp_start_agent",
+      // Pi's.
+      "codeg.start_agent",
+    ]) {
+      expect(codegToolName(name)).toBe("start_agent")
+      expect(render(name, "codeg", args)).toBe("start_agent")
+      expect(familyOfRenderName(name)).toBe("codeg")
+    }
+  })
+
+  it("never takes another agent's tool of the name for one", () => {
+    for (const name of ["list_agents", "stop_agent", "functions.stop_agent"]) {
+      expect(codegToolName(name)).toBeNull()
+      expect(familyOfRenderName(name)).not.toBe("codeg")
+      expect(render(name, "other", { id: "a1" })).toBe(name)
+    }
+    for (const name of [
+      "mcp__acme__stop_agent",
+      "mcp__other-codeg__stop_agent",
+      "mcp__other-mcp-codeg-mcp__stop_agent",
+      "codeg-other/stop_agent",
+      "other_codeg-mcp__stop_agent",
+      "mcp__mycodeg__stop_agent",
+      "mcpcodeg__stop_agent",
+    ]) {
+      expect(codegToolName(name)).toBeNull()
+      // Nor when the call was taken for one of Codeg's.
+      expect(render(name, "codeg", { name: "ui" })).toBe(name)
+    }
+  })
+
+  it("takes a bare name the backend vouches for", () => {
+    expect(render("stop_agent", "codeg", { name: "ui" })).toBe("stop_agent")
+    expect(render("list_agents", "codeg", {})).toBe("list_agents")
+    expect(
+      render("use_mcp_tool", "codeg", {
+        server_name: "codeg-mcp",
+        tool_name: "list_agents",
+      })
+    ).toBe("list_agents")
+  })
+})
+
 describe("aliasToolInputKeys", () => {
   it("fills the canonical names OpenCode spells in camelCase", () => {
     // The live wire shape of an OpenCode `write` / `edit` call: its ACP adapter

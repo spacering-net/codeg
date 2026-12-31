@@ -12,6 +12,7 @@
  */
 
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
+import { agentToolCall } from "@/lib/agent-tools"
 import { parseBackgroundLaunch } from "@/lib/background-task"
 import { CODEX_SCRIPT_TOOL_NAME } from "@/lib/codex-code-mode"
 import { isCodegMcpWorkbenchTool } from "@/lib/codeg-mcp-tool"
@@ -149,6 +150,14 @@ export function toolStepKind(part: AdaptedToolCallPart): ToolStepKind {
 /** Codeg's own tools, by which one the call is. */
 function codegStepKind(part: AdaptedToolCallPart, name: string): ToolStepKind {
   switch (name) {
+    case "start_agent":
+      return "start-agent"
+    case "tell_agent":
+      return "tell-agent"
+    case "list_agents":
+      return "list-agents"
+    case "stop_agent":
+      return "stop-agent"
     case "get_delegation_status":
       return "delegation-status"
     case "cancel_delegation":
@@ -744,6 +753,17 @@ function describeUncached(part: AdaptedToolCallPart): ToolDescriptor {
     }
     case "todo":
       return describeTodo(payload, base)
+    case "start-agent":
+    case "tell-agent":
+    case "list-agents":
+    case "stop-agent": {
+      const call = agentToolCall(part)
+      return {
+        ...base,
+        status: call?.error && status === "succeeded" ? "failed" : status,
+        target: call?.name ? { text: call.name } : null,
+      }
+    }
     case "completion": {
       const result = payload.field("result")
       const firstLine = result?.split("\n")[0]?.trim()

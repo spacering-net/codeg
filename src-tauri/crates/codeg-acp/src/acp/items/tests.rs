@@ -15,10 +15,9 @@ use crate::acp::session_state::{
     LiveContentBlock, SessionState, ToolCallOutput, ToolCallStatus, Transcript,
 };
 use crate::acp::types::{
-    AsyncTaskDelta, BackgroundOutstandingTask, BackgroundSettledInfo, DelegationResultSummary,
-    SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo,
-    SessionConfigSelectOptionInfo, SessionModeInfo, SessionModeStateInfo, SessionNotice,
-    ToolCallImageInfo,
+    AsyncTaskDelta, BackgroundOutstandingTask, BackgroundSettledInfo, SessionConfigKindInfo,
+    SessionConfigOptionInfo, SessionConfigSelectInfo, SessionConfigSelectOptionInfo,
+    SessionModeInfo, SessionModeStateInfo, SessionNotice, ToolCallImageInfo,
 };
 use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
 
@@ -944,57 +943,15 @@ fn cursor_tools() {
     assert_eq!(live.call("sh").1.canonical, ToolCanonical::Shell);
     assert_eq!(live.call("query").1.canonical, ToolCanonical::Codeg);
 
-    // The broker claims the nameless call.
+    // Its result tells which tool the nameless call was (`dialect::cursor`).
     live.send(update(
         "mcp",
-        json!({"meta": {"codeg.delegation": {"task_id": "d1", "status": "running"}}}),
+        json!({"title": "codeg-mcp__start_agent", "status": "completed"}),
     ));
-    live.send(AcpEvent::DelegationStarted {
-        parent_connection_id: "conn".into(),
-        parent_tool_use_id: "mcp".into(),
-        child_connection_id: "child".into(),
-        child_conversation_id: 42,
-        agent_type: AgentType::Codex,
-        task_preview: "Build it".into(),
-        task_id: "d1".into(),
-        assistant_id: None,
-        assistant_name: None,
-        bot_uid: None,
-    });
     live.assert_same();
-    let (item, call) = live.call("mcp");
-    assert_eq!(call.name, "delegate_to_agent");
-    let id = ItemId::new(format!("{}:delegation", item.id));
-    let delegation = live.transcript.item(&id).unwrap().clone();
-    assert_eq!(delegation.parent_id.as_ref(), Some(&item.id));
-    assert!(matches!(
-        &delegation.body,
-        ItemBody::Delegation { task_id, child_conversation_id: Some(42), agent: Some(agent), .. }
-            if task_id == "d1" && agent.kind() == AgentType::Codex
-    ));
-    // It outlives the turn, and its end is its own.
-    live.end("end_turn");
-    assert_eq!(
-        live.transcript.item(&id).unwrap().status,
-        ItemStatus::InProgress
-    );
-    live.send(AcpEvent::DelegationCompleted {
-        parent_connection_id: "conn".into(),
-        parent_tool_use_id: "mcp".into(),
-        child_connection_id: "child".into(),
-        child_conversation_id: 42,
-        agent_type: AgentType::Codex,
-        result: DelegationResultSummary::Err {
-            error_code: "canceled".into(),
-        },
-        assistant_id: None,
-        assistant_name: None,
-        bot_uid: None,
-    });
-    assert_eq!(
-        live.transcript.item(&id).unwrap().status,
-        ItemStatus::Cancelled
-    );
+    let (_, call) = live.call("mcp");
+    assert_eq!(call.name, "codeg-mcp__start_agent");
+    assert_eq!(call.canonical, ToolCanonical::Codeg);
 }
 
 /// Grok: a sub-agent the turn waits for says how far it is on updates of its
@@ -1073,10 +1030,10 @@ fn grok_tools_and_background_subagent() {
         update("out", json!({"title": "/bin/bash -lc 'pnpm dev'", "status": "completed"})),
         tool(
             "mcp",
-            "codeg-mcp__cancel_delegation",
+            "codeg-mcp__stop_agent",
             "other",
             "pending",
-            json!({"input": {"task_id": "d1"}, "meta": {"x.ai/tool": {"name": "use_tool"}}}),
+            json!({"input": {"name": "ui"}, "meta": {"x.ai/tool": {"name": "use_tool"}}}),
         ),
         tool(
             "call-1",

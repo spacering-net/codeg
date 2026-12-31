@@ -50,6 +50,12 @@ export type ToolStepKind =
   // Calls with lifecycles or interactive records of their own.
   | "agent"
   | "collab-agent"
+  // Agents this one starts and talks to.
+  | "start-agent"
+  | "tell-agent"
+  | "list-agents"
+  | "stop-agent"
+  // The same of conversations from before they had names.
   | "delegation"
   | "delegation-status"
   | "delegation-cancel"

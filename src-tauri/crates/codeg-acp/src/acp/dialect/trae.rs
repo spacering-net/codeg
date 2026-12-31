@@ -24,7 +24,7 @@ use agent_client_protocol::schema::v1::{
 
 use super::selectors::MODEL_OPTION_ID;
 use super::{
-    AcpDialect, BoxFuture, DialectHost, HandshakeAuth, HandshakeFlag, InitInfo, SelectorFlag,
+    AcpDialect, BoxFuture, CallLimit, DialectHost, HandshakeAuth, HandshakeFlag, InitInfo, SelectorFlag,
     SelectorSource, SetterOutcome, Spawn,
 };
 use crate::acp::session_state::SessionState;
@@ -32,6 +32,7 @@ use crate::acp::types::{
     SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo,
     SessionConfigSelectOptionInfo,
 };
+use crate::drivers::CODEG_MCP_CALL_LIMIT;
 use crate::models::agent::AgentType;
 
 pub(crate) mod selectors;
@@ -67,6 +68,13 @@ impl AcpDialect for Trae {
         // A custom agent of the family has no file codeg manages for it, so it
         // was sent none either way.
         flag == HandshakeFlag::ReadsOwnMcpConfig
+    }
+
+    fn codeg_mcp_call_limit(&self) -> Option<CallLimit> {
+        Some(CallLimit::Server(serde_json::Map::from_iter([(
+            "tool_timeout_sec".to_owned(),
+            CODEG_MCP_CALL_LIMIT.as_secs().into(),
+        )])))
     }
 
     fn selector_flag(&self, flag: SelectorFlag) -> bool {

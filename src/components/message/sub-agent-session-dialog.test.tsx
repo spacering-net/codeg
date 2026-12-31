@@ -239,7 +239,6 @@ function makeConnState(overrides: Partial<ConnectionState>): ConnectionState {
     loadErrorCommand: null,
     lastAppliedSeq: 0,
     isDelegationChild: true,
-    parentToolUseId: "pt-1",
     parentConnectionId: "p1",
     isViewer: false,
     pendingUserMessage: null,
@@ -249,7 +248,9 @@ function makeConnState(overrides: Partial<ConnectionState>): ConnectionState {
     configStaleDismissed: false,
     backgroundOutstanding: 0,
     backgroundTasks: [],
-    delegatedChildren: [],
+    agentsAtWork: [],
+    agentsMail: false,
+    agentsAsks: false,
     hasPrompted: false,
     ...overrides,
   } as ConnectionState

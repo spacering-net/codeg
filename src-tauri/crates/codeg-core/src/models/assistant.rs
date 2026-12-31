@@ -1,4 +1,4 @@
-//! Assistants as the UI and the delegation broker see them.
+//! Assistants as the UI and `start_agent` see them.
 //!
 //! An assistant is a delegation preset the composer can @-mention: who it is
 //! (name, avatar, description), what runs it (an agent, with every option that

@@ -7,7 +7,7 @@
  *     single-click in the sidebar takes the preview slot
  *   * the provider's own unmount cleanup
  *   * the frontend idle sweep, alongside guards this predicate can't express
- *     (`connecting`, viewers, delegation children, the idle timer)
+ *     (`connecting`, viewers, connections only shown here, the idle timer)
  *
  * The reconnect popover reads it too, to warn before a reconnect destroys the
  * same work.
@@ -15,7 +15,11 @@
 
 import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import { isAsyncTaskTerminal } from "@/lib/async-tasks"
-import type { AsyncTaskRecord, RemoteControlInfo } from "@/lib/types"
+import type {
+  AgentAtWork,
+  AsyncTaskRecord,
+  RemoteControlInfo,
+} from "@/lib/types"
 
 /**
  * Everything the gate weighs. Every field is required on purpose: a caller
@@ -28,8 +32,10 @@ export interface ConnectionWork {
   backgroundOutstanding: number
   asyncTasks: readonly AsyncTaskRecord[]
   remoteControl: RemoteControlInfo | null
-  /** Child connection ids of the codeg delegations still running. */
-  delegatedChildren: readonly string[]
+  /** The agents it started that have work left. */
+  agentsAtWork: readonly AgentAtWork[]
+  /** Something from one of them, or about one, is on its way to it. */
+  agentsMail: boolean
 }
 
 /**
@@ -52,10 +58,9 @@ export interface ConnectionWork {
  *     turn it off (the backend sweep spares it too). Not Remote Control that
  *     started with the session on its own (`at_startup`): nobody handed that
  *     session over, and with the setting on every Claude session would stay;
- *   * a codeg delegation (`delegate_to_agent`) still running. It outlives the
- *     turn that started it, and the backend cancels every sub-agent a parent
- *     has in flight when the parent goes (the backend sweep spares it too,
- *     while the child is alive).
+ *   * agents it started (`start_agent`) that have work left, or a report of
+ *     one on its way. They outlive the turn that started them, and a
+ *     disconnect stops those that work (the backend sweep spares it too).
  *
  * Only OWNERS need this gate: a viewer's teardown detaches and never kills
  * anything, and the sweeps skip viewers, so one left attached leaks its
@@ -68,7 +73,8 @@ export function isConnectionBusy(conn: ConnectionWork): boolean {
     conn.backgroundOutstanding > 0 ||
     conn.asyncTasks.some((task) => !isAsyncTaskTerminal(task)) ||
     (conn.remoteControl != null && !conn.remoteControl.at_startup) ||
-    conn.delegatedChildren.length > 0
+    conn.agentsAtWork.length > 0 ||
+    conn.agentsMail
   )
 }
 

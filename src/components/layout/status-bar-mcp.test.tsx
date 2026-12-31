@@ -98,7 +98,7 @@ describe("StatusBarMcp", () => {
     await mount()
     await openPopover()
 
-    for (const label of ["Sessions", "Delegations", "Depth cap"]) {
+    for (const label of ["Sessions", "Sub-agents", "Depth cap"]) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
     expect(screen.queryByText("Status")).not.toBeInTheDocument()
@@ -128,7 +128,7 @@ describe("StatusBarMcp", () => {
     await openPopover()
 
     expect(
-      screen.getByText("Hand a task to another agent.")
+      screen.getByText("Start other agents and message them.")
     ).toBeInTheDocument()
     expect(
       screen.getByText("Create and manage work tasks.")

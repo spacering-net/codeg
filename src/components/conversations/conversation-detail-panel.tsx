@@ -3212,18 +3212,14 @@ export const ConversationTabView = memo(function ConversationTabView({
   const runsAgentName = getAgentLabel(runsAgent)
   const liveRuns = useMemo<LiveRunsSource>(
     () => ({
-      connectionId: conn.connectionId,
       asyncTasks: conn.asyncTasks,
       backgroundTasks: conn.backgroundTasks,
-      delegatedChildren: conn.delegatedChildren,
       onStopAsyncTask: ownsConnection ? handleStopAsyncTask : undefined,
       agentName: runsAgentName,
     }),
     [
-      conn.connectionId,
       conn.asyncTasks,
       conn.backgroundTasks,
-      conn.delegatedChildren,
       ownsConnection,
       handleStopAsyncTask,
       runsAgentName,

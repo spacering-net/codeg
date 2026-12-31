@@ -28,11 +28,14 @@ on:
     paths: &paths
       - ".github/workflows/agent-e2e.yml"
       - "scripts/agent-e2e/**"
+      - "src-tauri/apps/codeg-mcp/**"
       - "src-tauri/crates/codeg-acp/resources/pi-extension/**"
       - "src-tauri/crates/codeg-acp/src/acp/account_moves.rs"
       - "src-tauri/crates/codeg-acp/src/acp/account_moves/**"
       - "src-tauri/crates/codeg-acp/src/acp/cline_source.rs"
+      - "src-tauri/crates/codeg-acp/src/acp/collab/**"
       - "src-tauri/crates/codeg-acp/src/acp/connection/**"
+      - "src-tauri/crates/codeg-acp/src/acp/delegation/**"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/cline*"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/copilot*"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/grok/**"
@@ -51,6 +54,7 @@ on:
       - "src-tauri/crates/codeg-acp/src/sources/**"
       - "src-tauri/crates/codeg-core/src/acp/registry.rs"
       - "src-tauri/crates/codeg-core/src/agents/**"
+      - "src-tauri/crates/codeg-core/src/db/service/collab_service.rs"
       - "src-tauri/crates/codeg-harness/src/harness/plugins/**"
   pull_request:
     paths: *paths

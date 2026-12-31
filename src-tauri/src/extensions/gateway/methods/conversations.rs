@@ -1225,7 +1225,6 @@ async fn deliver_prompt(
             blocks,
             Some(launch.folder_id),
             Some(launch.conversation_id),
-            None,
             Some(message_id.clone()),
             PromptSource::extension(launch.instance.clone()),
         )
@@ -1300,7 +1299,7 @@ async fn cancel_turn(services: &HostServices, conversation_id: i32) -> ExtResult
     if !running {
         return Ok(false);
     }
-    match manager.cancel(&services.db.conn, &conn_id).await {
+    match manager.user_cancels(&services.db.conn, &conn_id).await {
         Ok(()) => Ok(true),
         Err(AcpError::ConnectionNotFound(_) | AcpError::ProcessExited) => Ok(false),
         Err(error) => Err(ExtError::internal(format!(

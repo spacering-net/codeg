@@ -106,12 +106,11 @@ impl HeldTurn<'_> {
     }
 
     /// Nothing of the attempt that ended may answer for the next one: its
-    /// questions are declined, its delegations' setup forgotten.
+    /// questions are declined.
     async fn forget_calls(&self) {
         if let Some(inj) = self.delegation {
             let conn_id = self.shell.connection_id();
             inj.questions.cancel_questions_by_parent(conn_id).await;
-            inj.broker.detach_parent_turn(conn_id).await;
         }
     }
 
@@ -130,9 +129,6 @@ impl HeldTurn<'_> {
             state.cancel_applied_for_turn = Some(*expect_turns_completed);
         }
         self.shell.turns().request_cancel(None);
-        if let (ConnectionCommand::StopWork, Some(inj)) = (command, self.delegation) {
-            inj.broker.cancel_children_of_parent(self.shell.connection_id()).await;
-        }
     }
 
     /// The turn that was held back is over: tell the rest of Codeg, as the end

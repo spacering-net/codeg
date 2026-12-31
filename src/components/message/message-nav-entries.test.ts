@@ -309,6 +309,46 @@ describe("buildMessageNavEntries", () => {
     ])
   })
 
+  it("lists the agents history above the window started, bar the refused", () => {
+    const call = (id: string, output: string | null, refused = false) => [
+      {
+        type: "tool_use" as const,
+        tool_use_id: id,
+        tool_name: "mcp__codeg-mcp__start_agent",
+        input_preview: JSON.stringify({ name: id, task: `Do ${id}` }),
+      },
+      {
+        type: "tool_result" as const,
+        tool_use_id: id,
+        output_preview: output,
+        is_error: refused,
+      },
+    ]
+    const entries = buildMessageNavEntries({
+      earlier: earlierOf([
+        user("turn-0", "first"),
+        {
+          ...reply("turn-1"),
+          blocks: [
+            ...call("ui", '{"name":"ui","status":"started","run_id":"r1"}'),
+            ...call("docs", "`name` is reserved: choose another name.", true),
+          ],
+        },
+      ]),
+      earlierUserCount: 1,
+      loadedTurns: [],
+      threadIndexByTurnId: new Map(),
+      conversationId: 42,
+    })
+    expect(entries[0].subAgents).toMatchObject([
+      {
+        parentToolUseId: "ui",
+        conversationId: 42,
+        started: { name: "ui", task: "Do ui", runId: "r1" },
+      },
+    ])
+  })
+
   it("lists an OpenCode code-mode delegation history above the window ran", () => {
     // OpenCode 2.x runs MCP calls inside its `execute` tool: the block keeps
     // that name and carries the real call in its `code` source.
@@ -356,7 +396,7 @@ describe("buildMessageNavEntries", () => {
     expect(entries[0].subAgents.map((s) => s.parentToolUseId)).toEqual([
       "exec-ran",
     ])
-    expect(entries[0].subAgents[0].input).toBe(input)
+    expect(entries[0].subAgents[0]).toMatchObject({ input })
   })
 
   it("collects a round's sub-agents across the window start", () => {

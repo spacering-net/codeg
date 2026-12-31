@@ -195,7 +195,6 @@ impl Conn {
                 blocks,
                 Some(self.folder_id),
                 None,
-                None,
                 Some("optimistic-1".to_string()),
                 source,
             )
@@ -947,7 +946,7 @@ async fn admission_each_source_carries_its_origin() {
     let _ = conn.prompts();
     conn.set_turn(false).await;
     conn.mgr
-        .send_prompt_linked(&conn.db, &conn.id, vec![text("ui")], None, None, None)
+        .send_prompt_linked(&conn.db, &conn.id, vec![text("ui")], None, None)
         .await
         .expect("sent");
     assert_eq!(last_input(h).origin, Origin::User);
@@ -1599,7 +1598,6 @@ async fn admission_concurrent_sends_on_one_connection_each_admit_once() {
                 &db,
                 &id,
                 vec![text(&format!("send {n}"))],
-                None,
                 None,
                 None,
                 None,

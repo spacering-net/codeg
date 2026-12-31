@@ -860,14 +860,12 @@
     "nativeJsonConfig": "原生 JSON 配置",
     "multiAgent": {
       "title": "多智慧體協同",
-      "description": "允許活躍的智慧體將子任務委派給其他智慧體。",
+      "description": "允許智慧體啟動其他智慧體，把一部分工作交給它們。完成後，報告會自動送回。",
       "enable": "啟用委派",
-      "enableHint": "關閉後，delegate_to_agent 工具會從智慧體的 MCP 工具清單中隱藏。",
+      "enableHint": "關閉後，智慧體拿不到啟動其他智慧體、傳訊息給它們的工具。",
       "withheldByHostTools": "{agents} 不會拿到委派工具：已開啟「由 Agent 自行處理檔案與命令」。",
       "depthLimit": "最大委派深度",
-      "depthHint": "範圍：{min}–{max}。限制委派鏈的最大巢狀深度。",
-      "completedCacheLabel": "已完成結果快取（MB）",
-      "completedCacheHint": "已完成子代理結果的記憶體快取，工作階段結束即清除。超出預算時先捨棄最舊的（仍可在子代理工作階段中檢視）；0 表示不限。",
+      "depthHint": "範圍：{min}–{max}。設為 1 時，被啟動的智慧體不能再啟動其他智慧體。",
       "save": "儲存",
       "saving": "儲存中…",
       "saved": "委派設定已儲存",
@@ -875,7 +873,7 @@
       "loadFailed": "載入委派設定失敗：{detail}",
       "tabGeneral": "一般",
       "tabAgentDefaults": "子智慧體設定",
-      "agentDefaultsDescription": "委派啟動子智慧體時使用的覆寫項，選項來自對智慧體的即時探測。",
+      "agentDefaultsDescription": "智慧體被其他智慧體啟動時使用的設定，選項來自對智慧體的即時探測。",
       "agentDefaultsAgentHint": "保持「預設」的選項沿用智慧體自己的設定。",
       "agentDefaultsDelegationOff": "多智慧體協同已關閉，開啟後才能修改這些設定。",
       "probing": "正在載入該智慧體的可用設定項…",
@@ -974,7 +972,9 @@
       },
       "assistantsMoved": "助手：在左側欄的「助手」分組裡管理",
       "assistantsMovedHint": "會話裡 @ 的個人助手，各有自己的智能體和常駐指令。",
-      "assistantsMovedOpen": "開啟"
+      "assistantsMovedOpen": "開啟",
+      "parallelLimit": "每個主會話同時執行的子會話數",
+      "parallelHint": "範圍：{min}–{max}。達到上限後，要等其中一個完成才能啟動新的。"
     },
     "actions": {
       "dragSort": "拖拽排序",
@@ -2327,7 +2327,8 @@
         "toolError": "錯誤",
         "turnFailed": "本輪失敗"
       },
-      "moreActions": "更多操作"
+      "moreActions": "更多操作",
+      "worktreeKept": "{count} 個工作樹裡有變更，已保留"
     },
     "sessionDetails": {
       "menuLabel": "對話詳情",
@@ -2540,7 +2541,7 @@
         "binary": "伴生程式",
         "binaryMissing": "找不到",
         "sessions": "代理工作階段",
-        "activeDelegations": "進行中的委派",
+        "activeDelegations": "子代理",
         "depthLimit": "深度上限",
         "start": "啟動服務",
         "starting": "正在啟動…",
@@ -3626,6 +3627,8 @@
         "mentionLoading": "搜尋中…",
         "mentionListLabel": "提及",
         "mentionMore": "還有更多結果，繼續輸入以篩選",
+        "mentionOptions": "{agent} 的設定",
+        "mentionOptionDefault": "預設",
         "mentionCount": "{count, plural, other {# 項結果}}",
         "mentionGroupFile": "檔案",
         "mentionGroupAgent": "智能體",
@@ -3751,7 +3754,9 @@
       "subAgentOverlay": {
         "title": "子智能體",
         "collapsedSummary": "子智能體 {count}",
-        "collapseAria": "摺疊子智能體"
+        "collapseAria": "摺疊子智能體",
+        "stop": "停止 {name}",
+        "stopFailed": "停止子智能體失敗"
       },
       "agentPlanOverlay": {
         "title": "計畫任務",
@@ -3928,7 +3933,6 @@
           "starting": "啟動中",
           "running": "執行中",
           "checked": "已查詢",
-          "waiting": "待批准",
           "ok": "完成",
           "err": {
             "default": "失敗",
@@ -3951,8 +3955,7 @@
             "assistants_unsupported": "需要重新啟動",
             "assistant_support_unknown": "未回應"
           },
-          "paused": "等待額度，{time} 繼續",
-          "replied": "回覆已到，命令仍在執行"
+          "paused": "等待額度，{time} 繼續"
         },
         "unknownAssistant": "助手 #{id}",
         "deletedAssistant": "（已刪除）"
@@ -4195,7 +4198,10 @@
           "rejected": "已拒絕",
           "viaChatChannel": "來自聊天頻道",
           "byPolicy": "由執行的權限原則決定",
-          "byAssistant": "由助理代答"
+          "byAssistant": "由助理代答",
+          "unattended": "無人處理，已拒絕",
+          "afterWaiting": "等了 10 分鐘無人處理，自動拒絕",
+          "likeParent": "跟隨派出它的對話，自動核准"
         }
       },
       "messageNav": {
@@ -4284,6 +4290,7 @@
         "title": "提問",
         "answeredLabel": "提問回答：",
         "awaiting": "等待你的回答…",
+        "notYet": "當時還沒有回答，答案會另行送達",
         "declined": "未選擇答案 — 代理已自行判斷。",
         "noSelection": "未選擇"
       },
@@ -4363,9 +4370,8 @@
         "stopAll": "全部停止",
         "count": "{count} 個執行中",
         "awaiting": "有子智慧體在等你處理",
-        "groupDelegations": "委派",
         "background": "背景",
-        "delegatedFallback": "委派的子智慧體"
+        "groupAgents": "子會話"
       },
       "remoteControl": {
         "title": "遠端控制已開啟",
@@ -4394,6 +4400,41 @@
         "textTasks": "Codeg 關閉時還有 {count} 個背景任務沒跑完。",
         "messageTasks": "Codeg 重新啟動了，你留在背景的這些任務也跟著結束了：\n{tasks}\n\n先檢查它們已經做了什麼，把還需要的重新啟動，然後接著做等它們結果的事。",
         "lostTasks": "一起結束的還有這些背景任務：\n{tasks}"
+      },
+      "collab": {
+        "status": {
+          "running": "執行中",
+          "waiting_for_user": "等你處理",
+          "waiting_for_limit": "等待額度",
+          "waiting_for_agents": "等其他智慧體",
+          "completed": "完成",
+          "failed": "失敗",
+          "stopped": "已停止",
+          "idle": "閒置"
+        },
+        "message": {
+          "delivered": "已送達",
+          "on_its_way": "待送達",
+          "not_delivered": "沒有送達",
+          "unknown": "可能沒收到"
+        },
+        "from": {
+          "report": "來自 <agent>{name}</agent> 的報告",
+          "message": "來自 <agent>{name}</agent> 的訊息",
+          "notice": "關於 <agent>{name}</agent>",
+          "answer": "你的回答",
+          "task": "交代的任務"
+        },
+        "parent": "父對話",
+        "toldTo": "告訴",
+        "stopped": "停止 {name}",
+        "wasIdle": "原本就閒置",
+        "listed": "查看子對話",
+        "agentCount": "{count} 個對話",
+        "denied": "沒人及時批准，已拒絕",
+        "again": "這則可能之前已經收到過。",
+        "userSpoke": "它工作期間你對它說過話。",
+        "refused": "沒人及時批准，已拒絕：{what}"
       }
     },
     "diffPreview": {
@@ -6147,8 +6188,8 @@
   "AgentTools": {
     "delegation": {
       "label": "多代理委派",
-      "short": "把任務交給另一個代理處理。",
-      "hint": "允許代理把一個自洽的子任務交給另一個代理，後者在自己的工作階段裡跑完再回報。其餘設定——最多能巢狀幾層、由哪個代理來跑——在上面那一節。"
+      "short": "啟動其他代理，並傳訊息給它們。",
+      "hint": "允許代理啟動另一個代理來做一部分工作，隨時傳訊息給它，也可以停止它。每個子代理都有自己的工作階段，完成後報告會自動送回。最多巢狀幾層、同時執行幾個、各用什麼設定，在上面那一節。"
     },
     "feedback": {
       "label": "即時回饋（引導）",
@@ -15063,7 +15104,8 @@
       "deleteFailed": "刪除工作階段失敗",
       "notFound": "這個工作階段已經不存在了",
       "folderNotFound": "工作區中沒有這個資料夾",
-      "terminal": "終端機"
+      "terminal": "終端機",
+      "subAgents": "子會話（{count}）"
     },
     "files": {
       "title": "檔案與變更",

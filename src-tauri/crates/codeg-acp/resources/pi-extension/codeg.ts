@@ -4,8 +4,8 @@
 // It registers the MCP servers Codeg hands the session, Codeg's own under the
 // name "codeg", so their tools are declared to the model like any other tool
 // (`mcp__codeg__*`). They come from the CODEG_PI_MCP variable: a JSON object
-// of `mcpServers` entries by name (`{ command, args, env }` or
-// `{ url, headers }`).
+// of `mcpServers` entries by name (`{ command, args, env, timeout }` or
+// `{ url, headers }`), `timeout` being the seconds one call may take.
 //
 // It limits the session to one model provider, when CODEG_PI_SOURCE
 // (`drivers::pi::source`) names one: a provider set up in Codeg, whose

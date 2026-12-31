@@ -15,17 +15,30 @@ import { useTabStore } from "@/stores/tab-store"
 /** What of a conversation a tap follows. */
 export interface HapticSnapshot {
   prompting: boolean
+  /** A turn runs, agents it started have work left, or a question it went on
+   *  without still waits: it goes on when they report, or the person answers. */
+  working: boolean
   /** A request — an approval, a question, a plan, a form — waits for the
    *  person. */
   waiting: boolean
 }
 
 export function hapticSnapshot(
-  conn: Pick<ConnectionState, "status"> | undefined,
+  conn:
+    | Pick<
+        ConnectionState,
+        "status" | "agentsAtWork" | "agentsMail" | "agentsAsks"
+      >
+    | undefined,
   requests: readonly AgentRequest[]
 ): HapticSnapshot {
+  const prompting = conn?.status === "prompting"
   return {
-    prompting: conn?.status === "prompting",
+    prompting,
+    working:
+      prompting ||
+      (conn !== undefined &&
+        (conn.agentsAtWork.length > 0 || conn.agentsMail || conn.agentsAsks)),
     waiting: requests.length > 0,
   }
 }
@@ -33,7 +46,7 @@ export function hapticSnapshot(
 /**
  * The tap for going from `prev` to `next`: something starts waiting for the
  * person (`warning`, over anything else), a turn starts (`light`: the message
- * went) or ends (`success`).
+ * went), or the work is over (`success`).
  */
 export function hapticFor(
   prev: HapticSnapshot,
@@ -41,7 +54,7 @@ export function hapticFor(
 ): NativeHaptic | null {
   if (next.waiting && !prev.waiting) return "warning"
   if (next.prompting && !prev.prompting) return "light"
-  if (!next.prompting && prev.prompting) return "success"
+  if (!next.working && prev.working) return "success"
   return null
 }
 
@@ -63,7 +76,7 @@ function openRequestsOfTab(key: string): readonly AgentRequest[] {
 
 /**
  * Inside the Codeg mobile app, taps for what happens in the conversation on
- * screen (`key`: its tab; `null` when none is): its message sent, its turn
+ * screen (`key`: its tab; `null` when none is): its message sent, its work
  * finished, a request opened for the person. Only changes from here on:
  * opening a conversation mid-turn — or onto a request already open — taps
  * nothing.

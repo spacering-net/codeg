@@ -68,6 +68,16 @@ export function selectOpenRequests(
   return requests && requests.length > 0 ? requests : EMPTY_REQUESTS
 }
 
+/** The conversation's row; null while it is a draft. */
+export function selectRowId(
+  state: ConversationRuntimeState,
+  conversationId: number
+): number | null {
+  const session = state.byConversationId.get(conversationId)
+  if (session?.dbConversationId != null) return session.dbConversationId
+  return conversationId > 0 ? conversationId : null
+}
+
 /** The session state the transcript carries (retry, title, …), or null. */
 export function selectSessionView(
   state: ConversationRuntimeState,

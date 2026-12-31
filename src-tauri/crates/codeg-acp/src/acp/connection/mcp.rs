@@ -1,6 +1,8 @@
 //! MCP delivery: wire MCP servers and the codeg-mcp companion injection.
 
 use super::*;
+use crate::acp::dialect::CallLimit;
+use crate::drivers::CODEG_MCP_SERVER;
 
 /// Whether MCP servers forwarded over the ACP wire (`session/new.mcpServers`)
 /// actually reach the agent's model. Almost all agents deliver them, and the
@@ -157,9 +159,9 @@ pub(super) fn load_mcp_servers_for_agent_with_env(
 /// Injection-time lookup of which agents the user has disabled in settings, or
 /// that have no source to run on.
 ///
-/// `delegate_to_agent`'s advertised targets must track the live toggle: a
-/// disabled agent cannot spawn anyway (`build_session_runtime_env` rejects it
-/// inside the delegation spawner), so listing it would only invite doomed
+/// `start_agent`'s advertised targets must track the live toggle: a
+/// disabled agent cannot spawn anyway (`build_session_runtime_env` rejects
+/// it), so listing it would only invite doomed
 /// calls. Read fresh on every injection — sessions launched before a toggle
 /// flip keep their launch-time list, and the spawn-time check stays the hard
 /// gate for those.
@@ -220,11 +222,12 @@ impl AgentAvailabilityLookup for DbAgentAvailabilityLookup {
 
 #[derive(Clone)]
 pub struct DelegationInjection {
-    pub broker: Arc<crate::acp::delegation::broker::DelegationBroker>,
+    /// The agents that agents start, for which tools of theirs a launch gets.
+    pub collab: crate::acp::collab::Collab,
     pub tokens: Arc<crate::acp::delegation::listener::TokenRegistry>,
     pub socket_path: PathBuf,
     /// Which agents are currently disabled in settings, read at injection
-    /// time so `delegate_to_agent` only advertises launchable targets.
+    /// time so `start_agent` only advertises launchable targets.
     pub agent_availability: Arc<dyn AgentAvailabilityLookup>,
     /// Hot-swappable "is live-feedback enabled?" flag. Read at injection time
     /// alongside the broker's delegation flag so `codeg-mcp` is injected when
@@ -261,7 +264,7 @@ pub struct DelegationInjection {
     /// Question registry handle for the teardown cascade. The `run_connection`
     /// cleanup guard calls `cancel_questions_by_parent` through this so a pending
     /// `ask_user_question` is reclaimed synchronously on disconnect, mirroring
-    /// the delegation `broker.cancel_by_parent` cleanup. Shares the same backing
+    /// the token's. Shares the same backing
     /// `ConnectionManager` as the listener's question lookup.
     pub questions: Arc<dyn crate::acp::question::SessionQuestionAccess>,
     /// Plan-approval registry handle for Grok's `exit_plan_mode` ext bridge.
@@ -350,14 +353,18 @@ pub(super) fn is_executable_file(path: &Path) -> bool {
 /// new ACP session ship a guaranteed-to-fail MCP server entry: stricter
 /// agents (Claude Code) refuse the whole session; lax agents lose the
 /// delegate tool silently. Skipping leaves the agent fully functional minus
-/// `delegate_to_agent`, which is the right degradation when codeg-mcp didn't
+/// `start_agent`, which is the right degradation when codeg-mcp didn't
 /// make it into the install.
 /// Which tool groups a companion launch should expose. A struct rather than a
 /// positional bool list: the groups keep growing and seven adjacent `bool`s at a
 /// call site is a silent argument-swap waiting to happen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct CompanionFeatureFlags {
+pub(crate) struct CompanionFeatureFlags {
+    /// `start_agent`, `tell_agent`, `list_agents` and `stop_agent`.
     pub(super) delegation: bool,
+    /// `tell_agent` and `list_agents` alone: an agent another one started,
+    /// that may start none itself.
+    pub(super) agents: bool,
     pub(super) feedback: bool,
     pub(super) ask: bool,
     pub(super) sessions: bool,
@@ -393,6 +400,22 @@ pub(super) struct CompanionFeatureFlags {
     pub(super) computer_clipboard: bool,
 }
 
+impl CompanionFeatureFlags {
+    /// Whether `tool` is among them, of those that need no approval card
+    /// (`CODEG_UNASKED_TOOLS`, `ask_user_question` and `submit_result`), as the
+    /// companion's own `allows_tool` says it.
+    pub(super) fn gives(&self, tool: &str) -> bool {
+        match tool {
+            "ask_user_question" => self.ask,
+            "submit_result" => self.result,
+            "get_session_info" => self.sessions,
+            "tell_agent" | "list_agents" => self.delegation || self.agents,
+            "stop_agent" => self.delegation,
+            _ => self.personal_agent,
+        }
+    }
+}
+
 /// The `--features` value for a companion launch, or `None` when no group is
 /// enabled (the companion isn't injected at all). Pulled out as a pure function
 /// so the inject/skip decision is unit-testable without a real binary on disk or
@@ -402,6 +425,9 @@ pub(super) fn companion_features_arg(flags: CompanionFeatureFlags) -> Option<Str
     let mut features: Vec<&str> = Vec::new();
     if flags.delegation {
         features.push("delegation");
+    }
+    if flags.agents && !flags.delegation {
+        features.push("agents");
     }
     if flags.feedback {
         features.push("feedback");
@@ -458,10 +484,14 @@ pub(super) fn companion_features_arg(flags: CompanionFeatureFlags) -> Option<Str
 pub(super) struct CompanionInjection {
     pub(super) token: String,
     pub(super) feedback_available: bool,
-    /// Whether the `delegate_to_agent` tool group was exposed this launch.
+    /// Whether `start_agent` was exposed this launch.
     pub(super) delegation_enabled: bool,
+    /// Whether `tell_agent` and `list_agents` were.
+    pub(super) agent_tools: bool,
     /// Whether `submit_result` was.
     pub(super) result_enabled: bool,
+    /// All that was.
+    pub(super) tools: CompanionFeatureFlags,
 }
 
 /// The tool groups a launch carries whatever the settings say, for who
@@ -476,6 +506,16 @@ pub(super) struct LaunchGroups {
     /// delegation or board-authoring ones: it hands work out only through its
     /// own dispatch tool, which the runtime (not this connection) owns.
     pub(super) personal_agent: bool,
+    /// The conversation it is opened for, when that is known: an agent another
+    /// one started has it, and is told apart by it.
+    pub(super) conversation_id: Option<i32>,
+    /// It asks the user with a tool of its own, and Codeg shows what it asks: a
+    /// second one would only be the one that runs out of time.
+    pub(super) own_question_tool: bool,
+    /// How long a call may keep the agent waiting ([`TokenEntry::max_wait`]).
+    ///
+    /// [`TokenEntry::max_wait`]: crate::acp::delegation::listener::TokenEntry::max_wait
+    pub(super) max_wait: Option<std::time::Duration>,
     /// The agent, when extension tools may be offered: a session launch
     /// (extensions plan §7.7). Whether there are any is `ext_tools`'s answer.
     pub(super) extension_tools: Option<AgentType>,
@@ -488,7 +528,7 @@ pub(super) struct LaunchGroups {
 /// `<appDataDir>/mcp/<server>/<tool>.json` before calling. That call reaches
 /// codeg named `call_mcp_tool`, titled `MCP Tool <tool>`, with
 /// `{ServerName, ToolName, Arguments}` as input — no `mcp_codeg-mcp_<tool>`
-/// name for the cards or [`is_codeg_read_only_tool_name`] to key on, and none
+/// name for the cards or [`codeg_unasked_tool`] to key on, and none
 /// of codeg-mcp's tool descriptions in the prompt. `forceAllToolsEager` in
 /// the entry's `_meta.antigravity` restores the 1.5.25 shape (measured: the
 /// same declarations, frames and trajectory). agy reads it from the entry on
@@ -509,6 +549,40 @@ pub(super) fn keep_antigravity_codeg_mcp_eager(servers: &mut [McpServer]) {
             serde_json::json!({ "forceAllToolsEager": true }),
         );
         server.meta = Some(meta);
+    }
+}
+
+/// Tell `agent_type` how long a call of codeg-mcp may take, where it takes that
+/// in the server's entry ([`CallLimit::Server`]).
+pub(super) fn raise_codeg_mcp_call_limit(agent_type: AgentType, servers: &mut [McpServer]) {
+    let dialect = crate::acp::dialect::dialect_for(agent_type);
+    let Some(CallLimit::Server(limit)) = dialect.codeg_mcp_call_limit() else {
+        return;
+    };
+    for server in servers {
+        if let McpServer::Stdio(server) = server {
+            if server.name == CODEG_MCP_SERVER {
+                server.meta.get_or_insert_with(Default::default).extend(limit.clone());
+            }
+        }
+    }
+}
+
+/// The `_meta` of a request that opens a session with `servers`: how long a call
+/// of codeg-mcp may take, where `agent_type` takes that there
+/// ([`CallLimit::Request`]).
+pub(super) fn session_open_meta(
+    agent_type: AgentType,
+    servers: &[McpServer],
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let codegs =
+        |server: &McpServer| matches!(server, McpServer::Stdio(s) if s.name == CODEG_MCP_SERVER);
+    if !servers.iter().any(codegs) {
+        return None;
+    }
+    match crate::acp::dialect::dialect_for(agent_type).codeg_mcp_call_limit() {
+        Some(CallLimit::Request(limit)) => Some(limit),
+        _ => None,
     }
 }
 
@@ -554,7 +628,7 @@ where
     let feedback_enabled = injection.feedback.is_enabled().await;
     let authoring = injection.authoring.snapshot().await;
     // Delegation is a THIRD door into the same room as `fs/*` and `terminal/*`:
-    // `delegate_to_agent` has codeg spawn a second agent — in codeg's process
+    // `start_agent` has codeg spawn a second agent — in codeg's process
     // tree, under ITS own (by default `Default`) policy — and hand its output
     // back. A sandboxed agent that cannot read `.env` itself would just ask a
     // sibling to read it. That defeats the boundary this switch advertises, for
@@ -562,17 +636,23 @@ where
     // withholds this group too. The other groups stay: they surface codeg's own
     // state (feedback, ask, session info, task reporting), not arbitrary file
     // or command execution on the user's machine.
-    let delegation_configured = injection.broker.config_snapshot().await.enabled;
+    let delegation_configured = injection.collab.config().enabled;
+    // One another agent started. It keeps its tools though the setting is off
+    // by now: what it answers to goes on.
+    let agent = match groups.conversation_id {
+        Some(id) => injection.collab.identity(id).await,
+        None => None,
+    };
     let delegation_enabled = delegation_configured && host_tools.hosts_channels();
     if delegation_configured && !delegation_enabled {
         // The one combination that looks like a bug from the settings UI: the
         // multi-agent switch reads "on" and the tools are still absent. Say so
         // once per launch, naming the knob, so the log answers the question the
-        // user actually asks ("why did delegate_to_agent disappear?").
+        // user actually asks ("why did start_agent disappear?").
         tracing::info!(target: "codeg_lib::acp::connection", 
             "[delegation] multi-agent delegation is enabled in settings but withheld from \
              connection {parent_connection_id}: {HOST_TOOLS_ENV}=agent hands fs/terminal back \
-             to this agent, and delegate_to_agent would route the same work through codeg \
+             to this agent, and start_agent would route the same work through codeg \
              anyway. Turn that per-agent switch off to restore the delegation tools."
         );
     }
@@ -583,7 +663,10 @@ where
     // The personal agent never delegates and never writes to the board
     // directly: its work goes out through `dispatch`, owned by the runtime, so
     // a switch of its session cannot cancel what it handed out.
-    let delegation_enabled = delegation_enabled && !groups.personal_agent;
+    let delegation_enabled = delegation_enabled
+        && !groups.personal_agent
+        && agent.as_ref().is_none_or(|agent| agent.may_start);
+    let agents = delegation_enabled || (agent.is_some() && host_tools.hosts_channels());
     let disabled = if delegation_enabled {
         injection.agent_availability.disabled_agent_wire_slugs().await
     } else {
@@ -591,11 +674,17 @@ where
     };
     let flags = CompanionFeatureFlags {
         delegation: delegation_enabled,
+        agents,
         // The personal agent takes the owner's words only as queued messages
         // its engine delivers; a live-feedback note has no way in, and the
         // tool would only leave empty checks in its replies.
         feedback: feedback_enabled && !groups.personal_agent,
-        ask: injection.ask.is_enabled().await,
+        // An agent asks the one that started it, not the user. The personal
+        // agent's says which of its inputs it asks about, which no agent's own
+        // tool does.
+        ask: injection.ask.is_enabled().await
+            && agent.is_none()
+            && (groups.personal_agent || !groups.own_question_tool),
         sessions: injection.sessions.is_enabled().await,
         tasks: groups.tasks,
         result: groups.result,
@@ -636,13 +725,13 @@ where
     let Some(binary_path) = locate_binary() else {
         tracing::warn!(target: "codeg_lib::acp::connection", 
             "[delegation][WARN] codeg-mcp companion binary not found (checked CODEG_MCP_BIN, \
-             exe sibling, and PATH); skipping delegate_to_agent / check_user_feedback / \
+             exe sibling, and PATH); skipping start_agent / check_user_feedback / \
              ask_user_question / get_session_info tool injection for connection \
              {parent_connection_id}. Reinstall codeg or set CODEG_MCP_BIN to fix."
         );
         return None;
     };
-    // Registered-and-enabled custom agents become extra `delegate_to_agent`
+    // Registered-and-enabled custom agents become extra `start_agent`
     // targets; disabled BUILT-INS are subtracted companion-side
     // (`--disabled-agents`) so the embedded schema stays the single source of
     // truth for the builtin list and its order. Either flag is omitted when
@@ -658,6 +747,12 @@ where
                 parent_connection_id: parent_connection_id.to_string(),
                 working_dir: working_dir.to_path_buf(),
                 agent_hosts_tools: !host_tools.hosts_channels(),
+                given: crate::acp::delegation::listener::GivenTools {
+                    agents: flags.agents,
+                    delegation: flags.delegation,
+                    ask: flags.ask,
+                },
+                max_wait: groups.max_wait,
             },
         )
         .await;
@@ -693,7 +788,7 @@ where
     // The added instances (`kind@slug`) an agent may name of the kinds offered
     // above, read now; omitted when there are none, like the two flags above.
     let agent_instances = if flags.delegation {
-        injection.broker.delegate_instance_targets(&disabled).await
+        injection.collab.named_sources(&disabled).await
     } else {
         Vec::new()
     };
@@ -709,12 +804,14 @@ where
         // gets the tool, so it must not accept notes it has no way to read.
         feedback_available: flags.feedback,
         delegation_enabled: flags.delegation,
+        agent_tools: flags.agents,
         result_enabled: flags.result,
+        tools: flags,
     })
 }
 
 /// Split the delegate-target adjustments into the two companion flags:
-/// custom agents to APPEND to `delegate_to_agent`'s enum (the registered set
+/// custom agents to APPEND to `start_agent`'s enum (the registered set
 /// minus the disabled ones), and disabled built-ins for the companion to
 /// SUBTRACT from its embedded list. Disabled customs need no subtraction
 /// entry — they are simply never appended. The subtraction list is sorted so

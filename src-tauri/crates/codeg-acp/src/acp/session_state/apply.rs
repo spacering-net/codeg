@@ -9,15 +9,23 @@ use crate::acp::pending_permission::PendingPermissionState;
 use crate::acp::plan_approval::PendingPlanApprovalState;
 use crate::acp::question::PendingQuestionState;
 use crate::acp::types::{AcpEvent, ConnectionStatus, ToolCallImageInfo, TurnCompletionOrigin};
+use crate::db::service::pending_question_service;
 use crate::models::message::MessageRole;
 
 use super::{
-    extract_tool_call_id, mode_option_value, point_mode_options_at, ActiveDelegationState,
-    LiveContentBlock, LiveMessage, PendingUserMessage, PromptEnd, SessionLastError, SessionState,
-    ToolCallOutput, ToolCallState, ToolCallStatus, ToolKind, UsageInfo, MAX_TOOL_APPROVALS,
+    extract_tool_call_id, mode_option_value, point_mode_options_at, LiveContentBlock, LiveMessage,
+    PendingUserMessage, PromptEnd, SessionLastError, SessionState, ToolCallOutput, ToolCallState,
+    ToolCallStatus, ToolKind, UsageInfo, MAX_TOOL_APPROVALS,
 };
 
 impl SessionState {
+    /// The turn a question belongs to is over. One Codeg keeps
+    /// (`acp::kept_questions`) belongs to none.
+    fn drop_question_of_turn(&mut self) {
+        self.pending_question
+            .take_if(|asked| !pending_question_service::is_kept(&asked.question_id));
+    }
+
     /// 单一分发器：把一个 AcpEvent 应用到 self。注意此方法**不**自增 event_seq——
     /// seq 由 emit_with_state 在外层管理（这样 apply_event 可独立单元测试）。
     pub fn apply_event(&mut self, payload: &AcpEvent) {
@@ -434,6 +442,7 @@ impl SessionState {
                 let says_what = title.is_some() || raw_input.is_some() || meta.is_some();
                 if ends && !says_what && !self.active_tool_calls.contains_key(tool_call_id) {
                     self.last_activity_at = Utc::now();
+                    self.last_event_at = self.last_activity_at;
                     return;
                 }
                 self.upsert_tool_call(
@@ -602,15 +611,14 @@ impl SessionState {
                     }
                 }
                 // Snapshot the just-finished turn's FINAL assistant text — what
-                // `get_delegation_status` returns as the child result. We take
-                // the Text blocks that follow the LAST tool call (the agent's
+                // an agent reports to the one that started it. We take the
+                // Text blocks that follow the LAST tool call (the agent's
                 // concluding answer), skipping any trailing Thinking/Plan blocks:
                 // a `PlanUpdate` is always re-appended at the end of content, so a
                 // trailing-only scan would wrongly drop the answer sitting before
                 // it. No tool calls → all the turn's text. A turn ending on a tool
                 // call (no concluding text) → empty, which CLEARS the field so a
-                // prior turn's text can't leak as this turn's result; the LLM
-                // reads the full result by opening the child session instead.
+                // prior turn's text can't leak as this turn's result.
                 //
                 // Cleared FIRST, because a turn can end with no live message at
                 // all — cancelled before it produced anything, or one whose only
@@ -627,7 +635,6 @@ impl SessionState {
                 let open = self.turn_in_flight || self.live_message.is_some();
                 if open {
                     self.last_assistant_text = None;
-                    self.last_turn_progress = self.turn_progress();
                     self.last_turn_error = self
                         .live_message
                         .as_ref()
@@ -648,8 +655,7 @@ impl SessionState {
                             // Main-thread text only: a subagent's trailing
                             // prose (parented blocks, claude-agent-acp ≥0.63
                             // subagent transcripts) is the CHILD's voice and
-                            // must never read as the parent's delegation
-                            // result.
+                            // must never read as this session's reply.
                             LiveContentBlock::Text {
                                 text,
                                 parent_tool_use_id: None,
@@ -671,6 +677,10 @@ impl SessionState {
                         error: self.last_turn_error.clone(),
                         reply: self.last_assistant_text.clone(),
                     });
+                }
+                if open {
+                    let prompted = *origin == TurnCompletionOrigin::Prompt;
+                    self.keep_ended_turn(prompted, stop_reason);
                 }
                 self.live_message = None;
                 self.active_tool_calls.clear();
@@ -707,20 +717,13 @@ impl SessionState {
                         self.row_taken_at = Some(self.event_seq + 1);
                     }
                 }
-                // NOTE: `active_delegations` is intentionally NOT cleared here.
-                // A running delegation's child runs in the background long after
-                // the parent's `delegate_to_agent` tool call returns and this
-                // turn completes; clearing it would drop the running binding from
-                // the snapshot the instant the parent turn ends (the original
-                // web-only bug). It's removed per-entry by `DelegationCompleted`.
                 self.pending_permission = None;
-                // A blocked `ask_user_question` can't outlive its turn: if the
-                // turn ends (cancel / stop) the card is moot. The backend's
-                // answer one-shot is declined by the connection loop right after
-                // this event (see the turn exit's question sweep) — usually the
-                // listener's peer-close got there first; this just keeps the
-                // snapshot honest.
-                self.pending_question = None;
+                // A question the agent asked by itself can't outlive its turn:
+                // if the turn ends (cancel / stop) the card is moot. The
+                // backend's answer one-shot is declined by the connection loop
+                // right after this event (see the turn exit's question sweep);
+                // this just keeps the snapshot honest.
+                self.drop_question_of_turn();
                 // Likewise a blocked `exit_plan_mode` approval: the parked ext
                 // responder is drained by the connection's teardown/cancel path;
                 // this just keeps the snapshot honest if the turn settles first.
@@ -764,7 +767,7 @@ impl SessionState {
                 );
                 self.feedback.clear();
                 // A new user turn supersedes any stale pending question.
-                self.pending_question = None;
+                self.drop_question_of_turn();
                 // Likewise a stale plan approval: a new turn started without a
                 // clean TurnComplete (fork/resume re-prompt, error recovery, or a
                 // queued prompt sent instead of answering) must not leave a dead
@@ -848,60 +851,10 @@ impl SessionState {
                     details: None,
                 });
             }
-            AcpEvent::DelegationStarted {
-                parent_tool_use_id,
-                child_connection_id,
-                child_conversation_id,
-                agent_type,
-                task_preview,
-                task_id,
-                assistant_id,
-                assistant_name,
-                bot_uid,
-                ..
-            } => {
-                // Record the running delegation so the binding is snapshot-
-                // recoverable (survives this connection's TurnComplete and any
-                // re-attach on the snapshot path). The broker only emits this for
-                // a REAL (non-synthetic) parent_tool_use_id, so synthetic-fallback
-                // cards never create a phantom entry here — they rely on the
-                // parent tool output (see DelegatedSubThread's ack fallback).
-                self.active_delegations.insert(
-                    parent_tool_use_id.clone(),
-                    ActiveDelegationState {
-                        parent_tool_use_id: parent_tool_use_id.clone(),
-                        child_connection_id: child_connection_id.clone(),
-                        child_conversation_id: *child_conversation_id,
-                        agent_type: *agent_type,
-                        task_preview: task_preview.clone(),
-                        task_id: task_id.clone(),
-                        assistant_id: *assistant_id,
-                        assistant_name: assistant_name.clone(),
-                        bot_uid: bot_uid.clone(),
-                    },
-                );
-            }
-            AcpEvent::DelegationChildRunning {
-                child_connection_id,
-                running,
-            } => {
-                if *running {
-                    self.delegated_children.insert(child_connection_id.clone());
-                } else {
-                    self.delegated_children.remove(child_connection_id);
-                }
-            }
-            AcpEvent::DelegationCompleted {
-                parent_tool_use_id, ..
-            } => {
-                // A running delegation finished: drop it from the live set. Its
-                // terminal status/result reaches the LLM via
-                // `get_delegation_status` and the UI via the live
-                // `DelegationCompleted` event (DelegationProvider) or, on a cold
-                // load, the child's persisted DB row (`inject_delegation_meta`).
-                // Retaining it would turn this map into an unbounded history log;
-                // it is deliberately only the in-flight set.
-                self.active_delegations.remove(parent_tool_use_id);
+            AcpEvent::AgentsAtWork { agents, mail, asks } => {
+                self.agents_at_work.clone_from(agents);
+                self.agents_mail = *mail;
+                self.agents_asks = *asks;
             }
             AcpEvent::FeedbackSubmitted { item } => {
                 // Idempotent by id (replay / double-attach safe): append only if
@@ -1101,6 +1054,7 @@ impl SessionState {
             }
         }
         self.last_activity_at = Utc::now();
+        self.last_event_at = self.last_activity_at;
     }
 
     /// Fire the dedup waiter (if any). Take()-and-send is single-shot: a

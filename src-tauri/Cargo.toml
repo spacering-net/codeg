@@ -541,7 +541,7 @@ codeg-push = { path = "apps/codeg-push" }
 codeg-mobile-core = { path = "crates/codeg-mobile-core" }
 p256 = { version = "0.14", default-features = false, features = ["ecdh", "std"] }
 hyper = { version = "1", features = ["server", "http2"] }
-# `tests/it/delegation_e2e_uds.rs` drives the companion in-process, and the
+# `tests/it/delegation_e2e.rs` drives the companion in-process, and the
 # lib's own tests read its tool schema.
 codeg-mcp = { workspace = true }
 # The parsers' test constructors (`with_base_dir`, `AgentEnv::with_overrides`,

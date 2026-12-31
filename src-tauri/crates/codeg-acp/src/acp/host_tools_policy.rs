@@ -55,9 +55,9 @@ pub enum HostToolsPolicy {
     /// OS sandbox and permission rules govern every read, write and command.
     ///
     /// It also withholds codeg-mcp's `delegation` tool group (see
-    /// `inject_codeg_mcp`). `delegate_to_agent` is a third door into the same
+    /// `inject_codeg_mcp`). `start_agent` is a third door into the same
     /// room: it has codeg spawn a SECOND agent, in codeg's process tree under
-    /// that agent's own policy, and relays its output back — so a sandboxed
+    /// that agent's own policy, and relays its report back — so a sandboxed
     /// agent that cannot read `.env` itself would simply ask a sibling to read
     /// it. The remaining companion groups (feedback, ask, session info, task
     /// reporting) surface codeg's own state rather than executing anything on

@@ -128,7 +128,6 @@ async fn session_info_title_dropped_while_unbound_is_accepted_after_link() {
         conversation_id: 7,
         folder_id: 1,
         parent_conversation_id: None,
-        parent_tool_use_id: None,
     });
 
     drive_session_info_title(&state, "Fix the login flow").await;

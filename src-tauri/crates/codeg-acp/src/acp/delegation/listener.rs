@@ -1,23 +1,21 @@
 //! Main-process side of the `codeg-mcp` round-trip: accept UDS / named-pipe
 //! connections from companion processes, validate the per-launch token,
-//! resolve the parent's current conversation, and hand off to the broker.
-//!
-//! The listener is intentionally tiny — most of the work (depth checking,
-//! spawn lifecycle, timeout, cancellation) happens inside
-//! [`DelegationBroker`]. The listener is the boundary between the wire and
-//! the broker, plus the place where the per-launch token policy is enforced.
+//! resolve the caller's current conversation, and hand off to whoever serves the
+//! tool: `acp::collab` for the ones agents have for one another. The listener
+//! is the boundary between the wire and them, plus the place where the
+//! per-launch token policy is enforced.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
 
-use crate::acp::delegation::broker::{
-    not_steered_report, DelegationBroker, StatusWait, SteerTarget, PARENT_STEER_HEAD,
-};
+use crate::acp::collab::tools::{Caller, LIST, TELL};
+use crate::acp::collab::Collab;
 use crate::acp::browser_tools::{
     BrowserActOutcome, BrowserCaptureOutcome, BrowserConsoleOutcome, BrowserEvalOutcome,
     BrowserSnapshotOutcome, BrowserTabOutcome, BrowserTabsOutcome, BrowserToolAccess,
@@ -28,42 +26,32 @@ use crate::acp::computer_tools::{
     ComputerToolAccess, ComputerVerifyOutcome, ComputerWindowsOutcome, ERROR_NO_SUCH_TARGET,
 };
 use crate::acp::delegation::transport::{
-    read_frame, write_frame, BrokerAskRequest, BrokerBrowserActRequest,
+    read_frame, write_frame, AgentToolAnswer, AskAnswer, BrokerAgentToolRequest,
+    BrokerAskPassedOnRequest, BrokerAskRequest, BrokerBrowserActRequest,
     BrokerBrowserCaptureRequest, BrokerBrowserConsoleRequest, BrokerBrowserEvalRequest,
     BrokerBrowserSnapshotRequest, BrokerBrowserTabOpRequest, BrokerBrowserTabsRequest,
-    BrokerCancelRequest, BrokerCancelTaskRequest, BrokerComputerActRequest,
+    BrokerComputerActRequest,
     BrokerComputerAppsRequest, BrokerComputerCaptureRequest, BrokerComputerLaunchRequest,
     BrokerComputerSnapshotRequest,
     BrokerComputerVerifyRequest, BrokerComputerWindowsRequest, BrokerCommitFeedbackRequest,
-    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerMessage, BrokerRequest,
+    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerMessage,
     BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerResponse,
-    BrokerResultSchemaRequest, BrokerResumeTaskRequest, BrokerSessionRequest,
-    BrokerStatusRequest, BrokerSteerTaskRequest, BrokerSubmitResultRequest,
+    BrokerResultSchemaRequest, BrokerSessionRequest, BrokerSubmitResultRequest,
     BrokerTaskCompleteRequest, BrokerTaskProgressRequest,
 };
-use crate::acp::delegation::assistants::assistant_not_found_message;
-use crate::acp::delegation::types::{
-    delegation_target_from_args, DelegationRequest, DelegationTarget, DelegationTargetError,
-    DelegationTaskReport, ResumeDelegationRequest, TaskStatus,
-};
-use crate::acp::error::AcpError;
-use crate::acp::feedback::{FeedbackStatus, PendingFeedback, SessionFeedbackAccess, MAX_FEEDBACK_CHARS};
-use crate::acp::question::{QuestionOutcome, SessionQuestionAccess};
+use crate::acp::delegation::assistants::{AssistantLookup, AssistantRosterEntry};
+use crate::acp::feedback::{PendingFeedback, SessionFeedbackAccess};
+use crate::acp::question::SessionQuestionAccess;
 #[cfg(unix)]
 use crate::acp::scratch_dir::{is_inside_sweep_scope, SUN_PATH_CAP};
 use crate::acp::chat_authoring::{AuthoringContext, AuthoringOutcome, ChatAuthoringAccess};
 use crate::acp::result_tool::ResultToolAccess;
 use crate::acp::session_info::{SessionInfo, SessionInfoAccess};
 use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
-use crate::models::AgentPick;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
-/// Hard ceiling on a *positive* `get_delegation_status` long-poll, so a single
-/// MCP tool call can't block the companion's round-trip unbounded. The child
-/// keeps running past this; the LLM simply re-issues the wait. An explicit
-/// `wait_ms = 0` opts out of the ceiling and blocks until the task is terminal.
-const STATUS_WAIT_MAX_MS: u64 = 60_000;
-
+use super::limits::{within_wait, ComputerTurns};
 
 /// The bound-but-not-yet-served socket handed from [`DelegationListener::bind`]
 /// to [`DelegationListener::accept_loop`]. A UDS listener on unix; on Windows,
@@ -85,6 +73,18 @@ pub trait ParentSessionLookup: Send + Sync {
     async fn current_conversation_id(&self, parent_connection_id: &str) -> Option<i32>;
 }
 
+/// The tools a launch was given that not every launch of its agent is, decided as
+/// it began. Its companion lists no others; one that is called all the same is
+/// refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GivenTools {
+    /// `tell_agent` and `list_agents`.
+    pub agents: bool,
+    /// `start_agent` and `stop_agent`.
+    pub delegation: bool,
+    pub ask: bool,
+}
+
 /// Per-launch token entry. Bound at MCP injection time and revoked on parent
 /// connection teardown.
 #[derive(Debug, Clone)]
@@ -96,6 +96,10 @@ pub struct TokenEntry {
     /// [`crate::acp::host_tools_policy::HostToolsPolicy::Agent`]). Anything that
     /// would have codeg touch a file on this caller's behalf must not.
     pub agent_hosts_tools: bool,
+    pub given: GivenTools,
+    /// How long a call may take before the agent gives it up, a few seconds
+    /// less; `None`: as long as it takes. What may wait answers by then.
+    pub max_wait: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -150,12 +154,15 @@ pub struct TokenStats {
 }
 
 pub struct DelegationListener {
-    pub broker: Arc<DelegationBroker>,
+    /// The agents that agents start.
+    pub collab: Collab,
+    /// Who may be started as an assistant, for the companion's schema.
+    pub assistants: Arc<dyn AssistantLookup>,
     pub tokens: Arc<TokenRegistry>,
     pub parent_lookup: Arc<dyn ParentSessionLookup>,
     /// Pulls pending live-feedback notes for the `check_user_feedback` tool.
     /// Shares the same `tokens` registry and parent-connection scoping as the
-    /// delegation arms — one companion, one socket, two features.
+    /// agents' tools — one companion, one socket.
     pub feedback: Arc<dyn SessionFeedbackAccess>,
     /// Registers / cancels the blocking `ask_user_question` tool's pending
     /// questions. Same `tokens` registry and parent-connection scoping.
@@ -166,7 +173,7 @@ pub struct DelegationListener {
     pub session_info: Arc<dyn SessionInfoAccess>,
     /// Records work-task reports (`task_progress` / `task_complete`) against the
     /// task the parent connection is executing. Same token → parent-connection
-    /// scoping as the delegation arms.
+    /// scoping as the agents' tools.
     pub tasks: Arc<dyn WorkTaskToolAccess>,
     /// Creates automations / board tasks on behalf of the chat that asked
     /// (`create_automation` / `create_work_task`). The impl re-checks the
@@ -184,16 +191,19 @@ pub struct DelegationListener {
     /// (`computer_*`). Desktop-only like the browser — server mode gets
     /// `NoComputerDesktop` — and like it, re-checks its switch at call time.
     pub computer: Arc<dyn ComputerToolAccess>,
+    /// Whose turn it is there, and how long each may wait for it.
+    computer_turns: ComputerTurns,
     /// The schema `submit_result` takes, and the results handed in with it,
     /// on the root connection of a `codeg-cli` run given `--output-schema`.
-    /// Same token → parent-connection scoping as the delegation arms.
+    /// Same token → parent-connection scoping as the agents' tools.
     pub results: Arc<dyn ResultToolAccess>,
 }
 
 impl DelegationListener {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        broker: Arc<DelegationBroker>,
+        collab: Collab,
+        assistants: Arc<dyn AssistantLookup>,
         tokens: Arc<TokenRegistry>,
         parent_lookup: Arc<dyn ParentSessionLookup>,
         feedback: Arc<dyn SessionFeedbackAccess>,
@@ -206,7 +216,8 @@ impl DelegationListener {
         results: Arc<dyn ResultToolAccess>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            broker,
+            collab,
+            assistants,
             tokens,
             parent_lookup,
             feedback,
@@ -216,6 +227,7 @@ impl DelegationListener {
             authoring,
             browser,
             computer,
+            computer_turns: ComputerTurns::default(),
             results,
         })
     }
@@ -455,45 +467,14 @@ impl DelegationListener {
             // anything else is touched so the probe measures the serve path and
             // nothing more.
             BrokerMessage::Ping => BrokerResponse {
-                // `assistants: true` is the capability the companion checks
-                // before it forwards an `assistant_id` call — see
-                // `BrokerMessage::Ping`.
-                outcome: serde_json::json!({ "ok": true, "assistants": true, "bots": true }),
+                outcome: serde_json::json!({ "ok": true }),
             },
             BrokerMessage::ListAssistants(req) => BrokerResponse {
                 outcome: self.process_list_assistants(req).await,
             },
-            BrokerMessage::Call(req) => report_response(self.process(req).await)?,
-            BrokerMessage::Status(req) => {
-                // A status long-poll — especially `wait_ms = 0` (block until
-                // terminal) — can park for the whole lifetime of the child.
-                // Race it against peer-close on this one-shot connection so a
-                // companion that cancels and drops the request socket doesn't
-                // leave this task parked until the task happens to finish. A
-                // status query has no side effects (unlike a delegation), so
-                // abandoning the wait is safe and there's nothing to cancel
-                // broker-side. The companion never writes a second frame on
-                // this socket, so the probe read only resolves on EOF/error.
-                let status_fut = self.process_status(req);
-                tokio::pin!(status_fut);
-                let mut probe = [0u8; 1];
-                let (reports, claim) = tokio::select! {
-                    biased;
-                    answer = &mut status_fut => answer,
-                    _ = conn.read(&mut probe) => return Ok(()),
-                };
-                let written = match reports_response(reports) {
-                    Ok(resp) => write_frame(conn, &resp).await,
-                    Err(e) => Err(e),
-                };
-                if let Some(claim) = claim.filter(|_| written.is_err()) {
-                    self.broker.untell_early_replies(claim).await;
-                }
-                return written;
-            }
-            BrokerMessage::CancelTask(req) => report_response(self.process_cancel_task(req).await)?,
-            BrokerMessage::ResumeTask(req) => report_response(self.process_resume_task(req).await)?,
-            BrokerMessage::SteerTask(req) => report_response(self.process_steer_task(req).await)?,
+            // At once, or within the few seconds `tell_agent` gives a message
+            // to arrive.
+            BrokerMessage::AgentTool(req) => outcome_response(&self.process_agent_tool(req).await)?,
             BrokerMessage::Feedback(req) => {
                 // at-least-once delivery: READ pending notes (no mutation),
                 // WRITE the response, and COMMIT them delivered ONLY on a
@@ -503,7 +484,7 @@ impl DelegationListener {
                     None => {
                         // Invalid token: return an empty envelope (no leak of
                         // whether any feedback exists), nothing to commit.
-                        write_frame(conn, &feedback_response(&[])?).await?;
+                        write_frame(conn, &feedback_response(&[], None)?).await?;
                     }
                     Some(parent_conn_id) => {
                         let pending = self
@@ -545,7 +526,10 @@ impl DelegationListener {
                         // companion's `CommitFeedback` once it actually returns
                         // the result to the agent. So a cancel that suppresses
                         // the agent-facing response leaves the notes pending.
-                        write_frame(conn, &feedback_response(&pending)?).await?;
+                        // What other agents wrote, a part of its own. Handed
+                        // out once; its commit says that it was passed on.
+                        let from_agents = self.collab.laid_out(&parent_conn_id).await;
+                        write_frame(conn, &feedback_response(&pending, from_agents)?).await?;
                     }
                 }
                 return Ok(());
@@ -558,70 +542,43 @@ impl DelegationListener {
                 }
             }
             BrokerMessage::Ask(req) => {
-                // Register the question (broadcasting the card) and park until
-                // the user answers — racing peer-close exactly like `Status`.
-                // The companion holds this connection open for the whole wait
-                // and never writes a second frame, so the probe read only
-                // resolves on EOF/error; a canceled tool call drops the
-                // companion's future, closing this socket, which we observe and
-                // tear the pending question down. An invalid token, a gone
-                // connection, or a connection that already has a pending ask
-                // (one-at-a-time) yields a `declined` outcome (the LLM proceeds
-                // with its own judgment) rather than hanging.
-                let Some(parent_conn_id) = self.ask_target(&req).await else {
-                    write_frame(conn, &ask_declined_response()?).await?;
-                    return Ok(());
-                };
-                // Before the card exists: an assistant's engine files the
-                // question under the input it names when it records it.
-                crate::acp::pa_bridge::note_ask_for(&parent_conn_id, req.for_input.clone()).await;
-                let Some(reg) = self
-                    .questions
-                    .register_question(&parent_conn_id, req.questions)
-                    .await
-                else {
-                    write_frame(conn, &ask_declined_response()?).await?;
-                    return Ok(());
-                };
-                let question_id = reg.question_id;
-                let mut answer_rx = reg.answer_rx;
-                // Close the teardown race: `ask_target` validated the token, but the
-                // parent connection may have been revoked + swept
-                // (`cancel_questions_by_parent`) in the window before the insert
-                // above — the sweep would have missed this just-registered entry,
-                // leaving it parked until peer-close. The token is revoked before
-                // the sweep, so a re-check that now finds it gone means teardown is
-                // underway: cancel immediately so the ask can't linger.
-                if self.tokens.lookup(&req.token).await.is_none() {
-                    self.questions
-                        .cancel_question(&parent_conn_id, &question_id)
-                        .await;
-                    write_frame(conn, &ask_declined_response()?).await?;
-                    return Ok(());
-                }
+                // The question outlives this call: the call waits until the
+                // user answers, for as long as the agent lets it, or until the
+                // companion drops the connection (it never writes a second
+                // frame on it, so the read ends with that alone).
+                let gone = CancellationToken::new();
+                let asked = self.process_ask(req, gone.clone());
+                tokio::pin!(asked);
                 let mut probe = [0u8; 1];
-                let outcome = tokio::select! {
+                let answer = tokio::select! {
                     biased;
-                    ans = &mut answer_rx => ans.ok(),
-                    _ = conn.read(&mut probe) => {
-                        self.questions
-                            .cancel_question(&parent_conn_id, &question_id)
-                            .await;
-                        return Ok(());
-                    }
+                    answer = &mut asked => Some(answer),
+                    _ = conn.read(&mut probe) => None,
                 };
-                let resp = match outcome {
-                    Some(o) => ask_response(&o)?,
-                    // Sender dropped without sending (connection teardown drain):
-                    // surface a declined outcome so the tool returns cleanly.
-                    None => ask_declined_response()?,
+                let Some(answer) = answer else {
+                    gone.cancel();
+                    asked.await;
+                    return Ok(());
                 };
-                write_frame(conn, &resp).await?;
-                return Ok(());
+                let lost = match &answer {
+                    AskAnswer::Answered { delivery_id, .. } => delivery_id.clone(),
+                    AskAnswer::Waiting => None,
+                };
+                let written = write_frame(conn, &outcome_response(&answer)?).await;
+                if let (Err(_), Some(delivery_id)) = (&written, lost) {
+                    self.collab.answer_lost(&delivery_id).await;
+                }
+                return written;
+            }
+            BrokerMessage::AskPassedOn(req) => {
+                self.process_ask_passed_on(req).await;
+                BrokerResponse {
+                    outcome: Value::Null,
+                }
             }
             BrokerMessage::SessionInfo(req) => {
                 // Read-only resolution (DB + a bounded transcript parse). No
-                // peer-close race needed: unlike Status/Ask this never blocks on
+                // peer-close race needed: unlike Ask this never blocks on
                 // a long-poll or a human — the bounded parse always completes —
                 // and there is nothing to tear down on cancel.
                 session_response(self.process_session_info(req).await)?
@@ -661,7 +618,7 @@ impl DelegationListener {
                 // what it hands the turn is noted, never settled, until the
                 // turn's reply says it reported it — so a companion that
                 // cancels and drops the socket just ends the wait, raced
-                // against peer-close as `Status` is.
+                // against peer-close as `Ask` is.
                 let wait_fut = self.process_personal_agent(req);
                 tokio::pin!(wait_fut);
                 let mut probe = [0u8; 1];
@@ -720,11 +677,10 @@ impl DelegationListener {
             }
             BrokerMessage::BrowserEval(req) => {
                 // The one browser message that waits on a human, so it can sit
-                // here for a couple of minutes. Still no peer-close race: the
-                // question is in front of a person, and whipping it away
-                // because the agent's socket went quiet would train them to
-                // dismiss dialogs that vanish. It is bounded by the
-                // confirmation's own timeout either way.
+                // here for a couple of minutes, or as long as the agent gives a
+                // call. Still no peer-close race: the question is in front of a
+                // person, and whipping it away because the agent's socket went
+                // quiet would train them to dismiss dialogs that vanish.
                 browser_eval_response(self.process_browser_eval(req).await)?
             }
             BrokerMessage::BrowserTabOp(req) => {
@@ -756,9 +712,9 @@ impl DelegationListener {
                 computer_response(&self.process_computer_verify(req).await)?
             }
             BrokerMessage::ComputerAct(req) => {
-                // Runs to its end like a read: an action cannot be recalled
-                // halfway, and the line it leaves on the panel's activity
-                // list must not depend on whether the caller is still there.
+                // Once begun it runs to its end, whoever still waits: an action
+                // cannot be recalled halfway, and the line it leaves on the
+                // panel's activity list must not depend on the caller.
                 computer_response(&self.process_computer_act(req).await)?
             }
             BrokerMessage::ComputerLaunch(req) => {
@@ -769,14 +725,6 @@ impl DelegationListener {
             BrokerMessage::ComputerClipboard(req) => {
                 // To its end: a write cannot be recalled.
                 computer_response(&self.process_computer_clipboard(req).await)?
-            }
-            BrokerMessage::Cancel(cancel) => {
-                self.process_cancel(cancel).await;
-                // Empty ack — the companion only uses this to detect the
-                // listener has at least seen the cancel before dropping.
-                BrokerResponse {
-                    outcome: Value::Null,
-                }
             }
             // Extension seam (§7.7): the launch's extension tools, as bound to
             // its token at injection. Always answered; empty for an unknown
@@ -790,7 +738,7 @@ impl DelegationListener {
                 }
             }
             // Extension seam (§7.7): one extension tool call (up to 30 s),
-            // raced against peer-close as `Status` is: a companion that
+            // raced against peer-close as `Ask` is: a companion that
             // cancels and drops the socket cancels the call.
             BrokerMessage::CallExtensionTool(req) => {
                 let call_fut = crate::acp::ext_tools::call_launch_tool(
@@ -823,283 +771,71 @@ impl DelegationListener {
         Ok(())
     }
 
-    /// Validate the token, resolve the caller's parent connection/conversation,
-    /// and query the status of every requested task id (optionally blocking per
-    /// the wire `wait_ms`: omitted → immediate snapshot, explicit `0` → block
-    /// until a task is terminal, a positive value → bounded long-poll clamped to
-    /// [`STATUS_WAIT_MAX_MS`]). Backs the `get_delegation_status` tool. Returns
-    /// one report per requested id, in request order. An invalid token reports
-    /// `Unknown` for each id — the caller can't usefully distinguish it from a
-    /// genuinely unknown task, and we don't leak which. The second value is what
-    /// the broker has to get back when the reports can't be delivered
-    /// ([`DelegationBroker::untell_early_replies`]).
-    async fn process_status(
-        &self,
-        req: BrokerStatusRequest,
-    ) -> (Vec<DelegationTaskReport>, Option<u64>) {
-        let Some(entry) = self.tokens.lookup(&req.token).await else {
-            let reports = req.task_ids.iter().map(|id| unknown_report(id)).collect();
-            return (reports, None);
+    /// Validate the token and hand a call of a tool agents have for one another
+    /// to who runs them.
+    async fn process_agent_tool(&self, req: BrokerAgentToolRequest) -> AgentToolAnswer {
+        let refused = |why: &str| AgentToolAnswer {
+            text: why.to_owned(),
+            is_error: true,
         };
-        // Identity-less hosts (Cursor) announce this MCP call as a generic
-        // "MCP: tool" and never upgrade it on the wire — the companion
-        // round-trip landing here is the FIRST moment anything knows the call
-        // is `get_delegation_status`. Restore the live card's identity before
-        // running the (possibly long-poll-blocked) status query; on ordinary
-        // hosts the broker's sticky gate makes this a no-op.
-        let mut rename_input = serde_json::Map::new();
-        rename_input.insert(
-            "task_ids".into(),
-            serde_json::Value::Array(
-                req.task_ids
-                    .iter()
-                    .map(|id| serde_json::Value::String(id.clone()))
-                    .collect(),
-            ),
-        );
-        if let Some(ms) = req.wait_ms {
-            rename_input.insert("wait_ms".into(), serde_json::Value::Number(ms.into()));
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
+            return refused("This session has ended.");
+        };
+        let given = match req.tool.as_str() {
+            TELL | LIST => entry.given.agents,
+            _ => entry.given.delegation,
+        };
+        if !given {
+            return refused("This agent has no such tool.");
         }
-        self.broker
-            .rewrite_identityless_tool_call(
-                &entry.parent_connection_id,
-                crate::acp::delegation::STATUS_TOOL_REWRITE_TITLE,
-                serde_json::Value::Object(rename_input),
-            )
-            .await;
-        let parent_conversation_id = self
+        let conversation_id = self
             .parent_lookup
             .current_conversation_id(&entry.parent_connection_id)
             .await;
-        // Map the wire `wait_ms` to a wait mode: omitted → immediate poll, an
-        // explicit `0` → block with no timeout (long-running children), any
-        // positive value → bounded long-poll clamped to the hard ceiling.
-        let wait = match req.wait_ms {
-            None => StatusWait::Immediate,
-            Some(0) => StatusWait::Infinite,
-            Some(ms) => StatusWait::Bounded(ms.min(STATUS_WAIT_MAX_MS)),
+        let Some(conversation_id) = conversation_id else {
+            return refused("This session has no conversation yet.");
         };
-        self.broker
-            .answer_status(
+        let caller = Caller {
+            connection_id: entry.parent_connection_id,
+            conversation_id,
+            working_dir: entry.working_dir,
+        };
+        let answer = self.collab.call(&caller, &req.tool, &req.arguments).await;
+        AgentToolAnswer {
+            text: answer.text,
+            is_error: answer.is_error,
+        }
+    }
+
+    /// Ask the user, and wait for them as long as the call may. A bad token, or
+    /// that of a launch without the tool, counts as declined: the agent goes on
+    /// by its own judgment, and isn't told which it was. `gone`: nobody waits for the answer any more.
+    async fn process_ask(&self, req: BrokerAskRequest, gone: CancellationToken) -> AskAnswer {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
+            return declined();
+        };
+        if !entry.given.ask {
+            return declined();
+        }
+        self.questions
+            .ask(
                 &entry.parent_connection_id,
-                parent_conversation_id,
-                &req.task_ids,
-                wait,
+                req.questions,
+                req.for_input,
+                entry.max_wait,
+                gone,
             )
             .await
     }
 
-    /// Validate the token, resolve the caller's parent, and cancel the task.
-    /// Backs the `cancel_delegation` tool.
-    async fn process_cancel_task(&self, req: BrokerCancelTaskRequest) -> DelegationTaskReport {
-        let Some(entry) = self.tokens.lookup(&req.token).await else {
-            return unknown_report(&req.task_id);
-        };
-        // Same identity restoration as `process_status` — see the comment
-        // there. `cancel_delegation` results are free-form text, so the
-        // completion-time sniff can't cover this tool; the call-time rename
-        // is its only identity source on identity-less hosts.
-        let mut rename_input = serde_json::Map::new();
-        rename_input.insert(
-            "task_id".into(),
-            serde_json::Value::String(req.task_id.clone()),
-        );
-        self.broker
-            .rewrite_identityless_tool_call(
-                &entry.parent_connection_id,
-                crate::acp::delegation::CANCEL_TOOL_REWRITE_TITLE,
-                serde_json::Value::Object(rename_input),
-            )
-            .await;
-        let parent_conversation_id = self
-            .parent_lookup
-            .current_conversation_id(&entry.parent_connection_id)
-            .await;
-        self.broker
-            .cancel_task_by_id(
-                &entry.parent_connection_id,
-                parent_conversation_id,
-                &req.task_id,
-            )
-            .await
-    }
-
-    /// Validate the token, resolve the caller's parent, and resume the task.
-    /// Backs the `resume_delegation` tool. Unlike `delegate_to_agent`, the
-    /// parent conversation is REQUIRED here even though the broker could
-    /// technically look the child up without it: ownership of a resumable task
-    /// is proven by the child row's `parent_id` matching the caller's current
-    /// conversation, so a caller with no conversation has no claim to resume
-    /// anything.
-    async fn process_resume_task(&self, req: BrokerResumeTaskRequest) -> DelegationTaskReport {
-        let Some(entry) = self.tokens.lookup(&req.token).await else {
-            return unknown_report(&req.task_id);
-        };
-        // Same call-time identity restoration as `process_status` /
-        // `process_cancel_task`: like cancel, the resume result is free-form
-        // report text with no stable prefix for the completion-time sniff, so
-        // this rename is the only identity source on identity-less hosts.
-        let mut rename_input = serde_json::Map::new();
-        rename_input.insert(
-            "task_id".into(),
-            serde_json::Value::String(req.task_id.clone()),
-        );
-        if let Some(reason) = req.reason.as_deref() {
-            rename_input.insert(
-                "reason".into(),
-                serde_json::Value::String(reason.to_string()),
-            );
+    async fn process_ask_passed_on(&self, req: BrokerAskPassedOnRequest) {
+        if self.tokens.lookup(&req.token).await.is_none() {
+            return;
         }
-        self.broker
-            .rewrite_identityless_tool_call(
-                &entry.parent_connection_id,
-                crate::acp::delegation::RESUME_TOOL_REWRITE_TITLE,
-                serde_json::Value::Object(rename_input),
-            )
-            .await;
-        let Some(parent_conversation_id) = self
-            .parent_lookup
-            .current_conversation_id(&entry.parent_connection_id)
-            .await
-        else {
-            return cancel("parent has no active conversation");
-        };
-        self.broker
-            .resume_delegation(ResumeDelegationRequest {
-                parent_connection_id: entry.parent_connection_id,
-                parent_conversation_id,
-                task_id: req.task_id,
-                reason: req.reason,
-                external_handle: req.external_handle,
-            })
-            .await
-    }
-
-    /// Validate the token, resolve the caller's parent, and hand the message to
-    /// the task's running child. Backs the `steer_delegation` tool.
-    ///
-    /// The message rides the child's own live-feedback channel, headed by
-    /// [`PARENT_STEER_HEAD`] so the child can tell it from its user's words,
-    /// and the answer says how far it got: into the running turn, or queued
-    /// for the child's next `check_user_feedback`. A child whose turn is over
-    /// while work of it still runs starts another with it. Any other with no
-    /// turn to take it is refused, never queued elsewhere — nothing interrupts
-    /// the child to make room.
-    async fn process_steer_task(&self, req: BrokerSteerTaskRequest) -> DelegationTaskReport {
-        let Some(entry) = self.tokens.lookup(&req.token).await else {
-            return unknown_report(&req.task_id);
-        };
-        // Same call-time identity restoration as `process_cancel_task`: the
-        // steer result is free-form report text, so on identity-less hosts
-        // this rename is the only thing that names the call.
-        let mut rename_input = serde_json::Map::new();
-        rename_input.insert(
-            "task_id".into(),
-            serde_json::Value::String(req.task_id.clone()),
-        );
-        rename_input.insert(
-            "message".into(),
-            serde_json::Value::String(req.message.clone()),
-        );
-        self.broker
-            .rewrite_identityless_tool_call(
-                &entry.parent_connection_id,
-                crate::acp::delegation::STEER_TOOL_REWRITE_TITLE,
-                serde_json::Value::Object(rename_input),
-            )
-            .await;
-        let parent_conversation_id = self
-            .parent_lookup
-            .current_conversation_id(&entry.parent_connection_id)
-            .await;
-        let (child_connection_id, report) = match self
-            .broker
-            .steer_target(
-                &entry.parent_connection_id,
-                parent_conversation_id,
-                &req.task_id,
-            )
-            .await
-        {
-            SteerTarget::Running {
-                child_connection_id,
-                report,
-            } => (child_connection_id, report),
-            SteerTarget::Refused(report) => return report,
-        };
-        let message = req.message.trim();
-        if message.is_empty() {
-            return not_steered_report(report, "the message is empty.");
-        }
-        // The head and the space after it count against the note's bound too.
-        let room = MAX_FEEDBACK_CHARS - PARENT_STEER_HEAD.chars().count() - 1;
-        if message.chars().count() > room {
-            return not_steered_report(
-                report,
-                &format!("the message is longer than {room} characters; shorten it."),
-            );
-        }
-        // On the message's first line, so a reader that takes notes a line
-        // at a time keeps it with the message.
-        let text = format!("{PARENT_STEER_HEAD} {message}");
-        let mut report = report;
-        let mut taken = self
-            .feedback
-            .steer_delegated_child(&child_connection_id, text.clone())
-            .await
-            .map(Some);
-        // A child that ended its turn but isn't done takes it as its next prompt.
-        if matches!(taken, Err(AcpError::NoActiveTurn | AcpError::FeedbackDisabled)) {
-            match self.broker.prompt_held_child(&req.task_id, text).await {
-                Some(Ok(())) => taken = Ok(None),
-                Some(Err(e)) => return not_steered_report(report, &format!("{e}.")),
-                None => {}
-            }
-        }
-        match taken {
-            Ok(note) => {
-                let how = match note.map(|note| note.status) {
-                    None => {
-                        "Sent as the sub-agent's next turn: it had ended the one before, with \
-                         work still running."
-                    }
-                    Some(FeedbackStatus::Pending) => {
-                        "Queued: the sub-agent sees it the next time it calls \
-                         check_user_feedback, which it may not do again before it finishes."
-                    }
-                    Some(FeedbackStatus::Sent) => {
-                        "Sent into the sub-agent's running turn; its agent confirms receipt \
-                         only later."
-                    }
-                    Some(FeedbackStatus::Delivered | FeedbackStatus::Failed) => {
-                        "Delivered into the sub-agent's running turn."
-                    }
-                };
-                report.message = Some(format!(
-                    "{how} It cannot reply to it; its result shows how it was taken. \
-                     Collect the result with get_delegation_status as before."
-                ));
-                report
-            }
-            Err(AcpError::NoActiveTurn) => not_steered_report(
-                report,
-                "the sub-agent has no turn able to take it right now: it may be finishing, \
-                 waiting on its background work, or waiting on a decision in Codeg. Wait for \
-                 its result, or try again shortly.",
-            ),
-            Err(AcpError::FeedbackDisabled) => not_steered_report(
-                report,
-                "this sub-agent cannot take messages while it runs: live feedback was off \
-                 when it started, and its agent takes nothing mid-turn.",
-            ),
-            Err(AcpError::ConnectionNotFound(_)) => not_steered_report(
-                report,
-                "the sub-agent's session has just ended; see get_delegation_status.",
-            ),
-            Err(AcpError::InvalidFeedback(why)) => {
-                not_steered_report(report, &format!("the message was rejected ({why})."))
-            }
-            Err(e) => not_steered_report(report, &format!("{e}.")),
+        if req.passed_on {
+            self.collab.answer_passed_on(&req.delivery_id).await;
+        } else {
+            self.collab.answer_lost(&req.delivery_id).await;
         }
     }
 
@@ -1107,14 +843,6 @@ impl DelegationListener {
     /// caller's parent connection id. `None` on an invalid token — the LLM can't
     /// usefully distinguish "no notes" from "bad token", and we don't leak which.
     async fn feedback_target(&self, req: &BrokerFeedbackRequest) -> Option<String> {
-        let entry = self.tokens.lookup(&req.token).await?;
-        Some(entry.parent_connection_id)
-    }
-
-    /// Validate the token and resolve the `ask_user_question` target: the
-    /// caller's parent connection id. `None` on an invalid token — the LLM gets
-    /// a `declined` outcome (proceed with judgment), and we don't leak which.
-    async fn ask_target(&self, req: &BrokerAskRequest) -> Option<String> {
         let entry = self.tokens.lookup(&req.token).await?;
         Some(entry.parent_connection_id)
     }
@@ -1129,21 +857,9 @@ impl DelegationListener {
         self.feedback
             .commit_feedback_delivered(&entry.parent_connection_id, req.ids)
             .await;
-    }
-
-    /// Validate token + dispatch cancel to the broker. Unknown tokens and
-    /// parent-mismatched cancels are silently dropped — there's no LLM on
-    /// the receiving end of this method to react to errors.
-    async fn process_cancel(&self, cancel: BrokerCancelRequest) {
-        let Some(_entry) = self.tokens.lookup(&cancel.token).await else {
-            return;
-        };
-        let reason = cancel
-            .reason
-            .unwrap_or_else(|| "mcp client canceled".into());
-        self.broker
-            .cancel_by_external_handle(&cancel.external_handle, reason)
-            .await;
+        if let Some(delivery_id) = &req.delivery_id {
+            self.collab.picked_up(delivery_id).await;
+        }
     }
 
     /// Validate the token and resolve the `get_session_info` target. An invalid
@@ -1260,14 +976,16 @@ impl DelegationListener {
     /// a caller with no standing must not be able to put a question in front
     /// of the user at all.
     async fn process_browser_eval(&self, req: BrokerBrowserEvalRequest) -> BrowserEvalOutcome {
-        if self.tokens.lookup(&req.token).await.is_none() {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
             return BrowserEvalOutcome::refused(
                 &req.tab_id,
                 ERROR_NO_SUCH_TAB,
                 format!("No browser tab {} is open.", req.tab_id),
             );
-        }
-        self.browser.eval(&req.tab_id, req.request).await
+        };
+        self.browser
+            .eval(&req.tab_id, req.request, entry.max_wait)
+            .await
     }
 
     /// Validate the token and open / navigate / close one tab.
@@ -1298,10 +1016,14 @@ impl DelegationListener {
     /// caller that cannot prove it is a companion learns nothing about what
     /// is running.
     async fn process_computer_apps(&self, req: BrokerComputerAppsRequest) -> ComputerAppsOutcome {
-        if self.tokens.lookup(&req.token).await.is_none() {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
             return ComputerAppsOutcome::default();
-        }
-        self.computer.list_apps().await
+        };
+        let computer = Arc::clone(&self.computer);
+        self.computer_turns
+            .read(entry.max_wait, async move { computer.list_apps().await })
+            .await
+            .unwrap_or_else(|late| ComputerAppsOutcome::refused(late.slug(), late.note()))
     }
 
     /// Validate the token and list the windows. Same unauthenticated answer as
@@ -1310,10 +1032,14 @@ impl DelegationListener {
         &self,
         req: BrokerComputerWindowsRequest,
     ) -> ComputerWindowsOutcome {
-        if self.tokens.lookup(&req.token).await.is_none() {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
             return ComputerWindowsOutcome::default();
-        }
-        self.computer.list_windows(req.pid).await
+        };
+        let computer = Arc::clone(&self.computer);
+        self.computer_turns
+            .read(entry.max_wait, async move { computer.list_windows(req.pid).await })
+            .await
+            .unwrap_or_else(|late| ComputerWindowsOutcome::refused(late.slug(), late.note()))
     }
 
     /// An invalid token is told the window does not exist — the answer a
@@ -1323,57 +1049,93 @@ impl DelegationListener {
         &self,
         req: BrokerComputerCaptureRequest,
     ) -> ComputerCaptureOutcome {
-        if self.tokens.lookup(&req.token).await.is_none() {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
             return ComputerCaptureOutcome::refused(
                 &req.target_id,
                 ERROR_NO_SUCH_TARGET,
                 crate::acp::computer_tools::no_such_target_note(&req.target_id),
             );
-        }
-        self.computer.capture(&req.target_id, req.max_dimension).await
+        };
+        let (computer, target_id) = (Arc::clone(&self.computer), req.target_id.clone());
+        let work = async move {
+            computer.capture(&req.target_id, req.max_dimension).await
+        };
+        self.computer_turns
+            .read(entry.max_wait, work)
+            .await
+            .unwrap_or_else(|late| {
+                ComputerCaptureOutcome::refused(&target_id, late.slug(), late.note())
+            })
     }
 
     async fn process_computer_snapshot(
         &self,
         req: BrokerComputerSnapshotRequest,
     ) -> ComputerSnapshotOutcome {
-        if self.tokens.lookup(&req.token).await.is_none() {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
             return ComputerSnapshotOutcome::refused(
                 &req.target_id,
                 ERROR_NO_SUCH_TARGET,
                 crate::acp::computer_tools::no_such_target_note(&req.target_id),
             );
-        }
-        self.computer.snapshot(&req.target_id, req.request).await
+        };
+        let (computer, target_id) = (Arc::clone(&self.computer), req.target_id.clone());
+        let work = async move {
+            computer.snapshot(&req.target_id, req.request).await
+        };
+        self.computer_turns
+            .read(entry.max_wait, work)
+            .await
+            .unwrap_or_else(|late| {
+                ComputerSnapshotOutcome::refused(&target_id, late.slug(), late.note())
+            })
     }
 
     async fn process_computer_verify(
         &self,
         req: BrokerComputerVerifyRequest,
     ) -> ComputerVerifyOutcome {
-        if self.tokens.lookup(&req.token).await.is_none() {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
             return ComputerVerifyOutcome::refused(
                 &req.target_id,
                 ERROR_NO_SUCH_TARGET,
                 crate::acp::computer_tools::no_such_target_note(&req.target_id),
             );
-        }
-        self.computer.verify(&req.target_id, req.request).await
+        };
+        let (computer, target_id) = (Arc::clone(&self.computer), req.target_id.clone());
+        let work = async move {
+            computer.verify(&req.target_id, req.request).await
+        };
+        self.computer_turns
+            .read(entry.max_wait, work)
+            .await
+            .unwrap_or_else(|late| {
+                ComputerVerifyOutcome::refused(&target_id, late.slug(), late.note())
+            })
     }
 
     /// Same unauthenticated answer as a read: an invalid token is told the
     /// window does not exist, and nothing is done.
     async fn process_computer_act(&self, req: BrokerComputerActRequest) -> ComputerActOutcome {
-        if self.tokens.lookup(&req.token).await.is_none() {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
             return ComputerActOutcome::refused(
                 &req.target_id,
                 ERROR_NO_SUCH_TARGET,
                 crate::acp::computer_tools::no_such_target_note(&req.target_id),
             );
-        }
-        self.computer
-            .act(&req.target_id, req.request, req.delivery)
+        };
+        let (computer, target_id) = (Arc::clone(&self.computer), req.target_id.clone());
+        let work = async move {
+            computer
+                .act(&req.target_id, req.request, req.delivery)
+                .await
+        };
+        self.computer_turns
+            .act(entry.max_wait, work)
             .await
+            .unwrap_or_else(|late| {
+                ComputerActOutcome::refused(&target_id, late.slug(), late.note())
+            })
     }
 
     /// Validate the token and start the application. An invalid token hears
@@ -1382,13 +1144,24 @@ impl DelegationListener {
         &self,
         req: BrokerComputerLaunchRequest,
     ) -> crate::acp::computer_tools::ComputerLaunchOutcome {
-        if self.tokens.lookup(&req.token).await.is_none() {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
             return crate::acp::computer_tools::ComputerLaunchOutcome::refused(
                 crate::acp::computer_tools::ERROR_UNAVAILABLE,
                 crate::acp::computer_tools::NO_DESKTOP_NOTE,
             );
-        }
-        self.computer.launch_app(req.name, req.key).await
+        };
+        let computer = Arc::clone(&self.computer);
+        self.computer_turns
+            .act(entry.max_wait, async move {
+                computer.launch_app(req.name, req.key).await
+            })
+            .await
+            .unwrap_or_else(|late| {
+                crate::acp::computer_tools::ComputerLaunchOutcome::refused(
+                    late.slug(),
+                    late.note(),
+                )
+            })
     }
 
     /// Validate the token and read or write the clipboard. An invalid token
@@ -1397,13 +1170,24 @@ impl DelegationListener {
         &self,
         req: crate::acp::delegation::transport::BrokerComputerClipboardRequest,
     ) -> crate::acp::computer_tools::ComputerClipboardOutcome {
-        if self.tokens.lookup(&req.token).await.is_none() {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
             return crate::acp::computer_tools::ComputerClipboardOutcome::refused(
                 crate::acp::computer_tools::ERROR_UNAVAILABLE,
                 crate::acp::computer_tools::NO_DESKTOP_NOTE,
             );
-        }
-        self.computer.clipboard(req.op).await
+        };
+        let computer = Arc::clone(&self.computer);
+        self.computer_turns
+            .act(entry.max_wait, async move {
+                computer.clipboard(req.op).await
+            })
+            .await
+            .unwrap_or_else(|late| {
+                crate::acp::computer_tools::ComputerClipboardOutcome::refused(
+                    late.slug(),
+                    late.note(),
+                )
+            })
     }
 
     /// Validate the token and hand the progress report to the task engine,
@@ -1503,8 +1287,12 @@ impl DelegationListener {
         let Some(entry) = self.tokens.lookup(&req.token).await else {
             return crate::acp::pa_bridge::ToolOutcome::refused("invalid token");
         };
-        crate::acp::pa_bridge::call_tool(&entry.parent_connection_id, &req.tool, req.arguments)
-            .await
+        let arguments = if req.tool == "dispatch_wait" {
+            within_wait(req.arguments, entry.max_wait)
+        } else {
+            req.arguments
+        };
+        crate::acp::pa_bridge::call_tool(&entry.parent_connection_id, &req.tool, arguments).await
     }
 
     /// The roster for the companion's schema. A bad token gets an error
@@ -1515,177 +1303,60 @@ impl DelegationListener {
             return serde_json::json!({ "assistants": [], "error": "invalid token" });
         }
         let roster = crate::acp::delegation::assistants::roster_for_companion(
-            self.broker.assistant_roster().await,
+            self.roster().await,
             req.bots,
         );
         serde_json::json!({ "assistants": roster })
     }
 
-    async fn process(&self, req: BrokerRequest) -> DelegationTaskReport {
-        // 1. Token + parent_connection_id consistency check. Treat both as
-        //    "canceled" since the LLM can't usefully react to either —
-        //    the parent has either been torn down or is impersonating.
-        let entry = match self.tokens.lookup(&req.token).await {
-            Some(e) => e,
-            None => return cancel("invalid token"),
-        };
-        if entry.parent_connection_id != req.parent_connection_id {
-            return cancel("token does not match parent connection");
-        }
-
-        // 2. Resolve the parent's current conversation. Without one the
-        //    broker can't link the child row to the parent.
-        let parent_conversation_id = match self
-            .parent_lookup
-            .current_conversation_id(&req.parent_connection_id)
+    async fn roster(&self) -> Vec<AssistantRosterEntry> {
+        self.assistants
+            .roster()
             .await
-        {
-            Some(id) => id,
-            None => return cancel("parent has no active conversation"),
-        };
-
-        // 3. Parse the delegate_to_agent arguments. Schema validation lives
-        //    on the LLM side; we only enforce what the broker can't. An
-        //    `assistant_id` wins over `agent_type` and is resolved NOW, from
-        //    the database: the assistant supplies the agent, its options and
-        //    its brief, frozen for this run.
-        //    `bot` (one of the owner's assistants, by uid) wins, then an old
-        //    link's `assistant_id` (the assistant converted from it); neither
-        //    found is refused, never run on a bare agent.
-        let asked = match delegation_target_from_args(&req.input) {
-            Ok(t) => t,
-            Err(DelegationTargetError::InvalidBot(raw))
-            | Err(DelegationTargetError::InvalidAssistantId(raw)) => {
-                return self.assistant_not_found(&raw).await;
-            }
-            Err(DelegationTargetError::InvalidAgentType(raw)) => return invalid_agent_type(&raw),
-            Err(DelegationTargetError::Missing) => {
-                return report_failed(
-                    "invalid_agent_type",
-                    "missing agent_type (or bot, to delegate to an assistant)",
-                );
-            }
-        };
-        // An agent target names the agent (`kind`), which leaves its source
-        // open, or one source of it (`kind@slug`); an assistant runs on what
-        // its work is set to. The broker refuses a source that cannot run
-        // before it spawns anything.
-        let (pick, assistant) = match &asked {
-            DelegationTarget::Agent(id) => {
-                let named = Some(id.clone()).filter(|id| !id.is_default());
-                (AgentPick::new(id.kind(), named), None)
-            }
-            DelegationTarget::Bot(uid) => match self.broker.resolve_bot(uid).await {
-                Some((pick, assistant)) => (pick, Some(assistant)),
-                None => return self.assistant_not_found(uid).await,
-            },
-            DelegationTarget::Assistant(id) => {
-                match self.broker.resolve_legacy_assistant(*id).await {
-                    Some((pick, assistant)) => (pick, Some(assistant)),
-                    None => return self.assistant_not_found(&id.to_string()).await,
-                }
-            }
-        };
-        let AgentPick {
-            agent: agent_type,
-            fixed: agent_instance,
-        } = pick;
-        let task = match req.input.get("task").and_then(|v| v.as_str()) {
-            Some(s) if !s.trim().is_empty() => s.to_string(),
-            _ => {
-                return report_failed("invalid_working_dir", "missing or empty task");
-            }
-        };
-        // The `working_dir` the LLM explicitly passed (before defaulting),
-        // used by the broker's correlation key. `None` when omitted —
-        // symmetric with the ACP `raw_input`, which also omits it then.
-        let requested_working_dir = req
-            .input
-            .get("working_dir")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let working_dir = requested_working_dir
-            .clone()
-            .or_else(|| Some(entry.working_dir.to_string_lossy().to_string()));
-
-        let delegation_req = DelegationRequest {
-            parent_connection_id: req.parent_connection_id,
-            parent_conversation_id,
-            parent_tool_use_id: req.parent_tool_use_id,
-            agent_type,
-            agent_instance,
-            task,
-            working_dir,
-            requested_working_dir,
-            external_handle: req.external_handle,
-            assistant,
-            asked: Some(asked),
-        };
-        self.broker.start_delegation(delegation_req).await
-    }
-
-    async fn assistant_not_found(&self, asked: &str) -> DelegationTaskReport {
-        let roster = self.broker.assistant_roster().await;
-        report_failed(
-            "assistant_not_found",
-            &assistant_not_found_message(asked, &roster),
-        )
+            .iter()
+            .map(AssistantRosterEntry::from)
+            .collect()
     }
 }
 
-/// Serialize a [`DelegationTaskReport`] into a [`BrokerResponse`] for the wire.
-/// Used by the `Call` / `CancelTask` arms, which each resolve to one report.
-fn report_response(report: DelegationTaskReport) -> std::io::Result<BrokerResponse> {
-    Ok(BrokerResponse {
-        outcome: serde_json::to_value(&report).map_err(|e| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
-        })?,
-    })
-}
-
-/// Serialize a batch of [`DelegationTaskReport`]s into a `{ "tasks": [..] }`
-/// envelope for the `Status` arm. The companion reads this back and renders it
-/// uniformly as a `{ "tasks": [..] }` result — one entry per requested id,
-/// whether the poll asked for a single id or a whole fan-out.
-fn reports_response(reports: Vec<DelegationTaskReport>) -> std::io::Result<BrokerResponse> {
-    Ok(BrokerResponse {
-        outcome: serde_json::json!({
-            "tasks": serde_json::to_value(&reports).map_err(|e| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
-            })?,
-        }),
-    })
-}
-
-/// Serialize the pending feedback notes into a
-/// `{ "count": N, "feedback": [..], "_commit_ids": [..] }` envelope for the
-/// `Feedback` arm. Only the lean `text` + `created_at` reach the agent; the
-/// `_commit_ids` are internal — the companion echoes them back in a
-/// `CommitFeedback` once it delivers the result, and `render_feedback_result`
-/// strips them from the agent-facing output. `count == 0` is "no new feedback".
-fn feedback_response(items: &[PendingFeedback]) -> std::io::Result<BrokerResponse> {
-    let notes: Vec<Value> = items
-        .iter()
-        .map(|p| serde_json::json!({ "text": p.text, "created_at": p.created_at }))
-        .collect();
-    let ids: Vec<&str> = items.iter().map(|p| p.id.as_str()).collect();
-    Ok(BrokerResponse {
-        outcome: serde_json::json!({
-            "count": notes.len(),
-            "feedback": notes,
-            "_commit_ids": ids,
-        }),
-    })
-}
-
-/// Serialize a resolved [`QuestionOutcome`] into a [`BrokerResponse`] for the
-/// `Ask` arm — the `{ answers, declined }` envelope the companion renders.
-fn ask_response(outcome: &QuestionOutcome) -> std::io::Result<BrokerResponse> {
+/// Serialize an answer into a [`BrokerResponse`] as it is.
+fn outcome_response(outcome: &impl serde::Serialize) -> std::io::Result<BrokerResponse> {
     Ok(BrokerResponse {
         outcome: serde_json::to_value(outcome).map_err(|e| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
         })?,
     })
+}
+
+/// The answer for a call that can't ask: go on by your own judgment.
+fn declined() -> AskAnswer {
+    AskAnswer::Answered {
+        outcome: serde_json::json!({ "answers": [], "declined": true }),
+        delivery_id: None,
+    }
+}
+
+/// The response of `check_user_feedback`: the user's notes, and what other
+/// agents wrote (`(delivery, text)`), told apart.
+fn feedback_response(
+    items: &[PendingFeedback],
+    from_agents: Option<(String, String)>,
+) -> std::io::Result<BrokerResponse> {
+    let notes: Vec<Value> = items
+        .iter()
+        .map(|p| serde_json::json!({ "text": p.text, "created_at": p.created_at }))
+        .collect();
+    let ids: Vec<&str> = items.iter().map(|p| p.id.as_str()).collect();
+    let mut outcome = serde_json::json!({
+        "count": notes.len(),
+        "feedback": notes,
+        "_commit_ids": ids,
+    });
+    if let Some((delivery_id, text)) = from_agents {
+        outcome["agent_messages"] =
+            serde_json::json!({ "delivery_id": delivery_id, "text": text });
+    }
+    Ok(BrokerResponse { outcome })
 }
 
 /// Serialize a resolved [`SessionInfo`] into a [`BrokerResponse`] for the
@@ -1860,87 +1531,6 @@ fn authoring_response(outcome: AuthoringOutcome) -> std::io::Result<BrokerRespon
     })
 }
 
-/// The `declined` outcome — used when the token is invalid, the connection is
-/// gone, or the answer one-shot was dropped without a response. The LLM reads it
-/// as "the user didn't answer; proceed with your own judgment".
-fn ask_declined_response() -> std::io::Result<BrokerResponse> {
-    ask_response(&QuestionOutcome {
-        answers: Vec::new(),
-        declined: true,
-    })
-}
-
-/// A `Canceled` report for a setup-side rejection the LLM can't react to (bad
-/// token, parent gone). Mirrors the old `cancel(..)` DelegationOutcome.
-fn report_canceled(message: &str) -> DelegationTaskReport {
-    DelegationTaskReport {
-        task_id: None,
-        status: TaskStatus::Canceled,
-        child_conversation_id: None,
-        agent_type: None,
-        text: None,
-        error_code: Some("canceled".into()),
-        message: Some(message.into()),
-        duration_ms: None,
-        blocked_on: None,
-        assistant_id: None,
-        assistant_name: None,
-        bot: None,
-        progress: None,
-    }
-}
-
-/// A `Failed` report carrying a wire-stable `error_code` for a bad argument.
-fn report_failed(error_code: &str, message: &str) -> DelegationTaskReport {
-    DelegationTaskReport {
-        task_id: None,
-        status: TaskStatus::Failed,
-        child_conversation_id: None,
-        agent_type: None,
-        text: None,
-        error_code: Some(error_code.into()),
-        message: Some(message.into()),
-        duration_ms: None,
-        blocked_on: None,
-        assistant_id: None,
-        assistant_name: None,
-        bot: None,
-        progress: None,
-    }
-}
-
-/// An `Unknown` report — used when a status/cancel request fails the token
-/// check (we don't leak whether the task exists).
-fn unknown_report(task_id: &str) -> DelegationTaskReport {
-    DelegationTaskReport {
-        task_id: Some(task_id.to_string()),
-        status: TaskStatus::Unknown,
-        child_conversation_id: None,
-        agent_type: None,
-        text: None,
-        error_code: None,
-        message: Some("unknown task id".into()),
-        duration_ms: None,
-        blocked_on: None,
-        assistant_id: None,
-        assistant_name: None,
-        bot: None,
-        progress: None,
-    }
-}
-
-fn cancel(message: &str) -> DelegationTaskReport {
-    report_canceled(message)
-}
-
-fn invalid_agent_type(raw: &str) -> DelegationTaskReport {
-    if raw.is_empty() {
-        report_failed("invalid_agent_type", "missing agent_type")
-    } else {
-        report_failed("invalid_agent_type", &format!("invalid agent_type: {raw}"))
-    }
-}
-
 /// Whether `path` fits in `sockaddr_un::sun_path`.
 ///
 /// STRICTLY less than the cap: the array has to hold the terminating NUL too,
@@ -2003,7 +1593,7 @@ fn short_socket_dir() -> PathBuf {
 ///   owns it when that launch ends, or by any codeg's startup sweep once the
 ///   pid in the name is dead. The socket FILE never matches that pattern —
 ///   the danger is its PARENT being deleted with it, after which the listener
-///   keeps serving an unlinked vnode and every `delegate_to_agent` fails
+///   keeps serving an unlinked vnode and every tool call fails
 ///   `ENOENT` (2026-10-15, twice in a row on this machine).
 ///
 /// Windows: a named pipe address `\\.\pipe\codeg-delegation-<pid>`. Windows
@@ -2063,28 +1653,18 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::acp::scratch_dir::short_root;
-    use crate::acp::delegation::broker::{
-        ChildResumeContext, ChildStatusLookup, ChildStatusRecord, ConversationDepthLookup,
-        DelegationConfig, ResumeAssistant,
-    };
-    use crate::models::AgentType;
-    use crate::acp::delegation::spawner::{
-        mock::MockSpawner, ConnectionSpawner, ResumedSpawn, SpawnerError,
-    };
+    use crate::acp::collab::testing;
     use crate::acp::browser_tools::{NoBrowserTabs, ERROR_GRANT_REQUIRED};
     use crate::acp::computer_tools::NoComputerDesktop;
-    use crate::acp::delegation::types::{DelegationError, DelegationOutcome, DelegationSuccess};
+    use crate::acp::question::{QuestionOption, QuestionSpec, RegisteredQuestion};
+    use crate::db::entities::collab_message::MessageState;
+    use crate::db::service::{collab_service, pending_question_service};
+    use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+    use crate::db::AppDatabase;
+    use crate::models::AgentType;
     use serde_json::json;
     use std::time::Duration;
     use tokio::io::duplex;
-
-    struct AlwaysRootLookup;
-    #[async_trait]
-    impl ConversationDepthLookup for AlwaysRootLookup {
-        async fn parent_of(&self, _id: i32) -> Result<Option<i32>, DelegationError> {
-            Ok(None)
-        }
-    }
 
     struct StaticParentLookup(Option<i32>);
     #[async_trait]
@@ -2094,20 +1674,26 @@ mod tests {
         }
     }
 
+    /// Which conversation each connection is in.
+    struct Conversations(Vec<(&'static str, i32)>);
+    #[async_trait]
+    impl ParentSessionLookup for Conversations {
+        async fn current_conversation_id(&self, connection_id: &str) -> Option<i32> {
+            let found = self.0.iter().find(|(id, _)| *id == connection_id);
+            found.map(|(_, conversation_id)| *conversation_id)
+        }
+    }
+
     /// In-memory feedback stub. `read_pending_feedback` returns the seeded notes
     /// WITHOUT draining (read-only, matching production), recording the conn id;
     /// `commit_feedback_delivered` records the (conn_id, ids) it was committed
     /// with so tests can assert delivery happens only after a successful write.
-    /// Default is empty (the delegation tests don't exercise feedback).
+    /// Default is empty.
     #[derive(Default)]
     struct StubFeedback {
         items: tokio::sync::Mutex<Vec<PendingFeedback>>,
         read_conn: tokio::sync::Mutex<Option<String>>,
         committed: tokio::sync::Mutex<Vec<(String, Vec<String>)>>,
-        /// How a steer into a child lands: `None` answers `NoActiveTurn`.
-        steer_status: tokio::sync::Mutex<Option<crate::acp::feedback::FeedbackStatus>>,
-        /// Every (child connection, text) a steer was handed.
-        steered: tokio::sync::Mutex<Vec<(String, String)>>,
     }
     #[async_trait]
     impl SessionFeedbackAccess for StubFeedback {
@@ -2124,76 +1710,49 @@ mod tests {
                 .await
                 .push((parent_connection_id.to_string(), ids));
         }
-        async fn steer_delegated_child(
-            &self,
-            child_connection_id: &str,
-            text: String,
-        ) -> Result<crate::acp::feedback::FeedbackItem, crate::acp::error::AcpError> {
-            self.steered
-                .lock()
-                .await
-                .push((child_connection_id.to_string(), text.clone()));
-            let Some(status) = *self.steer_status.lock().await else {
-                return Err(crate::acp::error::AcpError::NoActiveTurn);
-            };
-            let mut item = crate::acp::feedback::FeedbackItem::new_pending(
-                "n-1".into(),
-                text,
-                chrono::Utc::now(),
-            );
-            item.status = status;
-            Ok(item)
-        }
     }
 
-    /// In-memory question stub. `register_question` mints a sequential id,
-    /// stashes the answer sender (so a test can resolve it via `answer`), and
-    /// records the (parent_conn, questions); `cancel_question` removes the
-    /// sender and records the canceled id. Lets the listener's `Ask` arm be
-    /// driven without a real `ConnectionManager`.
+    /// A user who answers every question at once with `answer`, or never.
     #[derive(Default)]
     struct StubQuestion {
-        pending: tokio::sync::Mutex<HashMap<String, oneshot::Sender<QuestionOutcome>>>,
-        registered: tokio::sync::Mutex<
-            Vec<(String, Vec<crate::acp::question::QuestionSpec>)>,
+        answer: Option<AskAnswer>,
+        /// Every (connection, questions, input, limit) it was asked with.
+        #[allow(clippy::type_complexity)]
+        asked: tokio::sync::Mutex<
+            Vec<(String, Vec<QuestionSpec>, Option<String>, Option<Duration>)>,
         >,
-        canceled: tokio::sync::Mutex<Vec<String>>,
+        /// How often the caller went before there was an answer.
+        given_up: std::sync::atomic::AtomicUsize,
     }
     #[async_trait]
     impl SessionQuestionAccess for StubQuestion {
         async fn register_question(
             &self,
+            _: &str,
+            _: Vec<QuestionSpec>,
+        ) -> Option<RegisteredQuestion> {
+            None
+        }
+        async fn ask(
+            &self,
             parent_connection_id: &str,
-            questions: Vec<crate::acp::question::QuestionSpec>,
-        ) -> Option<crate::acp::question::RegisteredQuestion> {
-            let question_id = format!("q-{}", self.registered.lock().await.len() + 1);
-            let (tx, rx) = oneshot::channel();
-            self.pending.lock().await.insert(question_id.clone(), tx);
-            self.registered
-                .lock()
-                .await
-                .push((parent_connection_id.to_string(), questions));
-            Some(crate::acp::question::RegisteredQuestion {
-                question_id,
-                answer_rx: rx,
-            })
-        }
-        async fn cancel_question(&self, _parent_connection_id: &str, question_id: &str) {
-            self.pending.lock().await.remove(question_id);
-            self.canceled.lock().await.push(question_id.to_string());
-        }
-        async fn cancel_questions_by_parent(&self, _parent_connection_id: &str) {
-            // Not exercised by the listener unit tests (the teardown sweep lives
-            // in connection.rs); drop all parked senders to satisfy the trait.
-            self.pending.lock().await.clear();
-        }
-    }
-    impl StubQuestion {
-        async fn answer(&self, question_id: &str, outcome: QuestionOutcome) {
-            if let Some(tx) = self.pending.lock().await.remove(question_id) {
-                let _ = tx.send(outcome);
+            questions: Vec<QuestionSpec>,
+            for_input: Option<String>,
+            within: Option<Duration>,
+            gone: CancellationToken,
+        ) -> AskAnswer {
+            let asked = (parent_connection_id.to_owned(), questions, for_input, within);
+            self.asked.lock().await.push(asked);
+            if let Some(answer) = &self.answer {
+                return answer.clone();
             }
+            gone.cancelled().await;
+            self.given_up
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            AskAnswer::Waiting
         }
+        async fn cancel_question(&self, _: &str, _: &str) {}
+        async fn cancel_questions_by_parent(&self, _: &str) {}
     }
 
     /// In-memory session-info stub. Records every `(session_id, max_messages,
@@ -2265,11 +1824,12 @@ mod tests {
             &self,
             tab_id: &str,
             request: codeg_protocol::browser::eval::EvalRequest,
+            max_wait: Option<Duration>,
         ) -> BrowserEvalOutcome {
             self.calls
                 .lock()
                 .await
-                .push(format!("eval {tab_id} {}", request.code));
+                .push(format!("eval {tab_id} {} {max_wait:?}", request.code));
             BrowserEvalOutcome::grant_required(tab_id)
         }
         async fn console(
@@ -2389,815 +1949,133 @@ mod tests {
         }
     }
 
-    use tokio::sync::oneshot;
-
-    async fn make_broker(mock: Arc<MockSpawner>) -> Arc<DelegationBroker> {
-        let broker = Arc::new(DelegationBroker::new(
-            mock as Arc<dyn ConnectionSpawner>,
-            Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-        ));
-        // Production default is `enabled: false`; listener tests that don't
-        // explicitly set their own config need the switch flipped on so
-        // `handle_request` parks pending entries instead of returning
-        // `Canceled { reason: "delegation disabled" }` straight away.
-        broker
-            .set_config(DelegationConfig {
-                enabled: true,
-                ..DelegationConfig::default()
-            })
-            .await;
-        broker
-    }
-
-    /// Resolves every call_id to one canceled child owned by conversation 1.
-    struct StubResumeLookup;
-
-    #[async_trait]
-    impl ChildStatusLookup for StubResumeLookup {
-        async fn find_by_call_id(&self, _call_id: &str) -> Option<ChildStatusRecord> {
-            None
-        }
-        async fn find_resume_context_by_call_id(
-            &self,
-            _call_id: &str,
-        ) -> Option<ChildResumeContext> {
-            Some(ChildResumeContext {
-                child_conversation_id: 42,
-                status: TaskStatus::Canceled,
-                agent_type: AgentType::Codex,
-                agent_instance: None,
-                parent_id: Some(1),
-                parent_tool_use_id: Some("pt-orig".into()),
-                external_id: Some("ext-1".into()),
-                folder_id: 7,
-                working_dir: Some("/work".into()),
-                title: Some("do x".into()),
-                assistant: ResumeAssistant::None,
-            })
-        }
-    }
-
-    /// [`make_broker`] whose children have a row ([`StubResumeLookup`]).
-    async fn make_broker_with_a_row(mock: Arc<MockSpawner>) -> Arc<DelegationBroker> {
-        let broker = make_broker(mock).await;
-        let lookup = Arc::new(StubResumeLookup) as Arc<dyn ChildStatusLookup>;
-        Arc::new(broker.as_ref().clone().with_status_lookup(lookup))
-    }
-
-    fn make_listener(
-        broker: Arc<DelegationBroker>,
+    /// What a listener is made of: an engine that starts and reaches nobody,
+    /// and stand-ins for the rest. A test puts in what it is about.
+    struct Parts {
+        collab: Collab,
+        assistants: Arc<dyn AssistantLookup>,
         tokens: Arc<TokenRegistry>,
-        parent_conversation: Option<i32>,
-    ) -> Arc<DelegationListener> {
-        DelegationListener::new(
-            broker,
-            tokens,
-            Arc::new(StaticParentLookup(parent_conversation)),
-            Arc::new(StubFeedback::default()),
-            Arc::new(StubQuestion::default()),
-            Arc::new(StubSessionInfo::default()),
-            Arc::new(StubTaskTools),
-            Arc::new(StubAuthoring::default()),
-            Arc::new(NoBrowserTabs),
-            Arc::new(NoComputerDesktop),
-            Arc::new(crate::acp::result_tool::NoResultTool),
-        )
+        parent_lookup: Arc<dyn ParentSessionLookup>,
+        feedback: Arc<dyn SessionFeedbackAccess>,
+        questions: Arc<dyn SessionQuestionAccess>,
+        session_info: Arc<dyn SessionInfoAccess>,
+        authoring: Arc<dyn ChatAuthoringAccess>,
+        browser: Arc<dyn BrowserToolAccess>,
+        computer: Arc<dyn ComputerToolAccess>,
+        results: Arc<dyn ResultToolAccess>,
     }
 
-    /// Build a listener whose feedback access is the given stub, so feedback
-    /// tests can seed notes and assert the drain. Delegation pieces are minimal.
-    fn make_feedback_listener(
+    impl Parts {
+        async fn new(tokens: Arc<TokenRegistry>) -> Self {
+            Self::over(&fresh_in_memory_db().await, tokens)
+        }
+
+        fn over(db: &AppDatabase, tokens: Arc<TokenRegistry>) -> Self {
+            Self {
+                collab: testing::idle(&db.conn),
+                assistants: Arc::new(StubAssistants(Vec::new())),
+                tokens,
+                parent_lookup: Arc::new(StaticParentLookup(Some(1))),
+                feedback: Arc::new(StubFeedback::default()),
+                questions: Arc::new(StubQuestion::default()),
+                session_info: Arc::new(StubSessionInfo::default()),
+                authoring: Arc::new(StubAuthoring::default()),
+                browser: Arc::new(NoBrowserTabs),
+                computer: Arc::new(NoComputerDesktop),
+                results: Arc::new(crate::acp::result_tool::NoResultTool),
+            }
+        }
+
+        fn listener(self) -> Arc<DelegationListener> {
+            DelegationListener::new(
+                self.collab,
+                self.assistants,
+                self.tokens,
+                self.parent_lookup,
+                self.feedback,
+                self.questions,
+                self.session_info,
+                Arc::new(StubTaskTools),
+                self.authoring,
+                self.browser,
+                self.computer,
+                self.results,
+            )
+        }
+    }
+
+    async fn make_feedback_listener(
         tokens: Arc<TokenRegistry>,
         feedback: Arc<StubFeedback>,
     ) -> Arc<DelegationListener> {
-        let broker = Arc::new(DelegationBroker::new(
-            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
-            Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-        ));
-        DelegationListener::new(
-            broker,
-            tokens,
-            Arc::new(StaticParentLookup(Some(1))),
-            feedback,
-            Arc::new(StubQuestion::default()),
-            Arc::new(StubSessionInfo::default()),
-            Arc::new(StubTaskTools),
-            Arc::new(StubAuthoring::default()),
-            Arc::new(NoBrowserTabs),
-            Arc::new(NoComputerDesktop),
-            Arc::new(crate::acp::result_tool::NoResultTool),
-        )
+        let mut parts = Parts::new(tokens).await;
+        parts.feedback = feedback;
+        parts.listener()
     }
 
-    /// Build a listener whose question access is the given stub, so ask tests
-    /// can register/answer questions and assert the round-trip. Delegation and
-    /// feedback pieces are minimal.
-    fn make_question_listener(
+    async fn make_question_listener(
         tokens: Arc<TokenRegistry>,
         questions: Arc<StubQuestion>,
     ) -> Arc<DelegationListener> {
-        let broker = Arc::new(DelegationBroker::new(
-            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
-            Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-        ));
-        DelegationListener::new(
-            broker,
-            tokens,
-            Arc::new(StaticParentLookup(Some(1))),
-            Arc::new(StubFeedback::default()),
-            questions,
-            Arc::new(StubSessionInfo::default()),
-            Arc::new(StubTaskTools),
-            Arc::new(StubAuthoring::default()),
-            Arc::new(NoBrowserTabs),
-            Arc::new(NoComputerDesktop),
-            Arc::new(crate::acp::result_tool::NoResultTool),
-        )
+        let mut parts = Parts::new(tokens).await;
+        parts.questions = questions;
+        parts.listener()
     }
 
-    /// Build a listener whose session-info access is the given stub, so
-    /// `get_session_info` tests can seed known sessions and assert the round-trip.
-    fn make_session_listener(
+    async fn make_session_listener(
         tokens: Arc<TokenRegistry>,
         session_info: Arc<StubSessionInfo>,
     ) -> Arc<DelegationListener> {
-        let broker = Arc::new(DelegationBroker::new(
-            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
-            Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-        ));
-        DelegationListener::new(
-            broker,
-            tokens,
-            Arc::new(StaticParentLookup(Some(1))),
-            Arc::new(StubFeedback::default()),
-            Arc::new(StubQuestion::default()),
-            session_info,
-            Arc::new(StubTaskTools),
-            Arc::new(StubAuthoring::default()),
-            Arc::new(NoBrowserTabs),
-            Arc::new(NoComputerDesktop),
-            Arc::new(crate::acp::result_tool::NoResultTool),
-        )
+        let mut parts = Parts::new(tokens).await;
+        parts.session_info = session_info;
+        parts.listener()
     }
 
-    /// Build a listener whose authoring access is the given stub, so
-    /// `create_automation` / `create_work_task` tests can assert what the
-    /// listener resolved and passed down.
-    fn make_authoring_listener(
+    async fn make_authoring_listener(
         tokens: Arc<TokenRegistry>,
         authoring: Arc<StubAuthoring>,
         parent_conversation: Option<i32>,
     ) -> Arc<DelegationListener> {
-        let broker = Arc::new(DelegationBroker::new(
-            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
-            Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-        ));
-        DelegationListener::new(
-            broker,
-            tokens,
-            Arc::new(StaticParentLookup(parent_conversation)),
-            Arc::new(StubFeedback::default()),
-            Arc::new(StubQuestion::default()),
-            Arc::new(StubSessionInfo::default()),
-            Arc::new(StubTaskTools),
-            authoring,
-            Arc::new(NoBrowserTabs),
-            Arc::new(NoComputerDesktop),
-            Arc::new(crate::acp::result_tool::NoResultTool),
-        )
+        let mut parts = Parts::new(tokens).await;
+        parts.authoring = authoring;
+        parts.parent_lookup = Arc::new(StaticParentLookup(parent_conversation));
+        parts.listener()
     }
 
-    /// Build a listener whose browser access is the given stub, so
-    /// `browser_list_tabs` / `browser_snapshot` tests can assert what the token
-    /// gate let through.
-    fn make_browser_listener(
+    async fn make_browser_listener(
         tokens: Arc<TokenRegistry>,
         browser: Arc<dyn BrowserToolAccess>,
     ) -> Arc<DelegationListener> {
-        let broker = Arc::new(DelegationBroker::new(
-            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
-            Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-        ));
-        DelegationListener::new(
-            broker,
-            tokens,
-            Arc::new(StaticParentLookup(Some(1))),
-            Arc::new(StubFeedback::default()),
-            Arc::new(StubQuestion::default()),
-            Arc::new(StubSessionInfo::default()),
-            Arc::new(StubTaskTools),
-            Arc::new(StubAuthoring::default()),
-            browser,
-            Arc::new(NoComputerDesktop),
-            Arc::new(crate::acp::result_tool::NoResultTool),
-        )
+        let mut parts = Parts::new(tokens).await;
+        parts.browser = browser;
+        parts.listener()
     }
 
-    async fn make_request(input: serde_json::Value) -> BrokerRequest {
-        BrokerRequest {
-            token: "tok".into(),
-            parent_connection_id: "parent-conn".into(),
-            parent_tool_use_id: "pt-1".into(),
-            external_handle: None,
-            input,
-        }
-    }
-
-    #[tokio::test]
-    async fn invalid_token_rejected() {
-        let listener = make_listener(
-            make_broker(Arc::new(MockSpawner::new())).await,
-            Arc::new(TokenRegistry::default()),
-            Some(1),
-        );
-        let report = listener
-            .process(make_request(json!({"agent_type": "codex", "task": "x"})).await)
-            .await;
-        assert_eq!(report.status, TaskStatus::Canceled);
-        assert_eq!(report.error_code.as_deref(), Some("canceled"));
-        assert!(report.message.unwrap().contains("invalid token"));
-    }
-
-    #[tokio::test]
-    async fn token_parent_mismatch_rejected() {
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "other-parent".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        let listener = make_listener(
-            make_broker(Arc::new(MockSpawner::new())).await,
-            tokens,
-            Some(1),
-        );
-        let report = listener
-            .process(make_request(json!({"agent_type": "codex", "task": "x"})).await)
-            .await;
-        assert_eq!(report.status, TaskStatus::Canceled);
-        assert!(report.message.unwrap().contains("does not match"));
-    }
-
-    #[tokio::test]
-    async fn missing_parent_conversation_rejected() {
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        // parent_conversation = None: parent has no live conversation.
-        let listener = make_listener(
-            make_broker(Arc::new(MockSpawner::new())).await,
-            tokens,
-            None,
-        );
-        let report = listener
-            .process(make_request(json!({"agent_type": "codex", "task": "x"})).await)
-            .await;
-        assert_eq!(report.status, TaskStatus::Canceled);
-        assert!(report.message.unwrap().contains("no active conversation"));
-    }
-
-    #[tokio::test]
-    async fn invalid_agent_type_rejected() {
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        let listener = make_listener(
-            make_broker(Arc::new(MockSpawner::new())).await,
-            tokens,
-            Some(1),
-        );
-        let report = listener
-            .process(make_request(json!({"agent_type": "garbage", "task": "x"})).await)
-            .await;
-        assert_eq!(report.status, TaskStatus::Failed);
-        assert_eq!(report.error_code.as_deref(), Some("invalid_agent_type"));
-    }
-
-    /// `agent_type` may name an added instance (`kind@slug`): the child runs
-    /// on it; a malformed one is refused like an unknown agent.
-    #[tokio::test]
-    async fn an_agent_type_naming_an_instance_runs_on_it() {
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        let mock = Arc::new(MockSpawner::new());
-        mock.queue_spawn(Ok("child-conn".into())).await;
-        mock.queue_send(Ok(42)).await;
-        let listener = make_listener(make_broker(mock.clone()).await, tokens, Some(1));
-        let report = listener
-            .process(make_request(json!({"agent_type": "codex@work", "task": "x"})).await)
-            .await;
-        assert_eq!(report.status, TaskStatus::Running);
-        assert_eq!(report.agent_type, Some(AgentType::Codex));
-        let spawn = mock.spawn_args.lock().await[0].clone();
-        assert_eq!(spawn.agent_type, AgentType::Codex);
-        assert_eq!(spawn.agent_instance.to_string(), "codex@work");
-
-        let report = listener
-            .process(make_request(json!({"agent_type": "codex@Work", "task": "x"})).await)
-            .await;
-        assert_eq!(report.error_code.as_deref(), Some("invalid_agent_type"));
-        assert!(report.message.unwrap().contains("codex@Work"));
-    }
-
-    /// Full async round-trip through the listener: `delegate_to_agent` returns a
-    /// Running ack, the lifecycle resolves the child via `complete_call`, and a
-    /// follow-up `get_delegation_status` collects the Completed result.
-    #[tokio::test]
-    async fn happy_path_ack_then_status_collects_result() {
-        let mock = Arc::new(MockSpawner::new());
-        mock.queue_spawn(Ok("child-conn".into())).await;
-        mock.queue_send(Ok(42)).await;
-        let broker = make_broker(mock.clone()).await;
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-
-        // 1. delegate_to_agent → Running ack carrying the child conversation id.
-        let listener = make_listener(broker.clone(), tokens.clone(), Some(1));
-        let (mut client, mut server) = duplex(16 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-        let msg = BrokerMessage::Call(BrokerRequest {
-            token: "tok".into(),
-            parent_connection_id: "parent-conn".into(),
-            parent_tool_use_id: "pt-1".into(),
-            external_handle: None,
-            input: json!({"agent_type": "codex", "task": "do x"}),
-        });
-        write_frame(&mut client, &msg).await.unwrap();
-        let ack: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap();
-        assert_eq!(ack.outcome["status"], "running");
-        assert_eq!(ack.outcome["child_conversation_id"], 42);
-        let task_id = ack.outcome["task_id"].as_str().unwrap().to_string();
-
-        // 2. The lifecycle resolves the child on TurnComplete.
-        broker
-            .complete_call(
-                &task_id,
-                DelegationOutcome::Ok(DelegationSuccess {
-                    text: "result-text".into(),
-                    child_conversation_id: 42,
-                    child_agent_type: AgentType::Codex,
-                    turn_count: 1,
-                    duration_ms: 5,
-                    token_usage: None,
-                }),
-            )
-            .await;
-
-        // 3. get_delegation_status → Completed with the result text.
-        let listener = make_listener(broker.clone(), tokens, Some(1));
-        let (mut client, mut server) = duplex(16 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-        let status = BrokerMessage::Status(BrokerStatusRequest {
-            token: "tok".into(),
-            task_ids: vec![task_id.clone()],
-            wait_ms: Some(1_000),
-        });
-        write_frame(&mut client, &status).await.unwrap();
-        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap();
-        // The Status arm returns a `{ tasks: [..] }` envelope; a single id is
-        // the first (only) entry.
-        assert_eq!(resp.outcome["tasks"][0]["status"], "completed");
-        assert_eq!(resp.outcome["tasks"][0]["text"], "result-text");
-        assert_eq!(resp.outcome["tasks"][0]["child_conversation_id"], 42);
-    }
-
-    /// Start a running task directly and return `(broker, tokens, task_id)`.
-    /// Shared setup for the `wait_ms` mapping tests below.
-    async fn running_task_fixture() -> (Arc<DelegationBroker>, Arc<TokenRegistry>, String) {
-        let mock = Arc::new(MockSpawner::new());
-        mock.queue_spawn(Ok("child-conn".into())).await;
-        mock.queue_send(Ok(7)).await;
-        let broker = make_broker(mock).await;
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        let ack = broker
-            .start_delegation(DelegationRequest {
-                parent_connection_id: "parent-conn".into(),
-                parent_conversation_id: 1,
-                parent_tool_use_id: "pt-1".into(),
-                agent_type: AgentType::Codex,
-                agent_instance: None,
-                task: "do x".into(),
-                working_dir: None,
-                requested_working_dir: None,
-                external_handle: None,
-                assistant: None,
-                asked: None,
-            })
-            .await;
-        let task_id = ack.task_id.clone().expect("running task carries an id");
-        (broker, tokens, task_id)
-    }
-
-    /// Omitted `wait_ms` (the safe default) maps to an immediate snapshot: the
-    /// status of a still-running task returns `running` right away rather than
-    /// blocking.
-    #[tokio::test]
-    async fn status_omitted_wait_returns_immediately() {
-        let (broker, tokens, task_id) = running_task_fixture().await;
-        let listener = make_listener(broker, tokens, Some(1));
-        let (mut client, mut server) = duplex(8 * 1024);
-        let server_task = tokio::spawn(async move { listener.serve_one(&mut server).await });
-
-        let status = BrokerMessage::Status(BrokerStatusRequest {
-            token: "tok".into(),
-            task_ids: vec![task_id],
-            wait_ms: None,
-        });
-        write_frame(&mut client, &status).await.unwrap();
-        // No completion ever happens — an immediate poll must still return.
-        let resp: BrokerResponse = tokio::time::timeout(Duration::from_secs(2), async {
-            read_frame::<_, BrokerResponse>(&mut client).await.unwrap()
-        })
-        .await
-        .expect("omitted wait_ms must return immediately");
-        server_task.await.unwrap().unwrap();
-        assert_eq!(resp.outcome["tasks"][0]["status"], "running");
-    }
-
-    /// An explicit `wait_ms = 0` maps to an unbounded wait: the call blocks
-    /// while the task is running and only resolves once it reaches a terminal
-    /// state, returning the completed report through the wire.
-    #[tokio::test]
-    async fn status_explicit_zero_blocks_until_terminal() {
-        let (broker, tokens, task_id) = running_task_fixture().await;
-        let listener = make_listener(broker.clone(), tokens, Some(1));
-        let (mut client, mut server) = duplex(8 * 1024);
-        let server_task = tokio::spawn(async move { listener.serve_one(&mut server).await });
-
-        let status = BrokerMessage::Status(BrokerStatusRequest {
-            token: "tok".into(),
-            task_ids: vec![task_id.clone()],
-            wait_ms: Some(0),
-        });
-        write_frame(&mut client, &status).await.unwrap();
-
-        // While the task runs, the wait must NOT resolve.
-        let early = tokio::time::timeout(Duration::from_millis(50), async {
-            read_frame::<_, BrokerResponse>(&mut client).await
-        })
-        .await;
-        assert!(
-            early.is_err(),
-            "wait_ms=0 must block while the task is still running"
-        );
-
-        // Resolving the task wakes the parked wait, which returns completed.
-        broker
-            .complete_call(
-                &task_id,
-                DelegationOutcome::Ok(DelegationSuccess {
-                    text: "done".into(),
-                    child_conversation_id: 7,
-                    child_agent_type: AgentType::Codex,
-                    turn_count: 1,
-                    duration_ms: 5,
-                    token_usage: None,
-                }),
-            )
-            .await;
-        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap().unwrap();
-        assert_eq!(resp.outcome["tasks"][0]["status"], "completed");
-        assert_eq!(resp.outcome["tasks"][0]["text"], "done");
-    }
-
-    /// A `wait_ms = 0` status call that the companion cancels (dropping the
-    /// request socket) must not leave `serve_one` parked until the task is
-    /// terminal. The peer-close race abandons the wait while leaving the task
-    /// itself untouched — there's no broker-side side effect from a status
-    /// query.
-    #[tokio::test]
-    async fn infinite_status_wait_abandoned_when_peer_closes() {
-        let (broker, tokens, task_id) = running_task_fixture().await;
-        let listener = make_listener(broker.clone(), tokens, Some(1));
-        let (mut client, mut server) = duplex(8 * 1024);
-        let server_task = tokio::spawn(async move { listener.serve_one(&mut server).await });
-
-        let status = BrokerMessage::Status(BrokerStatusRequest {
-            token: "tok".into(),
-            task_ids: vec![task_id],
-            wait_ms: Some(0),
-        });
-        write_frame(&mut client, &status).await.unwrap();
-
-        // Let the server park inside the unbounded wait.
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert!(
-            !server_task.is_finished(),
-            "server must be parked on the unbounded wait"
-        );
-
-        // Companion cancels: drop the request socket without completing the task.
-        drop(client);
-
-        // serve_one must observe the peer-close and return promptly instead of
-        // hanging until the (never-completing) task is terminal.
-        let result = tokio::time::timeout(Duration::from_secs(5), server_task)
-            .await
-            .expect("serve_one must return after the peer closes");
-        result.unwrap().unwrap();
-
-        // The task itself was not touched by the abandoned status query.
-        assert_eq!(broker.pending_count().await, 1);
-    }
-
-    /// Batch status over the listener: two tasks, one completed and one still
-    /// running, return as a `{ tasks: [..] }` envelope with both reports in
-    /// request order.
-    #[tokio::test]
-    async fn batch_status_over_listener_multi_id() {
-        let mock = Arc::new(MockSpawner::new());
-        mock.queue_spawn(Ok("child-1".into())).await;
-        mock.queue_send(Ok(1)).await;
-        mock.queue_spawn(Ok("child-2".into())).await;
-        mock.queue_send(Ok(2)).await;
-        let broker = make_broker(mock.clone()).await;
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        let start = |tool_use: &'static str| {
-            let broker = broker.clone();
-            async move {
-                broker
-                    .start_delegation(DelegationRequest {
-                        parent_connection_id: "parent-conn".into(),
-                        parent_conversation_id: 1,
-                        parent_tool_use_id: tool_use.into(),
-                        agent_type: AgentType::Codex,
-                        agent_instance: None,
-                        task: "do x".into(),
-                        working_dir: None,
-                        requested_working_dir: None,
-                        external_handle: None,
-                        assistant: None,
-                        asked: None,
-                    })
-                    .await
-                    .task_id
-                    .unwrap()
-            }
-        };
-        let t1 = start("pt-1").await;
-        let t2 = start("pt-2").await;
-        broker
-            .complete_call(
-                &t1,
-                DelegationOutcome::Ok(DelegationSuccess {
-                    text: "first".into(),
-                    child_conversation_id: 1,
-                    child_agent_type: AgentType::Codex,
-                    turn_count: 1,
-                    duration_ms: 3,
-                    token_usage: None,
-                }),
-            )
-            .await;
-
-        let listener = make_listener(broker.clone(), tokens, Some(1));
-        let (mut client, mut server) = duplex(16 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-        let status = BrokerMessage::Status(BrokerStatusRequest {
-            token: "tok".into(),
-            task_ids: vec![t1.clone(), t2.clone()],
-            wait_ms: None,
-        });
-        write_frame(&mut client, &status).await.unwrap();
-        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap();
-        let tasks = resp.outcome["tasks"].as_array().expect("tasks array");
-        assert_eq!(tasks.len(), 2);
-        assert_eq!(tasks[0]["status"], "completed");
-        assert_eq!(tasks[0]["task_id"], t1.as_str());
-        assert_eq!(tasks[1]["status"], "running");
-        assert_eq!(tasks[1]["task_id"], t2.as_str());
-    }
-
-    /// An invalid token over a batch status reports `Unknown` for EACH requested
-    /// id (preserving order) rather than collapsing to a single report — so the
-    /// companion can still render one row per task.
-    #[tokio::test]
-    async fn batch_status_invalid_token_returns_unknown_per_id() {
-        let listener = make_listener(
-            make_broker(Arc::new(MockSpawner::new())).await,
-            Arc::new(TokenRegistry::default()),
-            Some(1),
-        );
-        let (mut client, mut server) = duplex(8 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-        let status = BrokerMessage::Status(BrokerStatusRequest {
-            token: "bad-token".into(),
-            task_ids: vec!["a".into(), "b".into()],
-            wait_ms: None,
-        });
-        write_frame(&mut client, &status).await.unwrap();
-        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap();
-        let tasks = resp.outcome["tasks"].as_array().expect("tasks array");
-        assert_eq!(tasks.len(), 2);
-        assert_eq!(tasks[0]["status"], "unknown");
-        assert_eq!(tasks[0]["task_id"], "a");
-        assert_eq!(tasks[1]["status"], "unknown");
-        assert_eq!(tasks[1]["task_id"], "b");
-    }
-
-    /// `cancel_delegation` over the listener: a running task is canceled by id
-    /// and reports `canceled`.
-    #[tokio::test]
-    async fn cancel_task_by_id_over_listener() {
-        let mock = Arc::new(MockSpawner::new());
-        mock.queue_spawn(Ok("child-conn".into())).await;
-        mock.queue_send(Ok(7)).await;
-        let broker = make_broker(mock.clone()).await;
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        // Start a task directly so we hold its id.
-        let ack = broker
-            .start_delegation(DelegationRequest {
-                parent_connection_id: "parent-conn".into(),
-                parent_conversation_id: 1,
-                parent_tool_use_id: "pt-1".into(),
-                agent_type: AgentType::Codex,
-                agent_instance: None,
-                task: "do x".into(),
-                working_dir: None,
-                requested_working_dir: None,
-                external_handle: None,
-                assistant: None,
-                asked: None,
-            })
-            .await;
-        let task_id = ack.task_id.clone().unwrap();
-
-        let listener = make_listener(broker.clone(), tokens, Some(1));
-        let (mut client, mut server) = duplex(8 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-        let cancel = BrokerMessage::CancelTask(BrokerCancelTaskRequest {
-            token: "tok".into(),
-            task_id: task_id.clone(),
-        });
-        write_frame(&mut client, &cancel).await.unwrap();
-        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap();
-        assert_eq!(resp.outcome["status"], "canceled");
-        assert_eq!(broker.pending_count().await, 0);
-    }
-
-    /// A listener over `broker` whose feedback access is `feedback`, with one
-    /// running delegation of `parent-conn` (child `child-conn`) already
-    /// started. Returns the listener and the task's id.
-    async fn steer_fixture(
-        feedback: Arc<StubFeedback>,
-    ) -> (Arc<DelegationBroker>, Arc<DelegationListener>, String) {
-        let mock = Arc::new(MockSpawner::new());
-        let broker = make_broker(mock.clone()).await;
-        steer_fixture_on(&mock, broker, feedback).await
-    }
-
-    /// [`steer_fixture`] on `broker`, which spawns with `mock`.
-    async fn steer_fixture_on(
-        mock: &MockSpawner,
-        broker: Arc<DelegationBroker>,
-        feedback: Arc<StubFeedback>,
-    ) -> (Arc<DelegationBroker>, Arc<DelegationListener>, String) {
-        mock.queue_spawn(Ok("child-conn".into())).await;
-        mock.queue_send(Ok(7)).await;
-        let tokens = Arc::new(TokenRegistry::default());
-        for (token, parent) in [("tok", "parent-conn"), ("other-tok", "other-conn")] {
-            tokens
-                .register(
-                    token.into(),
-                    TokenEntry {
-                        agent_hosts_tools: false,
-                        parent_connection_id: parent.into(),
-                        working_dir: PathBuf::from("/tmp"),
-                    },
-                )
-                .await;
-        }
-        let ack = broker
-            .start_delegation(DelegationRequest {
-                parent_connection_id: "parent-conn".into(),
-                parent_conversation_id: 1,
-                parent_tool_use_id: "pt-1".into(),
-                agent_type: AgentType::Codex,
-                agent_instance: None,
-                task: "do x".into(),
-                working_dir: None,
-                requested_working_dir: None,
-                external_handle: None,
-                assistant: None,
-                asked: None,
-            })
-            .await;
-        let task_id = ack.task_id.clone().unwrap();
-        let listener = DelegationListener::new(
-            broker.clone(),
-            tokens,
-            Arc::new(StaticParentLookup(Some(1))),
-            feedback,
-            Arc::new(StubQuestion::default()),
-            Arc::new(StubSessionInfo::default()),
-            Arc::new(StubTaskTools),
-            Arc::new(StubAuthoring::default()),
-            Arc::new(NoBrowserTabs),
-            Arc::new(NoComputerDesktop),
-            Arc::new(crate::acp::result_tool::NoResultTool),
-        );
-        (broker, listener, task_id)
-    }
-
-    async fn steer_over_listener(
-        listener: Arc<DelegationListener>,
+    /// `token` as a companion of the connection `connection_id` holds it.
+    async fn give(
+        tokens: &TokenRegistry,
         token: &str,
-        task_id: &str,
-        message: &str,
-    ) -> serde_json::Value {
-        let (mut client, mut server) = duplex(64 * 1024);
+        connection_id: &str,
+        max_wait: Option<Duration>,
+    ) {
+        let entry = TokenEntry {
+            parent_connection_id: connection_id.into(),
+            working_dir: PathBuf::from("/tmp"),
+            agent_hosts_tools: false,
+            given: GivenTools {
+                agents: true,
+                delegation: true,
+                ask: true,
+            },
+            max_wait,
+        };
+        tokens.register(token.into(), entry).await;
+    }
+
+    async fn serve(listener: Arc<DelegationListener>, msg: BrokerMessage) -> Value {
+        let (mut client, mut server) = duplex(16 * 1024);
         let server_task = tokio::spawn(async move {
             listener.serve_one(&mut server).await.unwrap();
-        });
-        let msg = BrokerMessage::SteerTask(BrokerSteerTaskRequest {
-            token: token.into(),
-            task_id: task_id.into(),
-            message: message.into(),
         });
         write_frame(&mut client, &msg).await.unwrap();
         let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
@@ -3205,286 +2083,205 @@ mod tests {
         resp.outcome
     }
 
-    #[tokio::test]
-    async fn steer_task_reaches_the_running_child_with_the_head() {
-        let feedback = Arc::new(StubFeedback::default());
-        *feedback.steer_status.lock().await = Some(FeedbackStatus::Delivered);
-        let (_broker, listener, task_id) = steer_fixture(feedback.clone()).await;
+    // --- the tools agents have for one another -----------------------------
 
-        let out = steer_over_listener(listener, "tok", &task_id, "  use the v2 API  ").await;
-        assert_eq!(out["status"], "running");
-        assert!(out["error_code"].is_null());
-        assert!(out["message"].as_str().unwrap().starts_with("Delivered"));
-        let steered = feedback.steered.lock().await.clone();
-        assert_eq!(
-            steered,
-            vec![(
-                "child-conn".to_string(),
-                format!("{PARENT_STEER_HEAD} use the v2 API")
-            )]
-        );
+    fn agent_tool(token: &str, tool: &str, arguments: Value) -> BrokerMessage {
+        BrokerMessage::AgentTool(BrokerAgentToolRequest {
+            token: token.into(),
+            tool: tool.into(),
+            arguments,
+        })
     }
 
-    #[tokio::test]
-    async fn steer_task_on_the_pull_channel_says_it_is_queued() {
-        let feedback = Arc::new(StubFeedback::default());
-        *feedback.steer_status.lock().await = Some(FeedbackStatus::Pending);
-        let (_broker, listener, task_id) = steer_fixture(feedback).await;
-
-        let out = steer_over_listener(listener, "tok", &task_id, "also cover the edge case").await;
-        assert_eq!(out["status"], "running");
-        let message = out["message"].as_str().unwrap();
-        assert!(message.starts_with("Queued"), "{message}");
-        assert!(message.contains("check_user_feedback"));
+    /// The JSON of an answer that is no error.
+    fn said(answer: Value) -> Value {
+        assert_eq!(answer["is_error"], false, "{answer}");
+        serde_json::from_str(answer["text"].as_str().unwrap()).unwrap()
     }
 
-    #[tokio::test]
-    async fn steer_task_without_a_turn_to_take_it_is_refused() {
-        // The stub answers `NoActiveTurn` when no status is seeded.
-        let feedback = Arc::new(StubFeedback::default());
-        let (_broker, listener, task_id) = steer_fixture(feedback).await;
-
-        let out = steer_over_listener(listener, "tok", &task_id, "stop and wait").await;
-        assert_eq!(out["status"], "running");
-        assert_eq!(out["error_code"], crate::acp::delegation::broker::NOT_STEERED_CODE);
-        assert!(out["message"].as_str().unwrap().starts_with("Not delivered:"));
-    }
-
-    /// A child whose turn is over, but not its work, starts another with it.
-    #[tokio::test]
-    async fn steer_task_starts_the_next_turn_of_a_child_that_has_replied() {
-        let mock = Arc::new(MockSpawner::new());
-        let broker = make_broker_with_a_row(mock.clone()).await;
-        let feedback = Arc::new(StubFeedback::default());
-        let (broker, listener, task_id) = steer_fixture_on(&mock, broker, feedback).await;
-        broker
-            .hold_call(&task_id, "child-conn", "The server is up.", chrono::Utc::now())
-            .await
-            .expect("the task runs");
-
-        // The connection may refuse it.
-        mock.queue_resume_send(Err(SpawnerError::Send("busy".into()))).await;
-        let out = steer_over_listener(listener.clone(), "tok", &task_id, "stop it").await;
-        assert_eq!(out["error_code"], crate::acp::delegation::broker::NOT_STEERED_CODE);
-        let message = out["message"].as_str().unwrap();
-        assert!(message.starts_with("Not delivered:") && message.contains("busy"), "{message}");
-
-        mock.queue_resume_send(Ok(())).await;
-        let out = steer_over_listener(listener, "tok", &task_id, "stop it").await;
-        assert_eq!(out["status"], "running");
-        assert!(out["error_code"].is_null());
-        let message = out["message"].as_str().unwrap();
-        assert!(message.starts_with("Sent as the sub-agent's next turn"), "{message}");
-        let sends = mock.resume_send_args.lock().await;
-        assert_eq!(sends[1].conn_id, "child-conn");
-        assert_eq!(sends[1].prompt, format!("{PARENT_STEER_HEAD} stop it"));
-    }
-
-    /// A reply in an answer nobody was there to take is told once more.
-    #[tokio::test]
-    async fn a_reply_that_was_not_delivered_is_told_again() {
-        let feedback = Arc::new(StubFeedback::default());
-        let (broker, listener, task_id) = steer_fixture(feedback).await;
-        broker
-            .hold_call(&task_id, "child-conn", "The server is up.", chrono::Utc::now())
-            .await
-            .expect("the task runs");
-        let (mut client, mut server) = duplex(8 * 1024);
-        let status = BrokerMessage::Status(BrokerStatusRequest {
-            token: "tok".into(),
-            task_ids: vec![task_id.clone()],
-            wait_ms: None,
-        });
-        write_frame(&mut client, &status).await.unwrap();
-        drop(client);
-        assert!(listener.serve_one(&mut server).await.is_err());
-
-        for told in [true, false] {
-            let report = broker
-                .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
-                .await;
-            let message = report.message.unwrap();
-            assert_eq!(message.contains("The server is up."), told, "{message}");
-        }
-    }
-
-    #[tokio::test]
-    async fn steer_task_refuses_a_canceled_task_without_touching_the_child() {
-        let feedback = Arc::new(StubFeedback::default());
-        let (broker, listener, task_id) = steer_fixture(feedback.clone()).await;
-        broker
-            .cancel_task_by_id("parent-conn", Some(1), &task_id)
-            .await;
-
-        let out = steer_over_listener(listener, "tok", &task_id, "carry on").await;
-        assert_eq!(out["status"], "canceled");
-        assert_eq!(out["error_code"], crate::acp::delegation::broker::NOT_STEERED_CODE);
-        assert!(out["message"].as_str().unwrap().contains("canceled"));
-        assert!(feedback.steered.lock().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn steer_task_of_another_parent_reads_unknown() {
-        let feedback = Arc::new(StubFeedback::default());
-        let (_broker, listener, task_id) = steer_fixture(feedback.clone()).await;
-
-        let out = steer_over_listener(listener, "other-tok", &task_id, "hello").await;
-        assert_eq!(out["status"], "unknown");
-        assert!(feedback.steered.lock().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn steer_task_refuses_an_oversized_message_before_the_child() {
-        let feedback = Arc::new(StubFeedback::default());
-        let (_broker, listener, task_id) = steer_fixture(feedback.clone()).await;
-
-        let huge = "x".repeat(crate::acp::feedback::MAX_FEEDBACK_CHARS);
-        let out = steer_over_listener(listener, "tok", &task_id, &huge).await;
-        assert_eq!(out["error_code"], crate::acp::delegation::broker::NOT_STEERED_CODE);
-        assert!(feedback.steered.lock().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn cancel_message_routed_to_broker() {
-        let mock = Arc::new(MockSpawner::new());
-        mock.queue_spawn(Ok("c-cancel".into())).await;
-        mock.queue_send(Ok(99)).await;
-        let broker = make_broker(mock.clone()).await;
+    /// A conversation on `parent-conn`, token `tok`, and an agent `ui` it
+    /// started on `ui-conn`, token `ui`.
+    async fn a_parent_and_its_agent(db: &AppDatabase) -> (Parts, i32, i32) {
+        let folder = seed_folder(db, "/work/listener").await;
+        let parent = seed_conversation(db, folder, AgentType::ClaudeCode).await;
+        let ui = testing::start_under(&db.conn, parent, "ui").await;
         let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        let listener = make_listener(broker.clone(), tokens, Some(1));
+        give(&tokens, "tok", "parent-conn", None).await;
+        give(&tokens, "ui", "ui-conn", None).await;
+        let mut parts = Parts::over(db, tokens);
+        let at = vec![("parent-conn", parent), ("ui-conn", ui)];
+        parts.parent_lookup = Arc::new(Conversations(at));
+        (parts, parent, ui)
+    }
 
-        // Park a delegation call with a known external_handle.
-        let driver = {
-            let broker = broker.clone();
-            tokio::spawn(async move {
-                let req = DelegationRequest {
-                    parent_connection_id: "parent-conn".into(),
-                    parent_conversation_id: 1,
-                    parent_tool_use_id: "pt-cancel".into(),
-                    agent_type: AgentType::Codex,
-                    agent_instance: None,
-                    task: "do x".into(),
-                    working_dir: None,
-                    requested_working_dir: None,
-                    external_handle: Some("h-1".into()),
-                    assistant: None,
-                    asked: None,
-                };
-                broker.handle_request(req).await
+    fn turned_on(collab: &Collab) {
+        let mut config = collab.config();
+        config.enabled = true;
+        collab.set_config(config);
+    }
+
+    /// Each of the four reaches the engine as the conversation of the caller's
+    /// token, and what it says, right or wrong, comes back word for word.
+    #[tokio::test]
+    async fn the_agent_tools_are_called_as_the_conversation_of_the_token() {
+        let db = fresh_in_memory_db().await;
+        let (parts, _, _) = a_parent_and_its_agent(&db).await;
+        turned_on(&parts.collab);
+        let listener = parts.listener();
+
+        let seen = said(serve(listener.clone(), agent_tool("tok", "list_agents", json!({}))).await);
+        assert!(seen.get("you").is_none());
+        assert_eq!(seen["agents"][0]["name"], "ui");
+        assert_eq!(seen["agents"][0]["relation"], "child");
+        let seen = said(serve(listener.clone(), agent_tool("ui", "list_agents", Value::Null)).await);
+        assert_eq!(seen["you"]["name"], "ui");
+        assert_eq!(seen["agents"][0]["name"], "parent");
+
+        // What is refused is an error, in words.
+        let brief = json!({ "name": "docs", "agent_type": "codex", "task": "write" });
+        for (tool, arguments, why) in [
+            ("start_agent", brief, "Codeg can't start agents here."),
+            ("start_agent", json!({ "name": "docs" }), "`task` is missing."),
+            (
+                "tell_agent",
+                json!({ "name": "nobody", "message": "x" }),
+                "There is no agent `nobody` you can reach. There are: `ui`.",
+            ),
+            ("delegate_to_agent", json!({}), "There is no tool `delegate_to_agent`."),
+        ] {
+            let refused = serve(listener.clone(), agent_tool("tok", tool, arguments)).await;
+            assert_eq!(refused, json!({ "text": why, "is_error": true }));
+        }
+
+        let stop = agent_tool("tok", "stop_agent", json!({ "name": "ui" }));
+        assert_eq!(said(serve(listener, stop).await)["status"], "stopped");
+    }
+
+    /// Nobody calls without a token, before the conversation is there, or from
+    /// an agent whose own sandbox the tools would lead out of.
+    #[tokio::test]
+    async fn the_agent_tools_are_refused_to_who_was_not_given_them() {
+        let db = fresh_in_memory_db().await;
+        let (parts, _, ui) = a_parent_and_its_agent(&db).await;
+        turned_on(&parts.collab);
+        give(&parts.tokens, "new", "new-conn", None).await;
+        let sandboxed = TokenEntry {
+            parent_connection_id: "parent-conn".into(),
+            working_dir: PathBuf::from("/tmp"),
+            agent_hosts_tools: true,
+            given: GivenTools::default(),
+            max_wait: None,
+        };
+        parts.tokens.register("sandboxed".into(), sandboxed).await;
+        let listener = parts.listener();
+        for (token, why) in [
+            ("nope", "This session has ended."),
+            ("new", "This session has no conversation yet."),
+            ("sandboxed", "This agent has no such tool."),
+        ] {
+            let stop = agent_tool(token, "stop_agent", json!({ "name": "ui" }));
+            let refused = serve(listener.clone(), stop).await;
+            assert_eq!(refused, json!({ "text": why, "is_error": true }), "{token}");
+        }
+        assert!(testing::works(&db.conn, ui).await, "nothing was stopped");
+    }
+
+    /// A launch has the tools it was given, whatever its companion asks for: one
+    /// at the last level of its tree writes to others and lists them, no more.
+    #[tokio::test]
+    async fn a_launch_is_held_to_the_tools_it_was_given() {
+        let db = fresh_in_memory_db().await;
+        let (mut parts, _, ui) = a_parent_and_its_agent(&db).await;
+        turned_on(&parts.collab);
+        let questions = Arc::new(StubQuestion::default());
+        parts.questions = questions.clone();
+        let last = TokenEntry {
+            parent_connection_id: "parent-conn".into(),
+            working_dir: PathBuf::from("/tmp"),
+            agent_hosts_tools: false,
+            given: GivenTools {
+                agents: true,
+                ..Default::default()
+            },
+            max_wait: None,
+        };
+        parts.tokens.register("last".into(), last).await;
+        let listener = parts.listener();
+
+        let seen = serve(listener.clone(), agent_tool("last", "list_agents", json!({}))).await;
+        assert_eq!(said(seen)["agents"][0]["name"], "ui");
+        let nobody = json!({ "name": "nobody", "message": "x" });
+        let told = serve(listener.clone(), agent_tool("last", "tell_agent", nobody)).await;
+        assert!(told["text"].as_str().unwrap().contains("`nobody`"), "{told}");
+        let brief = json!({ "name": "docs", "agent_type": "codex", "task": "write" });
+        for (tool, arguments) in [("start_agent", brief), ("stop_agent", json!({ "name": "ui" }))] {
+            let refused = serve(listener.clone(), agent_tool("last", tool, arguments)).await;
+            let why = "This agent has no such tool.";
+            assert_eq!(refused, json!({ "text": why, "is_error": true }), "{tool}");
+        }
+        assert!(testing::works(&db.conn, ui).await, "nothing was stopped");
+
+        let answer = serve(listener, ask_msg("last")).await;
+        assert_eq!(serde_json::from_value::<AskAnswer>(answer).unwrap(), declined());
+        assert!(questions.asked.lock().await.is_empty(), "the user isn't asked");
+    }
+
+    /// A message to an agent that picks its messages up itself is laid out for
+    /// it, apart from the user's notes, and counts as received when the
+    /// companion says so: until then it is handed out again.
+    #[tokio::test]
+    async fn a_message_is_picked_up_with_check_user_feedback() {
+        let db = fresh_in_memory_db().await;
+        let (mut parts, ..) = a_parent_and_its_agent(&db).await;
+        parts.collab = testing::picks_up(&db.conn, "parent-conn");
+        turned_on(&parts.collab);
+        let feedback = Arc::new(StubFeedback::default());
+        *feedback.items.lock().await = vec![pending("f1", "use v2")];
+        parts.feedback = feedback.clone();
+        let listener = parts.listener();
+
+        let tell = json!({ "name": "parent", "message": "The API is up." });
+        let telling = tokio::spawn(serve(listener.clone(), agent_tool("ui", "tell_agent", tell)));
+        let check = || {
+            BrokerMessage::Feedback(BrokerFeedbackRequest {
+                token: "tok".into(),
             })
         };
-        while broker.pending_count().await == 0 {
+        let checked = loop {
+            let checked = serve(listener.clone(), check()).await;
+            if checked.get("agent_messages").is_some() {
+                break checked;
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        };
+        assert_eq!(checked["count"], 1, "the user's notes alone are counted");
+        assert_eq!(checked["feedback"][0]["text"], "use v2");
+        let text = checked["agent_messages"]["text"].as_str().unwrap();
+        assert!(text.starts_with("<agent-message from=\"ui\""), "{text}");
+        assert!(text.contains("The API is up."), "{text}");
+        let again = serve(listener.clone(), check()).await;
+        assert!(again.get("agent_messages").is_none(), "one call has it in hand");
+        // It is nobody else's.
+        let other = BrokerFeedbackRequest { token: "ui".into() };
+        let other = serve(listener.clone(), BrokerMessage::Feedback(other)).await;
+        assert!(other.get("agent_messages").is_none());
 
-        // Drive a cancel through the listener — listener should ack with
-        // an empty BrokerResponse and the broker should drain the pending.
-        let (mut client, mut server) = duplex(8 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-
-        let cancel_msg = BrokerMessage::Cancel(BrokerCancelRequest {
-            token: "tok".into(),
-            external_handle: "h-1".into(),
-            reason: Some("from test".into()),
-        });
-        write_frame(&mut client, &cancel_msg).await.unwrap();
-        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
-        assert!(resp.outcome.is_null(), "cancel ack must be null");
-        server_task.await.unwrap();
-
-        let outcome = driver.await.unwrap();
-        match outcome {
-            DelegationOutcome::Err { code, .. } => assert_eq!(code, "canceled"),
-            other => panic!("expected canceled, got {other:?}"),
-        }
-    }
-
-    /// Full `resume_delegation` round-trip over the wire: the listener
-    /// validates the token, resolves the caller's conversation, and hands the
-    /// broker a `ResumeDelegationRequest` — which resumes the interrupted child
-    /// and acks Running under the unchanged task id.
-    #[tokio::test]
-    async fn resume_task_round_trip_resumes_interrupted_child() {
-        let mock = Arc::new(MockSpawner::new());
-        mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-conn-2"))).await;
-        mock.queue_resume_send(Ok(())).await;
-        let broker = make_broker_with_a_row(mock.clone()).await;
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        let listener = make_listener(broker.clone(), tokens, Some(1));
-
-        let (mut client, mut server) = duplex(16 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-        let msg = BrokerMessage::ResumeTask(BrokerResumeTaskRequest {
-            token: "tok".into(),
-            task_id: "task-1".into(),
-            reason: Some("session crashed".into()),
-            external_handle: Some("h-resume".into()),
-        });
-        write_frame(&mut client, &msg).await.unwrap();
-        let ack: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap();
-
-        assert_eq!(ack.outcome["status"], "running");
-        assert_eq!(ack.outcome["task_id"], "task-1");
-        assert_eq!(ack.outcome["child_conversation_id"], 42);
-        // The child was re-spawned by loading its recorded session, and the
-        // caller's reason reached the continuation prompt.
-        let spawns = mock.resume_spawn_args.lock().await;
-        assert_eq!(spawns.len(), 1);
-        assert_eq!(spawns[0].external_session_id, "ext-1");
-        drop(spawns);
-        let sends = mock.resume_send_args.lock().await;
-        assert_eq!(sends[0].child_conversation_id, 42);
-        assert!(sends[0].prompt.contains("session crashed"));
-    }
-
-    /// An invalid token on the resume arm stays opaque — `unknown`, exactly
-    /// like the status/cancel arms (no leak of whether the task exists).
-    #[tokio::test]
-    async fn resume_task_invalid_token_reports_unknown() {
-        let listener = make_listener(
-            make_broker(Arc::new(MockSpawner::new())).await,
-            Arc::new(TokenRegistry::default()),
-            Some(1),
-        );
-        let (mut client, mut server) = duplex(8 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-        let msg = BrokerMessage::ResumeTask(BrokerResumeTaskRequest {
-            token: "bad".into(),
-            task_id: "task-1".into(),
-            reason: None,
-            external_handle: None,
-        });
-        write_frame(&mut client, &msg).await.unwrap();
-        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap();
-        assert_eq!(resp.outcome["status"], "unknown");
+        let delivery_id = checked["agent_messages"]["delivery_id"].as_str().unwrap();
+        let commit = |token: &str| {
+            BrokerMessage::CommitFeedback(BrokerCommitFeedbackRequest {
+                token: token.into(),
+                ids: vec!["f1".into()],
+                delivery_id: Some(delivery_id.into()),
+            })
+        };
+        assert!(serve(listener.clone(), commit("nope")).await.is_null());
+        let still = serve(listener.clone(), check()).await;
+        assert!(still.get("agent_messages").is_some(), "a stranger confirms nothing");
+        assert!(serve(listener.clone(), commit("tok")).await.is_null());
+        assert_eq!(said(telling.await.unwrap())["status"], "delivered");
+        assert_eq!(feedback.committed.lock().await.len(), 1);
+        let after = serve(listener, check()).await;
+        assert!(after.get("agent_messages").is_none());
     }
 
     #[tokio::test]
@@ -3495,6 +2292,8 @@ mod tests {
                 "t1".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "p1".into(),
                     working_dir: PathBuf::from("/tmp"),
                 },
@@ -3505,6 +2304,8 @@ mod tests {
                 "t2".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "p1".into(),
                     working_dir: PathBuf::from("/tmp"),
                 },
@@ -3515,6 +2316,8 @@ mod tests {
                 "t3".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "p2".into(),
                     working_dir: PathBuf::from("/tmp"),
                 },
@@ -3528,44 +2331,6 @@ mod tests {
         registry.revoke_by_parent("p1").await;
         assert!(registry.lookup("t2").await.is_none());
         assert!(registry.lookup("t3").await.is_some());
-    }
-
-    // Sanity: spawn failure surfaces as spawn_failed when the listener path
-    // is exercised. Exercises the full process() → broker.handle_request chain.
-    #[tokio::test]
-    async fn spawn_failure_surfaces_through_listener() {
-        let mock = Arc::new(MockSpawner::new());
-        mock.queue_spawn(Err(SpawnerError::Spawn("agent missing".into())))
-            .await;
-        // `make_broker` already enables delegation; this call narrows the
-        // depth limit (8 instead of the helper's default) without changing
-        // the enable bit.
-        let broker = make_broker(mock).await;
-        broker
-            .set_config(DelegationConfig {
-                enabled: true,
-                depth_limit: 8,
-                ..DelegationConfig::default()
-            })
-            .await;
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        let listener = make_listener(broker, tokens, Some(1));
-
-        let report = listener
-            .process(make_request(json!({"agent_type": "codex", "task": "x"})).await)
-            .await;
-        assert_eq!(report.status, TaskStatus::Failed);
-        assert_eq!(report.error_code.as_deref(), Some("spawn_failed"));
     }
 
     // --- check_user_feedback over the listener -----------------------------
@@ -3605,7 +2370,7 @@ mod tests {
             let total = set.len();
             let batch = bounded_feedback_batch(set, MAX_FEEDBACK_RESPONSE_BYTES);
             assert!(batch.len() < total, "{label}: batch must be chunked");
-            let encoded = serde_json::to_vec(&feedback_response(&batch).unwrap()).unwrap();
+            let encoded = serde_json::to_vec(&feedback_response(&batch, None).unwrap()).unwrap();
             assert!(
                 encoded.len() < MAX_FRAME_BYTES,
                 "{label}: bounded response must fit a transport frame: {} >= {}",
@@ -3632,12 +2397,14 @@ mod tests {
                 "tok".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "parent-conn".into(),
                     working_dir: PathBuf::from("/tmp"),
                 },
             )
             .await;
-        let listener = make_feedback_listener(tokens, feedback.clone());
+        let listener = make_feedback_listener(tokens, feedback.clone()).await;
 
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move {
@@ -3681,12 +2448,14 @@ mod tests {
                 "tok".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "parent-conn".into(),
                     working_dir: PathBuf::from("/tmp"),
                 },
             )
             .await;
-        let listener = make_session_listener(tokens, session_info.clone());
+        let listener = make_session_listener(tokens, session_info.clone()).await;
 
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move {
@@ -3727,12 +2496,14 @@ mod tests {
                 "tok".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "parent-conn".into(),
                     working_dir: PathBuf::from("/tmp"),
                 },
             )
             .await;
-        let listener = make_session_listener(tokens, session_info.clone());
+        let listener = make_session_listener(tokens, session_info.clone()).await;
 
         for id in [7, 42, 1000] {
             let (mut client, mut server) = duplex(8 * 1024);
@@ -3764,7 +2535,7 @@ mod tests {
         });
         // No token registered.
         let tokens = Arc::new(TokenRegistry::default());
-        let listener = make_session_listener(tokens, session_info.clone());
+        let listener = make_session_listener(tokens, session_info.clone()).await;
 
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move {
@@ -3798,12 +2569,14 @@ mod tests {
                 "tok".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "parent-conn".into(),
                     working_dir: PathBuf::from("/repo/app"),
                 },
             )
             .await;
-        let listener = make_authoring_listener(tokens, authoring.clone(), Some(42));
+        let listener = make_authoring_listener(tokens, authoring.clone(), Some(42)).await;
 
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move {
@@ -3846,12 +2619,14 @@ mod tests {
                 "tok".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "parent-conn".into(),
                     working_dir: PathBuf::from("/repo/app"),
                 },
             )
             .await;
-        let listener = make_authoring_listener(tokens, authoring.clone(), None);
+        let listener = make_authoring_listener(tokens, authoring.clone(), None).await;
 
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move {
@@ -3897,10 +2672,12 @@ mod tests {
                     parent_connection_id: "parent-conn".into(),
                     working_dir: PathBuf::from("/repo/app"),
                     agent_hosts_tools: true,
+                    given: GivenTools::default(),
+                    max_wait: None,
                 },
             )
             .await;
-        let listener = make_authoring_listener(tokens, authoring.clone(), None);
+        let listener = make_authoring_listener(tokens, authoring.clone(), None).await;
 
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move {
@@ -3932,7 +2709,7 @@ mod tests {
         let authoring = Arc::new(StubAuthoring::default());
         // No token registered.
         let tokens = Arc::new(TokenRegistry::default());
-        let listener = make_authoring_listener(tokens, authoring.clone(), Some(1));
+        let listener = make_authoring_listener(tokens, authoring.clone(), Some(1)).await;
 
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move {
@@ -3971,12 +2748,14 @@ mod tests {
                 "tok".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "parent-conn".into(),
                     working_dir: PathBuf::from("/tmp"),
                 },
             )
             .await;
-        let listener = make_feedback_listener(tokens, feedback.clone());
+        let listener = make_feedback_listener(tokens, feedback.clone()).await;
 
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move {
@@ -3985,6 +2764,7 @@ mod tests {
         let msg = BrokerMessage::CommitFeedback(BrokerCommitFeedbackRequest {
             token: "tok".into(),
             ids: vec!["f1".into(), "f2".into()],
+            delivery_id: None,
         });
         write_frame(&mut client, &msg).await.unwrap();
         let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
@@ -4001,7 +2781,7 @@ mod tests {
     #[tokio::test]
     async fn commit_feedback_invalid_token_is_noop() {
         let feedback = Arc::new(StubFeedback::default());
-        let listener = make_feedback_listener(Arc::new(TokenRegistry::default()), feedback.clone());
+        let listener = make_feedback_listener(Arc::default(), feedback.clone()).await;
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move {
             listener.serve_one(&mut server).await.unwrap();
@@ -4011,6 +2791,7 @@ mod tests {
             &BrokerMessage::CommitFeedback(BrokerCommitFeedbackRequest {
                 token: "bad".into(),
                 ids: vec!["f1".into()],
+                delivery_id: None,
             }),
         )
         .await
@@ -4027,7 +2808,7 @@ mod tests {
         let feedback = Arc::new(StubFeedback::default());
         *feedback.items.lock().await = vec![pending("f1", "should never be returned")];
         let tokens = Arc::new(TokenRegistry::default());
-        let listener = make_feedback_listener(tokens, feedback.clone());
+        let listener = make_feedback_listener(tokens, feedback.clone()).await;
 
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move {
@@ -4050,143 +2831,163 @@ mod tests {
     // --- ask_user_question over the listener -------------------------------
 
     fn ask_msg(token: &str) -> BrokerMessage {
+        let option = |label: &str| QuestionOption {
+            label: label.into(),
+            description: String::new(),
+        };
         BrokerMessage::Ask(BrokerAskRequest {
             token: token.into(),
-            questions: vec![crate::acp::question::QuestionSpec {
+            questions: vec![QuestionSpec {
                 id: "qq-1".into(),
                 question: "Which approach?".into(),
                 header: "Approach".into(),
                 multi_select: false,
-                options: vec![
-                    crate::acp::question::QuestionOption {
-                        label: "Incremental".into(),
-                        description: String::new(),
-                    },
-                    crate::acp::question::QuestionOption {
-                        label: "Rewrite".into(),
-                        description: String::new(),
-                    },
-                ],
+                options: vec![option("Incremental"), option("Rewrite")],
                 is_secret: false,
                 allow_other: true,
             }],
-            for_input: None,
+            for_input: Some("m12".into()),
         })
     }
 
-    use crate::acp::question::QuestionAnsweredItem;
-
-    /// An `Ask` registers the question, parks, and — once the user answers —
-    /// writes the `{ answers, declined }` envelope back over the same socket.
-    #[tokio::test]
-    async fn ask_registers_then_answer_resolves_response() {
-        let questions = Arc::new(StubQuestion::default());
+    async fn ask_tokens(max_wait: Option<Duration>) -> Arc<TokenRegistry> {
         let tokens = Arc::new(TokenRegistry::default());
+        give(&tokens, "tok", "parent-conn", max_wait).await;
         tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        let listener = make_question_listener(tokens, questions.clone());
+    }
 
-        let (mut client, mut server) = duplex(8 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-        write_frame(&mut client, &ask_msg("tok")).await.unwrap();
-
-        // The server must be parked until an answer arrives — no response yet.
-        let early = tokio::time::timeout(Duration::from_millis(40), async {
-            read_frame::<_, BrokerResponse>(&mut client).await
-        })
-        .await;
-        assert!(early.is_err(), "ask must block until the user answers");
-
-        // Wait for the stub to record the registration, then answer it.
-        while questions.registered.lock().await.is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+    /// A question goes to the caller's connection with all it came with and as
+    /// long as the caller may wait, and its answer comes back as it is.
+    #[tokio::test]
+    async fn ask_waits_as_long_as_the_caller_may_and_passes_the_answer_back() {
+        let limit = Some(Duration::from_secs(55));
+        for answer in [
+            AskAnswer::Answered {
+                outcome: json!({ "answers": [{ "selected": ["Rewrite"] }], "declined": false }),
+                delivery_id: Some("cd-1".into()),
+            },
+            AskAnswer::Waiting,
+        ] {
+            let questions = Arc::new(StubQuestion {
+                answer: Some(answer.clone()),
+                ..Default::default()
+            });
+            let listener = make_question_listener(ask_tokens(limit).await, questions.clone()).await;
+            let outcome = serve(listener, ask_msg("tok")).await;
+            assert_eq!(serde_json::from_value::<AskAnswer>(outcome).unwrap(), answer);
+            let asked = questions.asked.lock().await;
+            let [(connection, specs, for_input, within)] = asked.as_slice() else {
+                panic!("asked once: {asked:?}");
+            };
+            assert_eq!(connection, "parent-conn");
+            assert_eq!(specs[0].question, "Which approach?");
+            assert_eq!(for_input.as_deref(), Some("m12"));
+            assert_eq!(*within, limit);
         }
-        assert_eq!(questions.registered.lock().await[0].0, "parent-conn");
-        questions
-            .answer(
-                "q-1",
-                QuestionOutcome {
-                    answers: vec![QuestionAnsweredItem {
-                        question: "Which approach?".into(),
-                        header: "Approach".into(),
-                        multi_select: false,
-                        selected: vec!["Incremental".into()],
-                    }],
-                    declined: false,
-                },
-            )
-            .await;
-
-        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap();
-        assert_eq!(resp.outcome["declined"], false);
-        assert_eq!(resp.outcome["answers"][0]["selected"][0], "Incremental");
-        assert_eq!(resp.outcome["answers"][0]["header"], "Approach");
     }
 
-    /// A canceled tool call drops the request socket; the listener observes the
-    /// peer-close, cancels the pending question, and returns without writing.
+    /// A call the agent gave up on drops its connection: whoever asks the user
+    /// hears that nobody waits, which keeps the question for later.
     #[tokio::test]
-    async fn ask_peer_close_cancels_question() {
+    async fn ask_says_so_when_the_caller_is_gone() {
         let questions = Arc::new(StubQuestion::default());
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        let listener = make_question_listener(tokens, questions.clone());
-
+        let listener = make_question_listener(ask_tokens(None).await, questions.clone()).await;
         let (mut client, mut server) = duplex(8 * 1024);
         let server_task = tokio::spawn(async move { listener.serve_one(&mut server).await });
         write_frame(&mut client, &ask_msg("tok")).await.unwrap();
-
-        // Let the server park inside the wait.
-        while questions.registered.lock().await.is_empty() {
+        while questions.asked.lock().await.is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        // Companion cancels: drop the request socket.
+        let given_up = || questions.given_up.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(given_up(), 0, "it waits for the user");
         drop(client);
 
         let result = tokio::time::timeout(Duration::from_secs(5), server_task)
             .await
             .expect("serve_one must return after peer close");
         result.unwrap().unwrap();
-        assert_eq!(questions.canceled.lock().await.as_slice(), &["q-1".to_string()]);
+        assert_eq!(given_up(), 1);
     }
 
-    /// An invalid token never registers a question and returns a `declined`
+    /// An invalid token never asks the user anything and returns a `declined`
     /// outcome (the LLM proceeds with its own judgment).
     #[tokio::test]
     async fn ask_invalid_token_declined() {
         let questions = Arc::new(StubQuestion::default());
-        let listener = make_question_listener(Arc::new(TokenRegistry::default()), questions.clone());
-        let (mut client, mut server) = duplex(8 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-        write_frame(&mut client, &ask_msg("bad-token"))
+        let listener = make_question_listener(ask_tokens(None).await, questions.clone()).await;
+        let outcome = serve(listener, ask_msg("bad-token")).await;
+        assert_eq!(serde_json::from_value::<AskAnswer>(outcome).unwrap(), declined());
+        assert!(questions.asked.lock().await.is_empty());
+    }
+
+    /// A question of the parent's that the user answered while its call waited:
+    /// its answer is on its way with the result, as (message, delivery).
+    async fn an_answer_on_its_way(db: &AppDatabase, collab: &Collab, parent: i32) -> (i32, String) {
+        let id = pending_question_service::new_id();
+        pending_question_service::ask(&db.conn, &id, parent, "[]".into(), None)
             .await
-            .unwrap();
-        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap();
-        assert_eq!(resp.outcome["declined"], true);
-        assert!(questions.registered.lock().await.is_empty());
+            .expect("the question");
+        let answer = collab.answered(&id, "{}".into(), "Rewrite".into()).await;
+        let message = answer.expect("kept").expect("the first to answer");
+        assert_eq!(message.state, MessageState::Sending);
+        (message.id, message.delivery_id.expect("a delivery"))
+    }
+
+    async fn state_of(db: &AppDatabase, message: i32) -> MessageState {
+        let row = collab_service::message(&db.conn, message).await;
+        row.expect("read").expect("there").state
+    }
+
+    /// The companion's word settles what became of the answer: it arrived, or
+    /// it waits to go out as a message.
+    #[tokio::test]
+    async fn an_answer_arrived_only_when_its_companion_says_so() {
+        let db = fresh_in_memory_db().await;
+        let (parts, parent, _) = a_parent_and_its_agent(&db).await;
+        let collab = parts.collab.clone();
+        let listener = parts.listener();
+        for (passed_on, becomes) in [
+            (true, MessageState::Delivered),
+            (false, MessageState::Pending),
+        ] {
+            let (message, delivery_id) = an_answer_on_its_way(&db, &collab, parent).await;
+            let word = |token: &str| {
+                BrokerMessage::AskPassedOn(BrokerAskPassedOnRequest {
+                    token: token.into(),
+                    delivery_id: delivery_id.clone(),
+                    passed_on,
+                })
+            };
+            assert!(serve(listener.clone(), word("nope")).await.is_null());
+            assert_eq!(state_of(&db, message).await, MessageState::Sending);
+            assert!(serve(listener.clone(), word("tok")).await.is_null());
+            assert_eq!(state_of(&db, message).await, becomes);
+        }
+    }
+
+    /// The caller went just as the answer came: it goes out as a message at
+    /// once, for no word will come of it.
+    #[tokio::test]
+    async fn an_answer_nobody_took_waits_to_go_out_as_a_message() {
+        let db = fresh_in_memory_db().await;
+        let (mut parts, parent, _) = a_parent_and_its_agent(&db).await;
+        let (message, delivery_id) = an_answer_on_its_way(&db, &parts.collab, parent).await;
+        parts.questions = Arc::new(StubQuestion {
+            answer: Some(AskAnswer::Answered {
+                outcome: json!({ "answers": [], "declined": false }),
+                delivery_id: Some(delivery_id),
+            }),
+            ..Default::default()
+        });
+        let listener = parts.listener();
+        let (mut client, mut server) = duplex(8 * 1024);
+        write_frame(&mut client, &ask_msg("tok")).await.unwrap();
+        drop(client);
+        listener
+            .serve_one(&mut server)
+            .await
+            .expect_err("the answer can't be written");
+        assert_eq!(state_of(&db, message).await, MessageState::Pending);
     }
 
     // -- browser tools ------------------------------------------------------
@@ -4198,6 +2999,8 @@ mod tests {
                 "tok".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "conn-1".into(),
                     working_dir: PathBuf::from("/tmp"),
                 },
@@ -4223,7 +3026,7 @@ mod tests {
     #[tokio::test]
     async fn browser_tabs_and_snapshot_reach_the_browser_with_their_arguments() {
         let browser = Arc::new(StubBrowser::default());
-        let listener = make_browser_listener(browser_tokens().await, browser.clone());
+        let listener = make_browser_listener(browser_tokens().await, browser.clone()).await;
 
         let listed = browser_round_trip(
             listener.clone(),
@@ -4261,7 +3064,7 @@ mod tests {
     async fn an_action_reaches_the_browser_with_its_request() {
         use codeg_protocol::browser::agent::{ActionKind, ActionRequest};
         let browser = Arc::new(StubBrowser::default());
-        let listener = make_browser_listener(browser_tokens().await, browser.clone());
+        let listener = make_browser_listener(browser_tokens().await, browser.clone()).await;
 
         let acted = browser_round_trip(
             listener,
@@ -4299,7 +3102,7 @@ mod tests {
         use codeg_protocol::browser::capture::{CaptureFormat, CaptureRequest};
         use codeg_protocol::browser::console::{ConsoleLevel, ConsoleQuery};
         let browser = Arc::new(StubBrowser::default());
-        let listener = make_browser_listener(browser_tokens().await, browser.clone());
+        let listener = make_browser_listener(browser_tokens().await, browser.clone()).await;
 
         let console = browser_round_trip(
             listener.clone(),
@@ -4411,10 +3214,39 @@ mod tests {
     /// user with no tabs open would be told, and the browser is never asked.
     /// Anything else would make the refusal codes a way to enumerate someone's
     /// open pages from outside the process.
+    /// Running code waits for someone to allow it, no longer than the caller
+    /// waits for the answer.
+    #[tokio::test]
+    async fn eval_reaches_the_browser_with_how_long_its_caller_waits() {
+        let browser = Arc::new(StubBrowser::default());
+        for (max_wait, call) in [
+            (Some(Duration::from_secs(55)), "eval t1 return 1 Some(55s)"),
+            (None, "eval t1 return 1 None"),
+        ] {
+            let listener = make_browser_listener(ask_tokens(max_wait).await, browser.clone()).await;
+            let run = |token: &str| {
+                BrokerMessage::BrowserEval(BrokerBrowserEvalRequest {
+                    token: token.into(),
+                    tab_id: "t1".into(),
+                    request: codeg_protocol::browser::eval::EvalRequest {
+                        code: "return 1".into(),
+                    },
+                })
+            };
+            let ran = serve(listener.clone(), run("tok")).await;
+            assert_eq!(ran["error"], ERROR_GRANT_REQUIRED);
+            let calls = std::mem::take(&mut *browser.calls.lock().await);
+            assert_eq!(calls, [call]);
+            let refused = serve(listener, run("nope")).await;
+            assert_eq!(refused["error"], ERROR_NO_SUCH_TAB);
+            assert!(browser.calls.lock().await.is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn an_invalid_token_learns_nothing_about_the_tabs() {
         let browser = Arc::new(StubBrowser::default());
-        let listener = make_browser_listener(browser_tokens().await, browser.clone());
+        let listener = make_browser_listener(browser_tokens().await, browser.clone()).await;
 
         let listed = browser_round_trip(
             listener.clone(),
@@ -4441,7 +3273,7 @@ mod tests {
         assert!(browser.calls.lock().await.is_empty());
 
         let acted = browser_round_trip(
-            make_browser_listener(browser_tokens().await, browser.clone()),
+            make_browser_listener(browser_tokens().await, browser.clone()).await,
             BrokerMessage::BrowserAct(BrokerBrowserActRequest {
                 token: "not-a-token".into(),
                 tab_id: "t1".into(),
@@ -4784,27 +3616,13 @@ mod tests {
         }
     }
 
-    fn make_computer_listener(
+    async fn make_computer_listener(
         tokens: Arc<TokenRegistry>,
         computer: Arc<dyn ComputerToolAccess>,
     ) -> Arc<DelegationListener> {
-        let broker = Arc::new(DelegationBroker::new(
-            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
-            Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-        ));
-        DelegationListener::new(
-            broker,
-            tokens,
-            Arc::new(StaticParentLookup(Some(1))),
-            Arc::new(StubFeedback::default()),
-            Arc::new(StubQuestion::default()),
-            Arc::new(StubSessionInfo::default()),
-            Arc::new(StubTaskTools),
-            Arc::new(StubAuthoring::default()),
-            Arc::new(NoBrowserTabs),
-            computer,
-            Arc::new(crate::acp::result_tool::NoResultTool),
-        )
+        let mut parts = Parts::new(tokens).await;
+        parts.computer = computer;
+        parts.listener()
     }
 
     /// With a valid token every computer message reaches the access impl with
@@ -4812,7 +3630,7 @@ mod tests {
     #[tokio::test]
     async fn computer_messages_reach_the_desktop_with_their_arguments() {
         let computer = Arc::new(StubComputer::default());
-        let listener = make_computer_listener(browser_tokens().await, computer.clone());
+        let listener = make_computer_listener(browser_tokens().await, computer.clone()).await;
         let token = || "tok".to_string();
 
         browser_round_trip(
@@ -4899,7 +3717,7 @@ mod tests {
     #[tokio::test]
     async fn an_invalid_token_learns_nothing_about_the_desktop() {
         let computer = Arc::new(StubComputer::default());
-        let listener = make_computer_listener(browser_tokens().await, computer.clone());
+        let listener = make_computer_listener(browser_tokens().await, computer.clone()).await;
 
         let apps = browser_round_trip(
             listener.clone(),
@@ -4990,270 +3808,20 @@ mod tests {
         }
     }
 
-    async fn assistant_listener(
-        mock: Arc<MockSpawner>,
-    ) -> (Arc<DelegationListener>, Arc<TokenRegistry>) {
-        let broker = Arc::new(
-            DelegationBroker::new(
-                mock as Arc<dyn ConnectionSpawner>,
-                Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-            )
-            .with_assistants(Arc::new(StubAssistants(vec![
-                assistant_info(7, "Reviewer", Some(3)),
-                assistant_info(8, "Writer", None),
-            ]))),
-        );
-        broker
-            .set_config(DelegationConfig {
-                enabled: true,
-                ..DelegationConfig::default()
-            })
-            .await;
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        (make_listener(broker, tokens.clone(), Some(1)), tokens)
-    }
-
-    async fn serve(listener: Arc<DelegationListener>, msg: BrokerMessage) -> Value {
-        let (mut client, mut server) = duplex(16 * 1024);
-        let server_task = tokio::spawn(async move {
-            listener.serve_one(&mut server).await.unwrap();
-        });
-        write_frame(&mut client, &msg).await.unwrap();
-        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
-        server_task.await.unwrap();
-        resp.outcome
-    }
-
-    fn call(input: Value) -> BrokerMessage {
-        BrokerMessage::Call(BrokerRequest {
-            token: "tok".into(),
-            parent_connection_id: "parent-conn".into(),
-            parent_tool_use_id: "pt-1".into(),
-            external_handle: None,
-            input,
-        })
-    }
-
     #[tokio::test]
-    async fn an_assistant_call_runs_on_the_assistants_agent_and_options() {
-        let mock = Arc::new(MockSpawner::new());
-        mock.queue_spawn(Ok("child-1".into())).await;
-        mock.queue_send(Ok(42)).await;
-        let (listener, _tokens) = assistant_listener(mock.clone()).await;
-        // `agent_type` is ignored once an old link's `assistant_id` is given
-        // — even a bogus one, and even with the id as a string: it is the
-        // assistant converted from it, named by its uid (never its row id,
-        // which a caller could not pass back).
-        let ack = serve(
-            listener,
-            call(json!({"assistant_id": "3", "agent_type": "not-an-agent", "task": "review"})),
-        )
-        .await;
-        assert_eq!(ack["status"], "running");
-        assert_eq!(ack["agent_type"], "codex");
-        assert_eq!(ack["bot"], "u-7");
-        assert!(ack.get("assistant_id").is_none(), "{ack}");
-        assert_eq!(ack["assistant_name"], "Reviewer");
-        let spawn = mock.spawn_args.lock().await[0].clone();
-        assert_eq!(spawn.agent_type, AgentType::Codex);
-        assert_eq!(
-            spawn.preferred_config_values.get("model").map(String::as_str),
-            Some("gpt-5.5")
-        );
-        let send = mock.send_args.lock().await[0].clone();
-        assert!(send.brief.unwrap().contains("Cite line numbers."));
-    }
-
-    #[tokio::test]
-    async fn a_call_by_uid_runs_as_that_assistant_whatever_else_it_names() {
-        let mock = Arc::new(MockSpawner::new());
-        mock.queue_spawn(Ok("child-1".into())).await;
-        mock.queue_send(Ok(42)).await;
-        let (listener, _tokens) = assistant_listener(mock.clone()).await;
-        let ack = serve(
-            listener,
-            call(json!({"bot": "u-8", "assistant_id": 3, "agent_type": "claude_code", "task": "write"})),
-        )
-        .await;
-        assert_eq!(ack["status"], "running", "{ack}");
-        assert_eq!(ack["bot"], "u-8");
-        assert_eq!(ack["assistant_name"], "Writer");
-        assert_eq!(mock.spawn_args.lock().await[0].agent_type, AgentType::Codex);
-    }
-
-    /// Refuses the listed agent instances, the way the database lookup does
-    /// one switched off in settings.
-    struct RefusedInstances(Vec<&'static str>);
-
-    #[async_trait]
-    impl crate::acp::delegation::broker::ChildStatusLookup for RefusedInstances {
-        async fn find_by_call_id(
-            &self,
-            _call_id: &str,
-        ) -> Option<crate::acp::delegation::broker::ChildStatusRecord> {
-            None
-        }
-        async fn instance_refusal(
-            &self,
-            instance: &codeg_protocol::agent::AgentInstanceId,
-        ) -> Option<String> {
-            let raw = instance.to_string();
-            self.0
-                .contains(&raw.as_str())
-                .then(|| format!("the account {raw} is disabled in settings"))
-        }
-    }
-
-    /// [`assistant_listener`]'s two assistants, their work on the added
-    /// account `codex@x`, with the `refused` instances switched off.
-    async fn instance_assistant_listener(
-        mock: Arc<MockSpawner>,
-        refused: Vec<&'static str>,
-    ) -> Arc<DelegationListener> {
-        let on_x = |mut a: crate::acp::delegation::assistants::DelegatableAssistant| {
-            a.agent_instance = Some("codex@x".parse().expect("a valid id"));
-            a
-        };
-        let broker = Arc::new(
-            DelegationBroker::new(
-                mock as Arc<dyn ConnectionSpawner>,
-                Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-            )
-            .with_assistants(Arc::new(StubAssistants(vec![
-                on_x(assistant_info(7, "Reviewer", Some(3))),
-                on_x(assistant_info(8, "Writer", None)),
-            ])))
-            .with_status_lookup(Arc::new(RefusedInstances(refused))
-                as Arc<dyn crate::acp::delegation::broker::ChildStatusLookup>),
-        );
-        broker
-            .set_config(DelegationConfig {
-                enabled: true,
-                ..DelegationConfig::default()
-            })
-            .await;
-        let tokens = Arc::new(TokenRegistry::default());
-        tokens
-            .register(
-                "tok".into(),
-                TokenEntry {
-                    agent_hosts_tools: false,
-                    parent_connection_id: "parent-conn".into(),
-                    working_dir: PathBuf::from("/tmp"),
-                },
-            )
-            .await;
-        make_listener(broker, tokens, Some(1))
-    }
-
-    /// By uid and by an old link's `assistant_id` alike, an assistant's child
-    /// runs on the account its work runs on, and its row is written there.
-    #[tokio::test]
-    async fn an_assistant_call_runs_on_the_instance_its_work_runs_on() {
-        for input in [
-            json!({"bot": "u-8", "task": "write"}),
-            json!({"assistant_id": 3, "task": "review"}),
-        ] {
-            let mock = Arc::new(MockSpawner::new());
-            mock.queue_spawn(Ok("child-1".into())).await;
-            mock.queue_send(Ok(42)).await;
-            let listener = instance_assistant_listener(mock.clone(), Vec::new()).await;
-            let ack = serve(listener, call(input.clone())).await;
-            assert_eq!(ack["status"], "running", "{input}: {ack}");
-            let spawn = mock.spawn_args.lock().await[0].clone();
-            assert_eq!(spawn.agent_type, AgentType::Codex, "{input}");
-            assert_eq!(spawn.agent_instance.to_string(), "codex@x", "{input}");
-            let send = mock.send_args.lock().await[0].clone();
-            assert_eq!(
-                send.link.agent_instance.map(|id| id.to_string()).as_deref(),
-                Some("codex@x"),
-                "{input}"
-            );
-        }
-    }
-
-    /// An assistant whose work's account is switched off is refused — by
-    /// uid and by an old link alike — before anything spawns, never run on
-    /// the agent's default account instead.
-    #[tokio::test]
-    async fn an_assistant_on_a_switched_off_account_is_refused_in_both_forms() {
-        for input in [
-            json!({"bot": "u-8", "task": "write"}),
-            json!({"assistant_id": 3, "task": "review"}),
-        ] {
-            let mock = Arc::new(MockSpawner::new());
-            let listener = instance_assistant_listener(mock.clone(), vec!["codex@x"]).await;
-            let refusal = serve(listener, call(input.clone())).await;
-            assert_eq!(refusal["status"], "failed", "{input}: {refusal}");
-            assert_eq!(refusal["error_code"], "spawn_failed", "{input}");
-            let message = refusal["message"].as_str().unwrap();
-            assert!(
-                message.contains("codex@x") && message.contains("disabled"),
-                "{input}: {message}"
-            );
-            assert!(mock.spawn_args.lock().await.is_empty(), "{input}: nothing spawned");
-            assert!(mock.send_args.lock().await.is_empty(), "{input}: no child row");
-        }
-    }
-
-    #[tokio::test]
-    async fn an_unusable_assistant_is_refused_with_the_usable_roster() {
-        let mock = Arc::new(MockSpawner::new());
-        let (listener, _tokens) = assistant_listener(mock.clone()).await;
-        let refusal = serve(listener.clone(), call(json!({"assistant_id": 9, "task": "x"}))).await;
-        assert_eq!(refusal["status"], "failed");
-        assert_eq!(refusal["error_code"], "assistant_not_found");
-        let message = refusal["message"].as_str().unwrap();
-        assert!(message.contains("No usable assistant 9"));
-        assert!(message.contains("u-7: Reviewer [Codex CLI]"));
-        assert!(message.contains("Do not delegate this to another agent instead"));
-
-        // A uid that is none — or not one at all — likewise, never run on the
-        // `agent_type` beside it.
-        for bot in [json!("u-99"), json!("Not A Uid"), json!(5)] {
-            let refusal = serve(
-                listener.clone(),
-                call(json!({"bot": bot, "agent_type": "codex", "task": "x"})),
-            )
-            .await;
-            assert_eq!(refusal["error_code"], "assistant_not_found", "{bot}");
-        }
-
-        // An id that is not one at all is refused the same way — never run on
-        // the `agent_type` the call also carried.
-        let refusal = serve(
-            listener.clone(),
-            call(json!({"assistant_id": "three", "agent_type": "codex", "task": "x"})),
-        )
-        .await;
-        assert_eq!(refusal["error_code"], "assistant_not_found");
-        assert!(mock.spawn_args.lock().await.is_empty(), "nothing was spawned");
-
-        let missing = serve(listener, call(json!({"task": "x"}))).await;
-        assert_eq!(missing["error_code"], "invalid_agent_type");
-        assert!(missing["message"].as_str().unwrap().contains("bot"));
-    }
-
-    #[tokio::test]
-    async fn ping_announces_assistant_support() {
-        let (listener, _tokens) = assistant_listener(Arc::new(MockSpawner::new())).await;
-        let pong = serve(listener, BrokerMessage::Ping).await;
-        assert_eq!(pong, json!({"ok": true, "assistants": true, "bots": true}));
+    async fn a_ping_is_answered_without_a_token() {
+        let listener = Parts::new(Arc::default()).await.listener();
+        assert_eq!(serve(listener, BrokerMessage::Ping).await, json!({ "ok": true }));
     }
 
     #[tokio::test]
     async fn the_roster_is_served_to_a_known_companion_only() {
-        let (listener, _tokens) = assistant_listener(Arc::new(MockSpawner::new())).await;
+        let mut parts = Parts::new(ask_tokens(None).await).await;
+        parts.assistants = Arc::new(StubAssistants(vec![
+            assistant_info(7, "Reviewer", Some(3)),
+            assistant_info(8, "Writer", None),
+        ]));
+        let listener = parts.listener();
         let roster = serve(
             listener.clone(),
             BrokerMessage::ListAssistants(BrokerListAssistantsRequest {
@@ -5341,34 +3909,22 @@ mod tests {
             schema: schema.clone(),
             seen: Default::default(),
         });
-        let broker = Arc::new(DelegationBroker::new(
-            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
-            Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
-        ));
         let tokens = Arc::new(TokenRegistry::default());
         tokens
             .register(
                 "tok".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: GivenTools::default(),
+                    max_wait: None,
                     parent_connection_id: "parent-conn".into(),
                     working_dir: PathBuf::from("/tmp"),
                 },
             )
             .await;
-        let listener = DelegationListener::new(
-            broker,
-            tokens,
-            Arc::new(StaticParentLookup(Some(1))),
-            Arc::new(StubFeedback::default()),
-            Arc::new(StubQuestion::default()),
-            Arc::new(StubSessionInfo::default()),
-            Arc::new(StubTaskTools),
-            Arc::new(StubAuthoring::default()),
-            Arc::new(NoBrowserTabs),
-            Arc::new(NoComputerDesktop),
-            results.clone(),
-        );
+        let mut parts = Parts::new(tokens).await;
+        parts.results = results.clone();
+        let listener = parts.listener();
         let ask = |token: &str| {
             BrokerMessage::ResultSchema(BrokerResultSchemaRequest {
                 token: token.into(),

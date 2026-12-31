@@ -4,6 +4,7 @@
 //! work moved under it.
 
 use super::*;
+use crate::acp::collab::testing::{hand_over, idle, report, start_under, works};
 use crate::acp::session_state::PendingUserMessage;
 use crate::personal_agent::dispatch::FollowupAuth;
 use crate::personal_agent::guide::PA_GUIDE_HEAD;
@@ -370,6 +371,152 @@ async fn a_request_raised_while_the_round_is_held_is_the_rounds() {
 
     emit(&engine, &st, "g-held3", permission("p-held"), true).await;
     assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::WaitingInput);
+}
+
+/// [`running_round`], whose work started an agent `ui`: also its conversation.
+async fn round_with_an_agent(
+    engine: &Arc<PersonalAgentEngine>,
+    tmp: &tempfile::TempDir,
+    conn: &str,
+) -> (i32, tokio::sync::mpsc::Receiver<ConnectionCommand>, State, i32) {
+    let (id, rx, st, _) = running_round(engine, tmp, conn).await;
+    let db = &engine.db.conn;
+    let conversation = dispatch_state(engine, id).await.conversation_id.expect("its conversation");
+    engine.manager.install_collab(idle(db));
+    let agent = start_under(db, conversation, "ui").await;
+    st.write().await.conversation_id = Some(conversation);
+    emit(engine, &st, conn, agents_at_work(&["ui"]), false).await;
+    (id, rx, st, agent)
+}
+
+fn agents_at_work(names: &[&str]) -> AcpEvent {
+    let agents = names.iter().map(|name| crate::acp::types::AgentAtWork {
+        conversation_id: 99,
+        name: (*name).to_owned(),
+    });
+    AcpEvent::AgentsAtWork {
+        agents: agents.collect(),
+        mail: false,
+        asks: false,
+    }
+}
+
+/// The work of a round isn't done before that of the agents it started, and
+/// its result is what was said once their reports were taken in: in turns
+/// nobody asked for.
+#[tokio::test]
+async fn a_round_waits_for_the_agents_it_started() {
+    let (engine, tmp) = configured().await;
+    let (id, _rx, st, agent) = round_with_an_agent(&engine, &tmp, "g-ag1").await;
+    let db = &engine.db.conn;
+    st.write().await.last_assistant_text = Some("I wait for ui.".into());
+    emit(&engine, &st, "g-ag1", turn_complete("end_turn"), true).await;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let d = dispatch_state(&engine, id).await;
+    assert_eq!(d.state, DispatchState::Running);
+
+    hand_over(db, agent).await;
+    report(db, agent, "Done.").await;
+    hand_over(db, d.conversation_id.unwrap()).await;
+    {
+        let mut s = st.write().await;
+        s.turn_in_flight = true;
+        s.apply_event(&agents_at_work(&[]));
+        s.apply_event(&text("All of it is in."));
+    }
+    emit(&engine, &st, "g-ag1", turn_complete("end_turn"), true).await;
+    let d = settled(&engine, id).await;
+    assert_eq!(d.state, DispatchState::Completed);
+    assert_eq!(d.result_excerpt.as_deref(), Some("All of it is in."));
+}
+
+/// Nobody heard the turn end: the look at what runs holds the round all the
+/// same, and doesn't end the agents under it.
+#[tokio::test]
+async fn a_round_whose_turns_end_was_missed_waits_for_its_agents() {
+    use crate::db::entities::personal_agent_dispatch as dispatch;
+    use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+
+    let (engine, tmp) = configured().await;
+    let (id, _rx, st, agent) = round_with_an_agent(&engine, &tmp, "g-ag3").await;
+    let db = &engine.db.conn;
+    emit(&engine, &st, "g-ag3", turn_complete("end_turn"), false).await;
+    let mut row: dispatch::ActiveModel = dispatch_state(&engine, id).await.into_active_model();
+    row.updated_at = Set(chrono::Utc::now() - chrono::Duration::seconds(60));
+    row.update(db).await.unwrap();
+    engine.reconcile_dispatches().await;
+    engine.reconcile_dispatches().await;
+    let d = dispatch_state(&engine, id).await;
+    assert_eq!(d.state, DispatchState::Running);
+    assert!(works(db, agent).await);
+
+    hand_over(db, agent).await;
+    report(db, agent, "Done.").await;
+    hand_over(db, d.conversation_id.unwrap()).await;
+    emit(&engine, &st, "g-ag3", agents_at_work(&[]), false).await;
+    assert_eq!(settled(&engine, id).await.state, DispatchState::Completed);
+}
+
+/// The owner stops the work's conversation while the round waits.
+#[tokio::test]
+async fn a_round_stopped_while_it_waits_is_canceled() {
+    let (engine, tmp) = configured().await;
+    let (id, _rx, st, agent) = round_with_an_agent(&engine, &tmp, "g-ag4").await;
+    emit(&engine, &st, "g-ag4", turn_complete("end_turn"), true).await;
+    engine.manager.user_cancels(&engine.db.conn, "g-ag4").await.unwrap();
+    assert_eq!(settled(&engine, id).await.state, DispatchState::Canceled);
+    assert!(!works(&engine.db.conn, agent).await);
+}
+
+/// The connection of a round that waits is gone, and nobody said so.
+#[tokio::test]
+async fn a_round_cut_off_under_its_agents_failed() {
+    let (engine, tmp) = configured().await;
+    let (id, _rx, st, agent) = round_with_an_agent(&engine, &tmp, "g-ag5").await;
+    emit(&engine, &st, "g-ag5", turn_complete("end_turn"), true).await;
+    // Long enough for the wait to have looked.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    engine.manager.connections.lock().await.remove("g-ag5");
+    let d = settled(&engine, id).await;
+    assert_eq!(d.state, DispatchState::Failed);
+    assert_eq!(d.error.as_deref(), Some(crate::acp::turn_end_hold::CUT_OFF));
+    assert!(!works(&engine.db.conn, agent).await);
+}
+
+/// A restart ends the round and its agents. What it asked the owner stays open.
+#[tokio::test]
+async fn a_round_a_restart_interrupts_keeps_its_question() {
+    use crate::db::service::pending_question_service as kept;
+
+    let (engine, tmp) = configured().await;
+    let (id, _rx, _st, agent) = round_with_an_agent(&engine, &tmp, "g-ag6").await;
+    let db = &engine.db.conn;
+    let conversation = dispatch_state(&engine, id).await.conversation_id.unwrap();
+    kept::ask(db, "cq-1", conversation, "[]".into(), None).await.unwrap();
+    engine.boot_dispatches().await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Interrupted);
+    assert!(!works(db, agent).await);
+    assert_eq!(kept::open_in(db, conversation).await.unwrap().len(), 1);
+}
+
+/// However the round ends: its later turn failed, its connection went.
+#[tokio::test]
+async fn a_round_that_is_over_ends_its_agents() {
+    for lost in [false, true] {
+        let (engine, tmp) = configured().await;
+        let (id, _rx, st, agent) = round_with_an_agent(&engine, &tmp, "g-ag2").await;
+        emit(&engine, &st, "g-ag2", turn_complete("end_turn"), true).await;
+        assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Running);
+        let end = match lost {
+            true => AcpEvent::StatusChanged {
+                status: ConnectionStatus::Disconnected,
+            },
+            false => turn_complete("refusal"),
+        };
+        emit(&engine, &st, "g-ag2", end, true).await;
+        assert_eq!(settled(&engine, id).await.state, DispatchState::Failed);
+        assert!(!works(&engine.db.conn, agent).await);
+    }
 }
 
 /// The turn the agent runs on its own to read its result ends otherwise than

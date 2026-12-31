@@ -1,7 +1,8 @@
 //! `CliRunService`: the runtime side of `codeg-cli run`.
 //!
-//! One run is one prompt and one turn on a fresh connection. The service owns
-//! everything that must not depend on the CLI staying connected:
+//! One run is one prompt on a fresh connection: its turn, and the ones that
+//! take in what the agents it started have to say. The service owns everything
+//! that must not depend on the CLI staying connected:
 //!
 //! - **Launch** (`start`): the same chain automations use — folder, agent,
 //!   environment, spawn, conversation row, prompt — plus the explicit
@@ -9,10 +10,11 @@
 //!   agent's own answer before the prompt goes out.
 //! - **Policy**: permission requests, questions and Grok plan approvals are
 //!   answered by the run's `--permissions` the moment they arrive, on the root
-//!   connection and on every delegation child that inherited the run's tag.
-//! - **Settlement**: the result is fixed on `TurnComplete`; the connection is
-//!   let go only once the conversation row has its final status, so a
-//!   successful run is never recorded as cancelled.
+//!   connection and on that of every agent that inherited the run's tag.
+//! - **Settlement**: the result is fixed on the `TurnComplete` that leaves
+//!   nothing to its agents (`acp::turn_end_hold`), or on the one after a result
+//!   was handed in; the connection is let go only once the conversation row has
+//!   its final status, so a successful run is never recorded as cancelled.
 //! - **Cancellation**: serialized with the launch, so a cancel lands either
 //!   before the prompt is queued or on the running turn — never in between.
 //!
@@ -29,14 +31,17 @@ use codeg_acp::sources::picker::{PickFor, PickRequest};
 use codeg_acp::sources::start::{self, Start};
 use codeg_acp::sources::stops;
 use codeg_protocol::agent::{AgentInstanceId, Picked, ResolvedLaunch};
+use futures::future::BoxFuture;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch, Mutex, Notify, RwLock};
+use tokio_util::sync::CancellationToken;
 
 use crate::acp::connection::SetterOutcome;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::plan_approval::{PlanApprovalAnswer, PlanApprovalDecision};
 use crate::acp::question::QuestionAnswer;
 use crate::acp::session_state::TurnStatusWriter;
+use crate::acp::turn_end_hold::{self, HoldOutcome, HoldResult, HoldTiming, LaterTurns};
 use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{
     AcpEvent, ConnectionStatus, EventEnvelope, PermissionAnswerOrigin, PermissionOptionInfo,
@@ -381,6 +386,9 @@ struct RunInner {
     /// The root connection's `turns_completed` when the prompt went out: the
     /// run's turn has ended once the counter moved past it.
     turns_before_prompt: Option<u64>,
+    /// What the agent said in the last turn that ended, when the run went on
+    /// after it.
+    said: Option<String>,
 }
 
 struct Run {
@@ -561,7 +569,7 @@ impl CliRunService {
     }
 
     /// Start the service's background work: the bus subscription that answers
-    /// delegated children's cards, and the backstop that answers whatever the
+    /// the cards of a run's agents, and the backstop that answers whatever the
     /// subscriptions missed.
     pub fn spawn_background(self: &Arc<Self>) {
         let svc = Arc::clone(self);
@@ -1120,7 +1128,6 @@ impl CliRunService {
                 prompt,
                 Some(folder_id),
                 Some(conversation_id),
-                None,
                 suffix,
                 crate::acp::prompt_admission::PromptSource::cli(),
             )
@@ -1727,11 +1734,33 @@ impl CliRunService {
         let mut last_seq = 0u64;
         let mut stopped = stops::changes();
         let mut told = None;
+        // Nobody calls the wait off: a stop ends the connection.
+        let never = CancellationToken::new();
+        let mut held: Option<Held<'_>> = None;
         loop {
+            let waited = async {
+                match held.as_mut() {
+                    Some(held) => (&mut held.wait).await,
+                    None => std::future::pending().await,
+                }
+            };
             let heard = tokio::select! {
                 heard = rx.recv() => heard,
                 Ok(conversation_id) = stopped.recv() => {
                     self.on_stop_changed(&run, conversation_id, &mut told).await;
+                    continue;
+                }
+                result = waited => {
+                    let turn = held.take().map(|held| held.turn);
+                    // A connection that went says so itself.
+                    let over = result.outcome != HoldOutcome::ConnectionLost;
+                    if let Some(mut turn) = turn.filter(|_| over) {
+                        turn.stop_reason =
+                            result.stop_reason(&LaterTurns::default(), &turn.stop_reason);
+                        self.settle_turn(&run, &turn).await;
+                        self.finish_told(&run, &conn, &state, turn).await;
+                        return;
+                    }
                     continue;
                 }
             };
@@ -1770,18 +1799,86 @@ impl CliRunService {
                     continue;
                 }
                 last_seq = env.seq;
-                if let Some(turn) = self.on_root_event(&run, &conn, &env).await {
-                    self.finish(&run, &conn, &state, &mut rx, turn).await;
-                    return;
+                match self.on_root_event(&run, &conn, &env).await {
+                    Some(TurnOver::Settled(turn)) => {
+                        self.finish(&run, &conn, &state, &mut rx, turn).await;
+                        return;
+                    }
+                    Some(TurnOver::Held(turn)) => self.hold(&mut held, turn, &conn, &never),
+                    None => {}
                 }
             }
             if lost {
-                if let Some(turn) = self.turn_ended_unseen(&run, &state).await {
-                    self.settle_turn(&run, &turn).await;
-                    self.finish(&run, &conn, &state, &mut rx, turn).await;
-                    return;
+                let unseen = self.turn_ended_unseen(&run, &state).await;
+                match unseen {
+                    Some(turn) if self.waits_for_agents(&run, &conn, &turn).await => {
+                        self.hold(&mut held, turn, &conn, &never);
+                    }
+                    Some(turn) => {
+                        self.settle_turn(&run, &turn).await;
+                        self.finish(&run, &conn, &state, &mut rx, turn).await;
+                        return;
+                    }
+                    None => {}
                 }
             }
+        }
+    }
+
+    /// The run goes on after `turn`. One wait for all such turns: it goes by
+    /// when anything last moved.
+    fn hold<'a>(
+        &'a self,
+        held: &mut Option<Held<'a>>,
+        turn: TurnEnd,
+        conn: &'a str,
+        stop: &'a CancellationToken,
+    ) {
+        if let Some(held) = held.as_mut() {
+            held.turn = turn;
+            return;
+        }
+        let timing = HoldTiming::from_env();
+        let wait = turn_end_hold::wait_until_settled(&self.manager, conn, timing, stop);
+        *held = Some(Held {
+            turn,
+            wait: Box::pin(wait),
+        });
+    }
+
+    /// Whether the run goes on after `turn`: agents it started have work left,
+    /// or a question waits for its answer. Not once it handed in its result:
+    /// whatever still runs ends with it.
+    async fn waits_for_agents(&self, run: &Run, conn: &str, turn: &TurnEnd) -> bool {
+        {
+            let mut inner = run.inner.lock().await;
+            // An earlier turn's: whether this one said anything or not, that
+            // isn't its reply.
+            inner.said = None;
+            if turn.failure.is_some() {
+                return false;
+            }
+            let schema = inner.output_schema.as_ref();
+            if inner.phase == Phase::Settled || schema.is_some_and(|s| s.is_handed_in()) {
+                return false;
+            }
+        }
+        let timing = HoldTiming::from_env();
+        let probe =
+            turn_end_hold::should_hold(&self.manager, conn, &turn.stop_reason, &timing).await;
+        if !probe.is_some_and(|probe| probe.agents_left) {
+            return false;
+        }
+        let mut inner = run.inner.lock().await;
+        inner.said = self.final_text(&inner).await;
+        true
+    }
+
+    /// The agents of the run end with it, before it reads as over.
+    async fn end_agents(&self, run: &Run) {
+        let id = run.inner.lock().await.conversation_id;
+        if let (Some(collab), Some(id)) = (self.manager.collab(), id) {
+            collab.work_is_over(id).await;
         }
     }
 
@@ -1819,13 +1916,13 @@ impl CliRunService {
         run.push(&mut inner, waiting);
     }
 
-    /// Handle one root-connection event. `Some` when the turn is over.
+    /// Handle one root-connection event. `Some` when a turn is over.
     async fn on_root_event(
         &self,
         run: &Arc<Run>,
         conn: &str,
         env: &EventEnvelope,
-    ) -> Option<TurnEnd> {
+    ) -> Option<TurnOver> {
         match &env.payload {
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::Prompt,
@@ -1842,8 +1939,11 @@ impl CliRunService {
                     stop_reason: stop_reason.clone(),
                     failure: failure.clone(),
                 };
+                if self.waits_for_agents(run, conn, &turn).await {
+                    return Some(TurnOver::Held(turn));
+                }
                 self.settle_turn(run, &turn).await;
-                return Some(turn);
+                return Some(TurnOver::Settled(turn));
             }
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
@@ -1853,11 +1953,11 @@ impl CliRunService {
                     run.inner.lock().await.last_error = Some(message.clone());
                 }
                 self.connection_lost(run).await;
-                return Some(TurnEnd {
+                return Some(TurnOver::Settled(TurnEnd {
                     seq: env.seq,
                     stop_reason: "disconnected".into(),
                     failure: None,
-                });
+                }));
             }
             AcpEvent::SessionStarted { session_id } => {
                 run.inner.lock().await.session_id = Some(session_id.clone());
@@ -1883,6 +1983,7 @@ impl CliRunService {
 
     /// The connection ended before its turn did.
     async fn connection_lost(&self, run: &Arc<Run>) {
+        self.end_agents(run).await;
         let mut inner = run.inner.lock().await;
         if inner.phase == Phase::Settled {
             return;
@@ -1961,6 +2062,22 @@ impl CliRunService {
                     break;
                 }
             }
+        }
+        let _ = self.manager.disconnect(conn).await;
+    }
+
+    /// [`Self::finish`] a while after `turn`: the worker has told its status, or
+    /// never will.
+    async fn finish_told(
+        &self,
+        run: &Arc<Run>,
+        conn: &str,
+        state: &Arc<RwLock<SessionState>>,
+        turn: TurnEnd,
+    ) {
+        let conversation_id = run.inner.lock().await.conversation_id;
+        if let Some(cid) = conversation_id {
+            self.fallback_status_write(run, state, cid, &turn).await;
         }
         let _ = self.manager.disconnect(conn).await;
     }
@@ -2218,6 +2335,9 @@ impl CliRunService {
         }
         let option = option_id.and_then(|id| seen.options.iter().find(|o| o.option_id == id));
         let decision = match (option_id, option) {
+            (None, _) if origin == Some(&PermissionAnswerOrigin::Unattended) => {
+                PermissionVerdict::Denied
+            }
             (None, _) => PermissionVerdict::Withdrawn,
             (Some(_), Some(o)) if o.kind.starts_with("allow") => PermissionVerdict::Allowed,
             (Some(_), _) => PermissionVerdict::Denied,
@@ -2227,7 +2347,10 @@ impl CliRunService {
             // An extension answers only requests under no explicit policy, so
             // a run's never sees one; were it to, it was no person's answer.
             Some(
-                PermissionAnswerOrigin::CliPolicy { .. } | PermissionAnswerOrigin::Extension { .. },
+                PermissionAnswerOrigin::CliPolicy { .. }
+                | PermissionAnswerOrigin::Extension { .. }
+                | PermissionAnswerOrigin::Unattended
+                | PermissionAnswerOrigin::Parent,
             ) => DecidedBy::Policy,
             Some(
                 PermissionAnswerOrigin::User
@@ -2367,17 +2490,17 @@ impl CliRunService {
         }
     }
 
-    /// Delegated children's asks arrive on the process-wide bus (the root's
+    /// The asks of the run's agents arrive on the process-wide bus (the root's
     /// arrive on its own stream, in `pump`).
     async fn child_asks_loop(self: Arc<Self>) {
         let mut rx = self.bus.subscribe();
-        // The last ask seen on each delegated connection: where a replay
-        // after a lag resumes.
+        // The last ask seen on each agent's connection: where a replay after a
+        // lag resumes.
         let mut seen: HashMap<String, u64> = HashMap::new();
         loop {
             match rx.recv().await {
                 Ok(env) => self.on_child_envelope(&env, &mut seen).await,
-                // What the bus skipped is still in each delegated connection's
+                // What the bus skipped is still in each agent's connection's
                 // own buffer — answers included, which the backstop's scan of
                 // waiting cards cannot see. Older still is the backstop's.
                 Err(RecvError::Lagged(_)) => self.replay_children(&mut seen).await,
@@ -2493,32 +2616,25 @@ impl CliRunService {
 
     // ── settling and stopping ────────────────────────────────────────────────
 
-    /// The root connection's turn ended.
+    /// The root connection's turn ended, and the run with it.
     async fn settle_turn(&self, run: &Arc<Run>, turn: &TurnEnd) {
         let stop_reason = turn.stop_reason.as_str();
+        // `fail` below reads the cards of the agents, which go with them.
+        let fails = run.inner.lock().await.policy == PermissionPolicy::Fail;
+        let asked = match fails {
+            true => self.waiting_tool(&run.id).await,
+            false => None,
+        };
+        self.end_agents(run).await;
         let mut inner = run.inner.lock().await;
         if inner.phase == Phase::Settled {
             return;
         }
-        // `fail` against settling: a delegated child's request may have been
-        // applied to its state but not yet seen by the bus subscriber. Any
-        // request that was emitted is in its connection's state by now (state
-        // first, then the broadcast), so this scan cannot miss one.
-        let mut failure = inner.permission_failure.clone();
-        if failure.is_none() && inner.policy == PermissionPolicy::Fail {
-            for (_, state) in self.manager.connections_of_cli_run(&run.id).await {
-                if let Some(p) = &state.read().await.pending_permission {
-                    let tool = p
-                        .tool_call
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("tool")
-                        .to_string();
-                    failure = Some(tool);
-                    break;
-                }
-            }
-        }
+        // `fail` against settling: an agent's request may have been applied to
+        // its state but not yet seen by the bus subscriber. Any request that
+        // was emitted is in its connection's state by now (state first, then
+        // the broadcast), so that scan cannot miss one.
+        let failure = inner.permission_failure.clone().or(asked);
         let text = self.final_text(&inner).await;
         let (subtype, error) = if let Some(tool) = failure {
             stop_outcome(&StopCause::PermissionRequired { tool })
@@ -2572,10 +2688,24 @@ impl CliRunService {
         .await;
     }
 
+    /// The tool of a permission request that waits on a connection of the run.
+    async fn waiting_tool(&self, run_id: &str) -> Option<String> {
+        for (_, state) in self.manager.connections_of_cli_run(run_id).await {
+            if let Some(p) = &state.read().await.pending_permission {
+                let title = p.tool_call.get("title").and_then(|v| v.as_str());
+                return Some(title.unwrap_or("tool").to_string());
+            }
+        }
+        None
+    }
+
+    /// The reply of the turn that is on, or else of the last one that ended.
     async fn final_text(&self, inner: &RunInner) -> Option<String> {
-        let state = inner.root_state.as_ref()?;
-        let text = state.read().await.last_assistant_text.clone();
-        text.filter(|t| !t.trim().is_empty())
+        let text = match inner.root_state.as_ref() {
+            Some(state) => state.read().await.last_assistant_text.clone(),
+            None => None,
+        };
+        text.filter(|t| !t.trim().is_empty()).or_else(|| inner.said.clone())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2711,6 +2841,8 @@ impl CliRunService {
         if let Some(conn) = &conn {
             let _ = self.manager.disconnect(conn).await;
         }
+        // Its connection may have gone before: they end all the same.
+        self.end_agents(run).await;
     }
 
     /// Every card still waiting for a person on the run's connections:
@@ -3031,8 +3163,23 @@ impl RunInner {
             result: None,
             settled_at: None,
             turns_before_prompt: None,
+            said: None,
         }
     }
+}
+
+/// A turn of the root connection is over.
+enum TurnOver {
+    /// And the run with it: it is settled.
+    Settled(TurnEnd),
+    /// The run goes on until its agents are through.
+    Held(TurnEnd),
+}
+
+/// A run whose turn is over while its agents work, and the wait for them.
+struct Held<'a> {
+    turn: TurnEnd,
+    wait: BoxFuture<'a, HoldResult>,
 }
 
 struct TurnEnd {
@@ -3391,6 +3538,7 @@ fn shell_word(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::collab::testing::{hand_over, idle, report, start_under, works};
     use crate::acp::connection::ConnectionCommand;
     use crate::acp::types::{SessionConfigSelectInfo, SessionConfigSelectOptionInfo};
     use crate::acp::EventBusMetrics;
@@ -3867,6 +4015,143 @@ mod tests {
             h.row_status(started.conversation_id).await,
             ConversationStatus::PendingReview
         );
+    }
+
+    /// An agent `ui` that the run's own started: its conversation.
+    async fn starts_an_agent(h: &Harness, run: &StartResponse) -> i32 {
+        h.manager.install_collab(idle(&h.db.conn));
+        let agent = start_under(&h.db.conn, run.conversation_id, "ui").await;
+        h.emit(&run.connection_id, agents_at_work(&["ui"], false)).await;
+        agent
+    }
+
+    fn agents_at_work(names: &[&str], asks: bool) -> AcpEvent {
+        let agents = names.iter().map(|name| crate::acp::types::AgentAtWork {
+            conversation_id: 99,
+            name: (*name).to_owned(),
+        });
+        AcpEvent::AgentsAtWork {
+            agents: agents.collect(),
+            mail: false,
+            asks,
+        }
+    }
+
+    /// The end of the turn that started agents isn't the run's: its result is
+    /// the reply to what they said.
+    #[tokio::test]
+    async fn a_run_goes_on_until_its_agents_are_through() {
+        let h = Harness::new().await;
+        let started = h.start(PermissionPolicy::Deny).await;
+        let conn = &started.connection_id;
+        h.until_command(conn, "prompt:review it").await;
+        let agent = starts_an_agent(&h, &started).await;
+        h.emit(conn, reply("I wait for ui.")).await;
+        h.emit(conn, turn_complete("end_turn")).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let run = h.svc.run(&started.run_id).expect("the run");
+        assert_eq!(run.inner.lock().await.phase, Phase::Running);
+
+        let db = &h.db.conn;
+        hand_over(db, agent).await;
+        report(db, agent, "Done.").await;
+        hand_over(db, started.conversation_id).await;
+        h.emit(conn, agents_at_work(&[], false)).await;
+        h.emit(conn, reply("All of it is in.")).await;
+        h.emit(conn, turn_complete("end_turn")).await;
+        let result = result_of(&h.drain(&started.run_id).await);
+        assert_eq!(result.subtype, Subtype::Success);
+        assert_eq!(result.result.as_deref(), Some("All of it is in."));
+    }
+
+    /// The last turn said nothing: what the one before did, waiting for its
+    /// agents, isn't the run's result.
+    #[tokio::test]
+    async fn what_was_said_while_agents_worked_is_not_the_result() {
+        let h = Harness::new().await;
+        let started = h.start(PermissionPolicy::Deny).await;
+        let conn = &started.connection_id;
+        h.until_command(conn, "prompt:review it").await;
+        let agent = starts_an_agent(&h, &started).await;
+        h.emit(conn, reply("I wait for ui.")).await;
+        h.emit(conn, turn_complete("end_turn")).await;
+
+        let db = &h.db.conn;
+        hand_over(db, agent).await;
+        report(db, agent, "Done.").await;
+        hand_over(db, started.conversation_id).await;
+        h.emit(conn, agents_at_work(&[], false)).await;
+        h.state(conn).await.write().await.turn_in_flight = true;
+        h.emit(conn, turn_complete("end_turn")).await;
+        let result = result_of(&h.drain(&started.run_id).await);
+        assert_eq!(result.subtype, Subtype::Success);
+        assert_eq!(result.result, None);
+    }
+
+    /// The user stops the run's conversation in Codeg while it waits.
+    #[tokio::test]
+    async fn a_run_the_user_stops_while_it_waits_is_no_success() {
+        let h = Harness::new().await;
+        let started = h.start(PermissionPolicy::Deny).await;
+        let conn = &started.connection_id;
+        h.until_command(conn, "prompt:review it").await;
+        let agent = starts_an_agent(&h, &started).await;
+        h.emit(conn, turn_complete("end_turn")).await;
+        h.manager.user_cancels(&h.db.conn, conn).await.expect("stopped");
+        let result = result_of(&h.drain(&started.run_id).await);
+        assert_eq!(result.subtype, Subtype::ErrorDuringExecution);
+        assert_eq!(result.error.expect("why").code, "cancelled");
+        assert!(!works(&h.db.conn, agent).await);
+    }
+
+    /// A result handed in, a turn that failed, a run that is stopped: whatever
+    /// its agents are at ends with it.
+    #[tokio::test]
+    async fn a_run_that_is_over_ends_its_agents() {
+        for how in ["handed in", "failed", "stopped", "gone"] {
+            let h = Harness::with(Script {
+                result_tool: true,
+                ..Script::default()
+            })
+            .await;
+            let started = start_structured(&h).await;
+            let conn = &started.connection_id;
+            h.until_command(conn, "prompt:review it").await;
+            let agent = starts_an_agent(&h, &started).await;
+            let want = match how {
+                "handed in" => {
+                    assert!(submit(&h, conn, serde_json::json!({"verdict": "pass"})).await);
+                    h.emit(conn, turn_complete("end_turn")).await;
+                    Subtype::Success
+                }
+                "failed" => {
+                    h.emit(conn, turn_complete("refusal")).await;
+                    Subtype::ErrorDuringExecution
+                }
+                "stopped" => {
+                    // While it waits for them.
+                    h.emit(conn, turn_complete("end_turn")).await;
+                    h.svc
+                        .cancel(&started.run_id, CancelReason::User)
+                        .await
+                        .expect("cancel");
+                    Subtype::ErrorDuringExecution
+                }
+                _ => {
+                    h.emit(conn, turn_complete("end_turn")).await;
+                    let status = ConnectionStatus::Disconnected;
+                    h.emit(conn, AcpEvent::StatusChanged { status }).await;
+                    Subtype::ErrorDuringExecution
+                }
+            };
+            let result = result_of(&h.drain(&started.run_id).await);
+            assert_eq!(result.subtype, want, "{how}: {result:?}");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while works(&h.db.conn, agent).await {
+                assert!(Instant::now() < deadline, "{how}: its agent works on");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
     }
 
     /// The run's turn waits for its limit: that is said once, with the time. A
@@ -4829,7 +5114,7 @@ mod tests {
         );
     }
 
-    /// A delegated child's request is already on its state when the root's
+    /// An agent's request is already on its state when the root's
     /// turn ends, but the bus has not delivered it yet. Settling must still
     /// see it: under `fail` that run did not succeed.
     #[tokio::test]

@@ -22,7 +22,7 @@ pub async fn get_codeg_mcp_service_status(
 ) -> Result<Json<CodegMcpServiceStatus>, AppCommandError> {
     Ok(Json(
         codeg_mcp_service_status_core(CodegMcpStatusSources {
-            broker: &state.delegation_broker,
+            collab: &state.collab,
             tokens: &state.delegation_tokens,
             feedback: &state.feedback_config,
             question: &state.question_config,
@@ -53,7 +53,7 @@ pub async fn set_codeg_mcp_tool_group(
     set_codeg_mcp_tool_group_core(
         &state.db.conn,
         CodegMcpToolGroupTargets {
-            broker: &state.delegation_broker,
+            collab: &state.collab,
             feedback: &state.feedback_config,
             question: &state.question_config,
             session_info: &state.session_info_config,

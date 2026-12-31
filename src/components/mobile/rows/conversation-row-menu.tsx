@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { deleteConversation, updateConversationPinned } from "@/lib/api"
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
+import { useKeptWorktreesNotice } from "@/hooks/use-kept-worktrees-notice"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { forgetInboxItem, markTurnsRead } from "@/stores/inbox-store"
@@ -57,6 +58,7 @@ export function ConversationRowMenu({
     (s) => s.refreshConversations
   )
   const { closeConversationTab } = useTabActions()
+  const tellKeptWorktrees = useKeptWorktreesNotice()
   // The sheet keeps showing the row it was opened on while it closes.
   const [shown, setShown] = useState<ConversationRowData | null>(row)
   if (row !== null && row !== shown) setShown(row)
@@ -83,7 +85,7 @@ export function ConversationRowMenu({
 
   const remove = async (target: ConversationRowData) => {
     try {
-      await deleteConversation(target.id)
+      tellKeptWorktrees([await deleteConversation(target.id)])
     } catch (err) {
       console.error("[MobileRow] delete failed:", err)
       toast.error(t("conversations.deleteFailed"))

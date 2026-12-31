@@ -443,6 +443,16 @@ pub enum HandshakeFlag {
     ReadsOwnMcpConfig,
 }
 
+/// Where an agent is told how long a call of codeg-mcp may take
+/// ([`crate::drivers::CODEG_MCP_CALL_LIMIT`]): what to add there.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallLimit {
+    /// In the `_meta` of the server's entry.
+    Server(Map<String, Value>),
+    /// In the `_meta` of every request that opens a session.
+    Request(Map<String, Value>),
+}
+
 // ---------------------------------------------------------------------------
 // Sessions and selectors
 // ---------------------------------------------------------------------------
@@ -578,7 +588,7 @@ pub struct ToolEdit {
 }
 
 /// How a host spells codeg-mcp's tools in a tool title
-/// (`is_codeg_read_only_tool_name`).
+/// (`codeg_unasked_tool`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodegToolSpelling {
     /// Prefixes joining server and tool (`codeg-mcp_`).
@@ -810,6 +820,11 @@ pub trait AcpDialect: Send + Sync {
         init: Option<&InitInfo<'_>>,
     ) -> bool {
         false
+    }
+
+    /// `None`: the agent takes no limit for one server alone.
+    fn codeg_mcp_call_limit(&self) -> Option<CallLimit> {
+        None
     }
 
     // -- sessions and selectors --------------------------------------------
@@ -1629,6 +1644,7 @@ mod tests {
         assert!(!d.launch_env(&launch, &mut launch_env));
         assert_eq!(launch_env, [("A".to_string(), "1".to_string())]);
         assert!(d.prompt_suggestions_env().is_none());
+        assert_eq!(d.codeg_mcp_call_limit(), None);
         let spawn = Spawn {
             agent: launch.agent,
             family: launch.family,

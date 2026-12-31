@@ -56,6 +56,7 @@ import {
   testSource,
   testSources,
 } from "@/components/agents/source-picker/test-fixtures"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import { DelegationSettingsSection } from "./delegation-settings"
 import enMessages from "@/i18n/messages/en.json"
 import {
@@ -115,7 +116,7 @@ function settings(
   return {
     enabled: false,
     depth_limit: 1,
-    completed_cache_max_mb: 512,
+    parallel_limit: 8,
     agent_defaults: {},
     ...overrides,
   }
@@ -180,7 +181,7 @@ describe("DelegationSettingsSection", () => {
     ).toBeInTheDocument()
     expect(screen.getByLabelText("Enable delegation")).toBeInTheDocument()
     expect(
-      screen.getByLabelText("Completed-result cache (MB)")
+      screen.getByLabelText("Sub-agents running at once")
     ).toBeInTheDocument()
     // No timeout knob anymore — cancel flows through MCP notifications.
     expect(screen.queryByLabelText(/timeout/i)).not.toBeInTheDocument()
@@ -232,48 +233,68 @@ describe("DelegationSettingsSection", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("saves the completed-result cache budget (MB); 0 means unlimited", async () => {
-    mockGetDelegationSettings.mockResolvedValue(settings({ enabled: true }))
-    mockSetDelegationSettings.mockImplementation(async (next) => next)
-
-    renderWithIntl()
-    await loaded()
-
-    const cacheInput = screen.getByLabelText("Completed-result cache (MB)")
-    fireEvent.change(cacheInput, { target: { value: "0" } })
-    fireEvent.click(screen.getByRole("button", { name: "Save" }))
-
-    await waitFor(() => {
-      expect(mockSetDelegationSettings).toHaveBeenCalledWith({
-        enabled: true,
-        depth_limit: 1,
-        completed_cache_max_mb: 0,
-        agent_defaults: {},
-      })
-    })
-  })
-
-  it("clearing the cache input falls back to the default, not unlimited", async () => {
+  it("saves how many agents of a conversation may run at once, within the range", async () => {
     mockGetDelegationSettings.mockResolvedValue(
-      settings({ enabled: true, completed_cache_max_mb: 256 })
+      settings({ enabled: true, parallel_limit: 3 })
     )
     mockSetDelegationSettings.mockImplementation(async (next) => next)
 
     renderWithIntl()
     await loaded()
 
-    const cacheInput = screen.getByLabelText("Completed-result cache (MB)")
-    fireEvent.change(cacheInput, { target: { value: "" } })
+    const input = screen.getByLabelText("Sub-agents running at once")
+    expect(input).toHaveValue(3)
+    fireEvent.change(input, { target: { value: "200" } })
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
 
     await waitFor(() => {
       expect(mockSetDelegationSettings).toHaveBeenCalledWith({
         enabled: true,
         depth_limit: 1,
-        completed_cache_max_mb: 512,
+        parallel_limit: 64,
         agent_defaults: {},
       })
     })
+  })
+
+  it("saves a cleared limit as the default, not as the lowest", async () => {
+    mockGetDelegationSettings.mockResolvedValue(
+      settings({ enabled: true, parallel_limit: 3 })
+    )
+    mockSetDelegationSettings.mockImplementation(async (next) => next)
+
+    renderWithIntl()
+    await loaded()
+
+    fireEvent.change(screen.getByLabelText("Sub-agents running at once"), {
+      target: { value: "" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => {
+      expect(mockSetDelegationSettings).toHaveBeenCalledWith({
+        enabled: true,
+        depth_limit: 1,
+        parallel_limit: 8,
+        agent_defaults: {},
+      })
+    })
+  })
+
+  it("is the same form on the phone", async () => {
+    mockGetDelegationSettings.mockResolvedValue(
+      settings({ enabled: true, parallel_limit: 12 })
+    )
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MobileUiProvider>
+          <DelegationSettingsSection />
+        </MobileUiProvider>
+      </NextIntlClientProvider>
+    )
+    await loaded()
+    expect(screen.getByLabelText("Sub-agents running at once")).toHaveValue(12)
+    expect(screen.getByLabelText("Maximum delegation depth")).toBeEnabled()
   })
 
   it("saves the depth_limit and enabled flag", async () => {
@@ -293,7 +314,7 @@ describe("DelegationSettingsSection", () => {
       expect(mockSetDelegationSettings).toHaveBeenCalledWith({
         enabled: true,
         depth_limit: 5,
-        completed_cache_max_mb: 512,
+        parallel_limit: 8,
         agent_defaults: {},
       })
     })
@@ -421,6 +442,97 @@ describe("DelegationSettingsSection — tabs and the saved record", () => {
     expect(screen.getByLabelText("Maximum delegation depth")).toHaveValue(3)
     expect(dotOn(/^General/)).toBeNull()
     expect(dotOn(/^Agent defaults/)).toBeNull()
+  })
+
+  it("follows what another client saved, and saves it back unchanged", async () => {
+    mockGetDelegationSettings.mockResolvedValue(settings({ enabled: true }))
+    mockSetDelegationSettings.mockImplementation(async (next) => next)
+    renderWithIntl()
+    await loaded()
+
+    const defaults = { codex: { mode_id: "plan", config_values: {} } }
+    act(() =>
+      delegationHandler?.(
+        settings({
+          enabled: true,
+          parallel_limit: 20,
+          agent_defaults: defaults,
+        })
+      )
+    )
+    expect(screen.getByLabelText("Sub-agents running at once")).toHaveValue(20)
+    expect(dotOn(/^General/)).toBeNull()
+
+    fireEvent.change(screen.getByLabelText("Maximum delegation depth"), {
+      target: { value: "4" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(mockSetDelegationSettings).toHaveBeenCalledWith({
+        enabled: true,
+        depth_limit: 4,
+        parallel_limit: 20,
+        agent_defaults: defaults,
+      })
+    )
+  })
+
+  it("keeps a field the user is editing when another client saves", async () => {
+    mockGetDelegationSettings.mockResolvedValue(settings({ enabled: true }))
+    renderWithIntl()
+    await loaded()
+    const parallel = screen.getByLabelText("Sub-agents running at once")
+    fireEvent.change(parallel, { target: { value: "12" } })
+
+    act(() =>
+      delegationHandler?.(
+        settings({ enabled: true, depth_limit: 3, parallel_limit: 20 })
+      )
+    )
+    expect(parallel).toHaveValue(12)
+    expect(screen.getByLabelText("Maximum delegation depth")).toHaveValue(3)
+    expect(dotOn(/^General/)).not.toBeNull()
+  })
+
+  it("doesn't let a late first read undo a newer broadcast", async () => {
+    let answerLoad: (s: DelegationSettings) => void = () => {}
+    mockGetDelegationSettings.mockReturnValue(
+      new Promise((resolve) => {
+        answerLoad = resolve
+      })
+    )
+    renderWithIntl()
+    await waitFor(() => expect(delegationHandler).toBeDefined())
+    act(() =>
+      delegationHandler?.(settings({ enabled: true, parallel_limit: 20 }))
+    )
+    await act(async () =>
+      answerLoad(settings({ enabled: true, parallel_limit: 8 }))
+    )
+    expect(screen.getByLabelText("Sub-agents running at once")).toHaveValue(20)
+  })
+
+  it("keeps the edits when a save fails, whatever was broadcast meanwhile", async () => {
+    mockGetDelegationSettings.mockResolvedValue(settings({ enabled: true }))
+    let failSave: (error: Error) => void = () => {}
+    mockSetDelegationSettings.mockReturnValue(
+      new Promise((_, reject) => {
+        failSave = reject
+      })
+    )
+    renderWithIntl()
+    await loaded()
+    const parallel = screen.getByLabelText("Sub-agents running at once")
+    fireEvent.change(parallel, { target: { value: "12" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    act(() =>
+      delegationHandler?.(
+        settings({ enabled: true, depth_limit: 3, parallel_limit: 20 })
+      )
+    )
+    await act(async () => failSave(new Error("offline")))
+    expect(parallel).toHaveValue(12)
+    expect(screen.getByLabelText("Maximum delegation depth")).toHaveValue(3)
   })
 
   /** A broadcast that landed while a save was out can be OLDER than the save:

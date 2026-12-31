@@ -127,7 +127,6 @@ describe("the rows of a snapshot", () => {
       {
         modes: null,
         config_options,
-        available_commands: [],
         unapplied_config_ids: [],
       },
       vocabulary
@@ -159,7 +158,6 @@ describe("the rows of a snapshot", () => {
           {
             modes: null,
             config_options: rows,
-            available_commands: [],
             unapplied_config_ids: [],
           },
           vocabulary

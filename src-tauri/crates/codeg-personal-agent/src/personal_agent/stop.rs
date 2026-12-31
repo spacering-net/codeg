@@ -524,14 +524,15 @@ impl PersonalAgentEngine {
                     // A round held for its agent's background work waits
                     // no longer: the stop settled it.
                     let _ = self.take_hold(conn, None).await;
-                    // Stopping only the turn would leave its delegated
-                    // sub-agents running (an interrupt is not a stop); this
+                    // Stopping only the turn would leave the agents it
+                    // started running (an interrupt is not a stop); this
                     // stop is.
                     let _ = self
                         .manager
-                        .cancel_with_delegated_children(&self.db.conn, conn)
+                        .stop_work(&self.db.conn, conn)
                         .await;
                 }
+                self.end_agents(d.conversation_id).await;
             }
         }
         if let Some(op) = op {

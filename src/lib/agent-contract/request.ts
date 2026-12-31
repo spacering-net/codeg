@@ -166,6 +166,12 @@ export type AnswerOrigin =
   | { type: "assistant"; bot_id: number }
   | { type: "assistant_page" }
   | { type: "extension"; instance: string }
+  /** Nobody: refused this once after it waited in vain, for an agent another
+   *  agent started. */
+  | { type: "unattended" }
+  /** Codeg, for an agent another agent started: the user lets the one that
+   *  started it do everything. */
+  | { type: "parent" }
   | { type: "other" }
 
 export const ANSWER_ORIGIN_TYPES = [
@@ -175,6 +181,8 @@ export const ANSWER_ORIGIN_TYPES = [
   "assistant",
   "assistant_page",
   "extension",
+  "unattended",
+  "parent",
   "other",
 ] as const satisfies readonly AnswerOrigin["type"][]
 

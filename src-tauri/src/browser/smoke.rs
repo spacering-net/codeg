@@ -555,6 +555,7 @@ async fn execute(app: &AppHandle, cmd: &Value) -> Result<Value, String> {
                 &consent,
                 &str_arg(cmd, "tab_id")?,
                 &request,
+                None,
             )
             .await
             .map_err(err_string)?;
@@ -812,6 +813,8 @@ async fn execute(app: &AppHandle, cmd: &Value) -> Result<Value, String> {
                     token.clone(),
                     crate::acp::delegation::listener::TokenEntry {
                         agent_hosts_tools: false,
+                        given: Default::default(),
+                        max_wait: None,
                         parent_connection_id: cmd
                             .get("parent")
                             .and_then(Value::as_str)

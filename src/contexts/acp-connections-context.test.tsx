@@ -25,7 +25,11 @@ import {
   CONNECTION_KEEPALIVE_INTERVAL_MS,
   IDLE_SWEEP_INTERVAL_MS,
 } from "@/lib/constants"
-import { DelegationProvider } from "@/contexts/delegation-context"
+import { resetCollabTrees } from "@/hooks/use-collab-tree"
+import {
+  collabAgentFixture,
+  collabTreeFixture,
+} from "@/lib/collab-test-fixtures"
 import { TaskProvider } from "@/contexts/task-context"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 import { subscribe } from "@/lib/platform"
@@ -86,7 +90,7 @@ const h = vi.hoisted(() => {
     acpTouchConnection: vi.fn(),
     acpCancel: vi.fn(),
     acpCursorTrustWorkspace: vi.fn(),
-    buildDelegationSeedEnvelopes: vi.fn(() => []),
+    getCollabTree: vi.fn(),
     denormalizeSnapshot: vi.fn(),
     // Stable across renders so tests can assert on what the error handler
     // routes to the OS notification.
@@ -157,10 +161,6 @@ vi.mock("@/lib/request-notify", () => ({
   requestDelegated: vi.fn(() => false),
 }))
 
-vi.mock("@/lib/delegation-seed", () => ({
-  buildDelegationSeedEnvelopes: h.buildDelegationSeedEnvelopes,
-}))
-
 vi.mock("@/contexts/active-folder-context", () => ({
   useActiveFolder: () => ({ activeFolder: { path: "/tmp/x", name: "x" } }),
 }))
@@ -209,6 +209,7 @@ vi.mock("@/lib/api", () => ({
   acpConnect: h.acpConnect,
   acpDisconnect: h.acpDisconnect,
   acpGetSessionSnapshot: h.acpGetSessionSnapshot,
+  getCollabTree: h.getCollabTree,
   acpPrompt: vi.fn(),
   acpPromptOutcome: vi.fn(),
   acpSetMode: vi.fn(),
@@ -263,7 +264,6 @@ beforeEach(() => {
   h.attach.mockClear()
   h.store = null
   h.eventStreamValue = h.stream
-  h.buildDelegationSeedEnvelopes.mockClear()
   h.acpGetAgentStatus.mockReset()
   h.acpFollowConversation.mockReset()
   h.acpConnect.mockReset()
@@ -291,8 +291,9 @@ beforeEach(() => {
     lastErrorCode: null,
     lastErrorLevel: "error",
     eventSeq: 0,
-    activeDelegations: [],
-    delegatedChildren: [],
+    agentsAtWork: [],
+    agentsMail: false,
+    agentsAsks: false,
   })
   // Agent is installed + available so the connect preflight passes.
   h.acpGetAgentStatus.mockResolvedValue({
@@ -387,8 +388,9 @@ function snapshotBase() {
     configStaleKind: null,
     backgroundOutstanding: 0,
     backgroundTasks: [],
-    activeDelegations: [],
-    delegatedChildren: [],
+    agentsAtWork: [],
+    agentsMail: false,
+    agentsAsks: false,
     lastError: null as string | null,
     lastErrorCode: null as string | null,
     lastErrorLevel: "error",
@@ -500,7 +502,6 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
           h.actions!.attachDelegationChild({
             connectionId: id,
             parentConnectionId: "parent",
-            parentToolUseId: "tool",
             agentType: "claude_code",
           })
         }
@@ -659,11 +660,11 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
   })
 
-  it("desktop viewer torn down DURING snapshot fetch does not seed delegations or route", async () => {
+  it("desktop viewer torn down DURING snapshot fetch is neither hydrated nor routed", async () => {
     // Desktop firehose path (no EventStream). If the viewer's tab disconnects
     // while acpGetSessionSnapshot is in flight, the resumed attach must NOT
-    // hydrate / seed child delegation streams / install reverse-map routing for
-    // a viewer that no longer exists.
+    // hydrate, or install reverse-map routing for, a viewer that no longer
+    // exists.
     h.eventStreamValue = null
     h.acpFollowConversation.mockResolvedValue({
       connection_id: "owner-conn",
@@ -694,7 +695,7 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
       await connectPromise
     })
 
-    expect(h.buildDelegationSeedEnvelopes).not.toHaveBeenCalled()
+    expect(h.denormalizeSnapshot).not.toHaveBeenCalled()
     // And teardown never killed the owner's connection.
     expect(h.acpDisconnect).not.toHaveBeenCalled()
   })
@@ -891,9 +892,9 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
     expect(h.acpDisconnect).not.toHaveBeenCalled()
   })
 
-  // Ending a parent cancels every codeg sub-agent it has in flight, and an
-  // async delegation keeps running after the parent's turn is over.
-  it("keeps the parent of a running delegation alive until it completes", async () => {
+  // Agents go on after the turn that started them, and their reports come back
+  // to this connection.
+  it("keeps the connection of a conversation whose agents work until they are through", async () => {
     const handlers = await connectOwner()
     emitAcpEvent(handlers, {
       seq: 1,
@@ -904,9 +905,8 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
     emitAcpEvent(handlers, {
       seq: 2,
       connection_id: "spawned-conn",
-      type: "delegation_child_running",
-      child_connection_id: "child-conn",
-      running: true,
+      type: "agents_at_work",
+      agents: [{ conversation_id: 9, name: "tests" }],
     })
 
     await act(async () => {
@@ -917,9 +917,8 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
     emitAcpEvent(handlers, {
       seq: 3,
       connection_id: "spawned-conn",
-      type: "delegation_child_running",
-      child_connection_id: "child-conn",
-      running: false,
+      type: "agents_at_work",
+      agents: [],
     })
     await act(async () => {
       await h.actions!.disconnectIfIdle(TAB)
@@ -927,15 +926,14 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
     expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn", true)
   })
 
-  // A client that attaches mid-delegation (a reload, a second window) never
-  // sees the one-shot running frame; the snapshot is how it learns. This one
-  // has no card, so `activeDelegations` doesn't name it.
-  it("learns a running delegation from the snapshot", async () => {
+  // A client that attaches meanwhile (a reload, a second window) never saw the
+  // event; the snapshot is how it learns.
+  it("learns of agents at work from the snapshot", async () => {
     const handlers = await connectOwner()
     h.denormalizeSnapshot.mockReturnValue({
       ...snapshotBase(),
       eventSeq: 5,
-      delegatedChildren: ["child-conn"],
+      agentsAtWork: [{ conversation_id: 9, name: "tests" }],
     })
     hydrateSnapshot(handlers, {
       event_seq: 5,
@@ -1442,7 +1440,7 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
     }
   })
 
-  it("keeps a closed view's parent until its delegated sub-agent reports back", async () => {
+  it("keeps a closed view's connection until its agents are through", async () => {
     vi.useFakeTimers()
     try {
       h.acpFollowConversation.mockResolvedValue(null)
@@ -1460,9 +1458,8 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
       emitAcpEvent(handlers, {
         seq: 2,
         connection_id: "spawned-conn",
-        type: "delegation_child_running",
-        child_connection_id: "child-conn",
-        running: true,
+        type: "agents_at_work",
+        agents: [{ conversation_id: 9, name: "tests" }],
       })
 
       view.rerender(tree([]))
@@ -1476,9 +1473,8 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
       emitAcpEvent(handlers, {
         seq: 3,
         connection_id: "spawned-conn",
-        type: "delegation_child_running",
-        child_connection_id: "child-conn",
-        running: false,
+        type: "agents_at_work",
+        agents: [],
       })
       await act(async () => {
         await vi.advanceTimersByTimeAsync(
@@ -2101,13 +2097,12 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
     expect(h.acpDisconnect).not.toHaveBeenCalled()
   })
 
-  it("refuses a delegation child — the broker owns its lifetime", async () => {
+  it("refuses a connection that is only shown here", async () => {
     await mountProvider()
     act(() => {
       h.actions!.attachDelegationChild({
         connectionId: "child-conn",
         parentConnectionId: "parent-conn",
-        parentToolUseId: "tool-1",
         agentType: "claude_code",
       })
     })
@@ -4693,22 +4688,17 @@ describe("global acp://event listener is mount-once", () => {
   })
 })
 
-describe("delegation-child attach: mid-turn hydration", () => {
-  // A work-task session viewer attaches to a turn that is ALREADY running.
-  // On desktop the `acp://event` firehose carries only FUTURE events, so
-  // without a snapshot the child sits at DELEGATION_CHILD_ATTACH's synthetic
-  // "connected" with an empty live message — the viewer shows a stale
-  // persisted transcript and never streams. Real delegation children attach
-  // at spawn time and must NOT pay for a snapshot fetch.
+describe("a connection only shown here: mid-turn hydration", () => {
+  // It is mid-turn as it is attached. On desktop the `acp://event` firehose
+  // carries only FUTURE events, so without a snapshot it sits at
+  // DELEGATION_CHILD_ATTACH's synthetic "connected" and never streams.
   const CHILD = "task-conn-1"
 
-  function attachChild(hydrate: boolean) {
+  function attachChild() {
     h.actions!.attachDelegationChild({
       connectionId: CHILD,
       parentConnectionId: CHILD,
-      parentToolUseId: "work-task-9",
       agentType: "claude_code",
-      hydrate,
     })
   }
 
@@ -4737,12 +4727,13 @@ describe("delegation-child attach: mid-turn hydration", () => {
       configStaleKind: null,
       lastError: null,
       eventSeq: 7,
-      activeDelegations: [],
-      delegatedChildren: [],
+      agentsAtWork: [],
+      agentsMail: false,
+      agentsAsks: false,
     })
   })
 
-  it("does not seed when the child detached while the snapshot was in flight", async () => {
+  it("stays away when it is let go of while the snapshot is in flight", async () => {
     let resolveSnapshot: (v: unknown) => void = () => {}
     h.acpGetSessionSnapshot.mockImplementation(
       () =>
@@ -4753,7 +4744,7 @@ describe("delegation-child attach: mid-turn hydration", () => {
     await mountProvider()
 
     await act(async () => {
-      attachChild(true)
+      attachChild()
     })
     await act(async () => {
       h.actions!.detachDelegationChild(CHILD)
@@ -4763,45 +4754,31 @@ describe("delegation-child attach: mid-turn hydration", () => {
     })
     await act(async () => {})
 
-    expect(h.buildDelegationSeedEnvelopes).not.toHaveBeenCalled()
+    expect(h.store!.getConnection(CHILD)).toBeUndefined()
   })
 
-  it("skips the snapshot for a spawn-time child attach", async () => {
+  it("begins with where the turn stands", async () => {
     await mountProvider()
 
     await act(async () => {
-      attachChild(false)
+      attachChild()
     })
     await act(async () => {})
 
-    expect(h.acpGetSessionSnapshot).not.toHaveBeenCalled()
-    expect(h.store!.getConnection(CHILD)?.status).toBe("connected")
+    expect(h.acpGetSessionSnapshot).toHaveBeenCalledWith(CHILD)
+    expect(h.store!.getConnection(CHILD)?.status).toBe("prompting")
   })
 })
 
-// A sub-agent that is ALREADY parked on the user when this window attaches:
-// reloading the desktop webview, or opening the parent conversation in a
-// second window, while a delegated child waits on a permission. The parent's
-// snapshot re-seeds the binding, and the child is attached mid-turn — so, like
-// any mid-turn attach on the desktop firehose (which only carries FUTURE
-// events), it has to be hydrated from its own snapshot. Otherwise its pending
-// permission never reaches this window: the status card says "awaiting
-// approval" and there is nothing anywhere to approve with (#973). The two
-// providers are wired together for real here — the seed travels through
-// `DelegationProvider` back into `attachDelegationChild`. The permission is
-// the child's transcript's open request: the child has no view, so its
-// transcript loads under the conversation the delegation names.
-describe("desktop: a sub-agent already parked when this window attaches", () => {
+// An agent that is ALREADY parked on the user when this window attaches:
+// reloading the desktop webview, or opening the conversation in a second
+// window, while an agent it started waits on a permission. The conversation's
+// snapshot says who works, the tree where, and the agent is attached: its
+// request marks the conversation that started it, with no view of it open.
+describe("desktop: an agent already parked when this window attaches", () => {
   const PARENT = "owner-conn"
   const CHILD = "child-conn"
-  const ACTIVE = {
-    parent_tool_use_id: "toolu_delegate",
-    child_connection_id: CHILD,
-    child_conversation_id: 4242,
-    agent_type: "codex" as const,
-    task_preview: "run the migration",
-    task_id: "task-1",
-  }
+  const AGENT = 4242
   const parked: AgentRequest = {
     request_id: "req-1",
     item_id: "call-1",
@@ -4812,17 +4789,7 @@ describe("desktop: a sub-agent already parked when this window attaches", () => 
     options: [{ option_id: "allow", label: "Allow" }],
   }
 
-  function mountWithDelegations() {
-    render(
-      <AcpConnectionsProvider>
-        <DelegationProvider>
-          <Probe />
-        </DelegationProvider>
-      </AcpConnectionsProvider>
-    )
-  }
-
-  beforeEach(async () => {
+  beforeEach(() => {
     h.eventStreamValue = null
     vi.mocked(subscribe).mockClear()
     h.acpFollowConversation.mockResolvedValue({
@@ -4839,10 +4806,8 @@ describe("desktop: a sub-agent already parked when this window attaches", () => 
           ? {
               ...snapshotBase(),
               connectionId: PARENT,
-              status: "prompting",
               eventSeq: 5,
-              activeDelegations: [ACTIVE],
-              delegatedChildren: [],
+              agentsAtWork: [{ conversation_id: AGENT, name: "migrate" }],
             }
           : {
               ...snapshotBase(),
@@ -4851,48 +4816,127 @@ describe("desktop: a sub-agent already parked when this window attaches", () => 
               eventSeq: 9,
             }
     )
+    h.getCollabTree.mockResolvedValue(
+      collabTreeFixture(
+        [
+          collabAgentFixture({
+            conversation_id: AGENT,
+            parent_id: 42,
+            connection_id: CHILD,
+          }),
+        ],
+        { root_id: 42 }
+      )
+    )
     agentFeed.snapshot = async (id) =>
       id === CHILD
         ? { seq: 9, open_requests: [parked], session: {} }
         : { seq: 5, session: {} }
-    const actual = await vi.importActual<
-      typeof import("@/lib/delegation-seed")
-    >("@/lib/delegation-seed")
-    h.buildDelegationSeedEnvelopes.mockImplementation(
-      actual.buildDelegationSeedEnvelopes as never
-    )
   })
 
   afterEach(() => {
-    h.buildDelegationSeedEnvelopes.mockImplementation(() => [])
+    cleanup()
+    resetCollabTrees()
     h.denormalizeSnapshot.mockReset()
     resetConversationRuntimeStore()
   })
 
-  it("loads the re-seeded child's transcript, so its pending permission reaches this window", async () => {
-    mountWithDelegations()
-    await act(async () => {})
-
+  it("loads its transcript, so its pending permission reaches this window", async () => {
+    await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
     })
-    // The child's snapshots resolve on later ticks.
-    for (let i = 0; i < 4; i++) await act(async () => {})
+    // The tree, then the agent's snapshots, resolve on later ticks.
+    for (let i = 0; i < 12; i++) await act(async () => {})
 
+    expect(h.getCollabTree).toHaveBeenCalledWith(AGENT)
     expect(h.acpGetSessionSnapshot).toHaveBeenCalledWith(CHILD)
     expect(h.store!.getConnection(CHILD)?.isDelegationChild).toBe(true)
-    // No view shows the child: its transcript loads under its own
-    // conversation all the same.
     expect(vi.mocked(getTranscriptSnapshot)).toHaveBeenCalledWith(
       CHILD,
       expect.objectContaining({ untilAnswered: true })
     )
     const runtime = useConversationRuntimeStore.getState()
     expect(
-      selectOpenRequests(runtime, 4242).map((request) => request.request_id)
+      selectOpenRequests(runtime, AGENT).map((request) => request.request_id)
     ).toEqual(["req-1"])
-    // And it marks the parent's conversation.
+    // And it marks the conversation that started it.
     expect(h.store!.getAttention().get(42)).toBe("permission")
+
+    // A tab of it that closes takes its session along, but not from here.
+    const open = () =>
+      selectOpenRequests(useConversationRuntimeStore.getState(), AGENT).length
+    const { removeConversation } =
+      useConversationRuntimeStore.getState().actions
+    act(() => removeConversation(AGENT))
+    expect(open()).toBe(1)
+    // Let go of, it goes.
+    act(() => h.actions!.detachDelegationChild(CHILD))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(open()).toBe(0)
+  })
+
+  it("marks the conversation again when that goes on in a new connection", async () => {
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    for (let i = 0; i < 12; i++) await act(async () => {})
+    act(() =>
+      h.actions!.attachDelegationChild({
+        connectionId: CHILD,
+        parentConnectionId: "owner-conn-2",
+        agentType: "codex",
+        conversationId: AGENT,
+      })
+    )
+    expect(h.store!.getConnection(CHILD)?.parentConnectionId).toBe(
+      "owner-conn-2"
+    )
+    // One that only views it takes it from no parent.
+    act(() =>
+      h.actions!.attachDelegationChild({
+        connectionId: CHILD,
+        parentConnectionId: CHILD,
+        agentType: "codex",
+      })
+    )
+    expect(h.store!.getConnection(CHILD)?.parentConnectionId).toBe(
+      "owner-conn-2"
+    )
+  })
+
+  it("leaves it to the conversation that started it to say it is done", async () => {
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    for (let i = 0; i < 12; i++) await act(async () => {})
+    h.notifyDesktop.mockClear()
+    const ends = (seq: number, over: object = {}) =>
+      act(() => {
+        const calls = vi
+          .mocked(subscribe)
+          .mock.calls.filter(([event]) => event === "acp://event")
+        const deliver = calls[calls.length - 1]![1] as (
+          envelope: EventEnvelope
+        ) => void
+        deliver({
+          seq,
+          connection_id: CHILD,
+          type: "turn_complete",
+          stop_reason: "end_turn",
+          ...over,
+        } as EventEnvelope)
+      })
+    ends(10)
+    expect(h.notifyDesktop).not.toHaveBeenCalled()
+    // What went wrong is told all the same.
+    ends(11, { failure: "Out of credit." })
+    expect(h.notifyDesktop).toHaveBeenCalledExactlyOnceWith(
+      "error",
+      expect.anything()
+    )
   })
 })
 
@@ -4981,9 +5025,7 @@ describe("desktop: hydrating a connection another surface already routes", () =>
         h.actions!.attachDelegationChild({
           connectionId: CONN,
           parentConnectionId: "parent-conn",
-          parentToolUseId: "toolu_delegate",
           agentType: "codex",
-          hydrate: true,
         })
       act(attach)
       await act(async () => {
@@ -5018,10 +5060,11 @@ describe("desktop: hydrating a connection another surface already routes", () =>
         h.actions!.attachDelegationChild({
           connectionId: CONN,
           parentConnectionId: "parent-conn",
-          parentToolUseId: "toolu_delegate",
           agentType: "codex",
         })
       })
+      await act(async () => {})
+      h.acpGetSessionSnapshot.mockClear()
       const release = holdNextSnapshot()
       let connecting: Promise<void> = Promise.resolve()
       let settled = false
@@ -5113,9 +5156,7 @@ describe("desktop: hydrating a connection another surface already routes", () =>
       h.actions!.attachDelegationChild({
         connectionId: CONN,
         parentConnectionId: "parent-conn",
-        parentToolUseId: "toolu_delegate",
         agentType: "codex",
-        hydrate: true,
       })
     })
     act(() => h.actions!.detachDelegationChild(CONN))
@@ -5134,10 +5175,10 @@ describe("desktop: hydrating a connection another surface already routes", () =>
       h.actions!.attachDelegationChild({
         connectionId: CONN,
         parentConnectionId: "parent-conn",
-        parentToolUseId: "toolu_delegate",
         agentType: "codex",
       })
     })
+    await act(async () => {})
     const release = holdNextSnapshot()
     let connecting: Promise<void> = Promise.resolve()
     act(() => {
@@ -5176,9 +5217,7 @@ describe("desktop: hydrating a connection another surface already routes", () =>
       h.actions!.attachDelegationChild({
         connectionId: CONN,
         parentConnectionId: "parent-conn",
-        parentToolUseId: "toolu_delegate",
         agentType: "codex",
-        hydrate: true,
       })
     })
     view.unmount()
@@ -5248,8 +5287,9 @@ describe("routing survives every surface watching one connection", () => {
       configStaleKind: null,
       lastError: null,
       eventSeq: 0,
-      activeDelegations: [],
-      delegatedChildren: [],
+      agentsAtWork: [],
+      agentsMail: false,
+      agentsAsks: false,
     })
   })
 
@@ -5280,10 +5320,10 @@ describe("routing survives every surface watching one connection", () => {
       h.actions!.attachDelegationChild({
         connectionId: CONN,
         parentConnectionId: CONN,
-        parentToolUseId: "",
         agentType: "claude_code",
       })
     })
+    await act(async () => {})
 
     const onEvent = firehose()
     act(() => {
@@ -5331,10 +5371,10 @@ describe("routing survives every surface watching one connection", () => {
       h.actions!.attachDelegationChild({
         connectionId: CONN,
         parentConnectionId: CONN,
-        parentToolUseId: "",
         agentType: "claude_code",
       })
     })
+    await act(async () => {})
     h.notifyDesktop.mockClear()
     h.requestWindowAttention.mockClear()
 
@@ -5698,7 +5738,6 @@ describe("connect() teardown races", () => {
       h.actions!.attachDelegationChild({
         connectionId: "task-conn",
         parentConnectionId: "task-conn",
-        parentToolUseId: "",
         agentType: "claude_code",
       })
     })
@@ -7877,7 +7916,6 @@ describe("AcpConnectionsProvider remembers advertised commands", () => {
       status: "connected",
       external_id: null,
       pending_user_message: null,
-      active_delegations: [],
       feedback: [],
       feedback_tool_available: false,
       modes: null,
@@ -8222,9 +8260,7 @@ describe("open requests off agent://event mark and announce", () => {
       h.actions!.attachDelegationChild({
         connectionId: "child-conn",
         parentConnectionId: "spawned-conn",
-        parentToolUseId: "tool-1",
         agentType: "claude_code",
-        hydrate: false,
       })
     })
   }
@@ -8396,14 +8432,13 @@ describe("the transcript intake's wiring", () => {
     return latestAttachHandlers()
   }
 
-  function attachChild() {
+  function attachChild(conversationId?: number) {
     act(() => {
       h.actions!.attachDelegationChild({
         connectionId: CHILD,
         parentConnectionId: "spawned-conn",
-        parentToolUseId: "tool-1",
         agentType: "claude_code",
-        hydrate: false,
+        ...(conversationId === undefined ? {} : { conversationId }),
       })
     })
   }
@@ -8505,8 +8540,8 @@ describe("the transcript intake's wiring", () => {
     })
   })
 
-  it("loads a delegated child's transcript under the conversation its delegation names", async () => {
-    const handlers = await connectOwner()
+  it("loads an agent's transcript under the conversation it runs", async () => {
+    await connectOwner()
     // Attached with nothing known of it: no conversation to load it into.
     attachChild()
     await act(async () => {})
@@ -8515,21 +8550,11 @@ describe("the transcript intake's wiring", () => {
       h.actions!.detachDelegationChild(CHILD)
     })
 
-    emitAcpEvent(handlers, {
-      seq: 1,
-      connection_id: "spawned-conn",
-      type: "delegation_started",
-      parent_connection_id: "spawned-conn",
-      parent_tool_use_id: "tool-1",
-      child_connection_id: CHILD,
-      child_conversation_id: 4242,
-      agent_type: "claude_code",
-    })
     agentFeed.snapshot = async (id) =>
       id === CHILD
         ? { seq: 3, open_requests: [toolApproval("req-child")], session: {} }
         : { seq: 0, session: {} }
-    attachChild()
+    attachChild(4242)
     await act(async () => {})
     expect(fetchesOf(CHILD)).toBe(1)
     const runtime = useConversationRuntimeStore.getState()

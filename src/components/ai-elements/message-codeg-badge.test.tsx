@@ -42,6 +42,22 @@ describe("MessageResponse — codeg references survive sanitization (real Stream
     expect(container.textContent).not.toContain("[blocked]")
   })
 
+  it("keeps the agent and what was picked for it", async () => {
+    const { container } = render(
+      <MessageResponse>
+        {
+          "[@Codex · GPT-6 · High](codeg://agent/codex?model=openai%2Fgpt-6&effort=high) hi"
+        }
+      </MessageResponse>
+    )
+    await waitFor(() => {
+      expect(
+        container.querySelector("[data-reference-badge][data-ref-type='agent']")
+      ).toHaveTextContent("Codex · GPT-6 · High")
+    })
+    expect(container.textContent).not.toContain("[blocked]")
+  })
+
   it("renders a session reference inline as a badge", async () => {
     const { container } = render(
       <MessageResponse>

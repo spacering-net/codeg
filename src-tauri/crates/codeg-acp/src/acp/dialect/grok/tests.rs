@@ -265,7 +265,7 @@ async fn grok_peels_the_use_tool_envelope_into_title_and_input() {
     let state = grok_state();
     let mut memory = DialectState::default();
     let mut input = Some(json!({
-        "tool_name": "codeg-mcp__delegate_to_agent",
+        "tool_name": "codeg-mcp__start_agent",
         "tool_input": { "agent": "codex", "task": "t" }
     }));
     let (mut output, mut meta) = (None, None);
@@ -277,7 +277,7 @@ async fn grok_peels_the_use_tool_envelope_into_title_and_input() {
         )
         .unwrap()
         .await;
-    assert_eq!(edit.title.as_deref(), Some("codeg-mcp__delegate_to_agent"));
+    assert_eq!(edit.title.as_deref(), Some("codeg-mcp__start_agent"));
     let shown: Value = serde_json::from_str(edit.input_text.as_deref().unwrap()).unwrap();
     assert_eq!(shown, json!({ "agent": "codex", "task": "t" }));
     // The frame itself is left as the agent sent it.

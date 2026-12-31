@@ -513,7 +513,7 @@ mod group_11 {
 }
 
 /// `crate::commands::app_update`, `crate::commands::project_boot`,
-/// `crate::commands::system_settings`, `crate::commands::logging`, `crate::commands::delegation`,
+/// `crate::commands::system_settings`, `crate::commands::logging`, `crate::commands::collab`, `crate::commands::delegation`,
 /// `crate::commands::mcp_service`, `crate::commands::feedback`, `crate::commands::question`,
 /// `crate::commands::session_info`, `crate::commands::after_restart`
 mod group_12 {
@@ -546,6 +546,9 @@ mod group_12 {
         crate::commands::logging::get_recent_logs,
         crate::commands::logging::list_log_files,
         crate::commands::logging::open_logs_dir,
+        crate::commands::collab::get_collab_tree,
+        crate::commands::collab::get_collab_at_work,
+        crate::commands::collab::stop_collab_agent,
         crate::commands::delegation::get_delegation_settings,
         crate::commands::delegation::set_delegation_settings,
         crate::commands::mcp_service::get_codeg_mcp_service_status,
@@ -557,6 +560,7 @@ mod group_12 {
         crate::commands::feedback::exchange_session_feedback_handle,
         crate::commands::question::get_question_settings,
         crate::commands::question::set_question_settings,
+        crate::commands::question::list_pending_questions,
         crate::commands::session_info::get_session_info_settings,
         crate::commands::session_info::set_session_info_settings,
         crate::commands::after_restart::get_continue_after_restart,

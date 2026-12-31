@@ -3,11 +3,10 @@
 
 use super::*;
 use crate::acp::types::{
-    AcpEvent, AsyncTaskDelta, AsyncTaskUsage, ConnectionStatus, DelegationResultSummary,
-    EventEnvelope, PromptCapabilitiesInfo, SessionConfigKindInfo, SessionConfigOptionInfo,
+    AcpEvent, AgentAtWork, AsyncTaskDelta, AsyncTaskUsage, ConnectionStatus, EventEnvelope,
+    PromptCapabilitiesInfo, SessionConfigKindInfo, SessionConfigOptionInfo,
     SessionConfigSelectInfo, SessionModeInfo, SessionModeStateInfo, UserMessageBlock,
 };
-use crate::acp::delegation::types::{StepMark, MAX_STEP_MARKS};
 use crate::acp::feedback::FeedbackStatus;
 
 fn fresh_state() -> SessionState {
@@ -39,7 +38,6 @@ fn conversation_linked_clears_the_native_title_skip_cache() {
         conversation_id: 7,
         folder_id: 1,
         parent_conversation_id: None,
-        parent_tool_use_id: None,
     });
 
     assert_eq!(s.conversation_id, Some(7));
@@ -466,7 +464,7 @@ fn an_agent_initiated_turn_yields_to_an_admitted_prompt() {
 /// Text the agent sends between turns still lands in `live_message`, but a
 /// prompted turn starts from an empty one — as every client's reducer does
 /// at `Prompting` — so neither the snapshot a mid-turn attach renders nor
-/// the result the turn hands a delegation parent opens with it.
+/// the reply it is reported with opens with it.
 #[test]
 fn a_prompted_turn_starts_from_an_empty_live_message() {
     let text = |text: &str| AcpEvent::ContentDelta {
@@ -598,9 +596,8 @@ fn an_echoed_terminal_failure_leaves_the_reply() {
 }
 
 /// The failure a terminal record told during the turn outlives its
-/// `TurnComplete` beside the turn's answer, for the lifecycle subscriber
-/// to resolve a delegation child as failed (claude-agent-acp ends such a
-/// turn `end_turn`). The next turn that ends cleanly drops it.
+/// `TurnComplete` beside the turn's answer, for the run of an
+/// agent to end as failed (claude-agent-acp ends such a turn `end_turn`). The next turn that ends cleanly drops it.
 #[test]
 fn a_turns_terminal_failure_is_kept_at_turn_complete() {
     let failure = |id: &str, severity: &str| AcpEvent::SessionFailure {
@@ -1502,69 +1499,6 @@ fn only_owners_someone_types_into_ask_for_predicted_prompts() {
     assert!(!cli_run.wants_prompt_suggestions);
 }
 
-#[test]
-fn latest_live_reply_prefers_answer_after_last_tool_call() {
-    let mut s = fresh_state();
-    s.apply_event(&AcpEvent::ContentDelta {
-        text: "let me check".into(),
-        parent_tool_use_id: None,
-        message_id: None,
-    });
-    s.apply_event(&AcpEvent::ToolCall {
-        tool_call_id: "tc-1".into(),
-        title: "ls".into(),
-        kind: "execute".into(),
-        status: "in_progress".into(),
-        content: None,
-        raw_input: None,
-        raw_output: None,
-        locations: None,
-        meta: None,
-        images: None,
-    });
-    s.apply_event(&AcpEvent::ContentDelta {
-        text: "Found 3 files.\nDetails here".into(),
-        parent_tool_use_id: None,
-        message_id: None,
-    });
-    // Last non-empty line of the text that follows the final tool call.
-    assert_eq!(s.latest_live_reply(100).as_deref(), Some("Details here"));
-}
-
-#[test]
-fn latest_live_reply_falls_back_to_thinking_then_tool() {
-    // Thinking only → `thinking:` prefix.
-    let mut s = fresh_state();
-    s.apply_event(&AcpEvent::Thinking {
-        text: "pondering options".into(),
-        parent_tool_use_id: None,
-        message_id: None,
-    });
-    assert_eq!(
-        s.latest_live_reply(100).as_deref(),
-        Some("thinking: pondering options")
-    );
-
-    // A tool call with no trailing text / thinking → `running tool:` prefix.
-    let mut s = fresh_state();
-    s.apply_event(&AcpEvent::ToolCall {
-        tool_call_id: "tc-9".into(),
-        title: "grep files".into(),
-        kind: "search".into(),
-        status: "in_progress".into(),
-        content: None,
-        raw_input: None,
-        raw_output: None,
-        locations: None,
-        meta: None,
-        images: None,
-    });
-    assert_eq!(
-        s.latest_live_reply(100).as_deref(),
-        Some("running tool: grep files")
-    );
-}
-
 fn tool_call(id: &str, title: &str, status: &str) -> AcpEvent {
     AcpEvent::ToolCall {
         tool_call_id: id.into(),
@@ -1596,134 +1530,22 @@ fn settle(id: &str, status: &str) -> AcpEvent {
 }
 
 #[test]
-fn turn_progress_counts_finished_calls_in_the_order_they_started() {
+fn the_latest_step_is_the_call_that_started_last() {
     let mut s = fresh_state();
-    assert_eq!(s.turn_progress(), None, "no turn, no progress");
+    assert_eq!(s.latest_step(100), None, "no turn");
     s.apply_event(&AcpEvent::ContentDelta {
         text: "on it".into(),
         parent_tool_use_id: None,
         message_id: None,
     });
-    assert_eq!(s.turn_progress(), None, "no tool called yet");
+    assert_eq!(s.latest_step(100), None, "no tool called yet");
     // Ids sort the other way round from the order they started in.
     s.apply_event(&tool_call("z-1", "read a.rs", "in_progress"));
-    s.apply_event(&tool_call("a-2", "pnpm test", "in_progress"));
-    s.apply_event(&tool_call("m-3", "edit a.rs", "in_progress"));
-    s.apply_event(&settle("a-2", "failed"));
+    s.apply_event(&tool_call("a-2", "edit 完成.rs", "in_progress"));
     s.apply_event(&settle("z-1", "completed"));
-    let progress = s.turn_progress().expect("progress");
-    assert_eq!(progress.steps, 2);
-    assert_eq!(progress.marks, vec![StepMark::Ok, StepMark::Failed]);
-    // The latest call, finished or not.
-    assert_eq!(progress.last_step.as_deref(), Some("edit a.rs"));
-}
-
-#[test]
-fn turn_progress_keeps_only_the_latest_marks() {
-    let mut s = fresh_state();
-    for i in 0..MAX_STEP_MARKS + 3 {
-        let id = format!("tc-{i:02}");
-        s.apply_event(&tool_call(&id, "step", "in_progress"));
-        s.apply_event(&settle(&id, if i == 0 { "failed" } else { "completed" }));
-    }
-    let progress = s.turn_progress().expect("progress");
-    assert_eq!(progress.steps as usize, MAX_STEP_MARKS + 3);
-    assert_eq!(progress.marks.len(), MAX_STEP_MARKS);
-    assert!(
-        progress.marks.iter().all(|m| *m == StepMark::Ok),
-        "the oldest (failed) mark fell off the front"
-    );
-}
-
-#[test]
-fn a_finished_turn_keeps_its_progress_for_the_broker() {
-    let mut s = fresh_state();
-    s.apply_event(&tool_call("tc-1", "pnpm build", "in_progress"));
-    s.apply_event(&settle("tc-1", "completed"));
-    let live = s.delegation_progress().expect("live progress");
-    s.apply_event(&AcpEvent::TurnComplete {
-        origin: Default::default(),
-        agents_at_work: false,
-        failure: None,
-        session_id: "ext".into(),
-        stop_reason: "end_turn".into(),
-        agent_type: "codex".into(),
-    });
-    assert!(s.active_tool_calls.is_empty());
-    assert_eq!(s.turn_progress(), None);
-    assert_eq!(s.delegation_progress(), Some(live));
-    // A repeated TurnComplete (the cancel path's late response) keeps it.
-    s.apply_event(&AcpEvent::TurnComplete {
-        origin: Default::default(),
-        agents_at_work: false,
-        failure: None,
-        session_id: "ext".into(),
-        stop_reason: "end_turn".into(),
-        agent_type: "codex".into(),
-    });
-    assert!(s.delegation_progress().is_some());
-}
-
-#[test]
-fn latest_live_reply_truncates_to_char_budget_and_handles_empty() {
-    // No live message yet → nothing to report.
-    assert_eq!(fresh_state().latest_live_reply(100), None);
-
-    let mut s = fresh_state();
-    s.apply_event(&AcpEvent::ContentDelta {
-        text: "0123456789abcdef".into(),
-        parent_tool_use_id: None,
-        message_id: None,
-    });
-    assert_eq!(s.latest_live_reply(10).as_deref(), Some("0123456789…"));
-}
-
-#[test]
-fn latest_live_reply_extracts_last_line_from_large_multiline_and_truncates_utf8() {
-    let mut s = fresh_state();
-    // A large multi-line streamed answer, a final multi-byte line, then
-    // trailing blank lines (which must be skipped). The tail extraction must
-    // not copy the whole answer, and truncation must land on a codepoint
-    // boundary.
-    let huge = "x".repeat(5000);
-    let last = "résumé 完成 ▸ 配置已更新";
-    s.apply_event(&AcpEvent::ContentDelta {
-        text: format!("{huge}\nintermediate\n{last}\n   \n"),
-        parent_tool_use_id: None,
-        message_id: None,
-    });
-    let out = s.latest_live_reply(8).unwrap();
-    // First 8 chars of `last` are r é s u m é <space> 完, then a truncation
-    // marker — codepoint-safe (8 multi-byte chars + the ellipsis), proving
-    // the cap counts chars, not bytes.
-    assert_eq!(out, "résumé 完…");
-    assert_eq!(out.chars().count(), 9);
-}
-
-#[test]
-fn latest_live_reply_stitches_text_split_by_interleaved_thinking() {
-    // A Thinking block between two text deltas yields two separate Text
-    // blocks; their concatenation forms the single answer line.
-    let mut s = fresh_state();
-    s.apply_event(&AcpEvent::ContentDelta {
-        text: "Answer ".into(),
-        parent_tool_use_id: None,
-        message_id: None,
-    });
-    s.apply_event(&AcpEvent::Thinking {
-        text: "hmm".into(),
-        parent_tool_use_id: None,
-        message_id: None,
-    });
-    s.apply_event(&AcpEvent::ContentDelta {
-        text: "continues here".into(),
-        parent_tool_use_id: None,
-        message_id: None,
-    });
-    assert_eq!(
-        s.latest_live_reply(100).as_deref(),
-        Some("Answer continues here")
-    );
+    assert_eq!(s.latest_step(100).as_deref(), Some("edit 完成.rs"));
+    s.apply_event(&settle("a-2", "failed"));
+    assert_eq!(s.latest_step(6).as_deref(), Some("edit 完…"), "finished or not");
 }
 
 #[test]
@@ -1769,7 +1591,6 @@ fn conversation_status_changed_event_is_a_visible_field_noop() {
         conversation_id: 7,
         folder_id: 3,
         parent_conversation_id: None,
-        parent_tool_use_id: None,
     });
     let before = s.to_snapshot();
     let before_status = s.status.clone();
@@ -1810,7 +1631,6 @@ fn conversation_linked_event_writes_ids_into_state_and_snapshot() {
         conversation_id: 42,
         folder_id: 7,
         parent_conversation_id: None,
-        parent_tool_use_id: None,
     });
     assert_eq!(s.conversation_id, Some(42));
     assert_eq!(s.folder_id, Some(7));
@@ -2207,7 +2027,7 @@ fn live_block_keeps_its_parent_and_old_blocks_parse() {
     ));
 }
 
-/// `last_assistant_text` is the delegation child's result — a subagent's
+/// `last_assistant_text` is what an agent reports — a subagent's
 /// trailing prose is the CHILD's voice and must not read as the answer.
 #[test]
 fn last_assistant_text_ignores_parented_blocks() {
@@ -2232,33 +2052,6 @@ fn last_assistant_text_ignores_parented_blocks() {
         agent_type: "claude_code".into(),
     });
     assert_eq!(s.last_assistant_text.as_deref(), Some("final answer"));
-}
-
-#[test]
-fn latest_live_reply_ignores_parented_blocks() {
-    let mut s = fresh_state();
-    s.status = ConnectionStatus::Prompting;
-    s.apply_event(&AcpEvent::Thinking {
-        text: "sub thinking".into(),
-        parent_tool_use_id: Some("toolu_p".into()),
-        message_id: None,
-    });
-    s.apply_event(&AcpEvent::ContentDelta {
-        text: "sub text".into(),
-        parent_tool_use_id: Some("toolu_p".into()),
-        message_id: None,
-    });
-    assert_eq!(
-        s.latest_live_reply(200),
-        None,
-        "parented-only content must not surface as the parent's live reply"
-    );
-    s.apply_event(&AcpEvent::ContentDelta {
-        text: "main progress".into(),
-        parent_tool_use_id: None,
-        message_id: None,
-    });
-    assert_eq!(s.latest_live_reply(200).as_deref(), Some("main progress"));
 }
 
 #[test]
@@ -2400,233 +2193,108 @@ fn turn_complete_clears_live_and_tool_calls_and_pending_permission() {
     assert_eq!(s.status, ConnectionStatus::Connected);
 }
 
-// --- active_delegations: running-only, snapshot-recoverable binding ---
+// --- The agents it started ---
 
-fn delegation_started(parent_tool_use_id: &str, child_conv: i32) -> AcpEvent {
-    AcpEvent::DelegationStarted {
-        parent_connection_id: "conn-test".into(),
-        parent_tool_use_id: parent_tool_use_id.into(),
-        child_connection_id: "child-conn-1".into(),
-        child_conversation_id: child_conv,
-        agent_type: AgentType::Codex,
-        task_preview: "run the tests".into(),
-        task_id: "task-ss-1".into(),
-        assistant_id: None,
-        assistant_name: None,
-        bot_uid: None,
+fn agents(names: &[&str], mail: bool, asks: bool) -> AcpEvent {
+    AcpEvent::AgentsAtWork {
+        agents: (1..)
+            .zip(names)
+            .map(|(id, name)| AgentAtWork {
+                conversation_id: id,
+                name: (*name).to_owned(),
+            })
+            .collect(),
+        mail,
+        asks,
     }
 }
 
-fn delegation_completed(parent_tool_use_id: &str, child_conv: i32) -> AcpEvent {
-    AcpEvent::DelegationCompleted {
-        parent_connection_id: "conn-test".into(),
-        parent_tool_use_id: parent_tool_use_id.into(),
-        child_connection_id: "child-conn-1".into(),
-        child_conversation_id: child_conv,
-        agent_type: AgentType::Codex,
-        result: DelegationResultSummary::Ok {
-            duration_ms: 1,
-            text_preview: None,
-        },
-        assistant_id: None,
-        assistant_name: None,
-        bot_uid: None,
-    }
+/// The event says how it is, not what changed. A client that attaches meanwhile
+/// has them from the snapshot.
+#[test]
+fn agents_at_work_are_what_the_last_word_says() {
+    let mut s = fresh_state();
+    s.apply_event(&agents(&["ui", "docs"], false, true));
+    s.apply_event(&agents(&["docs"], true, false));
+    assert_eq!(s.agents_at_work.len(), 1);
+    assert_eq!((s.agents_mail, s.agents_asks), (true, false));
+    // The end of its own turn doesn't end them.
+    s.apply_event(&turn_ended("end_turn"));
+    assert_eq!(s.agents_at_work.len(), 1);
+
+    let wire = serde_json::to_string(&s.to_snapshot()).unwrap();
+    let back: LiveSessionSnapshot = serde_json::from_str(&wire).unwrap();
+    assert_eq!(back.agents_at_work, s.agents_at_work);
+
+    s.apply_event(&agents(&[], false, false));
+    assert!(s.agents_at_work.is_empty());
+    let wire = serde_json::to_string(&s.to_snapshot()).unwrap();
+    assert!(!wire.contains("agents_at_work"), "off the wire when there are none");
 }
 
+/// They are behind the conversation, but don't end with its connection.
 #[test]
-fn delegation_started_populates_active_delegations_and_snapshot() {
+fn agents_it_started_are_background_work_of_their_own() {
+    use crate::models::BackgroundWork;
+    use codeg_protocol::agent::BackgroundTaskKind as Kind;
     let mut s = fresh_state();
-    s.apply_event(&delegation_started("pt-1", 99));
-
-    let d = s
-        .active_delegations
-        .get("pt-1")
-        .expect("active delegation recorded");
-    assert_eq!(d.child_conversation_id, 99);
-    assert_eq!(d.child_connection_id, "child-conn-1");
-    assert_eq!(d.agent_type, AgentType::Codex);
-
-    // Surfaced on the snapshot, and survives the JSON round-trip the web
-    // client hydrates from.
-    let snap = s.to_snapshot();
-    assert_eq!(snap.active_delegations.len(), 1);
-    let json = serde_json::to_string(&snap).unwrap();
-    let back: LiveSessionSnapshot = serde_json::from_str(&json).unwrap();
-    assert_eq!(back.active_delegations.len(), 1);
-    assert_eq!(back.active_delegations[0].parent_tool_use_id, "pt-1");
-    assert_eq!(back.active_delegations[0].child_conversation_id, 99);
+    let task = serde_json::json!({ "type": "async_task", "delta": {
+        "task_id": "a", "spawned": true, "name": "ui",
+        "task_type": "agent", "state": "running",
+    }});
+    s.apply_event(&serde_json::from_value(task).unwrap());
+    s.apply_event(&agents(&["docs"], false, false));
+    let ui = BackgroundWork::new(Kind::Agent, "ui");
+    let docs = BackgroundWork::new(Kind::Agent, "docs");
+    assert_eq!(s.background_work(), [ui.clone(), docs]);
+    assert_eq!(s.background_work_here(), [ui]);
 }
 
-/// Lifecycle accounting for every delegation, card or not: running children
-/// are tracked by connection id, outlive the parent's turn, reach the
-/// snapshot, and a replayed frame changes nothing.
-#[test]
-fn delegated_children_track_every_running_delegation() {
-    let running = |child: &str, running: bool| AcpEvent::DelegationChildRunning {
-        child_connection_id: child.into(),
-        running,
-    };
-    let mut s = fresh_state();
-    s.apply_event(&running("child-a", true));
-    s.apply_event(&running("child-b", true));
-    s.apply_event(&running("child-a", true));
-    s.apply_event(&AcpEvent::TurnComplete {
+fn turn_ended(stop_reason: &str) -> AcpEvent {
+    AcpEvent::TurnComplete {
         origin: Default::default(),
         agents_at_work: false,
         failure: None,
         session_id: "ext".into(),
-        stop_reason: "end_turn".into(),
+        stop_reason: stop_reason.into(),
         agent_type: "claude_code".into(),
-    });
-    assert_eq!(
-        s.delegated_children.iter().collect::<Vec<_>>(),
-        vec!["child-a", "child-b"]
-    );
-    assert!(s.active_delegations.is_empty(), "neither has a card");
-
-    let json = serde_json::to_string(&s.to_snapshot()).unwrap();
-    let back: LiveSessionSnapshot = serde_json::from_str(&json).unwrap();
-    assert_eq!(back.delegated_children, vec!["child-a", "child-b"]);
-
-    s.apply_event(&running("child-a", false));
-    s.apply_event(&running("child-a", false));
-    s.apply_event(&running("child-b", false));
-    assert!(s.delegated_children.is_empty());
-    let json = serde_json::to_string(&s.to_snapshot()).unwrap();
-    assert!(
-        !json.contains("delegated_children"),
-        "kept off the wire when empty"
-    );
-}
-
-#[test]
-fn active_delegations_survives_turn_complete() {
-    // Core regression for the web-only bug: an async delegation's child runs
-    // in the background AFTER the parent's `delegate_to_agent` tool call
-    // returns and the parent turn completes. TurnComplete clears
-    // live_message / active_tool_calls but MUST NOT clear active_delegations
-    // — otherwise the running binding vanishes from the snapshot the instant
-    // the parent turn ends, and a web/server attach (snapshot path) can't
-    // recover it.
-    let mut s = fresh_state();
-    s.apply_event(&AcpEvent::ToolCall {
-        tool_call_id: "pt-1".into(),
-        title: "delegate_to_agent".into(),
-        kind: "other".into(),
-        status: "in_progress".into(),
-        content: None,
-        raw_input: None,
-        raw_output: None,
-        locations: None,
-        meta: None,
-        images: None,
-    });
-    s.apply_event(&delegation_started("pt-1", 99));
-    assert!(s.active_tool_calls.contains_key("pt-1"));
-    assert!(s.active_delegations.contains_key("pt-1"));
-
-    s.apply_event(&AcpEvent::TurnComplete {
-        origin: Default::default(),
-        agents_at_work: false,
-        failure: None,
-        session_id: "ext".into(),
-        stop_reason: "end_turn".into(),
-        agent_type: "claude_code".into(),
-    });
-
-    assert!(
-        s.active_tool_calls.is_empty(),
-        "TurnComplete still clears in-flight tool calls"
-    );
-    assert!(
-        s.active_delegations.contains_key("pt-1"),
-        "running delegation binding must survive TurnComplete"
-    );
-    assert_eq!(
-        s.to_snapshot().active_delegations.len(),
-        1,
-        "binding still on the snapshot a post-turn attach would receive"
-    );
-}
-
-#[test]
-fn delegation_completed_removes_entry() {
-    // Completed delegations are NOT retained here — their terminal state is
-    // recovered from the child's persisted DB row (inject_delegation_meta)
-    // and the live DelegationProvider binding, not from this in-flight set.
-    let mut s = fresh_state();
-    s.apply_event(&delegation_started("pt-1", 99));
-    assert!(s.active_delegations.contains_key("pt-1"));
-    s.apply_event(&delegation_completed("pt-1", 99));
-    assert!(
-        !s.active_delegations.contains_key("pt-1"),
-        "completed delegation removed from the in-flight set"
-    );
-    assert!(s.to_snapshot().active_delegations.is_empty());
-}
-
-#[test]
-fn delegation_completed_without_started_is_noop() {
-    // A stream that only delivered the completion (started never observed on
-    // this connection) must not synthesize a phantom entry: removing an
-    // absent key is a no-op, and there is no running child to bind.
-    let mut s = fresh_state();
-    s.apply_event(&delegation_completed("pt-unknown", 7));
-    assert!(s.active_delegations.is_empty());
-}
-
-#[test]
-fn active_delegations_unbounded_by_running_fanout() {
-    // No cap: a parent fanning out far past any old soft bound keeps every
-    // running binding (size tracks live concurrency, not an artificial
-    // limit). Completing them drains the set back to empty.
-    let mut s = fresh_state();
-    let n: i32 = 200;
-    for i in 0..n {
-        s.apply_event(&delegation_started(&format!("pt-{i}"), 1000 + i));
     }
-    assert_eq!(s.active_delegations.len(), n as usize);
-    assert_eq!(s.to_snapshot().active_delegations.len(), n as usize);
-    for i in 0..n {
-        s.apply_event(&delegation_completed(&format!("pt-{i}"), 1000 + i));
-    }
-    assert!(s.active_delegations.is_empty());
 }
 
+/// What a turn came to is put down once, with the delivery it began with.
 #[test]
-fn delegation_binding_survives_snapshot_split_like_live() {
-    // Path A (live): apply started + completed straight through.
-    // Path B (reconnect): apply started, snapshot round-trip mid-flight,
-    // then apply completed. Both must converge — proving a running
-    // delegation recovered from the snapshot ends identically to one tracked
-    // live. This is the exact web-attach path the original bug broke.
-    let mut a = fresh_state();
-    a.apply_event(&delegation_started("tc-1", 99));
-    a.apply_event(&delegation_completed("tc-1", 99));
+fn an_ended_turn_is_kept_until_it_is_asked_for() {
+    let mut s = fresh_state();
+    s.turn_in_flight = true;
+    s.collab_delivery = Some("cd-1".into());
+    s.apply_event(&AcpEvent::ContentDelta {
+        text: "done".into(),
+        parent_tool_use_id: None,
+        message_id: None,
+    });
+    s.apply_event(&turn_ended("end_turn"));
+    // The cancel path's late response.
+    s.apply_event(&turn_ended("end_turn"));
+    s.turn_in_flight = true;
+    s.apply_event(&turn_ended("cancelled"));
 
-    let mut b = fresh_state();
-    b.apply_event(&delegation_started("tc-1", 99));
-    // Snapshot round-trip while the child is still running: the running
-    // binding must ride along on the wire shape the web client hydrates from.
-    let snap = b.to_snapshot();
-    assert_eq!(snap.active_delegations.len(), 1);
-    assert_eq!(snap.active_delegations[0].parent_tool_use_id, "tc-1");
-    let wire = serde_json::to_string(&snap).unwrap();
-    let _back: LiveSessionSnapshot = serde_json::from_str(&wire).unwrap();
-    b.apply_event(&delegation_completed("tc-1", 99));
-
+    let ended = s.take_ended_turns();
+    let told: Vec<_> = ended
+        .iter()
+        .map(|turn| (turn.delivery_id.as_deref(), turn.stop_reason.as_str(), turn.reply.as_deref()))
+        .collect();
     assert_eq!(
-        serde_json::to_value(a.to_snapshot().active_delegations).unwrap(),
-        serde_json::to_value(b.to_snapshot().active_delegations).unwrap(),
-        "snapshot-recovered delegation must match the live-tracked one"
+        told,
+        [(Some("cd-1"), "end_turn", Some("done")), (None, "cancelled", None)]
     );
+    assert!(ended.iter().all(|turn| turn.prompted));
+    assert!(s.take_ended_turns().is_empty());
 }
 
 #[test]
 fn turn_complete_captures_only_trailing_text_block() {
-    // last_assistant_text (the delegation result text surfaced by
-    // get_delegation_status) keeps only the final text run — the answer
+    // last_assistant_text (what an agent reports to the one that started
+    // it) keeps only the final text run — the answer
     // after the last tool call — not intermediate narration.
     let mut s = fresh_state();
     s.live_message = Some(LiveMessage {
@@ -2763,7 +2431,7 @@ fn turn_complete_keeps_final_text_before_a_trailing_plan_block() {
 #[test]
 fn turn_complete_clears_stale_last_assistant_text() {
     // A turn that ends with no concluding text must CLEAR any prior value
-    // rather than leak it as this turn's delegation result.
+    // rather than leak it as this turn's reply.
     let mut s = fresh_state();
     s.last_assistant_text = Some("stale text from an earlier turn".into());
     s.live_message = Some(LiveMessage {
@@ -2827,8 +2495,8 @@ fn turn_complete_stamps_when_the_answer_was_captured() {
 /// A turn that never opened a live message has no text of its own either.
 /// An agent whose only output was an empty text chunk reaches exactly that
 /// state (`append_text_delta` drops it), and the turn still ends on
-/// `end_turn` — so without clearing, `get_delegation_status` would hand the
-/// PREVIOUS turn's answer back as this turn's result.
+/// `end_turn` — so without clearing, the PREVIOUS turn's answer would be
+/// reported as this turn's result.
 #[test]
 fn turn_complete_clears_stale_text_when_the_turn_produced_nothing() {
     let mut s = fresh_state();

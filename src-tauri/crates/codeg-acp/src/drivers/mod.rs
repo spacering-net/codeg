@@ -8,6 +8,7 @@
 //! - [`unknown`]: what a CLI says that Codeg doesn't know.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::driver::registry::register;
 use crate::models::agent::AgentType;
@@ -28,13 +29,22 @@ use codex::pool::{CodexPool, PoolConfig};
 /// with this name, and every tool-name check keys on it).
 pub const CODEG_MCP_SERVER: &str = "codeg-mcp";
 
+/// How long a call of codeg-mcp may take, told to each agent that takes a limit
+/// for one server: some of its tools wait for a person. The user's servers keep
+/// theirs.
+pub const CODEG_MCP_CALL_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// codeg-mcp's tools a session may call without an approval card, which each
 /// CLI is told in its own way instead of Codeg answering the request itself
-/// (§3.3, R3): the question tool (its card is the user's consent) and the
-/// tools that only read Codeg's own records. The read-only list mirrors
-/// `acp::connection::permissions::CODEG_READ_ONLY_TOOLS`.
+/// (§3.3, R3): the question tool (its card is the user's consent), the tools
+/// that only read Codeg's own records, and those that reach agents
+/// already started. All but the first mirror
+/// `acp::connection::permissions::CODEG_UNASKED_TOOLS`, which says why.
 pub const CODEG_MCP_AUTO_ALLOWED: &[&str] = &[
     "ask_user_question",
+    "list_agents",
+    "tell_agent",
+    "stop_agent",
     "get_session_info",
     "project_list",
     "item_list",

@@ -11,6 +11,7 @@ import type {
   SnapshotSince,
   TranscriptSnapshot,
 } from "@/lib/agent-contract"
+import { isKeptQuestion } from "@/lib/kept-questions"
 import {
   isRebindUnsure,
   mergeChanges,
@@ -219,6 +220,8 @@ function isDelta(event: AgentEvent): boolean {
  */
 export class AgentEventIntake {
   private readonly connections = new Map<string, ConnectionIntake>()
+  /** The questions the backend keeps that this client saw open. */
+  private readonly keptQuestions = new Set<RequestId>()
 
   constructor(private deps: AgentEventIntakeDeps) {}
 
@@ -379,6 +382,16 @@ export class AgentEventIntake {
     }
   }
 
+  /** Whether `request` is a question this client saw open before, on this
+   *  connection or another: one the backend keeps opens again on the next
+   *  one, and is no news there. */
+  private askedBefore(request: AgentRequest): boolean {
+    if (!isKeptQuestion(request)) return false
+    const known = this.keptQuestions.has(request.request_id)
+    this.keptQuestions.add(request.request_id)
+    return known
+  }
+
   /** Keep the connection's open requests current with `envelope`, and
    *  announce a request this client sees open for the first time. */
   private trackRequests(c: ConnectionIntake, envelope: EventEnvelope): void {
@@ -390,7 +403,7 @@ export class AgentEventIntake {
       this.deps.onRequestsChanged?.(c.connectionId)
       if (c.seen.has(request.request_id)) return
       c.seen.add(request.request_id)
-      this.announce(c, request)
+      if (!this.askedBefore(request)) this.announce(c, request)
     } else if (
       envelope.type === "request.resolved" ||
       envelope.type === "request.withdrawn"
@@ -654,7 +667,7 @@ export class AgentEventIntake {
     for (const request of requests.values()) {
       if (c.seen.has(request.request_id)) continue
       c.seen.add(request.request_id)
-      if (c.loadedOnce) fresh.push(request)
+      if (!this.askedBefore(request) && c.loadedOnce) fresh.push(request)
     }
     const changed = !sameRequests(c.requests, requests)
     c.requests = requests

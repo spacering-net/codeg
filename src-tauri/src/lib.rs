@@ -86,6 +86,7 @@ pub use codeg_core::process_tree;
 mod relaunch;
 pub mod relay;
 pub use codeg_core::runtime_lock;
+pub use codeg_core::runtimes;
 #[cfg(feature = "tauri-runtime")]
 mod secure_input;
 /// The skills engine: every skill link, copy, status and store write
@@ -947,6 +948,12 @@ mod tauri_app {
                     return Ok(());
                 }
 
+                // Which of the runtimes here this is: what one runs, the others
+                // leave to it (mirrored in `bin/codeg_server.rs`).
+                if let Err(e) = crate::runtimes::start(&effective_data_dir) {
+                    tracing::warn!("[startup] this runtime has no lock of its own: {e}");
+                }
+
                 let app_version = env!("CARGO_PKG_VERSION");
                 let database = match tauri::async_runtime::block_on(db::init_database(
                     &effective_data_dir,
@@ -1406,34 +1413,34 @@ mod tauri_app {
                     ));
                 }
 
-                // Delegation broker + UDS listener. Built from the managed
-                // ConnectionManager + DB so spawn / depth-lookup work against
-                // live state. Managed alongside the existing per-resource
-                // states so commands (Tauri + web) can resolve them by type.
-                // MUST run before the LifecycleSubscriber spawn below so the
-                // broker handle is available to it.
-                let broker_for_lifecycle = {
+                // The agents that agents start (`acp::collab`), and the listener
+                // codeg-mcp's calls come in by. Built from the managed
+                // ConnectionManager + DB, and managed alongside the existing
+                // per-resource states so commands (Tauri + web) can resolve
+                // them by type. MUST run before the LifecycleSubscriber spawn
+                // below, which tells the engine how each turn ended.
+                {
                     let cm_state = app.state::<ConnectionManager>();
                     let db_conn = app.state::<db::AppDatabase>().conn.clone();
-                    let (
-                        broker,
+                    crate::personal_agent::host::pin_data_dir(effective_data_dir.clone());
+                    let crate::app_state::CollabStack {
+                        collab,
+                        assistants,
                         tokens,
                         socket_path,
-                        feedback_config,
-                        question_config,
-                        session_info_config,
-                        chat_authoring_config,
-                        browser_tools_config,
-                        computer_tools_config,
-                    ) = {
-                        crate::personal_agent::host::pin_data_dir(effective_data_dir.clone());
-                        crate::app_state::build_delegation_stack(
-                            &cm_state,
-                            db_conn.clone(),
-                            effective_data_dir.clone(),
-                        )
-                    };
-                    app.manage(broker.clone());
+                        feedback: feedback_config,
+                        question: question_config,
+                        session_info: session_info_config,
+                        chat_authoring: chat_authoring_config,
+                        browser_tools: browser_tools_config,
+                        computer_tools: computer_tools_config,
+                    } = crate::app_state::build_collab_stack(
+                        &cm_state,
+                        db_conn.clone(),
+                        effective_data_dir.clone(),
+                        crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                    );
+                    app.manage(collab.clone());
                     app.manage(tokens.clone());
                     app.manage(feedback_config.clone());
                     app.manage(question_config.clone());
@@ -1449,9 +1456,9 @@ mod tauri_app {
                         socket_path.clone(),
                     ));
 
-                    // Push persisted settings into the broker + feedback + question
+                    // Push persisted settings into the engine + feedback + question
                     // + session-info config before listener accept.
-                    let broker_for_init = broker.clone();
+                    let collab_for_init = collab.clone();
                     let db_for_init = db_conn.clone();
                     let feedback_for_init = feedback_config.clone();
                     let question_for_init = question_config.clone();
@@ -1462,7 +1469,7 @@ mod tauri_app {
                     tauri::async_runtime::block_on(async move {
                         delegation_commands::apply_persisted_config(
                             &db_for_init,
-                            &broker_for_init,
+                            &collab_for_init,
                         )
                         .await;
                         crate::commands::feedback::apply_persisted_feedback_config(
@@ -1516,9 +1523,9 @@ mod tauri_app {
                     );
                     app.manage(computer_service.clone());
 
-                    let listener_broker = broker.clone();
                     let listener = crate::acp::delegation::listener::DelegationListener::new(
-                        listener_broker,
+                        collab,
+                        assistants,
                         tokens,
                         std::sync::Arc::new(
                             crate::acp::manager::ConnectionManagerParentLookup {
@@ -1584,8 +1591,7 @@ mod tauri_app {
                             tracing::error!("[delegation] listener failed to start: {e}");
                         }
                     });
-                    broker
-                };
+                }
 
                 // Spawn the LifecycleSubscriber: persists cross-connection DB state
                 // (currently `external_id` on conversation rows when SessionStarted fires)
@@ -1604,7 +1610,6 @@ mod tauri_app {
                         db_conn,
                         cm,
                         bus,
-                        Some(broker_for_lifecycle),
                     ));
                 }
 
@@ -1800,15 +1805,28 @@ mod tauri_app {
                 // before would be taken for part of it. Then those the restart
                 // cut off, if the user wants that.
                 let connections = app.state::<ConnectionManager>().clone_ref();
+                let runs_tasks = tasks.is_some();
                 tauri::async_runtime::spawn(async move {
                     if let Some(engine) = automations {
                         engine.booted().await;
                     }
+                    if runs_tasks {
+                        let within = std::time::Duration::from_secs(60);
+                        crate::work_task::wait_boot_reconciled(within).await;
+                    }
                     if let Some(host) = assistants {
                         host.booted().await;
                     }
+                    // The runs of `codeg-cli` are over: none of their agents goes on.
+                    if let Some(collab) = connections.collab() {
+                        collab.end_cli_runs().await;
+                    }
                     codeg_acp::sources::stops::start().await;
                     codeg_acp::sources::after_restart::start(&connections).await;
+                    // And the agents that agents started, for as long as this runs.
+                    if let Some(collab) = connections.collab().cloned() {
+                        crate::acp::collab::live::run(collab).await;
+                    }
                 });
 
                 // OS `codeg://` URLs. Register the listener after the DB is

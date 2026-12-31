@@ -11,15 +11,16 @@ use tokio::task::JoinHandle;
 use super::i18n::{self, Lang};
 use super::message_formatter::format_agent_error;
 use super::session_bridge::{ActiveSession, PendingPermission, SessionBridge};
-use super::tool_detail::{format_tool_call_detail, truncate_str};
+use super::tool_detail::format_tool_call_detail;
 use super::types::{ChannelMessageTarget, MessageLevel, RichMessage};
 use crate::acp::current_connection::Settled;
+use crate::acp::delegation::is_codeg_mcp_tool;
 use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::lifecycle::turn_complete_status;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{
-    AcpEvent, ConnectionStatus, DelegationResultSummary, EventEnvelope, PermissionAnswerOrigin,
-    PermissionOptionInfo, PromptInputBlock,
+    AcpEvent, ConnectionStatus, EventEnvelope, PermissionAnswerOrigin, PermissionOptionInfo,
+    PromptInputBlock,
 };
 
 use crate::db::entities::conversation::ConversationStatus;
@@ -368,18 +369,6 @@ async fn handle_acp_envelope(
             raw_input,
             ..
         } => {
-            // Emit a "delegation started" placeholder to the channel so
-            // remote users see something happen as soon as the parent agent
-            // fires `delegate_to_agent`, not only when the child wraps up.
-            let delegation_announce = if is_delegation_title(title) {
-                raw_input
-                    .as_deref()
-                    .and_then(extract_agent_type)
-                    .map(|agent| format!("🤖 Delegating to {agent}…"))
-            } else {
-                None
-            };
-
             let mut guard = bridge.lock().await;
             if let Some(session) = guard.get_mut(connection_id) {
                 // Store title for progress indicator; store raw_input for later
@@ -389,12 +378,6 @@ async fn handle_acp_envelope(
                         .tool_call_inputs
                         .insert(tool_call_id.clone(), input.to_string());
                 }
-                if let Some(text) = delegation_announce {
-                    let target = session.target.clone();
-                    drop(guard);
-                    let msg = RichMessage::info(text);
-                    let _ = manager.send_to_target(&target, &msg).await;
-                }
             }
         }
 
@@ -403,7 +386,6 @@ async fn handle_acp_envelope(
             title,
             status,
             raw_input,
-            raw_output,
             ..
         } => {
             let mut guard = bridge.lock().await;
@@ -417,113 +399,54 @@ async fn handle_acp_envelope(
 
                 if status.as_deref() == Some("completed") {
                     let effective_title = title.as_deref().unwrap_or("tool");
-                    let is_delegation = is_delegation_title(effective_title)
-                        || session
-                            .tool_call_inputs
-                            .get(tool_call_id)
-                            .map(|s| names_delegation_target(s))
-                            .unwrap_or(false)
-                        || raw_input
-                            .as_deref()
-                            .map(names_delegation_target)
-                            .unwrap_or(false);
-                    let target = session.target.clone();
-                    if is_delegation {
-                        let already_rendered = session.delegation_rendered.contains(tool_call_id);
-                        let report = parse_delegation_report(raw_output.as_deref());
-                        if report.as_ref().is_some_and(|r| r.is_terminal()) {
-                            // Terminal tool output (a fast-complete result, or a
-                            // setup failure). Render it EXACTLY ONCE, gated on the
-                            // `delegation_rendered` marker (NOT the input map,
-                            // which `raw_input` updates re-populate). This is the
-                            // only surface for setup failures and synthetic-id
-                            // fast-completes (neither emits `DelegationCompleted`),
-                            // and it no-ops when the completion event already
-                            // rendered first.
-                            if !already_rendered {
-                                let agent = delegation_target_label(
-                                    session
-                                        .tool_call_inputs
-                                        .get(tool_call_id)
-                                        .map(String::as_str)
-                                        .or(raw_input.as_deref()),
-                                    report.as_ref().and_then(|r| r.assistant_name.as_deref()),
-                                )
-                                .unwrap_or_else(|| "agent".to_string());
-                                let body =
-                                    format_delegation_terminal(&agent, report.as_ref().unwrap());
-                                session.delegation_rendered.insert(tool_call_id.clone());
-                                session.tool_call_inputs.remove(tool_call_id);
-                                drop(guard);
-                                let msg = RichMessage::info(body);
-                                let _ = manager.send_to_target(&target, &msg).await;
-                            }
-                        } else if !already_rendered {
-                            // Running ack (or unparseable output): announce the
-                            // background task. KEEP the stored input — the eventual
-                            // `DelegationCompleted` render needs the agent_type.
-                            // Suppressed once the result has rendered, so a late
-                            // re-emitted ack can't appear after the result.
-                            let agent = delegation_target_label(
-                                session
-                                    .tool_call_inputs
-                                    .get(tool_call_id)
-                                    .map(String::as_str)
-                                    .or(raw_input.as_deref()),
-                                report.as_ref().and_then(|r| r.assistant_name.as_deref()),
-                            )
-                            .unwrap_or_else(|| "agent".to_string());
-                            drop(guard);
-                            let msg = RichMessage::info(format_delegation_ack(&agent));
-                            let _ = manager.send_to_target(&target, &msg).await;
-                        }
-                    } else {
-                        let stored_input = session.tool_call_inputs.remove(tool_call_id);
-                        let input_ref = stored_input.as_deref().or(raw_input.as_deref());
-                        let body =
-                            format!(">> {}", format_tool_call_detail(effective_title, input_ref));
-                        drop(guard);
-                        let msg = RichMessage::info(body);
-                        let _ = manager.send_to_target(&target, &msg).await;
+                    let stored_input = session.tool_call_inputs.remove(tool_call_id);
+                    // What comes of them the chat hears by itself
+                    // (`AgentsAtWork`).
+                    if is_agent_tool(effective_title) {
+                        return;
                     }
+                    let target = session.target.clone();
+                    let input_ref = stored_input.as_deref().or(raw_input.as_deref());
+                    let body =
+                        format!(">> {}", format_tool_call_detail(effective_title, input_ref));
+                    drop(guard);
+                    let msg = RichMessage::info(body);
+                    let _ = manager.send_to_target(&target, &msg).await;
                 }
             }
         }
 
-        // The async delegation result for the normal (slow) case: the tool
-        // output was a running ack (handled above), and the child's final
-        // outcome surfaces here. Rendered EXACTLY ONCE via the same stored-input
-        // dedup token — if a terminal `ToolCallUpdate` already rendered (and
-        // removed it), skip. (A synthetic `parent_tool_use_id` never reaches a
-        // bridged session's stored input, so this arm no-ops for synthetic ids,
-        // which is correct — the terminal `ToolCallUpdate` is their surface.)
-        AcpEvent::DelegationCompleted {
-            parent_tool_use_id,
-            result,
-            assistant_name,
-            ..
-        } => {
+        // Told a moment later, those that started close together at once
+        // (`flush_progress`), or with the end of the turn.
+        AcpEvent::AgentsAtWork { agents, .. } => {
             let mut guard = bridge.lock().await;
             if let Some(session) = guard.get_mut(connection_id) {
-                // Render EXACTLY ONCE, gated on the `delegation_rendered` marker:
-                // if a terminal `ToolCallUpdate` already rendered this task's
-                // result, skip. (A synthetic `parent_tool_use_id` is never emitted
-                // here at all, so this arm naturally no-ops for synthetic ids —
-                // the terminal `ToolCallUpdate` is their surface.)
-                if !session.delegation_rendered.contains(parent_tool_use_id) {
-                    let stored_input = session.tool_call_inputs.remove(parent_tool_use_id);
-                    let agent =
-                        delegation_target_label(stored_input.as_deref(), assistant_name.as_deref())
-                            .unwrap_or_else(|| "sub-agent".to_string());
-                    session
-                        .delegation_rendered
-                        .insert(parent_tool_use_id.clone());
-                    let target = session.target.clone();
-                    drop(guard);
-                    let msg = RichMessage::info(format_delegation_result(&agent, result));
-                    let _ = manager.send_to_target(&target, &msg).await;
-                }
+                let names: Vec<String> = agents.iter().map(|agent| agent.name.clone()).collect();
+                let new = names.iter().filter(|name| !session.agents.contains(*name));
+                session.new_agents.extend(new.cloned());
+                session.agents = names;
             }
+        }
+
+        // The agents are through, and nothing of theirs began another turn.
+        AcpEvent::BackgroundWorkEnded { agent_type } => {
+            let session = {
+                let guard = bridge.lock().await;
+                guard
+                    .get(connection_id)
+                    .map(|s| (s.target.clone(), s.conversation_id, s.agent_type))
+            };
+            let Some((target, conv_id, kind)) = session else {
+                return;
+            };
+            let _ = conn_mgr
+                .settle_status(db, conv_id, connection_id, kind, Settled::Completed)
+                .await;
+            let lang = get_lang(db).await;
+            let msg = RichMessage::info(i18n::background_work_ended(lang))
+                .with_title(i18n::task_done_title(lang))
+                .with_field("Agent", agent_type);
+            let _ = manager.send_to_target(&target, &msg).await;
         }
 
         AcpEvent::PermissionRequest {
@@ -634,6 +557,7 @@ async fn handle_acp_envelope(
             stop_reason,
             failure,
             agent_type,
+            agents_at_work,
             ..
         } => {
             let mut guard = bridge.lock().await;
@@ -649,6 +573,9 @@ async fn handle_acp_envelope(
                 // BEFORE dropping the guard so a second TurnComplete can't
                 // double-send it; retry below once the lock is released.
                 let deferred_kickoff = session.pending_prompt.take();
+                // Said below.
+                session.new_agents.clear();
+                let agents = session.agents.join(", ");
                 // It gave way to a message, or went with its connection, and the
                 // chat knows what it stopped on.
                 let told = session.told_stop.is_some() && failure.is_some();
@@ -664,28 +591,31 @@ async fn handle_acp_envelope(
                 } else {
                     RichMessage::info(body)
                 };
+                // What it said goes out as ever; the task isn't done before the
+                // agents it started are.
+                let goes_on = !failed && *agents_at_work;
                 let msg = msg
-                    .with_title(match (lang, failed) {
-                        (Lang::ZhCn | Lang::ZhTw, false) => "任务完成",
-                        (Lang::ZhCn | Lang::ZhTw, true) => "任务失败",
-                        (_, false) => "Turn Complete",
-                        (_, true) => "Turn Failed",
+                    .with_title(match (failed, goes_on) {
+                        (true, _) => i18n::task_failed_title(lang),
+                        (false, true) => i18n::task_goes_on_title(lang),
+                        (false, false) => i18n::task_done_title(lang),
                     })
-                    .with_field("Agent", agent_type)
-                    .with_field(
-                        match lang {
-                            Lang::ZhCn | Lang::ZhTw => "结束原因",
-                            _ => "Stop Reason",
-                        },
+                    .with_field("Agent", agent_type);
+                let msg = match goes_on {
+                    true if agents.is_empty() => msg,
+                    true => msg.with_field(i18n::agents_at_work_label(lang), agents),
+                    false => msg.with_field(
+                        i18n::stop_reason_label(lang),
                         match failure {
                             Some(failure) => failure.clone(),
                             None => localize_stop_reason(stop_reason, lang),
                         },
-                    );
+                    ),
+                };
 
                 // Before the message, whose delivery may take long: the next turn
                 // may have begun, or failed, by then.
-                if stop_reason == "end_turn" && failure.is_none() {
+                if stop_reason == "end_turn" && failure.is_none() && !goes_on {
                     let _ = conn_mgr
                         .settle_status(db, conv_id, connection_id, kind, Settled::Completed)
                         .await;
@@ -904,6 +834,10 @@ async fn flush_progress(
         let mut guard = bridge.lock().await;
         let mut out = Vec::new();
         for session in guard.all_sessions_mut() {
+            if !session.new_agents.is_empty() {
+                let names = std::mem::take(&mut session.new_agents).join(", ");
+                out.push((session.target.clone(), i18n::agents_started(lang, &names)));
+            }
             if !session.content_buffer.is_empty()
                 && session.last_flushed.elapsed() >= Duration::from_secs(FLUSH_INTERVAL_SECS)
             {
@@ -1106,395 +1040,18 @@ fn localize_stop_reason(reason: &str, lang: Lang) -> String {
     .to_string()
 }
 
-/// Title-side match for `delegate_to_agent`. Title is free-form text the
-/// host agent composes; some hosts copy the bare MCP method, some prefix
-/// it with `mcp__<server>__`, some rephrase it. Match by substring so any
-/// of those forms get the delegation-announcement path. The completion-
-/// side callsite already pairs this with a raw_input shape check, so a
-/// rare false-positive here just sends one announce message that gets
-/// overwritten by the completion's actual outcome.
-fn is_delegation_title(title: &str) -> bool {
-    let normalized = title.to_lowercase().replace([' ', '-'], "_");
-    normalized.contains("delegate_to_agent")
+/// Whether a call's title is one of codeg's own tools an agent starts, tells
+/// and looks after others with.
+fn is_agent_tool(title: &str) -> bool {
+    ["start_agent", "tell_agent", "list_agents", "stop_agent"]
+        .iter()
+        .any(|tool| is_codeg_mcp_tool(title, tool))
 }
 
-/// Pull `agent_type` out of the raw_input JSON (e.g. `{"agent_type":"codex",
-/// "task":"..."}`). Returns the canonical string the agent supplied so the
-/// announce message matches what the user wrote, not a re-mapped label.
-fn extract_agent_type(raw_input: &str) -> Option<String> {
-    let parsed: serde_json::Value = serde_json::from_str(raw_input).ok()?;
-    parsed
-        .get("agent_type")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-}
-
-/// The `assistant_id` a `delegate_to_agent` raw_input names, by the same
-/// parser the listener dispatches with.
-/// The assistant the arguments name, as the relay says it when no name came
-/// with the report: an old link's by its number, the owner's by its uid as
-/// "an assistant" (its uid says nothing to a reader).
-fn extract_assistant_label(raw_input: &str) -> Option<String> {
-    use crate::acp::delegation::types::{delegation_target_from_args, DelegationTarget};
-    let parsed: serde_json::Value = serde_json::from_str(raw_input).ok()?;
-    match delegation_target_from_args(&parsed) {
-        Ok(DelegationTarget::Assistant(id)) => Some(format!("assistant #{id}")),
-        Ok(DelegationTarget::Bot(_)) => Some("an assistant".to_string()),
-        _ => None,
-    }
-}
-
-/// Whether a raw_input looks like `delegate_to_agent` arguments: an agent
-/// slug, or a task for an assistant.
-fn names_delegation_target(raw_input: &str) -> bool {
-    extract_agent_type(raw_input).is_some()
-        || (extract_assistant_label(raw_input).is_some()
-            && serde_json::from_str::<serde_json::Value>(raw_input)
-                .ok()
-                .is_some_and(|v| v.get("task").is_some()))
-}
-
-/// Who a delegation went to, for the relay's lines: the assistant's name when
-/// the report or event carried it, `assistant #<id>` when only the arguments
-/// named one, otherwise the agent slug the caller supplied.
-fn delegation_target_label(raw_input: Option<&str>, assistant_name: Option<&str>) -> Option<String> {
-    if let Some(name) = assistant_name.map(str::trim).filter(|n| !n.is_empty()) {
-        return Some(name.to_string());
-    }
-    let raw_input = raw_input?;
-    if let Some(label) = extract_assistant_label(raw_input) {
-        return Some(label);
-    }
-    extract_agent_type(raw_input)
-}
-
-/// Ack line for a `delegate_to_agent` call: under async delegation the tool
-/// output is just a task id, so the channel shows that the sub-agent started
-/// and is running in the background. The result lands later via
-/// [`format_delegation_result`] on `DelegationCompleted`.
-fn format_delegation_ack(agent: &str) -> String {
-    format!("🚀 Delegated to {agent}; running in background")
-}
-
-/// A `delegate_to_agent` tool output parsed into the fields the chat relay
-/// needs to classify it (running ack vs terminal) and render the terminal line.
-struct DelegationReportView {
-    status: Option<String>,
-    error_code: Option<String>,
-    message: Option<String>,
-    text: Option<String>,
-    /// The assistant the task ran as, when it ran as one.
-    assistant_name: Option<String>,
-}
-
-impl DelegationReportView {
-    fn is_terminal(&self) -> bool {
-        matches!(
-            self.status.as_deref(),
-            Some("completed") | Some("failed") | Some("canceled")
-        )
-    }
-}
-
-/// Parse a `delegate_to_agent` tool output into a [`DelegationReportView`],
-/// unwrapping the MCP `CallToolResult` envelope's `structuredContent` and
-/// tolerating host wrappers — notably Codex, which serializes MCP output as
-/// `"Wall time: N seconds\nOutput:\n<json>"` (sometimes with a trailing cursor
-/// char). Mirrors the frontend's lenient extraction so terminal detection works
-/// across hosts. Returns `None` when no JSON object can be recovered.
-fn parse_delegation_report(raw_output: Option<&str>) -> Option<DelegationReportView> {
-    let value = parse_json_lenient(raw_output?)?;
-    let report = value.get("structuredContent").unwrap_or(&value);
-    Some(DelegationReportView {
-        status: report
-            .get("status")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        error_code: report
-            .get("error_code")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        message: report
-            .get("message")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        text: report
-            .get("text")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-        assistant_name: report
-            .get("assistant_name")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-    })
-}
-
-/// Parse JSON tolerant of a textual prefix/suffix around the object (Codex
-/// wrapping): try a direct parse, then scan back from the last `}` to the first
-/// `{` until a balanced span parses. Bounded by the count of `}` characters.
-fn parse_json_lenient(s: &str) -> Option<serde_json::Value> {
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(s.trim()) {
-        return Some(v);
-    }
-    let start = s.find('{')?;
-    let mut end = s.rfind('}')?;
-    while end > start {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s[start..=end]) {
-            return Some(v);
-        }
-        match s[start..end].rfind('}') {
-            Some(rel) => end = start + rel,
-            None => break,
-        }
-    }
-    None
-}
-
-/// Render a TERMINAL delegation tool output (a fast-complete result, or a setup
-/// failure: delegation disabled / depth rejected / spawn failed). Used when the
-/// terminal line surfaces via the tool output rather than `DelegationCompleted`
-/// (setup failures and synthetic-id fast-completes emit no `DelegationCompleted`).
-fn format_delegation_terminal(agent: &str, view: &DelegationReportView) -> String {
-    if view.status.as_deref() == Some("completed") {
-        let body = view
-            .text
-            .as_deref()
-            .or(view.message.as_deref())
-            .unwrap_or("")
-            .trim();
-        return if body.is_empty() {
-            format!("✅ {agent} done")
-        } else {
-            format!("✅ {agent}: {}", truncate_str(body, 200))
-        };
-    }
-    match view
-        .message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(message) => format!("❌ {agent} failed: {}", truncate_str(message, 200)),
-        None => format!(
-            "❌ {agent} failed ({})",
-            view.error_code.as_deref().unwrap_or("error")
-        ),
-    }
-}
-
-/// Result line for a finished delegation, from the `DelegationCompleted`
-/// summary: a compact ✅/❌ with the bounded preview the broker attached.
-fn format_delegation_result(agent: &str, result: &DelegationResultSummary) -> String {
-    match result {
-        DelegationResultSummary::Ok { text_preview, .. } => {
-            match text_preview
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(preview) => format!("✅ {agent}: {}", truncate_str(preview, 200)),
-                None => format!("✅ {agent} done"),
-            }
-        }
-        DelegationResultSummary::Err { error_code } => {
-            format!("❌ {agent} failed ({error_code})")
-        }
-    }
-}
-
+/// What the chat reads, through the real `handle_acp_envelope` and a backend
+/// that records it.
 #[cfg(test)]
-mod delegation_relay_tests {
-    use super::*;
-
-    #[test]
-    fn is_delegation_title_matches_variants() {
-        assert!(is_delegation_title("delegate_to_agent"));
-        assert!(is_delegation_title("Delegate To Agent"));
-        assert!(is_delegation_title("delegate-to-agent"));
-        assert!(is_delegation_title(
-            "mcp__codeg-mcp__delegate_to_agent"
-        ));
-        assert!(is_delegation_title("Run mcp__codeg__delegate_to_agent"));
-        assert!(!is_delegation_title("agent"));
-        assert!(!is_delegation_title("write"));
-    }
-
-    #[test]
-    fn extract_agent_type_pulls_canonical_string() {
-        assert_eq!(
-            extract_agent_type(r#"{"agent_type":"codex","task":"x"}"#),
-            Some("codex".into())
-        );
-        assert_eq!(extract_agent_type(r#"{"task":"x"}"#), None);
-        assert_eq!(extract_agent_type("not json"), None);
-    }
-
-    #[test]
-    fn an_assistant_delegation_is_labeled_by_the_assistant() {
-        // The report's name wins; the arguments alone give `assistant #<id>`.
-        assert_eq!(
-            delegation_target_label(Some(r#"{"assistant_id":3,"task":"x"}"#), Some("Reviewer")),
-            Some("Reviewer".into())
-        );
-        assert_eq!(
-            delegation_target_label(
-                Some(r#"{"assistant_id":"3","agent_type":"codex","task":"x"}"#),
-                None
-            ),
-            Some("assistant #3".into())
-        );
-        assert_eq!(
-            delegation_target_label(Some(r#"{"agent_type":"codex","task":"x"}"#), None),
-            Some("codex".into())
-        );
-        assert_eq!(delegation_target_label(None, Some("  ")), None);
-        assert!(names_delegation_target(r#"{"assistant_id":3,"task":"x"}"#));
-        assert!(!names_delegation_target(r#"{"assistant_id":3}"#));
-        // The owner's assistant by its uid: named, but not by the uid.
-        let by_bot = r#"{"bot":"0123456789abcdef0123456789abcdef","task":"x"}"#;
-        assert!(names_delegation_target(by_bot));
-        assert_eq!(
-            delegation_target_label(Some(by_bot), None),
-            Some("an assistant".into())
-        );
-        assert_eq!(
-            delegation_target_label(Some(by_bot), Some("研发")),
-            Some("研发".into())
-        );
-        let report = parse_delegation_report(Some(
-            r#"{"structuredContent":{"status":"running","assistant_name":"Reviewer"}}"#,
-        ))
-        .unwrap();
-        assert_eq!(report.assistant_name.as_deref(), Some("Reviewer"));
-    }
-
-    #[test]
-    fn format_delegation_ack_announces_background() {
-        assert_eq!(
-            format_delegation_ack("codex"),
-            "🚀 Delegated to codex; running in background"
-        );
-    }
-
-    #[test]
-    fn parse_delegation_report_classifies_running_vs_terminal() {
-        // Running ack (envelope) → not terminal.
-        let running = parse_delegation_report(Some(
-            r#"{"structuredContent":{"status":"running","child_conversation_id":7}}"#,
-        ))
-        .unwrap();
-        assert!(!running.is_terminal());
-        // Fast-complete (envelope) → terminal.
-        let done = parse_delegation_report(Some(
-            r#"{"structuredContent":{"status":"completed","child_conversation_id":7,"text":"ok"}}"#,
-        ))
-        .unwrap();
-        assert!(done.is_terminal());
-        // Setup failure (top-level report) → terminal.
-        let failed = parse_delegation_report(Some(
-            r#"{"status":"failed","error_code":"spawn_failed","message":"spawn failed: x"}"#,
-        ))
-        .unwrap();
-        assert!(failed.is_terminal());
-        // Unparseable / absent → None (treated as a running ack by the caller).
-        assert!(parse_delegation_report(Some("plain text")).is_none());
-        assert!(parse_delegation_report(None).is_none());
-    }
-
-    #[test]
-    fn parse_delegation_report_unwraps_codex_text_wrapping() {
-        // Codex serializes MCP output as "Wall time: N seconds\nOutput:\n<json>"
-        // (with a possible trailing cursor char). Terminal detection must see
-        // through the textual wrapper.
-        for status in ["completed", "failed", "canceled"] {
-            let wrapped = format!(
-                "Wall time: 2 seconds\nOutput:\n{{\"content\":[{{\"type\":\"text\",\"text\":\"x\"}}],\"isError\":false,\"structuredContent\":{{\"status\":\"{status}\",\"child_conversation_id\":9}}}}_"
-            );
-            let view = parse_delegation_report(Some(&wrapped))
-                .unwrap_or_else(|| panic!("should parse wrapped {status}"));
-            assert!(view.is_terminal(), "{status} should be terminal");
-        }
-    }
-
-    #[test]
-    fn format_delegation_setup_terminal_renders_failure_line() {
-        // A setup failure (no child, no DelegationCompleted) must surface a
-        // failure line rather than being dropped.
-        let view = parse_delegation_report(Some(
-            r#"{"status":"canceled","error_code":"canceled","message":"delegation disabled"}"#,
-        ))
-        .unwrap();
-        assert_eq!(
-            format_delegation_terminal("codex", &view),
-            "❌ codex failed: delegation disabled"
-        );
-        // Falls back to the code when there's no message.
-        let view2 =
-            parse_delegation_report(Some(r#"{"status":"failed","error_code":"depth_limit"}"#))
-                .unwrap();
-        assert_eq!(
-            format_delegation_terminal("gemini", &view2),
-            "❌ gemini failed (depth_limit)"
-        );
-    }
-
-    #[test]
-    fn format_delegation_result_ok_with_preview() {
-        let r = DelegationResultSummary::Ok {
-            duration_ms: 5,
-            text_preview: Some("  hello world  ".into()),
-        };
-        assert_eq!(
-            format_delegation_result("codex", &r),
-            "✅ codex: hello world"
-        );
-    }
-
-    #[test]
-    fn format_delegation_result_ok_no_preview_marks_done() {
-        let r = DelegationResultSummary::Ok {
-            duration_ms: 5,
-            text_preview: None,
-        };
-        assert_eq!(format_delegation_result("gemini", &r), "✅ gemini done");
-    }
-
-    #[test]
-    fn format_delegation_result_err_with_code() {
-        let r = DelegationResultSummary::Err {
-            error_code: "timeout".into(),
-        };
-        assert_eq!(
-            format_delegation_result("gemini", &r),
-            "❌ gemini failed (timeout)"
-        );
-    }
-
-    #[test]
-    fn format_delegation_result_truncates_long_preview() {
-        let long = "x".repeat(400);
-        let r = DelegationResultSummary::Ok {
-            duration_ms: 5,
-            text_preview: Some(long),
-        };
-        let body = format_delegation_result("codex", &r);
-        // 200-char cap + "..."
-        assert!(body.len() < 300);
-        assert!(body.starts_with("✅ codex: "));
-        assert!(body.ends_with("..."));
-    }
-}
-
-/// End-to-end dedup coverage through the real `handle_acp_envelope`, driving a
-/// recording channel backend so the exact channel messages are observable. The
-/// terminal delegation line must render EXACTLY ONCE across the terminal
-/// `ToolCallUpdate` and `DelegationCompleted` arms — including the synthetic-id
-/// fast-complete (no `DelegationCompleted`), the setup failure (no child), the
-/// duplicate-after-`raw_input`-re-emit ordering, and a stale running-ack after
-/// the result. The `delegation_rendered` marker (not the re-populatable input
-/// map) is the dedup signal.
-#[cfg(test)]
-mod async_relay_dedup_tests {
+mod relay_tests {
     use super::*;
     use crate::acp::manager::ConnectionManager;
     use crate::chat_channel::error::ChatChannelError;
@@ -1507,7 +1064,7 @@ mod async_relay_dedup_tests {
     use crate::db::test_helpers;
     use crate::models::agent::AgentType;
     use async_trait::async_trait;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::sync::Arc;
     use std::time::Instant;
     use tokio::sync::{mpsc, Mutex};
@@ -1518,6 +1075,8 @@ mod async_relay_dedup_tests {
     #[derive(Clone, Default)]
     pub(super) struct Recorder {
         msgs: Arc<Mutex<Vec<String>>>,
+        /// The title and the fields' values of each.
+        heads: Arc<Mutex<Vec<(String, Vec<String>)>>>,
     }
     struct RecordingBackend {
         rec: Recorder,
@@ -1549,6 +1108,9 @@ mod async_relay_dedup_tests {
             message: &RichMessage,
         ) -> Result<SentMessageId, ChatChannelError> {
             self.rec.msgs.lock().await.push(message.body.clone());
+            let fields = message.fields.iter().map(|(_, value)| value.clone());
+            let title = message.title.clone().unwrap_or_default();
+            self.rec.heads.lock().await.push((title, fields.collect()));
             Ok(SentMessageId("1".into()))
         }
         async fn test_connection(&self) -> Result<(), ChatChannelError> {
@@ -1556,15 +1118,10 @@ mod async_relay_dedup_tests {
         }
     }
 
-    /// Build a bridge seeded with one delegate session + a manager wired to a
+    /// Build a bridge seeded with one session + a manager wired to a
     /// recording backend on channel 7. Returns the message recorder.
     pub(super) async fn harness() -> (Arc<Mutex<SessionBridge>>, ChatChannelManager, Recorder) {
         let bridge = Arc::new(Mutex::new(SessionBridge::new()));
-        let mut inputs = HashMap::new();
-        inputs.insert(
-            "tc-1".to_string(),
-            r#"{"agent_type":"codex","task":"x"}"#.to_string(),
-        );
         bridge.lock().await.register(
             "conn".into(),
             ActiveSession {
@@ -1576,8 +1133,9 @@ mod async_relay_dedup_tests {
                 agent_type: AgentType::ClaudeCode,
                 content_buffer: String::new(),
                 tool_calls: Vec::new(),
-                tool_call_inputs: inputs,
-                delegation_rendered: HashSet::new(),
+                tool_call_inputs: HashMap::new(),
+                agents: Vec::new(),
+                new_agents: Vec::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
                 told_stop: None,
@@ -1597,45 +1155,48 @@ mod async_relay_dedup_tests {
         (bridge, chat, rec)
     }
 
-    /// A `ToolCallUpdate(completed)` for the delegate tool, optionally carrying
-    /// `raw_input` (to exercise the input-re-population path).
-    fn completed_update(raw_output: &str, with_input: bool) -> EventEnvelope {
-        EventEnvelope {
+    async fn hears(
+        payload: AcpEvent,
+        (bridge, chat): (&Arc<Mutex<SessionBridge>>, &ChatChannelManager),
+        db: &crate::db::AppDatabase,
+    ) {
+        let envelope = EventEnvelope {
             seq: 1,
             connection_id: "conn".into(),
-            payload: AcpEvent::ToolCallUpdate {
-                tool_call_id: "tc-1".into(),
-                title: Some("delegate_to_agent".into()),
-                status: Some("completed".into()),
-                content: None,
-                raw_input: with_input.then(|| r#"{"agent_type":"codex","task":"x"}"#.to_string()),
-                raw_output: Some(raw_output.into()),
-                raw_output_append: None,
-                locations: None,
-                meta: None,
-                images: None,
-            },
+            payload,
+        };
+        let conn = ConnectionManager::new();
+        handle_acp_envelope(&envelope, bridge, chat, &conn, &db.conn, &EventEmitter::Noop).await;
+    }
+
+    fn at_work(names: &[&str]) -> AcpEvent {
+        let agents = names.iter().map(|name| crate::acp::types::AgentAtWork {
+            conversation_id: 5,
+            name: (*name).to_owned(),
+        });
+        AcpEvent::AgentsAtWork {
+            agents: agents.collect(),
+            mail: false,
+            asks: false,
         }
     }
 
-    fn delegation_completed_ok() -> EventEnvelope {
-        EventEnvelope {
-            seq: 1,
-            connection_id: "conn".into(),
-            payload: AcpEvent::DelegationCompleted {
-                parent_connection_id: "conn".into(),
-                parent_tool_use_id: "tc-1".into(),
-                child_connection_id: "child".into(),
-                child_conversation_id: 5,
-                agent_type: AgentType::Codex,
-                result: DelegationResultSummary::Ok {
-                    duration_ms: 3,
-                    text_preview: Some("done".into()),
-                },
-                assistant_id: None,
-                assistant_name: None,
-                bot_uid: None,
-            },
+    fn turn_ends(agents_at_work: bool) -> AcpEvent {
+        AcpEvent::TurnComplete {
+            origin: Default::default(),
+            agents_at_work,
+            failure: None,
+            session_id: "s".into(),
+            stop_reason: "end_turn".into(),
+            agent_type: "claude_code".into(),
+        }
+    }
+
+    fn says(text: &str) -> AcpEvent {
+        AcpEvent::ContentDelta {
+            text: text.into(),
+            parent_tool_use_id: None,
+            message_id: None,
         }
     }
 
@@ -1643,126 +1204,78 @@ mod async_relay_dedup_tests {
         rec.msgs.lock().await.clone()
     }
 
-    const ACK: &str =
-        r#"{"structuredContent":{"task_id":"x","status":"running","child_conversation_id":5}}"#;
-    const FAST_COMPLETE: &str = r#"{"content":[{"type":"text","text":"done"}],"isError":false,"structuredContent":{"task_id":"x","status":"completed","child_conversation_id":5,"text":"done"}}"#;
-
-    /// Synthetic-id fast-complete: terminal tool output, NO DelegationCompleted.
-    /// Exactly one ✅ result line, from the terminal ToolCallUpdate.
+    /// Agents that started close together are told at once, and once each.
     #[tokio::test]
-    async fn synthetic_fast_complete_renders_one_result() {
+    async fn agents_that_start_are_told_in_one_line() {
         let (bridge, chat, rec) = harness().await;
-        let conn = ConnectionManager::new();
         let db = test_helpers::fresh_in_memory_db().await;
-        handle_acp_envelope(
-            &completed_update(FAST_COMPLETE, true),
-            &bridge,
-            &chat,
-            &conn,
-            &db.conn,
-            &EventEmitter::Noop,
-        )
-        .await;
-        let msgs = sent(&rec).await;
-        assert_eq!(msgs.len(), 1, "exactly one line, got {msgs:?}");
-        assert!(msgs[0].starts_with("✅ codex"), "got {:?}", msgs[0]);
+        let on = (&bridge, &chat);
+        hears(at_work(&["ui"]), on, &db).await;
+        hears(at_work(&["ui", "backend"]), on, &db).await;
+        assert!(sent(&rec).await.is_empty());
+        flush_progress(&bridge, &chat, &db.conn).await;
+        // One is through, and nothing is new.
+        hears(at_work(&["backend"]), on, &db).await;
+        flush_progress(&bridge, &chat, &db.conn).await;
+        assert_eq!(sent(&rec).await, [i18n::agents_started(Lang::En, "ui, backend")]);
     }
 
-    /// Non-synthetic fast-complete in the `DelegationCompleted → ToolCallUpdate
-    /// (WITH raw_input)` order: the completion renders, the later update
-    /// re-populates the input map but must NOT produce a second result line.
+    /// Every turn's reply goes out; the task is done when nothing is left to
+    /// its agents.
     #[tokio::test]
-    async fn dedup_survives_raw_input_repopulation() {
+    async fn the_task_is_done_when_its_agents_are() {
         let (bridge, chat, rec) = harness().await;
-        let conn = ConnectionManager::new();
         let db = test_helpers::fresh_in_memory_db().await;
-        handle_acp_envelope(&delegation_completed_ok(), &bridge, &chat, &conn, &db.conn, &EventEmitter::Noop).await;
-        // The later terminal update carries raw_input (re-creating the old
-        // input-map token) AND terminal output.
-        handle_acp_envelope(
-            &completed_update(FAST_COMPLETE, true),
-            &bridge,
-            &chat,
-            &conn,
-            &db.conn,
-            &EventEmitter::Noop,
-        )
-        .await;
-        let msgs = sent(&rec).await;
-        assert_eq!(
-            msgs.len(),
-            1,
-            "must render exactly one result line, got {msgs:?}"
-        );
-        assert!(msgs[0].starts_with("✅ codex"), "got {:?}", msgs[0]);
+        let on = (&bridge, &chat);
+        hears(at_work(&["ui"]), on, &db).await;
+        hears(says("I wait for ui."), on, &db).await;
+        hears(turn_ends(true), on, &db).await;
+        flush_progress(&bridge, &chat, &db.conn).await;
+        hears(at_work(&[]), on, &db).await;
+        hears(says("All of it is in."), on, &db).await;
+        hears(turn_ends(false), on, &db).await;
+
+        assert_eq!(sent(&rec).await, ["I wait for ui.", "All of it is in."]);
+        let heads = rec.heads.lock().await;
+        assert_eq!(heads[0].0, i18n::task_goes_on_title(Lang::En));
+        assert_eq!(heads[0].1, ["claude_code", "ui"]);
+        assert_eq!(heads[1].0, i18n::task_done_title(Lang::En));
+        assert_eq!(heads[1].1, ["claude_code", "Completed"]);
     }
 
-    /// Slow async: running ack first, then DelegationCompleted. Exactly two
-    /// lines — the ack and the result.
+    /// They ended, and nothing of theirs began another turn.
     #[tokio::test]
-    async fn slow_async_emits_ack_then_result() {
+    async fn a_task_whose_agents_said_nothing_is_done_with_them() {
         let (bridge, chat, rec) = harness().await;
-        let conn = ConnectionManager::new();
         let db = test_helpers::fresh_in_memory_db().await;
-        handle_acp_envelope(
-            &completed_update(ACK, false),
-            &bridge,
-            &chat,
-            &conn,
-            &db.conn,
-            &EventEmitter::Noop,
-        )
-        .await;
-        handle_acp_envelope(&delegation_completed_ok(), &bridge, &chat, &conn, &db.conn, &EventEmitter::Noop).await;
-        let msgs = sent(&rec).await;
-        assert_eq!(msgs.len(), 2, "ack + result, got {msgs:?}");
-        assert!(msgs[0].contains("running in background"));
-        assert!(msgs[1].starts_with("✅ codex"));
+        let agent_type = "claude_code".into();
+        hears(AcpEvent::BackgroundWorkEnded { agent_type }, (&bridge, &chat), &db).await;
+        assert_eq!(rec.heads.lock().await[0].0, i18n::task_done_title(Lang::En));
     }
 
-    /// A late running-ack `ToolCallUpdate` (with raw_input) arriving AFTER the
-    /// result must NOT emit a stale "running in background" line.
+    /// The calls it runs its agents with are no news; any other is.
     #[tokio::test]
-    async fn stale_ack_after_result_is_suppressed() {
+    async fn calls_of_the_agent_tools_are_not_told() {
         let (bridge, chat, rec) = harness().await;
-        let conn = ConnectionManager::new();
         let db = test_helpers::fresh_in_memory_db().await;
-        handle_acp_envelope(&delegation_completed_ok(), &bridge, &chat, &conn, &db.conn, &EventEmitter::Noop).await;
-        // Host re-emits the running ack after completion, with raw_input.
-        handle_acp_envelope(
-            &completed_update(ACK, true),
-            &bridge,
-            &chat,
-            &conn,
-            &db.conn,
-            &EventEmitter::Noop,
-        )
-        .await;
+        for title in ["mcp__codeg-mcp__start_agent", "codeg-mcp/list_agents", "Read notes.md"] {
+            let done = AcpEvent::ToolCallUpdate {
+                tool_call_id: "tc-1".into(),
+                title: Some(title.into()),
+                status: Some("completed".into()),
+                content: None,
+                raw_input: None,
+                raw_output: None,
+                raw_output_append: None,
+                locations: None,
+                meta: None,
+                images: None,
+            };
+            hears(done, (&bridge, &chat), &db).await;
+        }
         let msgs = sent(&rec).await;
-        assert_eq!(msgs.len(), 1, "no stale ack after the result, got {msgs:?}");
-        assert!(msgs[0].starts_with("✅ codex"));
-    }
-
-    /// Setup failure (terminal report, NO child, NO DelegationCompleted): one
-    /// ❌ failure line from the terminal ToolCallUpdate.
-    #[tokio::test]
-    async fn setup_failure_renders_one_failure_line() {
-        let (bridge, chat, rec) = harness().await;
-        let conn = ConnectionManager::new();
-        let db = test_helpers::fresh_in_memory_db().await;
-        let out = r#"{"structuredContent":{"status":"failed","error_code":"spawn_failed","message":"spawn failed: x"}}"#;
-        handle_acp_envelope(
-            &completed_update(out, true),
-            &bridge,
-            &chat,
-            &conn,
-            &db.conn,
-            &EventEmitter::Noop,
-        )
-        .await;
-        let msgs = sent(&rec).await;
-        assert_eq!(msgs.len(), 1, "one failure line, got {msgs:?}");
-        assert!(msgs[0].starts_with("❌ codex failed"), "got {:?}", msgs[0]);
+        assert_eq!(msgs.len(), 1, "{msgs:?}");
+        assert!(msgs[0].contains("Read notes.md"), "{msgs:?}");
     }
 
     /// Chat kickoff DEFERS (does not drop) when a turn is already in flight on a
@@ -1922,7 +1435,8 @@ mod error_terminal_gate_tests {
                 content_buffer: String::new(),
                 tool_calls: Vec::new(),
                 tool_call_inputs: std::collections::HashMap::new(),
-                delegation_rendered: std::collections::HashSet::new(),
+                agents: Vec::new(),
+                new_agents: Vec::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
                 told_stop: None,
@@ -2428,7 +1942,8 @@ mod auto_approve_tests {
                 content_buffer: String::new(),
                 tool_calls: Vec::new(),
                 tool_call_inputs: std::collections::HashMap::new(),
-                delegation_rendered: std::collections::HashSet::new(),
+                agents: Vec::new(),
+                new_agents: Vec::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
                 told_stop: None,
@@ -2554,7 +2069,7 @@ mod gone_elsewhere_tests {
     //! A conversation the user took to another agent, or that waited while its
     //! connection closed: its chat goes along, and the connection it left has
     //! nothing to say about it any more.
-    use super::async_relay_dedup_tests::{harness, sent};
+    use super::relay_tests::{harness, sent};
     use super::*;
     use crate::db::entities::conversation;
     use crate::db::service::chat_channel_service;
@@ -2895,7 +2410,6 @@ mod gone_elsewhere_tests {
                         conversation_id: id,
                         folder_id: 1,
                         parent_conversation_id: None,
-                        parent_tool_use_id: None,
                     };
                     chat.says("b", linked).await;
                     assert!(chat.bridge.lock().await.get("b").is_some());

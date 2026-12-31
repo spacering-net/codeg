@@ -1246,21 +1246,12 @@ export function CanvasConversationSurface({
   const runsAgentName = getAgentLabel(runsAgent)
   const liveRuns = useMemo<LiveRunsSource>(
     () => ({
-      connectionId: conn.connectionId,
       asyncTasks: conn.asyncTasks,
       backgroundTasks: conn.backgroundTasks,
-      delegatedChildren: conn.delegatedChildren,
       onStopAsyncTask: handleStopAsyncTask,
       agentName: runsAgentName,
     }),
-    [
-      conn.connectionId,
-      conn.asyncTasks,
-      conn.backgroundTasks,
-      conn.delegatedChildren,
-      handleStopAsyncTask,
-      runsAgentName,
-    ]
+    [conn.asyncTasks, conn.backgroundTasks, handleStopAsyncTask, runsAgentName]
   )
   // The connection a notice in the transcript may reconnect.
   const ownsConnection = conn.connectionId !== null && !conn.isViewer

@@ -1043,7 +1043,6 @@ impl TaskEngine {
                 task.worktree_folder_id.or(Some(task.folder_id)),
                 task.conversation_id,
                 None,
-                None,
                 PromptSource::task().superseding(superseded),
             )
             .await

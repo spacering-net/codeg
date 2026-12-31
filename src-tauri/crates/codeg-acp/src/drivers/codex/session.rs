@@ -41,7 +41,7 @@ use super::types::{
     TurnItemsView, TurnStartParams,
 };
 use crate::driver::McpServer;
-use crate::drivers::{CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_SERVER};
+use crate::drivers::{CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_CALL_LIMIT, CODEG_MCP_SERVER};
 
 /// The first `thread/turns/list` page size; halved on an oversized page.
 pub const TURNS_PAGE: u32 = 20;
@@ -308,6 +308,7 @@ pub fn thread_config(
         let (name, mut entry) = mcp_entry(server, connection_env);
         if name == CODEG_MCP_SERVER {
             entry["tools"] = auto_allowed_tools();
+            entry["tool_timeout_sec"] = json!(CODEG_MCP_CALL_LIMIT.as_secs());
         }
         insert_path(&mut config, &["mcp_servers".to_owned(), name], entry);
     }

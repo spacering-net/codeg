@@ -9,6 +9,11 @@ import {
 } from "@/contexts/aux-panel-context"
 import { useTabStore } from "@/contexts/tab-context"
 import enMessages from "@/i18n/messages/en.json"
+import type { CollabTree } from "@/lib/collab"
+import {
+  collabAgentFixture,
+  collabTreeFixture,
+} from "@/lib/collab-test-fixtures"
 import {
   clearMessageInputDraftV2,
   loadMessageInputDraftV2,
@@ -31,6 +36,7 @@ const given = vi.hoisted(() => ({
   narrow: false,
   childConnectionId: "connection-9",
   activateConversationPane: vi.fn(),
+  openAgentTab: vi.fn(),
   connections: {
     getActiveKey: vi.fn(),
     getConnection: () => ({ status: "connected" }),
@@ -71,6 +77,9 @@ vi.mock("@/lib/platform", () => ({
   subscribe: async () => () => {},
 }))
 vi.mock("@/lib/api", () => ({ createAskConversation: vi.fn() }))
+vi.mock("@/hooks/use-open-agent-tab", () => ({
+  useOpenAgentTab: () => given.openAgentTab,
+}))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => given.narrow }))
 vi.mock("@/hooks/use-ask-conversations", () => ({
   useLinkedConversations: () => [],
@@ -86,10 +95,20 @@ vi.mock("@/hooks/use-delegation-card-model", () => ({
     parentToolUseId: string
   }) => ({
     identity: { agentType: "codex", assistantId: null },
-    task: "Check the build",
-    childConversationId: parentToolUseId === "tool-1" ? 9 : null,
-    childConnectionId: given.childConnectionId,
+    childConversationId: parentToolUseId === "tool-1" ? 10 : null,
   }),
+}))
+vi.mock("@/hooks/use-collab-tree", () => ({
+  useCollabSelect: <T,>(_id: number, select: (tree: CollabTree) => T): T =>
+    select(
+      collabTreeFixture([
+        collabAgentFixture({
+          conversation_id: 9,
+          name: "build",
+          connection_id: given.childConnectionId,
+        }),
+      ])
+    ),
 }))
 vi.mock("@/components/message/live-transcript-view", () => ({
   LiveTranscriptView: ({
@@ -97,7 +116,7 @@ vi.mock("@/components/message/live-transcript-view", () => ({
     connectionId,
   }: {
     conversationId: number
-    connectionId: string
+    connectionId: string | null
   }) => (
     <div data-child={conversationId} data-connection={connectionId}>
       Child transcript
@@ -155,9 +174,18 @@ function existing(
 function NavRow() {
   const open = useContext(OpenNavSubAgentContext)
   return (
-    <button onClick={() => open?.({ parentToolUseId: "tool-1" })}>
-      Child row
-    </button>
+    <>
+      <button onClick={() => open?.({ kind: "collab", conversationId: 9 })}>
+        Child row
+      </button>
+      <button
+        onClick={() =>
+          open?.({ kind: "delegation", source: { parentToolUseId: "tool-1" } })
+        }
+      >
+        Old child row
+      </button>
+    </>
   )
 }
 
@@ -263,6 +291,9 @@ describe("linked conversation layout", () => {
     expect(child.closest("aside")).toBeInTheDocument()
     expect(child).toHaveAttribute("data-child", "9")
     expect(child).toHaveAttribute("data-connection", "connection-9")
+    expect(screen.getByRole("heading", { name: /build/ })).toBeInTheDocument()
+    click(enMessages.PersonalAgent.timeline.openConversation)
+    expect(given.openAgentTab).toHaveBeenCalledExactlyOnceWith(9)
     expect(screen.queryByLabelText("question")).toBeNull()
     expect(screen.queryByTitle(t.askConversations.convertToRegular)).toBeNull()
     expect(screen.queryByRole("dialog")).toBeNull()
@@ -281,6 +312,18 @@ describe("linked conversation layout", () => {
     expect(child).not.toBeInTheDocument()
     expect(screen.getByLabelText("original").closest(".stacked-ask")).toBeNull()
     expect(screen.queryByRole("separator")).toBeNull()
+  })
+
+  it("shows a sub-agent of a conversation from before agents had names", () => {
+    render(workspace())
+    click("Details")
+    click("Old child row")
+    const child = screen.getByText("Child transcript")
+    expect(child).toHaveAttribute("data-child", "10")
+    expect(child).not.toHaveAttribute("data-connection")
+    expect(
+      screen.queryByTitle(enMessages.PersonalAgent.timeline.openConversation)
+    ).toBeNull()
   })
 
   it("returns to the navigator and preserves the draft without following the child to another tab", () => {

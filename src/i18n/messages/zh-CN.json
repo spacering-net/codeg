@@ -860,14 +860,12 @@
     "nativeJsonConfig": "原生 JSON 配置",
     "multiAgent": {
       "title": "多智能体协同",
-      "description": "允许活跃的智能体把子任务委托给其他智能体。",
+      "description": "允许智能体启动其他智能体，把一部分工作交给它们。做完后，报告会自动送回。",
       "enable": "启用委托",
-      "enableHint": "关闭后，delegate_to_agent 工具会从智能体的 MCP 工具清单中隐藏。",
+      "enableHint": "关闭后，智能体拿不到启动其他智能体、给它们发消息的工具。",
       "withheldByHostTools": "{agents} 不会拿到委派工具：已开启「由 Agent 自行处理文件与命令」。",
       "depthLimit": "最大委托深度",
-      "depthHint": "范围：{min}–{max}。限制委托链的最大嵌套深度。",
-      "completedCacheLabel": "已完成结果缓存（MB）",
-      "completedCacheHint": "已完成子智能体结果的内存缓存，会话结束即清除。超出预算时先丢弃最旧的（仍可在子智能体会话中查看）；0 表示不限。",
+      "depthHint": "范围：{min}–{max}。设为 1 时，被启动的智能体不能再启动别的智能体。",
       "save": "保存",
       "saving": "保存中…",
       "saved": "委托设置已保存",
@@ -875,7 +873,7 @@
       "loadFailed": "加载委托设置失败：{detail}",
       "tabGeneral": "通用",
       "tabAgentDefaults": "子智能体配置",
-      "agentDefaultsDescription": "委托启动子智能体时使用的覆盖项，选项来自对智能体的实时探测。",
+      "agentDefaultsDescription": "智能体被其他智能体启动时使用的设置，选项来自对智能体的实时探测。",
       "agentDefaultsAgentHint": "保持「默认」的选项沿用智能体自己的设置。",
       "agentDefaultsDelegationOff": "多智能体协同已关闭，打开后才能修改这些设置。",
       "probing": "正在加载该智能体的可用配置项…",
@@ -974,7 +972,9 @@
       },
       "assistantsMoved": "助手：在左侧栏的「助手」分组里管理",
       "assistantsMovedHint": "会话里 @ 的个人助手，各有自己的智能体和常驻指令。",
-      "assistantsMovedOpen": "打开"
+      "assistantsMovedOpen": "打开",
+      "parallelLimit": "每个主会话同时运行的子会话数",
+      "parallelHint": "范围：{min}–{max}。达到上限后，要等其中一个做完才能启动新的。"
     },
     "actions": {
       "dragSort": "拖拽排序",
@@ -2327,7 +2327,8 @@
         "toolError": "错误",
         "turnFailed": "本轮失败"
       },
-      "moreActions": "更多操作"
+      "moreActions": "更多操作",
+      "worktreeKept": "{count} 个工作树里有改动，已保留"
     },
     "sessionDetails": {
       "menuLabel": "会话详情",
@@ -2540,7 +2541,7 @@
         "binary": "伴生程序",
         "binaryMissing": "未找到",
         "sessions": "智能体会话",
-        "activeDelegations": "进行中的委派",
+        "activeDelegations": "子智能体",
         "depthLimit": "深度上限",
         "start": "启动服务",
         "starting": "正在启动…",
@@ -3626,6 +3627,8 @@
         "mentionLoading": "搜索中…",
         "mentionListLabel": "提及",
         "mentionMore": "还有更多结果，继续输入以筛选",
+        "mentionOptions": "{agent} 的设置",
+        "mentionOptionDefault": "默认",
         "mentionCount": "{count, plural, other {# 项结果}}",
         "mentionGroupFile": "文件",
         "mentionGroupAgent": "智能体",
@@ -3751,7 +3754,9 @@
       "subAgentOverlay": {
         "title": "子智能体",
         "collapsedSummary": "子智能体 {count}",
-        "collapseAria": "折叠子智能体"
+        "collapseAria": "折叠子智能体",
+        "stop": "停止 {name}",
+        "stopFailed": "停止子智能体失败"
       },
       "agentPlanOverlay": {
         "title": "计划任务",
@@ -3928,7 +3933,6 @@
           "starting": "启动中",
           "running": "运行中",
           "checked": "已查询",
-          "waiting": "待批准",
           "ok": "完成",
           "err": {
             "default": "失败",
@@ -3951,8 +3955,7 @@
             "assistants_unsupported": "需要重启",
             "assistant_support_unknown": "未响应"
           },
-          "paused": "等待额度，{time} 继续",
-          "replied": "回复已到，命令仍在运行"
+          "paused": "等待额度，{time} 继续"
         },
         "unknownAssistant": "助手 #{id}",
         "deletedAssistant": "（已删除）"
@@ -4195,7 +4198,10 @@
           "rejected": "已拒绝",
           "viaChatChannel": "来自聊天频道",
           "byPolicy": "由运行的权限策略决定",
-          "byAssistant": "由助手代答"
+          "byAssistant": "由助手代答",
+          "unattended": "无人处理，已拒绝",
+          "afterWaiting": "等了 10 分钟无人处理，自动拒绝",
+          "likeParent": "跟随派出它的会话，自动批准"
         }
       },
       "messageNav": {
@@ -4284,6 +4290,7 @@
         "title": "提问",
         "answeredLabel": "提问回答：",
         "awaiting": "等待你的回答…",
+        "notYet": "当时还没有回答，答案会另行送达",
         "declined": "未选择答案 — 代理已自行判断。",
         "noSelection": "未选择"
       },
@@ -4363,9 +4370,8 @@
         "stopAll": "全部停止",
         "count": "{count} 个运行中",
         "awaiting": "有子智能体在等你处理",
-        "groupDelegations": "委派",
         "background": "后台",
-        "delegatedFallback": "委派的子智能体"
+        "groupAgents": "子会话"
       },
       "remoteControl": {
         "title": "远程控制已开启",
@@ -4394,6 +4400,41 @@
         "textTasks": "Codeg 关闭时还有 {count} 个后台任务没跑完。",
         "messageTasks": "Codeg 重启了，你留在后台的这些任务也跟着结束了：\n{tasks}\n\n先检查它们已经做了什么，把还需要的重新启动，然后接着做等它们结果的事。",
         "lostTasks": "一起结束的还有这些后台任务：\n{tasks}"
+      },
+      "collab": {
+        "status": {
+          "running": "运行中",
+          "waiting_for_user": "等你处理",
+          "waiting_for_limit": "等待额度",
+          "waiting_for_agents": "等其他智能体",
+          "completed": "完成",
+          "failed": "失败",
+          "stopped": "已停止",
+          "idle": "空闲"
+        },
+        "message": {
+          "delivered": "已送达",
+          "on_its_way": "待送达",
+          "not_delivered": "没有送达",
+          "unknown": "可能没收到"
+        },
+        "from": {
+          "report": "来自 <agent>{name}</agent> 的报告",
+          "message": "来自 <agent>{name}</agent> 的消息",
+          "notice": "关于 <agent>{name}</agent>",
+          "answer": "你的回答",
+          "task": "交代的任务"
+        },
+        "parent": "父会话",
+        "toldTo": "告诉",
+        "stopped": "停止 {name}",
+        "wasIdle": "本来就空闲",
+        "listed": "查看子会话",
+        "agentCount": "{count} 个会话",
+        "denied": "没人及时批准，已拒绝",
+        "again": "这条可能之前已经收到过。",
+        "userSpoke": "它工作期间你对它说过话。",
+        "refused": "没人及时批准，已拒绝：{what}"
       }
     },
     "diffPreview": {
@@ -6147,8 +6188,8 @@
   "AgentTools": {
     "delegation": {
       "label": "多智能体委派",
-      "short": "把任务交给另一个智能体处理。",
-      "hint": "允许智能体把一个自洽的子任务交给另一个智能体，后者在自己的会话里跑完再回报。其余设置——最多能嵌套几层、由哪个智能体来跑——在上面那一节。"
+      "short": "启动其他智能体，并给它们发消息。",
+      "hint": "允许智能体启动另一个智能体来做一部分工作，随时给它发消息，也可以停止它。每个子智能体都有自己的会话，做完后报告会自动送回。最多嵌套几层、同时运行几个、各用什么设置，在上面那一节。"
     },
     "feedback": {
       "label": "实时反馈（引导）",
@@ -15063,7 +15104,8 @@
       "deleteFailed": "删除会话失败",
       "notFound": "这个会话已经不存在了",
       "folderNotFound": "工作区里没有这个文件夹",
-      "terminal": "终端"
+      "terminal": "终端",
+      "subAgents": "子会话（{count}）"
     },
     "files": {
       "title": "文件与改动",

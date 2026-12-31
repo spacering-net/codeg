@@ -150,9 +150,9 @@ export interface PetAsk {
   text: string
 }
 
-/** Where a delegation sub-agent row belongs — set only on rows the backend kept
+/** Where the row of an agent another one started belongs — set only on rows the backend kept
  *  because the sub-agent is blocked on the user. A child is never openable as a
- *  tab, so the row jumps to the conversation that delegated it and names that
+ *  tab, so the row jumps to the conversation that started it and names that
  *  parent. Mirrors Rust `PetParentRef`. */
 export interface PetParentRef {
   conversationId: number
@@ -172,9 +172,9 @@ export interface PetSessionEntry {
   pending?: PetPermissionSummary
   /** A question or plan approval it waits on; absent while none is. */
   ask?: PetAsk
-  /** Present iff this row is a delegation sub-agent (see `PetParentRef`). */
+  /** Present iff this row is an agent another one started (see `PetParentRef`). */
   parent?: PetParentRef
-  /** The assistant a delegation sub-agent runs as, by the name it started
+  /** The assistant such an agent runs as, by the name it started
    *  with. Mirrors Rust `PetSessionEntry.assistant_name`. */
   assistantName?: string
 }

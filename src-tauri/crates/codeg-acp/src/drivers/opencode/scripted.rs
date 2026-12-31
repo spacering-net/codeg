@@ -635,6 +635,7 @@ mod tests {
             command: Vec::new(),
             environment: Default::default(),
             codemode: false,
+            timeout: None,
         };
         let (reply, answer) = (PermissionReply::Once, FormAnswer::default());
 

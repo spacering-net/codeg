@@ -89,7 +89,8 @@ pub(super) async fn journal_turn_span(
 /// launch verdict, so routing is appended for EVERY agent that received the
 /// companion's delegation group — that flag is the only gate, and it is already
 /// the injection gate's own verdict (`supports_mcp` + `agent_delivers_wire_mcp`
-/// + the delegation feature being on).
+/// + the delegation feature being on). What an agent wrote to another asks for
+/// no routing: nobody mentioned anyone in it.
 ///
 /// `internal_suffix` (the assistant brief, see [`ConnectionCommand::Prompt`])
 /// goes last, after the routing frames.
@@ -99,8 +100,9 @@ pub(super) fn prepare_agent_bound_prompt(
     delegation_enabled: bool,
     internal_suffix: Vec<PromptInputBlock>,
 ) -> Vec<ContentBlock> {
-    append_agent_routes(&mut blocks, delegation_enabled);
-    append_assistant_routes(&mut blocks, delegation_enabled);
+    let routes = delegation_enabled && delivery_of(blocks.iter().chain(&internal_suffix)).is_none();
+    append_agent_routes(&mut blocks, routes);
+    append_assistant_routes(&mut blocks, routes);
     blocks.extend(internal_suffix);
     map_prompt_blocks(crate::acp::dialect::dialect_for(agent_type).prompt_blocks(blocks))
 }

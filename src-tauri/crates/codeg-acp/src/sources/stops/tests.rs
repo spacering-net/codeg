@@ -1331,6 +1331,27 @@ async fn it_waits_for_the_reset_and_goes_on_there() {
     stage.is_over(&live).await;
 }
 
+/// Another process on the same database runs its agents.
+#[tokio::test]
+async fn what_another_process_runs_goes_on_there() {
+    let stage = Stage::new(&[ONE]).await;
+    stage.when_out(WhenOut::WaitForReset).await;
+    let live = stage.open(ONE).await;
+    live.plays([Play::Fails(limit(Some(in_hours(2))))]);
+    live.say("fix it");
+    stage.waits(&live).await;
+    stage.script().elsewhere.push(live.conversation_id);
+    stage.later(Duration::hours(3));
+    stage.stops.resume_due().await;
+    calm().await;
+    assert_eq!(live.sent().len(), 1);
+    stage.waits(&live).await;
+
+    stage.script().elsewhere.clear();
+    stage.stops.resume_due().await;
+    assert_eq!(live.end().await, went_well(2));
+}
+
 /// Codex names no reset; its usage does.
 #[tokio::test]
 async fn a_reset_the_agent_did_not_name_is_read_once() {

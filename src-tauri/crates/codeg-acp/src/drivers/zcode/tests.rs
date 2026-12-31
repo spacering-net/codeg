@@ -721,6 +721,7 @@ async fn a_new_session_opens_on_what_the_user_chose() {
     let model = json!({ "providerId": "custom:codeg", "modelId": "fake-1" });
     assert_eq!(created["config"], json!({ "modelSelection": model, "mode": "yolo" }));
     assert_eq!(created["mcpServers"][0]["name"], CODEG_MCP_SERVER);
+    assert_eq!(created["mcpServers"][0]["timeoutMs"], 86_400_000);
 
     let ids: Vec<&str> = opened.options.iter().map(|option| option.id.as_str()).collect();
     assert_eq!(ids, ["model", "mode"]);
@@ -748,6 +749,7 @@ async fn a_session_from_before_opens_with_these_servers_and_shows_nothing_again(
     assert_eq!(play.server().names(), ["close_session", "resume_session", "follow"]);
     let resumed = &play.calls("resume_session")[0];
     assert_eq!(resumed["mcp_servers"][0]["name"], CODEG_MCP_SERVER);
+    assert_eq!(resumed["mcp_servers"][0]["timeoutMs"], 86_400_000);
     // It goes on with the model it has.
     assert_eq!(opened.initial_options[0].outcome, InitialOptionOutcome::NotExecuted);
     assert!(play.items().is_empty());

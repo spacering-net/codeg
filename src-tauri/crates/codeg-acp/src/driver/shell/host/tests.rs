@@ -2,11 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use codeg_history::history_events::NATIVE_CALL_ID_KEY;
 use codeg_protocol::agent::{
-    Item, ItemBody, ItemStatus, TurnId, UserBlock, UserMessageSource, ValueSource,
+    AnswerOrigin, Item, ItemBody, ItemStatus, StopReason, TurnId, UserBlock, UserMessageSource,
+    ValueSource,
 };
-use serde_json::json;
 use tokio::sync::oneshot;
 
 use super::super::testing::{
@@ -16,7 +15,6 @@ use super::super::testing::{
 use super::super::ConnectionEnd;
 use super::*;
 use crate::acp::fork::ForkPoint;
-use crate::acp::types::DelegationResultSummary;
 use crate::acp::UserMessageBlock;
 use crate::driver::fake::{FakeCall, FakeCommand, FakeDriver, FakeStep};
 use crate::driver::{
@@ -669,6 +667,7 @@ async fn a_steer_with_no_running_turn_goes_out_as_a_prompt() {
             admitted_turns_completed: 0,
             blocks: vec![block("nudge")],
             expect_turns_completed: None,
+            only_into_turn: false,
             extension_frames: Vec::new(),
             reply,
             recorded: recorded_rx,
@@ -712,6 +711,7 @@ async fn a_steer_into_the_running_turn_is_injected() {
             admitted_turns_completed: 0,
             blocks: vec![block("also this")],
             expect_turns_completed: Some(0),
+            only_into_turn: false,
             extension_frames: Vec::new(),
             reply,
             recorded: recorded_rx,
@@ -762,6 +762,7 @@ async fn a_steer_the_running_turn_refuses_under_a_card_is_the_next_prompt() {
                 admitted_turns_completed: 0,
                 blocks: vec![block("the other way")],
                 expect_turns_completed: Some(0),
+                only_into_turn: false,
                 extension_frames: Vec::new(),
                 reply,
                 recorded: recorded_rx,
@@ -780,6 +781,54 @@ async fn a_steer_the_running_turn_refuses_under_a_card_is_the_next_prompt() {
         let resent = prompts(&driver).remove(1);
         assert_eq!(resent.input, vec![block("the other way")]);
         assert_eq!(resent.op_id, "note");
+        h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(host, test);
+    result.expect("a clean end");
+}
+
+async fn steer_only(h: &Harness, id: &str) -> Result<SteerOutcome, AcpError> {
+    let (reply, answered) = oneshot::channel();
+    let (_, recorded) = oneshot::channel();
+    h.tx.send(ConnectionCommand::Steer {
+        note_id: id.to_string(),
+        admitted_turns_completed: 0,
+        blocks: vec![block("also this")],
+        expect_turns_completed: Some(0),
+        only_into_turn: true,
+        extension_frames: Vec::new(),
+        reply,
+        recorded,
+    })
+    .await
+    .unwrap();
+    answered.await.unwrap()
+}
+
+/// A message that is for the running turn alone never becomes a prompt: its
+/// sender hears that no turn took it, and has it still.
+#[tokio::test]
+async fn a_steer_for_the_running_turn_only_is_never_sent_as_a_prompt() {
+    let (h, _wire) = harness(every_capability());
+    let host = h.shell.host(h.launch());
+    let test = async {
+        let driver = h.factory.driver(0).await;
+        opened(&h.shell).await;
+        let none_runs = steer_only(&h, "cd-1").await;
+        assert!(matches!(none_runs, Err(AcpError::NoActiveTurn)), "{none_runs:?}");
+
+        h.tx.send(prompt("work")).await.unwrap();
+        eventually("the prompt goes out", || prompts(&driver).len() == 1).await;
+        driver.push_steer_outcome(DriverSteerOutcome::PromptRequired);
+        let refused = steer_only(&h, "cd-2").await;
+        assert!(matches!(refused, Err(AcpError::NoActiveTurn)), "{refused:?}");
+        let taken = steer_only(&h, "cd-3").await;
+        assert!(matches!(taken, Ok(SteerOutcome::Injected)), "{taken:?}");
+
+        let turn = prompts(&driver).remove(0).turn;
+        driver.play(vec![ended(&turn, StopReason::EndTurn)]).await;
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert_eq!(prompts(&driver).len(), 1, "nothing goes out behind it");
         h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
     };
     let (result, ()) = tokio::join!(host, test);
@@ -806,6 +855,7 @@ async fn a_message_waiting_for_the_open_turn_does_not_hold_back_its_stop() {
             admitted_turns_completed: 0,
             blocks: vec![block("the other way")],
             expect_turns_completed: Some(0),
+            only_into_turn: false,
             extension_frames: Vec::new(),
             reply,
             recorded: recorded_rx,
@@ -1525,100 +1575,47 @@ async fn a_prompt_said_back_shows_without_what_codeg_added() {
     assert!(h.shell.transcript_item(&ItemId::new("route")).is_none(), "nobody wrote it");
 }
 
-fn delegation_started(call: &str, child: &str, conversation: i32) -> AcpEvent {
-    AcpEvent::DelegationStarted {
-        parent_connection_id: "conn-host".to_owned(),
-        parent_tool_use_id: call.to_owned(),
-        child_connection_id: child.to_owned(),
-        child_conversation_id: conversation,
-        agent_type: AgentType::ClaudeCode,
-        task_preview: "look at the build".to_owned(),
-        task_id: "task-1".to_owned(),
-        assistant_id: None,
-        assistant_name: None,
-        bot_uid: None,
-    }
-}
-
-/// A child conversation shows under the call that asked for it, found by the
-/// agent's own id of that call; a driver never hears of it.
+/// A message between agents is one by what it was sent under, or by a frame
+/// that only Codeg can have written.
 #[tokio::test]
-async fn a_delegation_shows_under_its_call_until_it_ends() {
+async fn a_message_between_agents_is_no_prompt_of_the_users() {
     let (h, _wire) = harness(every_capability());
-    let host = h.shell.host(h.launch());
-    let test = async {
-        opened(&h.shell).await;
-        let sink = h.shell.event_sink(&h.emitter);
-        let turn = TurnId::new("t1");
-        let asks = |id: &str, native: &str| {
-            let call = serde_json::from_value(json!({
-                "name": "mcp__codeg-mcp__delegate_to_agent",
-                "canonical": "codeg",
-                "extra": { (NATIVE_CALL_ID_KEY): native },
-            }))
-            .expect("a tool call");
-            let body = ItemBody::ToolCall(Box::new(call));
-            sink.emit(Fence(1), item(id, Some(&turn), body));
-        };
-        asks("call-a", "native-a");
-        asks("call-b", "native-b");
-        let child = || h.shell.transcript_item(&ItemId::new("call-b:delegation"));
-
-        h.shell.tell_delegation(&delegation_started("elsewhere", "child-0", 41));
-        assert!(h.shell.transcript_snapshot().items.iter().all(|item| item.parent_id.is_none()));
-
-        h.shell.tell_delegation(&delegation_started("native-b", "child-1", 42));
-        let shown = child().expect("under its call");
-        assert_eq!(shown.parent_id, Some(ItemId::new("call-b")));
-        assert_eq!(shown.turn_id, Some(turn.clone()));
-        assert_eq!(shown.status, ItemStatus::InProgress);
-        assert!(
-            matches!(
-                &shown.body,
-                ItemBody::Delegation {
-                    task_id,
-                    child_conversation_id: Some(42),
-                    child_connection_id: Some(connection),
-                    ..
-                } if task_id == "task-1" && connection == "child-1"
-            ),
-            "{shown:?}"
-        );
-
-        // A later call has the same id, and its own child.
-        asks("call-c", "native-b");
-        h.shell.tell_delegation(&delegation_started("native-b", "child-3", 43));
-        let other = || h.shell.transcript_item(&ItemId::new("call-c:delegation"));
-        let ended = |result| AcpEvent::DelegationCompleted {
-            parent_connection_id: "conn-host".to_owned(),
-            parent_tool_use_id: "native-b".to_owned(),
-            child_connection_id: "child-1".to_owned(),
-            child_conversation_id: 42,
-            agent_type: AgentType::ClaudeCode,
-            result,
-            assistant_id: None,
-            assistant_name: None,
-            bot_uid: None,
-        };
-        let canceled = DelegationResultSummary::Err {
-            error_code: "canceled".to_owned(),
-        };
-        h.shell.tell_delegation(&ended(canceled));
-        assert_eq!(child().map(|item| item.status), Some(ItemStatus::Cancelled));
-        assert_eq!(other().map(|item| item.status), Some(ItemStatus::InProgress));
-
-        // Resumed: the same row goes on, with the child's new connection.
-        h.shell.tell_delegation(&delegation_started("native-b", "child-2", 42));
-        assert_eq!(child().map(|item| item.status), Some(ItemStatus::InProgress));
-        let rows = h.shell.transcript_snapshot().items;
-        let delegations = rows
-            .iter()
-            .filter(|item| matches!(item.body, ItemBody::Delegation { .. }));
-        assert_eq!(delegations.count(), 2);
-        h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
+    let sink = h.shell.event_sink(&h.emitter);
+    let report = "<agent-report from=\"ui\" status=\"completed\">\nDone.\n</agent-report>";
+    let frame = crate::acp::agent_mentions::render_operation_frame("cd-1").expect("a frame");
+    let bare = frame.replace('\u{1e}', " ");
+    let said = |text: &str, op_id: Option<&str>| ItemBody::UserMessage {
+        source: UserMessageSource::Steer,
+        content: vec![UserBlock::Text {
+            text: text.to_owned(),
+        }],
+        op_id: op_id.map(str::to_owned),
     };
-    let (result, ()) = tokio::join!(host, test);
-    result.expect("a clean end");
+    let shown = |id: &str, text: &str, op_id: Option<&str>| {
+        sink.emit(Fence(1), item(id, None, said(text, op_id)));
+        let ItemBody::UserMessage {
+            source,
+            content,
+            op_id,
+        } = h.shell.transcript_item(&ItemId::new(id)).expect("shown").body
+        else {
+            panic!("not a user message");
+        };
+        assert_eq!(content, vec![UserBlock::Text { text: report.to_owned() }], "{id}");
+        (source, op_id)
+    };
+    let (framed, stored) = (format!("{report}\n\n{frame}"), format!("{report}\n\n{bare}"));
+    let collab = |op_id: &str| (UserMessageSource::Collab, Some(op_id.to_owned()));
+    assert_eq!(shown("sent", report, Some("cd-1")), collab("cd-1"));
+    assert_eq!(shown("echo", &framed, Some("cd-1")), collab("cd-1"));
+    // Without an id, and one that went out again under another.
+    assert_eq!(shown("told", &framed, None), collab("cd-1"));
+    assert_eq!(shown("again", &framed, Some("op-2")), collab("op-2"));
+    // The user sent this one, whatever it says.
+    let own = (UserMessageSource::Steer, Some("op-3".to_owned()));
+    assert_eq!(shown("own", report, Some("op-3")), own);
+    assert_eq!(shown("copied", &stored, Some("op-3")), own);
+    assert_eq!(shown("typed", &stored, None), (UserMessageSource::Steer, None));
 }
 
 #[tokio::test]

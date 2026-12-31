@@ -1,6 +1,6 @@
 //! The owner's assistants as the companion lists them: the roster line that
 //! crosses the companion socket (`ListAssistants`) and the text the tool's
-//! schema and refusals quote it in. Resolving an assistant is the app's
+//! schema quotes it in. Resolving an assistant is the app's
 //! `acp::delegation::assistants`.
 
 use serde::{Deserialize, Serialize};
@@ -53,8 +53,8 @@ pub fn capped(text: &str, cap: usize) -> String {
 }
 
 /// `9f2c…: Reviewer [Codex CLI] — reviews diffs` — one roster line (by its
-/// uid), as both the schema roster and the not-found refusal quote it.
-pub fn roster_line(entry: &AssistantRosterEntry, with_description: bool) -> String {
+/// uid), as the schema roster quotes it.
+fn roster_line(entry: &AssistantRosterEntry) -> String {
     let key = if entry.uid.is_empty() {
         entry.id.to_string()
     } else {
@@ -62,44 +62,21 @@ pub fn roster_line(entry: &AssistantRosterEntry, with_description: bool) -> Stri
     };
     let mut line = format!("{key}: {} [{}]", entry.name, entry.agent_type);
     let description = entry.description.trim();
-    if with_description && !description.is_empty() {
+    if !description.is_empty() {
         line.push_str(" — ");
         line.push_str(&capped(description, ROSTER_DESCRIPTION_CAP));
     }
     line
 }
 
-/// The sentence appended to `bot`'s schema description: who could be
-/// delegated to when the session started. A hint only — see the module docs.
+/// The sentence appended to `bot`'s schema description: who could be started
+/// when the session began. A hint only: a call by uid needs no roster.
 pub fn roster_for_schema(roster: &[AssistantRosterEntry]) -> String {
-    if roster.is_empty() {
-        return " No assistants could be delegated to when this session started; use this \
-                only with a uid taken from a `codeg://bot/<uid>` link in the user's message."
-            .to_string();
-    }
-    let lines: Vec<String> = roster.iter().map(|e| roster_line(e, true)).collect();
+    let lines: Vec<String> = roster.iter().map(roster_line).collect();
     format!(
         " Assistants when this session started (uid: name [agent] — what it is for): {}. \
          An assistant made later can still be used by its uid.",
         lines.join("; ")
-    )
-}
-
-/// The refusal a call naming an unusable assistant gets. It names the
-/// assistants that ARE usable and tells the agent not to fall back to an agent
-/// of its choosing: that would drop the assistant's options and instructions
-/// without the user ever knowing.
-pub fn assistant_not_found_message(asked: &str, roster: &[AssistantRosterEntry]) -> String {
-    let available = if roster.is_empty() {
-        "There are no usable assistants right now.".to_string()
-    } else {
-        let lines: Vec<String> = roster.iter().map(|e| roster_line(e, false)).collect();
-        format!("Usable assistants: {}.", lines.join("; "))
-    };
-    format!(
-        "No usable assistant {asked}: it does not exist, was deleted or hidden, or the agent \
-         its work runs on is turned off. {available} Do not delegate this to another agent \
-         instead — tell the user."
     )
 }
 
@@ -128,18 +105,5 @@ mod tests {
         assert!(text.contains(&format!("{}…", "x".repeat(ROSTER_DESCRIPTION_CAP))));
         assert!(!text.contains(&"x".repeat(ROSTER_DESCRIPTION_CAP + 1)));
         assert!(text.ends_with("An assistant made later can still be used by its uid."));
-
-        let empty = roster_for_schema(&[]);
-        assert!(empty.contains("No assistants could be delegated to"));
-    }
-
-    #[test]
-    fn the_refusal_names_the_usable_assistants_and_forbids_a_fallback() {
-        let text = assistant_not_found_message("9", &[entry(3, "Reviewer", "ignored here")]);
-        assert!(text.starts_with("No usable assistant 9:"));
-        assert!(text.contains("Usable assistants: u3: Reviewer [Codex CLI]."));
-        assert!(!text.contains("ignored here"));
-        assert!(text.contains("Do not delegate this to another agent instead"));
-        assert!(assistant_not_found_message("9", &[]).contains("no usable assistants"));
     }
 }

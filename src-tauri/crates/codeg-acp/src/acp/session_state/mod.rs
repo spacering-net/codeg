@@ -23,8 +23,8 @@
 //! - `apply.rs`: `SessionState::apply_event`, its arms and the delta /
 //!   tool-call helpers they share.
 //! - `background.rs`: background-work queries and the keep-alive window.
-//! - `progress.rs`: what a running turn shows from outside (its live reply,
-//!   its tool-call progress, the prompt it is blocked on).
+//! - `progress.rs`: what a running turn shows from outside (the latest thing it
+//!   did, the prompt it is blocked on).
 //! - `live_snapshot.rs`: [`LiveSessionSnapshot`] and `to_snapshot`.
 //! - `transcript.rs`: [`Transcript`], its snapshot window and older pages.
 //! - `tests.rs`: the tests of `SessionState`.
@@ -36,7 +36,6 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::acp::delegation::types::DelegationProgress;
 use crate::acp::event_stream::{ConnectionEventStream, RecentEventsBuffer};
 use crate::acp::feedback::{FeedbackItem, NativeSteering};
 pub use crate::acp::pending_permission::PendingPermissionState;
@@ -127,22 +126,6 @@ pub struct ToolCallState {
     /// ACP extensibility metadata. Used by frontend Phase 1 parent
     /// extraction. `None` if the agent didn't supply it. Same partial-update
     /// preservation semantic as `locations`.
-    ///
-    /// Convention used by codeg's multi-agent delegation (the `delegate_to_agent`
-    /// MCP tool) — `DelegationBroker` writes the following object under
-    /// `meta["codeg.delegation"]` on the parent's active tool call:
-    ///
-    /// ```jsonc
-    /// {
-    ///   "child_connection_id": "<uuid>",
-    ///   "child_conversation_id": <i32>,
-    ///   "status": "pending" | "running" | "completed" | "failed"
-    /// }
-    /// ```
-    ///
-    /// The frontend reads this to render "Delegating to <agent>…" on the live
-    /// tool-call, and to anchor the inline `<DelegatedSubThread>` to the
-    /// correct child conversation.
     pub meta: Option<serde_json::Value>,
     /// Latest images attached to this tool call (e.g. codex-acp v0.14+
     /// image generation). Replace-on-update semantics matching `content`:
@@ -219,56 +202,6 @@ pub struct UsageInfo {
     pub size: u64,
 }
 
-/// Snapshot-recoverable record of an IN-FLIGHT (running) sub-agent delegation,
-/// keyed (in `SessionState.active_delegations`) by the parent's
-/// `parent_tool_use_id`.
-///
-/// This is the live "currently delegating" SET, not a history log:
-/// `DelegationStarted` inserts an entry; `DelegationCompleted` REMOVES it. So
-/// its size tracks live concurrency (bounded by what the machine actually runs)
-/// — there is no cap and no cumulative growth over the parent connection's
-/// lifetime.
-///
-/// Completed delegations are recovered without this field: a live page keeps the
-/// binding in `DelegationProvider` for its lifetime, and a cold load / refresh
-/// rebuilds `meta["codeg.delegation"]` (status + child id) from the child's
-/// persisted DB row via `commands::conversations::inject_delegation_meta`
-/// (authoritative, uncapped). The snapshot only has to recover the *running*
-/// binding, which the transient `DelegationStarted` event cannot supply on the
-/// snapshot attach path (cold attach, lagged re-attach, refresh) — that gap is
-/// exactly what this field closes.
-///
-/// UNLIKE `active_tool_calls`, entries are NOT cleared on `TurnComplete`: an
-/// async delegation's child runs in the background long after the parent's
-/// `delegate_to_agent` tool call returns and the parent turn completes. The
-/// broker emits `DelegationStarted`/`DelegationCompleted` only for a REAL
-/// (non-synthetic) `parent_tool_use_id`, so synthetic-fallback cards never
-/// create a phantom entry here.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ActiveDelegationState {
-    pub parent_tool_use_id: String,
-    pub child_connection_id: String,
-    pub child_conversation_id: i32,
-    pub agent_type: AgentType,
-    /// Bounded task text preview + broker task id, mirrored from
-    /// `DelegationStarted` so a snapshot re-attach mid-delegation reseeds the
-    /// frontend binding WITH its label — required on hosts whose parent tool
-    /// call never carries the arguments in `raw_input` (Cursor). `default` so
-    /// a snapshot serialized by an older backend still deserializes.
-    #[serde(default)]
-    pub task_preview: String,
-    #[serde(default)]
-    pub task_id: String,
-    /// The assistant the child runs as, mirrored from `DelegationStarted` for
-    /// the same re-attach reason as the task label.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assistant_id: Option<i32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assistant_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bot_uid: Option<String>,
-}
-
 /// The in-flight user prompt for the current turn. Captured from
 /// `AcpEvent::UserMessage` into `SessionState.pending_user_message` and carried
 /// on `to_snapshot()` so a client attaching mid-turn can render the user turn
@@ -329,13 +262,11 @@ pub struct SessionState {
     pub permission_matched_calls: BTreeSet<String>,
     pub pending_permission: Option<PendingPermissionState>,
 
-    /// The agent's in-flight `ask_user_question` (one set of multiple-choice
-    /// questions awaiting the user's answer). Set by `QuestionRequest`, cleared
-    /// by a matching `QuestionResolved` (and defensively on `TurnComplete` /
-    /// `UserMessage`). Carried on `to_snapshot()` so a client attaching mid-turn
-    /// re-renders the interactive card the one-shot event won't replay for it.
-    /// At most one is pending at a time (the agent is blocked in the tool call);
-    /// the backend's `pending_questions` registry keys the answer one-shot.
+    /// The question that awaits the user's answer (one set of multiple-choice
+    /// questions); the latest, when there are several. Set by `QuestionRequest`,
+    /// cleared by a matching `QuestionResolved`; one the agent asked by itself
+    /// goes with its turn too, one asked with codeg-mcp's `ask_user_question`
+    /// stays until it is settled (`acp::kept_questions`).
     pub pending_question: Option<PendingQuestionState>,
 
     /// The agent's in-flight Grok `exit_plan_mode` approval (the plan awaiting the
@@ -353,26 +284,29 @@ pub struct SessionState {
     /// forwarded. Set by `AskDelegate`; outlives turns.
     pub ask_delegate: Option<crate::acp::types::AskDelegate>,
 
-    /// In-flight (running) sub-agent delegations keyed by `parent_tool_use_id`.
-    /// `DelegationStarted` inserts; `DelegationCompleted` removes. UNLIKE
-    /// `active_tool_calls`, NOT cleared on `TurnComplete` (an async delegation
-    /// outlives the parent turn). Carried on `to_snapshot()` so a web/server
-    /// attach on the snapshot path (cold attach, lagged re-attach, refresh) can
-    /// recover the running parent↔child binding the transient `DelegationStarted`
-    /// event can't supply there. Size tracks live concurrency — no cap, no
-    /// cumulative growth; completed delegations are recovered from the child's
-    /// persisted DB row, not from here. See `ActiveDelegationState`.
-    pub active_delegations: BTreeMap<String, ActiveDelegationState>,
-
-    /// Child connection ids of EVERY codeg delegation this connection has
-    /// running, from `DelegationChildRunning`. Lifecycle accounting, unlike
-    /// `active_delegations`, which only holds the ones bound to a card (a
-    /// delegation whose parent tool call couldn't be identified runs under a
-    /// synthetic id and never reaches it). The idle sweep spares a parent while
-    /// one of these is still a live connection, because ending the parent
-    /// cancels them (`cancel_by_parent`). On `to_snapshot()` too, so a client
-    /// that attaches mid-delegation holds the same gate.
-    pub delegated_children: BTreeSet<String>,
+    /// The agents this conversation started that have work left
+    /// (`AgentsAtWork`). While there are any, the connection isn't let go of
+    /// and its own work isn't over.
+    pub agents_at_work: Vec<crate::acp::types::AgentAtWork>,
+    /// A message of theirs is on its way here.
+    pub agents_mail: bool,
+    /// A question asked here waits for the user, and no call for the answer.
+    pub agents_asks: bool,
+    /// When anything last moved among all the agents of this conversation.
+    /// Backend-internal.
+    pub agents_moved_at: Option<DateTime<Utc>>,
+    /// The delivery the turn in flight began with (`acp::collab`); `None`: it
+    /// is the user's, or the agent's own. Backend-internal.
+    pub collab_delivery: Option<String>,
+    /// The turns that ended and `acp::collab` hasn't looked at. Backend-internal.
+    ended_turns: std::collections::VecDeque<crate::acp::collab::EndedTurn>,
+    /// Answers for the user what nobody does, where another agent started this
+    /// one. Backend-internal.
+    pub stand_in: Option<Arc<crate::acp::collab::StandIn>>,
+    /// Whether the agent has `tell_agent` and `list_agents`.
+    pub agent_tools_available: bool,
+    /// See `SpawnSeed::must_resume`.
+    pub(crate) must_resume: bool,
 
     /// Live user-feedback ("steering") notes for the current turn. Appended by
     /// `FeedbackSubmitted` (a user note while the agent works), flipped to
@@ -696,6 +630,9 @@ pub struct SessionState {
     /// readers carry. Clients count by [`Self::client_seq`].
     pub event_seq: u64,
     pub last_activity_at: DateTime<Utc>,
+    /// The newest event; [`Self::last_activity_at`] also moves while somebody
+    /// has the conversation open. Backend-internal.
+    pub last_event_at: DateTime<Utc>,
 
     /// Per-connection event broadcaster used by the WS attach protocol.
     /// New subscribers register receivers here while holding the SessionState
@@ -715,13 +652,19 @@ pub struct SessionState {
     /// the clients don't get as well ([`only_in_process`]).
     in_process: Box<InProcessEvents>,
 
-    /// Per-launch token registered with the delegation broker's
-    /// `TokenRegistry` when `codeg-mcp` is injected at init.
+    /// Per-launch token registered with the `TokenRegistry` when `codeg-mcp` is injected at init.
     /// Revoked when the connection tears down so a leaked binary can't
     /// keep round-tripping after the parent session ends.
     pub delegation_token: Option<String>,
 
-    /// Whether `delegate_to_agent` was exposed to THIS agent at launch (the
+    /// The codeg-mcp tools an ACP agent was given at launch, for the requests
+    /// that Codeg answers itself (`connection::permissions`). `None` without
+    /// codeg-mcp, and where the agent has a server of its own by that name: a
+    /// request names the server only, so nobody can tell whose tool it is about.
+    /// Backend-internal.
+    pub(crate) codeg_tools: Option<crate::acp::connection::CompanionFeatureFlags>,
+
+    /// Whether `start_agent` was exposed to THIS agent at launch (the
     /// `delegation` feature was on when its companion was injected). The sole
     /// gate on appending the `@agent` routing frame: an agent with no such tool
     /// would just be told to route through something it cannot call. Backend-only
@@ -839,6 +782,9 @@ pub struct SessionState {
     /// scheduled (Claude's), which end with it; `None`: no job waits.
     /// Backend-internal, not on the client snapshot.
     pub waits_until: Option<DateTime<Utc>>,
+    /// There while somebody waits for the connection to be done, to settle a
+    /// run by it ([`Self::awaited`]).
+    awaited_by: std::sync::Weak<()>,
 
     /// `None` means NOT YET KNOWN — the initialize response hasn't been
     /// applied. That state is real and observable: `spawn_agent` returns (and
@@ -884,8 +830,7 @@ pub struct SessionState {
 
     /// Concatenated text content of the just-completed turn's assistant
     /// message. Captured at TurnComplete (just before live_message is
-    /// cleared) so the lifecycle subscriber can surface it as the
-    /// `delegation_call_id`-bound child outcome. Cleared on the next prompt.
+    /// cleared): what an agent reports. Cleared on the next prompt.
     pub last_assistant_text: Option<String>,
 
     /// When the last turn's `TurnComplete` was applied here — the moment
@@ -895,13 +840,6 @@ pub struct SessionState {
     /// with [`Self::last_background_reply`] (see `acp::turn_end_hold`) needs
     /// both on the same clock. Backend-internal; not serialized.
     pub last_turn_completed_at: Option<DateTime<Utc>>,
-
-    /// The just-completed turn's tool-call progress ([`Self::turn_progress`]),
-    /// captured at TurnComplete beside `last_assistant_text` — by the time the
-    /// delegation broker records a finished child's result, the turn's tool
-    /// calls are already cleared. Backend-internal, like
-    /// `last_assistant_text`.
-    pub last_turn_progress: Option<DelegationProgress>,
 
     /// The just-completed turn's failure, in the agent's words: the
     /// `LiveMessage::turn_error` a terminal `SessionFailure` set while it ran,
@@ -1232,6 +1170,31 @@ impl SessionState {
         self.row_taken_at = Some(self.event_seq);
     }
 
+    /// Put down how the turn under way came out, for `acp::collab`, as it ends.
+    pub(super) fn keep_ended_turn(&mut self, prompted: bool, stop_reason: &str) {
+        // Nobody looks at the turns of a conversation without agents.
+        const KEPT: usize = 32;
+        if self.ended_turns.len() == KEPT {
+            self.ended_turns.pop_front();
+        }
+        // The delivery is of the prompt that waits, not of a turn the agent
+        // began by itself ahead of it.
+        let delivery_id = prompted.then(|| self.collab_delivery.take()).flatten();
+        self.ended_turns.push_back(crate::acp::collab::EndedTurn {
+            delivery_id,
+            prompted,
+            stop_reason: stop_reason.to_owned(),
+            error: self.last_turn_error.clone(),
+            reply: self.last_assistant_text.clone(),
+            at: Utc::now(),
+        });
+    }
+
+    /// The turns that ended since this was last asked, the oldest first.
+    pub(crate) fn take_ended_turns(&mut self) -> Vec<crate::acp::collab::EndedTurn> {
+        std::mem::take(&mut self.ended_turns).into()
+    }
+
     pub fn new(
         connection_id: String,
         agent_type: AgentType,
@@ -1259,8 +1222,15 @@ impl SessionState {
             pending_question: None,
             pending_plan_approval: None,
             ask_delegate: None,
-            active_delegations: BTreeMap::new(),
-            delegated_children: BTreeSet::new(),
+            agents_at_work: Vec::new(),
+            agents_mail: false,
+            agents_asks: false,
+            agents_moved_at: None,
+            collab_delivery: None,
+            ended_turns: std::collections::VecDeque::new(),
+            stand_in: None,
+            agent_tools_available: false,
+            must_resume: false,
             feedback: Vec::new(),
             tool_approvals: Vec::new(),
             background_outstanding: 0,
@@ -1311,6 +1281,7 @@ impl SessionState {
             start_failure: StartFailure::default(),
             event_seq: 0,
             last_activity_at: Utc::now(),
+            last_event_at: Utc::now(),
             event_stream: Arc::new(ConnectionEventStream::new()),
             recent_events: RecentEventsBuffer::new(),
             in_process: Box::new(InProcessEvents {
@@ -1319,6 +1290,7 @@ impl SessionState {
                 hidden: 0,
             }),
             delegation_token: None,
+            codeg_tools: None,
             delegation_enabled: false,
             feedback_tool_available: false,
             result_tool_available: false,
@@ -1337,12 +1309,12 @@ impl SessionState {
             goal_actions: None,
             goal_active: false,
             waits_until: None,
+            awaited_by: std::sync::Weak::new(),
             session_failures: BTreeMap::new(),
             async_tasks: BTreeMap::new(),
             async_task_activity_at: None,
             last_assistant_text: None,
             last_turn_completed_at: None,
-            last_turn_progress: None,
             last_turn_error: None,
             last_prompt_end: None,
             turn_failure: None,

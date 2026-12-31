@@ -57,8 +57,8 @@ use crate::db::error::DbError;
 use crate::db::service::personal_agent_service::stored_instance;
 use crate::db::service::work_task_service::DeliveryRecord;
 use crate::db::service::{
-    conversation_service, conversation_source_service, conversation_stop_service,
-    work_task_service,
+    collab_service, conversation_service, conversation_source_service,
+    conversation_stop_service, work_task_service,
 };
 use crate::db::AppDatabase;
 use crate::forge::deliver::{
@@ -290,9 +290,9 @@ struct TurnSignal {
 
 /// A generation whose turn ended (`end_turn`) while its agent still had work
 /// going — a background shell or monitor, the turn Claude Code starts on its
-/// own to read their results, a delegation — held open instead of settled,
-/// because settling ends the connection and the work with it (see
-/// `acp::turn_end_hold`). The connection stays in `index`, so `task_complete`,
+/// own to read their results, an agent it started (`acp::collab`) — held open
+/// instead of settled, because settling ends the connection and the work with
+/// it (see `acp::turn_end_hold`). The connection stays in `index`, so `task_complete`,
 /// progress and permissions keep working while the agent finishes.
 ///
 /// Whoever CLAIMS the entry owns the generation's end: the waiter when the
@@ -315,6 +315,9 @@ struct TurnEndHold {
     /// The turns that ended on the connection after the held one — see
     /// [`TaskEngine::on_held_turn_complete`].
     later: turn_end_hold::LaterTurns,
+    /// One of them closed the task with `task_complete`: what still runs isn't
+    /// waited for.
+    closed: bool,
     /// The waiter is settling the generation: the wait is over, and a cancel
     /// arriving now is decided by the settle's CAS like any other race with a
     /// turn's end.
@@ -342,20 +345,12 @@ pub struct TaskEngine {
     /// keyed by connection_id map back to a task generation. Lost on restart
     /// (boot reconcile covers that).
     index: Arc<Mutex<HashMap<String, (i32, i32)>>>,
-    /// Outstanding blocking requests per task (`"q:<id>"`, `"p:<id>"`,
-    /// `"a:<id>"` — namespaced so the three id spaces can't collide). Non-empty
-    /// set ⇔ awaiting_input. Requests raised by a delegation sub-agent are
-    /// additionally prefixed with the child's connection id
-    /// (`"<child_conn>#p:<id>"`) so [`TaskEngine::forget_delegation_child`] can
-    /// drop the whole group when that child goes away.
+    /// What each task waits for the user with: the requests of its own
+    /// connection (`"q:<id>"`, `"p:<id>"`, `"a:<id>"` — namespaced so the three
+    /// id spaces can't collide), a question that outlived its call
+    /// ([`ASKS`]), and the agents under its conversation that show a card
+    /// ([`agent_key`]). Non-empty set ⇔ awaiting_input.
     awaiting: Arc<Mutex<HashMap<i32, HashSet<String>>>>,
-    /// `child_connection_id -> parent_connection_id` for delegation children of
-    /// a task run. A sub-agent's blocking prompts arrive on the CHILD's
-    /// connection, which is not in `index` — without this mapping they are
-    /// dropped and the board keeps saying "running" while the run is actually
-    /// parked on the user (#447). Populated from `DelegationStarted` (only for
-    /// connections that ARE task runs) and dropped on `DelegationCompleted`.
-    delegation_parents: Arc<Mutex<HashMap<String, String>>>,
     /// Tasks currently being launched (`queued`, then `preparing` in DB, but
     /// owned by an in-flight launch), mapped to their folder so the pump's
     /// concurrency accounting stays per-folder. Keeps the pump from
@@ -414,9 +409,9 @@ pub struct TaskEngine {
     /// The waits for a usage limit the board was last told of, by task (see
     /// [`TaskEngine::announce_limit_waits`]).
     limit_waits: Arc<Mutex<HashMap<i32, WorkTaskLimitWait>>>,
-    /// The clock those holds run on; `None` turns holding off (see
-    /// `turn_end_hold::HoldTiming::from_env`). Tests shorten it.
-    hold_timing: Option<turn_end_hold::HoldTiming>,
+    /// The clock those holds run on (see `turn_end_hold::HoldTiming::from_env`).
+    /// Tests shorten it.
+    hold_timing: turn_end_hold::HoldTiming,
     /// Tasks whose merge/delivery is executing in THIS process — the reconcile
     /// tick must not run crash recovery against them. A merge only needs it
     /// for the dispatch window (a live agent connection covers the rest); a
@@ -483,7 +478,6 @@ pub fn build_task_engine(
         data_dir,
         index: Arc::new(Mutex::new(HashMap::new())),
         awaiting: Arc::new(Mutex::new(HashMap::new())),
-        delegation_parents: Arc::new(Mutex::new(HashMap::new())),
         launching: Arc::new(Mutex::new(HashMap::new())),
         launch_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         setup_children: Arc::new(Mutex::new(HashMap::new())),
@@ -506,11 +500,14 @@ pub fn build_task_engine(
     Some(engine)
 }
 
-/// Hard stop when walking `TaskEngine::delegation_parents` up to its run. Well
-/// above any usable `depth_limit` (the delegation config's, which bounds the
-/// real chain), so it only ever fires against a map that shouldn't exist —
-/// insurance against spinning, not a functional limit.
-const MAX_DELEGATION_CHAIN_HOPS: usize = 16;
+/// In [`TaskEngine::awaiting`]: a question of the run that outlived its call.
+const ASKS: &str = "asks";
+/// In [`TaskEngine::awaiting`]: an agent that shows a card, by its conversation.
+const AGENT_KEY: &str = "agent:";
+
+fn agent_key(conversation_id: i32) -> String {
+    format!("{AGENT_KEY}{conversation_id}")
+}
 
 /// Build an engine WITHOUT taking the process-wide ownership lock or publishing
 /// it to the `ENGINE` cell, so a test can drive the instance methods (event
@@ -549,7 +546,6 @@ fn test_engine_full(
         data_dir: std::env::temp_dir(),
         index: Arc::new(Mutex::new(HashMap::new())),
         awaiting: Arc::new(Mutex::new(HashMap::new())),
-        delegation_parents: Arc::new(Mutex::new(HashMap::new())),
         launching: Arc::new(Mutex::new(HashMap::new())),
         launch_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         setup_children: Arc::new(Mutex::new(HashMap::new())),
@@ -561,11 +557,12 @@ fn test_engine_full(
         limit_waits: Arc::new(Mutex::new(HashMap::new())),
         // Fast enough that a test sees a hold end in milliseconds of real
         // time; the database's own timers rule out pausing the clock instead.
-        hold_timing: Some(turn_end_hold::HoldTiming {
+        hold_timing: turn_end_hold::HoldTiming {
             poll: Duration::from_millis(10),
             quiet: Duration::from_millis(60),
             cap: Duration::from_secs(30),
-        }),
+            own_work: true,
+        },
         merging: Arc::new(Mutex::new(HashMap::new())),
         in_flight_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         forge,
@@ -635,6 +632,7 @@ pub async fn run_task_engine(engine: Arc<TaskEngine>) {
     // marker). merging is exempt — it recovers from git truth below, never from
     // connection liveness.
     engine.settle_interrupted_holds().await;
+    engine.end_agents_left_behind().await;
     match work_task_service::boot_reconcile_interrupted(&engine.db.conn).await {
         Ok(n) if n > 0 => {
             tracing::info!(target: "codeg_lib::work_task::engine", "[work_task] boot reconcile failed {n} interrupted task(s)");
@@ -1345,7 +1343,6 @@ impl TaskEngine {
             }
             let _ = self.manager.cancel(&self.db.conn, &conn_id).await;
             self.forget_connection(&conn_id).await;
-            self.forget_delegation_children_of(&conn_id).await;
             let _ = self.manager.disconnect(&conn_id).await;
         }
         // The outstanding requests are kept by task, not by run: cleared only
@@ -1365,6 +1362,8 @@ impl TaskEngine {
             .filter(|t| t.run_seq == run_seq)
             .and_then(|t| t.conversation_id)
         {
+            // Its connection may have gone before: they end all the same.
+            self.end_agents(Some(conv_id)).await;
             if self.conversation_status(conv_id).await == Some(ConversationStatus::InProgress) {
                 self.cancel_conversation(conv_id).await;
             }
@@ -2259,7 +2258,6 @@ impl TaskEngine {
                 Some(wt.folder_id),
                 Some(conversation_id),
                 None,
-                None,
                 crate::acp::prompt_admission::PromptSource::task(),
             )
             .await
@@ -3137,7 +3135,6 @@ impl TaskEngine {
                 Some(folder_id),
                 Some(conversation_id),
                 None,
-                None,
                 crate::acp::prompt_admission::PromptSource::task(),
             )
             .await
@@ -3705,151 +3702,111 @@ impl TaskEngine {
                 self.track_request(&env.connection_id, format!("a:{approval_id}"), false)
                     .await;
             }
-            // Both delegation events ride the PARENT's stream, so
-            // `env.connection_id` is the (possibly task-owning) parent and the
-            // child id is in the payload.
-            AcpEvent::DelegationStarted {
-                child_connection_id,
-                ..
-            } => {
-                // Scoped to task runs: a delegation from an ordinary chat tab
-                // has no board row to flip, and mapping it would grow this map
-                // for the life of the process. Resolved through
-                // `task_for_connection` rather than `index` alone so a nested
-                // delegation (a sub-agent delegating further) maps to the same
-                // run — its prompts block the task just as much.
-                if self.task_for_connection(&env.connection_id).await.is_some() {
-                    self.delegation_parents
-                        .lock()
-                        .await
-                        .insert(child_connection_id.clone(), env.connection_id.clone());
-                    // The broker starts the child's turn BEFORE announcing it
-                    // (`send_prompt_linked_for_delegation` precedes
-                    // `emit_started_if_real`), so a child that blocks
-                    // immediately raised its prompt while we had no mapping and
-                    // we dropped it. Recover from live state now that we do —
-                    // otherwise the board sits at `running` for a run that is
-                    // already parked on the user.
-                    self.backfill_child_blocking_prompts(child_connection_id)
-                        .await;
-                }
+            AcpEvent::AgentsAtWork { asks, .. } => {
+                self.track_open_question(&env.connection_id, *asks).await;
             }
-            AcpEvent::DelegationCompleted {
-                child_connection_id,
-                ..
-            } => {
-                self.forget_delegation_child(child_connection_id).await;
+            // Whoever's cards they were, they went with it.
+            AcpEvent::StatusChanged {
+                status: ConnectionStatus::Disconnected,
             }
+            | AcpEvent::ConnectionReplaced { .. } => self.look_at_agents_again().await,
             _ => {}
         }
     }
 
-    /// Resolve the task generation an event belongs to, and whether `conn_id` is
-    /// the run's OWN connection. A connection that isn't itself a task run may
-    /// still be a delegation child of one, in which case the run is its
-    /// parent's and the caller must namespace anything it records by
-    /// `conn_id` — see [`Self::track_request`].
-    ///
-    /// Walks the delegation chain rather than one hop: with `depth_limit > 1` a
-    /// sub-agent can delegate further, and a grandchild parked on a permission
-    /// blocks the run exactly as much as a direct child does. Bounded by
-    /// [`MAX_DELEGATION_CHAIN_HOPS`] so a malformed map can never spin.
-    ///
-    /// Never holds two of the engine's maps at once (each guard is a statement
-    /// temporary), matching the discipline the rest of these helpers keep.
-    async fn task_for_connection(&self, conn_id: &str) -> Option<((i32, i32), bool)> {
-        if let Some(entry) = self.index.lock().await.get(conn_id).copied() {
-            return Some((entry, true));
-        }
-        let mut cursor = conn_id.to_string();
-        for _ in 0..MAX_DELEGATION_CHAIN_HOPS {
-            let parent = self.delegation_parents.lock().await.get(&cursor).cloned()?;
-            if let Some(entry) = self.index.lock().await.get(&parent).copied() {
-                return Some((entry, false));
-            }
-            cursor = parent;
-        }
-        None
-    }
-
-    /// Detach `root`'s delegation-child mappings, transitively, and return every
-    /// connection id removed (`root` itself only when `include_root`).
-    ///
-    /// Transitive because a sub-agent may have delegated further: dropping only
-    /// the direct children would strand the deeper links, and — since
-    /// [`Self::task_for_connection`] deliberately doesn't prune as it walks —
-    /// nothing else would ever collect them.
-    ///
-    /// Terminates unconditionally: each iteration removes the entries it
-    /// enqueues, so the map strictly shrinks.
-    async fn detach_delegation_subtree(&self, root: &str, include_root: bool) -> Vec<String> {
-        let mut parents = self.delegation_parents.lock().await;
-        let mut detached = Vec::new();
-        let mut frontier = vec![root.to_string()];
-        while let Some(node) = frontier.pop() {
-            let children: Vec<String> = parents
-                .iter()
-                .filter(|(_, parent)| parent.as_str() == node)
-                .map(|(child, _)| child.clone())
-                .collect();
-            for child in children {
-                parents.remove(&child);
-                frontier.push(child.clone());
-                detached.push(child);
+    /// The run that works in the tree `conversation_id` is an agent of: the one
+    /// on its root's connection.
+    async fn run_over(&self, conversation_id: i32) -> Option<(i32, i32)> {
+        let own = collab_service::session(&self.db.conn, conversation_id).await;
+        let own = own.ok().flatten().filter(|own| own.parent_id.is_some())?;
+        let index = self.index.lock().await.clone();
+        // The newest, when a run that ended still has its connection.
+        let mut newest: Option<(i32, i32)> = None;
+        for (conn_id, run) in index {
+            let Some(state) = self.manager.get_state(&conn_id).await else {
+                continue;
+            };
+            let at_root = state.read().await.conversation_id == Some(own.root_id);
+            if at_root && newest.is_none_or(|known| known.1 < run.1) {
+                newest = Some(run);
             }
         }
-        if include_root && parents.remove(root).is_some() {
-            detached.push(root.to_string());
-        }
-        detached
+        newest
     }
 
-    /// Track any blocking prompt the child is ALREADY parked on, reading its
-    /// live `SessionState` (authoritative, and updated independently of the
-    /// event bus). Idempotent: re-tracking a key already in the set is a
-    /// no-op insert, so a prompt we did see plus this backfill can't
-    /// double-count.
-    ///
-    /// Reads all three prompt kinds rather than the single top-precedence one,
-    /// so resolving whichever comes first can't empty the set while another is
-    /// still outstanding.
-    async fn backfill_child_blocking_prompts(&self, child_conn_id: &str) {
-        let Some(state) = self.manager.get_state(child_conn_id).await else {
+    /// An agent on `conn_id` began or stopped to show a card. When it is in the
+    /// tree of a run, that waits for the user just as with one of its own.
+    async fn look_at_agent_on(&self, conn_id: &str) {
+        let Some(state) = self.manager.get_state(conn_id).await else {
             return;
         };
-        // Collect under the read lock, track after releasing it — `track_request`
-        // takes the engine's own maps and must not nest inside a session lock.
-        let keys: Vec<String> = {
-            let s = state.read().await;
-            let mut keys = Vec::new();
-            if let Some(p) = s.pending_permission.as_ref() {
-                keys.push(format!("p:{}", p.request_id));
-            }
-            if let Some(q) = s.pending_question.as_ref() {
-                keys.push(format!("q:{}", q.question_id));
-            }
-            if let Some(a) = s.pending_plan_approval.as_ref() {
-                keys.push(format!("a:{}", a.approval_id));
-            }
-            keys
+        let Some(conversation_id) = state.read().await.conversation_id else {
+            return;
         };
-        for key in keys {
-            self.track_request(child_conn_id, key, true).await;
+        if let Some(run) = self.run_over(conversation_id).await {
+            // By what the connection holds, which is ahead of the events.
+            let shows = self.manager.waits_for_user(conversation_id).await;
+            self.set_awaiting(run, agent_key(conversation_id), shows).await;
         }
     }
 
-    /// Drop every delegation-child mapping belonging to a retired run, and
-    /// return the connection ids that were detached — their outstanding
-    /// requests are now unanswerable, so whoever does not clear the task's set
-    /// wholesale has to retract those keys by hand (see
-    /// [`Self::retire_connection`]).
-    async fn forget_delegation_children_of(&self, parent_conn_id: &str) -> Vec<String> {
-        // `parent_conn_id` is a run connection, never a key in this map.
-        self.detach_delegation_subtree(parent_conn_id, false).await
+    /// Take back the agents that show no card any more: their connections went,
+    /// or the word of it got lost.
+    async fn look_at_agents_again(&self) {
+        let mut shown: Vec<(i32, i32)> = Vec::new();
+        for (task_id, keys) in self.awaiting.lock().await.iter() {
+            for key in keys {
+                if let Some(Ok(agent)) = key.strip_prefix(AGENT_KEY).map(str::parse) {
+                    shown.push((*task_id, agent));
+                }
+            }
+        }
+        for (task_id, agent) in shown {
+            if self.manager.waits_for_user(agent).await {
+                continue;
+            }
+            let run = self.index.lock().await.values().find(|run| run.0 == task_id).copied();
+            if let Some(run) = run {
+                self.set_awaiting(run, agent_key(agent), false).await;
+            }
+        }
     }
 
-    /// Drop every engine-side trace of a run connection: its `index` entry, the
-    /// task's outstanding-request set, and its delegation children.
+    /// A question asked in the run waits for the user after its call returned,
+    /// or no longer does.
+    async fn track_open_question(&self, conn_id: &str, asks: bool) {
+        let run = self.index.lock().await.get(conn_id).copied();
+        let Some(run) = run else {
+            return;
+        };
+        let known = {
+            let awaiting = self.awaiting.lock().await;
+            awaiting.get(&run.0).is_some_and(|keys| keys.contains(ASKS))
+        };
+        if known != asks {
+            self.set_awaiting(run, ASKS.to_owned(), asks).await;
+        }
+    }
+
+    /// Whether the agents of the run in `conversation_id` have work left.
+    async fn agents_left(&self, conversation_id: Option<i32>) -> bool {
+        match (self.manager.collab(), conversation_id) {
+            (Some(collab), Some(id)) => collab.holds_open(id).await,
+            _ => false,
+        }
+    }
+
+    /// The run in `conversation_id` is over, and so is the work of every agent
+    /// in it, open or not, whatever became of its own connection. Before the
+    /// run is written as over.
+    async fn end_agents(&self, conversation_id: Option<i32>) {
+        if let (Some(collab), Some(id)) = (self.manager.collab(), conversation_id) {
+            collab.work_is_over(id).await;
+        }
+    }
+
+    /// Drop every engine-side trace of a run connection: its `index` entry and
+    /// the task's outstanding-request set.
     ///
     /// `index` is what attributes an incoming event to a task, so an entry that
     /// outlives its connection keeps answering for a row that has moved on —
@@ -3864,17 +3821,6 @@ impl TaskEngine {
         self.ends_behind.lock().await.remove(conn_id);
         self.turn_signals.lock().await.remove(conn_id);
 
-        // Unmap this run's delegation children FIRST: the purge below needs
-        // their ids, and a child that is already detached can no longer publish
-        // a fresh key (`track_request` resolves a child through
-        // `delegation_parents`, and an unmapped one resolves to nothing).
-        let orphaned: Vec<String> = self
-            .forget_delegation_children_of(conn_id)
-            .await
-            .iter()
-            .map(|child| format!("{child}#"))
-            .collect();
-
         // The outstanding-request set is keyed by TASK, not by connection, so
         // clearing it while another generation still owns the row would drop
         // ITS pending permissions — resolving one of the survivors then empties
@@ -3882,113 +3828,23 @@ impl TaskEngine {
         // agent still parked. Hence "was this the last connection on the task",
         // and hence the `index` guard held ACROSS the clear rather than just
         // the test: a launch registers its generation in `index` before it can
-        // publish any request (and a delegation child's keys only exist while
-        // its parent is indexed), so holding it is what keeps the answer true
-        // until the set is gone. Lock order is index → awaiting; every other
-        // `awaiting` critical section is a leaf, so it cannot invert.
-        let emptied_for = {
+        // publish any request (and an agent's keys only come while its root is
+        // indexed), so holding it is what keeps the answer true until the set
+        // is gone. Lock order is index → awaiting; every other `awaiting`
+        // critical section is a leaf, so it cannot invert. An agent of this run
+        // that a survivor's set still names is taken back as its connection
+        // goes ([`Self::look_at_agents_again`]).
+        {
             let mut index = self.index.lock().await;
             index.remove(conn_id);
-            let survivor = index
-                .values()
-                .find(|(tid, _)| *tid == task_id)
-                .map(|(_, run_seq)| *run_seq);
-            let mut awaiting = self.awaiting.lock().await;
-            match survivor {
-                // Last one out, so the whole set goes — orphans included. A set
-                // inherited by the next generation would never flip the row to
-                // `awaiting_input` again.
-                None => {
-                    awaiting.remove(&task_id);
-                    None
-                }
-                // Someone else still owns the row: keep THEIR requests, but
-                // retract this run's children's. Sparing those is the opposite
-                // error and the worse one — the chain that named them is gone,
-                // so neither `track_request` nor `forget_delegation_child` can
-                // resolve them any more, and one key stuck in a shared set pins
-                // the survivor on the wrong side of the `running` ⇄
-                // `awaiting_input` edge until something clears the set
-                // wholesale. Only a LATER retirement that is the last one out
-                // (or a cancel) does that, so it outlasts every generation the
-                // orphan is actually lying about.
-                Some(run_seq) => Self::retract_keys(&mut awaiting, task_id, &orphaned)
-                    .then_some(run_seq),
+            if !index.values().any(|(tid, _)| *tid == task_id) {
+                self.awaiting.lock().await.remove(&task_id);
             }
-        };
+        }
         // Only after `index` lets go of the connection: until then the slot
         // keeps its `closed` mark, so guidance arriving in between is refused
         // rather than registered on a fresh, open-looking slot.
         self.guides.lock().await.remove(conn_id);
-
-        // Emptied by the retraction alone: the row is parked on requests that
-        // just became unanswerable, so return it to the survivor's `running`
-        // through the same flip `track_request` would have used.
-        if let Some(run_seq) = emptied_for {
-            let flipped = work_task_service::flip_awaiting(&self.db.conn, task_id, run_seq, false)
-                .await
-                .unwrap_or(false);
-            if flipped {
-                self.emit_upsert(task_id);
-            }
-        }
-    }
-
-    /// Drop every key under `prefixes` from the task's outstanding set,
-    /// reporting whether that is what emptied it (and so owes a flip back to
-    /// `running`). An untouched set never reports `true`, however empty.
-    fn retract_keys(
-        awaiting: &mut HashMap<i32, HashSet<String>>,
-        task_id: i32,
-        prefixes: &[String],
-    ) -> bool {
-        if prefixes.is_empty() {
-            return false;
-        }
-        let Some(set) = awaiting.get_mut(&task_id) else {
-            return false;
-        };
-        let before = set.len();
-        set.retain(|k| !prefixes.iter().any(|p| k.starts_with(p.as_str())));
-        if set.len() == before {
-            return false; // nothing of this subtree's was outstanding
-        }
-        if set.is_empty() {
-            awaiting.remove(&task_id);
-            return true;
-        }
-        false
-    }
-
-    /// Drop a finished delegation child (and anything it delegated in turn) plus
-    /// any blocking requests they left unanswered.
-    ///
-    /// The cleanup is the load-bearing half: a child torn down while a
-    /// permission was still pending (cancel, crash, parent teardown) would
-    /// otherwise leave its key in the task's outstanding set forever, pinning
-    /// the row at `awaiting_input` with nothing left that could ever resolve it.
-    /// Empties the set through the same flip path as `track_request` so the row
-    /// returns to `running`.
-    async fn forget_delegation_child(&self, child_conn_id: &str) {
-        // Resolve the run BEFORE detaching — afterwards the chain is gone.
-        let entry = self.task_for_connection(child_conn_id).await;
-        let detached = self.detach_delegation_subtree(child_conn_id, true).await;
-        let Some(((task_id, run_seq), _)) = entry else {
-            return;
-        };
-        let prefixes: Vec<String> = detached.iter().map(|c| format!("{c}#")).collect();
-        let emptied = {
-            let mut awaiting = self.awaiting.lock().await;
-            Self::retract_keys(&mut awaiting, task_id, &prefixes)
-        };
-        if emptied {
-            let flipped = work_task_service::flip_awaiting(&self.db.conn, task_id, run_seq, false)
-                .await
-                .unwrap_or(false);
-            if flipped {
-                self.emit_upsert(task_id);
-            }
-        }
     }
 
     /// A prompt's turn ended on `conn_id`, told by the event `seq`: on the bus,
@@ -4088,6 +3944,7 @@ impl TaskEngine {
                 since: probe.turn_ended_at(),
                 stop: CancellationToken::new(),
                 later: turn_end_hold::LaterTurns::default(),
+                closed: false,
                 settling: false,
                 guiding: 0,
                 id: NEXT_HOLD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -4112,8 +3969,10 @@ impl TaskEngine {
     /// what it failed on are now the latest on the generation, for the waiter's
     /// settle; and a turn that did not end normally — stopped, refused — ends
     /// the wait, the generation settling as that turn ended, as it would have
-    /// for the held turn itself. Nothing changes once the waiter is settling:
-    /// that settle is under way with what it had.
+    /// for the held turn itself. So does one that closed the task
+    /// (`task_complete`): what is left running then is a leftover, like at the
+    /// first turn's end. Nothing changes once the waiter is settling: that
+    /// settle is under way with what it had.
     async fn on_held_turn_complete(
         &self,
         conn_id: &str,
@@ -4121,6 +3980,13 @@ impl TaskEngine {
         failure: Option<&str>,
     ) {
         let reply = turn_end_hold::last_turn_reply(&self.manager, conn_id).await;
+        let run = self.index.lock().await.get(conn_id).copied();
+        let closed = match run {
+            Some((task_id, run_seq)) => work_task_service::get_model(&self.db.conn, task_id)
+                .await
+                .is_ok_and(|task| task.run_seq == run_seq && task.verdict.is_some()),
+            None => false,
+        };
         let mut holds = self.holds.lock().await;
         let Some(hold) = holds.get_mut(conn_id).filter(|hold| !hold.settling) else {
             return;
@@ -4149,6 +4015,9 @@ impl TaskEngine {
                 hold.task_id
             );
             hold.stop.cancel();
+        } else if closed {
+            hold.closed = true;
+            hold.stop.cancel();
         }
     }
 
@@ -4168,8 +4037,9 @@ impl TaskEngine {
         run_seq: i32,
         stop_reason: &str,
     ) -> Option<(turn_end_hold::HoldTiming, turn_end_hold::TurnEndProbe)> {
-        let timing = self.hold_timing?;
-        let probe = turn_end_hold::should_hold(&self.manager, conn_id, stop_reason).await?;
+        let timing = self.hold_timing;
+        let probe =
+            turn_end_hold::should_hold(&self.manager, conn_id, stop_reason, &timing).await?;
         let task = work_task_service::get_model(&self.db.conn, task_id)
             .await
             .ok()?;
@@ -4261,6 +4131,7 @@ impl TaskEngine {
                 hold.signal.take(),
                 hold.since,
                 std::mem::take(&mut hold.later),
+                hold.closed,
             ));
         };
         let Some((
@@ -4272,17 +4143,25 @@ impl TaskEngine {
             signal,
             since,
             later,
+            closed,
         )) = claimed
         else {
             return; // canceled: the cancel owns the teardown
         };
         // A later turn that ended otherwise than normally decides how the
-        // generation ends, and names how the wait did.
-        let stop_reason = later.ended.clone().unwrap_or(held_stop_reason);
-        let outcome = later
-            .ended
-            .as_deref()
-            .unwrap_or(result.outcome.as_str());
+        // generation ends, and names how the wait did. So does a stop of the
+        // user's.
+        let stop_reason = result.stop_reason(&later, &held_stop_reason);
+        let waited = match closed {
+            true => "completed",
+            false => result.outcome.as_str(),
+        };
+        let outcome = later.ended.as_deref().unwrap_or(waited);
+        let failure = failure.or_else(|| {
+            result
+                .cut_off()
+                .then(|| turn_end_hold::CUT_OFF.to_string())
+        });
         tracing::info!(target: "codeg_lib::work_task::engine", "[work_task] task {task_id} hold on connection={conn_id} ended: {outcome}");
         let mut payload = serde_json::json!({
             "run_seq": run_seq,
@@ -4348,7 +4227,8 @@ impl TaskEngine {
     /// had ended normally, so it settles as that turn's end would have
     /// (review, or failed on a `blocked` verdict or on what its conversation
     /// says the turn failed on) rather than failing as interrupted — the work
-    /// it was waiting on died with the old process either way. Runs before the
+    /// it was waiting on died with the old process either way. So does one whose
+    /// agent had closed the task: its verdict is on the row. Runs before the
     /// boot reconcile, which would otherwise fail it, and does not pump the
     /// queue: that reconcile has yet to clear the rows the pump would trip
     /// over. A held merge generation only has its wait closed here: the
@@ -4365,24 +4245,34 @@ impl TaskEngine {
         .await
         .unwrap_or_default();
         for task in rows {
-            let Ok(Some(wait)) =
-                work_task_service::open_background_wait(&self.db.conn, task.id, task.run_seq).await
-            else {
-                continue;
-            };
-            let _ = work_task_service::record_event(
-                &self.db.conn,
-                task.id,
-                "background_wait_end",
-                "engine",
-                Some(serde_json::json!({ "run_seq": task.run_seq, "outcome": "interrupted" })),
-            )
-            .await;
+            let wait =
+                work_task_service::open_background_wait(&self.db.conn, task.id, task.run_seq)
+                    .await
+                    .ok()
+                    .flatten();
+            if wait.is_some() {
+                let interrupted =
+                    serde_json::json!({ "run_seq": task.run_seq, "outcome": "interrupted" });
+                let _ = work_task_service::record_event(
+                    &self.db.conn,
+                    task.id,
+                    "background_wait_end",
+                    "engine",
+                    Some(interrupted),
+                )
+                .await;
+            }
             if task.status == WorkTaskStatus::Merging {
                 continue;
             }
+            // Without a verdict, one whose agents had work left wasn't through.
+            let was_through = wait.is_some() && !self.agents_left(task.conversation_id).await;
+            if !was_through && task.verdict.is_none() {
+                continue;
+            }
             let summary = wait
-                .get("summary")
+                .as_ref()
+                .and_then(|wait| wait.get("summary"))
                 .and_then(|s| s.as_str())
                 .map(str::to_string);
             let conversation = match task.conversation_id {
@@ -4403,6 +4293,32 @@ impl TaskEngine {
                 false,
             )
             .await;
+        }
+    }
+
+    /// What the agents of the runs a restart interrupted were at ends with
+    /// those runs, before the boot reconcile and before `acp::collab` goes on
+    /// with what it finds. Not of one that waits for its connection: it goes on.
+    async fn end_agents_left_behind(&self) {
+        let rows = work_task_service::list_by_status(
+            &self.db.conn,
+            &[
+                WorkTaskStatus::Running,
+                WorkTaskStatus::AwaitingInput,
+                WorkTaskStatus::Merging,
+            ],
+        )
+        .await
+        .unwrap_or_default();
+        // A delivery has no connection: no agent works on it.
+        for task in rows.into_iter().filter(|task| task.connection_id.is_some()) {
+            let goes_on = work_task_service::goes_on_later(&self.db.conn, &task).await;
+            if goes_on.unwrap_or(true) {
+                continue;
+            }
+            if let (Some(collab), Some(id)) = (self.manager.collab(), task.conversation_id) {
+                collab.cut_off(id).await;
+            }
         }
     }
 
@@ -4451,6 +4367,17 @@ impl TaskEngine {
         pump: bool,
     ) {
         let task = work_task_service::get_model(&self.db.conn, task_id).await.ok();
+        // Not one settled before: the user may go on in its conversation.
+        let runs = |t: &&crate::db::entities::work_task::Model| {
+            t.run_seq == run_seq
+                && matches!(
+                    t.status,
+                    WorkTaskStatus::Running
+                        | WorkTaskStatus::AwaitingInput
+                        | WorkTaskStatus::Merging
+                )
+        };
+        let conversation = task.as_ref().filter(runs).and_then(|t| t.conversation_id);
 
         // A merge generation settles from git truth whatever the stop reason —
         // the agent may have landed the merge and then errored or been stopped.
@@ -4458,6 +4385,7 @@ impl TaskEngine {
             .as_ref()
             .filter(|t| t.status == WorkTaskStatus::Merging && t.run_seq == run_seq)
         {
+            self.end_agents(conversation).await;
             self.settle_merge_generation(t, stop_reason, summary.as_deref())
                 .await;
             if pump {
@@ -4485,6 +4413,10 @@ impl TaskEngine {
         if ended_failed(stop_reason, failure) && self.stop_rests(task.as_ref()).await {
             return;
         }
+        // Whatever its connection could still do: none of its agents may work
+        // on in a task that reads as done. A crash in between is made up for at
+        // the next start, by the verdict on the row.
+        self.end_agents(conversation).await;
 
         let changed = match stop_reason {
             "end_turn" => {
@@ -4661,25 +4593,20 @@ impl TaskEngine {
         work_task_service::go_on_live(conn, task_id, run_seq, conversation_id, conn_id).await
     }
 
-    /// Track an outstanding blocking request and flip running ⇄ awaiting_input
-    /// on the empty↔non-empty edges of the per-task set.
-    ///
-    /// `conn_id` may be the task's own connection or one of its delegation
-    /// children: a sub-agent parked on a permission blocks the run just as
-    /// surely as the top-level agent does, and is in fact harder to notice
-    /// (#447). A child's keys are prefixed with its connection id so
-    /// [`Self::forget_delegation_child`] can retract them as a group.
+    /// Track a blocking request on `conn_id`: the task's own connection, or that
+    /// of an agent in its tree, which blocks the run just as surely and is
+    /// harder to notice (#447).
     async fn track_request(&self, conn_id: &str, key: String, outstanding: bool) {
-        let Some(((task_id, run_seq), is_own_connection)) =
-            self.task_for_connection(conn_id).await
-        else {
-            return;
-        };
-        let key = if is_own_connection {
-            key
-        } else {
-            format!("{conn_id}#{key}")
-        };
+        let own = self.index.lock().await.get(conn_id).copied();
+        match own {
+            Some(run) => self.set_awaiting(run, key, outstanding).await,
+            None => self.look_at_agent_on(conn_id).await,
+        }
+    }
+
+    /// Put `key` among what `run` waits for the user with, or take it out, and
+    /// flip running ⇄ awaiting_input on the empty↔non-empty edges.
+    async fn set_awaiting(&self, (task_id, run_seq): (i32, i32), key: String, outstanding: bool) {
         let flip = {
             let mut awaiting = self.awaiting.lock().await;
             let set = awaiting.entry(task_id).or_default();
@@ -7797,6 +7724,7 @@ impl TaskEngine {
             // still working in that worktree" and refuses the cleanup the user
             // asked for. Nothing below re-reads the connection.
             self.retire_connection(conn_id, task_id).await;
+            self.end_agents(task.conversation_id).await;
         }
         // Git says what became of the merge; its session doesn't go on.
         if let Some(conversation) = task.conversation_id {
@@ -8183,6 +8111,7 @@ impl TaskEngine {
     }
 
     async fn reconcile_once(self: &Arc<Self>) {
+        self.look_at_agents_again().await;
         // running / awaiting_input whose worker died without a TurnComplete.
         let active = work_task_service::list_by_status(
             &self.db.conn,
@@ -8217,6 +8146,7 @@ impl TaskEngine {
             {
                 continue; // once its connection is back (`StopOwners::go_on`)
             }
+            self.end_agents(task.conversation_id).await;
             let conversation = match task.conversation_id {
                 Some(cid) => self.conversation_row(cid).await,
                 None => None,
@@ -10587,7 +10517,6 @@ impl StopOwners for TaskEngine {
                     Some(conversation.folder_id),
                     Some(conversation_id),
                     None,
-                    None,
                     crate::acp::prompt_admission::PromptSource::task().going_on(),
                 )
                 .await
@@ -10696,7 +10625,9 @@ impl WorkTaskToolAccess for EngineWorkTaskTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::collab::testing::{hand_over, idle, report, start_under, works};
     use crate::db::service::conversation_stop_service::StopState;
+    use crate::db::service::pending_question_service;
 
     /// Windows has no absolute path without a drive, and the resolver branches
     /// on `is_absolute` — so the fixtures need a prefix that makes them count
@@ -14230,6 +14161,7 @@ mod tests {
                 since: chrono::Utc::now(),
                 stop: CancellationToken::new(),
                 later: Default::default(),
+                closed: false,
                 settling: true,
                 guiding: 0,
                 id: 0,
@@ -14595,6 +14527,7 @@ mod tests {
                     stop: CancellationToken::new(),
                     later: Default::default(),
                     settling,
+                    closed: false,
                     guiding: 0,
                     id: 0,
                 },
@@ -15648,51 +15581,32 @@ mod tests {
         assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
     }
 
-    /// The mirror image of the case above, and the half sparing the set opens:
-    /// a retired run's DELEGATION children are namespaced by connection id, so
-    /// keeping the task's set keeps THEIR keys too — with nothing left that
-    /// could ever answer them, because the same retirement just unmapped the
-    /// chain (`track_request` and `forget_delegation_child` both resolve a
-    /// detached child to nothing). One orphan pins the set non-empty until a
-    /// wholesale clear comes along — a later retirement that IS the last one
-    /// out, or a cancel — and until then every generation's first request
-    /// misses the `len() == 1` edge: the board says `running` for a run parked
-    /// on the user, which is bug #447 all over again. Unlike the transient
-    /// over-clear, answering the request is not what gets you out of it.
+    /// The mirror image of the case above: an agent of the run that is over is
+    /// in the same set, and nobody will answer its card any more. One key left
+    /// behind pins the set non-empty, and every later request misses the
+    /// `len() == 1` edge: the board says `running` for a run parked on the user.
     #[tokio::test]
-    async fn retiring_a_run_takes_its_orphaned_delegation_requests_with_it() {
+    async fn an_agent_of_a_run_that_is_over_is_no_longer_waited_for() {
         let (engine, task_id) = running_task().await;
-        engine
-            .on_event(&delegation_started(PARENT_CONN, CHILD_CONN))
-            .await;
-        engine.on_event(&permission_request(CHILD_CONN, "r1")).await;
-        assert_eq!(
-            status_of(&engine, task_id).await,
-            WorkTaskStatus::AwaitingInput
-        );
+        agent_of_the_run(&engine, task_id, CHILD_CONN).await;
+        hear(&engine, &permission_request(CHILD_CONN, "r1")).await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::AwaitingInput);
 
         relaunch_on(&engine, task_id, "conn-next").await;
-        engine
-            .on_turn_complete(PARENT_CONN, "cancelled", None)
-            .await;
+        engine.on_turn_complete(PARENT_CONN, "cancelled", None).await;
+        engine.manager.let_go(CHILD_CONN).await.expect("gone");
+        engine.on_event(&disconnected(CHILD_CONN)).await;
+        assert!(engine.awaiting.lock().await.get(&task_id).is_none());
 
-        assert!(
-            engine.awaiting.lock().await.get(&task_id).is_none(),
-            "a child's key cannot outlive the delegation chain that named it"
-        );
-
-        // ...and the surviving generation's own edge still swings both ways.
-        engine
-            .track_request("conn-next", "p:r9".into(), true)
-            .await;
-        assert_eq!(
-            status_of(&engine, task_id).await,
-            WorkTaskStatus::AwaitingInput
-        );
-        engine
-            .track_request("conn-next", "p:r9".into(), false)
-            .await;
-        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+        // ...and the run that goes on still swings both ways.
+        for outstanding in [true, false] {
+            engine.track_request("conn-next", "p:r9".into(), outstanding).await;
+            let want = match outstanding {
+                true => WorkTaskStatus::AwaitingInput,
+                false => WorkTaskStatus::Running,
+            };
+            assert_eq!(status_of(&engine, task_id).await, want);
+        }
     }
 
     fn env(conn_id: &str, payload: AcpEvent) -> EventEnvelope {
@@ -15703,40 +15617,69 @@ mod tests {
         }
     }
 
-    fn delegation_started(parent: &str, child: &str) -> EventEnvelope {
-        env(
-            parent,
-            AcpEvent::DelegationStarted {
-                parent_connection_id: parent.into(),
-                parent_tool_use_id: "tu-1".into(),
-                child_connection_id: child.into(),
-                child_conversation_id: 1,
-                agent_type: AgentType::Codex,
-                task_preview: "run the tests".into(),
-                task_id: "task-1".into(),
-                assistant_id: None,
-                assistant_name: None,
-                bot_uid: None,
-            },
-        )
+    fn disconnected(conn: &str) -> EventEnvelope {
+        let status = ConnectionStatus::Disconnected;
+        env(conn, AcpEvent::StatusChanged { status })
     }
 
-    fn delegation_completed(parent: &str, child: &str) -> EventEnvelope {
+    fn agents_at_work(names: &[&str], mail: bool, asks: bool) -> AcpEvent {
+        AcpEvent::AgentsAtWork {
+            agents: names
+                .iter()
+                .map(|name| crate::acp::types::AgentAtWork {
+                    conversation_id: 99,
+                    name: (*name).to_owned(),
+                })
+                .collect(),
+            mail,
+            asks,
+        }
+    }
+
+    /// Put `conn` on `conversation`, as its first prompt does.
+    async fn connect(engine: &TaskEngine, conn: &str, conversation: i32) {
+        if engine.manager.get_state(conn).await.is_none() {
+            engine
+                .manager
+                .insert_test_connection(conn, AgentType::Codex, None, EventEmitter::Noop)
+                .await;
+        }
+        let state = engine.manager.get_state(conn).await.expect("state");
+        state.write().await.conversation_id = Some(conversation);
+    }
+
+    async fn conversation_of_task(engine: &TaskEngine, task_id: i32) -> i32 {
+        work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("task row")
+            .conversation_id
+            .expect("its conversation")
+    }
+
+    /// An agent the run's own started, on `conn`: its conversation.
+    async fn agent_of_the_run(engine: &TaskEngine, task_id: i32, conn: &str) -> i32 {
+        let root = conversation_of_task(engine, task_id).await;
+        connect(engine, PARENT_CONN, root).await;
+        let agent = start_under(&engine.db.conn, root, "ui").await;
+        connect(engine, conn, agent).await;
+        agent
+    }
+
+    /// Like the bus: the connection has taken the event in before.
+    async fn hear(engine: &Arc<TaskEngine>, event: &EventEnvelope) {
+        if let Some(state) = engine.manager.get_state(&event.connection_id).await {
+            state.write().await.apply_event(&event.payload);
+        }
+        engine.on_event(event).await;
+    }
+
+    fn permission_resolved(conn: &str, request_id: &str) -> EventEnvelope {
         env(
-            parent,
-            AcpEvent::DelegationCompleted {
-                parent_connection_id: parent.into(),
-                parent_tool_use_id: "tu-1".into(),
-                child_connection_id: child.into(),
-                child_conversation_id: 1,
-                agent_type: AgentType::Codex,
-                result: crate::acp::types::DelegationResultSummary::Ok {
-                    duration_ms: 0,
-                    text_preview: None,
-                },
-                assistant_id: None,
-                assistant_name: None,
-                bot_uid: None,
+            conn,
+            AcpEvent::PermissionResolved {
+                request_id: request_id.into(),
+                option_id: None,
+                origin: None,
             },
         )
     }
@@ -15753,188 +15696,257 @@ mod tests {
         )
     }
 
+    /// #447: the card is on the agent's connection, which is not in `index`.
+    /// So it is for one that an agent started.
     #[tokio::test]
-    async fn a_delegated_child_permission_flips_the_task_to_awaiting_input() {
-        // #447: the prompt arrives on the CHILD's connection, which is not in
-        // `index`. Before the parent lookup existed it was dropped outright and
-        // the board kept saying "running" for a run that was parked on the user.
+    async fn an_agents_card_has_the_task_wait_for_the_user() {
         let (engine, task_id) = running_task().await;
-        engine.on_event(&delegation_started(PARENT_CONN, CHILD_CONN)).await;
-        engine.on_event(&permission_request(CHILD_CONN, "r1")).await;
+        let agent = agent_of_the_run(&engine, task_id, CHILD_CONN).await;
+        let below = start_under(&engine.db.conn, agent, "tests").await;
+        connect(&engine, "conn-below", below).await;
 
-        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::AwaitingInput);
-
-        engine
-            .on_event(&env(
-                CHILD_CONN,
-                AcpEvent::PermissionResolved {
-                    request_id: "r1".into(),
-                    option_id: None,
-                    origin: None,
-                },
-            ))
-            .await;
-        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
-    }
-
-    #[tokio::test]
-    async fn a_child_torn_down_mid_permission_does_not_wedge_awaiting_input() {
-        // The failure this guards: a sub-agent cancelled/crashed while its
-        // permission was still pending leaves a key nothing can ever resolve,
-        // pinning the row at awaiting_input for the rest of the run.
-        let (engine, task_id) = running_task().await;
-        engine.on_event(&delegation_started(PARENT_CONN, CHILD_CONN)).await;
-        engine.on_event(&permission_request(CHILD_CONN, "r1")).await;
-        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::AwaitingInput);
-
-        engine.on_event(&delegation_completed(PARENT_CONN, CHILD_CONN)).await;
-        assert_eq!(
-            status_of(&engine, task_id).await,
-            WorkTaskStatus::Running,
-            "an unanswerable request must not outlive its sub-agent"
-        );
-        assert!(engine.delegation_parents.lock().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_child_permission_does_not_clear_the_parents_own_block() {
-        // Both connections' keys live in one set, so they must be independently
-        // namespaced — otherwise resolving one would flip the row back while
-        // the other is still waiting.
-        let (engine, task_id) = running_task().await;
-        engine.on_event(&delegation_started(PARENT_CONN, CHILD_CONN)).await;
-        engine.on_event(&permission_request(PARENT_CONN, "r1")).await;
-        // Same request_id on the child: a plausible collision, since the two
-        // agents mint ids independently.
-        engine.on_event(&permission_request(CHILD_CONN, "r1")).await;
-
-        engine
-            .on_event(&env(
-                CHILD_CONN,
-                AcpEvent::PermissionResolved {
-                    request_id: "r1".into(),
-                    option_id: None,
-                    origin: None,
-                },
-            ))
-            .await;
-        assert_eq!(
-            status_of(&engine, task_id).await,
-            WorkTaskStatus::AwaitingInput,
-            "the parent's own permission is still outstanding"
-        );
-
-        engine
-            .on_event(&env(
-                PARENT_CONN,
-                AcpEvent::PermissionResolved {
-                    request_id: "r1".into(),
-                    option_id: None,
-                    origin: None,
-                },
-            ))
-            .await;
-        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
-    }
-
-    #[tokio::test]
-    async fn a_permission_racing_ahead_of_delegation_started_is_recovered() {
-        // The broker starts the child's turn BEFORE announcing the delegation
-        // (`send_prompt_linked_for_delegation` precedes `emit_started_if_real`),
-        // so a child that blocks immediately raises its prompt while the engine
-        // still has no mapping for it — and drops it. Without the backfill the
-        // board sits at `running` for a run already parked on the user, which is
-        // the very bug #447 is about.
-        use crate::acp::session_state::PendingPermissionState;
-        use crate::models::agent::AgentType;
-        use crate::web::event_bridge::EventEmitter;
-
-        let (engine, task_id) = running_task().await;
-        engine
-            .manager
-            .insert_test_connection(CHILD_CONN, AgentType::Codex, None, EventEmitter::Noop)
-            .await;
-
-        // Permission arrives first and is dropped (no mapping yet).
-        engine.on_event(&permission_request(CHILD_CONN, "r1")).await;
-        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
-
-        // The child's live state carries it regardless — that is what the
-        // backfill reads when the announcement finally lands.
-        {
-            let state = engine.manager.get_state(CHILD_CONN).await.expect("state");
-            let mut s = state.write().await;
-            s.pending_permission = Some(PendingPermissionState {
-                request_id: "r1".into(),
-                tool_call_id: "tc-1".into(),
-                tool_call: serde_json::json!({}),
-                options: vec![],
-                created_at: chrono::Utc::now(),
-                queued: 0,
-            });
+        for conn in [CHILD_CONN, "conn-below"] {
+            hear(&engine, &permission_request(conn, "r1")).await;
+            assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::AwaitingInput);
+            hear(&engine, &permission_resolved(conn, "r1")).await;
+            assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
         }
-        engine.on_event(&delegation_started(PARENT_CONN, CHILD_CONN)).await;
-        assert_eq!(
-            status_of(&engine, task_id).await,
-            WorkTaskStatus::AwaitingInput
-        );
+    }
 
-        // The recovered key matches what a normal resolve retracts — otherwise
-        // the row would wedge at awaiting_input.
-        engine
-            .on_event(&env(
-                CHILD_CONN,
-                AcpEvent::PermissionResolved {
-                    request_id: "r1".into(),
-                    option_id: None,
-                    origin: None,
-                },
-            ))
-            .await;
-        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+    /// Nobody can answer the card of an agent that is gone, and nothing tells
+    /// that it is over.
+    #[tokio::test]
+    async fn an_agent_gone_with_its_card_is_no_longer_waited_for() {
+        for heard in [true, false] {
+            let (engine, task_id) = running_task().await;
+            agent_of_the_run(&engine, task_id, CHILD_CONN).await;
+            hear(&engine, &permission_request(CHILD_CONN, "r1")).await;
+            assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::AwaitingInput);
+
+            engine.manager.let_go(CHILD_CONN).await.expect("gone");
+            match heard {
+                true => engine.on_event(&disconnected(CHILD_CONN)).await,
+                false => engine.reconcile_once().await,
+            }
+            assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+        }
     }
 
     #[tokio::test]
-    async fn a_nested_delegation_child_still_maps_to_the_run() {
-        // A sub-agent that delegates further blocks the task just as much, so
-        // the grandchild has to resolve through the chain rather than requiring
-        // its parent to be the run's own connection.
+    async fn an_agents_answer_does_not_clear_the_runs_own_card() {
         let (engine, task_id) = running_task().await;
-        engine.on_event(&delegation_started(PARENT_CONN, CHILD_CONN)).await;
-        engine.on_event(&delegation_started(CHILD_CONN, "conn-grandchild")).await;
+        agent_of_the_run(&engine, task_id, CHILD_CONN).await;
+        // The same id on both: the two agents mint theirs independently.
+        for conn in [PARENT_CONN, CHILD_CONN] {
+            hear(&engine, &permission_request(conn, "r1")).await;
+        }
+        hear(&engine, &permission_resolved(CHILD_CONN, "r1")).await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::AwaitingInput);
+        hear(&engine, &permission_resolved(PARENT_CONN, "r1")).await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+    }
 
-        engine
-            .on_event(&permission_request("conn-grandchild", "r1"))
+    /// A card in a conversation of the user's own has no board row to flip.
+    #[tokio::test]
+    async fn a_card_outside_any_run_changes_nothing() {
+        let (engine, task_id) = running_task().await;
+        let folder = conversation_service::get_by_id(
+            &engine.db.conn,
+            conversation_of_task(&engine, task_id).await,
+        )
+        .await
+        .expect("row")
+        .folder_id;
+        let own = conversation_service::create(
+            &engine.db.conn,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+        )
+        .await
+        .expect("conversation");
+        let agent = start_under(&engine.db.conn, own.id, "ui").await;
+        connect(&engine, "conn-own", own.id).await;
+        connect(&engine, CHILD_CONN, agent).await;
+        for conn in ["conn-own", CHILD_CONN] {
+            hear(&engine, &permission_request(conn, "r1")).await;
+        }
+        assert!(engine.awaiting.lock().await.is_empty());
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+    }
+
+    // -- runs whose agents work on --------------------------------------------
+
+    /// `running_task` on a live connection, its agents run by an engine.
+    async fn task_with_an_agent() -> (
+        Arc<TaskEngine>,
+        i32,
+        i32,
+        tokio::sync::mpsc::Receiver<crate::acp::connection::ConnectionCommand>,
+    ) {
+        let (engine, task_id) = running_task().await;
+        engine.manager.install_collab(idle(&engine.db.conn));
+        let commands = engine
+            .manager
+            .insert_test_connection_live(PARENT_CONN, AgentType::Codex, None, EventEmitter::Noop)
             .await;
-        assert_eq!(
-            status_of(&engine, task_id).await,
-            WorkTaskStatus::AwaitingInput
-        );
+        let root = conversation_of_task(&engine, task_id).await;
+        connect(&engine, PARENT_CONN, root).await;
+        let agent = start_under(&engine.db.conn, root, "ui").await;
+        apply_live(&engine, agents_at_work(&["ui"], false, false)).await;
+        (engine, task_id, agent, commands)
+    }
+
+    /// The run is over when its agents are, and what they said was taken in.
+    #[tokio::test]
+    async fn a_run_waits_for_the_agents_it_started() {
+        let (engine, task_id, agent, _commands) = task_with_an_agent().await;
+        engine
+            .on_event(&turn_complete_envelope(PARENT_CONN, 1, "end_turn"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+        let waits = event_payloads(&engine, task_id, "background_wait").await;
+        assert_eq!(waits[0]["reason"], "delegated_child");
+        assert_eq!(waits[0]["tasks"], serde_json::json!(["ui"]));
+
+        // Its report is on its way: still not over, even if nobody told the
+        // connection.
+        hand_over(&engine.db.conn, agent).await;
+        report(&engine.db.conn, agent, "Done.").await;
+        apply_live(&engine, agents_at_work(&[], false, false)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+
+        hand_over(&engine.db.conn, conversation_of_task(&engine, task_id).await).await;
+        settles_to(&engine, task_id, WorkTaskStatus::Review).await;
+    }
+
+    /// `task_complete` closes the task, in the turn that started the agents or
+    /// in a later one: they end with it, before it reads as done.
+    #[tokio::test]
+    async fn a_closed_task_ends_its_agents() {
+        for later in [false, true] {
+            let (engine, task_id, agent, _commands) = task_with_an_agent().await;
+            let ends = |seq| turn_complete_envelope(PARENT_CONN, seq, "end_turn");
+            if later {
+                engine.on_event(&ends(1)).await;
+                assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+            }
+            let ack = engine.record_complete(PARENT_CONN, "success", Some("done"), &[]).await;
+            assert!(ack.recorded);
+            assert!(works(&engine.db.conn, agent).await, "until the turn is over");
+            engine.on_event(&ends(2)).await;
+            settles_to(&engine, task_id, WorkTaskStatus::Review).await;
+            assert!(!works(&engine.db.conn, agent).await);
+            let ended = event_payloads(&engine, task_id, "background_wait_end").await;
+            assert_eq!(ended.len(), usize::from(later));
+            assert!(ended.iter().all(|wait| wait["outcome"] == "completed"));
+        }
+    }
+
+    /// Codeg quit between the verdict and the end of the run.
+    #[tokio::test]
+    async fn a_closed_task_is_settled_after_a_restart() {
+        let (engine, task_id, agent, _commands) = task_with_an_agent().await;
+        let ack = engine.record_complete(PARENT_CONN, "success", Some("done"), &[]).await;
+        assert!(ack.recorded);
+        engine.manager.let_go(PARENT_CONN).await.expect("gone");
+        engine.settle_interrupted_holds().await;
+        let task = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("task");
+        assert_eq!(task.status, WorkTaskStatus::Review);
+        assert_eq!(task.result_summary.as_deref(), Some("done"));
+        assert!(!works(&engine.db.conn, agent).await);
+    }
+
+    /// Codeg quit while the run waited for its agents: it wasn't through, and
+    /// nothing goes on for a task that is no longer at it.
+    #[tokio::test]
+    async fn a_run_that_waited_for_agents_is_interrupted_by_a_restart() {
+        let (engine, task_id, agent, _commands) = task_with_an_agent().await;
+        engine
+            .on_event(&turn_complete_envelope(PARENT_CONN, 1, "end_turn"))
+            .await;
+        // What it asked the user stays: the answer reaches its session.
+        let (conn, root) = (&engine.db.conn, conversation_of_task(&engine, task_id).await);
+        pending_question_service::ask(conn, "cq-1", root, "[]".into(), None).await.expect("asked");
+        engine.settle_interrupted_holds().await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+        engine.end_agents_left_behind().await;
+        assert!(!works(conn, agent).await);
+        assert_eq!(pending_question_service::open_in(conn, root).await.expect("read").len(), 1);
+        work_task_service::boot_reconcile_interrupted(&engine.db.conn)
+            .await
+            .expect("reconcile");
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Failed);
+    }
+
+    /// The user stops its conversation while it waits for its agents.
+    #[tokio::test]
+    async fn a_run_the_user_stops_while_it_waits_is_canceled() {
+        let (engine, task_id, agent, _commands) = task_with_an_agent().await;
+        engine
+            .on_event(&turn_complete_envelope(PARENT_CONN, 1, "end_turn"))
+            .await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+        engine.manager.user_cancels(&engine.db.conn, PARENT_CONN).await.expect("stopped");
+        settles_to(&engine, task_id, WorkTaskStatus::Canceled).await;
+        assert!(!works(&engine.db.conn, agent).await);
+        let ended = event_payloads(&engine, task_id, "background_wait_end").await;
+        assert_eq!(ended[0]["outcome"], "cancelled");
+    }
+
+    /// Its connection is gone, and with it whoever would take in what they say.
+    #[tokio::test]
+    async fn a_run_cut_off_under_its_agents_fails_and_ends_them() {
+        let (engine, task_id, agent, _commands) = task_with_an_agent().await;
+        engine
+            .on_event(&turn_complete_envelope(PARENT_CONN, 1, "end_turn"))
+            .await;
+        // Long enough for the waiter (10 ms poll) to have looked.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        engine.manager.let_go(PARENT_CONN).await.expect("gone");
+        settles_to(&engine, task_id, WorkTaskStatus::Failed).await;
+        assert!(!works(&engine.db.conn, agent).await);
+        let task = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("task");
+        assert_eq!(task.last_error.as_deref(), Some(turn_end_hold::CUT_OFF));
     }
 
     #[tokio::test]
-    async fn completing_a_child_retracts_its_whole_subtree() {
-        // The middle child finishing takes its own delegations down with it, so
-        // a grandchild's unanswered prompt must be retracted too — otherwise
-        // the row wedges at awaiting_input on a key nothing can resolve, and
-        // the grandchild's mapping is stranded in the map forever.
-        let (engine, task_id) = running_task().await;
-        engine.on_event(&delegation_started(PARENT_CONN, CHILD_CONN)).await;
-        engine.on_event(&delegation_started(CHILD_CONN, "conn-grandchild")).await;
-        engine
-            .on_event(&permission_request("conn-grandchild", "r1"))
-            .await;
-        assert_eq!(
-            status_of(&engine, task_id).await,
-            WorkTaskStatus::AwaitingInput
-        );
+    async fn a_canceled_run_ends_its_agents() {
+        let (engine, task_id, agent, _commands) = task_with_an_agent().await;
+        // Whatever became of its connection.
+        engine.manager.let_go(PARENT_CONN).await.expect("gone");
+        engine.cancel(task_id, None).await.expect("cancel");
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Canceled);
+        assert!(!works(&engine.db.conn, agent).await);
+    }
 
-        engine.on_event(&delegation_completed(PARENT_CONN, CHILD_CONN)).await;
-        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
-        assert!(
-            engine.delegation_parents.lock().await.is_empty(),
-            "the grandchild's mapping must not be stranded"
-        );
+    /// A question that outlived its call: the turn is over and the run isn't,
+    /// it waits for the user.
+    #[tokio::test]
+    async fn an_open_question_has_the_task_wait_for_the_user() {
+        let (engine, task_id) = running_task().await;
+        let _commands = engine
+            .manager
+            .insert_test_connection_live(PARENT_CONN, AgentType::Codex, None, EventEmitter::Noop)
+            .await;
+        let asks = |asks| env(PARENT_CONN, agents_at_work(&[], false, asks));
+        hear(&engine, &asks(true)).await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::AwaitingInput);
+        engine
+            .on_event(&turn_complete_envelope(PARENT_CONN, 1, "end_turn"))
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::AwaitingInput);
+
+        hear(&engine, &asks(false)).await;
+        settles_to(&engine, task_id, WorkTaskStatus::Review).await;
     }
 
     // ── delivery (push + pull request) ──────────────────────────────────
@@ -18177,6 +18189,7 @@ mod tests {
                 since: chrono::Utc::now(),
                 stop: CancellationToken::new(),
                 later: Default::default(),
+                closed: false,
                 settling: false,
                 guiding: 0,
                 id: 0,
@@ -21051,15 +21064,6 @@ mod tests {
         assert_eq!(state.pre_merge_head, "abc123");
         assert!(state.delete_worktree);
         assert!(state.expected_head.is_none());
-    }
-
-    #[tokio::test]
-    async fn delegations_from_a_non_task_connection_are_not_tracked() {
-        // A delegation from an ordinary chat tab has no board row to flip; the
-        // map must not grow for it.
-        let (engine, _task_id) = running_task().await;
-        engine.on_event(&delegation_started("conn-chat", "conn-other-child")).await;
-        assert!(engine.delegation_parents.lock().await.is_empty());
     }
 
     // ── pre-prompt context compaction ───────────────────────────────────────

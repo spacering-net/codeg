@@ -28,17 +28,14 @@ use crate::web::event_bridge::{
     emit_event, ConversationChange, EventEmitter, CONVERSATION_CHANGED_EVENT,
 };
 
-/// Build the `meta["codeg.delegation"]` value for a delegation child loaded
-/// from the DB. Mirrors the shape produced at runtime by
-/// `acp::delegation::meta_writer::build_delegation_meta`, but only includes
-/// the fields the DB can vouch for: `status`, `child_conversation_id`,
-/// `task_id`, `task_preview` and `agent_type`. `child_connection_id` is
-/// omitted (no live connection for a historical view; the frontend's parser
-/// treats it as optional).
+/// Build the `meta["codeg.delegation"]` value for the child of a delegation
+/// from before agents had names (`collab_session`), of what the DB can vouch
+/// for: `status`, `child_conversation_id`, `task_id`, `task_preview` and
+/// `agent_type`.
 ///
 /// The last three are pure FALLBACKS on the frontend
-/// (`use-delegation-card-model.ts` prefers the parsed `raw_input` and the live
-/// binding), so supplying them can't override a better source. They exist for
+/// (`use-delegation-card-model.ts` prefers the parsed `raw_input`), so
+/// supplying them can't override a better source. They exist for
 /// the cards that have no better source: a `resume_delegation` call — whose
 /// arguments are only `{task_id, reason}` — and a `delegate_to_agent` call on a
 /// host whose announcements never carry arguments (Cursor).
@@ -46,14 +43,12 @@ use crate::web::event_bridge::{
 /// Status mapping:
 ///  - `in_progress` → `running` (still streaming or about to)
 ///  - `pending_review` → `completed` (set by `TurnComplete { stop_reason:
-///    "end_turn" }` — the success path; the live broker writes `completed`
-///    for this same outcome, see `acp/delegation/broker.rs` Ok arm).
+///    "end_turn" }` — the success path).
 ///  - `completed` → `completed`
 ///  - `cancelled` → `failed` with NO `error_code`. The DB's `Cancelled`
 ///    variant covers both user-cancel and turn-failure modes (refusal,
 ///    max_tokens, max_turn_requests, empty, unknown — see
-///    `acp/lifecycle.rs` TurnComplete branch), and the broker writes a
-///    distinct `error_code` per failure mode at runtime. Since the DB
+///    `acp/lifecycle.rs` TurnComplete branch). Since the DB
 ///    persists only the bucket and not the specific code, we cannot
 ///    truthfully label the failure here — emit `failed` without a code
 ///    rather than mislabel non-cancel failures as `"canceled"`.
@@ -78,8 +73,7 @@ fn build_historical_delegation_meta(child: &DbConversationSummary) -> serde_json
     if let Some(task_id) = child.delegation_call_id.as_deref() {
         obj.insert("task_id".into(), serde_json::Value::String(task_id.into()));
     }
-    // The child row's title was seeded from the original task text — the same
-    // substitute the broker uses for `task_preview` when it resumes a task.
+    // The child row's title was seeded from the original task text.
     if let Some(title) = child.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         obj.insert(
             "task_preview".into(),
@@ -109,7 +103,7 @@ fn build_historical_delegation_meta(child: &DbConversationSummary) -> serde_json
     serde_json::Value::Object(obj)
 }
 
-/// The broker-minted task id a `delegate_to_agent` result announces. Codex
+/// The task id a `delegate_to_agent` result announces. Codex
 /// persists the ack as prose (`Delegation successful. task_id=<id>. Call
 /// get_delegation_status …`); other hosts return `{"task_id":"<id>"}` — both
 /// are covered by reading `task_id` followed by `=` or `:`. Mirrors the
@@ -197,18 +191,17 @@ pub fn parse_resume_task_id(input: &str) -> Option<String> {
 /// Walk every `delegate_to_agent` / `resume_delegation` ToolUse block in
 /// `turns` and, when it can be matched to a child conversation in `children`,
 /// set `meta["codeg.delegation"]` to the DB-derived snapshot. Skips blocks
-/// whose meta is already populated so the live-broker write (when present)
-/// always wins. Tool-name match is by substring to cover the MCP-prefixed
+/// whose meta is already populated. Tool-name match is by substring to cover the MCP-prefixed
 /// (`mcp__codeg-mcp__delegate_to_agent`) and bare forms the host may have
 /// emitted.
 ///
 /// For `delegate_to_agent`, matching is by `parent_tool_use_id` first, then by
-/// the broker's task id. The fallback is what covers codex: its rollout names
-/// the call `call_<id>`, while the broker — which sees the call over the ACP
-/// wire, where code mode renames every inner call — recorded `exec-<uuid>`. The
+/// the task id. The fallback is what covers codex: its rollout names the call
+/// `call_<id>`, while the row has the id the call had over the ACP wire, where
+/// code mode renamed every inner call: `exec-<uuid>`. The
 /// two never meet, so every codex delegation card lost its
 /// `child_conversation_id` and with it the "查看会话" affordance. The task id
-/// round-trips: the broker mirrors it into `delegation_call_id`, and the ack the
+/// round-trips: the row has it as `delegation_call_id`, and the ack the
 /// model received carries it verbatim.
 ///
 /// For `resume_delegation` the ONLY key is the task id, taken from the call's
@@ -222,8 +215,7 @@ pub fn parse_resume_task_id(input: &str) -> Option<String> {
 /// binds by `tool_use_id` exactly like `delegate_to_agent`. This is what covers
 /// opencode 2.x code mode: the host wraps the MCP call in its `execute` tool, so
 /// the persisted block's title is `execute` and the real invocation lives inside
-/// a JS `code` string. The live path registers those calls through the same
-/// predicate, so replay recognition cannot drift from it.
+/// a JS `code` string.
 fn inject_delegation_meta(turns: &mut [MessageTurn], children: &[DbConversationSummary]) {
     if children.is_empty() {
         return;
@@ -2184,10 +2176,10 @@ mod tests {
         }
     }
 
-    /// codex's rollout names the call `call_<id>` while the broker recorded the
+    /// codex's rollout names the call `call_<id>` while the row has the
     /// ACP-side `exec-<uuid>` — the two never meet, so the card lost its
     /// `child_conversation_id` (and the "查看会话" affordance) entirely. The
-    /// broker's task id, echoed in the ack the model received, is the bridge.
+    /// task id, echoed in the ack the model received, is the bridge.
     #[test]
     fn inject_delegation_meta_falls_back_to_the_task_id() {
         let mut turns = vec![
@@ -2363,10 +2355,6 @@ mod tests {
     fn inject_delegation_meta_maps_pending_review_to_completed() {
         // `pending_review` is the DB status written after a successful
         // `TurnComplete { stop_reason: "end_turn" }` (see acp/lifecycle.rs).
-        // The live broker maps that same child outcome to delegation meta
-        // `status: "completed"` (see broker.rs Ok arm). Historical reload
-        // must agree, otherwise a finished sub-agent shows a stale
-        // "running" badge until the user reloads again.
         let mut turns = vec![tool_use_turn(Some("tu-1"), "delegate_to_agent")];
         let children = vec![summary_child(11, "tu-1", "pending_review")];
         inject_delegation_meta(&mut turns, &children);
@@ -2383,7 +2371,7 @@ mod tests {
         // `Cancelled` covers both user-cancel and turn-failure outcomes
         // (refusal, max_tokens, max_turn_requests, empty, unknown — see
         // acp/lifecycle.rs TurnComplete branch). The DB does not persist
-        // the broker's distinct `error_code` per failure mode, so a
+        // which failure it was, so a
         // hard-coded `"canceled"` would mislabel every non-cancel failure
         // as user-cancel. Emit `failed` without a code instead.
         let mut turns = vec![tool_use_turn(Some("tu-1"), "delegate_to_agent")];
@@ -2420,9 +2408,7 @@ mod tests {
     }
 
     #[test]
-    fn inject_delegation_meta_preserves_live_broker_meta() {
-        // Defensive: even though parsers always emit `meta: None`, a future
-        // snapshot path could carry a live broker write. Don't clobber it.
+    fn inject_delegation_meta_preserves_meta_that_is_there() {
         let pre_existing = serde_json::json!({ "codeg.delegation": { "status": "running", "child_conversation_id": 999 } });
         let mut turns = vec![MessageTurn {
             send_id: None,
@@ -2445,7 +2431,7 @@ mod tests {
         }];
         let children = vec![summary_child(42, "tu-1", "completed")];
         inject_delegation_meta(&mut turns, &children);
-        // The 999 (broker-written) survives — DB-derived 42 is not used here.
+        // The 999 survives — DB-derived 42 is not used here.
         let inner = first_block_meta(&turns[0])
             .unwrap()
             .get("codeg.delegation")

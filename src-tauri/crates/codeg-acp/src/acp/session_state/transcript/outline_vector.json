@@ -251,6 +251,21 @@
         "text": "API Error: 503"
       },
       {
+        "id": "d1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:59Z",
+        "type": "user_message",
+        "source": "collab",
+        "content": [
+          {
+            "type": "text",
+            "text": "<agent-report from=\"ui\" agent_type=\"codex\" status=\"completed\">\nThe page is built.\n</agent-report>"
+          }
+        ],
+        "op_id": "cd-1"
+      },
+      {
         "id": "u2",
         "turn_id": "t2",
         "status": "completed",

@@ -984,3 +984,38 @@ fn a_mode_is_listed_once_and_nothing_leads_into_planning() {
         }
     }
 }
+
+#[test]
+fn a_call_waits_a_little_less_than_the_agent_does() {
+    let wait = |kind, version| tool_call_wait(kind, version).as_secs();
+    assert_eq!(wait(AgentType::Hermes, None), 25);
+    assert_eq!(wait(AgentType::Cursor, None), 55);
+    assert_eq!(wait(AgentType::Antigravity, None), 175);
+    assert_eq!(wait(AgentType::Copilot, None), 1795);
+    assert_eq!(wait(AgentType::ClaudeCode, None), 86395);
+    // What nobody knows is taken for the shortest.
+    assert_eq!(wait(AgentType::CommandCode, None), 25);
+    assert_eq!(wait(AgentType::Custom("some-agent"), Some("1.0.0")), 25);
+    // A limit that came with a version is that version's.
+    assert_eq!(wait(AgentType::Kiro, Some("3.12.0")), 86395);
+    for version in [None, Some("3.11.9"), Some("unknown")] {
+        assert_eq!(wait(AgentType::Kiro, version), 25, "{version:?}");
+    }
+    for record in all() {
+        let Some(limit) = &record.tool_call_limit else {
+            continue;
+        };
+        assert!(limit.secs > CALL_LIMIT_MARGIN.as_secs(), "{:?}", record.kind);
+        let since = limit.since.as_deref();
+        assert!(since.is_none_or(|since| Version::parse(since).is_some()), "{:?}", record.kind);
+    }
+}
+
+#[test]
+fn who_asks_with_a_tool_of_its_own() {
+    assert!(asks_by_itself(AgentType::ClaudeCode));
+    assert!(asks_by_itself(AgentType::Grok));
+    for kind in [AgentType::Codex, AgentType::Pi, AgentType::Hermes, AgentType::Custom("x")] {
+        assert!(!asks_by_itself(kind), "{kind:?}");
+    }
+}

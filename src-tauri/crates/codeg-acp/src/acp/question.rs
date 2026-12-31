@@ -1,13 +1,13 @@
 //! Interactive multiple-choice question ("ask the user") domain types.
 //!
 //! Mid-turn an agent can ask the user one or more multiple-choice questions and
-//! BLOCK until the user answers — the `ask_user_question` MCP tool exposed by
-//! `codeg-mcp`. Unlike live-feedback ([`crate::acp::feedback`]), which is a
-//! non-blocking pull the user pushes into, a question PAUSES the agent's tool
-//! call: the questions render as an interactive card above the conversation
-//! input box (driven by [`crate::acp::session_state::SessionState`], in-memory
-//! and turn-scoped — it is real-time steering, not durable history), and the
-//! tool call returns only once the user submits their choices.
+//! wait for the answer. They render as an interactive card above the
+//! conversation input box. There are two kinds:
+//!   * its own (a native ask tool, a form it sends): in memory, parked until
+//!     the user answers, gone with the turn or the connection;
+//!   * asked with the `ask_user_question` MCP tool of `codeg-mcp`: kept in the
+//!     database until the user settles it, however long the tool call may wait
+//!     ([`crate::acp::kept_questions`]).
 //!
 //! This module holds the pieces shared across layers so the manager, the
 //! delegation listener, the MCP companion plumbing, and the settings command
@@ -19,9 +19,9 @@
 //!   * [`QuestionOutcome`] / [`QuestionAnsweredItem`] — the self-describing
 //!     result handed back to the blocked tool (so the companion can render it
 //!     without re-holding the questions).
-//!   * [`SessionQuestionAccess`] — the listener-facing trait the production
-//!     `ConnectionManager` implements (kept here so the listener can be unit
-//!     tested with an in-memory stub, mirroring `SessionFeedbackAccess`).
+//!   * [`SessionQuestionAccess`] — the trait the production `ConnectionManager`
+//!     implements for the listener and the connections (kept here so both can be
+//!     unit tested with an in-memory stub, mirroring `SessionFeedbackAccess`).
 //!   * [`QuestionRuntimeConfig`] — the hot-swappable "is the feature on?" flag,
 //!     read at MCP injection time (mirrors [`crate::acp::feedback`]).
 
@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use codeg_protocol::acp::delegation::transport::AskAnswer;
 use agent_client_protocol::schema::v1::{
     CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction,
     ElicitationContentValue, ElicitationMode, ElicitationPropertySchema, ElicitationScope,
@@ -114,8 +115,8 @@ pub struct RegisteredQuestion {
 /// `crate::acp::delegation::listener::ParentSessionLookup`.
 #[async_trait]
 pub trait SessionQuestionAccess: Send + Sync {
-    /// Register a question set on the parent connection (resolved from the
-    /// per-launch token), broadcast it to every attached client, and return a
+    /// Register a question set the agent of the connection asks by itself,
+    /// broadcast it to every attached client, and return a
     /// receiver that resolves when the user answers (or the question is
     /// canceled). `None` when the connection is gone — nothing to ask.
     async fn register_question(
@@ -123,6 +124,24 @@ pub trait SessionQuestionAccess: Send + Sync {
         parent_connection_id: &str,
         questions: Vec<QuestionSpec>,
     ) -> Option<RegisteredQuestion>;
+
+    /// Ask the user for an agent's `ask_user_question` call, and wait: until they
+    /// answer, for `within` at most, or until `gone` says that nobody waits any
+    /// more. The question is kept (`pending_question_service`) and outlives the
+    /// call; an answer that comes later goes to the agent as a message
+    /// (`acp::collab`).
+    ///
+    /// The default asks nobody, for stubs.
+    async fn ask(
+        &self,
+        _parent_connection_id: &str,
+        _questions: Vec<QuestionSpec>,
+        _for_input: Option<String>,
+        _within: Option<std::time::Duration>,
+        _gone: tokio_util::sync::CancellationToken,
+    ) -> AskAnswer {
+        AskAnswer::Waiting
+    }
 
     /// Stop the connection's running turn the way the user's Stop does
     /// (`ConnectionManager::cancel`: the agent's `session/cancel` and the
@@ -132,17 +151,23 @@ pub trait SessionQuestionAccess: Send + Sync {
     /// The default does nothing, for stubs.
     async fn cancel_turn(&self, _connection_id: &str) {}
 
-    /// Cancel a pending question — the companion's tool call was canceled
-    /// (peer-close) or the connection is tearing down. Removes it and clears
-    /// the card on every client. No-op if it was already answered / gone.
+    /// Whether question `question_id` was declined for the user, who didn't answer
+    /// it in time (`collab::stand_in`).
+    ///
+    /// The default says no, for stubs.
+    async fn went_unanswered(&self, _question_id: &str) -> bool {
+        false
+    }
+
+    /// Cancel a pending question of the agent's own: it took it back, or the
+    /// connection is tearing down. Removes it and clears the card on every
+    /// client. No-op if it was already answered / gone.
     async fn cancel_question(&self, parent_connection_id: &str, question_id: &str);
 
-    /// Cancel every pending question parked on a connection that is tearing
-    /// down. Called from the `run_connection` cleanup guard (alongside the
-    /// delegation `cancel_by_parent` cascade) so a question entry — and the
-    /// listener task parked on it — is reclaimed synchronously on disconnect,
-    /// rather than lingering until the companion's ask socket happens to close.
-    /// No-op when the connection has no pending ask.
+    /// Cancel every pending question of the agent's own on a connection whose
+    /// turn is over or that is tearing down, so its entry — and the handler
+    /// parked on it — is reclaimed synchronously. Those asked with
+    /// [`Self::ask`] stay. No-op when the connection has no pending ask.
     async fn cancel_questions_by_parent(&self, parent_connection_id: &str);
 }
 

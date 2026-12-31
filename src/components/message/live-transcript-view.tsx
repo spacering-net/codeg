@@ -45,6 +45,7 @@ import { OwnConnectionProvider } from "@/components/message/own-connection-conte
 import { EMPTY_TOOL_APPROVALS } from "@/lib/activity/approval"
 import { awaitingItemId, blockingPrompts } from "@/lib/blocking-prompts"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { isKeptQuestion } from "@/lib/kept-questions"
 import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useConversationStop } from "@/stores/conversation-stops-store"
@@ -160,39 +161,29 @@ export function LiveTranscriptView({
     [awaitingToolCallId, awaitingUser, approvals]
   )
 
-  // What the viewed connection has running beyond its turn. Listed, never
-  // stopped: this is a read-only view of another session.
-  const runsConnectionId = conn?.connectionId ?? null
+  // What the viewed connection has running beyond its turn. Its tasks are
+  // listed, never stopped: this is a read-only view of another session.
   const runsAsyncTasks = conn?.asyncTasks
   const runsBackgroundTasks = conn?.backgroundTasks
-  const runsDelegatedChildren = conn?.delegatedChildren
   const liveRuns = useMemo<LiveRunsSource | null>(
     () =>
-      runsAsyncTasks && runsBackgroundTasks && runsDelegatedChildren
+      runsAsyncTasks && runsBackgroundTasks
         ? {
-            connectionId: runsConnectionId,
             asyncTasks: runsAsyncTasks,
             backgroundTasks: runsBackgroundTasks,
-            delegatedChildren: runsDelegatedChildren,
             agentName: transcriptAgent
               ? getAgentLabel(transcriptAgent)
               : undefined,
           }
         : null,
-    [
-      runsConnectionId,
-      runsAsyncTasks,
-      runsBackgroundTasks,
-      runsDelegatedChildren,
-      transcriptAgent,
-    ]
+    [runsAsyncTasks, runsBackgroundTasks, transcriptAgent]
   )
 
   return (
     // Sized as a flex child: fills the host column's remaining height under
     // its header (h-full here would overflow by the header's height).
     <div className="flex min-h-0 flex-1 flex-col">
-      {connectionId && prompts && (
+      {prompts && (connectionId || prompts.requests.every(isKeptQuestion)) && (
         <ConnectionBlockingPrompts
           connectionId={connectionId}
           prompts={prompts}

@@ -3,10 +3,11 @@ use std::collections::HashMap;
 use chrono::Utc;
 use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, DatabaseConnection,
-    EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, ConnectionTrait,
+    DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 
+use crate::acp::delegation::link::{AssistantLink, DelegationLink};
 use crate::db::entities::conversation::ConversationKind;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::entities::{automation_run, conversation, conversation_stop, folder, work_task};
@@ -36,7 +37,6 @@ pub async fn create(
         None,
         ConversationKind::Regular,
         None,
-        None,
     )
     .await
 }
@@ -62,7 +62,6 @@ pub async fn create_chat(
         git_branch,
         None,
         ConversationKind::Chat,
-        None,
         agent_instance,
     )
     .await
@@ -91,9 +90,8 @@ pub async fn create_check(
         agent_type,
         title,
         git_branch,
-        None,
+        Some(Under::conversation(checked_conversation_id)),
         ConversationKind::Check,
-        Some(checked_conversation_id),
         agent_instance,
     )
     .await
@@ -119,7 +117,6 @@ pub async fn create_personal(
         None,
         None,
         ConversationKind::Personal,
-        None,
         agent_instance,
     )
     .await
@@ -151,12 +148,9 @@ pub async fn set_dispatch_provenance(
     Ok(())
 }
 
-/// Mirror of [`create`] plus optional delegation linkage. Used by the
-/// multi-agent broker when spawning a child sub-session — populates
-/// `parent_id` / `parent_tool_use_id` / `delegation_call_id` so the lifecycle
-/// subscriber and frontend can rebuild the parent ↔ child binding without
-/// inspecting the live broker state. `kind` follows the invariant
-/// `delegate ⟺ parent_id set`.
+/// Mirror of [`create`] plus optional delegation linkage: with one, a child as
+/// they were before agents had names (`create_child` makes those of today).
+/// `kind` follows the invariant `delegate ⟺ parent_id set`.
 pub async fn create_with_delegation(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -196,9 +190,39 @@ pub async fn create_on_instance(
         agent_type,
         title,
         git_branch,
-        delegation,
+        delegation.map(Under::from),
         kind,
+        agent_instance,
+    )
+    .await
+}
+
+/// The conversation of an agent that `parent_id` starts, in the transaction
+/// that takes its name (`collab_service::reserve`).
+pub(super) async fn create_child<C: ConnectionTrait>(
+    conn: &C,
+    parent_id: i32,
+    folder_id: i32,
+    agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
+    title: Option<String>,
+    assistant: Option<AssistantLink>,
+) -> Result<conversation::Model, DbError> {
+    let under = Under {
+        parent_id,
+        calls: None,
+        assistant,
+        agent_instance: None,
+    };
+    let kind = ConversationKind::Delegate;
+    create_inner(
+        conn,
+        folder_id,
+        agent_type,
+        title,
         None,
+        Some(under),
+        kind,
         agent_instance,
     )
     .await
@@ -322,9 +346,8 @@ pub async fn insert_ask(
         agent_type,
         title,
         git_branch,
-        None,
+        Some(Under::conversation(root_id)),
         ConversationKind::Ask,
-        Some(root_id),
         agent_instance,
     )
     .await?;
@@ -357,18 +380,47 @@ pub async fn set_first_instance(
     Ok(())
 }
 
+/// What a new conversation hangs off.
+struct Under {
+    parent_id: i32,
+    /// The parent's tool call and the delegation's id, of a child from before
+    /// agents had names (`collab_session`).
+    calls: Option<(String, String)>,
+    assistant: Option<AssistantLink>,
+    agent_instance: Option<AgentInstanceId>,
+}
+
+impl Under {
+    fn conversation(parent_id: i32) -> Self {
+        Self {
+            parent_id,
+            calls: None,
+            assistant: None,
+            agent_instance: None,
+        }
+    }
+}
+
+impl From<DelegationLink> for Under {
+    fn from(link: DelegationLink) -> Self {
+        Self {
+            parent_id: link.parent_conversation_id,
+            calls: Some((link.parent_tool_use_id, link.delegation_call_id)),
+            assistant: link.assistant,
+            agent_instance: link.agent_instance,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn create_inner(
-    conn: &DatabaseConnection,
+async fn create_inner<C: ConnectionTrait>(
+    conn: &C,
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
     git_branch: Option<String>,
-    delegation: Option<crate::acp::delegation::link::DelegationLink>,
+    under: Option<Under>,
     kind: ConversationKind,
-    // The row an ask (or check) conversation hangs off; ignored when
-    // `delegation` is set (a delegation child's parent comes from its link).
-    ask_parent_id: Option<i32>,
     // The account the row runs on, written with it; `None` takes the
     // delegation link's, else the default one.
     agent_instance: Option<&AgentInstanceId>,
@@ -385,17 +437,16 @@ async fn create_inner(
         .and_then(|v| v.as_str().map(String::from))
         .unwrap_or_default();
     let now = Utc::now();
-    let (parent_id, parent_tool_use_id, delegation_call_id, assistant, link_instance) =
-        match delegation {
-            Some(link) => (
-                Some(link.parent_conversation_id),
-                Some(link.parent_tool_use_id),
-                Some(link.delegation_call_id),
-                link.assistant,
-                link.agent_instance,
-            ),
-            None => (ask_parent_id, None, None, None, None),
-        };
+    let (parent_id, calls, assistant, link_instance) = match under {
+        Some(under) => (
+            Some(under.parent_id),
+            under.calls,
+            under.assistant,
+            under.agent_instance,
+        ),
+        None => (None, None, None, None),
+    };
+    let (parent_tool_use_id, delegation_call_id) = calls.unzip();
     // The added instance of this agent the row runs on; NULL is the default
     // one.
     let agent_instance = agent_instance
@@ -2762,24 +2813,6 @@ pub async fn find_live_by_session_ref(
         }
         None => Ok(None),
     }
-}
-
-/// Look up a child conversation by its `delegation_call_id` (the broker's
-/// `task_id`). Returns `Ok(None)` when no row matches — used by the broker's
-/// `ChildStatusLookup` DB fallback to recover a delegation task's terminal
-/// status after its in-memory result was evicted from the completed-cache.
-/// Unlike [`get_by_id`] this never errors hard on "not found": a missing row
-/// is a legitimate "unknown task" answer.
-pub async fn get_by_delegation_call_id(
-    conn: &DatabaseConnection,
-    delegation_call_id: &str,
-) -> Result<Option<DbConversationSummary>, DbError> {
-    let conv = conversation::Entity::find()
-        .filter(conversation::Column::DelegationCallId.eq(delegation_call_id))
-        .filter(conversation::Column::DeletedAt.is_null())
-        .one(conn)
-        .await?;
-    Ok(conv.map(conv_to_summary))
 }
 
 /// The snapshot an assistant delegation child's row was written with — one

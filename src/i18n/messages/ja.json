@@ -860,14 +860,12 @@
     "nativeJsonConfig": "ネイティブ JSON 設定",
     "multiAgent": {
       "title": "マルチエージェント連携",
-      "description": "アクティブなエージェントがサブタスクを他のエージェントに委任できるようにします。",
+      "description": "エージェントが別のエージェントを起動し、作業の一部を任せられるようにします。終わると、報告が自動で届きます。",
       "enable": "委任を有効化",
-      "enableHint": "オフにすると、delegate_to_agent ツールはエージェントの MCP ツール一覧から非表示になります。",
+      "enableHint": "オフにすると、エージェントは他のエージェントを起動したりメッセージを送ったりするツールを使えません。",
       "withheldByHostTools": "{agents} には委任ツールが渡りません。「ファイルとコマンドをエージェント自身に任せる」がオンです。",
       "depthLimit": "最大委任深度",
-      "depthHint": "範囲: {min}–{max}。委任チェーンの最大の深さを制限します。",
-      "completedCacheLabel": "完了結果のキャッシュ（MB）",
-      "completedCacheHint": "完了したサブエージェント結果のメモリキャッシュ。セッション終了時に破棄されます。上限を超えると古い順に破棄（サブエージェントのセッションでは閲覧可能）。0 は無制限。",
+      "depthHint": "範囲: {min}–{max}。1 の場合、起動されたエージェントはさらに別のエージェントを起動できません。",
       "save": "保存",
       "saving": "保存中…",
       "saved": "委任設定を保存しました",
@@ -875,7 +873,7 @@
       "loadFailed": "委任設定の読み込みに失敗しました: {detail}",
       "tabGeneral": "一般",
       "tabAgentDefaults": "サブエージェント設定",
-      "agentDefaultsDescription": "委任でサブエージェントを起動するときの上書き設定です。オプションはエージェントのライブプローブで取得します。",
+      "agentDefaultsDescription": "別のエージェントに起動されたときに使う設定です。選択肢はエージェントから実際に読み取ります。",
       "agentDefaultsAgentHint": "「既定」のままのオプションは、エージェント自身の値を使います。",
       "agentDefaultsDelegationOff": "マルチエージェント連携がオフです。これらの設定を変更するにはオンにしてください。",
       "probing": "エージェントの利用可能な設定項目を読み込み中…",
@@ -974,7 +972,9 @@
       },
       "assistantsMoved": "アシスタント：サイドバーの「アシスタント」グループで管理",
       "assistantsMovedHint": "会話で @ するアシスタントは、それぞれ自分のエージェントと常駐指示を持ちます。",
-      "assistantsMovedOpen": "開く"
+      "assistantsMovedOpen": "開く",
+      "parallelLimit": "同時に実行するサブ会話の数",
+      "parallelHint": "メインの会話ごとに {min}–{max}。上限に達すると、どれかが終わるまで新しく起動できません。"
     },
     "actions": {
       "dragSort": "ドラッグして並べ替え",
@@ -2327,7 +2327,8 @@
         "toolError": "エラー",
         "turnFailed": "ターン失敗"
       },
-      "moreActions": "その他の操作"
+      "moreActions": "その他の操作",
+      "worktreeKept": "変更があるため、{count} 件のワークツリーを残しました"
     },
     "sessionDetails": {
       "menuLabel": "セッション詳細",
@@ -2540,7 +2541,7 @@
         "binary": "コンパニオン",
         "binaryMissing": "見つかりません",
         "sessions": "セッション",
-        "activeDelegations": "委任",
+        "activeDelegations": "サブエージェント",
         "depthLimit": "深さ上限",
         "start": "サービスを起動",
         "starting": "起動中…",
@@ -3626,6 +3627,8 @@
         "mentionLoading": "検索中…",
         "mentionListLabel": "メンション",
         "mentionMore": "他にも結果があります。入力して絞り込んでください",
+        "mentionOptions": "{agent} の設定",
+        "mentionOptionDefault": "既定",
         "mentionCount": "{count, plural, other {# 件の結果}}",
         "mentionGroupFile": "ファイル",
         "mentionGroupAgent": "エージェント",
@@ -3751,7 +3754,9 @@
       "subAgentOverlay": {
         "title": "サブエージェント",
         "collapsedSummary": "サブエージェント {count}",
-        "collapseAria": "サブエージェントを折りたたむ"
+        "collapseAria": "サブエージェントを折りたたむ",
+        "stop": "{name} を停止",
+        "stopFailed": "サブエージェントを停止できませんでした"
       },
       "agentPlanOverlay": {
         "title": "エージェントプラン",
@@ -3928,7 +3933,6 @@
           "starting": "起動中",
           "running": "実行中",
           "checked": "確認済み",
-          "waiting": "承認待ち",
           "ok": "完了",
           "err": {
             "default": "失敗",
@@ -3951,8 +3955,7 @@
             "assistants_unsupported": "再起動が必要",
             "assistant_support_unknown": "応答なし"
           },
-          "paused": "使用量の上限、{time} に続行",
-          "replied": "返信済み、コマンドは実行中"
+          "paused": "使用量の上限、{time} に続行"
         },
         "unknownAssistant": "アシスタント #{id}",
         "deletedAssistant": "（削除済み）"
@@ -4195,7 +4198,10 @@
           "rejected": "拒否",
           "viaChatChannel": "チャットチャネル経由",
           "byPolicy": "実行の権限ポリシーによる",
-          "byAssistant": "アシスタントが代わりに回答"
+          "byAssistant": "アシスタントが代わりに回答",
+          "unattended": "応答がなく拒否",
+          "afterWaiting": "10 分間応答がなかったため自動で拒否",
+          "likeParent": "開始元のセッションに合わせて自動で許可"
         }
       },
       "messageNav": {
@@ -4284,6 +4290,7 @@
         "title": "質問",
         "answeredLabel": "質問と回答：",
         "awaiting": "回答をお待ちしています…",
+        "notYet": "この時点では未回答です。回答は別途届きます",
         "declined": "回答は選択されませんでした — エージェントが独自に判断して進めました。",
         "noSelection": "選択なし"
       },
@@ -4363,9 +4370,8 @@
         "stopAll": "すべて停止",
         "count": "{count} 件実行中",
         "awaiting": "対応待ちのサブエージェントがあります",
-        "groupDelegations": "委任",
         "background": "バックグラウンド",
-        "delegatedFallback": "委任したサブエージェント"
+        "groupAgents": "サブ会話"
       },
       "remoteControl": {
         "title": "リモートコントロール有効",
@@ -4394,6 +4400,41 @@
         "textTasks": "Codeg が終了したとき、{count} 件のバックグラウンドタスクがまだ実行中でした。",
         "messageTasks": "Codeg が再起動し、バックグラウンドで動かしていた次のタスクも一緒に終了しました。\n{tasks}\n\nすでに済んでいることを確認し、まだ必要なものを起動し直してから、その結果を待っていた作業を続けてください。",
         "lostTasks": "次のバックグラウンドタスクも一緒に終了しました。\n{tasks}"
+      },
+      "collab": {
+        "status": {
+          "running": "実行中",
+          "waiting_for_user": "あなたの対応待ち",
+          "waiting_for_limit": "使用量の回復待ち",
+          "waiting_for_agents": "他のエージェント待ち",
+          "completed": "完了",
+          "failed": "失敗",
+          "stopped": "停止済み",
+          "idle": "待機中"
+        },
+        "message": {
+          "delivered": "届きました",
+          "on_its_way": "配信待ち",
+          "not_delivered": "届きませんでした",
+          "unknown": "届いていない可能性"
+        },
+        "from": {
+          "report": "<agent>{name}</agent> からの報告",
+          "message": "<agent>{name}</agent> からのメッセージ",
+          "notice": "<agent>{name}</agent> について",
+          "answer": "あなたの回答",
+          "task": "依頼された作業"
+        },
+        "parent": "親の会話",
+        "toldTo": "送信先",
+        "stopped": "{name} を停止",
+        "wasIdle": "もともと待機中",
+        "listed": "子の会話を確認",
+        "agentCount": "{count} 件の会話",
+        "denied": "時間内に承認されず、拒否されました",
+        "again": "以前にも受け取っている可能性があります。",
+        "userSpoke": "作業中にあなたが話しかけました。",
+        "refused": "時間内に承認されず、拒否されました：{what}"
       }
     },
     "diffPreview": {
@@ -6147,8 +6188,8 @@
   "AgentTools": {
     "delegation": {
       "label": "委任",
-      "short": "タスクを別のエージェントに任せます。",
-      "hint": "エージェントが自己完結したサブタスクを別のエージェントに渡し、そちらが自分のセッションで実行して結果を返せるようにします。入れ子の深さや担当エージェントなど、残りの設定はすぐ上のセクションです。"
+      "short": "他のエージェントを起動し、メッセージを送ります。",
+      "hint": "エージェントが作業の一部のために別のエージェントを起動し、作業中や終了後にメッセージを送り、停止できるようにします。それぞれが自分の会話で作業し、報告は自動で届きます。入れ子の深さ、同時に動く数、使う設定は、すぐ上のセクションにあります。"
     },
     "feedback": {
       "label": "ライブフィードバック（ステアリング）",
@@ -15063,7 +15104,8 @@
       "deleteFailed": "セッションを削除できませんでした",
       "notFound": "このセッションはもう存在しません",
       "folderNotFound": "そのフォルダーはワークスペースにありません",
-      "terminal": "ターミナル"
+      "terminal": "ターミナル",
+      "subAgents": "サブ会話（{count}）"
     },
     "files": {
       "title": "ファイルと変更",

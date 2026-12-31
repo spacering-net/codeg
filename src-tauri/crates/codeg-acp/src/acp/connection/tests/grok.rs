@@ -1087,11 +1087,11 @@ async fn non_grok_object_raw_output_is_stringified_unchanged() {
 fn unwrap_grok_use_tool_peels_mcp_envelope() {
     // Grok's `use_tool` envelope nests the real MCP tool name + args.
     let raw = serde_json::json!({
-        "tool_name": "codeg-mcp__delegate_to_agent",
+        "tool_name": "codeg-mcp__start_agent",
         "tool_input": {"agent_type": "codex", "task": "build", "working_dir": "/w"},
     });
     let (name, input) = unwrap_grok_use_tool(Some(&raw)).expect("envelope peels");
-    assert_eq!(name, "codeg-mcp__delegate_to_agent");
+    assert_eq!(name, "codeg-mcp__start_agent");
     assert_eq!(input.get("task").and_then(|v| v.as_str()), Some("build"));
     assert_eq!(
         input.get("agent_type").and_then(|v| v.as_str()),
@@ -1122,12 +1122,12 @@ fn grok_mcp_output_text_extracts_result() {
     // `{type:MCP, output:{OkayOutput:"…"}}` — text is the first string value.
     let ok = serde_json::json!({
         "type": "MCP",
-        "tool_name": "delegate_to_agent",
-        "output": {"OkayOutput": "Delegation successful. task_id=abc-123."},
+        "tool_name": "start_agent",
+        "output": {"OkayOutput": "{\"run_id\":\"abc-123\"}"},
     });
     assert_eq!(
         grok_mcp_output_text(&ok).as_deref(),
-        Some("Delegation successful. task_id=abc-123.")
+        Some("{\"run_id\":\"abc-123\"}")
     );
     // `output` may be a bare string.
     let bare = serde_json::json!({"type": "MCP", "output": "done"});
@@ -1152,28 +1152,26 @@ fn grok_mcp_output_text_extracts_result() {
 
 #[test]
 fn grok_live_tool_output_recovers_mcp_result() {
-    // An MCP call (delegate ack) has empty content and no output_for_prompt;
+    // An MCP call has empty content and no output_for_prompt;
     // the readable text lives under `output.OkayOutput`.
     let raw = Some(serde_json::json!({
         "type": "MCP",
-        "tool_name": "delegate_to_agent",
+        "tool_name": "start_agent",
         "server_name": "codeg-mcp",
-        "output": {"OkayOutput": "Delegation successful. task_id=2dc85849-5426."},
+        "output": {"OkayOutput": "{\"run_id\":\"2dc85849-5426\"}"},
     }));
     assert_eq!(
         grok_live_tool_output(&None, &raw).as_deref(),
-        Some("Delegation successful. task_id=2dc85849-5426.")
+        Some("{\"run_id\":\"2dc85849-5426\"}")
     );
 }
 
-/// Grok wraps `delegate_to_agent` in a `use_tool` envelope. The live path must
-/// peel it so the emitted event carries the MCP tool name as its title and the
-/// real `{agent_type, task}` as raw_input — the exact shape the delegation
-/// broker (`lifecycle.rs`) correlates on and the frontend classifies into the
-/// delegation card — and must surface the MCP ack (carrying `task_id`) as
-/// output instead of dropping it.
+/// Grok wraps `start_agent` in a `use_tool` envelope. The live path must peel
+/// it so the emitted event carries the MCP tool name as its title and the real
+/// arguments as raw_input, which the frontend finds the card by, and must
+/// surface the MCP answer (carrying `run_id`) as output instead of dropping it.
 #[tokio::test]
-async fn grok_use_tool_delegate_unwraps_to_direct_mcp_call() {
+async fn grok_use_tool_start_agent_unwraps_to_direct_mcp_call() {
     let st = SessionState::new(
         "conn-grok".to_string(),
         AgentType::Grok,
@@ -1193,7 +1191,7 @@ async fn grok_use_tool_delegate_unwraps_to_direct_mcp_call() {
         "toolCallId": "call-d",
         "title": "use_tool",
         "rawInput": {
-            "tool_name": "codeg-mcp__delegate_to_agent",
+            "tool_name": "codeg-mcp__start_agent",
             "tool_input": {"agent_type": "codex", "working_dir": "/w", "task": "run build"},
         },
     }))
@@ -1212,7 +1210,7 @@ async fn grok_use_tool_delegate_unwraps_to_direct_mcp_call() {
     // The ack arrives on the completed update as an MCP rawOutput. Real Grok
     // updates re-send the generic `use_tool` wrapper title and carry NO
     // raw_input — the recorded override must re-assert the peeled name so the
-    // frontend reducer doesn't revert the delegation card to a generic tool.
+    // frontend reducer doesn't revert the card to a generic tool.
     let update: SessionUpdate = serde_json::from_value(serde_json::json!({
         "sessionUpdate": "tool_call_update",
         "toolCallId": "call-d",
@@ -1220,9 +1218,9 @@ async fn grok_use_tool_delegate_unwraps_to_direct_mcp_call() {
         "status": "completed",
         "rawOutput": {
             "type": "MCP",
-            "tool_name": "delegate_to_agent",
+            "tool_name": "start_agent",
             "server_name": "codeg-mcp",
-            "output": {"OkayOutput": "Delegation successful. task_id=2dc85849-5426-44f7."},
+            "output": {"OkayOutput": "{\"run_id\":\"2dc85849-5426-44f7\"}"},
         },
     }))
     .expect("valid tool_call_update wire shape");
@@ -1241,7 +1239,7 @@ async fn grok_use_tool_delegate_unwraps_to_direct_mcp_call() {
     let events = guard.in_process_events_after(0).expect("events recorded");
 
     // Initial ToolCall: title unwrapped to the MCP tool name; raw_input the
-    // real delegation args (the `use_tool` wrapper gone).
+    // real args (the `use_tool` wrapper gone).
     let (title, raw_input) = events
         .iter()
         .find_map(|e| match &e.payload {
@@ -1251,7 +1249,7 @@ async fn grok_use_tool_delegate_unwraps_to_direct_mcp_call() {
             _ => None,
         })
         .expect("a tool_call event is emitted");
-    assert_eq!(title, "codeg-mcp__delegate_to_agent");
+    assert_eq!(title, "codeg-mcp__start_agent");
     let raw_input = raw_input.expect("raw_input present after unwrap");
     assert!(
         raw_input.contains("\"agent_type\":\"codex\""),
@@ -1266,7 +1264,7 @@ async fn grok_use_tool_delegate_unwraps_to_direct_mcp_call() {
         "the use_tool wrapper is peeled: {raw_input}"
     );
 
-    // Update: the MCP ack (with task_id) surfaces as output, AND the emitted
+    // Update: the MCP answer (with run_id) surfaces as output, AND the emitted
     // title re-asserts the peeled name — the sparse `use_tool` wrapper title
     // must not win.
     let (upd_title, raw_output) = events
@@ -1279,12 +1277,12 @@ async fn grok_use_tool_delegate_unwraps_to_direct_mcp_call() {
         })
         .expect("a tool_call_update with output is emitted");
     assert!(
-        raw_output.contains("task_id=2dc85849"),
-        "the delegate ack (with task_id) surfaces as output: {raw_output}"
+        raw_output.contains("2dc85849"),
+        "the answer (with run_id) surfaces as output: {raw_output}"
     );
     assert_eq!(
         upd_title.as_deref(),
-        Some("codeg-mcp__delegate_to_agent"),
+        Some("codeg-mcp__start_agent"),
         "the sparse-update wrapper title is overridden by the recorded name"
     );
     // No emitted event ever ships the generic `use_tool` wrapper title.
@@ -1323,8 +1321,8 @@ async fn grok_use_tool_envelope_on_update_is_unwrapped() {
         "title": "use_tool",
         "status": "in_progress",
         "rawInput": {
-            "tool_name": "codeg-mcp__cancel_delegation",
-            "tool_input": {"task_id": "abc-123"},
+            "tool_name": "codeg-mcp__stop_agent",
+            "tool_input": {"name": "ui"},
         },
     }))
     .expect("valid tool_call_update wire shape");
@@ -1350,10 +1348,10 @@ async fn grok_use_tool_envelope_on_update_is_unwrapped() {
             _ => None,
         })
         .expect("a tool_call_update event is emitted");
-    assert_eq!(title.as_deref(), Some("codeg-mcp__cancel_delegation"));
+    assert_eq!(title.as_deref(), Some("codeg-mcp__stop_agent"));
     let raw_input = raw_input.expect("raw_input present after unwrap");
     assert!(
-        raw_input.contains("\"task_id\":\"abc-123\""),
+        raw_input.contains("\"name\":\"ui\""),
         "inner args surface as raw_input: {raw_input}"
     );
     assert!(

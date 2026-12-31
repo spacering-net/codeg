@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useImeGuard } from "@/hooks/use-ime-guard"
+import { useKeptWorktreesNotice } from "@/hooks/use-kept-worktrees-notice"
 import {
   deleteConversation,
   updateConversationPinned,
@@ -240,10 +241,11 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
     setDeleteTarget({ id: conversationId, tabId, title: displayTitle })
   }, [conversationId, tabId, displayTitle])
 
+  const tellKeptWorktrees = useKeptWorktreesNotice()
   const handleDeleteConfirm = useCallback(async () => {
     if (deleteTarget == null) return
     try {
-      await deleteConversation(deleteTarget.id)
+      tellKeptWorktrees([await deleteConversation(deleteTarget.id)])
       // The deleted conversation is gone — close its tab and refresh the list.
       // Not recorded for reopen: there is no longer a conversation to reopen.
       closeTab(deleteTarget.tabId, { recordForReopen: false })
@@ -252,7 +254,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
       console.error("[ConversationDetailHeader] delete:", err)
     }
     setDeleteTarget(null)
-  }, [deleteTarget, closeTab, refreshConversations])
+  }, [deleteTarget, closeTab, refreshConversations, tellKeptWorktrees])
 
   const handleOpenDetails = useCallback(() => {
     // Resolve on demand (no reactive whole-session subscription) via the same

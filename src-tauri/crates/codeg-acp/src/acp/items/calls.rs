@@ -1,5 +1,4 @@
-//! Tool calls and what hangs off them: sub-agents, background tasks,
-//! delegations.
+//! Tool calls and what hangs off them: sub-agents and background tasks.
 
 use std::collections::BTreeMap;
 
@@ -17,8 +16,7 @@ use serde_json::{Map, Value};
 
 use crate::acp::types::{
     async_task_kind, AsyncTaskDelta, AsyncTaskRecord, BackgroundOutstandingTask,
-    BackgroundSettledInfo, BackgroundTaskKind as OutstandingKind, DelegationResultSummary,
-    ToolCallImageInfo,
+    BackgroundSettledInfo, BackgroundTaskKind as OutstandingKind, ToolCallImageInfo,
 };
 use crate::models::message::{MessageRole, MessageTurn, TurnRole, UnifiedMessage};
 use crate::parsers::claude::BACKGROUND_TASK_MARKER;
@@ -1082,41 +1080,6 @@ impl ItemMapper {
                 out.push(AgentEvent::ItemUpsert { item });
             }
         }
-    }
-
-    // --- Delegations ------------------------------------------------------
-
-    /// `body` is the delegation the call `native` made.
-    pub(super) fn delegation_started(
-        &mut self,
-        native: &str,
-        body: ItemBody,
-        now: DateTime<Utc>,
-        out: &mut Vec<AgentEvent>,
-    ) {
-        let item = Item {
-            id: ItemId::new(format!("{}:delegation", self.tool_call_item_id(native))),
-            turn_id: self.turn_id(),
-            parent_id: self.known_call(Some(native)),
-            status: ItemStatus::InProgress,
-            at: Some(now),
-            body,
-        };
-        out.push(AgentEvent::ItemUpsert { item: item.clone() });
-        self.delegations.insert(native.to_owned(), item);
-    }
-
-    pub(super) fn delegation_completed(
-        &mut self,
-        native: &str,
-        result: &DelegationResultSummary,
-        out: &mut Vec<AgentEvent>,
-    ) {
-        // A completion names no task: without its start there is no item.
-        let Some(item) = self.delegations.remove(native) else {
-            return;
-        };
-        close(&item.id, super::delegation_status(result), out);
     }
 }
 

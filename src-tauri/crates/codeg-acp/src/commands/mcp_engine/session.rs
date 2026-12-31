@@ -21,8 +21,8 @@ use crate::parsers::AgentEnv;
 use super::agents::{app_of, format_of, resolve_paths, spec};
 use super::fsio;
 use super::inventory::to_entry;
-use super::model::McpSessionCapabilities;
-use super::store::{decode, read_view};
+use super::model::{McpSessionCapabilities, RESERVED_KEY};
+use super::store::{decode, read_view, ServersView};
 use crate::commands::mcp::McpAppType;
 
 /// The servers to send `agent_type`, launched with `env`, at session start:
@@ -32,12 +32,52 @@ pub fn servers_for_session(
     env: &AgentEnv,
 ) -> Result<BTreeMap<String, Value>, AppCommandError> {
     let mut out = BTreeMap::new();
-    // A custom agent has no config file codeg knows; pi-acp drops what it is
-    // sent, and scanning the pi extension's file must not change that.
-    let Some(app) = app_of(agent_type).filter(|app| *app != McpAppType::Pi) else {
+    let Some((app, view)) = configured(agent_type, env)? else {
         return Ok(out);
     };
     let spec = spec(app);
+    for raw in &view.entries {
+        let entry = to_entry(&spec, raw, &view.disabled_names);
+        let Some(definition) = entry.definition else {
+            tracing::warn!(target: "codeg_lib::commands::mcp_engine::session", 
+                agent = %agent_type,
+                server = %entry.key,
+                problems = ?entry.problems.iter().map(|p| p.code.as_str()).collect::<Vec<_>>(),
+                "[MCP] an entry that is not a usable server is not sent to the session"
+            );
+            continue;
+        };
+        if !entry.enabled || entry.reserved || !spec.supports(definition.transport()) {
+            continue;
+        }
+        out.insert(entry.key, definition.to_canonical_json());
+    }
+    Ok(out)
+}
+
+/// Whether `agent_type`, launched with `env`, has a server switched on in its
+/// config that goes by codeg-mcp's name. One that can't be read may have.
+pub fn has_own_codeg_mcp(agent_type: AgentType, env: &AgentEnv) -> bool {
+    match configured(agent_type, env) {
+        Ok(Some((app, view))) => view.entries.iter().any(|raw| {
+            raw.key.eq_ignore_ascii_case(RESERVED_KEY)
+                && to_entry(&spec(app), raw, &view.disabled_names).enabled
+        }),
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
+/// What the agent's config says of its servers; `None`: it has none codeg reads.
+fn configured(
+    agent_type: AgentType,
+    env: &AgentEnv,
+) -> Result<Option<(McpAppType, ServersView)>, AppCommandError> {
+    // A custom agent has no config file codeg knows; pi-acp drops what it is
+    // sent, and scanning the pi extension's file must not change that.
+    let Some(app) = app_of(agent_type).filter(|app| *app != McpAppType::Pi) else {
+        return Ok(None);
+    };
     let paths = resolve_paths(app, env);
     let path = &paths.servers;
     let bytes = fsio::read_bytes(path).map_err(|error| {
@@ -58,23 +98,7 @@ pub fn servers_for_session(
                     .unwrap_or_default()
             ))
         })?;
-    for raw in &view.entries {
-        let entry = to_entry(&spec, raw, &view.disabled_names);
-        let Some(definition) = entry.definition else {
-            tracing::warn!(target: "codeg_lib::commands::mcp_engine::session", 
-                agent = %agent_type,
-                server = %entry.key,
-                problems = ?entry.problems.iter().map(|p| p.code.as_str()).collect::<Vec<_>>(),
-                "[MCP] an entry that is not a usable server is not sent to the session"
-            );
-            continue;
-        };
-        if !entry.enabled || entry.reserved || !spec.supports(definition.transport()) {
-            continue;
-        }
-        out.insert(entry.key, definition.to_canonical_json());
-    }
-    Ok(out)
+    Ok(Some((app, view)))
 }
 
 fn declared() -> &'static Mutex<HashMap<AgentType, McpSessionCapabilities>> {

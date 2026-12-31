@@ -26,7 +26,8 @@
 //! yes it leaves the connection up and awaits [`wait_until_settled`]: the run
 //! settles once nothing is running and nothing has moved for [`HOLD_QUIET`],
 //! when nothing has moved for the whole cap ([`HoldTiming::from_env`]) — a
-//! task's output moves it, so a long run that keeps writing is waited for —
+//! task's output moves it, and so does any step of any agent it started
+//! (`acp::collab`), so a long run that keeps writing is waited for —
 //! when the caller stops the
 //! wait, or when the connection goes away by itself.
 
@@ -55,6 +56,12 @@ pub const HOLD_POLL: Duration = Duration::from_secs(2);
 /// so this mostly buys margin, at the price of settling a little later.
 pub const HOLD_QUIET: Duration = Duration::from_secs(15);
 
+/// [`HoldTiming::cap`] where the setting that has it is off.
+const DEFAULT_CAP: Duration = Duration::from_secs(3600);
+
+/// What a run failed on whose wait was cut off ([`HoldResult::cut_off`]).
+pub const CUT_OFF: &str = "The agent's process ended before all of its work was done.";
+
 /// The async-task type claude-agent-acp gives a turn Claude Code started on
 /// its own. It is the agent working, not work the agent left running, so it
 /// keeps a hold open but is never listed as one of the things waited for.
@@ -67,24 +74,28 @@ pub struct HoldTiming {
     pub poll: Duration,
     pub quiet: Duration,
     pub cap: Duration,
+    /// Background work of the agent's own is waited for. What agents it started
+    /// have left, and the user's answers, always are.
+    pub own_work: bool,
 }
 
 impl HoldTiming {
     /// [`HOLD_POLL`] and [`HOLD_QUIET`], capped at the background keep-alive's
     /// window (`CODEG_ACP_BACKGROUND_KEEPALIVE_MAX_SECS`, default an hour) —
     /// the same answer the idle sweeps give to "how long may background work
-    /// keep a connection alive". `None` when that is `0`, which turns the hold
-    /// off altogether: runs settle at their turn's end, as they used to.
-    pub fn from_env() -> Option<Self> {
-        let cap = background_keepalive_max_age()
-            .to_std()
-            .ok()
-            .filter(|cap| !cap.is_zero())?;
-        Some(Self {
+    /// keep a connection alive". `0` there: such work isn't waited for.
+    pub fn from_env() -> Self {
+        Self::within(background_keepalive_max_age().to_std().unwrap_or_default())
+    }
+
+    fn within(cap: Duration) -> Self {
+        let own_work = !cap.is_zero();
+        Self {
             poll: HOLD_POLL,
             quiet: HOLD_QUIET,
-            cap,
-        })
+            cap: if own_work { cap } else { DEFAULT_CAP },
+            own_work,
+        }
     }
 }
 
@@ -148,7 +159,8 @@ pub struct TurnEndProbe {
     /// it opens.
     pub activity: ActivityClocks,
     /// How many events a natively hosted session has published: a change is
-    /// activity like the clocks'. 0 for an ACP connection, which has them.
+    /// activity like the clocks'. An ACP connection has those, and counts its
+    /// events only while a turn runs; else 0.
     pub events: u64,
     /// See [`SessionState::last_background_reply`].
     pub last_background_reply: Option<(DateTime<Utc>, String)>,
@@ -160,7 +172,13 @@ pub struct TurnEndProbe {
     /// The turn in flight waits for a usage limit to reset, which can take
     /// hours: it shows nothing meanwhile, and that is no sign of a stall.
     pub waits_on_limit: bool,
-    /// The background work still running, one short description each.
+    /// The user hasn't answered a question the agent asked, which can take as
+    /// long.
+    pub waits_on_user: bool,
+    /// Agents of its own have work left ([`SessionState::agents_left`]).
+    pub agents_left: bool,
+    /// The background work still running and the agents at work, one short
+    /// description each.
     pub running: Vec<String>,
 }
 
@@ -172,8 +190,12 @@ pub struct TurnEndProbe {
 /// - a permission the agent is waiting on;
 /// - background work, for an agent that carries on by itself once it ends
 ///   ([`agent_resumes_after_background_work`]);
-/// - a codeg delegation whose child still runs: ending the parent cancels
-///   every child it has in flight, mid-edit, whatever the agent;
+/// - a question of its own that the user hasn't answered: the answer comes as
+///   a message;
+/// - agents it started that have work left, or something to tell it still
+///   ([`SessionState::agents_left`]): they are part of the work, whatever the
+///   agent. So is a turn that takes in what they said, which may have begun by
+///   the time an engine hears of the one before;
 /// - a turn in flight — one the agent started on its own (Grok), or a prompt
 ///   someone sent the session meanwhile. Last, because it alone never STARTS
 ///   a hold (see [`should_hold`]); it only keeps one going.
@@ -185,9 +207,8 @@ pub fn turn_end_blocker(
     state: &SessionState,
     agent_type: AgentType,
     now: DateTime<Utc>,
-    child_live: impl Fn(&str) -> bool,
 ) -> Option<ConnectionBusy> {
-    if state.pending_permission.is_some() {
+    if state.pending_permission.is_some() || state.agents_asks {
         return Some(ConnectionBusy::PendingPermission);
     }
     if agent_resumes_after_background_work(agent_type)
@@ -195,11 +216,7 @@ pub fn turn_end_blocker(
     {
         return Some(ConnectionBusy::BackgroundWork);
     }
-    if state
-        .delegated_children
-        .iter()
-        .any(|child| child_live(child))
-    {
+    if state.agents_left() {
         return Some(ConnectionBusy::DelegatedChild);
     }
     if state.turn_in_flight || state.status == ConnectionStatus::Prompting {
@@ -271,6 +288,8 @@ pub(crate) const MAX_DESCRIPTION_CHARS: usize = 120;
 /// aside), and what the transcript watcher still counts — only what the table
 /// never carries when the table decides (the same source rule as
 /// [`background_work_running`]).
+///
+/// The agents of its own that have work left come after.
 fn running_work(state: &SessionState, agent_type: AgentType) -> Vec<String> {
     fn push(text: &str, out: &mut Vec<String>) {
         let text: String = text.trim().chars().take(MAX_DESCRIPTION_CHARS).collect();
@@ -305,6 +324,9 @@ fn running_work(state: &SessionState, agent_type: AgentType) -> Vec<String> {
             );
         }
     }
+    for agent in &state.agents_at_work {
+        push(&agent.name, &mut out);
+    }
     out.truncate(MAX_RUNNING_LISTED);
     out
 }
@@ -315,7 +337,6 @@ pub fn probe(
     state: &SessionState,
     agent_type: AgentType,
     now: DateTime<Utc>,
-    child_live: impl Fn(&str) -> bool,
 ) -> Option<TurnEndProbe> {
     if matches!(
         state.status,
@@ -324,22 +345,25 @@ pub fn probe(
         return None;
     }
     if let Some(hosted) = hosted::of(&state.connection_id) {
-        return Some(hosted.turn_end_probe(state, now, child_live));
+        return Some(hosted.turn_end_probe(state, now));
     }
+    let runs = state.turn_in_flight || state.status == ConnectionStatus::Prompting;
     Some(TurnEndProbe {
-        blocker: turn_end_blocker(state, agent_type, now, child_live),
+        blocker: turn_end_blocker(state, agent_type, now),
         activity: (
             state.background_activity_at,
-            state.async_task_activity_at,
+            state.async_task_activity_at.max(state.agents_moved_at),
             state.latest_async_task_output(),
         ),
-        events: 0,
+        events: if runs { state.event_seq } else { 0 },
         last_background_reply: state.last_background_reply.clone(),
         last_turn: state
             .last_turn_completed_at
             .map(|at| (at, turn_reply_of(state).map(|(_, text)| text))),
         waits_on_limit: session_host::of(&state.connection_id)
             .is_some_and(|host| host.shell().turn_status().waiting_on_limit()),
+        waits_on_user: state.agents_asks,
+        agents_left: state.agents_left(),
         running: running_work(state, agent_type),
     })
 }
@@ -351,22 +375,26 @@ pub fn probe(
 /// a refused prompt settles at once, as it always has. And only for work the
 /// turn left behind — a turn already running again (a prompt someone sent the
 /// session the moment it ended) is not that, and settles as before; once a
-/// hold is on, though, such a turn keeps it going. The engine adds its own
-/// conditions on top: that holding is on at all ([`HoldTiming::from_env`]),
-/// and, for a work task, that the agent did not close it with `task_complete`
-/// already.
+/// hold is on, though, such a turn keeps it going. An engine may add conditions
+/// of its own on top: for a work task, that the agent did not close it with
+/// `task_complete` already.
 pub async fn should_hold(
     manager: &ConnectionManager,
     conn_id: &str,
     stop_reason: &str,
+    timing: &HoldTiming,
 ) -> Option<TurnEndProbe> {
     if stop_reason != "end_turn" {
         return None;
     }
-    manager
-        .turn_end_probe(conn_id)
-        .await
-        .filter(|probe| probe.blocker.is_some_and(|b| b != ConnectionBusy::Turn))
+    let mut probe = manager.turn_end_probe(conn_id).await?;
+    let held_by = probe.waits_for(timing);
+    if held_by.is_none() && manager.agents_hold(conn_id).await {
+        probe.blocker = Some(ConnectionBusy::DelegatedChild);
+        probe.agents_left = true;
+    }
+    let held_by = probe.waits_for(timing);
+    Some(probe).filter(|_| held_by.is_some_and(|b| b != ConnectionBusy::Turn))
 }
 
 /// How a hold ended.
@@ -378,6 +406,8 @@ pub enum HoldOutcome {
     TimedOut,
     /// The caller cancelled the wait.
     Stopped,
+    /// The user stopped the conversation meanwhile.
+    Cancelled,
     /// The connection went away by itself (its agent exited, or something else
     /// ended it).
     ConnectionLost,
@@ -389,6 +419,7 @@ impl HoldOutcome {
             HoldOutcome::Drained => "drained",
             HoldOutcome::TimedOut => "timeout",
             HoldOutcome::Stopped => "stopped",
+            HoldOutcome::Cancelled => "cancelled",
             HoldOutcome::ConnectionLost => "connection_lost",
         }
     }
@@ -420,6 +451,12 @@ pub async fn last_turn_reply(
 }
 
 impl TurnEndProbe {
+    /// [`Self::blocker`], as far as `timing` has it waited for.
+    fn waits_for(&self, timing: &HoldTiming) -> Option<ConnectionBusy> {
+        self.blocker
+            .filter(|busy| timing.own_work || self.agents_left || *busy == ConnectionBusy::Turn)
+    }
+
     /// The answer the connection's last turn gave, with when it ended.
     fn turn_reply(&self) -> Option<(DateTime<Utc>, String)> {
         match &self.last_turn {
@@ -510,10 +547,29 @@ impl HoldResult {
             .map(|(_, text)| text)
     }
 
+    /// What the run ends with, its held turn having ended with `held`: a stop
+    /// of the user's cancels it, and a later turn that ended otherwise than
+    /// normally ends it so.
+    pub fn stop_reason(&self, later: &LaterTurns, held: &str) -> String {
+        match (self.outcome, &later.ended) {
+            (HoldOutcome::Cancelled, _) => "cancelled".to_owned(),
+            (_, Some(ended)) => ended.clone(),
+            _ => held.to_owned(),
+        }
+    }
+
+    /// The connection went while agents it started had work left, or a question
+    /// its answer to come: nobody can take that in, and what was said last isn't
+    /// the end of it.
+    pub fn cut_off(&self) -> bool {
+        self.outcome == HoldOutcome::ConnectionLost
+            && self.last.as_ref().is_some_and(|probe| probe.agents_left)
+    }
+
     /// What was still running when the wait ended (empty once drained).
     pub fn leftover(&self) -> &[String] {
         match self.outcome {
-            HoldOutcome::TimedOut | HoldOutcome::Stopped => self
+            HoldOutcome::TimedOut | HoldOutcome::Stopped | HoldOutcome::Cancelled => self
                 .last
                 .as_ref()
                 .map(|probe| probe.running.as_slice())
@@ -531,6 +587,11 @@ pub async fn wait_until_settled(
     timing: HoldTiming,
     stop: &CancellationToken,
 ) -> HoldResult {
+    // No sweep lets the connection go meanwhile.
+    let _awaited = match manager.get_state(conn_id).await {
+        Some(state) => Some(state.write().await.await_done()),
+        None => None,
+    };
     // The cap counts from the last time the agent's background reports moved
     // (the hold's start, at first), not from the start: a run that keeps
     // working is waited for however long it takes, and only one that has
@@ -556,22 +617,38 @@ pub async fn wait_until_settled(
                 last,
             };
         };
+        // Before what is left is looked at: what waits for one the user stopped
+        // doesn't count there.
+        if manager.stopped_by_user(conn_id).await {
+            return HoldResult {
+                outcome: HoldOutcome::Cancelled,
+                last: Some(probe),
+            };
+        }
         let now = tokio::time::Instant::now();
-        let moved = last
-            .as_ref()
-            .is_some_and(|prev| (prev.activity, prev.events) != (probe.activity, probe.events));
-        let busy = probe.blocker.is_some() || moved;
-        if moved || probe.waits_on_limit {
+        // Without agents, what moves is the work that isn't waited for.
+        let moved = (timing.own_work || probe.agents_left)
+            && last
+                .as_ref()
+                .is_some_and(|prev| (prev.activity, prev.events) != (probe.activity, probe.events));
+        let busy = probe.waits_for(&timing).is_some() || moved;
+        if moved || probe.waits_on_limit || probe.waits_on_user {
             last_moved = now;
         }
         last = Some(probe);
         if busy {
             quiet_since = None;
         } else if now.duration_since(*quiet_since.get_or_insert(now)) >= timing.quiet {
-            return HoldResult {
-                outcome: HoldOutcome::Drained,
-                last,
-            };
+            // By what is kept, before it counts as over: the connection may
+            // not have been told yet.
+            if manager.agents_hold(conn_id).await {
+                quiet_since = None;
+            } else {
+                return HoldResult {
+                    outcome: HoldOutcome::Drained,
+                    last,
+                };
+            }
         }
         if now.duration_since(last_moved) >= timing.cap {
             return HoldResult {
@@ -599,6 +676,7 @@ mod tests {
             poll: HOLD_POLL,
             quiet: HOLD_QUIET,
             cap: Duration::from_secs(cap_secs),
+            own_work: true,
         }
     }
 
@@ -642,7 +720,7 @@ mod tests {
         ] {
             let manager = connection(agent_type).await;
             apply(&manager, delta("b1", "shell", "running", true)).await;
-            let probe = should_hold(&manager, CONN, "end_turn").await;
+            let probe = should_hold(&manager, CONN, "end_turn", &timing(3600)).await;
             assert_eq!(probe.is_some(), held, "{agent_type:?}");
             if let Some(probe) = probe {
                 assert_eq!(probe.blocker, Some(ConnectionBusy::BackgroundWork));
@@ -698,45 +776,270 @@ mod tests {
     async fn only_a_normal_turn_end_with_work_left_holds() {
         let manager = connection(AgentType::ClaudeCode).await;
         assert!(
-            should_hold(&manager, CONN, "end_turn").await.is_none(),
+            should_hold(&manager, CONN, "end_turn", &timing(3600)).await.is_none(),
             "nothing running: settle now"
         );
         apply(&manager, delta("b1", "shell", "running", true)).await;
         for stop_reason in ["cancelled", "max_tokens", "refusal", "rejected"] {
             assert!(
-                should_hold(&manager, CONN, stop_reason).await.is_none(),
+                should_hold(&manager, CONN, stop_reason, &timing(3600)).await.is_none(),
                 "{stop_reason}"
             );
         }
-        assert!(should_hold(&manager, CONN, "end_turn").await.is_some());
+        assert!(should_hold(&manager, CONN, "end_turn", &timing(3600)).await.is_some());
         assert!(
-            should_hold(&manager, "conn-gone", "end_turn")
+            should_hold(&manager, "conn-gone", "end_turn", &timing(3600))
                 .await
                 .is_none(),
             "no connection, nothing to hold"
         );
     }
 
-    /// A delegation child outlives the turn that started it whatever the
-    /// agent, and ending its parent cancels it mid-work.
+    /// What agents it started have left is part of the work, whatever the agent.
     #[tokio::test]
-    async fn a_live_delegated_child_holds_any_agent() {
+    async fn agents_at_work_hold_any_agent() {
         let manager = connection(AgentType::Codex).await;
-        manager
-            .insert_test_connection("conn-child", AgentType::Codex, None, EventEmitter::Noop)
-            .await;
-        {
-            let state = manager.get_state(CONN).await.expect("state");
-            state
-                .write()
-                .await
-                .delegated_children
-                .insert("conn-child".into());
+        let state = manager.get_state(CONN).await.expect("state");
+        let left = |agents: &[&str], mail, asks| AcpEvent::AgentsAtWork {
+            agents: agents
+                .iter()
+                .map(|name| crate::acp::types::AgentAtWork {
+                    conversation_id: 7,
+                    name: (*name).to_owned(),
+                })
+                .collect(),
+            mail,
+            asks,
+        };
+        for (left, blocker) in [
+            (left(&["ui"], false, false), Some(ConnectionBusy::DelegatedChild)),
+            (left(&[], true, false), Some(ConnectionBusy::DelegatedChild)),
+            (left(&[], false, true), Some(ConnectionBusy::PendingPermission)),
+            (left(&[], false, false), None),
+        ] {
+            state.write().await.apply_event(&left);
+            let probe = should_hold(&manager, CONN, "end_turn", &timing(3600)).await;
+            assert_eq!(probe.and_then(|probe| probe.blocker), blocker);
         }
-        let probe = should_hold(&manager, CONN, "end_turn").await.expect("held");
+    }
+
+    /// An engine may hear of a turn's end when the next one, with what an agent
+    /// said, runs already.
+    #[tokio::test]
+    async fn a_turn_that_takes_in_a_message_of_its_agents_holds() {
+        for (delivery, held) in [(Some("cd-1"), true), (Some("goes-on"), false), (None, false)] {
+            let manager = connection(AgentType::Codex).await;
+            {
+                let state = manager.get_state(CONN).await.expect("state");
+                let mut state = state.write().await;
+                state.turn_in_flight = true;
+                state.collab_delivery = delivery.map(str::to_owned);
+            }
+            let probe = should_hold(&manager, CONN, "end_turn", &timing(3600)).await;
+            assert_eq!(probe.is_some(), held, "{delivery:?}");
+        }
+    }
+
+    /// It takes as long as the user does, however short the cap.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_to_the_user_never_times_out() {
+        let manager = connection(AgentType::Codex).await;
+        let asks = |asks| AcpEvent::AgentsAtWork {
+            agents: Vec::new(),
+            mail: false,
+            asks,
+        };
+        apply(&manager, asks(true)).await;
+        let stop = CancellationToken::new();
+        let waiter = {
+            let manager = manager.clone_ref();
+            tokio::spawn(async move { wait_until_settled(&manager, CONN, timing(120), &stop).await })
+        };
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert!(!waiter.is_finished());
+        apply(&manager, asks(false)).await;
+        assert_eq!(waiter.await.expect("waiter").outcome, HoldOutcome::Drained);
+    }
+
+    /// An open question alone doesn't keep a connection, unless a run is to be
+    /// settled by it.
+    #[tokio::test]
+    async fn an_idle_sweep_leaves_a_connection_a_run_waits_for() {
+        let manager = connection(AgentType::Codex).await;
+        let asks = AcpEvent::AgentsAtWork {
+            agents: Vec::new(),
+            mail: false,
+            asks: true,
+        };
+        apply(&manager, asks).await;
+        let state = manager.get_state(CONN).await.expect("state");
+        state.write().await.status = ConnectionStatus::Connected;
+        let stop = CancellationToken::new();
+        let waiter = {
+            let (manager, stop) = (manager.clone_ref(), stop.clone());
+            tokio::spawn(async move { wait_until_settled(&manager, CONN, timing(60), &stop).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(manager.sweep_idle(Duration::ZERO).await, 0);
+        assert!(!manager.release_removed(CONN).await.expect("there"));
+
+        stop.cancel();
+        assert_eq!(waiter.await.expect("waiter").outcome, HoldOutcome::Stopped);
+        assert_eq!(manager.sweep_idle(Duration::ZERO).await, 1);
+    }
+
+    /// Whether anything is left goes by what is kept, told to the connection
+    /// or not.
+    #[tokio::test]
+    async fn a_hold_ends_by_what_is_kept() {
+        use crate::db::service::pending_question_service::{ask, close};
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/work/hold").await;
+        let conversation = seed_conversation(&db, folder, AgentType::Codex).await;
+        let manager = connection(AgentType::Codex).await;
+        manager.install_collab(crate::acp::collab::testing::idle(&db.conn));
+        let state = manager.get_state(CONN).await.expect("state");
+        state.write().await.conversation_id = Some(conversation);
+        assert!(should_hold(&manager, CONN, "end_turn", &timing(3600)).await.is_none());
+
+        ask(&db.conn, "q1", conversation, "[]".into(), None).await.expect("asked");
+        let probe = should_hold(&manager, CONN, "end_turn", &timing(3600)).await.expect("held");
         assert_eq!(probe.blocker, Some(ConnectionBusy::DelegatedChild));
-        manager.disconnect("conn-child").await.expect("child ends");
-        assert!(should_hold(&manager, CONN, "end_turn").await.is_none());
+
+        let quick = HoldTiming {
+            poll: Duration::from_millis(5),
+            quiet: Duration::from_millis(20),
+            cap: Duration::from_secs(60),
+            own_work: true,
+        };
+        let stop = CancellationToken::new();
+        let waiter = {
+            let manager = manager.clone_ref();
+            tokio::spawn(async move { wait_until_settled(&manager, CONN, quick, &stop).await })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!waiter.is_finished());
+        assert!(close(&db.conn, "q1").await.expect("closed"));
+        assert_eq!(waiter.await.expect("waiter").outcome, HoldOutcome::Drained);
+    }
+
+    /// The user stops the conversation while it waits for its agents: that is
+    /// how the run ends, not the turn before.
+    #[tokio::test]
+    async fn a_stop_of_the_users_cancels_what_is_held() {
+        use crate::acp::collab::testing::{idle, start_under};
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/work/stopped").await;
+        let conversation = seed_conversation(&db, folder, AgentType::Codex).await;
+        let manager = connection(AgentType::Codex).await;
+        manager.install_collab(idle(&db.conn));
+        let state = manager.get_state(CONN).await.expect("state");
+        state.write().await.conversation_id = Some(conversation);
+        start_under(&db.conn, conversation, "ui").await;
+
+        let stop = CancellationToken::new();
+        let quick = HoldTiming {
+            poll: Duration::from_millis(5),
+            ..timing(3600)
+        };
+        let waiter = {
+            let manager = manager.clone_ref();
+            tokio::spawn(async move { wait_until_settled(&manager, CONN, quick, &stop).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!waiter.is_finished());
+        manager.collab().expect("engine").user_stops(conversation).await;
+        let result = waiter.await.expect("waiter");
+        assert_eq!(result.outcome, HoldOutcome::Cancelled);
+        assert_eq!(result.stop_reason(&LaterTurns::default(), "end_turn"), "cancelled");
+    }
+
+    /// Keeping connections alive for background work can be turned off. What
+    /// agents have left is waited for all the same.
+    #[tokio::test(start_paused = true)]
+    async fn agents_are_waited_for_where_background_work_is_not() {
+        let off = HoldTiming::within(Duration::ZERO);
+        let manager = connection(AgentType::ClaudeCode).await;
+        apply(&manager, delta("dev", "shell", "running", true)).await;
+        assert!(should_hold(&manager, CONN, "end_turn", &off).await.is_none());
+
+        let left = |mail| AcpEvent::AgentsAtWork {
+            agents: Vec::new(),
+            mail,
+            asks: false,
+        };
+        apply(&manager, left(true)).await;
+        assert!(should_hold(&manager, CONN, "end_turn", &off).await.is_some());
+        let stop = CancellationToken::new();
+        let waiter = {
+            let manager = manager.clone_ref();
+            tokio::spawn(async move { wait_until_settled(&manager, CONN, off, &stop).await })
+        };
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(!waiter.is_finished());
+
+        // The shell still runs, and nobody waits for that.
+        apply(&manager, left(false)).await;
+        assert_eq!(waiter.await.expect("waiter").outcome, HoldOutcome::Drained);
+    }
+
+    /// A turn that goes on by itself for longer than the cap isn't quiet.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_turn_on_a_held_connection_never_times_out() {
+        let manager = connection(AgentType::Gemini).await;
+        let state = manager.get_state(CONN).await.expect("state");
+        state.write().await.turn_in_flight = true;
+        let stop = CancellationToken::new();
+        let waiter = {
+            let manager = manager.clone_ref();
+            tokio::spawn(async move { wait_until_settled(&manager, CONN, timing(120), &stop).await })
+        };
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            state.write().await.event_seq += 1;
+        }
+        assert!(!waiter.is_finished());
+        state.write().await.turn_in_flight = false;
+        assert_eq!(waiter.await.expect("waiter").outcome, HoldOutcome::Drained);
+    }
+
+    /// The connection of a conversation whose agents work is gone: what was
+    /// said last isn't the end of it.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_lost_under_agents_at_work_is_cut_off() {
+        for (names, cut_off) in [(vec!["ui"], true), (vec![], false)] {
+            let manager = connection(AgentType::ClaudeCode).await;
+            apply(&manager, delta("b1", "shell", "running", true)).await;
+            let agents = names
+                .into_iter()
+                .map(|name| crate::acp::types::AgentAtWork {
+                    conversation_id: 7,
+                    name: name.to_owned(),
+                })
+                .collect();
+            let left = AcpEvent::AgentsAtWork {
+                agents,
+                mail: false,
+                asks: false,
+            };
+            apply(&manager, left).await;
+            let stop = CancellationToken::new();
+            let waiter = {
+                let manager = manager.clone_ref();
+                tokio::spawn(
+                    async move { wait_until_settled(&manager, CONN, timing(3600), &stop).await },
+                )
+            };
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            manager.let_go(CONN).await.expect("gone");
+            let result = waiter.await.expect("waiter");
+            assert_eq!(result.outcome, HoldOutcome::ConnectionLost);
+            assert_eq!(result.cut_off(), cut_off);
+        }
     }
 
     /// What the transcript watcher (or Grok's sub-agent accounting) reports:
@@ -779,14 +1082,14 @@ mod tests {
         .await;
         apply(&manager, delta("b1", "shell", "running", true)).await;
         apply(&manager, delta("b1", "shell", "completed", false)).await;
-        let probe = should_hold(&manager, CONN, "end_turn")
+        let probe = should_hold(&manager, CONN, "end_turn", &timing(3600))
             .await
             .expect("the sub-agent still runs");
         assert_eq!(probe.blocker, Some(ConnectionBusy::BackgroundWork));
         assert_eq!(probe.running, vec!["background reviewer".to_string()]);
 
         apply(&manager, watcher_of(0, BackgroundTaskKind::Agent, "")).await;
-        assert!(should_hold(&manager, CONN, "end_turn").await.is_none());
+        assert!(should_hold(&manager, CONN, "end_turn", &timing(3600)).await.is_none());
     }
 
     /// With async tasks published, their terminal states decide: a watcher
@@ -796,13 +1099,13 @@ mod tests {
     async fn the_async_task_table_outranks_the_watcher_count() {
         let manager = connection(AgentType::ClaudeCode).await;
         apply(&manager, watcher(1)).await;
-        let probe = should_hold(&manager, CONN, "end_turn").await.expect("held");
+        let probe = should_hold(&manager, CONN, "end_turn", &timing(3600)).await.expect("held");
         assert_eq!(probe.running, vec!["watched build".to_string()]);
 
         apply(&manager, delta("b1", "shell", "running", true)).await;
         apply(&manager, delta("b1", "shell", "completed", false)).await;
         assert!(
-            should_hold(&manager, CONN, "end_turn").await.is_none(),
+            should_hold(&manager, CONN, "end_turn", &timing(3600)).await.is_none(),
             "every published task is terminal"
         );
     }
@@ -815,21 +1118,21 @@ mod tests {
         let manager = connection(AgentType::Grok).await;
         apply(&manager, watcher(1)).await;
         apply(&manager, delta("wf1", "workflow", "running", true)).await;
-        let probe = should_hold(&manager, CONN, "end_turn").await.expect("held");
+        let probe = should_hold(&manager, CONN, "end_turn", &timing(3600)).await.expect("held");
         assert_eq!(
             probe.running,
             vec!["run wf1".to_string(), "watched build".to_string()]
         );
 
         apply(&manager, delta("wf1", "workflow", "completed", false)).await;
-        let probe = should_hold(&manager, CONN, "end_turn")
+        let probe = should_hold(&manager, CONN, "end_turn", &timing(3600))
             .await
             .expect("the sub-agent still runs");
         assert_eq!(probe.blocker, Some(ConnectionBusy::BackgroundWork));
         assert_eq!(probe.running, vec!["watched build".to_string()]);
 
         apply(&manager, watcher(0)).await;
-        assert!(should_hold(&manager, CONN, "end_turn").await.is_none());
+        assert!(should_hold(&manager, CONN, "end_turn", &timing(3600)).await.is_none());
     }
 
     /// A turn in flight keeps a hold going but never starts one: what the
@@ -841,7 +1144,7 @@ mod tests {
             let state = manager.get_state(CONN).await.expect("state");
             state.write().await.turn_in_flight = true;
         }
-        assert!(should_hold(&manager, CONN, "end_turn").await.is_none());
+        assert!(should_hold(&manager, CONN, "end_turn", &timing(3600)).await.is_none());
         assert_eq!(
             manager.turn_end_probe(CONN).await.expect("probe").blocker,
             Some(ConnectionBusy::Turn),
@@ -1069,6 +1372,8 @@ mod tests {
                 last_background_reply: background.map(|(at, text)| (at, text.to_string())),
                 last_turn: turn.map(|(at, text)| (at, text.map(str::to_string))),
                 waits_on_limit: false,
+                waits_on_user: false,
+                agents_left: false,
                 running: Vec::new(),
             }),
         }

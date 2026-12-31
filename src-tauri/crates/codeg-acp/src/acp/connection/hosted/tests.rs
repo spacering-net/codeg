@@ -1,6 +1,8 @@
 //! Hosted connections through the manager, on FakeDriver (task W1).
 
 use codeg_history::segments::last_item;
+use codeg_protocol::acp::delegation::transport::AskAnswer;
+use codeg_protocol::acp::question::QuestionSpec;
 use codeg_protocol::agent::{
     AgentInstanceId, ConfigChoice, CredentialBinding, DispatchOutcome, Failure, FailureClass,
     GoalAction, MoveMethod, MoveReason, OptionApply, RequestAnswer, RequestId, StopReason, TurnId,
@@ -22,8 +24,10 @@ use crate::acp::types::EventEnvelope;
 use crate::cli_run::{CliRunTag, PermissionPolicy, RootSeed, CLI_OWNER_LABEL};
 use crate::db::entities::conversation;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
-use crate::db::service::conversation_service;
+use crate::db::service::pending_question_service::QuestionState;
+use crate::db::service::{collab_service, conversation_service};
 use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+use crate::db::AppDatabase;
 use crate::driver::fake::{FakeCall, FakeCommand, FakeDriver, FakeStep};
 use crate::driver::registry::install_trust_stores;
 use crate::driver::shell::testing::{
@@ -354,7 +358,7 @@ async fn the_lifecycle_worker_keeps_the_conversation_row() {
 
         let told = live.state.read().await.in_process_events_retained_after(0);
         for event in &told {
-            lifecycle::handle_event(&db.conn, &rig.manager, event, None, None)
+            lifecycle::handle_event(&db.conn, &rig.manager, event, None)
                 .await
                 .unwrap();
         }
@@ -414,7 +418,6 @@ async fn a_refused_prompt_puts_the_cut_off_mark_back_and_an_unclear_one_does_not
             live.connection_id.clone(),
             db.conn.clone(),
             rig.manager.clone_ref(),
-            None,
             worker,
         )
         .await;
@@ -565,26 +568,73 @@ async fn state_asks(live: &Live, wanted: Option<&str>) {
     panic!("the state never named {wanted:?}");
 }
 
+/// The agent's call of codeg-mcp's `ask_user_question`, on a connection that
+/// runs a conversation of its own.
+struct Asks {
+    db: AppDatabase,
+    conversation_id: i32,
+}
+
+impl Asks {
+    async fn on(rig: &Rig, live: &Live) -> Self {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, &rig.folder()).await;
+        let conversation_id = seed_conversation(&db, folder, AgentType::Codex).await;
+        rig.manager.install_selection_db(db.conn.clone());
+        crate::acp::collab::live::install(
+            &rig.manager,
+            AppDatabase {
+                conn: db.conn.clone(),
+            },
+            rig.home.path().to_path_buf(),
+            EventEmitter::Noop,
+            crate::acp::collab::tools::starts_nothing(),
+        );
+        live.state.write().await.conversation_id = Some(conversation_id);
+        Self {
+            db,
+            conversation_id,
+        }
+    }
+
+    /// Returns what the call gets, and the question once its card shows.
+    async fn ask(
+        rig: &Rig,
+        live: &Live,
+        gone: &CancellationToken,
+    ) -> (tokio::task::JoinHandle<AskAnswer>, String) {
+        let manager = rig.manager.clone_ref();
+        let (id, gone) = (live.connection_id.clone(), gone.clone());
+        let call = tokio::spawn(async move {
+            manager.ask_user(&id, which("one"), None, None, gone).await
+        });
+        eventually("the card shows", || cards(live).len() == 1).await;
+        (call, cards(live).remove(0))
+    }
+
+    async fn state_of(&self, question: &str) -> QuestionState {
+        let row = pending_question_service::get(&self.db.conn, question).await;
+        row.unwrap().expect("it is kept").state
+    }
+}
+
 /// codeg-mcp's `ask_user_question`: no driver asks it, and the clients read
 /// what waits for the user from the transcript alone.
 #[tokio::test]
 async fn a_question_of_codegs_own_tool_is_a_card_the_clients_answer() {
     let rig = Rig::new();
     let (live, driver) = rig.codex().await;
+    let asks = Asks::on(&rig, &live).await;
     let id = live.connection_id.as_str();
     rig.prompt(&live, "work").await.unwrap();
     turn_of(&driver, 1).await;
 
-    let asked = rig.manager.register_question(id, which("one")).await;
-    let asked = asked.expect("asked");
-    assert_eq!(cards(&live), std::slice::from_ref(&asked.question_id));
-    state_asks(&live, Some(&asked.question_id)).await;
-    let beside = rig.manager.register_question(id, which("beside")).await;
-    assert!(beside.is_none(), "one waits at a time");
-    assert_eq!(cards(&live).len(), 1, "and it still does");
+    let gone = CancellationToken::new();
+    let (call, asked) = Asks::ask(&rig, &live, &gone).await;
+    state_asks(&live, Some(&asked)).await;
 
     // As the conversation's card answers it.
-    let request = RequestId::new(asked.question_id.as_str());
+    let request = RequestId::new(asked.as_str());
     let answer = |label| {
         crate::commands::transcript::conversation_request_respond_core(
             &rig.manager,
@@ -595,55 +645,141 @@ async fn a_question_of_codegs_own_tool_is_a_card_the_clients_answer() {
     };
     assert_eq!(answer("B").await.unwrap(), RespondOutcome::Applied);
     assert_eq!(answer("A").await.unwrap(), RespondOutcome::AlreadyResolved);
-    let outcome = asked.answer_rx.await.expect("the tool gets the answer");
+    let AskAnswer::Answered {
+        outcome,
+        delivery_id: Some(_),
+    } = call.await.unwrap()
+    else {
+        panic!("the call gets the answer");
+    };
+    let outcome: QuestionOutcome = serde_json::from_value(outcome).unwrap();
     assert_eq!(outcome.answers[0].question, "Which?");
     assert_eq!(outcome.answers[0].selected, ["B"]);
     assert!(cards(&live).is_empty());
     state_asks(&live, None).await;
+    let resolved = live
+        .hosted
+        .shell()
+        .read_transcript(|transcript| transcript.resolution(&request).cloned());
+    assert!(
+        matches!(resolved, Some(RequestResolution::Resolved { .. })),
+        "and the clients hear that it was answered: {resolved:?}"
+    );
 
     // As an assistant, a chat channel or codeg-cli answers it.
-    let asked = rig.manager.register_question(id, which("two")).await;
-    let asked = asked.expect("asked");
+    let (call, asked) = Asks::ask(&rig, &live, &gone).await;
     let declined = QuestionAnswer {
         answers: Vec::new(),
         declined: true,
     };
     rig.manager
-        .answer_question(id, &asked.question_id, declined)
+        .answer_question(id, &asked, declined)
         .await
         .unwrap();
-    assert!(asked.answer_rx.await.expect("told so").declined);
+    let AskAnswer::Answered {
+        outcome,
+        delivery_id: None,
+    } = call.await.unwrap()
+    else {
+        panic!("told so");
+    };
+    assert_eq!(outcome["declined"], true);
     assert!(cards(&live).is_empty());
+    assert_eq!(asks.state_of(&asked).await, QuestionState::Closed);
 }
 
 #[tokio::test]
-async fn a_question_nobody_waits_for_any_more_takes_its_card_away() {
+async fn a_question_outlives_its_call_its_turn_and_its_session() {
     let rig = Rig::new();
     let (live, driver) = rig.codex().await;
-    let id = live.connection_id.as_str();
+    let asks = Asks::on(&rig, &live).await;
     rig.prompt(&live, "work").await.unwrap();
     let turn = turn_of(&driver, 1).await;
 
     // The tool call was given up.
-    let asked = rig.manager.register_question(id, which("one")).await;
-    drop(asked.expect("asked"));
-    eventually("the card goes", || cards(&live).is_empty()).await;
+    let gone = CancellationToken::new();
+    let (call, asked) = Asks::ask(&rig, &live, &gone).await;
+    gone.cancel();
+    assert_eq!(call.await.unwrap(), AskAnswer::Waiting);
+    assert_eq!(asks.state_of(&asked).await, QuestionState::Detached);
+    assert_eq!(cards(&live), std::slice::from_ref(&asked));
 
-    // The turn it was asked in ended.
-    let mut asked = None;
-    for _ in 0..1000 {
-        asked = rig.manager.register_question(id, which("two")).await;
-        if asked.is_some() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    let asked = asked.expect("the next one may be asked");
-    assert_eq!(cards(&live).len(), 1);
+    // The turn it was asked in ended, and the agent waits for nothing.
     end(&driver, turn).await;
     settled(&live, 1).await;
-    assert!(asked.answer_rx.await.is_err(), "no answer comes");
+    assert_eq!(cards(&live), std::slice::from_ref(&asked));
+    state_asks(&live, Some(&asked)).await;
+    assert!(!live.hosted.waits_on_answer());
+
+    // Another session took the place of the one it was asked in: nobody hears
+    // that the question was settled.
+    let mut events = live.state.read().await.in_process_stream().subscribe();
+    live.hosted.restart().await.expect("the session runs again");
+    assert!(cards(&live).is_empty(), "its card went with the session");
+    rig.manager
+        .show_questions(&asks.db.conn, asks.conversation_id)
+        .await;
+    assert_eq!(cards(&live), std::slice::from_ref(&asked));
+    live.hosted.shell().told().await;
+    assert!(settled_in(&mut events).is_empty());
+
+    let answered = crate::commands::transcript::conversation_request_respond_core(
+        &rig.manager,
+        &live.connection_id,
+        RequestId::new(asked.as_str()),
+        pick("one", "A"),
+    )
+    .await;
+    assert_eq!(answered.unwrap(), RespondOutcome::Applied);
     assert!(cards(&live).is_empty());
+    let inbox = collab_service::inbox(&asks.db.conn, asks.conversation_id).await;
+    let inbox = inbox.unwrap();
+    assert_eq!(inbox.len(), 1, "it goes to the agent as a message");
+    assert!(inbox[0].body.contains("Question: Which?\nAnswer: A"));
+    live.hosted.shell().told().await;
+    let settled = settled_in(&mut events);
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].0, asked);
+    assert!(settled[0].1.is_answer(), "and that it was, once it is");
+}
+
+/// The questions the rest of Codeg heard were settled, and how.
+fn settled_in(
+    events: &mut tokio::sync::broadcast::Receiver<Arc<EventEnvelope>>,
+) -> Vec<(String, AnswerResolution)> {
+    let settled = payloads(events).into_iter().filter_map(|event| match event {
+        AcpEvent::QuestionResolved {
+            question_id,
+            resolution,
+        } => Some((question_id, resolution.expect("how"))),
+        _ => None,
+    });
+    settled.collect()
+}
+
+/// A stop closes it, also between two sessions, when no card shows it.
+#[tokio::test]
+async fn a_question_closed_with_its_card_gone_is_told_all_the_same() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    let asks = Asks::on(&rig, &live).await;
+    rig.prompt(&live, "work").await.unwrap();
+    let turn = turn_of(&driver, 1).await;
+    let gone = CancellationToken::new();
+    let (call, asked) = Asks::ask(&rig, &live, &gone).await;
+    gone.cancel();
+    call.await.unwrap();
+    end(&driver, turn).await;
+    settled(&live, 1).await;
+
+    let mut events = live.state.read().await.in_process_stream().subscribe();
+    live.hosted.restart().await.expect("the session runs again");
+    let collab = rig.manager.collab().unwrap();
+    collab.user_stops(asks.conversation_id).await;
+    let settled = settled_in(&mut events);
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].0, asked);
+    assert!(!settled[0].1.is_answer());
     state_asks(&live, None).await;
 }
 
@@ -870,6 +1006,7 @@ async fn a_wait_for_a_reset_is_no_stall() {
         poll: ms(1),
         quiet: ms(5),
         cap: ms(20),
+        own_work: true,
     };
     let stop = CancellationToken::new();
     let waiting = wait_until_settled(&rig.manager, &live.connection_id, timing, &stop);
@@ -987,7 +1124,7 @@ async fn an_edited_message_and_a_fork_go_by_the_transcripts_ids() {
     let (live, driver) = rig.codex().await;
     let id = live.connection_id.as_str();
     rig.manager
-        .send_prompt_linked(&db, id, blocks("first"), Some(folder), None, None)
+        .send_prompt_linked(&db, id, blocks("first"), Some(folder), None)
         .await
         .expect("sent, and its conversation created");
     let turn = turn_of(&driver, 1).await;
@@ -1070,7 +1207,7 @@ async fn a_session_a_rewind_opened_stays_on_its_conversation() {
         let (live, driver) = rig.codex().await;
         let id = live.connection_id.as_str();
         rig.manager
-            .send_prompt_linked(&db, id, blocks("first"), Some(folder), None, None)
+            .send_prompt_linked(&db, id, blocks("first"), Some(folder), None)
             .await
             .expect("sent");
         let turn = turn_of(&driver, 1).await;
@@ -1107,7 +1244,7 @@ async fn a_session_a_rewind_opened_stays_on_its_conversation() {
 
         let told = live.state.read().await.in_process_events_retained_after(0);
         for event in &told {
-            lifecycle::handle_event(&db.conn, &rig.manager, event, None, None)
+            lifecycle::handle_event(&db.conn, &rig.manager, event, None)
                 .await
                 .unwrap();
         }
@@ -1132,7 +1269,7 @@ async fn what_came_before_the_last_change_is_neither_edited_nor_forked() {
     let (live, driver) = rig.codex().await;
     let id = live.connection_id.as_str();
     rig.manager
-        .send_prompt_linked(&db, id, blocks("first"), Some(folder), None, None)
+        .send_prompt_linked(&db, id, blocks("first"), Some(folder), None)
         .await
         .expect("sent, and its conversation created");
     let turn = turn_of(&driver, 1).await;
@@ -1196,7 +1333,7 @@ async fn the_message_that_told_the_agent_the_past_is_neither_edited_nor_forked_b
             let (live, driver) = rig.codex().await;
             let id = live.connection_id.as_str();
             rig.manager
-                .send_prompt_linked(&db, id, blocks("first"), Some(folder), None, None)
+                .send_prompt_linked(&db, id, blocks("first"), Some(folder), None)
                 .await
                 .expect("sent, and its conversation created");
             let turn = turn_of(&driver, 1).await;

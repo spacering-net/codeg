@@ -44,6 +44,8 @@ import type {
   TimelineTurnView,
 } from "@/stores/conversation-runtime/shape"
 import {
+  codegOperation,
+  isAgentTool,
   normalizeToolName,
   toolCallFamily,
   toolInputText,
@@ -68,6 +70,11 @@ import {
 } from "@/lib/browser/page-handoff-block"
 import { CODE_MODE_CALLS_META_KEY } from "@/lib/activity/code-mode"
 import { ownContentOf } from "@/lib/adapters/relay-messages"
+import {
+  isAgentDelivery,
+  parseAgentMessages,
+  type AgentMessage,
+} from "@/lib/agent-messages"
 import { isHandoffText } from "@/lib/handoff-text"
 // The composer's own serialization of a reference badge, so a badge rebuilt
 // here is the same inline token the transcript already knows how to parse —
@@ -254,6 +261,17 @@ export type AdaptedContentPart =
    *  once it had reset (`relay-messages.ts`): a divider, not something the
    *  user wrote. */
   | { type: "continuation" }
+  | AdaptedAgentMessagesPart
+
+/** What other agents said to this one, or the user's answer to its question:
+ *  in the user's role in the transcript, and no message the user wrote. */
+export interface AdaptedAgentMessagesPart {
+  type: "agent-messages"
+  /** The delivery that brought them. */
+  deliveryId: string | null
+  /** In the order they were sent. */
+  messages: AgentMessage[]
+}
 
 /**
  * A notice the transcript carries: one of Codeg's own (`code`, which the
@@ -1342,6 +1360,7 @@ export function isTurnAnswerPart(part: AdaptedContentPart): boolean {
     case "notice":
     case "segment-boundary":
     case "continuation":
+    case "agent-messages":
       return true
     case "reasoning":
     case "tool-call":
@@ -1805,9 +1824,6 @@ function delegationMeta(item: DelegationItem): Record<string, unknown> {
   if (item.child_conversation_id !== undefined) {
     record.child_conversation_id = item.child_conversation_id
   }
-  if (item.child_connection_id !== undefined) {
-    record.child_connection_id = item.child_connection_id
-  }
   const agent = item.agent ? parseAgentInstanceId(item.agent) : null
   if (agent) record.agent_type = agent.kind
   if (item.preview) record.task_preview = item.preview
@@ -2009,8 +2025,10 @@ function nestedWorkOf(
       backgroundTaskId,
     }
   }
+  const own = scriptedAgentCalls(call, layout).calls
   const calls = nested.filter(
-    (item): item is ToolCallItem => item.type === "tool_call"
+    (item): item is ToolCallItem =>
+      item.type === "tool_call" && !own.includes(item)
   )
   if (calls.length > 0) {
     meta = {
@@ -2068,6 +2086,34 @@ function toolCallState(
   }
 }
 
+/** The calls of a code-mode script (OpenCode runs every MCP tool in one) that
+ *  start, tell, list or stop agents, drawn as steps of their own. A script of
+ *  nothing else isn't drawn itself; one with other calls in it, or that went
+ *  wrong, is (`script`), and those of its calls that went through follow it. */
+function scriptedAgentCalls(
+  call: ToolCallItem,
+  layout: TurnLayout
+): { calls: ToolCallItem[]; script: boolean } {
+  const wrong = call.status === "failed" || call.status === "cancelled"
+  const calls =
+    asRecord(call.input)?.code === undefined
+      ? []
+      : childrenOf(layout, call.id).filter(
+          (item): item is ToolCallItem => item.type === "tool_call"
+        )
+  const agents = calls.filter((child) => {
+    const operation = codegOperation(child)
+    return child.canonical === "codeg" && operation && isAgentTool(operation)
+  })
+  if (!wrong && agents.length > 0 && agents.length === calls.length) {
+    return { calls: agents, script: false }
+  }
+  const went = agents.filter(
+    ({ status }) => status === "completed" || (!wrong && isOpenStatus(status))
+  )
+  return { calls: went, script: true }
+}
+
 /** A tool call's parts: its card (or the pictures it returned, or the plan
  *  its input is), then the notices raised under it — an MCP server's sign-in
  *  link, say. */
@@ -2085,6 +2131,24 @@ function adaptToolCall(
 }
 
 function adaptToolCallCard(
+  call: ToolCallItem,
+  layout: TurnLayout,
+  ctx: AdaptContext,
+  trimmed: boolean
+): AdaptedContentPart[] {
+  const agentCalls = scriptedAgentCalls(call, layout)
+  if (agentCalls.calls.length === 0) {
+    return adaptOwnCard(call, layout, ctx, trimmed)
+  }
+  return [
+    ...(agentCalls.script ? adaptOwnCard(call, layout, ctx, trimmed) : []),
+    ...agentCalls.calls.flatMap((child) =>
+      adaptOwnCard(child, layout, ctx, ctx.trimmed?.has(child.id) ?? false)
+    ),
+  ]
+}
+
+function adaptOwnCard(
   call: ToolCallItem,
   layout: TurnLayout,
   ctx: AdaptContext,
@@ -2382,7 +2446,7 @@ function itemParts(
 
 /** A user message: its text with the attachments lifted onto the chip row,
  *  and its pictures. What Codeg sent when the conversation went on after a
- *  usage limit is a divider, or nothing. */
+ *  usage limit is a divider, or nothing; what other agents sent, theirs. */
 function adaptUserMessage(
   item: UserMessageItem,
   text: AdapterMessageText
@@ -2396,6 +2460,22 @@ function adaptUserMessage(
       id: item.id,
       role: "system",
       content: [{ type: "continuation" }],
+      timestamp: item.at ?? "",
+    }
+  }
+  if (isAgentDelivery(item)) {
+    const messages = parseAgentMessages(
+      own.content
+        .flatMap((block) => (block.type === "text" ? [block.text] : []))
+        .join("\n")
+    )
+    if (messages.length === 0) return null
+    return {
+      id: item.id,
+      role: "system",
+      content: [
+        { type: "agent-messages", deliveryId: item.op_id ?? null, messages },
+      ],
       timestamp: item.at ?? "",
     }
   }

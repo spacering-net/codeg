@@ -29,5 +29,4 @@ export type {
 export { useAcpActions } from "@/contexts/acp/actions-context"
 export type { AcpActionsValue } from "@/contexts/acp/actions-context"
 export { useAcpEvent } from "@/contexts/acp/event-subscribers"
-export type { AcpEventDelivery } from "@/contexts/acp/event-subscribers"
 export { AcpConnectionsProvider } from "@/contexts/acp/provider"

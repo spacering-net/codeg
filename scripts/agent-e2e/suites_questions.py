@@ -1,21 +1,24 @@
 """The questions an agent asks with Codeg's own tool, `ask_user_question`: no
-driver asks them, and they wait as a card of the conversation all the same. As
-in suites.py."""
+driver asks them, and they wait as a card of the conversation all the same, also
+when the call that asked is gone. As in suites.py."""
 
 import json
 
 from harness import until
+from host_os import KILL
 from suites import play
+from suites_agents import heard
 
-# Who has the suite.
-AGENTS = ("claude_code", "codex", "open_code")
+# Who has the suite. Claude Code, OpenCode and ZCode ask with a tool of their
+# own, and get none of Codeg's.
+AGENTS = ("codex",)
 # In the user's own words: none of the options, which the call itself names.
 ANSWER = "Straight on"
 
 
 def questions(r):
     r.setup()
-    play(r, [answered_on_its_card, gone_with_its_turn])
+    play(r, [answered_on_its_card, answered_later, gone_with_its_turn])
 
 
 def card(r, c, answered):
@@ -34,14 +37,7 @@ def card(r, c, answered):
     return until(there, 30)
 
 
-def answered_on_its_card(r):
-    conv = r.new()
-    c, _ = r.connect(conv)
-    n = len(r.snap(c)["turns"]) + 1
-    r.prompt(c, conv, "ASK Which way?")
-    asked = card(r, c, set())
-    if not r.check(asked, "a question of Codeg's own tool is a card", r.snap(c)["items"][-2:]):
-        return
+def reply(r, c, asked):
     body = {
         "connectionId": c,
         "requestId": asked["request_id"],
@@ -52,10 +48,45 @@ def answered_on_its_card(r):
     }
     outcome = r.must("conversation_request_respond", body)
     r.check(outcome == "applied", "which takes an answer", outcome)
+
+
+def answered_on_its_card(r):
+    conv = r.new()
+    c, _ = r.connect(conv)
+    n = len(r.snap(c)["turns"]) + 1
+    r.prompt(c, conv, "ASK Which way?")
+    asked = card(r, c, set())
+    if not r.check(asked, "a question of Codeg's own tool is a card", r.snap(c)["items"][-2:]):
+        return
+    reply(r, c, asked)
     end = r.settled(c, n)
     r.check(end and end["stop_reason"] == "end_turn", "the turn goes on with it", end)
     calls = json.dumps(r.items(c, "tool_call"))
     r.check(ANSWER in calls, "the agent got it", calls[-600:])
+    r.check(not r.snap(c)["open_requests"], "and the card is gone")
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def answered_later(r):
+    """The call that asked breaks off, as one does that an agent waits for no
+    longer: the question stays, and its answer comes as a message."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    n = len(r.snap(c)["turns"]) + 1
+    r.prompt(c, conv, "ASK Which way?")
+    asked = card(r, c, set())
+    if not r.check(asked, "a question waits", r.snap(c)["items"][-2:]):
+        return
+    r.signal([p for p, command in r.children().items() if "codeg-mcp" in command], KILL)
+    end = r.settled(c, n)
+    r.check(end and end["stop_reason"] == "end_turn", "the turn goes on without its answer", end)
+    waiting = [x["request_id"] for x in r.snap(c)["open_requests"]]
+    r.check(waiting == [asked["request_id"]], "and the card stays", waiting)
+    reply(r, c, asked)
+    end = r.settled(c, n + 1)
+    r.check(end and end["stop_reason"] == "end_turn", "the answer starts a turn", r.snap(c)["turns"])
+    told = heard(r, "<user-answer>")
+    r.check(told and told[-1].count(ANSWER) == 1, "which has it, once", told[-1:])
     r.check(not r.snap(c)["open_requests"], "and the card is gone")
     r.must("acp_disconnect", {"connectionId": c})
 

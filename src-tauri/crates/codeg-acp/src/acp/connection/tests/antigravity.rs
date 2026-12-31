@@ -2119,6 +2119,7 @@ async fn antigravity_steer_reports_rejection_and_holds_the_turn_through_the_acce
                 admitted_turns_completed: 0,
                 blocks: vec![PromptInputBlock::Text { text: text.into() }],
                 expect_turns_completed: None,
+                only_into_turn: false,
                 extension_frames: Vec::new(),
                 reply,
                 recorded,
@@ -2216,6 +2217,7 @@ async fn custom_antigravity_retracts_rejected_steer_from_transcript_and_keeps_ac
                     admitted_turns_completed: 0,
                     blocks: vec![PromptInputBlock::Text { text: text.into() }],
                     expect_turns_completed: None,
+                    only_into_turn: false,
                     extension_frames: Vec::new(),
                     reply,
                     recorded,
@@ -2354,6 +2356,7 @@ async fn antigravity_queues_steers_after_stop_until_the_follow_up_is_taken() {
             recorded: oneshot::channel().1,
             blocks: vec![PromptInputBlock::Text { text: "steer".into() }],
             expect_turns_completed: None,
+            only_into_turn: false,
             extension_frames: Vec::new(),
             reply,
         })
@@ -2403,6 +2406,7 @@ async fn antigravity_settles_a_steer_whose_reply_arrives_after_stop() {
             admitted_turns_completed: 0,
             blocks: vec![PromptInputBlock::Text { text: "fix".into() }],
             expect_turns_completed: None,
+            only_into_turn: false,
             extension_frames: Vec::new(),
             reply,
             recorded,
@@ -2500,6 +2504,17 @@ impl crate::acp::question::SessionQuestionAccess for AntigravityTestAnswer {
             answer_rx: rx,
         })
     }
+    async fn ask(
+        &self,
+        _parent_connection_id: &str,
+        _questions: Vec<crate::acp::question::QuestionSpec>,
+        _for_input: Option<String>,
+        _within: Option<Duration>,
+        _gone: CancellationToken,
+    ) -> AskAnswer {
+        AskAnswer::Waiting
+    }
+
     async fn cancel_question(&self, _connection_id: &str, _question_id: &str) {}
     async fn cancel_questions_by_parent(&self, _connection_id: &str) {}
     async fn cancel_turn(&self, connection_id: &str) {
@@ -3005,6 +3020,17 @@ impl crate::acp::question::SessionQuestionAccess for FixedOutcomeAnswer {
             question_id: "q-fixed".to_string(),
             answer_rx: rx,
         })
+    }
+
+    async fn ask(
+        &self,
+        _parent_connection_id: &str,
+        _questions: Vec<crate::acp::question::QuestionSpec>,
+        _for_input: Option<String>,
+        _within: Option<Duration>,
+        _gone: CancellationToken,
+    ) -> AskAnswer {
+        AskAnswer::Waiting
     }
 
     async fn cancel_question(&self, _parent_connection_id: &str, _question_id: &str) {}
@@ -3516,6 +3542,17 @@ impl crate::acp::question::SessionQuestionAccess for UnansweredQuestions {
             question_id: "q-1".to_string(),
             answer_rx: rx,
         })
+    }
+
+    async fn ask(
+        &self,
+        _parent_connection_id: &str,
+        _questions: Vec<crate::acp::question::QuestionSpec>,
+        _for_input: Option<String>,
+        _within: Option<Duration>,
+        _gone: CancellationToken,
+    ) -> AskAnswer {
+        AskAnswer::Waiting
     }
 
     async fn cancel_question(&self, _parent_connection_id: &str, question_id: &str) {

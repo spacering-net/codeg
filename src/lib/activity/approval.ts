@@ -11,7 +11,8 @@ export interface ToolApproval {
   /** The chosen option's label in the agent's own words ("Always Allow",
    *  "Yes, and don't ask again for git commands"). */
   optionName: string | null
-  /** `user`, `chat_channel`, `cli_policy`; anything else reads as unknown. */
+  /** The answer origin's kind (`user`, `chat_channel`, `unattended`, …);
+   *  anything unknown reads as unknown. */
   origin: string | null
   /** ISO timestamp. */
   decidedAt: string | null
@@ -57,7 +58,8 @@ const fromItemCache = new WeakMap<ItemToolApproval, ToolApproval | null>()
 /**
  * A transcript item's approval as the row draws it; null while the request is
  * unanswered (no `intent` yet). Any allow wider than this one call reads as
- * "always". Cached per record object.
+ * "always". One nobody was there to answer picks no option, and turned the
+ * call away. Cached per record object.
  */
 export function approvalFromItem(
   approval: ItemToolApproval | null | undefined
@@ -66,7 +68,9 @@ export function approvalFromItem(
   if (fromItemCache.has(approval)) return fromItemCache.get(approval) ?? null
   const intent = approval.intent
   const decision: ApprovalDecision | null = !intent
-    ? null
+    ? approval.origin?.type === "unattended"
+      ? "rejected"
+      : null
     : intent.action === "reject"
       ? "rejected"
       : intent.scope === "once"

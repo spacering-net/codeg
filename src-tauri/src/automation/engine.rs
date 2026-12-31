@@ -113,7 +113,7 @@ pub struct AutomationEngine {
     index: Arc<Mutex<HashMap<String, (i32, i32)>>>,
     /// Connections whose run's turn ended while the agent still had work going
     /// (a background shell, the turn Claude Code starts on its own to read it,
-    /// a delegation), held open instead of settled — settling ends the
+    /// agents it started), held open instead of settled — settling ends the
     /// connection and the work with it (see `acp::turn_end_hold`). The hold's
     /// waiter settles the run once that work is done, and drops the entry only
     /// after that settle.
@@ -273,6 +273,7 @@ pub async fn run_automation_engine(engine: Arc<AutomationEngine>) {
     // the sole engine on the DB. That holds here: the engine is built only while
     // holding the exclusive data-dir lock (see `build_engine`), so a process
     // sharing the data dir never reaches this point against another's live runs.
+    engine.end_agents_left_behind().await;
     match automation_service::boot_reconcile_interrupted(&engine.db.conn).await {
         Ok(n) if n > 0 => tracing::info!("[automation] boot reconcile failed {n} interrupted run(s)"),
         Ok(_) => {}
@@ -751,7 +752,6 @@ impl AutomationEngine {
                 Some(cwd.folder_id),
                 Some(conversation_id),
                 None,
-                None,
                 crate::acp::prompt_admission::PromptSource::automation(),
             )
             .await
@@ -1010,21 +1010,17 @@ impl AutomationEngine {
         }
         let summary = self.capture_summary(&conn_id).await;
         let failed = self.failures.lock().await.contains_key(&conn_id);
-        if let Some(timing) = turn_end_hold::HoldTiming::from_env().filter(|_| !failed) {
-            if let Some(probe) =
-                turn_end_hold::should_hold(&self.manager, &conn_id, stop_reason).await
-            {
-                self.hold_run(
-                    conn_id,
-                    entry,
-                    stop_reason.clone(),
-                    summary,
-                    timing,
-                    probe.turn_ended_at(),
-                )
-                .await;
-                return;
+        let timing = turn_end_hold::HoldTiming::from_env();
+        let held_by = match failed {
+            true => None,
+            false => {
+                turn_end_hold::should_hold(&self.manager, &conn_id, stop_reason, &timing).await
             }
+        };
+        if let Some(probe) = held_by {
+            let since = probe.turn_ended_at();
+            self.hold_run(conn_id, entry, stop_reason.clone(), summary, timing, since).await;
+            return;
         }
         self.settle_turn(&conn_id, entry, env.seq, stop_reason, summary).await;
     }
@@ -1113,7 +1109,13 @@ impl AutomationEngine {
                 }
                 None => turn_end_hold::LaterTurns::default(),
             };
-            let stop_reason = later.ended.clone().unwrap_or(stop_reason);
+            let stop_reason = result.stop_reason(&later, &stop_reason);
+            if result.cut_off() {
+                let mut failures = engine.failures.lock().await;
+                failures
+                    .entry(conn_id.clone())
+                    .or_insert_with(|| turn_end_hold::CUT_OFF.to_owned());
+            }
             tracing::info!(
                 "[automation] run {run_id} hold on connection={conn_id} ended: {} ({stop_reason})",
                 result.outcome.as_str()
@@ -1142,13 +1144,20 @@ impl AutomationEngine {
     ) {
         let failure = self.failures.lock().await.remove(conn_id);
         let (status, status_str, error) = outcome_of(stop_reason, failure);
+        let conversation = self.conversation_of(run_id).await;
         if status == AutomationRunStatus::Failed {
-            let id = self.conversation_of(run_id).await;
-            if stops::goes_on_after(&self.manager, &self.db.conn, id, conn_id, seq).await {
+            let conn = &self.db.conn;
+            if stops::goes_on_after(&self.manager, conn, conversation, conn_id, seq).await {
                 return;
             }
         }
 
+        // One prompt, then disconnect (last_assistant_text is cleared at the
+        // next turn start, so an automation connection is never reused). Its
+        // agents end before the run reads as over, whatever its connection can
+        // still do.
+        self.end_agents(conversation).await;
+        let _ = self.manager.disconnect(conn_id).await;
         let settled = automation_service::settle_run(
             &self.db.conn,
             run_id,
@@ -1159,10 +1168,8 @@ impl AutomationEngine {
         )
         .await;
 
-        // One prompt, one turn, then disconnect (last_assistant_text is cleared
-        // at the next turn start, so an automation connection is never reused).
+        // Only now: a run nobody tracks is settled by its conversation.
         self.index.lock().await.remove(conn_id);
-        let _ = self.manager.disconnect(conn_id).await;
 
         if let Ok(true) = settled {
             self.emit(AutomationChange::RunSettled {
@@ -1170,6 +1177,37 @@ impl AutomationEngine {
                 run_id,
                 status: status_str.to_string(),
             });
+        }
+    }
+
+    /// Whether agents of the run in `conversation_id` have work left.
+    async fn agents_left(&self, conversation_id: i32) -> bool {
+        match self.manager.collab() {
+            Some(collab) => collab.holds_open(conversation_id).await,
+            None => false,
+        }
+    }
+
+    /// The run in `conversation_id` is over, and with it the work of every
+    /// agent in it.
+    async fn end_agents(&self, conversation_id: Option<i32>) {
+        if let (Some(collab), Some(id)) = (self.manager.collab(), conversation_id) {
+            collab.work_is_over(id).await;
+        }
+    }
+
+    /// The agents of the runs a restart interrupted, before `acp::collab` goes
+    /// on with what it finds. Not of a run that waits: it goes on.
+    async fn end_agents_left_behind(&self) {
+        let runs = automation_service::list_active_runs(&self.db.conn).await;
+        for run in runs.unwrap_or_default() {
+            let waits = automation_service::run_waits(&self.db.conn, &run).await;
+            if waits.unwrap_or(true) {
+                continue;
+            }
+            if let (Some(collab), Some(id)) = (self.manager.collab(), run.conversation_id) {
+                collab.cut_off(id).await;
+            }
         }
     }
 
@@ -1236,6 +1274,7 @@ impl AutomationEngine {
                 // arrive. Settle from the conversation's terminal status, else
                 // fail. Either way drop the now-dead index entry.
                 let handled = self.settle_from_conversation(&run).await;
+                self.end_agents(run.conversation_id).await;
                 self.index.lock().await.remove(conn_id);
                 if !handled
                     && automation_service::settle_run(
@@ -1261,17 +1300,20 @@ impl AutomationEngine {
                 continue;
             }
             if let Some(started) = run.started_at {
-                if now.signed_duration_since(started) > chrono::Duration::minutes(MAX_RUN_MINUTES)
-                    && automation_service::settle_run(
-                        &self.db.conn,
-                        run.id,
-                        AutomationRunStatus::Failed,
-                        None,
-                        Some("run exceeded max duration or lost its worker".to_string()),
-                        None,
-                    )
-                    .await
-                    .unwrap_or(false)
+                if now.signed_duration_since(started) <= chrono::Duration::minutes(MAX_RUN_MINUTES) {
+                    continue;
+                }
+                self.end_agents(run.conversation_id).await;
+                if automation_service::settle_run(
+                    &self.db.conn,
+                    run.id,
+                    AutomationRunStatus::Failed,
+                    None,
+                    Some("run exceeded max duration or lost its worker".to_string()),
+                    None,
+                )
+                .await
+                .unwrap_or(false)
                 {
                     self.emit_settled(&run, "failed");
                 }
@@ -1282,11 +1324,15 @@ impl AutomationEngine {
     /// If the produced conversation reached a terminal status, settle the run
     /// accordingly (CAS) and emit. Returns true if the conversation was terminal
     /// (run handled — even if the CAS was lost to a concurrent settle); false if
-    /// still InProgress or there is no produced conversation.
+    /// still InProgress, if agents it started have work left, or if there is no
+    /// produced conversation.
     async fn settle_from_conversation(&self, run: &crate::models::AutomationRunInfo) -> bool {
         let Some(conv_id) = run.conversation_id else {
             return false;
         };
+        if self.agents_left(conv_id).await {
+            return false;
+        }
         let Some(status) = self.conversation_status(conv_id).await else {
             return false;
         };
@@ -1401,6 +1447,7 @@ impl AutomationEngine {
         // index / another process / cancelled mid-launch) would otherwise strand
         // its conversation at InProgress in the sidebar.
         if let Some(conv_id) = conversation_id {
+            self.end_agents(Some(conv_id)).await;
             if self.conversation_status(conv_id).await == Some(ConversationStatus::InProgress) {
                 self.cancel_conversation(conv_id).await;
             }
@@ -1556,7 +1603,6 @@ impl StopOwners for AutomationEngine {
                 }],
                 Some(conversation.folder_id),
                 Some(conversation_id),
-                None,
                 None,
                 crate::acp::prompt_admission::PromptSource::automation().going_on(),
             )
@@ -1775,6 +1821,8 @@ fn short_suffix(run_id: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::collab::testing::{idle, start_under, works};
+    use crate::db::service::pending_question_service;
     use codeg_acp::sources::testing as sources;
 
     /// An enqueued task is frozen on what its automation runs on: the source
@@ -2119,6 +2167,114 @@ mod tests {
             turn_ends(&engine, on, 3, None).await;
             let after = automation_service::get_run(db, run).await.unwrap().unwrap();
             assert_eq!(after.status, AutomationRunStatus::Succeeded, "{on} {late}");
+        }
+    }
+
+    /// A run on the live connection `run`, which has an agent `ui` at work. The
+    /// run, its conversation and that agent's.
+    async fn run_with_an_agent(engine: &AutomationEngine, automation: i32) -> (i32, i32, i32) {
+        let (run, conversation) = waiting_run(engine, automation).await;
+        let conn = &engine.db.conn;
+        conversation_stop_service::clear(conn, conversation, None).await.unwrap();
+        engine.manager.install_collab(idle(conn));
+        engine
+            .manager
+            .insert_test_connection("run", KIND, None, EventEmitter::Noop)
+            .await;
+        let agent = start_under(conn, conversation, "ui").await;
+        let state = engine.manager.get_state("run").await.expect("the connection");
+        let mut state = state.write().await;
+        state.conversation_id = Some(conversation);
+        state.apply_event(&AcpEvent::AgentsAtWork {
+            agents: vec![crate::acp::types::AgentAtWork {
+                conversation_id: agent,
+                name: "ui".into(),
+            }],
+            mail: false,
+            asks: false,
+        });
+        (run, conversation, agent)
+    }
+
+    /// The end of the turn that started it isn't the run's.
+    #[tokio::test]
+    async fn a_run_waits_for_the_agents_it_started() {
+        let (_dir, engine, id) = engine_with(None, None).await;
+        let engine = Arc::new(engine);
+        let (run, _, agent) = run_with_an_agent(&engine, id).await;
+        turn_ends(&engine, "run", 1, None).await;
+        engine.reconcile_once().await;
+        let conn = &engine.db.conn;
+        let after = automation_service::get_run(conn, run).await.unwrap().unwrap();
+        assert_eq!(after.status, AutomationRunStatus::Running);
+        assert!(engine.held.lock().await.contains_key("run"));
+        assert!(works(conn, agent).await);
+
+        engine.cancel_run(run).await.unwrap();
+        assert!(!works(conn, agent).await);
+    }
+
+    /// The user stops the run's conversation while it waits for its agents.
+    #[tokio::test]
+    async fn a_run_the_user_stops_while_it_waits_is_cancelled() {
+        let (_dir, engine, id) = engine_with(None, None).await;
+        let engine = Arc::new(engine);
+        let (run, conversation, agent) = run_with_an_agent(&engine, id).await;
+        let conn = &engine.db.conn;
+        turn_ends(&engine, "run", 1, None).await;
+        engine.manager.collab().unwrap().user_stops(conversation).await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let after = loop {
+            let run = automation_service::get_run(conn, run).await.unwrap().unwrap();
+            if run.status != AutomationRunStatus::Running {
+                break run;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "it still waits");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(after.status, AutomationRunStatus::Cancelled);
+        assert!(!works(conn, agent).await);
+    }
+
+    /// A run that is over takes its agents along: one whose turn failed, one
+    /// whose agent is gone, one a restart interrupted.
+    #[tokio::test]
+    async fn a_run_that_is_over_ends_its_agents() {
+        for how in ["failed", "gone", "restart"] {
+            let (_dir, engine, id) = engine_with(None, None).await;
+            let engine = Arc::new(engine);
+            let (run, conversation, agent) = run_with_an_agent(&engine, id).await;
+            let conn = &engine.db.conn;
+            match how {
+                "failed" => turn_ends(&engine, "run", 1, Some(LIMIT)).await,
+                "gone" => {
+                    // The word of its turn's end got lost.
+                    let over = ConversationStatus::PendingReview;
+                    crate::db::service::conversation_service::update_status(
+                        conn,
+                        conversation,
+                        over,
+                    )
+                    .await
+                    .unwrap();
+                    engine.manager.let_go("run").await.unwrap();
+                    engine.reconcile_once().await;
+                }
+                _ => {
+                    let asked = "[]".to_string();
+                    pending_question_service::ask(conn, "cq-1", conversation, asked, None)
+                        .await
+                        .unwrap();
+                    engine.end_agents_left_behind().await;
+                    // The answer still reaches its session.
+                    let open = pending_question_service::open_in(conn, conversation).await;
+                    assert_eq!(open.unwrap().len(), 1);
+                    automation_service::boot_reconcile_interrupted(conn).await.unwrap();
+                }
+            }
+            let after = automation_service::get_run(conn, run).await.unwrap().unwrap();
+            assert_eq!(after.status, AutomationRunStatus::Failed, "{how}");
+            assert!(!works(conn, agent).await, "{how}");
         }
     }
 

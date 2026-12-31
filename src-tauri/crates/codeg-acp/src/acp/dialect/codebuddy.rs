@@ -286,10 +286,10 @@ pub(crate) fn compaction_divider(update: &Value) -> Option<AcpEvent> {
 /// layer, which surfaces over ACP as a tool call whose `raw_input` wraps the real
 /// call as `{ "toolName": "mcp__…", "params": { … } }`. Return that inner
 /// `toolName` so the card is titled with it — making the frontend resolve the
-/// dedicated card (delegation / question / …), mirroring the historical unwrap
+/// dedicated card (agent / question / …), mirroring the historical unwrap
 /// in `parsers/codebuddy.rs`. `raw_input` is left untouched (the cards peel
 /// `params` themselves, and that keeps `inferFromInput` from misclassifying
-/// `cancel_delegation`'s `{task_id}` as a generic task).
+/// `task_progress`' `{message}` as something else).
 fn deferred_tool_name(raw_input: Option<&str>) -> Option<String> {
     let text = raw_input?;
     // Cheap substring guard before parsing a potentially large payload.
@@ -302,18 +302,16 @@ fn deferred_tool_name(raw_input: Option<&str>) -> Option<String> {
 
 /// CodeBuddy ships a deferred MCP tool's RESULT as a single re-serialized
 /// `{ "type": "text", "text": <inner> }` content part (the OpenAI-Agents content
-/// shape), where `<inner>` is the MCP `CallToolResult` content text — for the
-/// delegation companion, the compact report / `{ "tasks": [...] }` JSON. The
-/// dedicated cards (`parseStatusReport` / `parseToolOutput`) expect that bare
-/// inner payload (the content-only host shape they already handle for Claude
-/// Code), NOT this wrapper, so a live `get_delegation_status` / `cancel_delegation`
-/// poll otherwise renders as raw JSON text. Peel the wrapper to its inner `text`,
-/// mirroring the historical `deferred_result_envelope` normalization in
+/// shape), where `<inner>` is the MCP `CallToolResult` content text — for
+/// codeg-mcp's `start_agent` and its like, a JSON object. Their cards expect that
+/// bare payload (the content-only host shape they already handle for Claude
+/// Code), NOT this wrapper. Peel the wrapper to its inner `text`, mirroring the
+/// historical `deferred_result_envelope` normalization in
 /// `parsers/codebuddy.rs`.
 ///
 /// Gated on the exact wrapper shape (`type == "text"` with a string `text`): a
 /// non-deferred result (Bash/Read/ToolSearch/…) is never a lone `{type,text}`
-/// object, and no delegation report carries a top-level `type`, so those pass
+/// object, and no answer of codeg-mcp's carries a top-level `type`, so those pass
 /// through untouched. Unlike the title, this needs no `raw_input`, so it also
 /// normalizes a result-only `ToolCallUpdate` that omits it.
 fn unwrap_deferred_output(text: &str) -> Option<String> {
@@ -576,10 +574,10 @@ mod tests {
     #[test]
     fn deferred_unwraps_codebuddy_mcp_tool_name() {
         // CodeBuddy wraps MCP calls as `{toolName, params}` via DeferExecuteTool.
-        let input = r#"{"params":{"agent_type":"codex","task":"build"},"toolName":"mcp__codeg-mcp__delegate_to_agent"}"#;
+        let input = r#"{"params":{"agent_type":"codex","name":"build","task":"build"},"toolName":"mcp__codeg-mcp__start_agent"}"#;
         assert_eq!(
             deferred_tool_name(Some(input)).as_deref(),
-            Some("mcp__codeg-mcp__delegate_to_agent")
+            Some("mcp__codeg-mcp__start_agent")
         );
     }
 
@@ -587,10 +585,10 @@ mod tests {
     fn deferred_gates_on_the_wrapper_shape() {
         // Missing `params`, missing/blank `toolName`, or non-wrapper shapes → None.
         for raw in [
-            r#"{"toolName":"mcp__codeg-mcp__delegate_to_agent"}"#, // no params
-            r#"{"params":{"x":1},"toolName":""}"#,                 // blank toolName
-            r#"{"params":{"x":1}}"#,                               // no toolName
-            r#"{"command":"ls"}"#,                                 // plain tool
+            r#"{"toolName":"mcp__codeg-mcp__start_agent"}"#, // no params
+            r#"{"params":{"x":1},"toolName":""}"#,           // blank toolName
+            r#"{"params":{"x":1}}"#,                         // no toolName
+            r#"{"command":"ls"}"#,                           // plain tool
             "not json",
         ] {
             assert!(
@@ -603,11 +601,9 @@ mod tests {
 
     #[test]
     fn deferred_output_peels_codebuddy_content_wrapper() {
-        // The exact live shape from the bug report: a `get_delegation_status`
-        // batch result double-wrapped as a `{text,type}` content part, whose
-        // inner `text` is the compact `{tasks:[...]}` JSON. Peeling it yields the
-        // bare report JSON the frontend `parseStatusReports` already understands.
-        let inner = r#"{"tasks":[{"status":"completed","task_id":"666da381","child_conversation_id":18,"text":"ok"}]}"#;
+        // The answer of `start_agent` comes double-wrapped, as a `{text,type}`
+        // content part whose inner `text` is the JSON its card reads.
+        let inner = r#"{"name":"ui","run_id":"666da381","status":"started"}"#;
         let wrapped = serde_json::json!({ "text": inner, "type": "text" }).to_string();
         assert_eq!(unwrap_deferred_output(&wrapped).as_deref(), Some(inner));
         assert_eq!(CodeBuddy.tool_text(wrapped), inner);
@@ -618,10 +614,8 @@ mod tests {
         for raw in [
             // Plain (non-deferred) tool output passes through untouched.
             "build succeeded",
-            // A delegation report has no top-level `type` discriminator.
-            r#"{"status":"completed","task_id":"x","text":"done"}"#,
-            // A batch envelope is already in the bare shape — no `type` either.
-            r#"{"tasks":[{"status":"completed","task_id":"x"}]}"#,
+            // An answer already in the bare shape has no top-level `type`.
+            r#"{"name":"ui","run_id":"x","status":"started"}"#,
             // Wrong discriminator value.
             r#"{"type":"image","text":"x"}"#,
             // Missing inner `text`.
@@ -797,13 +791,13 @@ mod tests {
             Some("DeferExecuteTool"),
             "pending",
             Some(serde_json::json!({
-                "params": {"agent_type": "codex", "task": "x"},
-                "toolName": "mcp__codeg-mcp__delegate_to_agent",
+                "params": {"agent_type": "codex", "name": "x", "task": "x"},
+                "toolName": "mcp__codeg-mcp__start_agent",
             })),
             Some(serde_json::json!({"codebuddy.ai/toolName": "Agent"})),
         )
         .await;
-        assert_eq!(edit.title.as_deref(), Some("mcp__codeg-mcp__delegate_to_agent"));
+        assert_eq!(edit.title.as_deref(), Some("mcp__codeg-mcp__start_agent"));
         assert!(!edit.marks_subagent);
         assert!(!drops_chunk(&mut memory, None).await);
         // A plain call is left to the shared handling.

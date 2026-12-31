@@ -10,12 +10,13 @@
 //!
 //! - each message the transcript shows as the user's, with the first text of
 //!   it that isn't empty (what Codeg put in a prompt itself left out, as the
-//!   transcript does);
+//!   transcript does, and the messages between agents with it);
 //! - each call that changes files: its structured changes, each in the one
 //!   form its diff is read from, or, where it has none, its arguments and an
 //!   output that is itself a diff;
-//! - each call that delegated to a Codeg sub-agent, with its arguments, and
-//!   the `delegation` item under it.
+//! - each call that started an agent, with its arguments and what came of it;
+//!   of older history the call that delegated, and the `delegation` item under
+//!   it.
 //!
 //! Prose, thinking, pictures, every other call and everything a native
 //! sub-agent did (which the navigator doesn't list for loaded messages
@@ -28,9 +29,10 @@
 
 use std::collections::HashSet;
 
+use codeg_history::canonical::is_own_agent_tool;
 use codeg_protocol::agent::{
     FileChange, Item, ItemBody, ItemId, ItemStatus, OlderCursor, ToolCall, ToolCanonical,
-    TranscriptPage, UserBlock,
+    TranscriptPage, UserBlock, UserMessageSource,
 };
 
 use super::{StaleCursor, Transcript};
@@ -65,7 +67,7 @@ impl Transcript {
                         source, content, ..
                     } => ItemBody::UserMessage {
                         source: *source,
-                        content: outline_message(content)?,
+                        content: outline_message(*source, content)?,
                         op_id: None,
                     },
                     ItemBody::ToolCall(call) => {
@@ -100,10 +102,12 @@ impl Transcript {
             .items
             .iter()
             .filter(|entry| match &entry.item.body {
-                ItemBody::UserMessage { content, .. } => {
+                ItemBody::UserMessage {
+                    source, content, ..
+                } => {
                     self.membership(entry) < index
                         && !self.is_nested(&entry.item)
-                        && is_users(content)
+                        && is_users(*source, content)
                 }
                 _ => false,
             })
@@ -129,7 +133,10 @@ pub(super) fn delegating_calls<'a>(items: impl Iterator<Item = &'a Item>) -> Has
 
 /// Whether the transcript shows a message as the user's: not one Codeg sent
 /// all of.
-fn is_users(content: &[UserBlock]) -> bool {
+fn is_users(source: UserMessageSource, content: &[UserBlock]) -> bool {
+    if source == UserMessageSource::Collab {
+        return false;
+    }
     content.is_empty()
         || content.iter().any(|block| match block {
             UserBlock::Text { text } => own_text(text).is_some(),
@@ -138,8 +145,8 @@ fn is_users(content: &[UserBlock]) -> bool {
 }
 
 /// A user message cut to the text its label is read from.
-fn outline_message(content: &[UserBlock]) -> Option<Vec<UserBlock>> {
-    if !is_users(content) {
+fn outline_message(source: UserMessageSource, content: &[UserBlock]) -> Option<Vec<UserBlock>> {
+    if !is_users(source, content) {
         return None;
     }
     let label = content.iter().find_map(|block| match block {
@@ -156,6 +163,15 @@ fn outline_message(content: &[UserBlock]) -> Option<Vec<UserBlock>> {
     )
 }
 
+/// Whether the call is `start_agent`: which agent it started is in its answer.
+/// An agent that names no server has only the bare name, which its family
+/// vouches for.
+fn starts_agent(call: &ToolCall) -> bool {
+    const TOOL: &str = "start_agent";
+    call.canonical == ToolCanonical::Codeg
+        && (call.name == TOOL || is_own_agent_tool(&call.name, TOOL))
+}
+
 /// A call that changes files or delegates, cut to what says so. A window's
 /// calls past the wire budget keep that much too (`without_payload`).
 pub(super) fn outline_call(
@@ -165,6 +181,8 @@ pub(super) fn outline_call(
 ) -> Option<ToolCall> {
     let edits = !call.changes.is_empty()
         || matches!(call.canonical, ToolCanonical::Edit | ToolCanonical::Write);
+    let starts = starts_agent(call);
+    let delegates = delegates || starts;
     if !edits && !delegates {
         return None;
     }
@@ -172,11 +190,14 @@ pub(super) fn outline_call(
     // from, or the diff the agent printed.
     let from_payload = edits && call.changes.is_empty();
     let keep_input = from_payload || delegates;
-    let diff = call
+    let output = call
         .output
         .as_ref()
         .filter(|output| {
-            from_payload && status == ItemStatus::Completed && has_hunk_header_line(output)
+            starts
+                || from_payload
+                    && status == ItemStatus::Completed
+                    && has_hunk_header_line(output)
         })
         .cloned();
     Some(ToolCall {
@@ -190,7 +211,7 @@ pub(super) fn outline_call(
             .as_ref()
             .filter(|_| keep_input)
             .cloned(),
-        output: diff,
+        output,
         images: Vec::new(),
         exit_code: None,
         changes: call.changes.iter().map(outline_change).collect(),

@@ -17,7 +17,7 @@
 //! check, a delegated sub-session, a scheduled automation's run, a board
 //! task) pushes only what waits on the person.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,7 @@ use crate::acp::types::{AcpEvent, AskDelegate, ConnectionStatus, EventEnvelope, 
 use crate::db::entities::conversation;
 use crate::db::service::agent_instance_service;
 use crate::db::service::conversation_stop_service::{self, StopState};
+use crate::db::service::pending_question_service::is_kept;
 use crate::models::agent::AgentType;
 
 /// One push per subscription, kind and conversation in this window.
@@ -397,6 +398,9 @@ struct Connection {
 #[derive(Debug, Default)]
 pub(super) struct Tracker {
     connections: HashMap<String, Connection>,
+    /// The kept questions (`pending_question_service`) told of that nobody has
+    /// settled: one outlives its connection, and is asked again on the next.
+    asked: HashSet<String>,
 }
 
 impl Tracker {
@@ -420,8 +424,25 @@ impl Tracker {
         }
         let kind = {
             let connection = self.connections.entry(id.to_string()).or_default();
-            event_kind(connection, &envelope.payload)?
+            event_kind(connection, &envelope.payload)
         };
+        match &envelope.payload {
+            AcpEvent::QuestionResolved { question_id, .. } => {
+                self.asked.remove(question_id);
+            }
+            AcpEvent::QuestionRequest { question_id, .. }
+                if kind.is_some()
+                    && is_kept(question_id)
+                    && !self.asked.insert(question_id.clone()) =>
+            {
+                return None;
+            }
+            AcpEvent::AskForwarded { request_id, .. } if is_kept(request_id) => {
+                self.asked.insert(request_id.clone());
+            }
+            _ => {}
+        }
+        let kind = kind?;
         Some(Trigger {
             connection_id: id.to_string(),
             kind,
@@ -779,6 +800,30 @@ mod tests {
                 Some(PushKind::PermissionRequest),
             ]
         );
+    }
+
+    /// It is asked again on each connection its conversation is opened on, and
+    /// told once until it is settled; also when the assistant handed it back.
+    #[test]
+    fn a_kept_question_is_told_once() {
+        let asks = |id: &str| {
+            let mut asks = question(false);
+            asks["question_id"] = json!(id);
+            asks
+        };
+        let mut tracker = Tracker::default();
+        let forwarded = json!({"type": "ask_forwarded", "request_id": "cq-2", "kind": "question"});
+        let told = kinds(
+            &mut tracker,
+            vec![asks("cq-1"), asks("cq-1"), forwarded, asks("cq-2")],
+        );
+        let question = Some(PushKind::QuestionRequest);
+        assert_eq!(told, vec![question, None, question, None]);
+        kinds(
+            &mut tracker,
+            vec![json!({"type": "question_resolved", "question_id": "cq-1"})],
+        );
+        assert!(tracker.asked.contains("cq-2") && tracker.asked.len() == 1);
     }
 
     #[test]

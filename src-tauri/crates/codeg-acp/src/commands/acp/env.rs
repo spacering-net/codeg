@@ -510,13 +510,12 @@ pub(super) async fn apply_claude_model_picker_env(
 /// process see". Three call sites depend on it:
 ///
 ///   1. `acp_connect` — the user-initiated session entry point.
-///   2. `ConnectionManagerSpawner::spawn` — used by the delegation broker
-///      to spawn subagents. Before this helper existed, delegation passed
-///      `BTreeMap::new()`, silently bypassing settings/credentials and
-///      letting disabled agents still be invoked through delegation.
+///   2. `acp::collab::live` — opens the agents other agents start. An empty
+///      env there would bypass settings and credentials, and let a disabled
+///      agent be started all the same.
 ///   3. `probe_agent_options` — the live settings-page probe. Must match
-///      delegation's env exactly so what the user sees in the panel is
-///      what `delegate_to_agent` will actually receive.
+///      the second exactly so what the user sees in the panel is
+///      what `start_agent` will actually receive.
 ///
 /// Diverging any of these from the others reintroduces the
 /// "[UI shows options] != [delegation gets options]" inconsistency that

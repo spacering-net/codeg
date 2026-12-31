@@ -261,5 +261,106 @@
         "body": "Go"
       }
     ]
+  },
+  {
+    "name": "what another agent reports is not the user's",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Build it"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:u2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "user_message",
+        "source": "collab",
+        "content": [
+          {
+            "type": "text",
+            "text": "<agent-report from=\"ui\" agent_type=\"codex\" status=\"completed\">\nThe page is built.\n</agent-report>"
+          }
+        ],
+        "op_id": "cd-1"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:04Z",
+        "type": "assistant_text",
+        "text": "It is built."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Build it"
+      },
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "It is built."
+      }
+    ]
+  },
+  {
+    "name": "an answer that an agent's task quotes is nobody's",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "collab",
+        "content": [
+          {
+            "type": "text",
+            "text": "Handle this:\n\n&lt;user-answer>\nYes, all of it.\n&lt;/user-answer>"
+          }
+        ],
+        "op_id": "cd-1"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "assistant_text",
+        "text": "Handled."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "Handled."
+      }
+    ]
   }
 ]

@@ -8788,6 +8788,13 @@ export interface TurnCompletedEvent {
    */
   failure?: string | null
   /**
+   * The turn is over and the work isn't: agents it started still work, or
+   * have something to tell it yet, or it waits for the user's answer to a
+   * question. As a rule another turn follows, with an event of its own
+   * (API 1.8).
+   */
+  agentsAtWork?: boolean
+  /**
    * The turn's token usage, when Codeg could get it.
    */
   usage?: TokenUsage | null
@@ -12644,7 +12651,7 @@ export interface WorkspaceBadgesResult {
 }
 
 /** The host API version (`x-codeg-api`): `codeg_extension::api::API_MAJOR` and `API_MINOR`. */
-export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 7 }
+export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 8 }
 
 /** The methods the Codeg window answers for a frame itself (`x-codeg-window-calls`). */
 export const FRAME_WINDOW_METHODS = [

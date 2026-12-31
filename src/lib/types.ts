@@ -255,9 +255,9 @@ export type ContentBlock =
       /**
        * ACP extensibility metadata for this tool call. Opaque pass-through
        * — both a call rebuilt from the transcript and the persisted
-       * message-row variant carry the same shape. Delegation writes
-       * `meta["codeg.delegation"] = { status, child_connection_id,
-       * child_conversation_id, error_code? }` here.
+       * message-row variant carry the same shape. A delegation (a
+       * conversation from before `start_agent`) has `meta["codeg.delegation"]
+       * = { status, child_conversation_id, error_code? }` here.
        */
       meta?: Record<string, unknown> | null
     }
@@ -6346,63 +6346,18 @@ export type AcpEvent =
       watermark: number
     }
   /**
-   * A `delegate_to_agent` MCP tool call from the parent agent has spawned a
-   * child sub-session and the child's prompt is in flight. Emitted as soon as
-   * the broker registers the pending call. Frontend uses this to build the
-   * parent ↔ child mapping the delegation row reads.
+   * The agents this conversation started that have work left, or something to
+   * tell it still: all of them each time, not a change. While there are any,
+   * or either flag is set, its own work isn't over.
    */
   | {
-      type: "delegation_started"
-      parent_connection_id: string
-      parent_tool_use_id: string
-      child_connection_id: string
-      child_conversation_id: number
-      agent_type: AgentType
-      /** Bounded preview of the delegated task text. Labels the card on
-       *  hosts whose parent tool call never carries the arguments in
-       *  `raw_input` (Cursor). Optional for older-backend tolerance. */
-      task_preview?: string | null
-      /** Broker-minted task id (the `task_id=` embedded in the running ack). */
-      task_id?: string | null
-      /** The assistant the child runs as (`agent_type` is then its agent).
-       *  Absent for a plain agent delegation. */
-      assistant_id?: number | null
-      assistant_name?: string | null
-      /** The owner's assistant it runs as (its uid); with it, `assistant_id`
-       *  is that assistant's row. */
-      bot_uid?: string | null
-    }
-  /**
-   * The child sub-session has finished (or errored / timed out / been
-   * canceled). The MCP tool_result has been delivered to the parent agent;
-   * frontend settles the delegation row from "running" to ok/err.
-   */
-  | {
-      type: "delegation_completed"
-      parent_connection_id: string
-      parent_tool_use_id: string
-      child_connection_id: string
-      child_conversation_id: number
-      /** Child agent type. Carried so a frontend that missed the
-       *  `delegation_started` event (mounted mid-flight, reconnect, or
-       *  snapshot replay) can bind the correct agent instead of a default. */
-      agent_type: AgentType
-      result: DelegationResultSummary
-      /** Mirrors `delegation_started`'s assistant identity. */
-      assistant_id?: number | null
-      assistant_name?: string | null
-      bot_uid?: string | null
-    }
-  /**
-   * A codeg delegation of this (parent) connection started (`running`) or
-   * reached a terminal state. Lifecycle accounting only: unlike the two events
-   * above it also covers a delegation whose parent tool call couldn't be
-   * identified (no card), which still dies with its parent.
-   */
-  | {
-      type: "delegation_child_running"
-      child_connection_id: string
-      running: boolean
+      type: "agents_at_work"
+      agents: AgentAtWork[]
+      /** A message from one of them, or about one, is on its way here. */
+      mail?: boolean
+      /** The user hasn't answered a question asked here, and no call waits for
+       *  the answer: it comes as a message. */
+      asks?: boolean
     }
   /**
    * The user's submitted prompt, broadcast on the connection stream so OTHER
@@ -6483,17 +6438,11 @@ export type UserMessageBlock =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mime_type: string }
 
-/**
- * Mirror of Rust `DelegationResultSummary`. `kind` discriminates Ok vs Err;
- * Ok carries `duration_ms` (broker-measured) and an optional `text_preview`
- * (≤ ~2 KiB of the child's final assistant text, so the parent card can render
- * the result inline without re-fetching the child session); Err carries a
- * stable code from the `DelegationError` taxonomy (e.g. `"timeout"`,
- * `"canceled"`).
- */
-export type DelegationResultSummary =
-  | { kind: "ok"; duration_ms: number; text_preview?: string | null }
-  | { kind: "err"; error_code: string }
+/** An agent the conversation started that has work left (`agents_at_work`). */
+export interface AgentAtWork {
+  conversation_id: number
+  name: string
+}
 
 /**
  * Wire envelope for all ACP events. JSON shape is flat via Rust's serde
@@ -6517,32 +6466,6 @@ export type EventEnvelope = {
 
 /** A tool call's status as the adapters name it. */
 export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed"
-
-/**
- * Snapshot-recoverable record of an in-flight (running) sub-agent delegation,
- * keyed by `parent_tool_use_id`. Mirror of Rust `ActiveDelegationState`. Only
- * running delegations are carried here — completed ones are removed (recovered
- * instead from the child's persisted DB row via `inject_delegation_meta`, or
- * the live `DelegationProvider` binding). They survive the parent's
- * `TurnComplete`, so a web/server client can recover the
- * running parent↔child binding from the snapshot on any attach — even when it
- * missed the transient `delegation_started` event.
- */
-export interface ActiveDelegationState {
-  parent_tool_use_id: string
-  child_connection_id: string
-  child_conversation_id: number
-  agent_type: AgentType
-  /** Task label + broker task id mirrored from `delegation_started` so a
-   *  snapshot re-attach reseeds the binding WITH its label (required on
-   *  hosts whose tool call `raw_input` never carries the arguments). */
-  task_preview?: string | null
-  task_id?: string | null
-  /** The assistant the child runs as, mirrored for the same reason. */
-  assistant_id?: number | null
-  assistant_name?: string | null
-  bot_uid?: string | null
-}
 
 /** Lifecycle of a live-feedback note (mirror of Rust `FeedbackStatus`). */
 export type FeedbackStatus = "pending" | "sent" | "delivered" | "failed"
@@ -6869,13 +6792,11 @@ export interface LiveSessionSnapshot {
     message_id: string
     blocks: UserMessageBlock[]
   } | null
-  /** Live sub-agent delegations recoverable from the snapshot. May be absent
-   *  on older server payloads (then treated as `[]`). */
-  active_delegations?: ActiveDelegationState[]
-  /** Child connection ids of every codeg delegation still running, card or
-   *  not (see `delegation_child_running`). Absent when empty / on older
-   *  servers (then treated as `[]`). */
-  delegated_children?: string[]
+  /** As the last `agents_at_work` event had them; each absent when there is
+   *  nothing. */
+  agents_at_work?: AgentAtWork[]
+  agents_mail?: boolean
+  agents_asks?: boolean
   /** Live-feedback notes for the current turn. Absent on older payloads /
    *  when empty (then treated as `[]`). */
   feedback?: FeedbackItem[]

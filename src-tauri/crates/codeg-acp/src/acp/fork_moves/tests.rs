@@ -411,7 +411,7 @@ async fn the_session_of_a_fork_that_may_be_given_up_is_the_forks_to_write() {
     let state = manager.get_state("c").await.expect("connected");
     for (forks, session) in [(true, "x"), (false, "x2")] {
         state.write().await.fork_writes_session = forks;
-        handle_event(&rig.db.conn, &manager, &started, None, None)
+        handle_event(&rig.db.conn, &manager, &started, None)
             .await
             .expect("handled");
         assert_eq!(rig.row(rig.id).await.external_id.as_deref(), Some(session));

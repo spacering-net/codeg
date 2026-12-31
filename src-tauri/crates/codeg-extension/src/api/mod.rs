@@ -92,8 +92,9 @@ pub const API_MAJOR: u32 = 1;
 /// `ui/statusBar`'s `compactText`. 6: the manifest's `keepPagesAlive`. 7: a
 /// theme's `decor` (`contributes.themes[].decor`), and its looks for
 /// components in what an iframe panel is told of the theme
-/// ([`crate::frame::FrameTheme::decor`]); `turn.completed`'s `failure`.
-pub const API_MINOR: u32 = 7;
+/// ([`crate::frame::FrameTheme::decor`]); `turn.completed`'s `failure`. 8:
+/// `turn.completed`'s `agentsAtWork`.
+pub const API_MINOR: u32 = 8;
 
 /// Default page size of paged lists.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -1488,7 +1489,7 @@ mod tests {
 
     #[test]
     fn api_version_and_page_size() {
-        assert_eq!(ApiVersion::CURRENT.to_string(), "1.7");
+        assert_eq!(ApiVersion::CURRENT.to_string(), "1.8");
         assert_eq!(
             serde_json::to_value(ApiVersion::new(1, 2)).expect("serialize"),
             json!({ "major": 1, "minor": 2 })

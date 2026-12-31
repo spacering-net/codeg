@@ -248,18 +248,6 @@ pub async fn clear<C: ConnectionTrait>(
     Ok(gone.exec(conn).await?.rows_affected > 0)
 }
 
-/// At startup: whatever was being acted on when Codeg ended asks again, as it
-/// may have been sent or not.
-pub async fn ask_again<C: ConnectionTrait>(conn: &C) -> Result<u64, DbError> {
-    let done = Entity::update_many()
-        .col_expr(Column::State, Expr::value(StopState::Asking))
-        .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(Column::State.eq(StopState::Taken))
-        .exec(conn)
-        .await?;
-    Ok(done.rows_affected)
-}
-
 #[cfg(test)]
 mod tests {
     use codeg_protocol::agent::FailureClass;
@@ -356,30 +344,5 @@ mod tests {
         assert_eq!(waits[0].until, until);
         assert!(clear(&db.conn, id, None).await.unwrap());
         assert_eq!(get(&db.conn, id).await.unwrap(), None);
-    }
-
-    #[tokio::test]
-    async fn one_taken_when_codeg_ended_asks_again() {
-        let db = fresh_in_memory_db().await;
-        let folder = seed_folder(&db, "/work/restart").await;
-        let taken = seed_conversation(&db, folder, AgentType::Codex).await;
-        let waits = seed_conversation(&db, folder, AgentType::Codex).await;
-        let row = put(&db.conn, stop(taken, "a/1")).await.unwrap();
-        take(&db.conn, &row).await.unwrap();
-        put(
-            &db.conn,
-            NewStop {
-                state: StopState::Waiting,
-                ..stop(waits, "b/1")
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(ask_again(&db.conn).await.unwrap(), 1);
-        let mut states = Vec::new();
-        for id in [taken, waits] {
-            states.push(get(&db.conn, id).await.unwrap().unwrap().state);
-        }
-        assert_eq!(states, [StopState::Asking, StopState::Waiting]);
     }
 }

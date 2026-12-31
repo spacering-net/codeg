@@ -7,10 +7,11 @@ import {
   subAgentCallsById,
   transcriptBackgroundTasks,
   withTranscriptCalls,
-  type LiveRunDelegationBinding,
   type LiveRunsInput,
 } from "@/lib/live-runs"
 import type { Item, ItemStatus } from "@/lib/agent-contract"
+import type { CollabAgentStatus } from "@/lib/collab"
+import { collabAgentFixture } from "@/lib/collab-test-fixtures"
 import type { AsyncTaskRecord, BackgroundOutstandingTask } from "@/lib/types"
 import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 
@@ -58,29 +59,13 @@ function background(
   }
 }
 
-function binding(
-  child: string,
-  status: LiveRunDelegationBinding["status"] = "running",
-  parentToolUseId = `call-${child}`
-): LiveRunDelegationBinding {
-  return {
-    parentToolUseId,
-    childConnectionId: child,
-    agentType: "codex",
-    status,
-  }
-}
-
-function input(
-  overrides: Partial<LiveRunsInput> = {}
-): LiveRunsInput<LiveRunDelegationBinding> {
+function input(overrides: Partial<LiveRunsInput> = {}): LiveRunsInput {
   return {
     asyncTasks: [],
     foregroundAgents: [],
     backgroundTasks: [],
     findLaunchCard: () => null,
-    delegatedChildren: [],
-    delegationBindings: [],
+    agents: [],
     ...overrides,
   }
 }
@@ -90,7 +75,7 @@ describe("collectLiveRuns", () => {
     expect(collectLiveRuns(input())).toEqual({
       tasks: [],
       subagents: [],
-      delegations: [],
+      agents: [],
       count: 0,
     })
   })
@@ -186,51 +171,27 @@ describe("collectLiveRuns", () => {
     expect(runs.subagents.map((s) => s.key)).toEqual(["call:toolu_1"])
   })
 
-  it("takes which delegations run from the parent's children, who they are from the bindings", () => {
+  it("lists the agents the conversation started while they have work left, whatever holds it up", () => {
+    const statuses: CollabAgentStatus[] = [
+      "running",
+      "waiting_for_user",
+      "waiting_for_limit",
+      "waiting_for_agents",
+      "completed",
+      "failed",
+      "stopped",
+    ]
     const runs = collectLiveRuns(
       input({
-        delegatedChildren: ["child-a", "child-b"],
-        delegationBindings: [binding("child-a")],
+        agents: statuses.map((status, index) =>
+          collabAgentFixture({ conversation_id: index + 1, status })
+        ),
       })
     )
-    expect(runs.delegations).toEqual([
-      { childConnectionId: "child-a", binding: binding("child-a") },
-      // Its call never got a card: listed bare rather than not at all.
-      { childConnectionId: "child-b", binding: null },
-    ])
-    expect(runs.count).toBe(2)
-  })
-
-  it("drops a binding still marked running once the parent no longer lists its child", () => {
-    // A missed completion event would otherwise keep it "running" forever.
-    const runs = collectLiveRuns(
-      input({ delegationBindings: [binding("child-a")] })
+    expect(runs.agents.map((agent) => agent.status)).toEqual(
+      statuses.slice(0, 4)
     )
-    expect(runs.delegations).toEqual([])
-  })
-
-  it("leaves out a child whose completion is already in", () => {
-    const runs = collectLiveRuns(
-      input({
-        delegatedChildren: ["child-a"],
-        delegationBindings: [binding("child-a", "ok")],
-      })
-    )
-    expect(runs.delegations).toEqual([])
-  })
-
-  it("speaks for a resumed child through its running binding", () => {
-    const finished = binding("child-a", "ok", "call-first")
-    const resumed = binding("child-a", "running", "call-again")
-    const runs = collectLiveRuns(
-      input({
-        delegatedChildren: ["child-a"],
-        delegationBindings: [resumed, finished],
-      })
-    )
-    expect(runs.delegations).toEqual([
-      { childConnectionId: "child-a", binding: resumed },
-    ])
+    expect(runs.count).toBe(4)
   })
 
   it("counts every row it lists", () => {
@@ -239,11 +200,11 @@ describe("collectLiveRuns", () => {
         asyncTasks: [task()],
         foregroundAgents: [agentCall("toolu_fg")],
         backgroundTasks: [background()],
-        delegatedChildren: ["child-a"],
+        agents: [collabAgentFixture()],
       })
     )
     expect(runs.count).toBe(
-      runs.tasks.length + runs.subagents.length + runs.delegations.length
+      runs.tasks.length + runs.subagents.length + runs.agents.length
     )
     expect(runs.count).toBe(4)
   })

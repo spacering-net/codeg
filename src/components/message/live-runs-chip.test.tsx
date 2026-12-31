@@ -5,21 +5,17 @@ import type { ReactElement } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
-  openRequests: new Map<number, unknown[]>(),
   openFilePreview: vi.fn(),
+  stopCollabAgent: vi.fn(async () => {}),
 }))
 
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceActions: () => ({ openFilePreview: mocks.openFilePreview }),
 }))
 
-// A delegation's open requests, by child conversation.
-vi.mock("@/stores/conversation-runtime/selectors", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/stores/conversation-runtime/selectors")
-  >()),
-  selectOpenRequests: (_state: unknown, conversationId: number) =>
-    mocks.openRequests.get(conversationId) ?? [],
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  stopCollabAgent: mocks.stopCollabAgent,
 }))
 
 import enMessages from "@/i18n/messages/en.json"
@@ -29,6 +25,8 @@ import {
   type ConnectionStoreApi,
 } from "@/contexts/acp-connections-context"
 import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
+import { collabAgentFixture } from "@/lib/collab-test-fixtures"
+import type { LiveRuns } from "@/lib/live-runs"
 import type { AsyncTaskRecord } from "@/lib/types"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
@@ -36,11 +34,7 @@ import { COLLAB_OP_KEY } from "@/lib/collab-tool"
 import type { AgentType } from "@/lib/types"
 import { SessionViewerHostContext } from "./session-viewer-host-context"
 import { TurnAgentProvider } from "./turn-agent-context"
-import {
-  LiveRunsChip,
-  LiveRunsGroups,
-  type LiveRunsList,
-} from "./live-runs-chip"
+import { LiveRunsChip, LiveRunsGroups } from "./live-runs-chip"
 
 const m = enMessages.Folder.chat
 
@@ -57,8 +51,8 @@ function task(overrides: Partial<AsyncTaskRecord> = {}): AsyncTaskRecord {
   }
 }
 
-function runs(overrides: Partial<LiveRunsList> = {}): LiveRunsList {
-  const base: Omit<LiveRunsList, "count"> = {
+function runs(overrides: Partial<LiveRuns> = {}): LiveRuns {
+  const base: Omit<LiveRuns, "count"> = {
     tasks: [task()],
     subagents: [
       {
@@ -69,12 +63,12 @@ function runs(overrides: Partial<LiveRunsList> = {}): LiveRunsList {
         startedAt: null,
       },
     ],
-    delegations: [{ childConnectionId: "child-1", binding: null }],
+    agents: [collabAgentFixture()],
     ...overrides,
   }
   return {
     ...base,
-    count: base.tasks.length + base.subagents.length + base.delegations.length,
+    count: base.tasks.length + base.subagents.length + base.agents.length,
   }
 }
 
@@ -105,7 +99,7 @@ function renderChip(ui: ReactElement, connectionStore = store()) {
 
 beforeEach(() => {
   mocks.openFilePreview.mockReset()
-  mocks.openRequests.clear()
+  mocks.stopCollabAgent.mockClear()
 })
 
 describe("LiveRunsChip", () => {
@@ -131,14 +125,16 @@ describe("LiveRunsChip", () => {
     expect(headings).toEqual([
       `${m.asyncTasks.title}1`,
       `${m.subAgentOverlay.title}1`,
-      `${m.liveRuns.groupDelegations}1`,
+      `${m.liveRuns.groupAgents}1`,
     ])
     expect(within(list).getByText("pnpm test")).toBeVisible()
     // A background sub-agent whose card isn't loaded: the producer's words.
     expect(within(list).getByText("Survey the runners")).toBeVisible()
     expect(within(list).getByText(m.liveRuns.background)).toBeVisible()
-    // A delegation with no card: listed bare, and never with a stop.
-    expect(within(list).getByText(m.liveRuns.delegatedFallback)).toBeVisible()
+    // An agent it started: by its name, with what it was asked.
+    expect(within(list).getByTestId("collab-agent-row")).toHaveTextContent(
+      "testsFix the failing tests"
+    )
     expect(
       within(list).getAllByRole("button", { name: m.asyncTasks.stop })
     ).toHaveLength(1)
@@ -146,10 +142,7 @@ describe("LiveRunsChip", () => {
 
   it("leaves out the groups with nothing in them", async () => {
     renderChip(
-      <LiveRunsChip
-        runs={runs({ subagents: [], delegations: [] })}
-        interactive
-      />
+      <LiveRunsChip runs={runs({ subagents: [], agents: [] })} interactive />
     )
     await userEvent.click(screen.getByRole("button", { name: "1 running" }))
     const list = await screen.findByRole("dialog")
@@ -215,7 +208,7 @@ describe("LiveRunsChip", () => {
             task({ task_id: "t3", name: "watch CI", can_stop: false }),
           ],
           subagents: [],
-          delegations: [],
+          agents: [],
         })}
         interactive
         onStopAsyncTask={onStop}
@@ -253,7 +246,7 @@ describe("LiveRunsChip", () => {
         runs={runs({
           tasks: [task(), task({ task_id: "t2", can_stop: false })],
           subagents: [],
-          delegations: [],
+          agents: [],
         })}
         interactive
         onStopAsyncTask={vi.fn()}
@@ -266,25 +259,11 @@ describe("LiveRunsChip", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("marks the chip while a delegated sub-agent waits on the user", () => {
-    mocks.openRequests.set(7, [
-      { request_id: "r1", response_route: "live", type: "unknown" },
-    ])
+  it("marks the chip while an agent it started waits on the user", () => {
     renderChip(
       <LiveRunsChip
         runs={runs({
-          delegations: [
-            {
-              childConnectionId: "child-1",
-              binding: {
-                parentToolUseId: "toolu_1",
-                childConnectionId: "child-1",
-                childConversationId: 7,
-                agentType: "claude_code",
-                status: "running",
-              } as never,
-            },
-          ],
+          agents: [collabAgentFixture({ status: "waiting_for_user" })],
         })}
         interactive
       />
@@ -294,6 +273,25 @@ describe("LiveRunsChip", () => {
         name: `3 running · ${m.liveRuns.awaiting}`,
       })
     ).toBeVisible()
+  })
+
+  it("opens an agent's conversation, and stops one without the list's connection", async () => {
+    const open = vi.fn()
+    renderChip(
+      <SessionViewerHostContext.Provider value={{ open }}>
+        <LiveRunsChip runs={runs({ tasks: [], subagents: [] })} interactive />
+      </SessionViewerHostContext.Provider>
+    )
+    const chip = screen.getByRole("button", { name: "1 running" })
+    await userEvent.click(chip)
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Stop tests" })
+    )
+    expect(mocks.stopCollabAgent).toHaveBeenCalledExactlyOnceWith(7)
+
+    await userEvent.click(screen.getByText("Fix the failing tests"))
+    expect(open).toHaveBeenCalledWith({ kind: "collab", conversationId: 7 })
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
   })
 
   it("closes the list and stops answering while the row slides away", async () => {
@@ -318,7 +316,7 @@ describe("LiveRunsChip", () => {
       const startedAt = Date.now() - 10_000
       const listRuns = runs({
         tasks: [],
-        delegations: [],
+        agents: [],
         subagents: [
           {
             key: "bg:a1",
@@ -336,6 +334,7 @@ describe("LiveRunsChip", () => {
               <LiveRunsGroups
                 runs={listRuns}
                 stopping={new Set()}
+                onStopAgent={vi.fn()}
                 onNavigate={vi.fn()}
               />
             </OverlayHostHiddenProvider>
@@ -386,7 +385,7 @@ describe("LiveRunsGroups: collab sub-agent ops", () => {
           <LiveRunsGroups
             runs={runs({
               tasks: [],
-              delegations: [],
+              agents: [],
               subagents: [
                 {
                   key: "fg:call-wait",
@@ -398,6 +397,7 @@ describe("LiveRunsGroups: collab sub-agent ops", () => {
               ],
             })}
             stopping={new Set()}
+            onStopAgent={vi.fn()}
             onNavigate={onNavigate}
           />
         </SessionViewerHostContext.Provider>

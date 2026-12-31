@@ -26,7 +26,7 @@ pub const PORTABLE_PREFERENCE_KEYS: &[&str] = &[
     "delegation.enabled",
     "delegation.depth_limit",
     "delegation.agent_defaults",
-    "delegation.completed_cache_max_mb",
+    "delegation.parallel_limit",
     // Agent-facing tool toggles.
     "feedback.enabled",
     "question.enabled",

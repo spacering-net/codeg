@@ -19,7 +19,7 @@
 //!     tested with an in-memory stub, mirroring `ParentSessionLookup`).
 //!   * [`FeedbackRuntimeConfig`] — the hot-swappable "is the feature on?" flag,
 //!     populated at startup and re-applied on settings save, read at MCP
-//!     injection time (mirrors the delegation broker's config snapshot).
+//!     injection time (as `acp::collab` keeps its own).
 
 use std::sync::Arc;
 
@@ -333,28 +333,10 @@ pub trait SessionFeedbackAccess: Send + Sync {
     /// the listener ONLY after the tool response was written to the companion.
     /// Idempotent: ids already delivered (or gone) are skipped.
     async fn commit_feedback_delivered(&self, parent_connection_id: &str, ids: Vec<String>);
-
-    /// Hand a delegated child's running session a message from the agent that
-    /// delegated it (`steer_delegation`). Goes the way a person's live
-    /// feedback to that session would: pushed into the running turn where the
-    /// child's agent takes that, otherwise left `Pending` for its next
-    /// `check_user_feedback`. The returned note's status says which. Errors
-    /// are `submit_feedback`'s: `NoActiveTurn` with no turn to take it,
-    /// `FeedbackDisabled` with neither channel, `InvalidFeedback` for an empty
-    /// or oversized text, `ConnectionNotFound` once the child is gone.
-    ///
-    /// The default has no channel to any child (`FeedbackDisabled`), for stubs.
-    async fn steer_delegated_child(
-        &self,
-        _child_connection_id: &str,
-        _text: String,
-    ) -> Result<FeedbackItem, crate::acp::error::AcpError> {
-        Err(crate::acp::error::AcpError::FeedbackDisabled)
-    }
 }
 
 /// The hot-swappable feature config read at MCP injection time. Kept tiny and
-/// separate from `DelegationConfig` so the two features toggle independently —
+/// separate from `CollabConfig` so the two features toggle independently —
 /// `codeg-mcp` is injected when EITHER is enabled, and each tool is listed only
 /// when its own feature is on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -365,7 +347,7 @@ pub struct FeedbackConfig {
 /// Shared, hot-swappable handle to [`FeedbackConfig`]. Cloned into
 /// `DelegationInjection` (read at injection) and `AppState` (updated on save).
 /// Populated at startup by `apply_persisted_feedback_config` and re-applied by
-/// `set_feedback_settings_core`, exactly like the delegation broker's config.
+/// `set_feedback_settings_core`, exactly like the config of `acp::collab`.
 #[derive(Clone, Default)]
 pub struct FeedbackRuntimeConfig {
     inner: Arc<RwLock<FeedbackConfig>>,

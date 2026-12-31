@@ -17,10 +17,6 @@ import {
 } from "@/contexts/acp-connections-context"
 import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
 import {
-  StaticDelegationProvider,
-  type DelegationContextValue,
-} from "@/contexts/delegation-context"
-import {
   StaticWorkspaceActionsProvider,
   type WorkspaceActionsValue,
 } from "@/contexts/workspace-context"
@@ -52,12 +48,6 @@ const STORE: ConnectionStoreApi = {
   subscribeActiveKey: () => () => {},
   getAttention: () => EMPTY_ATTENTION_INDEX,
   subscribeAttention: () => () => {},
-}
-const DELEGATION: DelegationContextValue = {
-  findByParentToolUseId: () => undefined,
-  findByChildConversationId: () => undefined,
-  findByTaskId: () => undefined,
-  bindingsForParent: () => [],
 }
 const WORKSPACE = new Proxy(
   {},
@@ -92,19 +82,17 @@ function withProviders(
   return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <StaticConnectionStoreProvider store={STORE}>
-        <StaticDelegationProvider value={DELEGATION}>
-          <StaticWorkspaceActionsProvider value={WORKSPACE}>
-            <ActivityLiveProvider
-              value={{
-                awaitingToolCallId,
-                awaitingUser: awaitingToolCallId !== null,
-                approvals,
-              }}
-            >
-              {ui}
-            </ActivityLiveProvider>
-          </StaticWorkspaceActionsProvider>
-        </StaticDelegationProvider>
+        <StaticWorkspaceActionsProvider value={WORKSPACE}>
+          <ActivityLiveProvider
+            value={{
+              awaitingToolCallId,
+              awaitingUser: awaitingToolCallId !== null,
+              approvals,
+            }}
+          >
+            {ui}
+          </ActivityLiveProvider>
+        </StaticWorkspaceActionsProvider>
       </StaticConnectionStoreProvider>
     </NextIntlClientProvider>
   )
@@ -577,6 +565,33 @@ describe("approval chips", () => {
     const row = rowOf("rm -rf build")
     expect(row.getAttribute("data-status")).toBe("rejected")
     expect(within(row).getAllByText("declined")).toHaveLength(1)
+  })
+
+  it("says that nobody was there to answer, whatever became of the call", () => {
+    const REFUSED = turn([
+      toolUse("c1", "Bash", { command: "rm -rf build" }),
+      toolResult("c1", "Error: tool call was not run", true),
+    ])
+    renderUi(<Round parts={parts(REFUSED)} />, null, {
+      c1: { ...record("c1", "reject_once"), origin: "unattended" },
+    })
+    const row = within(rowOf("rm -rf build"))
+    const chip = row.getByText("no one answered, declined")
+    expect(chip.getAttribute("title")).toContain("after 10 minutes")
+  })
+
+  it("says that a call was approved as its parent's would be", () => {
+    const ALLOWED = turn([
+      toolUse("c1", "Bash", { command: "pnpm build" }),
+      toolResult("c1", "built"),
+    ])
+    renderUi(<Round parts={parts(ALLOWED)} />, null, {
+      c1: { ...record("c1", "allow_once"), origin: "parent" },
+    })
+    const chip = within(rowOf("pnpm build")).getByText("approved once")
+    expect(chip.getAttribute("title")).toContain(
+      "as in the session that started it"
+    )
   })
 
   it("marks an approved call inside an opened group", () => {

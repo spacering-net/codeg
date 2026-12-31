@@ -48,15 +48,19 @@ use super::{DISPATCH_OWNER_LABEL, OWNER_LABEL};
 use crate::acp::connection::is_setter_failure;
 use crate::acp::delegation::types::AgentDelegationDefaults;
 use crate::acp::error::AcpError;
+use crate::acp::kept_questions::settled_as;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::reply_turn::{ReplySnapshot, ReplyStep};
 use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope, PromptInputBlock};
+use crate::db::entities::collab_message::{Channel, MessageState};
 use crate::db::entities::personal_agent::{self as agent_entity, BotKind};
 use crate::db::entities::personal_agent_batch::{BatchKind, BatchStatus, BatchTrigger};
 use crate::db::entities::personal_agent_item::ItemStatus;
 use crate::db::entities::personal_agent_segment::{self as segment_entity, SegmentReason};
 use crate::db::entities::personal_agent_timeline::{OwnerStatus, TimelineKind};
+use crate::db::service::collab_service;
+use crate::db::service::pending_question_service::{self as kept, QuestionState};
 use crate::db::service::personal_agent_matter_service as matter_svc;
 use crate::db::service::personal_agent_message_service as msvc;
 use crate::db::service::personal_agent_service as svc;
@@ -609,10 +613,6 @@ pub(super) struct EngineState {
     /// Ledger operations running in this process: a follow-up being sent,
     /// until the executor confirms it or its round ends (`ledger`).
     pub(super) live_ops: HashSet<String>,
-    /// The input the brain named for its pending question (`for` on
-    /// `ask_user_question`), by connection: one ask at a time per
-    /// connection, so the next ask replaces it.
-    pub(super) ask_for: HashMap<String, Option<String>>,
     /// A check's whole last message, by its dispatch, from the end of its
     /// turn until its verdict is read (7.5): the excerpt a dispatch keeps is
     /// cut from the front, and the verdict comes last.
@@ -1113,6 +1113,7 @@ impl PersonalAgentEngine {
                     }
                     self.reconcile_dispatches().await;
                     self.ask_tick().await;
+                    self.look_at_kept_questions().await;
                     self.spawn_watch_tick();
                     // The plans (7.6): what a hook missed, and a failure
                     // left waiting on a turn that never came.
@@ -1230,15 +1231,6 @@ impl PersonalAgentEngine {
             return cached;
         }
         self.agent_row().await.map(|r| r.id).unwrap_or(0)
-    }
-
-    /// The input the brain names for the question it is about to ask.
-    pub(super) async fn note_ask_for(&self, conn_id: &str, for_input: Option<String>) {
-        self.state
-            .lock()
-            .await
-            .ask_for
-            .insert(conn_id.to_string(), for_input);
     }
 
     /// The owner's latest message the turn in flight carries: where a
@@ -1743,8 +1735,7 @@ impl PersonalAgentEngine {
                 question_id,
                 questions,
             } => {
-                self.record_question_request(&env.connection_id, question_id, questions)
-                    .await;
+                self.record_question_request(question_id, questions).await;
             }
             AcpEvent::QuestionResolved {
                 question_id,
@@ -1752,6 +1743,7 @@ impl PersonalAgentEngine {
             } => {
                 self.settle_question_row(question_id, Settled::of(resolution.as_ref()))
                     .await;
+                self.look_at_kept_questions().await;
             }
             AcpEvent::PlanApprovalRequest {
                 approval_id,
@@ -1998,7 +1990,6 @@ impl PersonalAgentEngine {
 
     async fn record_question_request(
         &self,
-        conn_id: &str,
         question_id: &str,
         questions: &[crate::acp::question::QuestionSpec],
     ) {
@@ -2021,8 +2012,13 @@ impl PersonalAgentEngine {
             "questions": questions,
         }));
         self.place_in_turn(&mut row).await;
-        // The input the brain said it asks for, when it said (4.11).
-        let named = self.state.lock().await.ask_for.remove(conn_id).flatten();
+        // The input the brain said it asks for, when it said (`for` on
+        // `ask_user_question`, 4.11): kept with the question.
+        let asked = match kept::is_kept(question_id) {
+            true => kept::get(&self.db.conn, question_id).await.ok().flatten(),
+            false => None,
+        };
+        let named = asked.and_then(|asked| asked.for_input);
         if let Some(row) = self.push_row(row).await {
             let attributed = self.request_input(named.as_deref()).await;
             self.mirror_request(&row, attributed).await;
@@ -2059,6 +2055,10 @@ impl PersonalAgentEngine {
             .unwrap_or_default();
         let mut settled = Vec::new();
         for r in rows {
+            // A kept question doesn't go with its connection.
+            if r.ref_id.as_deref().is_some_and(kept::is_kept) {
+                continue;
+            }
             if !matches!(
                 svc::settle_row_if(&self.db.conn, r.id, "pending", "withdrawn", None).await,
                 Ok(true)
@@ -2073,6 +2073,75 @@ impl PersonalAgentEngine {
         if !settled.is_empty() {
             self.emit_rows(settled);
             self.emit(PersonalAgentChange::Status);
+        }
+        self.look_at_kept_questions().await;
+    }
+
+    /// The assistant's own kept questions (`pending_question_service`): one that
+    /// was settled reads so, wherever that was, and an answer that came after
+    /// the call that asked was gone reaches the assistant with its next
+    /// delivery. Its session is written to by nobody else (`acp::collab`).
+    pub(super) async fn look_at_kept_questions(&self) {
+        let (conn, bot) = (&self.db.conn, self.bot().await);
+        let rows = svc::pending_own_prompt_rows(conn, bot, None).await;
+        for row in rows.unwrap_or_default() {
+            let Some(id) = row.ref_id.filter(|id| kept::is_kept(id)) else {
+                continue;
+            };
+            let Ok(Some(question)) = kept::get(conn, &id).await else {
+                continue;
+            };
+            if !QuestionState::OPEN.contains(&question.state) {
+                let how = Settled::of(Some(&settled_as(&question)));
+                self.settle_question_row(&id, how).await;
+            }
+        }
+
+        let mut waiting = collab_service::with_mail(conn).await.unwrap_or_default();
+        waiting.retain(|mail| mail.state == MessageState::Pending && mail.question_id.is_some());
+        if waiting.is_empty() {
+            return;
+        }
+        // Of any session it had: a question outlives the one it was asked in.
+        let segments = svc::list_segments(conn, bot).await.unwrap_or_default();
+        let own: HashSet<i32> = segments.iter().filter_map(|s| s.conversation_id).collect();
+        for answer in waiting {
+            let conversation = answer.to_id;
+            let Some(question) = answer.question_id.as_deref().filter(|_| own.contains(&conversation))
+            else {
+                continue;
+            };
+            // Queued first: its key makes it once, however often it gets here.
+            let queued = svc::insert_event(
+                conn,
+                bot,
+                "owner_answer",
+                &format!("owner_answer:{question}"),
+                None,
+                answer.body.clone(),
+                Some(serde_json::json!({ "question_id": question })),
+                true,
+            )
+            .await;
+            if let Err(e) = queued {
+                tracing::warn!(target: "codeg_lib::personal_agent::engine",
+                    "[personal_agent] the owner's answer was not queued: {e}");
+                continue;
+            }
+            self.nudge();
+            let taken = async {
+                let epoch = collab_service::stop_epoch(conn, conversation).await?;
+                let message = std::slice::from_ref(&answer);
+                let claimed = collab_service::claim(conn, message, Channel::Turn, epoch).await?;
+                if let Some(claimed) = claimed {
+                    collab_service::confirm(conn, &claimed.delivery_id).await?;
+                }
+                Ok::<_, crate::db::error::DbError>(())
+            };
+            if let Err(e) = taken.await {
+                tracing::warn!(target: "codeg_lib::personal_agent::engine",
+                    "[personal_agent] the owner's answer was not taken off its queue: {e}");
+            }
         }
     }
 
@@ -2126,6 +2195,20 @@ impl PersonalAgentEngine {
         // Asked by another assistant, shown here too: answered there.
         if let Some(source) = self.mirror_source(TimelineKind::Question, question_id).await {
             return Box::pin(source.answer_question(question_id, answer)).await;
+        }
+        // One that is kept takes no session.
+        if kept::is_kept(question_id) {
+            let origin = crate::acp::types::AnswerOrigin::User;
+            let outcome = self
+                .manager
+                .answer_kept(question_id, &answer, origin)
+                .await
+                .map_err(|e| e.to_string())?;
+            self.settle_question_row(question_id, Settled::by(&outcome)).await;
+            // With nobody waiting for it, the answer goes with the next
+            // delivery.
+            self.look_at_kept_questions().await;
+            return Ok(outcome);
         }
         let conn_id = self.require_connection().await?;
         // The manager records it redacted: a secret goes to the agent, not
@@ -3104,7 +3187,8 @@ impl PersonalAgentEngine {
             None => None,
         };
         if let Some(c) = conn {
-            let _ = self.manager.disconnect(&c).await;
+            // Not its work's end: what it still asks the owner stays.
+            let _ = self.manager.let_go(&c).await;
         }
         self.withdraw_dead_requests(Some(seg.id)).await;
         let usage_json = usage.map(|u| serde_json::json!({ "used": u.used, "size": u.size }).to_string());
@@ -3652,7 +3736,6 @@ impl PersonalAgentEngine {
                 }],
                 Some(session.folder_id),
                 session.segment.conversation_id,
-                None,
                 None,
                 crate::acp::prompt_admission::PromptSource::assistant(),
             )
@@ -5888,11 +5971,16 @@ impl PersonalAgentEngine {
             })
     }
 
-    /// The question the agent on `conn_id` is asking the owner now.
+    /// The question the agent on `conn_id` waits for the owner's answer to.
+    /// Not one that is only kept: the turn goes on without it.
     async fn question_up(&self, conn_id: &str) -> Option<String> {
         let state = self.manager.get_state(conn_id).await?;
-        let s = state.read().await;
-        s.pending_question.as_ref().map(|q| q.question_id.clone())
+        let up = state.read().await.pending_question.as_ref()?.question_id.clone();
+        if !kept::is_kept(&up) {
+            return Some(up);
+        }
+        let asked = kept::get(&self.db.conn, &up).await.ok()??;
+        (asked.state == QuestionState::Attached).then_some(up)
     }
 
     /// Whether the agent on `conn_id` is asking the owner something other than
@@ -5986,10 +6074,11 @@ impl PersonalAgentEngine {
             let s = state.read().await;
             s.turn_in_flight
                 && s.pending_permission.is_none()
-                && s.pending_question.is_none()
                 && s.pending_plan_approval.is_none()
         };
-        free && !waits_at_limit(&into.conn_id) && !self.new_session_asked(into.segment_id).await
+        free && self.question_up(&into.conn_id).await.is_none()
+            && !waits_at_limit(&into.conn_id)
+            && !self.new_session_asked(into.segment_id).await
     }
 
     /// A turn whose agent gives no receipt can stay open for hours, for its
@@ -6162,7 +6251,8 @@ impl PersonalAgentEngine {
     /// Hand `row` to the turn in flight `into`, folded in as steered input —
     /// and, when the turn is parked on the brain's own question, that
     /// question skipped: the turn reads nothing else until it is
-    /// settled, so the message would otherwise wait on it for ever. Folded
+    /// settled, so the message would otherwise wait on it for ever. One that
+    /// is kept stays, and only its call returns. Folded
     /// in first, so the agent reads the message with the skip; not taken,
     /// it goes next, after the turn the skip lets end.
     async fn hand_to_turn(
@@ -6175,7 +6265,9 @@ impl PersonalAgentEngine {
         // The question up when the message came: a later one is not skipped.
         let pending = self.question_up(conn_id).await;
         let folded = self.fold_into_turn(row, blocks, into).await;
-        if let Some(question_id) = pending {
+        if pending.as_deref().is_some_and(kept::is_kept) {
+            self.manager.let_calls_go(conn_id).await;
+        } else if let Some(question_id) = pending {
             let outcome = self
                 .manager
                 .answer_question_from(
@@ -6281,6 +6373,34 @@ impl PersonalAgentEngine {
         Err(AcpError::Protocol(why))
     }
 
+    /// The owner stops what the assistant is at: what it still asks them is
+    /// closed, whether its session is open or not. Before its turn is
+    /// cancelled, so that nothing it asks meanwhile stays.
+    pub(super) async fn owner_stops(&self) {
+        let Some(collab) = self.manager.collab() else {
+            return;
+        };
+        // What they answered before goes with the next delivery all the same.
+        self.look_at_kept_questions().await;
+        let (conn, bot) = (&self.db.conn, self.bot().await);
+        let own = svc::open_segment(conn, bot).await.ok().flatten();
+        let mut stopped: HashSet<i32> = own.and_then(|s| s.conversation_id).into_iter().collect();
+        // An earlier session's questions are the assistant's as well.
+        let asks = svc::pending_own_prompt_rows(conn, bot, None).await;
+        for id in asks.unwrap_or_default().into_iter().filter_map(|row| row.ref_id) {
+            if !kept::is_kept(&id) {
+                continue;
+            }
+            if let Ok(Some(question)) = kept::get(conn, &id).await {
+                stopped.insert(question.conversation_id);
+            }
+        }
+        for conversation in stopped {
+            collab.user_stops(conversation).await;
+        }
+        self.look_at_kept_questions().await;
+    }
+
     /// Stop the turn in flight, delivery or compaction.
     pub async fn cancel_turn(&self) -> Result<(), String> {
         let conn = self.state.lock().await.turn.as_ref().map(|t| t.conn_id.clone());
@@ -6293,7 +6413,7 @@ impl PersonalAgentEngine {
             .map_err(|e| e.to_string())
     }
 
-    /// [`Self::cancel_turn`], only while the turn in flight is batch
+    /// [`Self::cancel_turn`] by the owner, only while the turn in flight is batch
     /// `batch`'s — looked at and cancelled with the delivery lock held, so
     /// no other turn begins between the two (the cancel only asks; it does
     /// not wait for the turn's end, which takes that lock). `Ok(false)`:
@@ -6310,12 +6430,14 @@ impl PersonalAgentEngine {
                 .filter(|t| t.batch_id == batch)
                 .map(|t| t.conn_id.clone());
             match conn {
-                Some(conn) => self
-                    .manager
-                    .cancel(&self.db.conn, &conn)
-                    .await
-                    .map(|_| true)
-                    .map_err(|e| e.to_string()),
+                Some(conn) => {
+                    self.owner_stops().await;
+                    self.manager
+                        .cancel(&self.db.conn, &conn)
+                        .await
+                        .map(|_| true)
+                        .map_err(|e| e.to_string())
+                }
                 None => Ok(false),
             }
         };

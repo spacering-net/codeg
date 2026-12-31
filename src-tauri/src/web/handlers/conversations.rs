@@ -495,15 +495,15 @@ pub struct DeleteConversationParams {
 pub async fn delete_conversation(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<DeleteConversationParams>,
-) -> Result<Json<()>, AppCommandError> {
-    conv_commands::delete_conversation_with_cleanup_core(
+) -> Result<Json<Option<String>>, AppCommandError> {
+    let kept = conv_commands::delete_conversation_with_cleanup_core(
         &state.emitter,
         &state.db.conn,
         &state.connection_manager,
         params.conversation_id,
     )
     .await?;
-    Ok(Json(()))
+    Ok(Json(kept))
 }
 
 #[derive(Deserialize)]

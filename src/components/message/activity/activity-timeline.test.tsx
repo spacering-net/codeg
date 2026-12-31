@@ -14,10 +14,6 @@ import {
 } from "@/contexts/acp-connections-context"
 import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
 import {
-  StaticDelegationProvider,
-  type DelegationContextValue,
-} from "@/contexts/delegation-context"
-import {
   StaticWorkspaceActionsProvider,
   type WorkspaceActionsValue,
 } from "@/contexts/workspace-context"
@@ -47,12 +43,6 @@ const STORE: ConnectionStoreApi = {
   getAttention: () => EMPTY_ATTENTION_INDEX,
   subscribeAttention: () => () => {},
 }
-const DELEGATION: DelegationContextValue = {
-  findByParentToolUseId: () => undefined,
-  findByChildConversationId: () => undefined,
-  findByTaskId: () => undefined,
-  bindingsForParent: () => [],
-}
 const WORKSPACE = new Proxy(
   {},
   { get: () => () => {} }
@@ -62,11 +52,9 @@ function renderTurn(ui: ReactElement, workspace = WORKSPACE) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <StaticConnectionStoreProvider store={STORE}>
-        <StaticDelegationProvider value={DELEGATION}>
-          <StaticWorkspaceActionsProvider value={workspace}>
-            {ui}
-          </StaticWorkspaceActionsProvider>
-        </StaticDelegationProvider>
+        <StaticWorkspaceActionsProvider value={workspace}>
+          {ui}
+        </StaticWorkspaceActionsProvider>
       </StaticConnectionStoreProvider>
     </NextIntlClientProvider>
   )
@@ -1245,11 +1233,9 @@ describe("activity timeline: where the rail ends", () => {
     const live = (parts: AdaptedContentPart[]) => (
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <StaticConnectionStoreProvider store={STORE}>
-          <StaticDelegationProvider value={DELEGATION}>
-            <StaticWorkspaceActionsProvider value={WORKSPACE}>
-              <CurrentRound parts={parts} completed={false} />
-            </StaticWorkspaceActionsProvider>
-          </StaticDelegationProvider>
+          <StaticWorkspaceActionsProvider value={WORKSPACE}>
+            <CurrentRound parts={parts} completed={false} />
+          </StaticWorkspaceActionsProvider>
         </StaticConnectionStoreProvider>
       </NextIntlClientProvider>
     )
@@ -1286,11 +1272,9 @@ describe("activity timeline: where the rail ends", () => {
     const live = (parts: AdaptedContentPart[]) => (
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <StaticConnectionStoreProvider store={STORE}>
-          <StaticDelegationProvider value={DELEGATION}>
-            <StaticWorkspaceActionsProvider value={WORKSPACE}>
-              <CurrentRound parts={parts} completed={false} />
-            </StaticWorkspaceActionsProvider>
-          </StaticDelegationProvider>
+          <StaticWorkspaceActionsProvider value={WORKSPACE}>
+            <CurrentRound parts={parts} completed={false} />
+          </StaticWorkspaceActionsProvider>
         </StaticConnectionStoreProvider>
       </NextIntlClientProvider>
     )
@@ -1379,11 +1363,9 @@ describe("activity timeline: where the rail ends", () => {
     view.rerender(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <StaticConnectionStoreProvider store={STORE}>
-          <StaticDelegationProvider value={DELEGATION}>
-            <StaticWorkspaceActionsProvider value={WORKSPACE}>
-              <CurrentRound parts={[goal(false)]} completed />
-            </StaticWorkspaceActionsProvider>
-          </StaticDelegationProvider>
+          <StaticWorkspaceActionsProvider value={WORKSPACE}>
+            <CurrentRound parts={[goal(false)]} completed />
+          </StaticWorkspaceActionsProvider>
         </StaticConnectionStoreProvider>
       </NextIntlClientProvider>
     )

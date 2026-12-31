@@ -4,43 +4,29 @@
 //!
 //! The companion speaks newline-delimited JSON-RPC 2.0 on stdio:
 //! one request → one response per line, with concurrent dispatch so
-//! `notifications/cancelled` can race an in-flight `tools/call`. It exposes up
-//! to six tools — `delegate_to_agent` (async; returns a `task_id` ack),
-//! `get_delegation_status` (poll/long-poll for the result), `cancel_delegation`,
-//! `steer_delegation` (a message into a running child — delegation and feedback
-//! groups both on), `check_user_feedback` (pull the user's mid-turn steering notes),
-//! `ask_user_question` (block on a multiple-choice card), and `get_session_info`
-//! (resolve a referenced session by id) — whose schemas are embedded at compile
-//! time from [`TOOL_SCHEMA_JSON`] and gated by the `--features` groups (delegation
-//! / feedback / ask / sessions). `submit_result` (the `result` group of a
-//! `codeg-cli --output-schema` run) is the one tool not embedded: its input
-//! schema is the run's own, asked of the parent. Only `delegate_to_agent`
-//! registers a broker-side cancel handle; canceling a status / cancel /
-//! feedback / session round-trip merely suppresses its response — and for
-//! `check_user_feedback` also skips the delivery commit, so a cancelled note
-//! stays pending.
+//! `notifications/cancelled` can race an in-flight `tools/call`. The tools'
+//! schemas are embedded at compile time from [`TOOL_SCHEMA_JSON`] and gated by
+//! the `--features` groups ([`CompanionFeatures`]). Two come from the parent
+//! instead: `submit_result`, whose input schema is the run's own, and the
+//! extension tools ([`crate::ext_tools`]).
 //!
 //! Notifications (id = None) produce no response, matching MCP's expectation
 //! that `notifications/initialized` etc. are fire-and-forget.
 //!
-//! Cancellation flow per the MCP 2024-11-05 / 2025-11-25 cancellation utility:
+//! Cancellation per the MCP 2024-11-05 / 2025-11-25 cancellation utility: a
+//! `tools/call` registers its JSON-RPC `id` in [`InflightCalls`], and
+//! `notifications/cancelled` for that id drops its round trip and suppresses
+//! its response. The parent sees the closed socket, and does with a call that
+//! waits what that means there. A late cancel finds nothing and is ignored.
 //!
-//! 1. Companion receives `tools/call` with JSON-RPC `id = X`, mints an opaque
-//!    `external_handle`, registers `X → (handle, cancel_tx)` in
-//!    [`InflightCalls`], and kicks off the broker round-trip.
-//! 2. If `notifications/cancelled` for `requestId = X` arrives, the
-//!    notification handler pops the entry, fires `cancel_tx`, and sends a
-//!    `BrokerMessage::Cancel { external_handle }` to the broker.
-//! 3. The `tools/call` task observes `cancel_tx`, abandons its UDS read,
-//!    and returns `None` — the binary suppresses the response per spec.
-//! 4. If the round-trip completes before the cancel arrives, the entry is
-//!    removed normally and the response goes out on stdout; a late cancel
-//!    notification finds nothing and is silently ignored.
+//! What only counts once the agent has it — notes, a message, an answer — is
+//! confirmed after the response is written ([`SpawnResult::after_relay`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
@@ -51,29 +37,27 @@ use codeg_protocol::acp::chat_authoring::{
 };
 use codeg_protocol::acp::delegation::assistants::{roster_for_schema, AssistantRosterEntry};
 use codeg_protocol::acp::delegation::transport::{
-    client_ask_round_trip, client_browser_act_round_trip, client_browser_capture_round_trip,
+    client_agent_tool_round_trip, client_ask_passed_on, client_ask_round_trip,
+    client_browser_act_round_trip, client_browser_capture_round_trip,
     client_browser_console_round_trip, client_browser_eval_round_trip,
     client_browser_snapshot_round_trip, client_browser_tab_op_round_trip,
-    client_browser_tabs_round_trip, client_cancel, client_cancel_task_round_trip,
-    client_commit_feedback, client_computer_act_round_trip, client_computer_apps_round_trip,
-    client_computer_capture_round_trip, client_computer_clipboard_round_trip,
-    client_computer_launch_round_trip, client_computer_snapshot_round_trip,
-    client_computer_verify_round_trip, client_computer_windows_round_trip,
-    client_create_automation_round_trip, client_create_work_task_round_trip,
-    client_feedback_round_trip, client_list_assistants_round_trip, client_ping,
-    client_result_schema_round_trip, client_resume_task_round_trip, client_round_trip,
-    client_session_round_trip, client_status_round_trip, client_steer_task_round_trip,
-    client_submit_result_round_trip,
-    client_task_complete_round_trip, client_task_progress_round_trip, BrokerAskRequest,
-    BrokerBrowserActRequest, BrokerBrowserCaptureRequest, BrokerBrowserConsoleRequest,
-    BrokerBrowserEvalRequest, BrokerBrowserSnapshotRequest, BrokerBrowserTabOpRequest,
-    BrokerBrowserTabsRequest, BrokerCancelRequest, BrokerCancelTaskRequest,
+    client_browser_tabs_round_trip, client_commit_feedback, client_computer_act_round_trip,
+    client_computer_apps_round_trip, client_computer_capture_round_trip,
+    client_computer_clipboard_round_trip, client_computer_launch_round_trip,
+    client_computer_snapshot_round_trip, client_computer_verify_round_trip,
+    client_computer_windows_round_trip, client_create_automation_round_trip,
+    client_create_work_task_round_trip, client_feedback_round_trip,
+    client_list_assistants_round_trip, client_result_schema_round_trip, client_session_round_trip,
+    client_submit_result_round_trip, client_task_complete_round_trip,
+    client_task_progress_round_trip, AgentToolAnswer, AskAnswer, BrokerAgentToolRequest,
+    BrokerAskPassedOnRequest, BrokerAskRequest, BrokerBrowserActRequest,
+    BrokerBrowserCaptureRequest, BrokerBrowserConsoleRequest, BrokerBrowserEvalRequest,
+    BrokerBrowserSnapshotRequest, BrokerBrowserTabOpRequest, BrokerBrowserTabsRequest,
     BrokerCommitFeedbackRequest, BrokerComputerActRequest, BrokerComputerAppsRequest,
     BrokerComputerCaptureRequest, BrokerComputerClipboardRequest, BrokerComputerLaunchRequest,
     BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest, BrokerComputerWindowsRequest,
     BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerFeedbackRequest,
-    BrokerListAssistantsRequest, BrokerRequest, BrokerResponse, BrokerResultSchemaRequest,
-    BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest, BrokerSteerTaskRequest,
+    BrokerListAssistantsRequest, BrokerResponse, BrokerResultSchemaRequest, BrokerSessionRequest,
     BrokerSubmitResultRequest, BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
 };
 use codeg_protocol::acp::delegation::types::METERED_TARGET;
@@ -82,29 +66,16 @@ use codeg_protocol::acp::session_info::MAX_SESSION_MESSAGES;
 use codeg_protocol::agent::AgentInstanceId;
 use codeg_protocol::models::automation::AutomationAction;
 
-/// Upper bound on one broker-side cancel round-trip. Bounds both
-/// `handle_cancel_notification` (so stdin dispatch can't stall behind a
-/// stuck UDS connect/read) and the shutdown-drain loop (so an
-/// unresponsive listener can't keep the EOF / watchdog path hung). 500 ms
-/// is generous for a same-host UDS exchange and short enough that a user
-/// won't notice the bound being hit. Misses are absorbed by the codeg
-/// main side's `cancel_by_parent` cascade when the parent ACP connection
-/// eventually ends.
-const BROKER_CANCEL_BUDGET: Duration = Duration::from_millis(500);
+/// Upper bound on telling the parent that the agent has what it was handed.
+/// Nobody waits for it; what isn't confirmed is handed over once more.
+const CONFIRM_BUDGET: Duration = Duration::from_secs(5);
 
-/// Wrap `client_cancel` in [`BROKER_CANCEL_BUDGET`] so callers can fire
-/// a synchronous cancel without worrying about a hung listener freezing
-/// them. Both success, transport error, and timeout collapse to `()` —
-/// callers couldn't usefully react anyway, and the broker has independent
-/// cancel backstops (parent / child disconnect cascades) if this one
-/// misses.
-async fn send_broker_cancel(socket_path: &str, req: &BrokerCancelRequest) {
-    let _ = tokio::time::timeout(BROKER_CANCEL_BUDGET, client_cancel(socket_path, req)).await;
-}
+/// How long after an answer was written a cancel of its call still counts: the
+/// two cross when the agent gives the call up as the user answers.
+const CROSSING_CANCEL: Duration = Duration::from_millis(500);
 
 /// Static MCP tool schema. Lives next to this module so codeg-mcp ships
-/// a single embedded copy — no runtime file IO, no version skew with the
-/// broker's [`codeg_protocol::acp::delegation::types::DelegationRequest`].
+/// a single embedded copy — no runtime file IO.
 pub const TOOL_SCHEMA_JSON: &str = include_str!("tool_schema.json");
 
 #[derive(Debug, Deserialize)]
@@ -158,14 +129,16 @@ pub fn err(id: Value, code: i64, message: impl Into<String>) -> JsonRpcResponse 
     }
 }
 
-/// Which tool groups this companion exposes. One `codeg-mcp` process can carry
-/// the delegation tools, the feedback tool, or both — gated independently so
-/// each feature can be toggled in settings without the other. Passed in via the
+/// Which tool groups this companion exposes, gated independently so each
+/// feature can be toggled in settings without the others. Passed in via the
 /// `--features` arg at launch; a tool whose group is off is hidden from
 /// `tools/list` and rejected on `tools/call`.
 #[derive(Debug, Clone, Copy)]
 pub struct CompanionFeatures {
+    /// `start_agent`, `tell_agent`, `list_agents` and `stop_agent`.
     pub delegation: bool,
+    /// `tell_agent` and `list_agents` alone: an agent that may start none.
+    pub agents: bool,
     pub feedback: bool,
     pub ask: bool,
     pub sessions: bool,
@@ -240,6 +213,7 @@ impl CompanionFeatures {
         let Some(s) = raw else {
             return Self {
                 delegation: true,
+                agents: false,
                 feedback: false,
                 ask: false,
                 sessions: false,
@@ -258,6 +232,7 @@ impl CompanionFeatures {
         };
         let mut f = Self {
             delegation: false,
+            agents: false,
             feedback: false,
             ask: false,
             sessions: false,
@@ -276,6 +251,7 @@ impl CompanionFeatures {
         for tok in s.split(',').map(str::trim).filter(|t| !t.is_empty()) {
             match tok {
                 "delegation" => f.delegation = true,
+                "agents" => f.agents = true,
                 "feedback" => f.feedback = true,
                 "ask" => f.ask = true,
                 "sessions" => f.sessions = true,
@@ -379,13 +355,8 @@ impl CompanionFeatures {
             "computer_clipboard_read" | "computer_clipboard_write" => {
                 self.computer && self.computer_clipboard
             }
-            "delegate_to_agent"
-            | "get_delegation_status"
-            | "cancel_delegation"
-            | "resume_delegation" => self.delegation,
-            // A message into a running child travels its live-feedback
-            // channel, so it follows that switch as well as delegation's.
-            "steer_delegation" => self.delegation && self.feedback,
+            "start_agent" | "stop_agent" => self.delegation,
+            "tell_agent" | "list_agents" => self.delegation || self.agents,
             // Extension seam (§7.7): the whole `ext_…` namespace rides the
             // feature word; which names exist is the parent's answer.
             name if crate::ext_tools::is_extension_tool_name(name) => self.extension_tools,
@@ -395,22 +366,21 @@ impl CompanionFeatures {
 }
 
 /// Process arguments threaded through every `tools/call` so the dispatcher
-/// can build a [`BrokerRequest`] without re-parsing argv per call.
+/// can build its request without re-parsing argv per call.
 #[derive(Debug, Clone)]
 pub struct CompanionContext {
-    pub parent_connection_id: String,
     pub socket_path: String,
     pub token: String,
     /// Tool groups this launch exposes (see [`CompanionFeatures`]).
     pub features: CompanionFeatures,
     /// Extra `agent_type` slugs (`custom:<id>` wire forms) appended to
-    /// `delegate_to_agent`'s enum at `tools/list` time. The embedded schema
+    /// `start_agent`'s enum at `tools/list` time. The embedded schema
     /// only knows the built-in agents; the parent passes the custom agents
     /// registered (and enabled) at injection time via `--custom-agents`.
     /// Empty when the parent has none (or predates the flag) — the schema is
     /// then served byte-identical to the embedded file.
     pub custom_agents: Vec<String>,
-    /// Built-in `agent_type` slugs removed from `delegate_to_agent`'s enum at
+    /// Built-in `agent_type` slugs removed from `start_agent`'s enum at
     /// `tools/list` time — the agents the user has disabled in settings,
     /// passed via `--disabled-agents`. Subtracting companion-side keeps the
     /// embedded schema the single source of truth for the builtin list and
@@ -419,15 +389,11 @@ pub struct CompanionContext {
     /// out of `custom_agents`.
     pub disabled_agents: Vec<String>,
     /// Added agent instances (`kind@slug`, DESIGN §5) appended to
-    /// `delegate_to_agent`'s enum at `tools/list` time, passed via
+    /// `start_agent`'s enum at `tools/list` time, passed via
     /// `--agent-instances`: the enabled, undeleted ones the user lets agents use
     /// by themselves, at injection time, with [`METERED_TARGET`] after one that
     /// is paid by use. Empty when the parent has none (or predates the flag).
     pub agent_instances: Vec<String>,
-    /// Whether the parent's listener understands assistant delegation, learned
-    /// by probing it (see [`AssistantSupportProbe`]). Shared by every clone of
-    /// the context, so the answer is learned once per companion.
-    pub assistant_support: AssistantSupportProbe,
     /// The schema `submit_result` takes, asked of the parent once (see
     /// [`ResultSchemaProbe`]).
     pub result_schema: ResultSchemaProbe,
@@ -488,122 +454,17 @@ fn submit_result_tool(schema: Value) -> Value {
     })
 }
 
-/// Whether the parent listener understands assistant delegation.
-///
-/// It matters because `delegate_to_agent` keeps its name: a listener that
-/// predates assistants reads only `agent_type`, so a call carrying
-/// `{"assistant_id": 3, "agent_type": "codex"}` would run as a plain Codex
-/// delegation and the assistant's options and instructions would vanish
-/// without a trace. That combination — old codeg, new companion — exists for a
-/// moment during an upgrade, when the parent resolves its companion binary
-/// next to the newly installed executable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AssistantSupport {
-    /// The listener answered `Ping` with `assistants: true`.
-    Supported,
-    /// The listener answered `Ping` without it — it predates assistants.
-    Unsupported,
-    /// No answer (timed out, could not connect, connection dropped). Never
-    /// cached: a listener re-binding its socket drops connections it has not
-    /// accepted yet, so silence says nothing about the version.
-    Unknown,
-}
+/// Upper bound on asking the parent for the user's assistants at `tools/list`
+/// time. The schema is served without a roster when it runs out.
+const ROSTER_BUDGET: Duration = Duration::from_secs(2);
 
-/// Upper bound on one `Ping` probe.
-const ASSISTANT_PROBE_BUDGET: Duration = Duration::from_secs(2);
-
-/// Upper bound on the whole `tools/list` assistant step — probe plus roster.
-/// The schema is served without a roster when it runs out.
-const TOOLS_LIST_ASSISTANT_BUDGET: Duration = Duration::from_secs(2);
-
-/// The companion's cached answer to "does the parent understand assistants?".
-/// A definite answer is kept for the companion's life (it serves one parent
-/// process); [`AssistantSupport::Unknown`] is probed again next time.
-#[derive(Debug, Clone, Default)]
-pub struct AssistantSupportProbe {
-    /// `(assistants, bots)`: whether the listener takes `assistant_id`, and
-    /// whether it takes `bot` (the owner's assistants by uid).
-    known: Arc<Mutex<Option<(bool, bool)>>>,
-}
-
-fn support_of(supported: bool) -> AssistantSupport {
-    if supported {
-        AssistantSupport::Supported
-    } else {
-        AssistantSupport::Unsupported
-    }
-}
-
-impl AssistantSupportProbe {
-    /// The current answers, probing the listener when none is known yet.
-    async fn answers(&self, socket_path: &str) -> Option<(bool, bool)> {
-        let mut known = self.known.lock().await;
-        if let Some(answers) = *known {
-            return Some(answers);
-        }
-        let answers = probe_assistant_support(socket_path).await?;
-        *known = Some(answers);
-        Some(answers)
-    }
-
-    /// Whether the listener takes `assistant_id`, probing it when none is
-    /// known yet.
-    pub async fn resolve(&self, socket_path: &str) -> AssistantSupport {
-        match self.answers(socket_path).await {
-            Some((assistants, _)) => support_of(assistants),
-            None => AssistantSupport::Unknown,
-        }
-    }
-
-    /// Whether the listener takes `bot` — one of the owner's assistants by
-    /// uid. A listener from before them reads only `assistant_id` and
-    /// `agent_type`, and would run a `bot` call on the bare agent.
-    pub async fn resolve_bots(&self, socket_path: &str) -> AssistantSupport {
-        match self.answers(socket_path).await {
-            Some((_, bots)) => support_of(bots),
-            None => AssistantSupport::Unknown,
-        }
-    }
-}
-
-/// `Some((assistants, bots))` for a listener that answered `Ping`, `None`
-/// for no answer at all.
-async fn probe_assistant_support(socket_path: &str) -> Option<(bool, bool)> {
-    let resp = tokio::time::timeout(ASSISTANT_PROBE_BUDGET, client_ping(socket_path))
-        .await
-        .ok()?
-        .ok()?;
-    if resp.outcome.get("ok").and_then(Value::as_bool) != Some(true) {
-        return None;
-    }
-    let flag = |k: &str| resp.outcome.get(k).and_then(Value::as_bool) == Some(true);
-    Some((flag("assistants"), flag("bots")))
-}
-
-/// Per-in-flight-call state. The companion stashes one of these per
-/// `tools/call` so a subsequent `notifications/cancelled` for the same
-/// JSON-RPC `id` can wake the round-trip task and trigger a broker-side
-/// cancel.
-pub struct InflightEntry {
-    /// Companion-minted opaque handle threaded through the broker, for the
-    /// tools that START a child — `delegate_to_agent` and `resume_delegation`
-    /// — where a `notifications/cancelled` during setup must tear down the
-    /// just-(re)started child via the broker's `cancel_by_external_handle`.
-    /// `None` for `get_delegation_status` / `cancel_delegation`: canceling
-    /// those round-trips only suppresses the response (no broker-side cancel —
-    /// the query/cancel itself must not touch the task).
-    external_handle: Option<String>,
-    /// Tripped by the cancel handler to wake the round-trip task.
-    cancel_tx: oneshot::Sender<()>,
-}
-
-/// `request_id_key(id) → InflightEntry`. Keyed by a string form of the
-/// JSON-RPC `id` so we can compare against the `requestId` payload of
-/// `notifications/cancelled` which is itself a JSON value (numbers serialize
-/// as their canonical string form here).
+/// The calls in flight, by [`request_id_key`], each with what calls it off.
+/// Keyed by a string form of the JSON-RPC `id` so we can compare against the
+/// `requestId` payload of `notifications/cancelled` which is itself a JSON
+/// value (numbers serialize as their canonical string form here).
 #[derive(Default)]
 pub struct InflightCalls {
-    inner: Mutex<HashMap<String, InflightEntry>>,
+    inner: Mutex<HashMap<String, oneshot::Sender<()>>>,
     /// Back-to-back empty `check_user_feedback` deliveries. One companion
     /// serves one agent connection, so this is the loop that agent is in.
     feedback_poll: FeedbackPollGuard,
@@ -614,34 +475,28 @@ impl InflightCalls {
         Self::default()
     }
 
-    async fn register(&self, id_key: String, entry: InflightEntry) {
-        self.inner.lock().await.insert(id_key, entry);
+    /// Take the call `id` on record. The receiver hears of its cancel.
+    async fn register(&self, id: &Value) -> (String, oneshot::Receiver<()>) {
+        let (cancel, cancelled) = oneshot::channel();
+        let key = request_id_key(id);
+        self.inner.lock().await.insert(key.clone(), cancel);
+        (key, cancelled)
     }
 
-    async fn take(&self, id_key: &str) -> Option<InflightEntry> {
+    async fn take(&self, id_key: &str) -> Option<oneshot::Sender<()>> {
         self.inner.lock().await.remove(id_key)
-    }
-
-    /// Drain every in-flight entry, clearing the registry. Called at
-    /// companion shutdown so we can fire one broker cancel per pending
-    /// delegation — without this the broker would park on `rx.await` for
-    /// each entry until the parent ACP connection's `cancel_by_parent`
-    /// fires (or never, if the agent CLI keeps running after only the
-    /// MCP child died).
-    pub async fn drain_all(&self) -> Vec<InflightEntry> {
-        let mut map = self.inner.lock().await;
-        map.drain().map(|(_k, v)| v).collect()
     }
 
     /// Render one delivered `check_user_feedback` outcome, counting it toward
     /// the back-to-back empty streak. A later call on the same `InflightCalls`
-    /// sees the updated streak. Notes reset it, and so does a quiet gap longer
-    /// than [`FEEDBACK_POLL_WINDOW`].
+    /// sees the updated streak. Notes and messages reset it, and so does a quiet
+    /// gap longer than [`FEEDBACK_POLL_WINDOW`].
     fn render_observed_feedback(&self, outcome: &Value) -> Value {
-        let count = outcome.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let notes = outcome.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let messages = u64::from(outcome.get("agent_messages").is_some());
         render_feedback_result_with_streak(
             outcome,
-            self.feedback_poll.observe(count, Instant::now()),
+            self.feedback_poll.observe(notes + messages, Instant::now()),
         )
     }
 }
@@ -668,33 +523,24 @@ pub enum LineAction {
 
 /// Resolution of a spawned `tools/call`: the response to relay to the agent
 /// (`None` = cancellation won, so suppress per the MCP spec) plus an optional
-/// action the binary runs ONLY after that response is successfully written to
-/// the agent's stdout.
-///
-/// `after_relay` exists for `check_user_feedback`: marking the pulled notes
-/// `Delivered` (the broker `CommitFeedback`) must happen strictly AFTER the
-/// agent actually receives them. Committing any earlier — at listener read
-/// time, or right after the round-trip but before the stdout relay — would mark
-/// a note delivered that a failed/never-reached write (or a companion dying mid
-/// teardown) never put in front of the agent, breaking at-least-once delivery.
-/// Every other tool leaves this `None`.
+/// action the binary runs once it tried to write that response.
 pub struct SpawnResult {
     pub response: Option<JsonRpcResponse>,
-    pub after_relay: Option<futures_util::future::BoxFuture<'static, ()>>,
+    pub after_relay: Option<AfterRelay>,
 }
 
-/// Materialized async tools/call ready to drive in a tokio task. The binary
-/// awaits `future` to obtain the [`SpawnResult`]: it writes `response` (when
-/// `Some`) and, on a successful write, runs `after_relay` (when `Some`).
+/// Told whether the response was written to the agent's stdin. What the agent
+/// was handed counts as received only then: confirmed any earlier, a write that
+/// failed, or a companion that died before it, would lose it.
+pub type AfterRelay = Box<dyn FnOnce(bool) -> BoxFuture<'static, ()> + Send>;
+
+/// Materialized async tools/call, for [`crate::relay::relay`] to drive.
 pub struct SpawnedCall {
-    /// JSON-RPC `id` of the original `tools/call` so the binary can stamp
-    /// the response.
-    pub request_id: Value,
-    /// String form of `request_id` for inflight bookkeeping.
-    pub request_id_key: String,
-    /// The future that performs the UDS round-trip racing the cancel channel
-    /// and resolves to the [`SpawnResult`] to relay (and optionally commit).
-    pub future: futures_util::future::BoxFuture<'static, SpawnResult>,
+    /// `_meta.progressToken` of the call: the agent takes progress for it.
+    pub progress_token: Option<Value>,
+    /// Performs the round trip racing the call's cancel, and resolves to the
+    /// [`SpawnResult`] to relay.
+    pub future: BoxFuture<'static, SpawnResult>,
 }
 
 /// Parse a stdin line and produce a [`LineAction`]. The binary handles the
@@ -716,7 +562,7 @@ pub async fn dispatch_line(
     // the only notification we act on.
     if req.id.is_none() {
         if req.method == "notifications/cancelled" {
-            handle_cancel_notification(ctx, &inflight, &req.params).await;
+            handle_cancel_notification(&inflight, &req.params).await;
         }
         return LineAction::Silent;
     }
@@ -765,11 +611,11 @@ pub async fn dispatch_line(
             if ctx.features.personal_agent {
                 offer_for_on_ask(&mut tools);
             }
-            remove_disabled_agents_from_delegate_enum(&mut tools, &ctx.disabled_agents);
-            append_custom_agents_to_delegate_enum(&mut tools, &ctx.custom_agents);
-            append_agent_instances_to_delegate_enum(&mut tools, &ctx.agent_instances);
-            if ctx.features.allows_tool("delegate_to_agent") {
-                offer_assistants_in_delegate_schema(ctx, &mut tools).await;
+            remove_disabled_agents_from_start_enum(&mut tools, &ctx.disabled_agents);
+            append_custom_agents_to_start_enum(&mut tools, &ctx.custom_agents);
+            append_agent_instances_to_start_enum(&mut tools, &ctx.agent_instances);
+            if ctx.features.allows_tool("start_agent") {
+                offer_assistants_in_start_schema(ctx, &mut tools).await;
             }
             // Not in the embedded schema: its input schema is the run's own.
             if ctx.features.result {
@@ -792,18 +638,31 @@ pub async fn dispatch_line(
             }
             LineAction::Respond(ok(id, json!({ "tools": tools })))
         }
-        "tools/call" => build_tools_call_spawn(ctx.clone(), inflight, id, req.params).await,
+        "tools/call" => {
+            let progress_token = req
+                .params
+                .pointer("/_meta/progressToken")
+                .filter(|token| token.is_string() || token.is_number())
+                .cloned();
+            match build_tools_call_spawn(ctx.clone(), inflight, id, req.params).await {
+                LineAction::Spawn(call) => LineAction::Spawn(SpawnedCall {
+                    progress_token,
+                    ..call
+                }),
+                action => action,
+            }
+        }
         _ => LineAction::Respond(err(id, -32601, format!("method not found: {}", req.method))),
     }
 }
 
-/// Remove the parent-declared disabled agents from `delegate_to_agent`'s
+/// Remove the parent-declared disabled agents from `start_agent`'s
 /// `agent_type` enum, so only targets the user can actually launch are
 /// advertised. Same defensive posture as the append below: a missing tool /
 /// property / enum array leaves the tools untouched, and a slug the embedded
 /// list doesn't contain is a no-op — a parent/companion version skew can
 /// narrow the enum, never corrupt it.
-fn remove_disabled_agents_from_delegate_enum(tools: &mut Value, disabled_agents: &[String]) {
+fn remove_disabled_agents_from_start_enum(tools: &mut Value, disabled_agents: &[String]) {
     if disabled_agents.is_empty() {
         return;
     }
@@ -812,7 +671,7 @@ fn remove_disabled_agents_from_delegate_enum(tools: &mut Value, disabled_agents:
     };
     let Some(variants) = arr
         .iter_mut()
-        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("delegate_to_agent"))
+        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("start_agent"))
         .and_then(|t| t.pointer_mut("/inputSchema/properties/agent_type/enum"))
         .and_then(|e| e.as_array_mut())
     else {
@@ -826,7 +685,7 @@ fn remove_disabled_agents_from_delegate_enum(tools: &mut Value, disabled_agents:
     });
 }
 
-/// Append the parent-provided custom-agent slugs to `delegate_to_agent`'s
+/// Append the parent-provided custom-agent slugs to `start_agent`'s
 /// `agent_type` enum. The embedded schema stays the single source of truth
 /// for the built-in list (and its order); customs are appended after it,
 /// de-duplicated, so a stale double-send can never corrupt the schema. A
@@ -834,7 +693,7 @@ fn remove_disabled_agents_from_delegate_enum(tools: &mut Value, disabled_agents:
 /// schema shape change) leaves the tools untouched rather than erroring —
 /// serving the narrower built-in enum is strictly better than serving no
 /// tools at all.
-fn append_custom_agents_to_delegate_enum(tools: &mut Value, custom_agents: &[String]) {
+fn append_custom_agents_to_start_enum(tools: &mut Value, custom_agents: &[String]) {
     if custom_agents.is_empty() {
         return;
     }
@@ -843,7 +702,7 @@ fn append_custom_agents_to_delegate_enum(tools: &mut Value, custom_agents: &[Str
     };
     let Some(variants) = arr
         .iter_mut()
-        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("delegate_to_agent"))
+        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("start_agent"))
         .and_then(|t| t.pointer_mut("/inputSchema/properties/agent_type/enum"))
         .and_then(|e| e.as_array_mut())
     else {
@@ -867,14 +726,14 @@ pub(crate) const METERED_INSTANCES_SENTENCE: &str =
     " Pay per use, every run costs the user money: ";
 
 /// Append the parent-provided added instances (`kind@slug`, `--agent-instances`)
-/// to `delegate_to_agent`'s `agent_type` enum, after the built-ins and
+/// to `start_agent`'s `agent_type` enum, after the built-ins and
 /// customs, and say what they mean in its description. Runs after the
 /// disabled subtraction and the custom append, and takes only an instance
 /// whose kind is still in the enum — a disabled or unregistered agent's
 /// accounts are never offered. Same posture as the edits above: a value that
 /// is not an added instance id is skipped, duplicates are dropped, and a
 /// missing tool / property / enum leaves the tools untouched.
-fn append_agent_instances_to_delegate_enum(tools: &mut Value, agent_instances: &[String]) {
+fn append_agent_instances_to_start_enum(tools: &mut Value, agent_instances: &[String]) {
     if agent_instances.is_empty() {
         return;
     }
@@ -882,7 +741,7 @@ fn append_agent_instances_to_delegate_enum(tools: &mut Value, agent_instances: &
         .as_array_mut()
         .and_then(|arr| {
             arr.iter_mut()
-                .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("delegate_to_agent"))
+                .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("start_agent"))
         })
         .and_then(|t| t.pointer_mut("/inputSchema/properties/agent_type"))
     else {
@@ -927,37 +786,18 @@ fn append_agent_instances_to_delegate_enum(tools: &mut Value, agent_instances: &
     }
 }
 
-/// Extend `delegate_to_agent` to take `assistant_id`, unless the parent is
-/// known NOT to understand it — then the embedded schema is served exactly as
-/// it always was, so the delegating agent never learns of a parameter its
-/// parent would silently drop.
-///
-/// An unknown answer still extends the schema: the companion and its parent
-/// ship together, so "no answer yet" is overwhelmingly a busy or re-binding
-/// listener, and every `assistant_id` call re-checks before it is forwarded.
-/// The roster is fetched only from a listener known to understand it.
-async fn offer_assistants_in_delegate_schema(ctx: &CompanionContext, tools: &mut Value) {
-    let lookup = async {
-        match ctx.assistant_support.resolve(&ctx.socket_path).await {
-            AssistantSupport::Unsupported => None,
-            AssistantSupport::Unknown => Some((None, true)),
-            AssistantSupport::Supported => {
-                // `bot` only for a listener that takes it: one from before
-                // the owner's assistants keeps `assistant_id` alone.
-                let bots = ctx.assistant_support.resolve_bots(&ctx.socket_path).await
-                    != AssistantSupport::Unsupported;
-                Some((fetch_assistant_roster(ctx).await, bots))
-            }
-        }
-    };
-    let (roster, bots) = match tokio::time::timeout(TOOLS_LIST_ASSISTANT_BUDGET, lookup).await {
-        Ok(None) => return,
-        Ok(Some(found)) => found,
-        // Out of time: offer the parameters without a roster — calls by uid
-        // do not depend on it.
-        Err(_) => (None, true),
-    };
-    describe_assistants_in_delegate_schema(tools, roster.as_deref(), bots);
+/// Extend `start_agent` to take `bot` when the user has assistants, with who
+/// they are. When the parent doesn't answer in time, without: a call by uid
+/// needs no roster, and `tools/list` is asked once a session.
+async fn offer_assistants_in_start_schema(ctx: &CompanionContext, tools: &mut Value) {
+    let roster = tokio::time::timeout(ROSTER_BUDGET, fetch_assistant_roster(ctx))
+        .await
+        .ok()
+        .flatten();
+    if roster.as_ref().is_some_and(Vec::is_empty) {
+        return;
+    }
+    describe_assistants_in_start_schema(tools, roster.as_deref());
 }
 
 async fn fetch_assistant_roster(ctx: &CompanionContext) -> Option<Vec<AssistantRosterEntry>> {
@@ -974,132 +814,53 @@ async fn fetch_assistant_roster(ctx: &CompanionContext) -> Option<Vec<AssistantR
     serde_json::from_value(resp.outcome.get("assistants")?.clone()).ok()
 }
 
-/// Sentence appended to `delegate_to_agent`'s description (a listener from
-/// before the owner's assistants): how an assistant mention looks, and what
-/// to do with one.
-pub(crate) const ASSISTANT_MENTION_SENTENCE: &str = " A user-defined assistant's mention — \
-`@Name` or `[@Name](codeg://assistant/<number>)` — likewise asks you to delegate to it: pass \
-`assistant_id` (the number) and omit `agent_type`.";
-
-/// The same, once the listener takes `bot`: the owner's assistants are named
-/// by uid, an old `codeg://assistant/<number>` link still by its number.
-pub(crate) const BOT_MENTION_SENTENCE: &str = " A mention of one of the user's assistants — \
-`@Name` or `[@Name](codeg://bot/<uid>)` — likewise asks you to delegate to it: pass `bot` (the \
-uid) and omit `agent_type` (an older `codeg://assistant/<number>` link: pass `assistant_id`).";
-
 /// Prefix put on `agent_type`'s description once `bot` exists.
-pub(crate) const AGENT_TYPE_UNLESS_BOT: &str = "Required unless `bot` (or `assistant_id`) is given. ";
+pub(crate) const AGENT_TYPE_UNLESS_BOT: &str = "Required unless `bot` is given. ";
 
 /// `bot`'s description, before the roster sentence.
 pub(crate) const BOT_DESCRIPTION: &str = "The uid of one of the user's assistants, from a \
-`codeg://bot/<uid>` link. The assistant brings its own agent, options and instructions; \
-`agent_type` is ignored.";
+`codeg://bot/<uid>` mention. It brings its own agent, settings and instructions: leave out \
+`agent_type` and `options`.";
 
-/// `assistant_id`'s description beside `bot`: for an old link only.
-pub(crate) const LEGACY_ASSISTANT_ID_DESCRIPTION: &str = "Only for an older \
-`codeg://assistant/<number>` link: that number. Otherwise use `bot`.";
-
-/// Prefix put on `agent_type`'s description once `assistant_id` exists.
-pub(crate) const AGENT_TYPE_UNLESS_ASSISTANT: &str = "Required unless `assistant_id` is given. ";
-
-/// `assistant_id`'s description, before the roster sentence.
-pub(crate) const ASSISTANT_ID_DESCRIPTION: &str = "The number of a user-defined assistant, from \
-a `codeg://assistant/<number>` link. The assistant brings its own agent, options and \
-instructions; `agent_type` is ignored.";
-
-/// Rewrite `delegate_to_agent` to take `assistant_id`: `task` becomes the only
-/// required field (one of `agent_type` / `assistant_id` is enforced by the
-/// listener — `oneOf` at the schema root is refused by some hosts), the new
-/// property is declared with the roster when there is one, and the
-/// description learns what an assistant mention looks like. Same defensive
-/// posture as the enum edits above: a missing tool or schema shape leaves the
-/// tools untouched.
-fn describe_assistants_in_delegate_schema(
+/// Rewrite `start_agent` to take `bot`: `agent_type` is no longer required
+/// (that one of the two is given is checked by the parent — `oneOf` at the
+/// schema root is refused by some hosts), and the new property is declared with
+/// the roster when there is one. Same defensive posture as the enum edits
+/// above: a missing tool or schema shape leaves the tools untouched.
+fn describe_assistants_in_start_schema(
     tools: &mut Value,
     roster: Option<&[AssistantRosterEntry]>,
-    bots: bool,
 ) {
-    let Some(tool) = tools.as_array_mut().and_then(|arr| {
-        arr.iter_mut()
-            .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("delegate_to_agent"))
-    }) else {
-        return;
-    };
-    let Some(schema) = tool.get_mut("inputSchema").and_then(Value::as_object_mut) else {
+    let Some(schema) = tools
+        .as_array_mut()
+        .and_then(|arr| {
+            arr.iter_mut()
+                .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("start_agent"))
+        })
+        .and_then(|tool| tool.get_mut("inputSchema"))
+        .and_then(Value::as_object_mut)
+    else {
         return;
     };
     let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
         return;
     };
-    let prefix = if bots {
-        AGENT_TYPE_UNLESS_BOT
-    } else {
-        AGENT_TYPE_UNLESS_ASSISTANT
-    };
     if let Some(Value::String(description)) = properties
         .get_mut("agent_type")
         .and_then(|p| p.get_mut("description"))
     {
-        if !description.starts_with(prefix) {
-            description.insert_str(0, prefix);
-        }
+        description.insert_str(0, AGENT_TYPE_UNLESS_BOT);
     }
-    if bots {
-        let mut bot_description = BOT_DESCRIPTION.to_string();
-        if let Some(roster) = roster {
-            bot_description.push_str(&roster_for_schema(roster));
-        }
-        properties.insert(
-            "bot".to_string(),
-            json!({ "type": "string", "description": bot_description }),
-        );
-        properties.insert(
-            "assistant_id".to_string(),
-            json!({
-                "type": "integer",
-                "minimum": 1,
-                "description": LEGACY_ASSISTANT_ID_DESCRIPTION,
-            }),
-        );
-    } else {
-        // A listener from before the owner's assistants: its roster is of
-        // its own assistants, by id.
-        let mut id_description = ASSISTANT_ID_DESCRIPTION.to_string();
-        if let Some(roster) = roster {
-            id_description.push_str(&roster_for_schema(roster));
-        }
-        properties.insert(
-            "assistant_id".to_string(),
-            json!({
-                "type": "integer",
-                "minimum": 1,
-                "description": id_description,
-            }),
-        );
+    let mut description = BOT_DESCRIPTION.to_string();
+    if let Some(roster) = roster {
+        description.push_str(&roster_for_schema(roster));
     }
-    schema.insert("required".to_string(), json!(["task"]));
-    let sentence = if bots {
-        BOT_MENTION_SENTENCE
-    } else {
-        ASSISTANT_MENTION_SENTENCE
-    };
-    if let Some(Value::String(description)) = tool.get_mut("description") {
-        if !description.ends_with(sentence) {
-            description.push_str(sentence);
-        }
-    }
-}
-
-/// A `delegate_to_agent` call the companion answers itself, as a failed task
-/// report — the same shape the broker's refusals take, so the card and the
-/// delegating agent read it the same way.
-fn local_delegation_refusal(error_code: &str, message: &str) -> BrokerResponse {
-    BrokerResponse {
-        outcome: json!({
-            "status": "failed",
-            "error_code": error_code,
-            "message": message,
-        }),
+    properties.insert(
+        "bot".to_string(),
+        json!({ "type": "string", "description": description }),
+    );
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|name| name != "agent_type");
     }
 }
 
@@ -1128,208 +889,17 @@ async fn build_tools_call_spawn(
         return LineAction::Respond(err(id, -32602, format!("unknown tool: {name}")));
     }
     match name.as_str() {
-        "delegate_to_agent" => {
-            // MCP clients (Codex / Claude Code) generally do NOT populate
-            // `_meta.tool_use_id` when calling an MCP server. We still surface it
-            // when present (the most precise binding), but a missing one is
-            // expected — the broker falls back to claiming the most recent
-            // `delegate_to_agent` tool_call_id observed on the parent's ACP
-            // event stream.
-            let tool_use_id = params
-                .get("_meta")
-                .and_then(|m| m.get("tool_use_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            // Mint an external_handle so a `notifications/cancelled` during setup
-            // tears down the just-started child via `cancel_by_external_handle`.
-            let external_handle = uuid::Uuid::new_v4().to_string();
-            // What the call names, by the listener's own parser: a `bot` (or
-            // one the listener would refuse as invalid) is forwarded only to a
-            // parent known to take `bot`, an `assistant_id` only to one known
-            // to take that (see `AssistantSupport`) — never to one that would
-            // drop it and run the bare agent. Agent calls are never held up
-            // by the probe.
-            use codeg_protocol::acp::delegation::types::{
-                delegation_target_from_args, DelegationTarget, DelegationTargetError,
-            };
-            let needs = match delegation_target_from_args(&arguments) {
-                Ok(DelegationTarget::Bot(_)) | Err(DelegationTargetError::InvalidBot(_)) => {
-                    Some(true)
-                }
-                Ok(DelegationTarget::Assistant(_))
-                | Err(DelegationTargetError::InvalidAssistantId(_)) => Some(false),
-                _ => None,
-            };
-            let support = ctx.assistant_support.clone();
-            let req = BrokerRequest {
+        "start_agent" | "tell_agent" | "list_agents" | "stop_agent" => {
+            // The parent reads the arguments, and words what is wrong with
+            // them for the model.
+            let req = BrokerAgentToolRequest {
                 token: ctx.token.clone(),
-                parent_connection_id: ctx.parent_connection_id.clone(),
-                parent_tool_use_id: tool_use_id,
-                external_handle: Some(external_handle.clone()),
-                input: arguments,
-            };
-            let round_trip = Box::pin(async move {
-                if let Some(bot) = needs {
-                    let answer = if bot {
-                        support.resolve_bots(&socket).await
-                    } else {
-                        support.resolve(&socket).await
-                    };
-                    match answer {
-                        AssistantSupport::Supported => {}
-                        AssistantSupport::Unsupported => {
-                            return Ok(local_delegation_refusal(
-                                "assistants_unsupported",
-                                "This Codeg has not finished upgrading, so it cannot \
-                                 delegate to assistants yet. Ask the user to restart \
-                                 Codeg, then try again. Do not delegate this to another \
-                                 agent instead.",
-                            ));
-                        }
-                        AssistantSupport::Unknown => {
-                            return Ok(local_delegation_refusal(
-                                "assistant_support_unknown",
-                                "Codeg did not answer in time, so the assistant was not \
-                                 called. Try the same call again shortly.",
-                            ));
-                        }
-                    }
-                }
-                client_round_trip(&socket, &req).await
-            });
-            register_and_spawn(
-                inflight,
-                id,
-                Some(external_handle),
-                round_trip,
-                render_task_report,
-            )
-            .await
-        }
-        "get_delegation_status" => {
-            // Normalize the `task_ids` array: trim, drop empty/whitespace
-            // entries, de-dup (order-preserving). A non-string entry violates the
-            // schema's `items: string` contract and is rejected outright (rather
-            // than silently polling a subset); an all-empty / missing array maps
-            // to `Ok(empty)`, rejected below.
-            let task_ids = match normalize_status_task_ids(&arguments) {
-                Ok(ids) if !ids.is_empty() => ids,
-                Ok(_) => {
-                    return LineAction::Respond(err(
-                        id,
-                        -32602,
-                        "get_delegation_status requires a non-empty task_ids array \
-                         (one or more task ids)",
-                    ));
-                }
-                Err(msg) => return LineAction::Respond(err(id, -32602, msg)),
-            };
-            let wait_ms = arguments.get("wait_ms").and_then(|v| v.as_u64());
-            let req = BrokerStatusRequest {
-                token: ctx.token.clone(),
-                task_ids,
-                wait_ms,
-            };
-            // No external_handle: canceling a status query only suppresses its
-            // response — it must not touch the task itself. The status round-trip
-            // returns a `{tasks:[..]}` envelope, so it renders via
-            // `render_status_result` — uniformly one `{tasks:[..]}` entry per id,
-            // whether the poll asked for a single id or a whole fan-out.
-            let round_trip = Box::pin(async move { client_status_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_status_result).await
-        }
-        "cancel_delegation" => {
-            let task_id = match arguments.get("task_id").and_then(|v| v.as_str()) {
-                Some(s) if !s.is_empty() => s.to_string(),
-                _ => {
-                    return LineAction::Respond(err(
-                        id,
-                        -32602,
-                        "cancel_delegation requires a non-empty string task_id",
-                    ));
-                }
-            };
-            let req = BrokerCancelTaskRequest {
-                token: ctx.token.clone(),
-                task_id,
+                tool: name.clone(),
+                arguments,
             };
             let round_trip =
-                Box::pin(async move { client_cancel_task_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_task_report).await
-        }
-        "resume_delegation" => {
-            let task_id = match arguments.get("task_id").and_then(|v| v.as_str()) {
-                Some(s) if !s.is_empty() => s.to_string(),
-                _ => {
-                    return LineAction::Respond(err(
-                        id,
-                        -32602,
-                        "resume_delegation requires a non-empty string task_id",
-                    ));
-                }
-            };
-            // Optional interruption context; whitespace-only collapses to None
-            // so the continuation prompt never carries an empty reason line.
-            let reason = arguments
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            // Mint an external_handle like `delegate_to_agent` does: a
-            // `notifications/cancelled` during resume setup must tear the
-            // re-spawned child back down via `cancel_by_external_handle`, not
-            // merely suppress the response.
-            let external_handle = uuid::Uuid::new_v4().to_string();
-            let req = BrokerResumeTaskRequest {
-                token: ctx.token.clone(),
-                task_id,
-                reason,
-                external_handle: Some(external_handle.clone()),
-            };
-            let round_trip =
-                Box::pin(async move { client_resume_task_round_trip(&socket, &req).await });
-            register_and_spawn(
-                inflight,
-                id,
-                Some(external_handle),
-                round_trip,
-                render_task_report,
-            )
-            .await
-        }
-        "steer_delegation" => {
-            let task_id = match arguments.get("task_id").and_then(|v| v.as_str()) {
-                Some(s) if !s.trim().is_empty() => s.trim().to_string(),
-                _ => {
-                    return LineAction::Respond(err(
-                        id,
-                        -32602,
-                        "steer_delegation requires a non-empty string task_id",
-                    ));
-                }
-            };
-            let message = match arguments.get("message").and_then(|v| v.as_str()) {
-                Some(s) if !s.trim().is_empty() => s.trim().to_string(),
-                _ => {
-                    return LineAction::Respond(err(
-                        id,
-                        -32602,
-                        "steer_delegation requires a non-empty string message",
-                    ));
-                }
-            };
-            let req = BrokerSteerTaskRequest {
-                token: ctx.token.clone(),
-                task_id,
-                message,
-            };
-            // No external_handle: the message is handed over in one step, and
-            // canceling the call only suppresses its answer.
-            let round_trip =
-                Box::pin(async move { client_steer_task_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_steer_report).await
+                Box::pin(async move { client_agent_tool_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, round_trip, render_agent_tool_result).await
         }
         "check_user_feedback" => {
             let req = BrokerFeedbackRequest {
@@ -1339,7 +909,7 @@ async fn build_tools_call_spawn(
             // the round-trip wins the cancel race (i.e. the result actually goes
             // to the agent). A cancel that suppresses the response sends no
             // commit, leaving the notes pending for the next check.
-            register_and_spawn_feedback(inflight, id, socket, ctx.token.clone(), req).await
+            register_and_spawn_feedback(inflight, id, socket, req).await
         }
         "ask_user_question" => {
             // Validate + parse the schema HERE so a malformed call gets a
@@ -1364,12 +934,7 @@ async fn build_tools_call_spawn(
                     None
                 },
             };
-            // No external_handle: canceling a blocking ask only suppresses its
-            // response. The companion dropping the round-trip future closes the
-            // socket, which the listener observes (peer-close) to tear the
-            // pending question down — no broker-side cancel to dispatch.
-            let round_trip = Box::pin(async move { client_ask_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_ask_result).await
+            register_and_spawn_ask(inflight, id, socket, req).await
         }
         "get_session_info" => {
             // `session_id` is the codeg conversation id the agent read out of a
@@ -1396,20 +961,18 @@ async fn build_tools_call_spawn(
                 max_messages: Some(max_messages),
                 before: parse_before(&arguments),
             };
-            // No external_handle: a read-only lookup has nothing to cancel
-            // broker-side — canceling only suppresses the response.
+            // A read-only lookup: canceling only suppresses the response.
             let round_trip =
                 Box::pin(async move { client_session_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_session_result).await
+            register_and_spawn(inflight, id, round_trip, render_session_result).await
         }
         "browser_list_tabs" => {
             let req = BrokerBrowserTabsRequest {
                 token: ctx.token.clone(),
             };
-            // No external_handle, same as every other read-only arm.
             let round_trip =
                 Box::pin(async move { client_browser_tabs_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_browser_tabs_result).await
+            register_and_spawn(inflight, id, round_trip, render_browser_tabs_result).await
         }
         "browser_snapshot" => {
             let Some(tab_id) = arguments
@@ -1431,13 +994,13 @@ async fn build_tools_call_spawn(
                 tab_id,
                 max_chars: parse_max_chars(&arguments),
             };
-            // No external_handle, and no broker-side cancel: dropping this
+            // No broker-side cancel: dropping this
             // round-trip only suppresses the answer. The read itself finishes
             // on the codeg side — which is what leaves the line on the tab's
             // activity strip, so a canceled call cannot read a page invisibly.
             let round_trip =
                 Box::pin(async move { client_browser_snapshot_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_browser_snapshot_result).await
+            register_and_spawn(inflight, id, round_trip, render_browser_snapshot_result).await
         }
         "browser_click" | "browser_hover" | "browser_type" | "browser_press_key"
         | "browser_select_option" => {
@@ -1453,12 +1016,12 @@ async fn build_tools_call_spawn(
                 tab_id,
                 request,
             };
-            // No external_handle, and no broker-side cancel, as for the read:
+            // No broker-side cancel, as for the read:
             // an action that has been sent to the page has happened, and the
             // line it leaves on the strip is written on the codeg side.
             let round_trip =
                 Box::pin(async move { client_browser_act_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_browser_act_result).await
+            register_and_spawn(inflight, id, round_trip, render_browser_act_result).await
         }
         "browser_console_messages" => {
             let (tab_id, query) = match browser_console_query(&arguments) {
@@ -1474,7 +1037,7 @@ async fn build_tools_call_spawn(
             // strip line are in there, as for the snapshot.
             let round_trip =
                 Box::pin(async move { client_browser_console_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_browser_console_result).await
+            register_and_spawn(inflight, id, round_trip, render_browser_console_result).await
         }
         "browser_screenshot" => {
             let (tab_id, request) = match browser_capture_request(&arguments) {
@@ -1490,7 +1053,7 @@ async fn build_tools_call_spawn(
             // the codeg side, which is what leaves the line on the strip.
             let round_trip =
                 Box::pin(async move { client_browser_capture_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_browser_capture_result).await
+            register_and_spawn(inflight, id, round_trip, render_browser_capture_result).await
         }
         "browser_eval" => {
             let (tab_id, request) = match browser_eval_request(&arguments) {
@@ -1508,7 +1071,7 @@ async fn build_tools_call_spawn(
             // on waiting for an answer that could no longer be delivered.
             let round_trip =
                 Box::pin(async move { client_browser_eval_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_browser_eval_result).await
+            register_and_spawn(inflight, id, round_trip, render_browser_eval_result).await
         }
         "browser_open_tab" | "browser_navigate" | "browser_close_tab" => {
             let op = match browser_tab_op(name.as_str(), &arguments) {
@@ -1525,7 +1088,7 @@ async fn build_tools_call_spawn(
             // something that happened anyway.
             let round_trip =
                 Box::pin(async move { client_browser_tab_op_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_browser_tab_op_result).await
+            register_and_spawn(inflight, id, round_trip, render_browser_tab_op_result).await
         }
         "computer_clipboard_read" | "computer_clipboard_write" => {
             let op = match computer_clipboard_op(&name, &arguments) {
@@ -1541,7 +1104,6 @@ async fn build_tools_call_spawn(
             register_and_spawn(
                 inflight,
                 id,
-                None,
                 round_trip,
                 render_computer_clipboard_result,
             )
@@ -1564,7 +1126,6 @@ async fn build_tools_call_spawn(
             register_and_spawn(
                 inflight,
                 id,
-                None,
                 round_trip,
                 render_computer_launch_result,
             )
@@ -1576,7 +1137,7 @@ async fn build_tools_call_spawn(
             };
             let round_trip =
                 Box::pin(async move { client_computer_apps_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_computer_apps_result).await
+            register_and_spawn(inflight, id, round_trip, render_computer_apps_result).await
         }
         "computer_list_windows" => {
             let pid = match computer_optional_u32(&arguments, "computer_list_windows", "pid") {
@@ -1589,7 +1150,7 @@ async fn build_tools_call_spawn(
             };
             let round_trip =
                 Box::pin(async move { client_computer_windows_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_computer_windows_result)
+            register_and_spawn(inflight, id, round_trip, render_computer_windows_result)
                 .await
         }
         "computer_screenshot" => {
@@ -1606,7 +1167,7 @@ async fn build_tools_call_spawn(
             // on the codeg side, which is what writes the activity line.
             let round_trip =
                 Box::pin(async move { client_computer_capture_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_computer_capture_result)
+            register_and_spawn(inflight, id, round_trip, render_computer_capture_result)
                 .await
         }
         "computer_snapshot" => {
@@ -1621,7 +1182,7 @@ async fn build_tools_call_spawn(
             };
             let round_trip =
                 Box::pin(async move { client_computer_snapshot_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_computer_snapshot_result)
+            register_and_spawn(inflight, id, round_trip, render_computer_snapshot_result)
                 .await
         }
         "computer_verify" => {
@@ -1639,7 +1200,6 @@ async fn build_tools_call_spawn(
             register_and_spawn(
                 inflight,
                 id,
-                None,
                 round_trip,
                 render_computer_verify_result,
             )
@@ -1670,7 +1230,7 @@ async fn build_tools_call_spawn(
             // the panel's activity list.
             let round_trip =
                 Box::pin(async move { client_computer_act_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_computer_act_result).await
+            register_and_spawn(inflight, id, round_trip, render_computer_act_result).await
         }
         "task_progress" => {
             let message = arguments
@@ -1690,11 +1250,9 @@ async fn build_tools_call_spawn(
                 token: ctx.token.clone(),
                 message,
             };
-            // No external_handle: a fire-and-forget report has nothing to
-            // cancel broker-side.
             let round_trip =
                 Box::pin(async move { client_task_progress_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_task_ack).await
+            register_and_spawn(inflight, id, round_trip, render_task_ack).await
         }
         "task_complete" => {
             let verdict = arguments
@@ -1724,7 +1282,7 @@ async fn build_tools_call_spawn(
             };
             let round_trip =
                 Box::pin(async move { client_task_complete_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_task_ack).await
+            register_and_spawn(inflight, id, round_trip, render_task_ack).await
         }
         "submit_result" => {
             // Checked against the schema on the codeg side, which keeps the
@@ -1735,7 +1293,7 @@ async fn build_tools_call_spawn(
             };
             let round_trip =
                 Box::pin(async move { client_submit_result_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_submit_result).await
+            register_and_spawn(inflight, id, round_trip, render_submit_result).await
         }
         "create_automation" => {
             // Validate the shape HERE so a malformed call gets a synchronous
@@ -1749,12 +1307,11 @@ async fn build_tools_call_spawn(
                 token: ctx.token.clone(),
                 spec,
             };
-            // No external_handle: a create either lands or it doesn't. Canceling
-            // only suppresses the response — there is no in-flight child to tear
-            // down broker-side.
+            // A create either lands or it doesn't: canceling only suppresses the
+            // response.
             let round_trip =
                 Box::pin(async move { client_create_automation_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_authoring_result).await
+            register_and_spawn(inflight, id, round_trip, render_authoring_result).await
         }
         "create_work_task" => {
             let spec = match parse_work_task_spec(&arguments) {
@@ -1767,7 +1324,7 @@ async fn build_tools_call_spawn(
             };
             let round_trip =
                 Box::pin(async move { client_create_work_task_round_trip(&socket, &req).await });
-            register_and_spawn(inflight, id, None, round_trip, render_authoring_result).await
+            register_and_spawn(inflight, id, round_trip, render_authoring_result).await
         }
         "project_list"
         | "dispatch"
@@ -1827,7 +1384,7 @@ async fn build_tools_call_spawn(
                 codeg_protocol::acp::delegation::transport::client_personal_agent_round_trip(&socket, &req)
                     .await
             });
-            register_and_spawn(inflight, id, None, round_trip, render_personal_agent_result)
+            register_and_spawn(inflight, id, round_trip, render_personal_agent_result)
                 .await
         }
         // Extension seam (§7.7): an extension tool. The parent resolves the
@@ -1839,95 +1396,126 @@ async fn build_tools_call_spawn(
                 codeg_protocol::acp::delegation::transport::client_call_extension_tool_round_trip(&socket, &req)
                     .await
             });
-            register_and_spawn(inflight, id, None, round_trip, crate::ext_tools::render_call_result)
+            register_and_spawn(inflight, id, round_trip, crate::ext_tools::render_call_result)
                 .await
         }
         other => LineAction::Respond(err(id, -32602, format!("unknown tool: {other}"))),
     }
 }
 
-/// Register the inflight entry and build the [`SpawnedCall`] that races the
-/// broker round-trip against the cancel signal. `external_handle` is `Some`
-/// only for the child-starting tools — `delegate_to_agent` and
-/// `resume_delegation` — so a cancel during setup tears the child down;
-/// `None` for status/cancel queries (a cancel only suppresses the response).
-///
-/// `render` maps the broker's `BrokerResponse.outcome` into the MCP `tools/call`
-/// result body: `delegate_to_agent` / `cancel_delegation` pass
-/// [`render_task_report`] (a single report); `get_delegation_status` passes
-/// [`render_status_result`] (always a `{tasks:[..]}` envelope, one entry per id).
+/// Register the call and build the [`SpawnedCall`] that races the broker
+/// round-trip against its cancel. `render` maps the broker's
+/// `BrokerResponse.outcome` into the MCP `tools/call` result body.
 async fn register_and_spawn(
     inflight: Arc<InflightCalls>,
     id: Value,
-    external_handle: Option<String>,
-    round_trip: futures_util::future::BoxFuture<'static, std::io::Result<BrokerResponse>>,
+    round_trip: BoxFuture<'static, std::io::Result<BrokerResponse>>,
     render: fn(&Value) -> Value,
 ) -> LineAction {
-    let (cancel_tx, cancel_rx) = oneshot::channel();
-    let id_key = request_id_key(&id);
-    inflight
-        .register(
-            id_key.clone(),
-            InflightEntry {
-                external_handle,
-                cancel_tx,
-            },
-        )
-        .await;
-
-    let id_for_response = id.clone();
-    let id_key_for_task = id_key.clone();
-    let inflight_for_task = inflight.clone();
+    let (key, cancelled) = inflight.register(&id).await;
     let future = Box::pin(async move {
-        // Race the UDS round-trip against the cancel signal. Cancel wins →
-        // suppress the response per MCP spec; for `delegate_to_agent` the cancel
-        // notification handler is responsible for dispatching the broker-side
-        // `Cancel` (status/cancel queries carry no external_handle, so nothing
-        // is dispatched).
+        // Cancel wins → suppress the response per MCP spec.
         let response = tokio::select! {
             biased;
-            _ = cancel_rx => {
-                let _ = inflight_for_task.take(&id_key_for_task).await;
-                None
-            }
-            rt = round_trip => {
-                let _ = inflight_for_task.take(&id_key_for_task).await;
-                match rt {
-                    Ok(resp) => Some(ok(id_for_response, render(&resp.outcome))),
-                    Err(e) => Some(err(
-                        id_for_response,
-                        -32603,
-                        format!("broker round-trip failed: {e}"),
-                    )),
-                }
-            }
+            _ = cancelled => None,
+            answered = round_trip => Some(match answered {
+                Ok(resp) => ok(id, render(&resp.outcome)),
+                Err(e) => round_trip_failed(id, &e),
+            }),
         };
-        // Delegation / status / cancel have no post-relay step.
+        inflight.take(&key).await;
         SpawnResult {
             response,
             after_relay: None,
         }
     });
-
     LineAction::Spawn(SpawnedCall {
-        request_id: id,
-        request_id_key: id_key,
+        progress_token: None,
         future,
     })
 }
 
-/// `check_user_feedback`-specific spawn. Like [`register_and_spawn`], but it
-/// carries an `after_relay` commit — a `CommitFeedback` round-trip marking the
-/// pulled notes `Delivered` — that the binary runs ONLY after it successfully
-/// writes this response to the agent's stdout (the listener does not commit at
-/// read time). Two guards compose to make delivery at-least-once. First, if the
-/// cancel branch wins the biased select the result is `response: None` with no
-/// `after_relay`, so the check is suppressed and never committed (the notes stay
-/// pending for the next check). Second, when the round-trip wins, `after_relay`
-/// is built but only fires once the stdout relay succeeds; a failed or
-/// never-reached write (a dying companion, a broken agent stdin) skips the
-/// commit entirely. So a note flips to `Delivered` only after it was actually
-/// put in front of the agent. The sole irreducible boundary is the agent
+fn round_trip_failed(id: Value, error: &std::io::Error) -> JsonRpcResponse {
+    err(id, -32603, format!("broker round-trip failed: {error}"))
+}
+
+/// `ask_user_question`-specific spawn. The user's answer goes with the result
+/// or, if that doesn't get to the agent, as a message; so once the result was
+/// written this says which it was. A call the agent gave up on may be cancelled
+/// just as its answer comes, so it stays on record until a moment after.
+async fn register_and_spawn_ask(
+    inflight: Arc<InflightCalls>,
+    id: Value,
+    socket: String,
+    req: BrokerAskRequest,
+) -> LineAction {
+    let (key, mut cancelled) = inflight.register(&id).await;
+    let future = Box::pin(async move {
+        // Cancelled while it waits: the closed socket tells the parent, which
+        // keeps the question.
+        let answered = tokio::select! {
+            biased;
+            _ = &mut cancelled => {
+                return SpawnResult {
+                    response: None,
+                    after_relay: None,
+                };
+            }
+            answered = client_ask_round_trip(&socket, &req) => answered,
+        };
+        let (response, delivery_id) = match answered {
+            Ok(resp) => match serde_json::from_value(resp.outcome) {
+                Ok(AskAnswer::Answered {
+                    outcome,
+                    delivery_id,
+                }) => (ok(id, render_ask_result(&outcome)), delivery_id),
+                Ok(AskAnswer::Waiting) => (ok(id, render_ask_waiting()), None),
+                Err(e) => (err(id, -32603, format!("unreadable answer: {e}")), None),
+            },
+            Err(e) => (round_trip_failed(id, &e), None),
+        };
+        let Some(delivery_id) = delivery_id else {
+            inflight.take(&key).await;
+            return SpawnResult {
+                response: Some(response),
+                after_relay: None,
+            };
+        };
+        let after_relay: AfterRelay = Box::new(move |written| {
+            Box::pin(async move {
+                let called_off = written
+                    && matches!(
+                        tokio::time::timeout(CROSSING_CANCEL, cancelled).await,
+                        Ok(Ok(()))
+                    );
+                inflight.take(&key).await;
+                let told = BrokerAskPassedOnRequest {
+                    token: req.token,
+                    delivery_id,
+                    passed_on: written && !called_off,
+                };
+                let _ =
+                    tokio::time::timeout(CONFIRM_BUDGET, client_ask_passed_on(&socket, &told))
+                        .await;
+            })
+        });
+        SpawnResult {
+            response: Some(response),
+            after_relay: Some(after_relay),
+        }
+    });
+    LineAction::Spawn(SpawnedCall {
+        progress_token: None,
+        future,
+    })
+}
+
+/// `check_user_feedback`-specific spawn. Like [`register_and_spawn`], but once
+/// the response is written it tells the parent so (`CommitFeedback`), which
+/// marks the pulled notes `Delivered` and the other agents' messages received;
+/// the listener does neither at read time. A cancel that suppresses the
+/// response, or a write that fails, commits nothing: they stay pending for the
+/// next check (at-least-once). The sole irreducible boundary is the agent
 /// crashing after the bytes are flushed to its stdin but before it reads them —
 /// at which point the note is moot (the agent will not act on it), the correct
 /// semantics for a delivered best-effort steering side-channel.
@@ -1935,87 +1523,54 @@ async fn register_and_spawn_feedback(
     inflight: Arc<InflightCalls>,
     id: Value,
     socket: String,
-    token: String,
     req: BrokerFeedbackRequest,
 ) -> LineAction {
-    let (cancel_tx, cancel_rx) = oneshot::channel();
-    let id_key = request_id_key(&id);
-    inflight
-        .register(
-            id_key.clone(),
-            InflightEntry {
-                external_handle: None,
-                cancel_tx,
-            },
-        )
-        .await;
-
-    let id_for_response = id.clone();
-    let id_key_for_task = id_key.clone();
-    let inflight_for_task = inflight.clone();
+    let (key, cancelled) = inflight.register(&id).await;
     let future = Box::pin(async move {
-        tokio::select! {
+        let answered = tokio::select! {
             biased;
-            _ = cancel_rx => {
-                // Cancelled before delivery → suppress AND do not commit.
-                let _ = inflight_for_task.take(&id_key_for_task).await;
-                SpawnResult {
+            _ = cancelled => {
+                return SpawnResult {
                     response: None,
                     after_relay: None,
-                }
+                };
             }
-            rt = client_feedback_round_trip(&socket, &req) => {
-                let _ = inflight_for_task.take(&id_key_for_task).await;
-                match rt {
-                    Ok(resp) => {
-                        // Relay-then-commit: render the agent-facing result now,
-                        // but defer the `CommitFeedback` to `after_relay` so it
-                        // fires ONLY after the binary writes this response to the
-                        // agent's stdout. A dead/failed relay skips the commit,
-                        // leaving the notes pending for the next check
-                        // (at-least-once at the agent-facing boundary).
-                        let outcome = resp.outcome;
-                        // Count this delivery on the process-lifetime guard
-                        // before rendering, so the Nth empty result can tell
-                        // the model to stop polling. A cancel that suppresses
-                        // the response never reaches this arm.
-                        let response = ok(
-                            id_for_response,
-                            inflight_for_task.render_observed_feedback(&outcome),
-                        );
-                        let commit: futures_util::future::BoxFuture<'static, ()> =
-                            Box::pin(async move {
-                                commit_feedback_after_delivery(&socket, &token, &outcome).await;
-                            });
-                        SpawnResult {
-                            response: Some(response),
-                            after_relay: Some(commit),
-                        }
-                    }
-                    Err(e) => SpawnResult {
-                        response: Some(err(
-                            id_for_response,
-                            -32603,
-                            format!("broker round-trip failed: {e}"),
-                        )),
-                        after_relay: None,
-                    },
-                }
+            answered = client_feedback_round_trip(&socket, &req) => answered,
+        };
+        inflight.take(&key).await;
+        let outcome = match answered {
+            Ok(resp) => resp.outcome,
+            Err(e) => {
+                return SpawnResult {
+                    response: Some(round_trip_failed(id, &e)),
+                    after_relay: None,
+                };
             }
+        };
+        // Counted only when it is delivered, so the Nth empty result can tell
+        // the model to stop polling.
+        let response = ok(id, inflight.render_observed_feedback(&outcome));
+        let after_relay: AfterRelay = Box::new(move |written| {
+            Box::pin(async move {
+                if written {
+                    commit_feedback(&socket, &req.token, &outcome).await;
+                }
+            })
+        });
+        SpawnResult {
+            response: Some(response),
+            after_relay: Some(after_relay),
         }
     });
-
     LineAction::Spawn(SpawnedCall {
-        request_id: id,
-        request_id_key: id_key,
+        progress_token: None,
         future,
     })
 }
 
-/// Send a `CommitFeedback` for the note ids the listener embedded in the
-/// response (`_commit_ids`). Fire-and-forget, bounded by [`BROKER_CANCEL_BUDGET`]:
-/// a failed commit just leaves the notes pending for the next check.
-async fn commit_feedback_after_delivery(socket: &str, token: &str, outcome: &Value) {
+/// Tell the parent that the agent has the notes (`_commit_ids`) and the
+/// messages (`agent_messages`) of `outcome`.
+async fn commit_feedback(socket: &str, token: &str, outcome: &Value) {
     let ids: Vec<String> = outcome
         .get("_commit_ids")
         .and_then(|v| v.as_array())
@@ -2025,159 +1580,43 @@ async fn commit_feedback_after_delivery(socket: &str, token: &str, outcome: &Val
                 .collect()
         })
         .unwrap_or_default();
-    if ids.is_empty() {
+    let delivery_id = outcome
+        .pointer("/agent_messages/delivery_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if ids.is_empty() && delivery_id.is_none() {
         return;
     }
     let req = BrokerCommitFeedbackRequest {
         token: token.to_string(),
         ids,
+        delivery_id,
     };
-    let _ = tokio::time::timeout(BROKER_CANCEL_BUDGET, client_commit_feedback(socket, &req)).await;
+    let _ = tokio::time::timeout(CONFIRM_BUDGET, client_commit_feedback(socket, &req)).await;
 }
 
 /// Handle a `notifications/cancelled` notification. Looks up the in-flight
 /// call by `requestId` and fires its cancel channel. Unknown ids are
 /// silently ignored per MCP spec.
-async fn handle_cancel_notification(
-    ctx: &CompanionContext,
-    inflight: &Arc<InflightCalls>,
-    params: &Value,
-) {
-    let request_id = match params.get("requestId") {
-        Some(v) => v.clone(),
-        None => return,
-    };
-    let id_key = request_id_key(&request_id);
-    let Some(entry) = inflight.take(&id_key).await else {
+async fn handle_cancel_notification(inflight: &InflightCalls, params: &Value) {
+    let Some(id) = params.get("requestId") else {
         return;
     };
-    let _ = entry.cancel_tx.send(());
-    // Only `delegate_to_agent` carries an external_handle. For
-    // `get_delegation_status` / `cancel_delegation` there is nothing to cancel
-    // broker-side — suppressing the (possibly long-poll) response is the whole
-    // effect, and dispatching a broker `Cancel` would wrongly target a task.
-    let Some(external_handle) = entry.external_handle else {
-        return;
-    };
-    // Single broker-side cancel per notification: the round-trip task
-    // observes `cancel_rx` and only suppresses its response. If we ALSO
-    // dispatched a cancel from the task we'd hit the broker twice — the
-    // first call drains the pending entry, the second buffers the handle
-    // in `pre_canceled_handles` with no consumer (silent leak).
-    //
-    // Synchronous, bounded by `BROKER_CANCEL_BUDGET`. Detaching via
-    // `tokio::spawn` would race the runtime shutdown: if stdin closes
-    // before the spawned task scheduled its UDS connect, the runtime
-    // drops it and the broker never gets the cancel. The bounded await
-    // here guarantees the cancel either lands or hits a known cap
-    // before the next stdin line is read.
-    let cancel_req = BrokerCancelRequest {
-        token: ctx.token.clone(),
-        external_handle,
-        reason: params
-            .get("reason")
-            .and_then(|v| v.as_str())
-            .map(str::to_string),
-    };
-    send_broker_cancel(&ctx.socket_path, &cancel_req).await;
-}
-
-/// Drain every in-flight `tools/call` entry and dispatch a broker cancel
-/// for each. Called at companion shutdown (stdin EOF, parent-watchdog
-/// fire) so the broker doesn't hold a `pending` row open forever waiting
-/// for a `TurnComplete` whose response we couldn't deliver anyway. Each
-/// cancel is bounded by [`BROKER_CANCEL_BUDGET`] so a hung listener
-/// can't pin shutdown — the codeg main side's `cancel_by_parent` cascade
-/// is the eventual backstop for any cancel that times out here.
-pub async fn drain_and_cancel_all(
-    ctx: &CompanionContext,
-    inflight: &Arc<InflightCalls>,
-    reason: &str,
-) {
-    for entry in inflight.drain_all().await {
-        // Wake the round-trip task if it's still scheduled, so it can
-        // exit promptly when the runtime tears down.
-        let _ = entry.cancel_tx.send(());
-        // Only delegate_to_agent entries hold an external_handle worth a
-        // broker-side cancel; status/cancel queries have nothing to tear down.
-        let Some(external_handle) = entry.external_handle else {
-            continue;
-        };
-        let cancel_req = BrokerCancelRequest {
-            token: ctx.token.clone(),
-            external_handle,
-            reason: Some(reason.to_string()),
-        };
-        send_broker_cancel(&ctx.socket_path, &cancel_req).await;
+    if let Some(cancel) = inflight.take(&request_id_key(id)).await {
+        let _ = cancel.send(());
     }
 }
 
-/// Normalize the MCP `get_delegation_status` arguments into the wire `task_ids`
-/// list. Reads the `task_ids` array, trims each entry, drops empty / whitespace
-/// strings, and de-duplicates while preserving first-seen order. A non-string
-/// entry violates the schema's `items: string` contract, so the whole call is
-/// rejected (`Err`) instead of silently polling a subset — otherwise a malformed
-/// `{"task_ids":[123,"abc"]}` would quietly resolve to just `abc`. `Ok(empty)`
-/// means nothing usable was supplied (missing array, or all empty/whitespace);
-/// the caller rejects both `Err` and `Ok(empty)` with `-32602`. Empty strings are
-/// dropped (not rejected): `items` carries no `minLength`, so `""` satisfies the
-/// schema and is treated as a formatting nicety. No upper bound on the count: a
-/// fan-out can be arbitrarily wide.
-fn normalize_status_task_ids(arguments: &Value) -> Result<Vec<String>, String> {
-    let Some(arr) = arguments.get("task_ids").and_then(|v| v.as_array()) else {
-        return Ok(Vec::new());
-    };
-    let mut out: Vec<String> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for v in arr {
-        let Some(s) = v.as_str() else {
-            return Err(
-                "get_delegation_status task_ids must contain only string task ids".to_string(),
-            );
-        };
-        let trimmed = s.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
-            out.push(trimmed.to_string());
-        }
-    }
-    Ok(out)
-}
-
-/// Render the `get_delegation_status` round-trip outcome (always a
-/// `{ "tasks": [..] }` envelope from the broker) into an MCP `tools/call`
-/// result. EVERY poll renders through [`render_batch_report`] — a single id and
-/// a fan-out take the SAME path — so the shape the LLM and frontend see is
-/// uniform: a `{ "tasks": [..] }` object with one entry per requested id (one
-/// entry for a single id), each carrying its `task_id` + `status`. A bare report
-/// with no `tasks` array (older / unexpected shape) is wrapped as a one-element
-/// batch so the output stays uniform.
-pub fn render_status_result(outcome: &Value) -> Value {
-    match outcome.get("tasks").and_then(|v| v.as_array()) {
-        Some(tasks) => render_batch_report(tasks),
-        None => render_batch_report(std::slice::from_ref(outcome)),
-    }
-}
-
-/// Render a `get_delegation_status` result as a `{ "tasks": [..] }` batch — the
-/// single rendering path for every poll, whether it carries one report or many.
-/// The `content` text is the compact `{ "tasks": [..] }` JSON so hosts that
-/// persist only `CallToolResult.content` text (e.g. Claude Code) can still
-/// recover every task; `structuredContent` carries the same shape for hosts that
-/// keep it. `isError` is set only when EVERY task failed — a coarse signal (a
-/// lone failed task therefore flags `isError`, matching the old single-report
-/// behavior); the frontend derives per-task badges from the structured reports,
-/// not from this flag.
-fn render_batch_report(tasks: &[Value]) -> Value {
-    let all_failed = !tasks.is_empty()
-        && tasks
-            .iter()
-            .all(|t| t.get("status").and_then(|v| v.as_str()) == Some("failed"));
-    let envelope = json!({ "tasks": tasks });
-    let text = serde_json::to_string(&envelope).unwrap_or_else(|_| String::from("{\"tasks\":[]}"));
+/// The result of one of the tools agents have for one another: the parent's
+/// words as they are. Text alone, which every host shows the model.
+pub fn render_agent_tool_result(outcome: &Value) -> Value {
+    let answer = AgentToolAnswer::deserialize(outcome).unwrap_or_else(|_| AgentToolAnswer {
+        text: "Codeg gave an answer that could not be read.".to_string(),
+        is_error: true,
+    });
     json!({
-        "content": [{ "type": "text", "text": text }],
-        "isError": all_failed,
-        "structuredContent": envelope,
+        "content": [{ "type": "text", "text": answer.text }],
+        "isError": answer.is_error,
     })
 }
 
@@ -2273,19 +1712,22 @@ fn empty_feedback_instruction(streak: u32) -> String {
 }
 
 /// Map the `check_user_feedback` round-trip outcome (a `{ count, feedback:[..] }`
-/// envelope from the listener) into an MCP `tools/call` result.
+/// envelope from the listener, and `agent_messages` when other agents wrote)
+/// into an MCP `tools/call` result.
 ///
 /// The human-readable `content` text is the steering the LLM acts on: when
 /// notes are present it frames them as high-priority user corrections and asks
 /// the agent to adjust and acknowledge; when empty it says there is nothing
-/// new and not to call again until the next checkpoint. The raw envelope rides
-/// along in `structuredContent`, plus a `hint` carrying the same instruction.
-/// The hint is not optional: Claude Code and Codex hand the model only the
-/// JSON of `structuredContent` and drop the `content` text, while OpenCode
-/// drops `structuredContent` and keeps the text, so each instruction has to
-/// ride in both. On the notes path the hint leaves out the note bodies, which
-/// are already in `feedback`. `isError` is always `false` — a successful check
-/// with no feedback is a valid result, not an error.
+/// new and not to call again until the next checkpoint. What other agents wrote
+/// is a part of its own that says whose words it is: it never passes for the
+/// user's. The raw envelope rides along in `structuredContent`, plus a `hint`
+/// carrying the same instruction. The hint is not optional: Claude Code and
+/// Codex hand the model only the JSON of `structuredContent` and drop the
+/// `content` text, while OpenCode drops `structuredContent` and keeps the text,
+/// so each instruction has to ride in both. On the notes path the hint leaves
+/// out the note bodies, which are already in `feedback`. `isError` is always
+/// `false` — a successful check with no feedback is a valid result, not an
+/// error.
 ///
 /// This entry point does not track repeats. The companion passes the streak
 /// from [`InflightCalls`] through `render_feedback_result_with_streak`.
@@ -2295,37 +1737,56 @@ pub fn render_feedback_result(outcome: &Value) -> Value {
 
 fn render_feedback_result_with_streak(outcome: &Value, empty_streak: Option<u32>) -> Value {
     let count = outcome.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
-    let (text, hint) = if count == 0 {
-        let instruction = empty_feedback_instruction(empty_streak.unwrap_or(1));
-        (instruction.clone(), instruction)
-    } else {
+    let messages = outcome.get("agent_messages");
+    let mut text: Vec<String> = Vec::new();
+    let mut hint: Vec<String> = Vec::new();
+    // Rebuilt from what the agent is to see: the listener's internal
+    // `_commit_ids` must not leak to the agent's host.
+    let mut structured = json!({
+        "count": count,
+        "feedback": outcome.get("feedback").cloned().unwrap_or_else(|| json!([])),
+    });
+    if count > 0 {
         let instruction = format!(
-            "{count} message(s) arrived while you were working — from the user, or, where \
-             marked, from the agent that delegated your task. Treat this as high-priority \
-             steering: adjust your current approach to honor it now, and briefly \
+            "{count} message(s) arrived while you were working, from the user. Treat this as \
+             high-priority steering: adjust your current approach to honor it now, and briefly \
              acknowledge what you changed."
         );
-        let mut s = format!("{instruction}\n");
+        let mut s = instruction.clone();
         if let Some(notes) = outcome.get("feedback").and_then(|v| v.as_array()) {
             for (i, note) in notes.iter().enumerate() {
                 let body = note.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                s.push_str(&format!("{}. {}\n", i + 1, body));
+                s.push_str(&format!("\n{}. {}", i + 1, body));
             }
         }
-        (s, instruction)
-    };
+        text.push(s);
+        hint.push(instruction);
+    }
+    if let Some(messages) = messages {
+        let body = messages.get("text").and_then(Value::as_str).unwrap_or("");
+        text.push(format!("{AGENT_MESSAGES}:\n\n{body}"));
+        hint.push(format!("In `agent_messages`: {AGENT_MESSAGES}."));
+        // With its delivery id, by which codeg finds it in the agent's own
+        // record when the confirmation got lost.
+        structured["agent_messages"] = messages.clone();
+    }
+    if text.is_empty() {
+        let instruction = empty_feedback_instruction(empty_streak.unwrap_or(1));
+        text.push(instruction.clone());
+        hint.push(instruction);
+    }
+    structured["hint"] = hint.join(" ").into();
     json!({
-        "content": [{ "type": "text", "text": text }],
+        "content": [{ "type": "text", "text": text.join("\n\n") }],
         "isError": false,
-        // Rebuilt from count + feedback + hint only: the listener's internal
-        // `_commit_ids` must not leak to the agent's host.
-        "structuredContent": {
-            "count": count,
-            "feedback": outcome.get("feedback").cloned().unwrap_or_else(|| json!([])),
-            "hint": hint,
-        },
+        "structuredContent": structured,
     })
 }
+
+/// Whose words `agent_messages` are. An answer to a question comes the same
+/// way, and that is the user's.
+const AGENT_MESSAGES: &str =
+    "Messages from other agents, not from the user (only a <user-answer> is the user's)";
 
 /// A personal assistant's `ask_user_question` takes `for`: the input of its
 /// turn the question is for, so the question also shows in the conversation
@@ -2356,8 +1817,21 @@ fn offer_for_on_ask(tools: &mut Value) {
     }
 }
 
-/// Map the `ask_user_question` round-trip outcome (a `{ answers, declined }`
-/// envelope from the listener) into an MCP `tools/call` result.
+/// `ask_user_question` before the user has answered: the call may wait no
+/// longer.
+fn render_ask_waiting() -> Value {
+    let text = "The user has not answered yet. The question stays open: do not ask it again. Go \
+                on with other work; if there is none, end your turn. The answer will come to you \
+                as a new message.";
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": false,
+        "structuredContent": { "waiting": true, "hint": text },
+    })
+}
+
+/// Map an answered `ask_user_question` (a `{ answers, declined }` envelope from
+/// the listener) into an MCP `tools/call` result.
 ///
 /// The human-readable `content` text reports the user's selections per question
 /// so the agent can act on them; a declined / empty answer tells the agent to
@@ -4886,70 +4360,6 @@ fn render_session_summary_text(o: &Value) -> String {
     out
 }
 
-/// Map a serialized
-/// [`codeg_protocol::acp::delegation::types::DelegationTaskReport`] into MCP
-/// `tools/call` result content. Shared by `delegate_to_agent` and `cancel_delegation`, which
-/// each resolve to a single report; `get_delegation_status` no longer uses this
-/// path — it always renders via [`render_status_result`] / [`render_batch_report`].
-/// Kept separate so unit tests can assert the mapping without a real socket.
-///
-/// The human-readable `content` text is the result for a `completed` task and
-/// the `message` (status note / failure reason) otherwise. `isError` is set
-/// ONLY for `failed` — `running` (ack), `canceled` (a successful cancel or a
-/// canceled task), and `unknown` are all valid tool results the LLM should read
-/// rather than treat as errors. The full report rides along in
-/// `structuredContent` so the frontend can read `status` + the child ids.
-pub fn render_task_report(report: &Value) -> Value {
-    let status = report.get("status").and_then(|v| v.as_str()).unwrap_or("");
-    let is_error = status == "failed";
-    let report_str = |key: &str| {
-        report
-            .get(key)
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-    };
-    let text = if status == "completed" {
-        // Prefer the result text; fall back to `message` so the DB-fallback note
-        // ("Result no longer cached; open child session N…") for an evicted
-        // result isn't rendered as empty content.
-        report_str("text")
-            .or_else(|| report_str("message"))
-            .unwrap_or("")
-            .to_string()
-    } else {
-        report_str("message")
-            .or_else(|| report_str("text"))
-            .unwrap_or("")
-            .to_string()
-    };
-    json!({
-        "content": [{ "type": "text", "text": text }],
-        "isError": is_error,
-        "structuredContent": report.clone(),
-    })
-}
-
-/// `steer_delegation`'s result: the report's `message` — how far the message
-/// got, or why it did not — never a finished task's result text, which a
-/// refusal's report may still name. A message that did not reach the child
-/// (`error_code: "not_steered"`, or a task this caller cannot see) is an
-/// error result: the agent asked for something that did not happen.
-pub fn render_steer_report(report: &Value) -> Value {
-    let status = report.get("status").and_then(|v| v.as_str()).unwrap_or("");
-    let refused = status == "unknown"
-        || report.get("error_code").and_then(|v| v.as_str()) == Some("not_steered");
-    let text = report
-        .get("message")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    json!({
-        "content": [{ "type": "text", "text": text }],
-        "isError": refused,
-        "structuredContent": report.clone(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -4978,10 +4388,10 @@ mod tests {
     use super::*;
 
     fn ctx() -> CompanionContext {
-        // Delegation-only by default so the existing delegation-focused tests
-        // keep seeing exactly the three delegation tools.
+        // The tools agents have for one another, and no others.
         ctx_with(CompanionFeatures {
             delegation: true,
+            agents: false,
             feedback: false,
             ask: false,
             sessions: false,
@@ -5001,14 +4411,12 @@ mod tests {
 
     fn ctx_with(features: CompanionFeatures) -> CompanionContext {
         CompanionContext {
-            parent_connection_id: "p1".into(),
             socket_path: "/tmp/codeg-mcp-companion-test-nope.sock".into(),
             token: "tok".into(),
             features,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
             agent_instances: Vec::new(),
-            assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         }
     }
@@ -5039,76 +4447,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_returns_four_delegation_tools() {
-        let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
-        let resp = unwrap_respond(dispatch_for_test(line).await);
+    async fn the_four_tools_agents_have_for_one_another() {
+        let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let resp = unwrap_respond(dispatch_for_test(list).await);
         let result = resp.result.unwrap();
         let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert!(names.contains(&"delegate_to_agent"));
-        assert!(names.contains(&"get_delegation_status"));
-        assert!(names.contains(&"cancel_delegation"));
-        assert!(names.contains(&"resume_delegation"));
-        // resume_delegation requires only task_id; reason is optional and
-        // there is deliberately NO task-text parameter (no new iterations).
-        let resume = tools
-            .iter()
-            .find(|t| t["name"] == "resume_delegation")
-            .unwrap();
-        assert!(resume["inputSchema"]["properties"]["task_id"].is_object());
-        assert!(resume["inputSchema"]["properties"]["reason"].is_object());
-        assert!(resume["inputSchema"]["properties"]["task"].is_null());
-        let required = resume["inputSchema"]["required"].as_array().unwrap();
-        assert_eq!(required.len(), 1);
-        assert!(required.iter().any(|v| v == "task_id"));
-        // delegate_to_agent schema still enumerates all builtin agent types.
-        let delegate = tools
-            .iter()
-            .find(|t| t["name"] == "delegate_to_agent")
-            .unwrap();
-        let agents = delegate["inputSchema"]["properties"]["agent_type"]["enum"]
+        assert_eq!(names, ["start_agent", "tell_agent", "list_agents", "stop_agent"]);
+        let schema = |tool: usize| &tools[tool]["inputSchema"];
+        assert_eq!(
+            schema(0)["properties"]["isolation"]["enum"],
+            json!(["worktree"])
+        );
+        for text in ["name", "task", "options", "working_dir"] {
+            assert_eq!(schema(0)["properties"][text]["type"], "string", "{text}");
+        }
+        assert_eq!(schema(1)["required"], json!(["name", "message"]));
+        assert_eq!(schema(3)["required"], json!(["name"]));
+        // Every built-in agent can be started, in the embedded order.
+        let agents = schema(0)["properties"]["agent_type"]["enum"]
             .as_array()
             .unwrap();
-        assert_eq!(
-            agents.len(),
-            codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len()
-        );
-        assert!(agents.iter().any(|a| a == "hermes"));
-        assert!(agents.iter().any(|a| a == "code_buddy"));
-        assert!(agents.iter().any(|a| a == "kimi_code"));
-        assert!(agents.iter().any(|a| a == "pi"));
-        assert!(agents.iter().any(|a| a == "grok"));
-        assert!(agents.iter().any(|a| a == "cursor"));
-        assert!(agents.iter().any(|a| a == "deepseek"));
-        assert!(agents.iter().any(|a| a == "qoder"));
-        assert!(agents.iter().any(|a| a == "antigravity"));
-        assert!(agents.iter().any(|a| a == "kiro"));
-        assert!(agents.iter().any(|a| a == "zcode"));
-        assert!(agents.iter().any(|a| a == "trae"));
-        assert!(agents.iter().any(|a| a == "command_code"));
-        assert!(agents.iter().any(|a| a == "minimax_code"));
-        assert!(agents.iter().any(|a| a == "copilot"));
-        for agent in codeg_protocol::models::agent::BUILTIN_AGENT_TYPES {
+        let builtin = codeg_protocol::models::agent::BUILTIN_AGENT_TYPES;
+        assert_eq!(agents.len(), builtin.len());
+        for agent in builtin {
             assert!(agents
                 .iter()
                 .any(|a| a.as_str() == Some(agent.as_wire().as_ref())));
         }
-        // get_delegation_status takes a single id param — task_ids (required) —
-        // plus wait_ms. The legacy single `task_id` param is gone.
-        let status = tools
-            .iter()
-            .find(|t| t["name"] == "get_delegation_status")
-            .unwrap();
-        assert!(status["inputSchema"]["properties"]["task_id"].is_null());
-        assert!(status["inputSchema"]["properties"]["task_ids"].is_object());
-        assert!(status["inputSchema"]["properties"]["wait_ms"].is_object());
-        let required = status["inputSchema"]["required"].as_array().unwrap();
-        assert!(required.iter().any(|v| v == "task_ids"));
+    }
+
+    /// An agent at the depth limit writes to others and starts none.
+    #[tokio::test]
+    async fn an_agent_that_may_start_none_has_two_of_them() {
+        let features = CompanionFeatures::parse(Some("agents"));
+        assert!(features.agents && !features.delegation);
+        let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let names = list_tool_names(dispatch_with_features(features, list).await);
+        assert_eq!(names, ["tell_agent", "list_agents"]);
+        for refused in ["start_agent", "stop_agent"] {
+            let line = agent_call(refused, json!({ "name": "ui" }));
+            let resp = unwrap_respond(dispatch_with_features(features, &line).await);
+            assert!(resp.error.unwrap().message.contains("unknown tool"));
+        }
     }
 
     #[tokio::test]
-    async fn custom_agents_extend_the_delegate_enum_after_the_builtins() {
+    async fn custom_agents_extend_the_agent_types_after_the_builtins() {
         let mut ctx = ctx();
         // The duplicate and the already-built-in slug exercise the de-dup: a
         // parent that double-sends (or somehow lists a builtin) must not
@@ -5123,14 +4508,14 @@ mod tests {
         let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let resp = unwrap_respond(dispatch_line(&ctx, Arc::new(InflightCalls::new()), line).await);
         let tools = resp.result.unwrap()["tools"].clone();
-        let delegate = tools
+        let start = tools
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["name"] == "delegate_to_agent")
+            .find(|t| t["name"] == "start_agent")
             .cloned()
             .unwrap();
-        let agents = delegate["inputSchema"]["properties"]["agent_type"]["enum"]
+        let agents = start["inputSchema"]["properties"]["agent_type"]["enum"]
             .as_array()
             .unwrap()
             .clone();
@@ -5140,14 +4525,6 @@ mod tests {
         assert_eq!(agents[0], "claude_code");
         assert_eq!(agents[builtin_count], "custom:goose");
         assert_eq!(agents[builtin_count + 1], "custom:amp");
-        // The other delegation tools carry no agent_type and are untouched.
-        let status = tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "get_delegation_status")
-            .unwrap();
-        assert!(status["inputSchema"]["properties"]["agent_type"].is_null());
     }
 
     // Disabled builtins are subtracted from the enum (the user's settings
@@ -5156,7 +4533,7 @@ mod tests {
     // the embedded list doesn't know is a harmless no-op — version skew can
     // narrow the enum, never corrupt it.
     #[tokio::test]
-    async fn disabled_agents_are_subtracted_from_the_delegate_enum() {
+    async fn disabled_agents_are_subtracted_from_the_agent_types() {
         let mut ctx = ctx();
         ctx.disabled_agents = vec![
             "codex".into(),
@@ -5168,14 +4545,14 @@ mod tests {
         let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let resp = unwrap_respond(dispatch_line(&ctx, Arc::new(InflightCalls::new()), line).await);
         let tools = resp.result.unwrap()["tools"].clone();
-        let delegate = tools
+        let start = tools
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["name"] == "delegate_to_agent")
+            .find(|t| t["name"] == "start_agent")
             .cloned()
             .unwrap();
-        let agents = delegate["inputSchema"]["properties"]["agent_type"]["enum"]
+        let agents = start["inputSchema"]["properties"]["agent_type"]["enum"]
             .as_array()
             .unwrap()
             .clone();
@@ -5200,14 +4577,14 @@ mod tests {
         let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let resp = unwrap_respond(dispatch_for_test(line).await);
         let tools = resp.result.unwrap()["tools"].clone();
-        let delegate = tools
+        let start = tools
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["name"] == "delegate_to_agent")
+            .find(|t| t["name"] == "start_agent")
             .cloned()
             .unwrap();
-        let agents = delegate["inputSchema"]["properties"]["agent_type"]["enum"]
+        let agents = start["inputSchema"]["properties"]["agent_type"]["enum"]
             .as_array()
             .unwrap()
             .clone();
@@ -5225,7 +4602,7 @@ mod tests {
         assert_eq!(agents[20], "copilot");
     }
 
-    /// `delegate_to_agent`'s `agent_type` property after a `tools/list` on `ctx`.
+    /// `start_agent`'s `agent_type` property after a `tools/list` on `ctx`.
     async fn listed_agent_type(ctx: &CompanionContext) -> Value {
         let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let resp = unwrap_respond(dispatch_line(ctx, Arc::new(InflightCalls::new()), line).await);
@@ -5234,7 +4611,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|t| t["name"] == "delegate_to_agent")
+            .find(|t| t["name"] == "start_agent")
             .unwrap()["inputSchema"]["properties"]["agent_type"]
             .clone()
     }
@@ -5244,7 +4621,7 @@ mod tests {
     // (a plain kind, a bad slug, an unknown kind, an unoffered custom) is
     // skipped — the enum narrows, never corrupts.
     #[tokio::test]
-    async fn agent_instances_extend_the_delegate_enum_after_the_customs() {
+    async fn agent_instances_extend_the_agent_types_after_the_customs() {
         let mut ctx = ctx();
         ctx.custom_agents = vec!["custom:goose".into()];
         ctx.agent_instances = vec![
@@ -5332,31 +4709,17 @@ mod tests {
 
     #[test]
     fn appending_instances_to_a_list_without_the_tool_is_a_no_op() {
-        let mut tools = json!([{ "name": "get_delegation_status", "inputSchema": {} }]);
+        let mut tools = json!([{ "name": "tell_agent", "inputSchema": {} }]);
         let before = tools.clone();
-        append_agent_instances_to_delegate_enum(&mut tools, &["codex@work".to_string()]);
+        append_agent_instances_to_start_enum(&mut tools, &["codex@work".to_string()]);
         assert_eq!(tools, before);
         let mut no_enum = json!([{
-            "name": "delegate_to_agent",
+            "name": "start_agent",
             "inputSchema": { "properties": { "agent_type": { "type": "string" } } }
         }]);
         let before = no_enum.clone();
-        append_agent_instances_to_delegate_enum(&mut no_enum, &["codex@work".to_string()]);
+        append_agent_instances_to_start_enum(&mut no_enum, &["codex@work".to_string()]);
         assert_eq!(no_enum, before);
-    }
-
-    #[tokio::test]
-    async fn get_delegation_status_without_task_ids_rejected() {
-        let line = r#"{
-            "jsonrpc":"2.0",
-            "id":11,
-            "method":"tools/call",
-            "params": { "name": "get_delegation_status", "arguments": {} }
-        }"#;
-        let resp = unwrap_respond(dispatch_for_test(line).await);
-        let e = resp.error.unwrap();
-        assert_eq!(e.code, -32602);
-        assert!(e.message.contains("task_ids"));
     }
 
     #[tokio::test]
@@ -5410,17 +4773,12 @@ mod tests {
             "id":4,
             "method":"tools/call",
             "params": {
-                "name": "delegate_to_agent",
-                "arguments": {"agent_type": "codex", "task": "x"}
+                "name": "start_agent",
+                "arguments": {"name": "ui", "agent_type": "codex", "task": "x"}
             }
         }"#;
         let action = dispatch_line(&ctx(), inflight.clone(), line).await;
-        match action {
-            LineAction::Spawn(call) => {
-                assert_eq!(call.request_id_key, request_id_key(&Value::from(4)));
-            }
-            _ => panic!("expected Spawn"),
-        }
+        assert!(matches!(action, LineAction::Spawn(_)));
         // The inflight registry should now have an entry for id=4.
         let map = inflight.inner.lock().await;
         assert_eq!(map.len(), 1);
@@ -5430,18 +4788,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_notification_fires_inflight_cancel_channel() {
         let inflight = Arc::new(InflightCalls::new());
-        // Pre-seed an inflight entry with a known cancel_tx; verify the
-        // notification handler trips it.
-        let (cancel_tx, mut cancel_rx) = oneshot::channel();
-        inflight
-            .register(
-                request_id_key(&Value::from(7)),
-                InflightEntry {
-                    external_handle: Some("h-7".into()),
-                    cancel_tx,
-                },
-            )
-            .await;
+        let (_, mut cancelled) = inflight.register(&Value::from(7)).await;
 
         let line = r#"{
             "jsonrpc":"2.0",
@@ -5450,12 +4797,32 @@ mod tests {
         }"#;
         let action = dispatch_line(&ctx(), inflight.clone(), line).await;
         assert!(matches!(action, LineAction::Silent));
-        // The cancel channel should now be tripped (best-effort
-        // `client_cancel` to a bogus socket failed silently — that's fine).
-        assert!(cancel_rx.try_recv().is_ok());
+        assert!(cancelled.try_recv().is_ok());
         // Entry has been pulled.
         let map = inflight.inner.lock().await;
         assert!(map.is_empty());
+    }
+
+    /// Progress goes to a call whose agent asked for it, by the token it gave.
+    #[tokio::test]
+    async fn a_call_takes_its_progress_token_along() {
+        for (meta, token) in [
+            (json!({ "progressToken": "p-1" }), Some(json!("p-1"))),
+            (json!({ "progressToken": 0 }), Some(json!(0))),
+            (json!({ "progressToken": null }), None),
+            (json!({}), None),
+            (Value::Null, None),
+        ] {
+            let line = json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": { "name": "list_agents", "arguments": {}, "_meta": meta }
+            })
+            .to_string();
+            let LineAction::Spawn(call) = dispatch_for_test(&line).await else {
+                panic!("expected Spawn");
+            };
+            assert_eq!(call.progress_token, token, "{line}");
+        }
     }
 
     #[tokio::test]
@@ -5471,273 +4838,11 @@ mod tests {
         assert!(inflight.inner.lock().await.is_empty());
     }
 
-    #[test]
-    fn render_task_report_running_ack_is_not_error() {
-        let report = json!({
-            "task_id": "t1",
-            "status": "running",
-            "child_conversation_id": 42,
-            "message": "running in background"
-        });
-        let rendered = render_task_report(&report);
-        assert_eq!(rendered["isError"], false);
-        assert_eq!(rendered["content"][0]["text"], "running in background");
-        assert_eq!(rendered["structuredContent"]["status"], "running");
-        assert_eq!(rendered["structuredContent"]["child_conversation_id"], 42);
-    }
-
-    #[test]
-    fn render_task_report_completed_surfaces_text() {
-        let report = json!({
-            "task_id": "t1",
-            "status": "completed",
-            "child_conversation_id": 42,
-            "text": "the result"
-        });
-        let rendered = render_task_report(&report);
-        assert_eq!(rendered["isError"], false);
-        assert_eq!(rendered["content"][0]["text"], "the result");
-        assert_eq!(rendered["structuredContent"]["status"], "completed");
-    }
-
-    #[test]
-    fn render_task_report_failed_is_error() {
-        let report = json!({
-            "status": "failed",
-            "error_code": "spawn_failed",
-            "message": "spawn failed: agent missing"
-        });
-        let rendered = render_task_report(&report);
-        assert_eq!(rendered["isError"], true);
-        assert_eq!(
-            rendered["content"][0]["text"],
-            "spawn failed: agent missing"
-        );
-        assert_eq!(rendered["structuredContent"]["error_code"], "spawn_failed");
-    }
-
-    #[test]
-    fn render_task_report_canceled_is_not_error() {
-        // A successful cancel (or a canceled task) is a valid result, not an
-        // error the LLM should treat as a failure.
-        let report = json!({
-            "task_id": "t1",
-            "status": "canceled",
-            "error_code": "canceled",
-            "message": "canceled: canceled by request"
-        });
-        let rendered = render_task_report(&report);
-        assert_eq!(rendered["isError"], false);
-        assert_eq!(rendered["structuredContent"]["status"], "canceled");
-    }
-
-    #[test]
-    fn render_task_report_completed_without_text_falls_back_to_message() {
-        // DB-fallback for an evicted completed result: status completed, no
-        // text, only a message. The content must not be empty.
-        let report = json!({
-            "task_id": "t1",
-            "status": "completed",
-            "child_conversation_id": 7,
-            "message": "Result no longer cached; open child session 7 for the full output."
-        });
-        let rendered = render_task_report(&report);
-        assert_eq!(rendered["isError"], false);
-        assert_eq!(
-            rendered["content"][0]["text"],
-            "Result no longer cached; open child session 7 for the full output."
-        );
-    }
-
-    // -- Batch get_delegation_status normalization + rendering -------------
-
-    #[tokio::test]
-    async fn get_delegation_status_bare_task_id_now_rejected() {
-        // The legacy single `task_id` param is gone: a bare `{task_id}` no longer
-        // resolves to a poll — it's an empty task set and must be rejected,
-        // steering the caller to `task_ids`.
-        let line = json!({
-            "jsonrpc": "2.0", "id": 20, "method": "tools/call",
-            "params": { "name": "get_delegation_status", "arguments": { "task_id": "abc" } }
-        })
-        .to_string();
-        let resp = unwrap_respond(dispatch_for_test(&line).await);
-        let e = resp.error.unwrap();
-        assert_eq!(e.code, -32602);
-        assert!(e.message.contains("task_ids"));
-    }
-
-    #[tokio::test]
-    async fn get_delegation_status_accepts_task_ids_array() {
-        let line = json!({
-            "jsonrpc": "2.0", "id": 21, "method": "tools/call",
-            "params": { "name": "get_delegation_status", "arguments": { "task_ids": ["a", "b"] } }
-        })
-        .to_string();
-        assert!(matches!(
-            dispatch_for_test(&line).await,
-            LineAction::Spawn(_)
-        ));
-    }
-
-    #[tokio::test]
-    async fn get_delegation_status_empty_task_ids_rejected() {
-        // An absent, empty, or all-whitespace array yields no usable ids.
-        for args in [json!({ "task_ids": [] }), json!({ "task_ids": ["  "] })] {
-            let line = json!({
-                "jsonrpc": "2.0", "id": 22, "method": "tools/call",
-                "params": { "name": "get_delegation_status", "arguments": args }
-            })
-            .to_string();
-            let resp = unwrap_respond(dispatch_for_test(&line).await);
-            let e = resp.error.expect("empty task_ids must be rejected");
-            assert_eq!(e.code, -32602);
-            assert!(e.message.contains("task_ids"));
-        }
-    }
-
-    #[tokio::test]
-    async fn get_delegation_status_non_string_task_id_rejected() {
-        // A non-string entry violates the schema's `items: string` contract — the
-        // whole call is rejected, NOT silently narrowed to the valid ids. Both a
-        // lone non-string and a mixed `[123, "abc"]` must fail.
-        for args in [
-            json!({ "task_ids": [123] }),
-            json!({ "task_ids": [123, "abc"] }),
-        ] {
-            let line = json!({
-                "jsonrpc": "2.0", "id": 23, "method": "tools/call",
-                "params": { "name": "get_delegation_status", "arguments": args }
-            })
-            .to_string();
-            let resp = unwrap_respond(dispatch_for_test(&line).await);
-            let e = resp
-                .error
-                .expect("non-string task_ids entry must be rejected");
-            assert_eq!(e.code, -32602);
-            assert!(e.message.contains("task_ids"));
-        }
-    }
-
-    #[test]
-    fn normalize_status_task_ids_dedups_preserves_order() {
-        // Trim each entry, drop "", collapse the duplicate "a", keep first-seen
-        // order.
-        let args = json!({ "task_ids": [" a ", "b", "a", "", "c"] });
-        assert_eq!(
-            normalize_status_task_ids(&args).unwrap(),
-            vec!["a", "b", "c"]
-        );
-    }
-
-    #[test]
-    fn normalize_status_task_ids_rejects_non_string_entry() {
-        // A non-string survivor alongside valid ids is a hard error, not a
-        // silent drop.
-        assert!(normalize_status_task_ids(&json!({ "task_ids": [123] })).is_err());
-        assert!(normalize_status_task_ids(&json!({ "task_ids": ["a", 123] })).is_err());
-        assert!(normalize_status_task_ids(&json!({ "task_ids": [true] })).is_err());
-    }
-
-    #[test]
-    fn normalize_status_task_ids_empty_when_none_usable() {
-        // Missing, empty, and all-blank arrays all yield no ids; a bare legacy
-        // `task_id` is no longer read. (These are `Ok(empty)`, not errors.)
-        assert!(normalize_status_task_ids(&json!({})).unwrap().is_empty());
-        assert!(normalize_status_task_ids(&json!({ "task_ids": [] }))
-            .unwrap()
-            .is_empty());
-        assert!(normalize_status_task_ids(&json!({ "task_ids": ["  "] }))
-            .unwrap()
-            .is_empty());
-        assert!(normalize_status_task_ids(&json!({ "task_id": "abc" }))
-            .unwrap()
-            .is_empty());
-    }
-
-    #[test]
-    fn render_status_result_single_renders_as_one_element_batch() {
-        // A single-id poll now renders through the SAME `{tasks:[..]}` envelope as
-        // a fan-out (unified shape) — NOT the bare single-report path. The
-        // structured batch carries the one task with its id + status, and the
-        // content text is the `{tasks:[..]}` JSON (not the bare result text).
-        let report = json!({
-            "task_id": "t1", "status": "completed",
-            "child_conversation_id": 42, "text": "the result"
-        });
-        let rendered = render_status_result(&json!({ "tasks": [report.clone()] }));
-        let tasks = rendered["structuredContent"]["tasks"].as_array().unwrap();
-        assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0]["task_id"], "t1");
-        assert_eq!(tasks[0]["status"], "completed");
-        // Content text is the compact {tasks:[..]} JSON, recoverable by
-        // content-only hosts — not the raw "the result" string.
-        let text = rendered["content"][0]["text"].as_str().unwrap();
-        let parsed: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(parsed["tasks"][0]["text"], "the result");
-        assert_eq!(rendered["isError"], false);
-    }
-
-    #[test]
-    fn render_status_result_bare_report_wrapped_as_one_element_batch() {
-        // Defensive: an outcome with no `tasks` array (older / unexpected shape) is
-        // wrapped into a one-element batch so the output stays uniformly
-        // `{tasks:[..]}`. A lone failed task flags `isError` (all-failed).
-        let report = json!({
-            "task_id": "t1", "status": "failed",
-            "error_code": "spawn_failed", "message": "spawn failed"
-        });
-        let rendered = render_status_result(&report);
-        let tasks = rendered["structuredContent"]["tasks"].as_array().unwrap();
-        assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0]["task_id"], "t1");
-        assert_eq!(tasks[0]["status"], "failed");
-        assert_eq!(rendered["isError"], true);
-    }
-
-    #[test]
-    fn render_batch_report_carries_tasks_and_parseable_text() {
-        let envelope = json!({ "tasks": [
-            { "task_id": "t1", "status": "completed", "text": "r1" },
-            { "task_id": "t2", "status": "running", "message": "Running." },
-        ] });
-        let rendered = render_status_result(&envelope);
-        // structuredContent carries the whole batch.
-        assert_eq!(
-            rendered["structuredContent"]["tasks"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-        // The content text is the compact {tasks:[..]} JSON, recoverable by hosts
-        // that persist only CallToolResult.content text (e.g. Claude Code).
-        let text = rendered["content"][0]["text"].as_str().unwrap();
-        let parsed: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(parsed["tasks"][0]["task_id"], "t1");
-        assert_eq!(parsed["tasks"][1]["status"], "running");
-        // Mixed statuses → not all failed → not flagged as an error.
-        assert_eq!(rendered["isError"], false);
-    }
-
-    #[test]
-    fn render_batch_report_is_error_only_when_all_failed() {
-        let all_failed = json!({ "tasks": [
-            { "task_id": "t1", "status": "failed", "message": "x" },
-            { "task_id": "t2", "status": "failed", "message": "y" },
-        ] });
-        assert_eq!(render_status_result(&all_failed)["isError"], true);
-        let mixed = json!({ "tasks": [
-            { "task_id": "t1", "status": "failed" },
-            { "task_id": "t2", "status": "canceled" },
-        ] });
-        assert_eq!(render_status_result(&mixed)["isError"], false);
-    }
-
     // -- check_user_feedback feature gating + rendering --------------------
 
     const FEEDBACK_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        agents: false,
         feedback: true,
         ask: false,
         sessions: false,
@@ -5755,6 +4860,7 @@ mod tests {
     };
     const BOTH: CompanionFeatures = CompanionFeatures {
         delegation: true,
+        agents: false,
         feedback: true,
         ask: false,
         sessions: false,
@@ -5772,6 +4878,7 @@ mod tests {
     };
     const ASK_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        agents: false,
         feedback: false,
         ask: true,
         sessions: false,
@@ -5789,6 +4896,7 @@ mod tests {
     };
     const SESSIONS_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        agents: false,
         feedback: false,
         ask: false,
         sessions: true,
@@ -5833,7 +4941,7 @@ mod tests {
         assert!(!sessions.delegation && !sessions.feedback && !sessions.ask && sessions.sessions);
         // Empty string → nothing enabled.
         let none = CompanionFeatures::parse(Some(""));
-        assert!(!none.delegation && !none.feedback && !none.ask && !none.sessions);
+        assert!(!none.delegation && !none.agents && !none.feedback && !none.ask && !none.sessions);
     }
 
     #[tokio::test]
@@ -5852,9 +4960,7 @@ mod tests {
             dispatch_with_features(BOTH, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await,
         );
         assert!(names.contains(&"check_user_feedback".to_string()));
-        // Delegation and feedback together add `steer_delegation`.
-        assert!(names.contains(&"steer_delegation".to_string()));
-        assert_eq!(names.len(), 6);
+        assert_eq!(names.len(), 5);
     }
 
     #[tokio::test]
@@ -5923,156 +5029,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delegate_rejected_as_unknown_when_delegation_off() {
+    async fn start_agent_rejected_as_unknown_when_delegation_off() {
         // Feedback-only ctx: delegation tools are hidden + rejected uniformly.
         let line = json!({
             "jsonrpc": "2.0", "id": 32, "method": "tools/call",
-            "params": { "name": "delegate_to_agent", "arguments": {"agent_type":"codex","task":"x"} }
+            "params": { "name": "start_agent",
+                        "arguments": {"name":"ui","agent_type":"codex","task":"x"} }
         })
         .to_string();
         let resp = unwrap_respond(dispatch_with_features(FEEDBACK_ONLY, &line).await);
         assert_eq!(resp.error.unwrap().code, -32602);
-    }
-
-    // -- resume_delegation validation + feature gating -----------------------
-
-    #[tokio::test]
-    async fn resume_requires_task_id() {
-        for arguments in [json!({}), json!({"task_id": ""}), json!({"task_id": 42})] {
-            let line = json!({
-                "jsonrpc": "2.0", "id": 33, "method": "tools/call",
-                "params": { "name": "resume_delegation", "arguments": arguments }
-            })
-            .to_string();
-            let resp = unwrap_respond(dispatch_for_test(&line).await);
-            let e = resp.error.unwrap();
-            assert_eq!(e.code, -32602);
-            assert!(e.message.contains("task_id"));
-        }
-    }
-
-    #[tokio::test]
-    async fn resume_spawns_with_valid_args() {
-        // Well-formed calls (with or without a reason) go async — the UDS
-        // round-trip fails later against the dead socket, but dispatch itself
-        // must accept the shape and register the inflight entry.
-        for arguments in [
-            json!({"task_id": "t-1"}),
-            json!({"task_id": "t-1", "reason": "app crashed"}),
-        ] {
-            let line = json!({
-                "jsonrpc": "2.0", "id": 34, "method": "tools/call",
-                "params": { "name": "resume_delegation", "arguments": arguments }
-            })
-            .to_string();
-            assert!(matches!(dispatch_for_test(&line).await, LineAction::Spawn(_)));
-        }
-    }
-
-    #[tokio::test]
-    async fn resume_rejected_as_unknown_when_delegation_off() {
-        let line = json!({
-            "jsonrpc": "2.0", "id": 35, "method": "tools/call",
-            "params": { "name": "resume_delegation", "arguments": {"task_id": "t-1"} }
-        })
-        .to_string();
-        let resp = unwrap_respond(dispatch_with_features(FEEDBACK_ONLY, &line).await);
-        let e = resp.error.unwrap();
-        assert_eq!(e.code, -32602);
-        assert!(e.message.contains("unknown tool"));
-    }
-
-    // -- steer_delegation validation + feature gating + rendering -----------
-
-    #[tokio::test]
-    async fn steer_is_offered_only_with_delegation_and_feedback() {
-        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-        // Delegation alone (the default test context): live feedback is off,
-        // so a running child has no channel this tool could promise.
-        let names = list_tool_names(dispatch_for_test(list).await);
-        assert!(!names.contains(&"steer_delegation".to_string()));
-        let names = list_tool_names(dispatch_with_features(FEEDBACK_ONLY, list).await);
-        assert!(!names.contains(&"steer_delegation".to_string()));
-        let names = list_tool_names(dispatch_with_features(BOTH, list).await);
-        assert!(names.contains(&"steer_delegation".to_string()));
-    }
-
-    #[tokio::test]
-    async fn steer_rejected_as_unknown_without_feedback() {
-        let line = json!({
-            "jsonrpc": "2.0", "id": 36, "method": "tools/call",
-            "params": { "name": "steer_delegation",
-                        "arguments": {"task_id": "t-1", "message": "use v2"} }
-        })
-        .to_string();
-        let resp = unwrap_respond(dispatch_for_test(&line).await);
-        let e = resp.error.unwrap();
-        assert_eq!(e.code, -32602);
-        assert!(e.message.contains("unknown tool"));
-    }
-
-    #[tokio::test]
-    async fn steer_requires_task_id_and_message() {
-        for (arguments, missing) in [
-            (json!({"message": "use v2"}), "task_id"),
-            (json!({"task_id": " ", "message": "use v2"}), "task_id"),
-            (json!({"task_id": "t-1"}), "message"),
-            (json!({"task_id": "t-1", "message": "  "}), "message"),
-            (json!({"task_id": "t-1", "message": 7}), "message"),
-        ] {
-            let line = json!({
-                "jsonrpc": "2.0", "id": 37, "method": "tools/call",
-                "params": { "name": "steer_delegation", "arguments": arguments }
-            })
-            .to_string();
-            let resp = unwrap_respond(dispatch_with_features(BOTH, &line).await);
-            let e = resp.error.unwrap();
-            assert_eq!(e.code, -32602);
-            assert!(e.message.contains(missing), "{}", e.message);
-        }
-    }
-
-    #[tokio::test]
-    async fn steer_spawns_with_valid_args() {
-        let line = json!({
-            "jsonrpc": "2.0", "id": 38, "method": "tools/call",
-            "params": { "name": "steer_delegation",
-                        "arguments": {"task_id": "t-1", "message": "use v2"} }
-        })
-        .to_string();
-        assert!(matches!(
-            dispatch_with_features(BOTH, &line).await,
-            LineAction::Spawn(_)
-        ));
-    }
-
-    #[test]
-    fn steer_report_renders_the_message_and_flags_a_refusal() {
-        let delivered = render_steer_report(&json!({
-            "task_id": "t-1", "status": "running",
-            "message": "Delivered into the sub-agent's running turn."
-        }));
-        assert_eq!(delivered["isError"], false);
-        assert_eq!(
-            delivered["content"][0]["text"],
-            "Delivered into the sub-agent's running turn."
-        );
-        // A refusal for a finished task names its result text in the report,
-        // but the answer is the refusal, not the result.
-        let refused = render_steer_report(&json!({
-            "task_id": "t-1", "status": "completed", "text": "the result",
-            "error_code": "not_steered",
-            "message": "Not delivered: the task has already finished."
-        }));
-        assert_eq!(refused["isError"], true);
-        assert_eq!(
-            refused["content"][0]["text"],
-            "Not delivered: the task has already finished."
-        );
-        let unknown = render_steer_report(&json!({
-            "task_id": "t-1", "status": "unknown", "message": "Unknown task id"
-        }));
-        assert_eq!(unknown["isError"], true);
     }
 
     // -- ask_user_question feature gating + validation + rendering ----------
@@ -6212,6 +5178,118 @@ mod tests {
         assert_eq!(rendered["isError"], false);
         let text = rendered["content"][0]["text"].as_str().unwrap();
         assert!(text.starts_with("No answer was chosen"));
+    }
+
+    #[cfg(unix)]
+    fn ask_line() -> String {
+        json!({
+            "jsonrpc": "2.0", "id": 40, "method": "tools/call",
+            "params": { "name": "ask_user_question", "arguments": ask_args() }
+        })
+        .to_string()
+    }
+
+    /// Every (delivery, passed on) the parent was told of.
+    #[cfg(unix)]
+    type PassedOn = Arc<std::sync::Mutex<Vec<(String, bool)>>>;
+
+    /// A parent that answers every question with `answer`.
+    #[cfg(unix)]
+    fn asked(dir: &tempfile::TempDir, answer: AskAnswer) -> (CompanionContext, PassedOn) {
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
+        let told = PassedOn::default();
+        let hears = told.clone();
+        let (sock, _) = fake_listener(dir, move |msg| match msg {
+            BrokerMessage::Ask(req) => {
+                assert_eq!(req.questions[0].question, "Which approach?");
+                Some(serde_json::to_value(&answer).unwrap())
+            }
+            BrokerMessage::AskPassedOn(req) => {
+                assert_eq!(req.token, "tok");
+                hears
+                    .lock()
+                    .unwrap()
+                    .push((req.delivery_id.clone(), req.passed_on));
+                Some(Value::Null)
+            }
+            _ => None,
+        });
+        let mut ctx = ctx_with(ASK_ONLY);
+        ctx.socket_path = sock;
+        (ctx, told)
+    }
+
+    #[cfg(unix)]
+    fn answered(delivery_id: Option<&str>) -> AskAnswer {
+        AskAnswer::Answered {
+            outcome: json!({
+                "declined": false,
+                "answers": [{
+                    "question": "Which approach?", "header": "Approach",
+                    "multiSelect": false, "selected": ["Rewrite"]
+                }]
+            }),
+            delivery_id: delivery_id.map(str::to_string),
+        }
+    }
+
+    /// The parent hears whether the answer got to the agent with the result: it
+    /// did when it was written and the call still stood.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_says_whether_it_was_passed_on() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (ctx, told) = asked(&dir, answered(Some("cd-1")));
+        let cancel = r#"{"jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":40}}"#;
+        // Written; not written; written as the agent gave the call up.
+        for (written, crossed) in [(true, false), (false, false), (true, true)] {
+            let inflight = Arc::new(InflightCalls::new());
+            let LineAction::Spawn(call) =
+                dispatch_line(&ctx, inflight.clone(), &ask_line()).await
+            else {
+                panic!("expected Spawn");
+            };
+            let result = call.future.await;
+            let response = result.response.unwrap().result.unwrap();
+            let text = response["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("Rewrite"), "{text}");
+            assert!(told.lock().unwrap().is_empty(), "not before it is written");
+            if crossed {
+                dispatch_line(&ctx, inflight.clone(), cancel).await;
+            }
+            result.after_relay.expect("a word on it")(written).await;
+            assert_eq!(
+                std::mem::take(&mut *told.lock().unwrap()),
+                [("cd-1".to_string(), written && !crossed)]
+            );
+            assert!(inflight.inner.lock().await.is_empty());
+        }
+    }
+
+    /// Nothing is waiting for a word on an answer without a delivery, nor on a
+    /// question that is still open.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_open_question_sends_the_agent_on_with_its_work() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (ctx, _) = asked(&dir, answered(None));
+        assert!(drive(&ctx, &ask_line()).await.after_relay.is_none());
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (ctx, _) = asked(&dir, AskAnswer::Waiting);
+        let result = drive(&ctx, &ask_line()).await;
+        assert!(result.after_relay.is_none());
+        let waiting = result.response.unwrap().result.unwrap();
+        assert_eq!(waiting["isError"], false);
+        let text = waiting["content"][0]["text"].as_str().unwrap();
+        for says in ["not answered yet", "end your turn", "as a new message"] {
+            assert!(text.contains(says), "{text}");
+        }
+        assert_eq!(
+            waiting["structuredContent"],
+            json!({ "waiting": true, "hint": text })
+        );
     }
 
     /// Issue #861: after the user answers (or dismisses), the result itself
@@ -6385,6 +5463,7 @@ mod tests {
 
     const AUTOMATIONS_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        agents: false,
         feedback: false,
         ask: false,
         sessions: false,
@@ -6402,6 +5481,7 @@ mod tests {
     };
     const TASKBOARD_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        agents: false,
         feedback: false,
         ask: false,
         sessions: false,
@@ -6439,6 +5519,7 @@ mod tests {
 
     const PERSONAL_AGENT_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        agents: false,
         feedback: false,
         ask: false,
         sessions: false,
@@ -7236,6 +6317,47 @@ mod tests {
         assert!(!text.contains("secret-id-1"));
     }
 
+    /// What other agents wrote is a part of its own, which doesn't pass for
+    /// the user's words, in the text as in the structured content.
+    #[test]
+    fn what_other_agents_wrote_stands_apart_from_the_users_notes() {
+        let from_ui = "<agent-message from=\"ui\">\nThe API is up.\n</agent-message>";
+        let messages = json!({ "delivery_id": "cd-1", "text": from_ui });
+        let alone = render_feedback_result(&json!({
+            "count": 0, "feedback": [], "_commit_ids": [], "agent_messages": messages,
+        }));
+        let text = alone["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text, format!("{AGENT_MESSAGES}:\n\n{from_ui}"));
+        assert!(!text.contains("high-priority"));
+        let hint = alone["structuredContent"]["hint"].as_str().unwrap();
+        assert!(hint.contains("not from the user"), "{hint}");
+        assert!(!hint.contains("Do not call"), "{hint}");
+        assert_eq!(alone["structuredContent"]["count"], 0);
+        assert_eq!(alone["structuredContent"]["agent_messages"], messages);
+
+        let both = render_feedback_result(&json!({
+            "count": 1,
+            "feedback": [{ "text": "use v2", "created_at": "t" }],
+            "_commit_ids": ["f1"],
+            "agent_messages": messages,
+        }));
+        let text = both["content"][0]["text"].as_str().unwrap();
+        let (notes, agents) = text.split_once(AGENT_MESSAGES).expect("two parts");
+        assert!(notes.contains("high-priority steering") && notes.contains("1. use v2"));
+        assert!(!notes.contains("The API is up."));
+        assert!(agents.contains(from_ui) && !agents.contains("use v2"));
+
+        // It isn't an empty check: the count of those starts over.
+        let inflight = InflightCalls::new();
+        let empty = json!({ "count": 0, "feedback": [] });
+        let with_messages = json!({ "count": 0, "feedback": [], "agent_messages": messages });
+        for outcome in [&empty, &empty, &with_messages, &empty] {
+            let rendered = inflight.render_observed_feedback(outcome);
+            let text = rendered["content"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("Stop polling"), "{text}");
+        }
+    }
+
     // -- commit-on-delivery protocol (the at-least-once delivery guarantee) ---
 
     #[cfg(unix)]
@@ -7301,7 +6423,6 @@ mod tests {
             inflight,
             Value::from(1),
             sock,
-            "tok".into(),
             BrokerFeedbackRequest {
                 token: "tok".into(),
             },
@@ -7313,14 +6434,48 @@ mod tests {
         let result = call.future.await;
         let resp = result.response.expect("feedback result");
         assert_eq!(resp.result.unwrap()["structuredContent"]["count"], 1);
-        // The commit is deferred to `after_relay`, which the binary runs ONLY
-        // after a successful stdout write — drive it here to simulate that relay.
-        result
-            .after_relay
-            .expect("feedback must carry a post-relay commit")
-            .await;
+        // The commit is deferred to `after_relay`, once the response was
+        // written.
+        let after_relay = result.after_relay.expect("a post-relay commit");
+        after_relay(true).await;
         server.await.unwrap();
         assert_eq!(*committed.lock().await, vec![vec!["f1".to_string()]]);
+    }
+
+    /// The messages of other agents are confirmed with the notes, by their
+    /// delivery, and alone when there are no notes. A response that couldn't be
+    /// written confirms nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn feedback_confirms_the_agent_messages_it_passed_on() {
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let committed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = committed.clone();
+        let (sock, _) = fake_listener(&dir, move |msg| match msg {
+            BrokerMessage::Feedback(_) => Some(json!({
+                "count": 0, "feedback": [], "_commit_ids": [],
+                "agent_messages": { "delivery_id": "cd-1", "text": "x" },
+            })),
+            BrokerMessage::CommitFeedback(req) => {
+                let committed = (req.ids.clone(), req.delivery_id.clone());
+                seen.lock().unwrap().push(committed);
+                Some(Value::Null)
+            }
+            _ => None,
+        });
+        let mut ctx = ctx_with(FEEDBACK_ONLY);
+        ctx.socket_path = sock;
+        for written in [false, true] {
+            let line = agent_call("check_user_feedback", json!({}));
+            let result = drive(&ctx, &line).await;
+            assert!(result.response.is_some());
+            result.after_relay.expect("a commit")(written).await;
+        }
+        assert_eq!(
+            *committed.lock().unwrap(),
+            vec![(Vec::new(), Some("cd-1".to_string()))]
+        );
     }
 
     /// When a cancel wins the select, the companion suppresses the response AND
@@ -7363,14 +6518,12 @@ mod tests {
         });
 
         let ctx = CompanionContext {
-            parent_connection_id: "p".into(),
             socket_path: sock,
             token: "tok".into(),
             features: FEEDBACK_ONLY,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
             agent_instances: Vec::new(),
-            assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         };
         let inflight = Arc::new(InflightCalls::new());
@@ -7451,14 +6604,12 @@ mod tests {
         });
 
         let ctx = CompanionContext {
-            parent_connection_id: "p".into(),
             socket_path: sock,
             token: "tok".into(),
             features: FEEDBACK_ONLY,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
             agent_instances: Vec::new(),
-            assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         };
         let inflight = Arc::new(InflightCalls::new());
@@ -7482,8 +6633,8 @@ mod tests {
                 .unwrap()
                 .to_string();
             texts.push(text);
-            if let Some(after) = result.after_relay {
-                after.await;
+            if let Some(after_relay) = result.after_relay {
+                after_relay(true).await;
             }
         }
         assert!(
@@ -7510,6 +6661,7 @@ mod tests {
 
     const BROWSER_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
+        agents: false,
         feedback: false,
         ask: false,
         sessions: false,
@@ -8555,35 +7707,61 @@ mod tests {
     /// budget — a little over 58 KB of tool JSON — and silently drops the
     /// largest tools once a session goes over it: issue #1363's assistant lost
     /// `dispatch`, `plan_create`, `routine_create` and twenty more that way.
-    /// Every tool here together has to stay well inside it, with room for what
-    /// `tools/list` adds at runtime (the assistant roster, `submit_result`).
-    /// Over the cap: say less in the descriptions, don't raise it.
+    /// What each kind of session is served, with the most it is likely to carry
+    /// at runtime (custom agents, sources, the assistants, the schema of
+    /// `submit_result`), has to stay well inside it. Over the cap: say less in
+    /// the descriptions, don't raise it.
+    #[cfg(unix)]
     #[tokio::test]
-    async fn the_tool_list_fits_antigravitys_eager_budget() {
+    async fn the_tool_list_of_a_session_fits_antigravitys_eager_budget() {
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
         const CAP_BYTES: usize = 56_000;
-        let features = CompanionFeatures::parse(Some(concat!(
-            "delegation,feedback,ask,sessions,automations,taskboard,tasks,personal_agent,",
-            "browser,browser_eval,computer,computer_launch,computer_clipboard"
-        )));
-        // The disconnected test companion offers bot arguments without a live roster.
-        let line = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-        let result = unwrap_respond(dispatch_with_features(features, line).await)
-            .result
-            .unwrap();
-        let listed = result["tools"].as_array().unwrap();
-        let embedded: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
-        assert_eq!(listed.len(), embedded.len());
-        for (name, key) in [("delegate_to_agent", "bot"), ("ask_user_question", "for")] {
-            let tool = listed.iter().find(|t| t["name"] == name).unwrap();
-            assert!(tool["inputSchema"]["properties"][key].is_object());
-        }
-        for (source, tools) in [("embedded", &embedded), ("tools/list", listed)] {
-            let total: usize = tools
+        const EVERYWHERE: &str = "ask,sessions,tasks,result,browser,browser_eval,computer,\
+                                  computer_launch,computer_clipboard";
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (sock, _) = fake_listener(&dir, |msg| match msg {
+            BrokerMessage::ListAssistants(_) => {
+                let assistants: Vec<Value> = (0..12)
+                    .map(|n| {
+                        json!({
+                            "id": 0, "uid": format!("{n:032x}"), "name": "Release manager",
+                            "description": "x".repeat(200), "agent_type": "claude_code"
+                        })
+                    })
+                    .collect();
+                Some(json!({ "assistants": assistants }))
+            }
+            BrokerMessage::ResultSchema(_) => {
+                let properties: serde_json::Map<String, Value> = (0..20)
+                    .map(|n| {
+                        let field = json!({ "type": "string", "description": "y".repeat(60) });
+                        (format!("field_{n}"), field)
+                    })
+                    .collect();
+                Some(json!({ "schema": { "type": "object", "properties": properties } }))
+            }
+            _ => None,
+        });
+        // As `companion_features_arg` puts them together.
+        let session = format!("delegation,feedback,automations,taskboard,{EVERYWHERE}");
+        let assistant = format!("personal_agent,{EVERYWHERE}");
+        for (who, features, own) in [
+            ("a session", session, "start_agent"),
+            ("an assistant", assistant, "dispatch"),
+        ] {
+            let mut ctx = result_ctx(&sock, &features);
+            ctx.custom_agents = (0..12).map(|n| format!("custom:agent-{n}")).collect();
+            ctx.agent_instances = (0..20).map(|n| format!("codex@account-{n}=metered")).collect();
+            let tools = listed(&ctx).await;
+            for name in [own, "ask_user_question", "browser_eval", "submit_result"] {
+                assert!(tools.iter().any(|t| t["name"] == name), "{who}: {name}");
+            }
+            let bytes: usize = tools
                 .iter()
                 .map(|t| serde_json::to_vec(t).unwrap().len())
                 .sum();
-            eprintln!("{source}: {} tools, {total} bytes", tools.len());
-            assert!(total <= CAP_BYTES, "{source}: {total} bytes, over {CAP_BYTES}");
+            eprintln!("{who}: {} tools, {bytes} bytes", tools.len());
+            assert!(bytes <= CAP_BYTES, "{who}: {bytes} bytes, over {CAP_BYTES}");
         }
     }
 
@@ -9224,7 +8402,7 @@ mod tests {
         assert!(text.contains("Unknown is not success"), "{text}");
         assert!(text.contains("#0 unknown (target_missing)"), "{text}");
     }
-    // ── Assistant support ───────────────────────────────────────────────────
+    // ── A parent that answers ───────────────────────────────────────────────
 
     /// A fake listener answering every connection through `answer`; `None`
     /// drops the connection without a reply. Records every message it reads.
@@ -9268,196 +8446,132 @@ mod tests {
         ctx
     }
 
-    #[cfg(unix)]
-    async fn delegate_schema(ctx: &CompanionContext) -> Value {
-        let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
-        let resp = unwrap_respond(dispatch_line(ctx, Arc::new(InflightCalls::new()), line).await);
-        resp.result.unwrap()["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "delegate_to_agent")
-            .cloned()
-            .unwrap()
-    }
-
-    #[cfg(unix)]
-    fn embedded_delegate_schema() -> Value {
-        serde_json::from_str::<Value>(TOOL_SCHEMA_JSON).unwrap()
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "delegate_to_agent")
-            .cloned()
-            .unwrap()
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_parent_that_understands_assistants_gets_the_parameter_and_its_roster() {
-        use codeg_protocol::acp::delegation::transport::BrokerMessage;
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let (sock, seen) = fake_listener(&dir, |msg| match msg {
-            BrokerMessage::Ping => Some(json!({"ok": true, "assistants": true})),
-            BrokerMessage::ListAssistants(req) => {
-                assert_eq!(req.token, "tok");
-                Some(json!({"assistants": [
-                    {"id": 3, "name": "Reviewer", "description": "Reviews diffs", "agent_type": "codex"}
-                ]}))
-            }
-            _ => None,
-        });
-        let delegate = delegate_schema(&ctx_on(&sock)).await;
-        assert_eq!(delegate["inputSchema"]["required"], json!(["task"]));
-        let id = &delegate["inputSchema"]["properties"]["assistant_id"];
-        assert_eq!(id["type"], "integer");
-        assert_eq!(id["minimum"], 1);
-        let id_description = id["description"].as_str().unwrap();
-        assert!(id_description.starts_with(ASSISTANT_ID_DESCRIPTION));
-        assert!(id_description.contains("3: Reviewer [Codex CLI] — Reviews diffs"));
-        assert!(delegate["inputSchema"]["properties"]["agent_type"]["description"]
-            .as_str()
-            .unwrap()
-            .starts_with(AGENT_TYPE_UNLESS_ASSISTANT));
-        assert!(delegate["description"]
-            .as_str()
-            .unwrap()
-            .ends_with(ASSISTANT_MENTION_SENTENCE));
-        assert_eq!(*seen.lock().await, vec!["ping", "list_assistants"]);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_parent_that_predates_assistants_keeps_the_embedded_schema() {
-        use codeg_protocol::acp::delegation::transport::BrokerMessage;
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        // The exact answer an old listener gives, and it would drop the
-        // connection on a message it cannot decode.
-        let (sock, seen) = fake_listener(&dir, |msg| match msg {
-            BrokerMessage::Ping => Some(json!({"ok": true})),
-            _ => None,
-        });
-        let delegate = delegate_schema(&ctx_on(&sock)).await;
-        assert_eq!(delegate, embedded_delegate_schema());
-        assert_eq!(
-            delegate["inputSchema"]["required"],
-            json!(["agent_type", "task"])
-        );
-        assert_eq!(*seen.lock().await, vec!["ping"], "no roster asked of an old parent");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn no_answer_is_not_a_verdict_and_is_asked_again() {
-        use codeg_protocol::acp::delegation::transport::BrokerMessage;
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let answered_by_server = answered.clone();
-        // The first probe lands on a listener that drops it — what a parent
-        // re-binding its socket does to connections it has not accepted yet.
-        let (sock, seen) = fake_listener(&dir, move |msg| match msg {
-            BrokerMessage::Ping => {
-                if answered_by_server.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    Some(json!({"ok": true, "assistants": true}))
-                } else {
-                    None
-                }
-            }
-            BrokerMessage::ListAssistants(_) => Some(json!({"assistants": []})),
-            _ => None,
-        });
-        let ctx = ctx_on(&sock);
-        // Unknown still offers the parameters (calls re-check), without a
-        // roster: `bot`, and `assistant_id` for an old link.
-        let delegate = delegate_schema(&ctx).await;
-        let id_description = delegate["inputSchema"]["properties"]["assistant_id"]["description"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert_eq!(id_description, LEGACY_ASSISTANT_ID_DESCRIPTION);
-        assert!(delegate["inputSchema"]["properties"]["bot"].is_object());
-        assert_eq!(
-            ctx.assistant_support.resolve(&sock).await,
-            AssistantSupport::Supported,
-            "the dropped probe was not cached as a verdict"
-        );
-        assert_eq!(*seen.lock().await, vec!["ping", "ping"]);
-    }
-
-    fn assistant_call(args: Value) -> String {
+    /// A `tools/call` line.
+    fn agent_call(tool: &str, arguments: Value) -> String {
         json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": { "name": "delegate_to_agent", "arguments": args }
+            "params": { "name": tool, "arguments": arguments }
         })
         .to_string()
     }
 
-    async fn drive_call(ctx: &CompanionContext, line: &str) -> Value {
+    #[cfg(unix)]
+    async fn drive(ctx: &CompanionContext, line: &str) -> SpawnResult {
         let LineAction::Spawn(call) = dispatch_line(ctx, Arc::new(InflightCalls::new()), line).await
         else {
             panic!("expected Spawn");
         };
-        call.future.await.response.unwrap().result.unwrap()
+        call.future.await
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn an_assistant_call_is_refused_locally_by_a_parent_that_predates_assistants() {
-        use codeg_protocol::acp::delegation::transport::BrokerMessage;
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let (sock, seen) = fake_listener(&dir, |msg| match msg {
-            BrokerMessage::Ping => Some(json!({"ok": true})),
-            // An old listener would run this as a plain Codex delegation.
-            BrokerMessage::Call(_) => Some(json!({"status": "running", "task_id": "t"})),
-            _ => None,
-        });
-        let ctx = ctx_on(&sock);
-        let result = drive_call(
-            &ctx,
-            &assistant_call(json!({"assistant_id": 3, "agent_type": "codex", "task": "x"})),
-        )
-        .await;
-        assert_eq!(result["isError"], true);
-        assert_eq!(result["structuredContent"]["error_code"], "assistants_unsupported");
-        assert_eq!(*seen.lock().await, vec!["ping"], "never forwarded");
-
-        // A plain agent call is forwarded as always, without another probe.
-        let result = drive_call(&ctx, &assistant_call(json!({"agent_type": "codex", "task": "x"}))).await;
-        assert_eq!(result["structuredContent"]["status"], "running");
-        assert_eq!(*seen.lock().await, vec!["ping", "call"]);
+    async fn drive_call(ctx: &CompanionContext, line: &str) -> Value {
+        drive(ctx, line).await.response.unwrap().result.unwrap()
     }
 
+    /// The four tools go to the parent as they were called, and its words come
+    /// back as they are: text alone, an error as an error.
     #[cfg(unix)]
     #[tokio::test]
-    async fn an_assistant_call_is_forwarded_to_a_parent_that_understands_it() {
+    async fn the_agent_tools_go_to_the_parent_and_its_words_come_back() {
         use codeg_protocol::acp::delegation::transport::BrokerMessage;
         let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let (sock, seen) = fake_listener(&dir, |msg| match msg {
-            BrokerMessage::Ping => Some(json!({"ok": true, "assistants": true})),
-            BrokerMessage::Call(req) => {
-                assert_eq!(req.input["assistant_id"], "3", "arguments go through untouched");
-                Some(json!({"status": "running", "task_id": "t"}))
+        let (sock, _) = fake_listener(&dir, |msg| match msg {
+            BrokerMessage::AgentTool(req) => {
+                assert_eq!(req.token, "tok");
+                Some(match req.tool.as_str() {
+                    "stop_agent" => json!({ "text": "There is no agent.", "is_error": true }),
+                    tool => json!({ "text": format!("{tool} {}", req.arguments) }),
+                })
             }
             _ => None,
         });
-        // No tools/list first: the call probes on its own.
-        let result = drive_call(
-            &ctx_on(&sock),
-            &assistant_call(json!({"assistant_id": "3", "task": "x"})),
-        )
-        .await;
-        assert_eq!(result["structuredContent"]["status"], "running");
-        assert_eq!(*seen.lock().await, vec!["ping", "call"]);
+        let ctx = ctx_on(&sock);
+        let odd = json!({ "name": "ui", "task": 3 });
+        for tool in ["start_agent", "tell_agent", "list_agents"] {
+            // Whatever the arguments: the parent words what is wrong with them.
+            let result = drive_call(&ctx, &agent_call(tool, odd.clone())).await;
+            assert_eq!(
+                result,
+                json!({
+                    "content": [{ "type": "text", "text": format!("{tool} {odd}") }],
+                    "isError": false,
+                })
+            );
+        }
+        let refused = drive_call(&ctx, &agent_call("stop_agent", odd)).await;
+        assert_eq!(refused["isError"], true);
+        assert_eq!(refused["content"][0]["text"], "There is no agent.");
+
+        // What can't be read is an error the model can read.
+        assert_eq!(render_agent_tool_result(&json!({ "tasks": [] }))["isError"], true);
+        // A parent that isn't there.
+        let gone = drive(&self::ctx(), &agent_call("list_agents", json!({}))).await;
+        assert_eq!(gone.response.unwrap().error.unwrap().code, -32603);
     }
 
+    #[cfg(unix)]
+    async fn start_schema(ctx: &CompanionContext) -> Value {
+        let tools = listed(ctx).await;
+        let start = tools.iter().find(|t| t["name"] == "start_agent");
+        start.cloned().unwrap()
+    }
+
+    #[cfg(unix)]
+    fn embedded_start_schema() -> Value {
+        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        let start = tools.iter().find(|t| t["name"] == "start_agent");
+        start.cloned().unwrap()
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
-    async fn an_assistant_call_with_no_answer_from_the_parent_is_retryable() {
-        // The default test socket does not exist: no answer at all.
-        let result = drive_call(&ctx(), &assistant_call(json!({"assistant_id": 3, "task": "x"}))).await;
-        assert_eq!(result["isError"], true);
+    async fn bot_is_offered_with_the_users_assistants() {
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (sock, _) = fake_listener(&dir, |msg| match msg {
+            BrokerMessage::ListAssistants(req) => {
+                assert_eq!(req.token, "tok");
+                assert!(req.bots);
+                Some(json!({ "assistants": [{
+                    "id": 0, "uid": "u3", "name": "Reviewer",
+                    "description": "Reviews diffs", "agent_type": "codex"
+                }] }))
+            }
+            _ => None,
+        });
+        let start = start_schema(&ctx_on(&sock)).await;
+        let input = &start["inputSchema"];
+        assert_eq!(input["required"], json!(["name", "task"]));
+        let bot = input["properties"]["bot"]["description"].as_str().unwrap();
+        assert!(bot.starts_with(BOT_DESCRIPTION), "{bot}");
+        assert!(bot.contains("u3: Reviewer [Codex CLI] — Reviews diffs"), "{bot}");
+        assert!(input["properties"]["agent_type"]["description"]
+            .as_str()
+            .unwrap()
+            .starts_with(AGENT_TYPE_UNLESS_BOT));
+        assert_eq!(start["description"], embedded_start_schema()["description"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bot_is_not_offered_without_assistants_but_is_when_nobody_answers() {
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (sock, _) = fake_listener(&dir, |msg| match msg {
+            BrokerMessage::ListAssistants(_) => Some(json!({ "assistants": [] })),
+            _ => None,
+        });
+        assert_eq!(start_schema(&ctx_on(&sock)).await, embedded_start_schema());
+
+        // A busy parent: the list is asked for once a session, and a call by
+        // uid needs no roster.
+        let quiet = tempfile::tempdir_in("/tmp").unwrap();
+        let (sock, _) = fake_listener(&quiet, |_| None);
+        let start = start_schema(&ctx_on(&sock)).await;
         assert_eq!(
-            result["structuredContent"]["error_code"],
-            "assistant_support_unknown"
+            start["inputSchema"]["properties"]["bot"]["description"],
+            BOT_DESCRIPTION
         );
     }
 

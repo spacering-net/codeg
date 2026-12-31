@@ -217,6 +217,38 @@ async fn a_turn_is_published_as_the_session_has_it() {
     assert_eq!(theirs.session, ours.session);
 }
 
+/// Of a message between agents that went into the turn nobody but Codeg tells,
+/// and it is no note of the user's.
+#[tokio::test]
+async fn messages_between_agents_begin_a_turn_or_join_it() {
+    let session = Session::start().await;
+    session.prompt("cd-1", "Review the diff").await;
+    session.text("Looking.").await;
+    session.mirror.delivered("cd-2", "<agent-message from=\"parent\">\nHurry.\n</agent-message>".into());
+    session.text("Done.").await;
+    session.end("end_turn").await;
+
+    let items = session.items();
+    let expected = [
+        ("user", "Review the diff"),
+        ("reply", "Looking."),
+        ("user", "<agent-message from=\"parent\">\nHurry.\n</agent-message>"),
+        ("reply", "Done."),
+    ];
+    assert_eq!(told(&items), expected.map(|(kind, text)| (kind, text.to_owned())));
+    let sent: Vec<_> = items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::UserMessage { source, op_id, .. } => Some((*source, op_id.as_deref())),
+            _ => None,
+        })
+        .collect();
+    let collab = codeg_protocol::agent::UserMessageSource::Collab;
+    assert_eq!(sent, [(collab, Some("cd-1")), (collab, Some("cd-2"))]);
+    assert_eq!(session.turns().len(), 1);
+    assert!(session.state.read().await.feedback.is_empty());
+}
+
 #[tokio::test]
 async fn a_permission_is_a_card_on_its_call_until_it_is_answered() {
     let session = Session::start().await;

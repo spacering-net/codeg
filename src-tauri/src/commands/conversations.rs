@@ -2341,6 +2341,8 @@ pub async fn retire_chat_folder_if_unused(conn: &sea_orm::DatabaseConnection, fo
 /// handler: capture the backing folder BEFORE the soft-delete (so a hidden chat
 /// folder can be retired afterward), soft-delete, end the agent working on the
 /// conversation, broadcast the deletion, then run the tab + chat-folder cleanups.
+/// Comes back with the worktree of an agent's own that stays, because there are
+/// changes in it.
 /// The thin `delete_conversation_core` primitive stays event-free for
 /// internal/test callers, so the orchestration lives here.
 pub async fn delete_conversation_with_cleanup_core(
@@ -2348,7 +2350,7 @@ pub async fn delete_conversation_with_cleanup_core(
     conn: &sea_orm::DatabaseConnection,
     manager: &crate::acp::manager::ConnectionManager,
     conversation_id: i32,
-) -> Result<(), AppCommandError> {
+) -> Result<Option<String>, AppCommandError> {
     // Capture the backing folder AND parent before the soft-delete: a hidden
     // chat folder is retired afterward, and a deleted delegation child must
     // re-broadcast its parent so the parent's child_count (hence its chevron)
@@ -2358,6 +2360,12 @@ pub async fn delete_conversation_with_cleanup_core(
         .ok();
     let folder_id = pre.as_ref().map(|c| c.folder_id);
     let parent_id = pre.as_ref().and_then(|c| c.parent_id);
+    let worktree = crate::commands::collab::own_worktree(conn, conversation_id).await;
+    // Before its row goes: were Codeg to end in between, what it started would
+    // go on under a conversation nobody can open.
+    if let Some(collab) = manager.collab() {
+        collab.deleting(conversation_id).await;
+    }
     delete_conversation_core(conn, conversation_id).await?;
     codeg_acp::sources::stops::moved_on(conversation_id).await;
     // Deleting is the explicit stop. Closing the conversation's tabs (the
@@ -2385,7 +2393,10 @@ pub async fn delete_conversation_with_cleanup_core(
     if let Some(folder_id) = folder_id {
         retire_chat_folder_if_unused(conn, folder_id).await;
     }
-    Ok(())
+    Ok(match worktree {
+        Some(worktree) => crate::commands::collab::clear_worktree(emitter, conn, worktree).await,
+        None => None,
+    })
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -2395,7 +2406,7 @@ pub async fn delete_conversation(
     db: tauri::State<'_, AppDatabase>,
     manager: tauri::State<'_, crate::acp::manager::ConnectionManager>,
     conversation_id: i32,
-) -> Result<(), AppCommandError> {
+) -> Result<Option<String>, AppCommandError> {
     let emitter = EventEmitter::from_app(&app);
     delete_conversation_with_cleanup_core(&emitter, &db.conn, &manager, conversation_id).await
 }
@@ -4645,7 +4656,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_child_conversations_core_returns_only_matching_children() {
-        use crate::acp::delegation::spawner::DelegationLink;
+        use crate::acp::delegation::link::DelegationLink;
         use crate::db::service::conversation_service;
 
         let db = fresh_in_memory_db().await;
@@ -4987,7 +4998,7 @@ mod tests {
         // Deleting a delegation child must re-broadcast its parent so every
         // client's child_count (and chevron) converges from the DB aggregate —
         // symmetric with the create-time parent re-emit.
-        use crate::acp::delegation::spawner::DelegationLink;
+        use crate::acp::delegation::link::DelegationLink;
         let db = fresh_in_memory_db().await;
         let folder_id = seed_folder(&db, "/tmp/codeg-delete-child-reemit").await;
         let parent_id = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
@@ -6943,7 +6954,7 @@ mod tests {
             AgentType::Codex,
             None,
             None,
-            Some(crate::acp::delegation::spawner::DelegationLink {
+            Some(crate::acp::delegation::link::DelegationLink {
                 parent_conversation_id: root,
                 parent_tool_use_id: "tu".into(),
                 delegation_call_id: "call".into(),
@@ -7141,7 +7152,7 @@ mod tests {
         // Already-linked fast path, old folder.
         bound_test_connection(&mgr, "c-old-linked", old_dir, Some(moved), None).await;
         let err = mgr
-            .send_prompt_linked(&db, "c-old-linked", prompt(), Some(from), Some(moved), None)
+            .send_prompt_linked(&db, "c-old-linked", prompt(), Some(from), Some(moved))
             .await
             .expect_err("old folder refused");
         assert!(
@@ -7151,7 +7162,7 @@ mod tests {
         // Adopting the row (Branch A) with the stale folder id, old folder.
         bound_test_connection(&mgr, "c-old-fresh", old_dir, None, None).await;
         let err = mgr
-            .send_prompt_linked(&db, "c-old-fresh", prompt(), Some(from), Some(moved), None)
+            .send_prompt_linked(&db, "c-old-fresh", prompt(), Some(from), Some(moved))
             .await
             .expect_err("old folder refused");
         assert!(
@@ -7179,7 +7190,7 @@ mod tests {
         // fails the send itself) and discovered.
         bound_test_connection(&mgr, "c-new", new_dir, None, None).await;
         let err = mgr
-            .send_prompt_linked(&db, "c-new", prompt(), Some(to), Some(moved), None)
+            .send_prompt_linked(&db, "c-new", prompt(), Some(to), Some(moved))
             .await
             .expect_err("test connection has no loop");
         assert!(
@@ -7194,7 +7205,7 @@ mod tests {
         // A conversation that never moved is not fenced in any folder.
         bound_test_connection(&mgr, "c-stayed", new_dir, Some(stayed), None).await;
         let err = mgr
-            .send_prompt_linked(&db, "c-stayed", prompt(), Some(from), Some(stayed), None)
+            .send_prompt_linked(&db, "c-stayed", prompt(), Some(from), Some(stayed))
             .await
             .expect_err("test connection has no loop");
         assert!(

@@ -6,7 +6,7 @@
  * the conversation in the workbench. Every "查看会话" affordance on the board
  * (card secondary button, detail-sheet action zone) lands here.
  *
- * Unlike delegation children (attached by the delegation provider), a
+ * Unlike an agent of a conversation (attached with it), a
  * headless work-task connection is invisible to the frontend until attached:
  * on desktop the global acp://event router drops envelopes with no reverse-map
  * entry, and on web there is no per-connection stream at all. So while the
@@ -294,32 +294,19 @@ function TaskTranscriptBody({
     // one commit later.
     setAttachId(liveConnectionId)
   }
-  const taskId = task.id
   useEffect(() => {
     if (attachId == null) return
     attachDelegationChild({
       connectionId: attachId,
       parentConnectionId: attachId,
-      parentToolUseId: `work-task-${taskId}`,
       // Agent as resolved before this body mounted. It is a per-task setting,
       // stable across generations, so re-attaching never needs a fresh read.
       agentType,
-      // Unlike a real delegation child (attached the moment it spawns), this
-      // viewer opens onto a turn already in progress — hydrate its state
-      // before routing or the desktop firehose would only show whatever the
-      // agent happens to emit next.
-      hydrate: true,
     })
     // Detaches the PREVIOUS connection when the id moves to a new generation,
     // and the current one when the viewer closes.
     return () => detachDelegationChild(attachId)
-  }, [
-    attachId,
-    taskId,
-    agentType,
-    attachDelegationChild,
-    detachDelegationChild,
-  ])
+  }, [attachId, agentType, attachDelegationChild, detachDelegationChild])
 
   return (
     <div className="flex h-full min-h-0 flex-col">

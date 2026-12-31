@@ -16,10 +16,7 @@ mod backup_api;
 #[cfg(feature = "tauri-runtime")]
 mod browser_egress;
 mod cli_run_api;
-#[cfg(unix)]
-mod delegation_e2e_uds;
-#[cfg(windows)]
-mod delegation_e2e_windows;
+mod delegation_e2e;
 mod office_watch_proxy;
 mod sanity;
 mod ws_attach;

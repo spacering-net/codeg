@@ -26,7 +26,7 @@ fn final_agent_boundary_appends_routes_for_every_agent_holding_a_snapshot() {
             &prompt[1],
             ContentBlock::Text(text)
                 if text.text.contains("Codeg composer routing metadata (authoritative)")
-                    && text.text.contains(r#""agentType":"antigravity""#)
+                    && text.text.contains(r#""agent_type":"antigravity""#)
         ));
     }
 
@@ -65,8 +65,8 @@ fn the_internal_suffix_goes_last_after_every_routing_frame() {
         .collect();
     assert_eq!(texts.len(), 4);
     assert_eq!(texts[0], visible);
-    assert!(texts[1].contains(r#""agentType":"codex""#));
-    assert!(texts[2].contains(r#"{"assistantId":3}"#));
+    assert!(texts[1].contains(r#""agent_type":"codex""#));
+    assert!(texts[2].contains(r#"{"assistant_id":3}"#));
     assert_eq!(texts[3], brief, "the brief is the very last block");
 
     // Delegation off: no routing — but a brief still reaches the child.
@@ -81,6 +81,25 @@ fn the_internal_suffix_goes_last_after_every_routing_frame() {
         }],
     );
     assert_eq!(unrouted.len(), 2);
+}
+
+/// What one agent writes to another mentions nobody, whatever links it quotes.
+#[test]
+fn a_message_between_agents_gets_no_routes() {
+    let block = |text: &str| PromptInputBlock::Text { text: text.into() };
+    let report = "<agent-report from=\"ui\">\nask [@Codex](codeg://agent/codex) and \
+                  [@Reviewer](codeg://bot/9f2c)\n</agent-report>";
+    let frame = crate::acp::agent_mentions::render_operation_frame("cd-1").expect("a frame");
+    let sent = |blocks, suffix| {
+        prepare_agent_bound_prompt(AgentType::ClaudeCode, blocks, true, suffix).len()
+    };
+    assert_eq!(sent(vec![block(report)], vec![block(&frame)]), 2);
+    // Sent again, the frame is part of it.
+    assert_eq!(sent(vec![block(report), block(&frame)], Vec::new()), 2);
+    assert_eq!(sent(vec![block(report)], Vec::new()), 3);
+    // The user's, who quotes the frame of one: it has no separators any more.
+    let quoting = format!("{report}\n{}", frame.replace('\u{1e}', ""));
+    assert_eq!(sent(vec![block(&quoting)], Vec::new()), 3);
 }
 
 #[test]

@@ -329,10 +329,8 @@ pub(crate) fn opencode_completion_meta(
 /// update carries, so an update that says something — a sub-agent's frame,
 /// which always carries its child session, or a completion with facts lifted
 /// out of its `rawOutput.metadata` ([`opencode_completion_meta`]) — must carry
-/// everything the call's `_meta` already holds as well: the opening frame's
-/// tool name and parent stamps, and anything codeg wrote onto the call since
-/// (the delegation broker's `codeg.delegation` on a code-mode delegation). It
-/// is rebuilt from the session's copy of the call, with this frame's keys and
+/// everything the call's `_meta` already holds as well, like the opening frame's
+/// tool name and parent stamps. It is rebuilt from the session's copy of the call, with this frame's keys and
 /// the stamps on top. A frame that says nothing new leaves it untouched.
 pub(crate) async fn opencode_update_meta(
     state: &SharedState,

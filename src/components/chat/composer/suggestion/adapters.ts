@@ -9,6 +9,7 @@ import {
 } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
 
+import { buildAgentReferenceUri } from "../reference-uri"
 import type { SuggestionItem } from "./types"
 
 function joinPath(root: string, relative: string): string {
@@ -61,7 +62,8 @@ export function folderToSuggestion(folder: {
  * routing anchor: it serializes inline as `[@label](codeg://agent/…)` and
  * renders as a badge in the transcript. The readable link IS the routing
  * anchor: the backend derives the delegation reminder from it at send time, so
- * nothing has to travel out-of-band alongside the prompt.
+ * nothing has to travel out-of-band alongside the prompt. What is picked for
+ * the agent afterwards, from its badge, goes into the same uri.
  */
 export function agentToSuggestion(agent: AcpAgentInfo): SuggestionItem {
   return {
@@ -69,7 +71,7 @@ export function agentToSuggestion(agent: AcpAgentInfo): SuggestionItem {
       refType: "agent",
       id: agent.agent_type,
       label: agent.name || getAgentLabel(agent.agent_type),
-      uri: `codeg://agent/${agent.agent_type}`,
+      uri: buildAgentReferenceUri(agent.agent_type),
       meta: { agentType: agent.agent_type, available: agent.available },
     },
     detail: agent.description || null,

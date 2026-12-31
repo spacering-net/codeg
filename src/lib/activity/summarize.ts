@@ -4,7 +4,7 @@
  * turn.
  *
  * - Reads and edits count distinct files; searches, commands, sub-agents
- *   (delegations included), MCP calls and web lookups count calls.
+ *   (agents it started included), MCP calls and web lookups count calls.
  * - A grep that matched nothing is not a failure (the adapter already settles
  *   it as a success), and a call the user interrupted counts as interrupted,
  *   not failed.
@@ -148,6 +148,7 @@ export function summarizeActivity(steps: ActivityStep[]): ActivitySummary {
       case "compaction":
       case "todo":
       case "delegation-status":
+      case "list-agents":
       case "shell-session":
         // Continuations and bookkeeping, not steps of their own.
         break
@@ -166,6 +167,7 @@ export function summarizeActivity(steps: ActivityStep[]): ActivitySummary {
         break
       case "agent":
       case "collab-agent":
+      case "start-agent":
       case "delegation":
       case "delegation-resume":
         counts.agents += 1

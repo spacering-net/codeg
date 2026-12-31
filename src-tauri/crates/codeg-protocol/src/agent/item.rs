@@ -75,7 +75,8 @@ pub enum ItemBody {
         source: UserMessageSource,
         content: Vec<UserBlock>,
         /// The dispatch that delivered it (`Dispatch.op_id`), for prompts and
-        /// steers Codeg sent.
+        /// steers Codeg sent. Of a [`UserMessageSource::Collab`] it is there
+        /// in history as well, and names the delivery.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         op_id: Option<String>,
     },
@@ -151,7 +152,7 @@ pub enum ItemBody {
     /// A Codeg delegation (`delegate_to_agent`): a child conversation. Its
     /// `parent_id` is the delegating tool call.
     Delegation {
-        /// The broker's task id (`task_id=<id>` in the running ack).
+        /// The delegation's task id (`task_id=<id>` in the running ack).
         task_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         child_conversation_id: Option<i32>,
@@ -239,6 +240,10 @@ pub enum UserMessageSource {
     Agent,
     /// A message from a peer session (Claude, §16.1).
     Peer,
+    /// A message between agents, Codeg's word to one, or the user's answer to
+    /// its question; one or several, delivered together. The text tags what each
+    /// is and who sent it (`codeg_history::acp::agent_messages`).
+    Collab,
     #[serde(other)]
     Unknown,
 }

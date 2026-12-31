@@ -1,10 +1,10 @@
 "use client"
 
-// Event family: background activity and delegated children.
+// Event family: background activity and the agents at work.
 
-import type { BackgroundOutstandingTask } from "@/lib/types"
+import type { AgentAtWork, BackgroundOutstandingTask } from "@/lib/types"
 
-export const EMPTY_DELEGATED_CHILDREN: string[] = []
+export const EMPTY_AGENTS_AT_WORK: AgentAtWork[] = []
 export const EMPTY_BACKGROUND_TASKS: readonly BackgroundOutstandingTask[] = []
 
 /** Whether two outstanding-task sets list the same tasks, the same way. */
@@ -24,4 +24,20 @@ export function sameBackgroundTasks(
       task.started_at_ms === other.started_at_ms
     )
   })
+}
+
+/** Whether two sets of agents at work are the same, in the same order. */
+export function sameAgentsAtWork(
+  a: readonly AgentAtWork[],
+  b: readonly AgentAtWork[]
+): boolean {
+  if (a === b) return true
+  return (
+    a.length === b.length &&
+    a.every(
+      (agent, i) =>
+        agent.conversation_id === b[i].conversation_id &&
+        agent.name === b[i].name
+    )
+  )
 }

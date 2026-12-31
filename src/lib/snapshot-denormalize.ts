@@ -1,5 +1,5 @@
 import type {
-  ActiveDelegationState,
+  AgentAtWork,
   AskDelegate,
   AsyncTaskRecord,
   BackgroundOutstandingTask,
@@ -104,14 +104,12 @@ export interface SnapshotPatch {
   /** How `lastError` is tinted — see `routeAcpError`. */
   lastErrorLevel: AcpErrorLevel
   eventSeq: number
-  /** Live sub-agent delegations carried by the snapshot. Consumed directly at
-   *  the attach call sites to re-seed `DelegationProvider` bindings (see
-   *  `seedDelegationsFromSnapshot`); the reducer does not store this on
-   *  ConnectionState. `[]` when the server omitted the field. */
-  activeDelegations: ActiveDelegationState[]
-  /** Child connection ids of every running codeg delegation — the parent's
-   *  busy signal (`ConnectionState.delegatedChildren`). `[]` when absent. */
-  delegatedChildren: string[]
+  /** The agents the conversation started that have work left, and whether a
+   *  message to it or an answer of the user's is still out (see
+   *  `ConnectionState.agentsAtWork`). */
+  agentsAtWork: AgentAtWork[]
+  agentsMail: boolean
+  agentsAsks: boolean
 }
 
 const DEFAULT_PROMPT_CAPS: PromptCapabilitiesInfo = {
@@ -165,8 +163,9 @@ export function denormalizeSnapshot(wire: LiveSessionSnapshot): SnapshotPatch {
     lastErrorCode,
     lastErrorLevel: routeAcpError(lastErrorCode).level,
     eventSeq: wire.event_seq,
-    activeDelegations: wire.active_delegations ?? [],
-    delegatedChildren: wire.delegated_children ?? [],
+    agentsAtWork: wire.agents_at_work ?? [],
+    agentsMail: wire.agents_mail ?? false,
+    agentsAsks: wire.agents_asks ?? false,
   }
 }
 

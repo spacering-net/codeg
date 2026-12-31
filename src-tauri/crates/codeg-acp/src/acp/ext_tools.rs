@@ -430,17 +430,22 @@ async fn call_with(
         .current_conversation_id(&entry.parent_connection_id)
         .await
         .map(|id| id.to_string());
-    let result = provider
-        .call(
-            &tool,
-            ToolCallRequest {
-                input: request.arguments,
-                conversation_id,
-                agent_sandbox: entry.agent_hosts_tools,
-                cancel,
-            },
-        )
-        .await;
+    let call = provider.call(
+        &tool,
+        ToolCallRequest {
+            input: request.arguments,
+            conversation_id,
+            agent_sandbox: entry.agent_hosts_tools,
+            cancel,
+        },
+    );
+    // Its own limit is longer than some agents wait.
+    let result = match entry.max_wait {
+        Some(max_wait) => tokio::time::timeout(max_wait, call)
+            .await
+            .unwrap_or(Err(ToolCallError::Timeout { tool: request.tool })),
+        None => call.await,
+    };
     drop(registration);
     call_outcome(result)
 }
@@ -582,6 +587,13 @@ mod tests {
     }
 
     async fn token_registry(agent_hosts_tools: bool) -> Arc<TokenRegistry> {
+        waiting_registry(agent_hosts_tools, None).await
+    }
+
+    async fn waiting_registry(
+        agent_hosts_tools: bool,
+        max_wait: Option<Duration>,
+    ) -> Arc<TokenRegistry> {
         let tokens = Arc::new(TokenRegistry::default());
         tokens
             .register(
@@ -590,6 +602,8 @@ mod tests {
                     parent_connection_id: "conn-1".to_owned(),
                     working_dir: PathBuf::from("/work"),
                     agent_hosts_tools,
+                    given: Default::default(),
+                    max_wait,
                 },
             )
             .await;
@@ -869,6 +883,32 @@ mod tests {
         let calls = provider.calls();
         assert_eq!(calls[0].input, json!({ "q": "login" }));
         assert_eq!(calls[0].conversation_id.as_deref(), Some("7"));
+    }
+
+    /// An agent that waits less than the provider would is answered in time, and
+    /// the call is given up.
+    #[tokio::test(start_paused = true)]
+    async fn ext_tools_call_is_over_when_the_agent_stops_waiting() {
+        let provider = FakeToolProvider::new();
+        provider.hold(SEARCH);
+        let registry = Arc::new(LaunchRegistry::default());
+        registry.bind(TOKEN, tools(vec![tool(SEARCH, "acme.jira", "a1")]));
+        let tokens = waiting_registry(false, Some(Duration::from_secs(25))).await;
+        let started = tokio::time::Instant::now();
+        let outcome = spawn_call(
+            &registry,
+            &provider,
+            &tokens,
+            call_request(SEARCH, "h1", json!({})),
+        )
+        .await
+        .expect("call task");
+        let ExtensionToolCallOutcome::Failed { message } = outcome else {
+            panic!("expected a failure, got {outcome:?}");
+        };
+        assert!(message.contains("may have run"), "{message}");
+        assert_eq!(started.elapsed().as_secs(), 25);
+        assert_eq!(registry.running_calls(), 0);
     }
 
     /// Tested up to `call_launch_tool`'s future: the listener drops it when

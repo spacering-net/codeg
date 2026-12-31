@@ -11,8 +11,14 @@ The last user text decides the reply:
   AGENT <order> a sub-agent told <order>, not waited for (not Pi)
   WAITS <n> <order>  the same after n seconds, waited for (Claude Code)
   LATER <n> <order>  <order> given again in n minutes, by a job of the agent's (Claude Code)
-  HELP <order>  <order> given to another agent with Codeg's own tool (not Pi)
-  ASK <text>    that question asked with Codeg's own tool, to go "Left" or "Right" (not Pi)
+  START <name> [?<options>] <order>  an agent like this one started with Codeg's own tool,
+                as <name>, on <order>; with those options, else the ones of the mention in
+                the request (not Pi)
+  TELL <name> <order>  <order> given to that agent, or to `parent`
+  LIST          the agents looked up
+  STOP <name>   that agent stopped
+  GATE <file> <text>  the text, once there is such a file beside the log
+  ASK <text>    that question asked with Codeg's own tool, to go "Left" or "Right" (Codex)
   LOOK <text>   the conversation looked up with Codeg's own tool, by the number the
                 request names (OpenCode)
   SLOW [n]      60 (or n) words, two a second
@@ -24,22 +30,32 @@ The last user text decides the reply:
   HOLD <key>    no answer at all for the account with that key, "let through" for others
   RESETS <n>    a used-up plan that resets n seconds after it was first asked, then "carried on"
 Anything else: "ok". A reviewer of OpenCode's, asked about a goal, says that
-it is reached, and so does ZCode's model. A request to predict the
-user's next message is no turn and is answered with "SAY hello again" (logged
-as NEXT).
+it is reached, and so does ZCode's model. What another agent asks for is done,
+and any other word from one, from Codeg or with the user's answer gets "heard
+you". A request to predict the user's next message is no turn and is answered
+with "SAY hello again" (logged as NEXT).
 
 The log has a line for each request, <log>.turns the messages of each, by the
-same number `n`.
+same number `n`. `codeg` in the former has the tools of Codeg's that the request
+names anywhere: of some, a CLI gives the model no more than the name.
 """
 import json, re, socketserver, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlparse
 
 port, log_path = int(sys.argv[1]), sys.argv[2]
 N = [0]
-DELEGATE = "delegate_to_agent"
+FOR_AGENTS = {"START": "start_agent", "TELL": "tell_agent", "LIST": "list_agents", "STOP": "stop_agent"}
+# What is only in the history of older conversations: no agent gets these.
+OLD = ("delegate_to_agent", "get_delegation_status", "cancel_delegation", "resume_delegation", "steer_delegation")
 LOOK_UP = "get_session_info"
 ASK_USER = "ask_user_question"
+OF_CODEG = (*FOR_AGENTS.values(), ASK_USER, *OLD)
+OWN_TOOL = (*FOR_AGENTS, "ASK")
+# How a message from another agent, from Codeg or with the user's answer begins
+# (codeg-acp's acp/collab/render.rs).
+FROM_AGENTS = r"^<(agent-(report|message|notice)|user-answer)\b"
 # How the agent, or Codeg for it, asks for the user's next message.
 PREDICTS = r"\[SUGGESTION MODE|most likely to send you next"
 BY_KEY = ("LIMIT", "EMPTY", "KEY", "RESETS", "HOLD")  # orders whose answer depends on the account
@@ -49,6 +65,24 @@ resets = {}  # order -> when that plan resets
 def question(text):
     options = [{"label": label, "description": "e2e"} for label in ("Left", "Right")]
     return {"questions": [{"question": text, "header": "Way", "multiSelect": False, "options": options}]}
+
+
+def own_tool(kind, arg, agent, turns):
+    """Which of Codeg's own tools the order calls, and with what."""
+    if kind == "ASK":
+        return ASK_USER, question(arg)
+    name, _, rest = arg.partition(" ")
+    if kind == "START":
+        given = {"name": name, "agent_type": agent}
+        named = re.findall(r'"options":\s*"([^"]+)"', "\n".join(turn[1] for turn in turns))
+        if rest.startswith("?"):
+            options, _, rest = rest[1:].partition(" ")
+            named.append(options)
+        if named:
+            given["options"] = named[-1]
+        return FOR_AGENTS[kind], {**given, "task": rest}
+    given = {"TELL": {"name": name, "message": rest}, "STOP": {"name": name}, "LIST": {}}
+    return FOR_AGENTS[kind], given[kind]
 
 
 def text_of(c):
@@ -62,7 +96,8 @@ def text_of(c):
 
 
 def orders(text):
-    known = "SAY|RUN|DO|WRITE|BG|KEEP|AGENT|WAITS|LATER|HELP|ASK|LOOK|SLOW|FAIL|LIMIT|EMPTY|KEY|RESETS|HOLD"
+    known = "SAY|RUN|DO|WRITE|BG|KEEP|AGENT|WAITS|LATER|START|TELL|LIST|STOP|ASK|LOOK|GATE|SLOW|FAIL|LIMIT|EMPTY"
+    known += "|KEY|RESETS|HOLD"
     return re.findall(rf"^({known})\b[ ]?(.*)$", text or "", re.M)
 
 
@@ -87,6 +122,8 @@ def plan(turns):
         # Claude puts what the user wrote meanwhile behind it.
         _, told, after = turns[-1][1].rpartition("</task-notification>")
         return (told and order(after)) or ("SAY", "noted")
+    if turns and re.search(FROM_AGENTS, turns[-1][1], re.M):
+        return order(turns[-1][1]) or ("SAY", "heard you")
     for role, text, tool in reversed(turns):
         if role == "user" and not tool:
             o = order(text)
@@ -112,13 +149,14 @@ def predicts(turns):
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     n = None  # the request's number; asking for the models has none
+    named = ()  # the tools of Codeg's it names
 
     def log_message(self, *a):
         pass
 
     def note(self, turns=None, **k):
         if turns is not None:
-            k["messages"] = len(turns)
+            k.update(messages=len(turns), codeg=self.named)
             with open(log_path + ".turns", "a") as f:
                 f.write(json.dumps({"n": self.n, "turns": [turn[:2] for turn in turns]}) + "\n")
         with open(log_path, "a") as f:
@@ -208,6 +246,11 @@ class H(BaseHTTPRequestHandler):
             for i in range(int(arg or 60)):
                 yield f"w{i} "
                 time.sleep(0.5)
+        elif kind == "GATE":
+            file, _, text = arg.partition(" ")
+            while not (Path(log_path).parent / file).exists():
+                time.sleep(0.1)
+            yield text
         else:
             yield arg or "ok"
 
@@ -220,6 +263,7 @@ class H(BaseHTTPRequestHandler):
             self.note(bad=len(raw)); return self.js(400, {"error": {"message": "json"}})
         N[0] += 1
         self.n = N[0]
+        self.named = [tool for tool in OF_CODEG if tool.encode() in raw]
         p = urlparse(self.path).path
         try:
             if p.endswith("/count_tokens"):
@@ -273,7 +317,7 @@ class H(BaseHTTPRequestHandler):
                  "model": b.get("model"), "content": [], "stop_reason": None, "stop_sequence": None,
                  "usage": {"input_tokens": 10, "output_tokens": 1}}})
         stop = "end_turn"
-        if kind in ("RUN", "DO", "WRITE", "BG", "AGENT", "WAITS", "LATER", "HELP", "ASK"):
+        if kind in ("RUN", "DO", "WRITE", "BG", "AGENT", "WAITS", "LATER", *OWN_TOOL):
             stop = "tool_use"
             tool, args = "Bash", {"command": arg, "description": "e2e"}
             if kind == "WRITE":
@@ -293,11 +337,9 @@ class H(BaseHTTPRequestHandler):
                 at = time.localtime(time.time() + int(minutes) * 60)
                 when = f"{at.tm_min} {at.tm_hour} {at.tm_mday} {at.tm_mon} *"
                 tool, args = "CronCreate", {"cron": when, "prompt": arg, "recurring": False}
-            if kind == "HELP":
-                tool = f"mcp__codeg-mcp__{DELEGATE}"
-                args = {"agent_type": "zcode" if self.of_zcode() else "claude_code", "task": arg}
-            if kind == "ASK":
-                tool, args = f"mcp__codeg-mcp__{ASK_USER}", question(arg)
+            if kind in OWN_TOOL:
+                tool, args = own_tool(kind, arg, "zcode" if self.of_zcode() else "claude_code", turns)
+                tool = f"mcp__codeg-mcp__{tool}"
             self.ev({"type": "content_block_start", "index": 0, "content_block": {
                 "type": "tool_use", "id": f"toolu_{N[0]}", "name": tool, "input": {}}})
             self.ev({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta",
@@ -351,13 +393,10 @@ class H(BaseHTTPRequestHandler):
         if kind == "BG":
             # Returns after this long, with the command still running.
             shell["yield_time_ms"] = 500
-        # A tool of Codeg's own.
-        own, given = DELEGATE, {"agent_type": "codex", "task": arg}
-        if kind == "ASK":
-            own, given = ASK_USER, question(arg)
-        if kind in ("RUN", "DO", "BG", "HELP", "ASK") and "additional_tools" in json.dumps(inp)[:4000]:
+        own, given = own_tool(kind, arg, "codex", turns) if kind in OWN_TOOL else (None, None)
+        if kind in ("RUN", "DO", "BG", *OWN_TOOL) and "additional_tools" in json.dumps(inp)[:4000]:
             js = f"const r = await tools.exec_command({json.dumps(shell)}); text(r.output)"
-            if kind in ("HELP", "ASK"):
+            if own:
                 js = f"const r = await tools.mcp__codeg_mcp__{own}({json.dumps(given)}); text(JSON.stringify(r))"
             item = {"type": "custom_tool_call", "id": f"ctc_{N[0]}", "call_id": f"call_{N[0]}", "name": "exec",
                     "namespace": "functions", "input": js, "status": "completed"}
@@ -367,7 +406,7 @@ class H(BaseHTTPRequestHandler):
                     "namespace": "collaboration", "status": "completed",
                     "arguments": json.dumps({"task_name": f"e2e_{N[0]}", "fork_turns": "none", "message": arg})}
             self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": ""}})
-        elif kind in ("HELP", "ASK"):
+        elif own:
             server = next((n for n in names if "codeg" in (n or "")), "mcp__codeg_mcp")
             item = {"type": "function_call", "id": f"fc_{N[0]}", "call_id": f"call_{N[0]}", "name": own,
                     "namespace": server, "status": "completed", "arguments": json.dumps(given)}
@@ -426,7 +465,7 @@ class H(BaseHTTPRequestHandler):
             self.ev(o, name=False) if "type" in o else self.wfile.write(b"data: " + json.dumps(o).encode() + b"\n\n")
             self.wfile.flush()
 
-        if kind in ("RUN", "DO", "BG", "KEEP", "AGENT", "HELP", "ASK", "LOOK"):
+        if kind in ("RUN", "DO", "BG", "KEEP", "AGENT", "LOOK", *OWN_TOOL):
             tool, args = "shell" if "shell" in names else "bash", {"command": arg}
             if kind == "BG":
                 args["background"] = True
@@ -434,11 +473,9 @@ class H(BaseHTTPRequestHandler):
                 args["persistent"] = True
             if kind == "AGENT":
                 tool, args = "subagent", {"description": "e2e", "prompt": arg, "agent": "general"}
-            if kind == "HELP":
-                tool = next((n for n in names if DELEGATE in (n or "")), DELEGATE)
-                args = {"agent_type": "open_code", "task": arg}
-            if kind == "ASK":
-                tool, args = next((n for n in names if ASK_USER in (n or "")), ASK_USER), question(arg)
+            if kind in OWN_TOOL:
+                own, args = own_tool(kind, arg, "open_code", turns)
+                tool = next((n for n in names if own in (n or "")), own)
             if kind == "LOOK":
                 tool = next((n for n in names if LOOK_UP in (n or "")), LOOK_UP)
                 told = re.findall(rf"{LOOK_UP}\b.* session_id (\d+)", "\n".join(turn[1] for turn in turns))

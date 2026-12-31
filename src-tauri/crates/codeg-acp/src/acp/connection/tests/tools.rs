@@ -693,12 +693,12 @@ fn rewritten_title_persists_across_status_only_updates() {
     // re-asserted on a bare update.
     overrides.insert(
         "tc3".to_string(),
-        "mcp__codeg-mcp__delegate_to_agent".to_string(),
+        "mcp__codeg-mcp__start_agent".to_string(),
     );
     assert_eq!(
         resolve_rewritten_title(AgentType::CodeBuddy, &None, "tc3", true, false, &mut overrides)
             .as_deref(),
-        Some("mcp__codeg-mcp__delegate_to_agent")
+        Some("mcp__codeg-mcp__start_agent")
     );
     // Non-CodeBuddy agent with no prior classification: never rewritten.
     assert_eq!(

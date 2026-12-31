@@ -1766,10 +1766,10 @@ async fn opencode_execute_completion_carries_its_calls_on_the_meta() {
     assert!(events[1..events.len() - 1].iter().all(|e| event_meta(e).is_none()));
 }
 
-/// A code-mode delegation's card holds the broker's `codeg.delegation`
-/// meta; the completion's meta, which REPLACES the call's, must keep it.
+/// A call's meta may hold what this frame doesn't know of; the completion's
+/// meta, which REPLACES the call's, must keep it.
 #[tokio::test]
-async fn opencode_execute_completion_keeps_the_delegation_meta() {
+async fn opencode_execute_completion_keeps_the_meta_the_call_has() {
     let state = Arc::new(RwLock::new(SessionState::new(
         "conn-opencode".to_string(),
         AgentType::OpenCode,
@@ -1780,8 +1780,6 @@ async fn opencode_execute_completion_keeps_the_delegation_meta() {
     let mut cache = ToolCallOutputCache::default();
     let mut cb = CodeBuddyLiveState::default();
     opencode_emit_more(&state, &mut cache, &mut cb, &oc_execute_frames()).await;
-    // What `ConnectionManagerMetaWriter::write_meta` emits.
-    let delegation = serde_json::json!({"status": "running", "child_connection_id": "conn-child"});
     emit_with_state(
         &state,
         &EventEmitter::Noop,
@@ -1794,7 +1792,7 @@ async fn opencode_execute_completion_keeps_the_delegation_meta() {
             raw_output: None,
             raw_output_append: None,
             locations: None,
-            meta: Some(serde_json::json!({ "codeg.delegation": delegation })),
+            meta: Some(serde_json::json!({ "someone.else": "says" })),
             images: None,
         },
     )
@@ -1802,7 +1800,7 @@ async fn opencode_execute_completion_keeps_the_delegation_meta() {
     let events =
         opencode_emit_more(&state, &mut cache, &mut cb, &[oc_execute_completion()]).await;
     let meta = event_meta(events.last().unwrap()).expect("completion meta");
-    assert_eq!(meta["codeg.delegation"], delegation);
+    assert_eq!(meta["someone.else"], "says");
     assert!(meta["codeg.codeModeCalls"].is_array());
 }
 

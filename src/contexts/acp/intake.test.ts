@@ -996,6 +996,28 @@ describe("AgentEventIntake: requests", () => {
     expect(h.onRequestOpened).toHaveBeenCalledTimes(2)
   })
 
+  it("announces a question the backend keeps once, though it opens again", async () => {
+    const h = harness()
+    void h.intake.bind(CONN)
+    h.fetches[0].resolve(snapshotAt(1))
+    await settle()
+    const opens = (seq: number) =>
+      h.intake.ingest(
+        envelope(seq, { type: "request.open", request: request("cq-1") })
+      )
+    opens(2)
+    h.intake.ingest(
+      envelope(3, {
+        type: "request.withdrawn",
+        request_id: "cq-1",
+        cause: "session_ended",
+      })
+    )
+    opens(4)
+    expect(h.onRequestOpened).toHaveBeenCalledTimes(1)
+    expect(h.intake.openRequestsOf(CONN)).toHaveLength(1)
+  })
+
   it("takes the first snapshot's requests as seen, a later one's as news", async () => {
     const h = harness()
     void h.intake.bind(CONN)

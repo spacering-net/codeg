@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils"
  * renders its own banner, so the user can spot and resolve them one by one.
  *
  * Behaviour:
- * - Owners only — viewers and delegation children don't own the backend
+ * - Owners only — viewers and connections only shown here don't own the backend
  *   process, so reconnecting isn't theirs to do.
  * - "Reconnect to apply" disconnects + resumes the same session (history kept),
  *   so the new process reads current config and the banner clears.
@@ -55,8 +55,8 @@ export function SessionConfigStaleBanner({
   // `connecting` status because `reapplyConfig` briefly disconnects first.
   const [reconnecting, setReconnecting] = useState(false)
 
-  // Owners only: viewers and delegation children don't own the backend process,
-  // so "reconnect to apply" isn't theirs to do.
+  // Owners only: viewers and connections only shown here don't own the backend
+  // process, so "reconnect to apply" isn't theirs to do.
   if (!configStale || configStaleDismissed || isViewer || isDelegationChild)
     return null
 

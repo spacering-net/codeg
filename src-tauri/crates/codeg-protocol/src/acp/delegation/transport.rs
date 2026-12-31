@@ -5,8 +5,7 @@
 //! that many bytes of UTF-8 JSON. One request, one response — the companion
 //! reopens the socket per `tools/call`. This trades a few extra connects for
 //! a wire that's trivial to test and that doesn't need multiplexing
-//! (a parent makes at most one delegation call at a time from the LLM's
-//! perspective — the broker handles concurrency at a higher level).
+//! (the main process handles concurrency).
 //!
 //! Why length-prefix instead of newline-delimited JSON? The LLM-issued
 //! `task` arguments can contain newlines, and we'd rather avoid escaping
@@ -16,29 +15,10 @@
 //!
 //! ### Message shapes
 //!
-//! Inbound traffic is a tagged [`BrokerMessage`] enum, one variant per MCP
-//! tool plus the MCP cancel notification:
-//!   * `call` — [`BrokerRequest`] for `delegate_to_agent`; returns a
-//!     [`BrokerResponse`] wrapping a `DelegationTaskReport` (a `Running` ack, or
-//!     a terminal report).
-//!   * `status` — [`BrokerStatusRequest`] for `get_delegation_status`. Carries a
-//!     `task_ids` list (one or many) and an optional `wait_ms` long-poll —
-//!     omitted is an immediate snapshot, an explicit `0` blocks until a task is
-//!     terminal, a positive value is a bounded wait. Returns a `{ "tasks": [..] }`
-//!     envelope with one task report per requested id (in request order); a
-//!     batch wait wakes as soon as ANY requested task reaches a terminal state.
-//!   * `cancel_task` — [`BrokerCancelTaskRequest`] for `cancel_delegation`;
-//!     returns a task report.
-//!   * `resume_task` — [`BrokerResumeTaskRequest`] for `resume_delegation`;
-//!     returns a task report (a `Running` ack under the unchanged task id, or
-//!     a refusal).
-//!   * `steer_task` — [`BrokerSteerTaskRequest`] for `steer_delegation`;
-//!     returns a task report saying how the message reached the running
-//!     child (or why it did not).
-//!   * `cancel` — fire-and-forget [`BrokerCancelRequest`] from MCP
-//!     `notifications/cancelled`, targeting an in-flight `delegate_to_agent`
-//!     or `resume_delegation` call by `external_handle`; gets a `Value::Null`
-//!     ack.
+//! Inbound traffic is a tagged [`BrokerMessage`] enum, one variant per kind of
+//! call. The tools agents have for one another (`start_agent`, `tell_agent`,
+//! `list_agents`, `stop_agent`) share [`BrokerMessage::AgentTool`]: what they
+//! say is made where the agents are run.
 //!
 //! All arms are authenticated by the same per-launch `token`.
 //!
@@ -66,110 +46,30 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::acp::chat_authoring::{NewAutomationSpec, NewWorkTaskSpec};
 use crate::acp::question::QuestionSpec;
 
-/// One delegation call's worth of input forwarded from the companion to the
-/// main process. The main process re-validates `token` and maps
-/// `parent_connection_id` to the live ACP connection.
+/// A call of one of the tools agents have for one another: `start_agent`,
+/// `tell_agent`, `list_agents`, `stop_agent`. Answered with an
+/// [`AgentToolAnswer`], at once or within a few seconds: none of them waits for
+/// an agent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrokerRequest {
+pub struct BrokerAgentToolRequest {
     /// Shared secret minted by the main process when it spawned the agent CLI;
-    /// the agent passes it through to the companion via `--token`. Rejects
-    /// anything else.
+    /// the agent passes it through to the companion via `--token`. Says which
+    /// connection calls.
     pub token: String,
-    /// codeg-internal ACP connection UUID for the parent session.
-    pub parent_connection_id: String,
-    /// The MCP `tool_use_id` for the LLM-issued `delegate_to_agent` call.
-    /// Used to bind the eventual child outcome back to the parent's
-    /// tool_use_id in the UI / DB.
-    pub parent_tool_use_id: String,
-    /// Opaque companion-minted token (one per `tools/call`). The broker
-    /// keys its `cancel_by_external_handle` lookup off this value so an
-    /// MCP-side `notifications/cancelled` can target this specific call.
-    /// Older companions / tests can omit it; missing handles disable the
-    /// cancel path for that call.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_handle: Option<String>,
-    /// Raw `arguments` JSON from the MCP `tools/call` request, schema-shaped
-    /// per [`super::tool_schema_json`]. The main process re-parses into
-    /// [`super::types::DelegationRequest`].
-    pub input: Value,
+    /// The tool's name as the model called it.
+    pub tool: String,
+    /// Raw `arguments` from the MCP `tools/call`. The main process reads them.
+    #[serde(default)]
+    pub arguments: Value,
 }
 
-/// Cancel an in-flight delegation by its companion-minted
-/// `external_handle`. Sent fire-and-forget — the listener acknowledges by
-/// writing an empty [`BrokerResponse`] so the companion can detect a
-/// broken socket, but the response body carries no information.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrokerCancelRequest {
-    pub token: String,
-    pub external_handle: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-/// Query the status (and, optionally, block briefly for the result) of one or
-/// more previously-issued delegation tasks by their broker `task_id`s. Backs the
-/// `get_delegation_status` MCP tool. Authenticated by the same per-launch
-/// `token`; the listener scopes each lookup to the token's parent connection
-/// so one parent can't read another's tasks.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrokerStatusRequest {
-    pub token: String,
-    /// One or many task ids to resolve. The companion forwards the MCP
-    /// `task_ids` array into this list (trimmed, de-duplicated, order-preserving).
-    /// The listener returns one report per id, in this order.
-    pub task_ids: Vec<String>,
-    /// How long the listener may block waiting for a task to reach a terminal
-    /// state before returning the current (possibly still-running) snapshot.
-    /// `None` (omitted) returns an immediate snapshot; an explicit `0` blocks
-    /// with no timeout until a task finishes (long-running children); any
-    /// positive value is a long-poll the listener clamps to a hard ceiling so a
-    /// single bounded call can't hang unbounded. For a batch the wait resolves as
-    /// soon as ANY requested task reaches a terminal state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait_ms: Option<u64>,
-}
-
-/// Cancel a previously-issued delegation task by its broker `task_id`. Backs
-/// the `cancel_delegation` MCP tool. Distinct from [`BrokerCancelRequest`],
-/// which targets an in-flight `tools/call` by its companion-minted
-/// `external_handle` for MCP `notifications/cancelled`; this targets a running
-/// task the LLM is explicitly stopping by id.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrokerCancelTaskRequest {
-    pub token: String,
-    pub task_id: String,
-}
-
-/// Resume a previously-canceled / interrupted delegation task by its broker
-/// `task_id`. Backs the `resume_delegation` MCP tool. Carries NO task text —
-/// the tool continues the ORIGINAL task in the child's resumed session; the
-/// optional `reason` is bounded interruption context, never new instructions.
-/// `external_handle` mirrors [`BrokerRequest::external_handle`]: a
-/// `notifications/cancelled` during resume setup must tear the re-spawned
-/// child back down.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrokerResumeTaskRequest {
-    pub token: String,
-    pub task_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_handle: Option<String>,
-}
-
-/// Send a message into a running delegated task. Backs the `steer_delegation`
-/// MCP tool: the delegating agent's counterpart of the live feedback a person
-/// types into a running session. It rides the child's own live-feedback
-/// channel — pushed into the running turn where the child's agent takes that,
-/// otherwise left for the child's next `check_user_feedback` — and is refused
-/// for a task that is not running. Scoped like `cancel_delegation`: only the
-/// task's own parent can reach it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrokerSteerTaskRequest {
-    pub token: String,
-    pub task_id: String,
-    /// What the delegating agent wants the child to know, as it wrote it.
-    pub message: String,
+/// What a tool of [`BrokerAgentToolRequest`] says, carried in
+/// [`BrokerResponse::outcome`]: the text of the tool's result, as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentToolAnswer {
+    pub text: String,
+    #[serde(default)]
+    pub is_error: bool,
 }
 
 /// Pull the pending live-feedback notes for the parent session. Backs the
@@ -191,15 +91,18 @@ pub struct BrokerFeedbackRequest {
 pub struct BrokerCommitFeedbackRequest {
     pub token: String,
     pub ids: Vec<String>,
+    /// The `agent_messages.delivery_id` of the response, when it had any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
 }
 
-/// Ask the user one or more multiple-choice questions and BLOCK until they
-/// answer. Backs the `ask_user_question` MCP tool. Authenticated by the same
-/// per-launch `token`; the listener resolves the parent connection from it,
-/// registers the questions (broadcasting the card to every attached client),
-/// and parks the response until the user answers (or the tool call is canceled,
-/// detected via peer-close on this connection). The companion has already
-/// validated the schema, so `questions` is well-formed and carries stable ids.
+/// Ask the user one or more multiple-choice questions, and wait for the answer
+/// as long as the call may. Backs the `ask_user_question` MCP tool. The listener
+/// resolves the parent connection from the per-launch `token`, shows the
+/// questions on every attached client, and answers with an [`AskAnswer`]: once
+/// the user has, or before the agent gives the call up. The
+/// question itself outlives the call. The companion has already validated the
+/// schema, so `questions` is well-formed and carries stable ids.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrokerAskRequest {
     pub token: String,
@@ -208,6 +111,34 @@ pub struct BrokerAskRequest {
     /// question is for (`for`), so it shows where that input came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_input: Option<String>,
+}
+
+/// The answer to [`BrokerMessage::Ask`], carried in [`BrokerResponse::outcome`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AskAnswer {
+    /// The user answered, or skipped it. `outcome` is `{answers, declined}`.
+    /// With a `delivery_id` the companion says whether it passed it on
+    /// ([`BrokerMessage::AskPassedOn`]).
+    Answered {
+        outcome: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery_id: Option<String>,
+    },
+    /// Not yet, and the call may wait no longer. The question stays, and the
+    /// answer comes to the agent as a message.
+    Waiting,
+}
+
+/// Whether an answer got to the agent with the result of the call that asked.
+/// Sent by the companion after it wrote the result; with `passed_on` false when
+/// the call was called off meanwhile. No word within a few seconds counts as
+/// not passed on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerAskPassedOnRequest {
+    pub token: String,
+    pub delivery_id: String,
+    pub passed_on: bool,
 }
 
 /// Resolve a session the user referenced (`codeg://session/<id>`) into its
@@ -488,15 +419,12 @@ pub struct BrokerComputerActRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BrokerMessage {
-    Call(BrokerRequest),
-    Cancel(BrokerCancelRequest),
-    Status(BrokerStatusRequest),
-    CancelTask(BrokerCancelTaskRequest),
-    ResumeTask(BrokerResumeTaskRequest),
-    SteerTask(BrokerSteerTaskRequest),
+    AgentTool(BrokerAgentToolRequest),
     Feedback(BrokerFeedbackRequest),
     CommitFeedback(BrokerCommitFeedbackRequest),
     Ask(BrokerAskRequest),
+    /// Acknowledged with `Value::Null`.
+    AskPassedOn(BrokerAskPassedOnRequest),
     SessionInfo(BrokerSessionRequest),
     TaskProgress(BrokerTaskProgressRequest),
     TaskComplete(BrokerTaskCompleteRequest),
@@ -520,26 +448,17 @@ pub enum BrokerMessage {
     ComputerAct(BrokerComputerActRequest),
     ComputerLaunch(BrokerComputerLaunchRequest),
     ComputerClipboard(BrokerComputerClipboardRequest),
-    /// Who may be delegated to as an assistant right now, for the
+    /// Who `start_agent` may start as an assistant right now, for the
     /// companion's `tools/list` schema roster. Answered
-    /// `{"assistants": [AssistantRosterEntry, ...]}` — always answered, an
-    /// empty list when the lookup fails, so a companion never mistakes a
-    /// refusal for an old listener (see `Ping`).
+    /// `{"assistants": [AssistantRosterEntry, ...]}` — always answered, with an
+    /// empty list when the lookup fails.
     ListAssistants(BrokerListAssistantsRequest),
-    /// Liveness and capability probe, carrying no `token`: the answer reveals
-    /// nothing beyond "the socket is being served" and what this listener
-    /// understands. Sent by codeg's own service-status check
-    /// (`acp::delegation::service`), and by the companion to learn whether
-    /// its parent understands assistant delegation. Answering it end to end
+    /// Liveness probe, carrying no `token`: the answer, `{"ok": true}`, reveals
+    /// nothing beyond "the socket is being served". Sent by codeg's own
+    /// service-status check (`acp::delegation::service`). Answering it end to end
     /// (accept → decode → dispatch → encode → write) distinguishes a live
     /// accept loop from a stale socket file left behind by a dead one, which a
     /// bare `connect()` cannot.
-    ///
-    /// The answer is `{"ok": true, "assistants": true}`. A listener that
-    /// predates assistants answers a bare `{"ok": true}` — and would read an
-    /// `assistant_id` call as a plain `agent_type` delegation, silently
-    /// dropping the assistant's options and instructions. That is why the
-    /// companion asks before it forwards one (`AssistantSupport`).
     Ping,
     /// The extension tools bound to this launch's token (§7.7 of the
     /// extensions plan), for the companion's `tools/list`. Answered with an
@@ -663,11 +582,9 @@ pub struct BrokerListAssistantsRequest {
     pub bots: bool,
 }
 
-/// The wrapped outcome the main process returns over the same socket.
-/// `outcome` is a serialized [`super::types::DelegationTaskReport`] for `Call`
-/// / `CancelTask` messages, a `{ "tasks": [report, ...] }` envelope (one report
-/// per requested id, in request order) for `Status`, and `Value::Null` for
-/// `Cancel` acknowledgements.
+/// The wrapped outcome the main process returns over the same socket. What
+/// `outcome` is, each [`BrokerMessage`] says; `Value::Null` where there is
+/// nothing to say but that it arrived.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrokerResponse {
     pub outcome: Value,
@@ -741,9 +658,8 @@ const LIVENESS_CHECKS: LivenessChecks = LivenessChecks {
 /// response, drop the connection — that gives up once the listener stops
 /// answering, instead of waiting for a reply that cannot come.
 ///
-/// Some round trips are long by design (`get_delegation_status` with
-/// `wait_ms: 0`, `ask_user_question`, `browser_eval`), so no deadline fits
-/// them all; what tells a long answer from a dead listener is whether the
+/// Some round trips are long by design (`ask_user_question`, `browser_eval`),
+/// so no deadline fits them all; what tells a long answer from a dead listener is whether the
 /// listener still answers a `Ping`, sent on a connection of its own while the
 /// call waits. A codeg that stopped serving — paused by macOS when memory ran
 /// out, say — leaves the connection queued in the socket's backlog: `connect`
@@ -820,49 +736,13 @@ async fn raw_round_trip(socket_path: &str, msg: &BrokerMessage) -> io::Result<Br
     read_frame(&mut stream).await
 }
 
-/// Dispatch a `delegate_to_agent` call and read back the broker's
-/// [`super::types::DelegationTaskReport`] (a `Running` ack, or a terminal
-/// report when the child finished during setup / setup failed).
-pub async fn client_round_trip(
+/// Call one of the tools agents have for one another and read back its
+/// [`AgentToolAnswer`].
+pub async fn client_agent_tool_round_trip(
     socket_path: &str,
-    req: &BrokerRequest,
+    req: &BrokerAgentToolRequest,
 ) -> io::Result<BrokerResponse> {
-    message_round_trip(socket_path, &BrokerMessage::Call(req.clone())).await
-}
-
-/// Dispatch a `get_delegation_status` query and read back the
-/// `{ "tasks": [report, ...] }` envelope (one report per requested id, in
-/// request order).
-pub async fn client_status_round_trip(
-    socket_path: &str,
-    req: &BrokerStatusRequest,
-) -> io::Result<BrokerResponse> {
-    message_round_trip(socket_path, &BrokerMessage::Status(req.clone())).await
-}
-
-/// Dispatch a `cancel_delegation` request and read back the task report.
-pub async fn client_cancel_task_round_trip(
-    socket_path: &str,
-    req: &BrokerCancelTaskRequest,
-) -> io::Result<BrokerResponse> {
-    message_round_trip(socket_path, &BrokerMessage::CancelTask(req.clone())).await
-}
-
-/// Dispatch a `resume_delegation` request and read back the task report (a
-/// `Running` ack when the resume took, or a refusal / setup-failure report).
-pub async fn client_resume_task_round_trip(
-    socket_path: &str,
-    req: &BrokerResumeTaskRequest,
-) -> io::Result<BrokerResponse> {
-    message_round_trip(socket_path, &BrokerMessage::ResumeTask(req.clone())).await
-}
-
-/// Dispatch a `steer_delegation` request and read back the task report.
-pub async fn client_steer_task_round_trip(
-    socket_path: &str,
-    req: &BrokerSteerTaskRequest,
-) -> io::Result<BrokerResponse> {
-    message_round_trip(socket_path, &BrokerMessage::SteerTask(req.clone())).await
+    message_round_trip(socket_path, &BrokerMessage::AgentTool(req.clone())).await
 }
 
 /// Dispatch a `check_user_feedback` query and read back the
@@ -885,18 +765,24 @@ pub async fn client_commit_feedback(
     Ok(())
 }
 
-/// Dispatch an `ask_user_question` request and BLOCK reading the response until
-/// the user answers (or the question is canceled). The listener holds this
-/// connection open for the whole wait — there is no `wait_ms`, the block is
-/// inherent (waiting on a human). If the tool call is canceled, the companion
-/// drops this future, closing the socket; the listener observes the peer-close
-/// and tears the pending question down. Returns a `{ answers, declined }`
-/// envelope.
+/// Dispatch an `ask_user_question` request and read back an [`AskAnswer`] once
+/// the user answered, or the call may wait no longer. If the tool call is
+/// canceled, the companion drops this future, closing the socket: the listener
+/// sees that and keeps the question for a message.
 pub async fn client_ask_round_trip(
     socket_path: &str,
     req: &BrokerAskRequest,
 ) -> io::Result<BrokerResponse> {
     message_round_trip(socket_path, &BrokerMessage::Ask(req.clone())).await
+}
+
+/// Say whether an answer was passed on. See [`BrokerMessage::AskPassedOn`].
+pub async fn client_ask_passed_on(
+    socket_path: &str,
+    req: &BrokerAskPassedOnRequest,
+) -> io::Result<()> {
+    let _ = message_round_trip(socket_path, &BrokerMessage::AskPassedOn(req.clone())).await?;
+    Ok(())
 }
 
 /// Dispatch a `get_session_info` request and read back the serialized
@@ -1107,7 +993,7 @@ pub async fn client_computer_act_round_trip(
 /// Probe the listener: write a [`BrokerMessage::Ping`] and read the
 /// `{"ok": true, ..}` answer back. Used by the codeg-mcp service-status
 /// indicator to tell "listening" from "socket file exists but nobody is
-/// accepting", and by the companion's assistant-support probe.
+/// accepting".
 /// Callers should wrap this in their own timeout — a socket whose peer accepts
 /// but never answers would otherwise park here. Itself the liveness check, so
 /// it is not checked on.
@@ -1144,7 +1030,7 @@ pub async fn client_call_extension_tool_round_trip(
 
 /// Fire-and-forget cancel of an extension tool call (see
 /// [`BrokerMessage::CancelExtensionTool`]): one round trip with no liveness
-/// check, like [`client_cancel`]. The (always-null) answer is read so the
+/// check. The (always-null) answer is read so the
 /// listener can flush before the socket drops; best effort for the caller.
 pub async fn client_cancel_extension_tool(
     socket_path: &str,
@@ -1158,10 +1044,8 @@ pub async fn client_cancel_extension_tool(
     .map(drop)
 }
 
-/// Total budget for `open()` retries on Windows named pipes. Has to be
-/// short enough that it nests comfortably inside the companion's
-/// `BROKER_CANCEL_BUDGET` (500 ms) — leaving ≥ 300 ms for the actual
-/// write/read after the open lands.
+/// Total budget for `open()` retries on Windows named pipes: far longer than
+/// the listener takes to bind its next instance.
 #[cfg(windows)]
 const PIPE_OPEN_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -1171,10 +1055,8 @@ const PIPE_OPEN_RETRY_DELAY: std::time::Duration = std::time::Duration::from_mil
 /// Windows-only: `ClientOptions::open()` can fail with
 /// `ERROR_PIPE_BUSY` (231) or `NotFound` during the brief window between
 /// the listener accepting one connection and binding the next instance
-/// (see `DelegationListener::run` on Windows). The companion has already
-/// removed the inflight entry by the time it dispatches a cancel, so
-/// dropping the cancel on a transient open failure would silently lose
-/// it. Retry with small backoff inside a tight budget. Non-busy errors
+/// (see `DelegationListener::run` on Windows). Retry with small backoff inside
+/// a tight budget. Non-busy errors
 /// (e.g. listener not running at all) propagate immediately.
 #[cfg(windows)]
 async fn open_named_pipe_with_retry(
@@ -1205,35 +1087,6 @@ async fn open_named_pipe_with_retry(
     }
 }
 
-/// Fire-and-forget cancel: open a fresh socket, write a
-/// `BrokerMessage::Cancel`, read the (always-empty) ack so the listener gets
-/// a chance to flush its side before we drop, then close. Errors are
-/// returned but generally treated as "best effort" by callers — a cancel
-/// race that loses to a completed response is fine, the companion will
-/// suppress the response per MCP spec either way.
-#[cfg(unix)]
-pub async fn client_cancel(socket_path: &str, req: &BrokerCancelRequest) -> io::Result<()> {
-    use tokio::net::UnixStream;
-    let mut stream = UnixStream::connect(socket_path).await?;
-    let msg = BrokerMessage::Cancel(req.clone());
-    write_frame(&mut stream, &msg).await?;
-    // The listener writes an empty BrokerResponse so we can detect a broken
-    // pipe; we don't care what's inside.
-    let _: io::Result<BrokerResponse> = read_frame(&mut stream).await;
-    Ok(())
-}
-
-#[cfg(windows)]
-pub async fn client_cancel(socket_path: &str, req: &BrokerCancelRequest) -> io::Result<()> {
-    let mut stream = open_named_pipe_with_retry(socket_path)
-        .await
-        .map_err(|e| io::Error::other(format!("open pipe: {e}")))?;
-    let msg = BrokerMessage::Cancel(req.clone());
-    write_frame(&mut stream, &msg).await?;
-    let _: io::Result<BrokerResponse> = read_frame(&mut stream).await;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1243,22 +1096,20 @@ mod tests {
     #[tokio::test]
     async fn frame_round_trip_in_memory() {
         let (mut a, mut b) = duplex(8 * 1024);
-        let msg = BrokerMessage::Call(BrokerRequest {
+        let msg = BrokerMessage::AgentTool(BrokerAgentToolRequest {
             token: "tok".into(),
-            parent_connection_id: "p1".into(),
-            parent_tool_use_id: "pt1".into(),
-            external_handle: Some("h1".into()),
-            input: json!({"agent_type": "codex", "task": "hi"}),
+            tool: "start_agent".into(),
+            arguments: json!({ "task": "fix the bug" }),
         });
         write_frame(&mut a, &msg).await.unwrap();
         let got: BrokerMessage = read_frame(&mut b).await.unwrap();
         match got {
-            BrokerMessage::Call(req) => {
+            BrokerMessage::AgentTool(req) => {
                 assert_eq!(req.token, "tok");
-                assert_eq!(req.input["agent_type"], "codex");
-                assert_eq!(req.external_handle.as_deref(), Some("h1"));
+                assert_eq!(req.tool, "start_agent");
+                assert_eq!(req.arguments["task"], "fix the bug");
             }
-            other => panic!("expected Call variant, got {other:?}"),
+            other => panic!("expected AgentTool variant, got {other:?}"),
         }
     }
 
@@ -1284,66 +1135,24 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn resume_task_message_round_trip_in_memory() {
-        let (mut a, mut b) = duplex(8 * 1024);
-        let msg = BrokerMessage::ResumeTask(BrokerResumeTaskRequest {
-            token: "tok".into(),
-            task_id: "task-1".into(),
-            reason: Some("app crashed".into()),
-            external_handle: Some("h1".into()),
-        });
-        write_frame(&mut a, &msg).await.unwrap();
-        let got: BrokerMessage = read_frame(&mut b).await.unwrap();
-        match got {
-            BrokerMessage::ResumeTask(req) => {
-                assert_eq!(req.token, "tok");
-                assert_eq!(req.task_id, "task-1");
-                assert_eq!(req.reason.as_deref(), Some("app crashed"));
-                assert_eq!(req.external_handle.as_deref(), Some("h1"));
-            }
-            other => panic!("expected ResumeTask variant, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn steer_task_message_round_trip_in_memory() {
-        let (mut a, mut b) = duplex(8 * 1024);
-        let msg = BrokerMessage::SteerTask(BrokerSteerTaskRequest {
-            token: "tok".into(),
-            task_id: "task-1".into(),
-            message: "use the v2 endpoint\nnot v1".into(),
-        });
-        write_frame(&mut a, &msg).await.unwrap();
-        let got: BrokerMessage = read_frame(&mut b).await.unwrap();
-        match got {
-            BrokerMessage::SteerTask(req) => {
-                assert_eq!(req.token, "tok");
-                assert_eq!(req.task_id, "task-1");
-                assert_eq!(req.message, "use the v2 endpoint\nnot v1");
-            }
-            other => panic!("expected SteerTask variant, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn cancel_message_round_trip_in_memory() {
-        let (mut a, mut b) = duplex(8 * 1024);
-        let msg = BrokerMessage::Cancel(BrokerCancelRequest {
-            token: "tok".into(),
-            external_handle: "h1".into(),
-            reason: Some("user requested".into()),
-        });
-        write_frame(&mut a, &msg).await.unwrap();
-        let got: BrokerMessage = read_frame(&mut b).await.unwrap();
-        match got {
-            BrokerMessage::Cancel(req) => {
-                assert_eq!(req.token, "tok");
-                assert_eq!(req.external_handle, "h1");
-                assert_eq!(req.reason.as_deref(), Some("user requested"));
-            }
-            other => panic!("expected Cancel variant, got {other:?}"),
-        }
+    #[test]
+    fn an_answer_and_a_wait_have_stable_shapes() {
+        let answered = AskAnswer::Answered {
+            outcome: json!({ "answers": [], "declined": false }),
+            delivery_id: Some("cd-1".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&answered).unwrap(),
+            json!({
+                "status": "answered",
+                "outcome": { "answers": [], "declined": false },
+                "delivery_id": "cd-1",
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(AskAnswer::Waiting).unwrap(),
+            json!({ "status": "waiting" })
+        );
     }
 
     /// The three extension-tool messages are appended variants: their tags are
@@ -1518,8 +1327,8 @@ mod tests {
             conn.connect().await.unwrap();
             let msg: BrokerMessage = read_frame(&mut conn).await.unwrap();
             match msg {
-                BrokerMessage::Call(req) => assert_eq!(req.token, "tok"),
-                other => panic!("expected Call, got {other:?}"),
+                BrokerMessage::AgentTool(req) => assert_eq!(req.token, "tok"),
+                other => panic!("expected AgentTool, got {other:?}"),
             }
             let resp = BrokerResponse {
                 outcome: json!({"kind": "ok", "text": "hello"}),
@@ -1529,14 +1338,12 @@ mod tests {
             let _ = server_pipe;
         });
 
-        let req = BrokerRequest {
+        let req = BrokerAgentToolRequest {
             token: "tok".into(),
-            parent_connection_id: "p1".into(),
-            parent_tool_use_id: "pt1".into(),
-            external_handle: None,
-            input: json!({"agent_type": "codex", "task": "do x"}),
+            tool: "start_agent".into(),
+            arguments: json!({"agent_type": "codex", "task": "do x"}),
         };
-        let resp = client_round_trip(&pipe_name, &req).await.unwrap();
+        let resp = client_agent_tool_round_trip(&pipe_name, &req).await.unwrap();
         assert_eq!(resp.outcome["kind"], "ok");
         assert_eq!(resp.outcome["text"], "hello");
         server_task.await.unwrap();
@@ -1561,8 +1368,8 @@ mod tests {
             let (mut conn, _) = listener.accept().await.unwrap();
             let msg: BrokerMessage = read_frame(&mut conn).await.unwrap();
             match msg {
-                BrokerMessage::Call(req) => assert_eq!(req.token, "tok"),
-                other => panic!("expected Call, got {other:?}"),
+                BrokerMessage::AgentTool(req) => assert_eq!(req.token, "tok"),
+                other => panic!("expected AgentTool, got {other:?}"),
             }
             let resp = BrokerResponse {
                 outcome: json!({"kind": "ok", "text": "hello"}),
@@ -1570,14 +1377,12 @@ mod tests {
             write_frame(&mut conn, &resp).await.unwrap();
         });
 
-        let req = BrokerRequest {
+        let req = BrokerAgentToolRequest {
             token: "tok".into(),
-            parent_connection_id: "p1".into(),
-            parent_tool_use_id: "pt1".into(),
-            external_handle: None,
-            input: json!({"agent_type": "codex", "task": "do x"}),
+            tool: "start_agent".into(),
+            arguments: json!({"agent_type": "codex", "task": "do x"}),
         };
-        let resp = client_round_trip(&server_path, &req).await.unwrap();
+        let resp = client_agent_tool_round_trip(&server_path, &req).await.unwrap();
         assert_eq!(resp.outcome["kind"], "ok");
         assert_eq!(resp.outcome["text"], "hello");
         server.await.unwrap();

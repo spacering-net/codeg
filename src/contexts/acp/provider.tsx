@@ -37,7 +37,6 @@ import {
 } from "@/lib/api"
 import { TurnBusyError } from "@/lib/turn-busy"
 import { denormalizeSnapshot } from "@/lib/snapshot-denormalize"
-import { buildDelegationSeedEnvelopes } from "@/lib/delegation-seed"
 import { asConnectionReplacedError } from "@/lib/connection-replaced"
 import {
   isConnectionBusy,
@@ -64,7 +63,6 @@ import { notifyRequestOpened, requestDelegated } from "@/lib/request-notify"
 import type {
   AgentType,
   AcpAgentStatus,
-  ActiveDelegationState,
   EventEnvelope,
   FollowedConversation,
   SessionFailureRecord,
@@ -118,6 +116,7 @@ import {
 import { sessionNotificationPayload } from "@/lib/notification-session"
 import {
   playEventSound,
+  soundEventIdForEnvelope,
   primeNotificationSoundOutput,
   withEventSoundsSuppressed,
 } from "@/lib/notification-sound"
@@ -183,6 +182,10 @@ import {
   type PickTaken,
 } from "@/contexts/acp/actions-context"
 import {
+  AgentConnections,
+  worksForAnother,
+} from "@/contexts/acp/agent-connections"
+import {
   AcpEventSubscriberContext,
   type EventSubscriberRef,
   type AcpEventSubscriberApi,
@@ -216,7 +219,7 @@ function keysByConnectionId(
 /**
  * The key whose conversation answers for the connection under `key`: `key`
  * itself for a top-level connection. A sub-agent's prompt is answered from the
- * PARENT conversation's delegation card, so a delegated child walks up its
+ * PARENT conversation's card of it, so a delegated child walks up its
  * parents (child → child → root) to the root's key. `undefined` when there is
  * no row to answer from: a self-parented child (a work-task transcript VIEWER,
  * whose tab, when one shares its connection, carries the prompt itself), a
@@ -678,12 +681,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   const transcriptViewsRef = useRef(
     new Map<string, Array<{ conversationId: number }>>()
   )
-  // Delegated child connection → its conversation, off `delegation_started`
-  // (live or re-seeded from the parent's snapshot). A child attached with no
-  // view open on it still loads its transcript under that conversation, so
-  // a request it is already parked on reaches this window. Never stale: a
-  // child connection keeps its conversation for its whole life.
-  const childConversationsRef = useRef(new Map<string, number>())
+  // Attached connection → the release of its own view of the conversation it
+  // runs (`attachDelegationChild`): with nothing open on it, it still loads its
+  // transcript there, so a request it is parked on reaches this window, and
+  // closing what was open on it doesn't take that away.
+  const childViewsRef = useRef(new Map<string, () => void>())
+  const [agentConnections] = useState(() => new AgentConnections())
 
   // Activity tracking (no re-renders)
   const lastActivityRef = useRef(new Map<string, number>())
@@ -899,24 +902,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
 
   /**
    * The runtime conversations a key shows its connection's transcript in:
-   * those its views bound, else the one its `connect()` was given, else —
-   * for a delegated child — the child's own conversation.
+   * those its views bound, else the one its `connect()` was given.
    */
-  const conversationsOfKey = useCallback(
-    (key: string, conn: ConnectionState): number[] => {
-      const views = transcriptViewsRef.current.get(key)
-      if (views && views.length > 0) {
-        return views.map((view) => view.conversationId)
-      }
-      const conversationId =
-        lastConnectParamsRef.current.get(key)?.conversationId ??
-        (conn.isDelegationChild
-          ? childConversationsRef.current.get(conn.connectionId)
-          : undefined)
-      return conversationId != null ? [conversationId] : []
-    },
-    []
-  )
+  const conversationsOfKey = useCallback((key: string): number[] => {
+    const views = transcriptViewsRef.current.get(key)
+    if (views && views.length > 0) {
+      return views.map((view) => view.conversationId)
+    }
+    const conversationId = lastConnectParamsRef.current.get(key)?.conversationId
+    return conversationId != null ? [conversationId] : []
+  }, [])
 
   /** The runtime conversations showing `connectionId`'s transcript, over
    *  every key the connection lives under. */
@@ -925,7 +920,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       const found: number[] = []
       for (const [key, conn] of storeRef.current.connections) {
         if (conn.connectionId !== connectionId) continue
-        for (const conversationId of conversationsOfKey(key, conn)) {
+        for (const conversationId of conversationsOfKey(key)) {
           if (!found.includes(conversationId)) found.push(conversationId)
         }
       }
@@ -939,7 +934,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     (conversationId: number): string | null => {
       for (const [key, conn] of storeRef.current.connections) {
         if (conn.status === "disconnected" || conn.status === "error") continue
-        if (conversationsOfKey(key, conn).includes(conversationId)) {
+        if (conversationsOfKey(key).includes(conversationId)) {
           return conn.connectionId
         }
       }
@@ -947,18 +942,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     },
     [conversationsOfKey]
   )
-
-  /** Remember the conversation of each delegated child `envelope` starts,
-   *  before the delegation subscribers attach the child. */
-  const rememberDelegationChild = useCallback((envelope: EventEnvelope) => {
-    if (envelope.type !== "delegation_started") return
-    if (envelope.child_conversation_id > 0) {
-      childConversationsRef.current.set(
-        envelope.child_connection_id,
-        envelope.child_conversation_id
-      )
-    }
-  }, [])
 
   // Connections whose transcript reloads once the current task is done: an
   // attach stream that (re)attaches — a session snapshot, a replayed gap —
@@ -1115,6 +1098,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // Fold the new state into the attention index: every accepted action
       // may have added, moved or cleared a prompt.
       refreshAttention()
+      agentConnections.follow()
 
       // A list the connection now advertises is also what its folder's
       // transcripts badge until the next connection there advertises (see
@@ -1150,6 +1134,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
     },
     [
+      agentConnections,
       agentIntake,
       announceRequest,
       notifyKeyListeners,
@@ -2036,6 +2021,24 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [sessionNotification, t]
   )
 
+  /** Whether what `connectionId` came to is told by another conversation: the
+   *  one whose agent it is, which hears of it first. */
+  const reportsToAnother = useCallback(
+    (connectionId: string): boolean => {
+      const shown = [...storeRef.current.connections.values()].filter(
+        (conn) => conn.connectionId === connectionId
+      )
+      if (shown.length === 0) return false
+      return (
+        shown.every(
+          (conn) =>
+            conn.isDelegationChild && conn.parentConnectionId !== connectionId
+        ) || conversationsOfConnection(connectionId).some(worksForAnother)
+      )
+    },
+    [conversationsOfConnection]
+  )
+
   const handleMappedEvent = useCallback(
     (
       contextKey: string,
@@ -2064,7 +2067,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // cheap no-op on the hot path.
       // A request's cue plays where it is announced (`notifyRequestOpened`,
       // off the transcript's `request.open`).
-      if (!quiet) playEventSound(e)
+      const toldElsewhere =
+        soundEventIdForEnvelope(e) === "turn_complete" &&
+        reportsToAnother(e.connection_id)
+      if (!quiet && !toldElsewhere) playEventSound(e)
       switch (e.type) {
         case "status_changed":
           flushAgentDeltas(contextKey)
@@ -2445,19 +2451,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           })
           break
         }
-        case "delegation_started":
-          // Ahead of the delegation subscribers, which attach the child.
-          rememberDelegationChild(e)
-          break
-        case "delegation_child_running":
-          // Rides the PARENT's stream, for every delegation (the card events
-          // skip one with no card). It keeps the parent's busy signal current:
-          // ending the parent cancels every sub-agent it still has running.
+        case "agents_at_work":
           dispatch({
-            type: "DELEGATION_RUNNING",
+            type: "AGENTS_AT_WORK",
             contextKey,
-            childConnectionId: e.child_connection_id,
-            running: e.running,
+            agents: e.agents,
+            mail: e.mail ?? false,
+            asks: e.asks ?? false,
           })
           break
         case "async_task": {
@@ -2559,7 +2559,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                   })
                 )
                 void requestWindowAttention("error")
-              } else if (!e.agents_at_work) {
+              } else if (!e.agents_at_work && !toldElsewhere) {
                 notifyTurnComplete(contextKey, nc.agentType)
               }
             }
@@ -2568,7 +2568,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         }
         case "background_work_ended": {
           // What `agents_at_work` held back above.
-          const nc = quiet ? null : storeRef.current.connections.get(contextKey)
+          const nc =
+            quiet || toldElsewhere
+              ? null
+              : storeRef.current.connections.get(contextKey)
           if (nc) notifyTurnComplete(contextKey, nc.agentType)
           break
         }
@@ -2819,12 +2822,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       dispatch,
       flushAgentDeltas,
       notifyTurnComplete,
+      reportsToAnother,
       notifyTurnFailure,
       rememberResolvedIdentity,
       reportConfigOptionVerdict,
       presentBackendError,
       presentLoadFailure,
-      rememberDelegationChild,
       retireTurnFailures,
       sessionFailureNotifyActions,
       signInLabel,
@@ -2909,61 +2912,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
     },
     [applyMappedEnvelope, consumeBufferedEvents, dispatch]
-  )
-
-  // Re-seed `DelegationProvider` bindings from a snapshot's active_delegations.
-  // `delegation_started` / `delegation_completed` are transient — they mutate
-  // no SessionState field, so they are NOT in `to_snapshot()` and (on the
-  // snapshot attach path) are never replayed. Without this, a web/server client
-  // that cold-attaches, re-attaches after a broadcast lag, or refreshes
-  // mid-delegation never establishes the live binding: the card shows a
-  // premature "completed" and no "查看会话" until the child finally finishes.
-  // We synthesize the same envelopes the broker emits live and fan them ONLY to
-  // the JS event subscribers (DelegationProvider), bypassing applyMappedEnvelope
-  // so we neither run the store reducer (which has no case for these) nor touch
-  // `lastAppliedSeq` / trip the seq-dedup. Idempotent with any live/replayed
-  // event for the same `parent_tool_use_id` (DelegationProvider overwrites the
-  // binding and `attachDelegationChild` early-returns when already attached).
-  //
-  // Each seed is flagged `seededFromSnapshot`: the child it names is already
-  // mid-turn, so a DelegationProvider attaching it for the first time hydrates
-  // it from its own snapshot. On the desktop firehose nothing else would carry
-  // what it did before this client attached — including a permission it is
-  // parked on, which would then be unanswerable from here.
-  const seedDelegationsFromSnapshot = useCallback(
-    (
-      connectionId: string,
-      activeDelegations: ActiveDelegationState[],
-      eventSeq: number
-    ) => {
-      // Each child's conversation, before the subscribers attach it.
-      for (const delegation of activeDelegations) {
-        if (delegation.child_conversation_id > 0) {
-          childConversationsRef.current.set(
-            delegation.child_connection_id,
-            delegation.child_conversation_id
-          )
-        }
-      }
-      const envelopes = buildDelegationSeedEnvelopes(
-        connectionId,
-        activeDelegations,
-        eventSeq
-      )
-      for (const envelope of envelopes) {
-        for (const ref of eventSubscribersRef.current) {
-          try {
-            ref.current(envelope, { seededFromSnapshot: true })
-          } catch (err) {
-            console.error(
-              "[acp-context] delegation seed subscriber threw:",
-              err
-            )
-          }
-        }
-      }
-    },
-    []
   )
 
   // Present a snapshot's `last_error` the way the live `error` event would
@@ -3077,9 +3025,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   const resolveReconnectRequest = useCallback(
     (contextKey: string): ConnectRequest | null => {
       const conn = storeRef.current.connections.get(contextKey)
-      // Broker-owned: its lifetime is the parent's delegation_started /
-      // _completed pair, and disconnecting would kill a child the user never
-      // spawned. Bail before falling back to any remembered params.
+      // Only shown here: disconnecting would end work the user never started
+      // from this surface. Bail before falling back to any remembered params.
       if (conn?.isDelegationChild) return null
       const remembered = lastConnectParamsRef.current.get(contextKey)
       const agentType = conn?.agentType ?? remembered?.agentType
@@ -3206,15 +3153,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           dispatch({ type: "HYDRATE_FROM_SNAPSHOT", contextKey, patch })
           reloadAfterReattach(patch.connectionId, seq)
           lastActivityRef.current.set(contextKey, Date.now())
-          // Recover delegation bindings the snapshot carries but the transient
-          // events don't (the load-bearing fix for the web-only "running shows
-          // completed / no 查看会话" bug). Uses the snapshot's own connection_id
-          // as the parent id.
-          seedDelegationsFromSnapshot(
-            patch.connectionId,
-            patch.activeDelegations,
-            patch.eventSeq
-          )
         },
         onReplay: (events) => {
           // A gap caught up after the transport dropped: the transcript may
@@ -3297,7 +3235,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       flushAgentDeltas,
       heldOpenKeys,
       reloadAfterReattach,
-      seedDelegationsFromSnapshot,
     ]
   )
 
@@ -3374,9 +3311,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // and AFTER seq dedup, so subscribers see a consistent, deduped stream.
       // Unmapped events return early above and never reach here. Fired ONCE
       // per envelope no matter how many surfaces routed it — these subscribers
-      // are keyed by connection, not by contextKey, and double-delivery would
-      // e.g. re-register a delegation binding. One bad subscriber must not kill
-      // the others — wrap each call in try/catch.
+      // are keyed by connection, not by contextKey. One bad subscriber must not
+      // kill the others — wrap each call in try/catch.
       if (!deliveredToAny) return
       for (const ref of eventSubscribersRef.current) {
         try {
@@ -3583,11 +3519,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           continue
         }
         if (conn.status !== "connected") continue
-        // Delegation children are owned by the broker — the
-        // delegation_completed event is the only signal that should
-        // tear them down (via detachDelegationChild). The idle sweep
-        // would otherwise call acpDisconnect on a backend connection
-        // still mid-prompt for the parent's tool_use.
+        // Only shown here: whoever attached one lets go of it
+        // (`detachDelegationChild`), and acpDisconnect would end work this
+        // client doesn't own.
         if (conn.isDelegationChild) continue
         // Viewers don't own their backend connection — acpDisconnect here
         // would kill another client's agent. The viewer is torn down when its
@@ -3673,12 +3607,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         let owned = false
         let busy = false
         for (const contextKey of contextKeys) {
-          // Delegation-child entries are not real user-facing
-          // connections — the broker owns their backend lifecycle and
-          // will tear them down when the parent's delegation resolves.
-          // Calling acpDisconnect on them here would race the broker's
-          // own one-shot teardown and emit a benign-but-noisy "unknown
-          // connection" error from the backend.
+          // Delegation-child entries are only shown here: the backend owns
+          // their life.
           const conn = store.connections.get(contextKey)
           if (conn?.isDelegationChild) continue
           // Viewers attach to a connection another client owns — never
@@ -3858,11 +3788,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           contextKey,
           patch: presentSnapshotPatchRef.current(contextKey, patch),
         })
-        seedDelegationsFromSnapshot(
-          patch.connectionId,
-          patch.activeDelegations,
-          patch.eventSeq
-        )
       }
       bindConnectionRoute(connectionId, contextKey)
       applyHydrationBacklog(contextKey, connectionId, backlog.echoes)
@@ -3875,7 +3800,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       dispatch,
       noteOpened,
       releaseConnectionRoute,
-      seedDelegationsFromSnapshot,
       setupAttachSubscription,
     ]
   )
@@ -4438,15 +4362,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               contextKey,
               patch: presentSnapshotPatchRef.current(contextKey, snapshotPatch),
             })
-            // Recover delegation bindings from the snapshot here too. On
-            // Tauri the firehose also delivers the events (so this is an
-            // idempotent no-op), but it keeps RemoteDesktop and the legacy
-            // path symmetric with the attach path above.
-            seedDelegationsFromSnapshot(
-              snapshotPatch.connectionId,
-              snapshotPatch.activeDelegations,
-              snapshotPatch.eventSeq
-            )
           }
 
           bindConnectionRoute(connectionId, contextKey)
@@ -4590,7 +4505,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       releaseConnectionRoute,
       rememberResolvedIdentity,
       resolveConnectBlockState,
-      seedDelegationsFromSnapshot,
       setConnectError,
       setConnectPending,
       setupAttachSubscription,
@@ -5463,25 +5377,34 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     (args: {
       connectionId: string
       parentConnectionId: string
-      parentToolUseId: string
       agentType: AgentType
-      hydrate?: boolean
+      conversationId?: number
     }) => {
-      const {
-        connectionId,
-        parentConnectionId,
-        parentToolUseId,
-        agentType,
-        hydrate,
-      } = args
+      const { connectionId, parentConnectionId, agentType, conversationId } =
+        args
+      // Ahead of the attach, whose snapshot loads into it.
+      if (
+        conversationId !== undefined &&
+        !childViewsRef.current.has(connectionId)
+      ) {
+        childViewsRef.current.set(
+          connectionId,
+          bindTranscriptView(connectionId, conversationId)
+        )
+      }
       const existing = storeRef.current.connections.get(connectionId)
       if (
         existing &&
         existing.isDelegationChild &&
         existing.connectionId === connectionId
       ) {
-        // Already attached; just refresh activity so the idle sweep
-        // doesn't trip on a duplicate delegation_started event.
+        dispatch({
+          type: "DELEGATION_CHILD_ATTACH",
+          contextKey: connectionId,
+          connectionId,
+          agentType,
+          parentConnectionId,
+        })
         lastActivityRef.current.set(connectionId, Date.now())
         return
       }
@@ -5491,7 +5414,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         connectionId,
         agentType,
         parentConnectionId,
-        parentToolUseId,
       })
       lastActivityRef.current.set(connectionId, Date.now())
 
@@ -5505,27 +5427,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      // Tauri desktop: the global acp://event listener routes by
-      // reverseMap. Register the identity mapping and drain any
-      // envelopes that arrived between the child's spawn and now.
-      // ADDS a route rather than replacing one: the work-task transcript viewer
-      // attaches the task's OWN connection through here, and a conversation tab
-      // may be watching that same connection.
-      const route = () => {
-        bindConnectionRoute(connectionId, connectionId)
-        for (const env of consumeBufferedEvents(connectionId)) {
-          applyMappedEnvelope(connectionId, env)
-        }
-      }
-      if (!hydrate) {
-        route()
-        return
-      }
-      // Mid-turn attach: the firehose carries only future events, so backfill
-      // the turn already in flight from a snapshot FIRST, then route (same
-      // order as `attachToLive` — anything that lands while the fetch is in
-      // flight is kept, in the unmapped buffer or as an echo of another
-      // surface's delivery, and deduped by seq once routed).
+      // Tauri desktop: the global acp://event listener routes by reverseMap,
+      // and carries only future events. Backfill the turn already in flight
+      // from a snapshot FIRST, then route (same order as `attachToLive` —
+      // anything that lands while the fetch is in flight is kept, in the
+      // unmapped buffer or as an echo of another surface's delivery, and
+      // deduped by seq once routed). The route is ADDED, never replacing one:
+      // a conversation tab may be watching that same connection.
       const backlog = beginHydrationEchoes(connectionId, connectionId)
       void (async () => {
         let patch: import("@/lib/snapshot-denormalize").SnapshotPatch | null =
@@ -5558,19 +5466,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             contextKey: connectionId,
             patch: presentSnapshotPatchRef.current(connectionId, patch),
           })
-          // Same recovery the other three snapshot consumers do
-          // (`setupAttachSubscription.onSnapshot`, `attachToLive`,
-          // `connect()`'s legacy branch): `delegation_started` is transient and
-          // never replayed, so a viewer opening onto a turn that ALREADY
-          // delegated (the work-task transcript dialog is the case) would
-          // otherwise establish no binding — no agent icon/label, no child
-          // sub-stream, no "待批准" badge on the sub-agent card. Idempotent
-          // against any live event for the same `parent_tool_use_id`.
-          seedDelegationsFromSnapshot(
-            patch.connectionId,
-            patch.activeDelegations,
-            patch.eventSeq
-          )
         }
         bindConnectionRoute(connectionId, connectionId)
         applyHydrationBacklog(connectionId, connectionId, backlog.echoes)
@@ -5578,18 +5473,18 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     },
     [
       applyHydrationBacklog,
-      applyMappedEnvelope,
       beginHydrationEchoes,
       bindConnectionRoute,
-      consumeBufferedEvents,
+      bindTranscriptView,
       dispatch,
-      seedDelegationsFromSnapshot,
       setupAttachSubscription,
     ]
   )
 
   const detachDelegationChild = useCallback(
     (connectionId: string) => {
+      childViewsRef.current.get(connectionId)?.()
+      childViewsRef.current.delete(connectionId)
       const existing = storeRef.current.connections.get(connectionId)
       if (!existing || !existing.isDelegationChild) return
       teardownAttachSubscription(connectionId)
@@ -5603,6 +5498,28 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       dispatch({ type: "DELEGATION_CHILD_DETACH", contextKey: connectionId })
     },
     [dispatch, releaseConnectionRoute, teardownAttachSubscription]
+  )
+
+  // Behind a ref: attached once for as long as this is mounted, not anew
+  // whenever one of these changes.
+  const childAttachRef = useRef({
+    attach: attachDelegationChild,
+    detach: detachDelegationChild,
+  })
+  useLayoutEffect(() => {
+    childAttachRef.current = {
+      attach: attachDelegationChild,
+      detach: detachDelegationChild,
+    }
+  }, [attachDelegationChild, detachDelegationChild])
+  useEffect(
+    () =>
+      agentConnections.start({
+        connections: () => storeRef.current.connections,
+        attach: (args) => childAttachRef.current.attach(args),
+        detach: (connectionId) => childAttachRef.current.detach(connectionId),
+      }),
+    [agentConnections]
   )
 
   const actions = useMemo<AcpActionsValue>(

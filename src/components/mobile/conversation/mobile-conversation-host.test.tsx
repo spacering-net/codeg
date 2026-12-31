@@ -1,10 +1,26 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const h = vi.hoisted(() => {
   // The connection store, reduced to what the host reads.
-  const conns = new Map<string, { status: string; selectorsLocked?: boolean }>()
+  const conns = new Map<
+    string,
+    {
+      status: string
+      selectorsLocked?: boolean
+      agentsAtWork: unknown[]
+      agentsMail: boolean
+      agentsAsks: boolean
+    }
+  >()
   const subs = new Map<string, Set<() => void>>()
   const store = {
     getConnection: (key: string) => conns.get(key),
@@ -20,7 +36,13 @@ const h = vi.hoisted(() => {
     key: string,
     conn: { status: string; selectorsLocked?: boolean } | undefined
   ) => {
-    if (conn) conns.set(key, conn)
+    if (conn)
+      conns.set(key, {
+        agentsAtWork: [],
+        agentsMail: false,
+        agentsAsks: false,
+        ...conn,
+      })
     else conns.delete(key)
     for (const cb of [...(subs.get(key) ?? [])]) cb()
   }
@@ -28,6 +50,10 @@ const h = vi.hoisted(() => {
     target: vi.fn(),
     updateStatus: vi.fn(),
     toastError: vi.fn(),
+    toastInfo: vi.fn(),
+    tree: null as CollabTree | null,
+    stopAgent: vi.fn(async () => {}),
+    deleteConversation: vi.fn(async (): Promise<string | null> => null),
     width: 0,
     store,
     setConnection,
@@ -64,10 +90,15 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   personalAgentConversationTarget: h.target,
   updateConversationStatus: h.updateStatus,
+  stopCollabAgent: h.stopAgent,
+  deleteConversation: h.deleteConversation,
   saveOpenedTabs: vi.fn(),
   listOpenedTabs: vi.fn(),
 }))
-vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
+vi.mock("sonner", () => ({
+  toast: { error: h.toastError, info: h.toastInfo },
+}))
+vi.mock("@/hooks/use-collab-tree", () => ({ useCollabTree: () => h.tree }))
 // The screen's width, as measured.
 vi.mock("@/hooks/use-element-width", () => ({
   useElementWidth: () => [() => {}, h.width],
@@ -97,6 +128,11 @@ vi.mock("@/components/conversations/use-conversation-export", () => ({
 }))
 
 import enMessages from "@/i18n/messages/en.json"
+import type { CollabTree } from "@/lib/collab"
+import {
+  collabAgentFixture,
+  collabTreeFixture,
+} from "@/lib/collab-test-fixtures"
 import {
   __resetTabQueuedWorkForTests,
   reportTabQueuedWork,
@@ -171,6 +207,9 @@ beforeEach(() => {
   h.target.mockReset()
   h.updateStatus.mockReset()
   h.toastError.mockReset()
+  h.toastInfo.mockReset()
+  h.stopAgent.mockClear()
+  h.tree = null
   h.width = 0
   localStorage.removeItem("codeg:mobile-files-pinned")
   window.history.replaceState(null, "", "/mobile?tab=conversations")
@@ -544,5 +583,63 @@ describe("MobileConversationHost, files & changes on a wide screen", () => {
     await flush()
     expect(screen.queryByTestId("files-column")).toBeNull()
     expect(filesButton().getAttribute("aria-pressed")).toBeNull()
+  })
+})
+
+describe("the agents a conversation started", () => {
+  const openMenu = () =>
+    act(() => screen.getByRole("button", { name: "More actions" }).click())
+
+  it("are in its menu: a tap opens one's conversation, over this one", async () => {
+    h.tree = collabTreeFixture([
+      collabAgentFixture({ conversation_id: 6, parent_id: 5, name: "tests" }),
+      // Another agent's own: its conversation lists it.
+      collabAgentFixture({ conversation_id: 7, parent_id: 6, name: "deeper" }),
+    ])
+    renderHost()
+    go("?tab=conversations&v=conv&id=5")
+    await flush()
+    openMenu()
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Sub-conversations (1)" })
+    )
+
+    const row = await screen.findByTestId("collab-agent-row")
+    expect(row).toHaveTextContent("tests")
+    fireEvent.click(screen.getByRole("button", { name: "Stop tests" }))
+    expect(h.stopAgent).toHaveBeenCalledExactlyOnceWith(6)
+
+    fireEvent.click(screen.getByText("Fix the failing tests"))
+    await waitFor(() =>
+      expect(new URLSearchParams(window.location.search).get("id")).toBe("6")
+    )
+  })
+
+  it("are not offered where there are none", async () => {
+    renderHost()
+    go("?tab=conversations&v=conv&id=5")
+    await flush()
+    openMenu()
+    await screen.findByRole("button", { name: "Rename" })
+    expect(
+      screen.queryByRole("button", { name: /Sub-conversations/ })
+    ).toBeNull()
+  })
+
+  it("leave a worktree with changes behind, and the screen says where", async () => {
+    h.deleteConversation.mockResolvedValueOnce("/repo-tests")
+    renderHost()
+    go("?tab=conversations&v=conv&id=5")
+    await flush()
+    openMenu()
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }))
+    const dialog = await screen.findByRole("alertdialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+    await waitFor(() =>
+      expect(h.toastInfo).toHaveBeenCalledExactlyOnceWith(
+        "A worktree was kept because it has changes",
+        expect.objectContaining({ description: "/repo-tests" })
+      )
+    )
   })
 })

@@ -399,7 +399,7 @@ pub struct DispatchConn {
     pub round_message_id: Option<String>,
     /// The round's turn ended while its agent still had work going (a
     /// background shell or sub-agent, the turn Claude Code starts on its own
-    /// to read its result, a delegation): the round is held open — the
+    /// to read its result, agents it started): the round is held open — the
     /// dispatch still running — until that work is done (see
     /// [`PersonalAgentEngine::hold_round`]). `round_since` is `None` then.
     pub hold: Option<HeldRound>,
@@ -411,9 +411,9 @@ pub struct DispatchConn {
 pub struct HeldRound {
     pub id: u64,
     pub stop: tokio_util::sync::CancellationToken,
-    /// The turns the agent ran on its own while the round was held: the
-    /// newest answer, and how the first that did not end normally ended —
-    /// the round settles that way.
+    /// The turns that ran while the round was held, the agent's own and those
+    /// that took in what its agents said: the newest answer, and how the
+    /// first that did not end normally ended — the round settles that way.
     pub later: std::sync::Arc<std::sync::Mutex<crate::acp::turn_end_hold::LaterTurns>>,
 }
 
@@ -439,17 +439,17 @@ pub(super) enum RoundOf {
     Open { op: Option<String> },
 }
 
-/// How a held round waits ([`crate::acp::turn_end_hold::HoldTiming`]):
-/// `None` turns holding off (`CODEG_ACP_BACKGROUND_KEEPALIVE_MAX_SECS=0`).
+/// How a held round waits ([`crate::acp::turn_end_hold::HoldTiming`]).
 /// Tests wait a few hundred milliseconds, not fifteen seconds.
-fn hold_timing() -> Option<crate::acp::turn_end_hold::HoldTiming> {
+fn hold_timing() -> crate::acp::turn_end_hold::HoldTiming {
     #[cfg(test)]
     {
-        Some(crate::acp::turn_end_hold::HoldTiming {
+        crate::acp::turn_end_hold::HoldTiming {
             poll: std::time::Duration::from_millis(20),
             quiet: std::time::Duration::from_millis(150),
             cap: std::time::Duration::from_secs(30),
-        })
+            own_work: true,
+        }
     }
     #[cfg(not(test))]
     {
@@ -2072,7 +2072,7 @@ impl PersonalAgentEngine {
         if self.was_stopped(d.id).await {
             let _ = self
                 .manager
-                .cancel_with_delegated_children(&self.db.conn, &conn_id)
+                .stop_work(&self.db.conn, &conn_id)
                 .await;
         }
         Ok(())
@@ -2139,6 +2139,10 @@ impl PersonalAgentEngine {
                 }
                 let round = self.close_round_of(conn_id, Some(env.seq)).await;
                 if round == RoundOf::NotIt {
+                    // While its round is held, one that took in what an agent
+                    // of its own said, or a question's answer.
+                    let failure = failure.clone();
+                    Box::pin(self.held_turn_ended(conn_id, stop_reason, failure)).await;
                     super::guide::release_slot(conn_id, &slot, &held).await;
                     return;
                 }
@@ -2353,6 +2357,7 @@ impl PersonalAgentEngine {
         }
         let excerpt = full.map(|t| excerpt_of(&t));
         let (state, error) = end.outcome();
+        self.end_agents_on(id, conn_id).await;
         if let Ok(Some(updated)) = svc::update_dispatch(
             &self.db.conn,
             id,
@@ -2381,8 +2386,8 @@ impl PersonalAgentEngine {
     /// Hold round `round` of dispatch `id` open when its turn on `conn_id`
     /// ended (`stop_reason`) with its agent still working — a background
     /// shell or sub-agent it started, the turn Claude Code starts on its own
-    /// to read their result, a delegation (`acp::turn_end_hold`, as the work
-    /// tasks and automations hold theirs). The dispatch stays running — in
+    /// to read their result, agents of its own (`acp::turn_end_hold`, as the
+    /// work tasks and automations hold theirs). The dispatch stays running — in
     /// the assistant's hand, its slot taken — and its result is the answer
     /// the agent gives once that work is done, not the "I'll report when it
     /// finishes" its turn ended on. Settling at once would hand the
@@ -2399,12 +2404,11 @@ impl PersonalAgentEngine {
         let RoundOf::Open { op } = round else {
             return false;
         };
-        let Some(timing) = hold_timing() else {
-            return false;
-        };
-        let Some(probe) =
-            crate::acp::turn_end_hold::should_hold(&self.manager, conn_id, stop_reason).await
-        else {
+        let timing = hold_timing();
+        let probe =
+            crate::acp::turn_end_hold::should_hold(&self.manager, conn_id, stop_reason, &timing)
+                .await;
+        let Some(probe) = probe else {
             return false;
         };
         let hold = HeldRound {
@@ -2479,7 +2483,11 @@ impl PersonalAgentEngine {
         }
         if let Some((engine, (id, op, hold))) = owner {
             let later = std::mem::take(&mut *hold.later.lock().unwrap_or_else(|e| e.into_inner()));
-            let stop_reason = later.ended.clone().unwrap_or_else(|| "end_turn".into());
+            let stop_reason = result.stop_reason(&later, "end_turn");
+            if result.cut_off() {
+                let why = crate::acp::turn_end_hold::CUT_OFF.to_owned();
+                set_round_failure(conn_id, round_failure(conn_id).or(Some(why)));
+            }
             tracing::info!(target: "codeg_lib::personal_agent::dispatch",
                 "[personal_agent] dispatch d{id}: the hold on its round ended: {} ({stop_reason})",
                 result.outcome.as_str()
@@ -2498,9 +2506,8 @@ impl PersonalAgentEngine {
         super::guide::release_slot(conn_id, &slot, &held).await;
     }
 
-    /// A turn the agent ran on its own ended (`stop_reason`) on `conn_id`:
-    /// noted on the hold of its round, if held — ending the wait when it did
-    /// not end normally.
+    /// A later turn ended (`stop_reason`) on `conn_id`: noted on the hold of its
+    /// round, if held — ending the wait when it did not end normally.
     async fn held_turn_ended(&self, conn_id: &str, stop_reason: &str, failure: Option<String>) {
         let reply = crate::acp::turn_end_hold::last_turn_reply(&self.manager, conn_id).await;
         let st = self.state.lock().await;
@@ -2549,6 +2556,37 @@ impl PersonalAgentEngine {
         }
     }
 
+    /// Whether agents that the work in `conversation_id` started have work left.
+    pub(super) async fn agents_left(&self, conversation_id: Option<i32>) -> bool {
+        match (self.manager.collab(), conversation_id) {
+            (Some(collab), Some(id)) => collab.holds_open(id).await,
+            _ => false,
+        }
+    }
+
+    /// The work in `conversation_id` is over, and with it that of every agent
+    /// in it, whether its own connection is still there or not.
+    pub(super) async fn end_agents(&self, conversation_id: Option<i32>) {
+        if self.agents_left(conversation_id).await {
+            if let (Some(collab), Some(id)) = (self.manager.collab(), conversation_id) {
+                collab.work_is_over(id).await;
+            }
+        }
+    }
+
+    /// [`Self::end_agents`] of the round of dispatch `id` that ends on
+    /// `conn_id`, before it reads as over. Not once the dispatch went on
+    /// elsewhere, or was settled another way.
+    async fn end_agents_on(&self, id: i32, conn_id: &str) {
+        let Ok(Some(d)) = svc::get_dispatch(&self.db.conn, id).await else {
+            return;
+        };
+        let runs = matches!(d.state, DispatchState::Running | DispatchState::WaitingInput);
+        if runs && d.connection_id.as_deref() == Some(conn_id) {
+            self.end_agents(d.conversation_id).await;
+        }
+    }
+
     /// A dispatched conversation's connection went away mid-turn. Only the
     /// round on this connection is settled: one the dispatch went on to
     /// since (stopped and followed up on another connection) is left be. It
@@ -2562,6 +2600,7 @@ impl PersonalAgentEngine {
         let Some(round_op) = self.round_op_of(id, conn_id, round).await else {
             return;
         };
+        self.end_agents_on(id, conn_id).await;
         let why = round_failure(conn_id);
         let error = why.clone().unwrap_or_else(|| "the session's connection was lost".into());
         if let Ok(Some(updated)) = svc::update_dispatch(
@@ -3419,7 +3458,9 @@ impl PersonalAgentEngine {
                         .map(|c| c.status),
                         None => None,
                     };
-                    match status.as_deref() {
+                    // Nobody is there for what its agents still do.
+                    let cut_off = self.agents_left(d.conversation_id).await;
+                    match status.as_deref().filter(|_| !cut_off) {
                         Some(done @ ("pending_review" | "completed" | "cancelled")) => {
                             let registered =
                                 self.state.lock().await.dispatch_conns.remove(&conn_id);
@@ -3490,7 +3531,15 @@ impl PersonalAgentEngine {
                             end = RoundEnd::Missed { abnormal: false };
                         }
                         let round = self.close_round_of(&conn_id, None).await;
-                        if round != RoundOf::NotIt {
+                        // Its agents may be at work all the same: held as it is
+                        // when the turn's end was heard, or, where nothing is
+                        // there to hold, looked at again on the next tick.
+                        let over = matches!(end, RoundEnd::Missed { abnormal: true })
+                            || !Box::pin(self.hold_round(d.id, &conn_id, "end_turn", &round)).await;
+                        let waits = round == RoundOf::Untracked
+                            && !matches!(end, RoundEnd::Missed { abnormal: true })
+                            && self.agents_left(d.conversation_id).await;
+                        if round != RoundOf::NotIt && over && !waits {
                             self.settle_conversation_turn(d.id, &conn_id, end, round)
                                 .await;
                         }
@@ -3669,6 +3718,9 @@ impl PersonalAgentEngine {
         .await
         .unwrap_or_default();
         for d in live.into_iter().filter(|d| d.mode != DispatchMode::Task) {
+            if let (Some(collab), Some(id)) = (self.manager.collab(), d.conversation_id) {
+                collab.cut_off(id).await;
+            }
             if let Ok(Some(updated)) = svc::update_dispatch(
                 &self.db.conn,
                 d.id,

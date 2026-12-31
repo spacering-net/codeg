@@ -21,7 +21,12 @@ pub(super) const COMPACTION_FRAME: &str = "context_compaction";
 const COMPACTION_META_KEY: &str = "contextCompaction";
 
 /// Codeg's own MCP tools, which hosts prefix with the server in several ways.
+/// Those of delegations are in what an agent replays of an older session.
 const CODEG_TOOLS: &[&str] = &[
+    "start_agent",
+    "tell_agent",
+    "list_agents",
+    "stop_agent",
     "delegate_to_agent",
     "get_delegation_status",
     "cancel_delegation",
@@ -74,14 +79,6 @@ pub(super) fn tool_name(call: &Signals<'_>) -> String {
     .into_iter()
     .flatten()
     .next();
-    // Codeg's own delegation tool, on agents whose frames never name an MCP
-    // tool (Cursor): the broker marks the call it claimed.
-    if meta.is_some_and(|meta| meta.get("codeg.delegation").is_some()) {
-        return stated
-            .filter(|name| names_family(call.kind, name) == ToolCanonical::Codeg)
-            .unwrap_or("delegate_to_agent")
-            .to_owned();
-    }
     if let Some(name) = stated.filter(|name| names_family(call.kind, name) != ToolCanonical::Other)
     {
         return name.to_owned();
@@ -123,8 +120,7 @@ fn names_family(kind: AgentType, name: &str) -> ToolCanonical {
     canonical_tool(kind, name, None)
 }
 
-/// `delegate_to_agent`, `mcp__codeg-mcp__delegate_to_agent`,
-/// `codeg-mcp/delegate_to_agent`, …
+/// `start_agent`, `mcp__codeg-mcp__start_agent`, `codeg-mcp/start_agent`, …
 fn is_codeg_tool(title: &str) -> bool {
     CODEG_TOOLS.iter().any(|tool| {
         title

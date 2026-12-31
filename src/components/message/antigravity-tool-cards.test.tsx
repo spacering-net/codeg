@@ -44,10 +44,6 @@ import {
   type ConnectionStoreApi,
 } from "@/contexts/acp-connections-context"
 import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
-import {
-  StaticDelegationProvider,
-  type DelegationContextValue,
-} from "@/contexts/delegation-context"
 import enMessages from "@/i18n/messages/en.json"
 import {
   adaptTimelineTurn,
@@ -74,20 +70,12 @@ const STORE: ConnectionStoreApi = {
   getAttention: () => EMPTY_ATTENTION_INDEX,
   subscribeAttention: () => () => {},
 }
-const DELEGATION: DelegationContextValue = {
-  findByParentToolUseId: () => undefined,
-  findByChildConversationId: () => undefined,
-  findByTaskId: () => undefined,
-  bindingsForParent: () => [],
-}
 
 function renderParts(parts: AdaptedContentPart[]) {
   const result = render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <StaticConnectionStoreProvider store={STORE}>
-        <StaticDelegationProvider value={DELEGATION}>
-          <ContentPartsRenderer parts={parts} role="assistant" />
-        </StaticDelegationProvider>
+        <ContentPartsRenderer parts={parts} role="assistant" />
       </StaticConnectionStoreProvider>
     </NextIntlClientProvider>
   )

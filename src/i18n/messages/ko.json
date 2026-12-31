@@ -860,14 +860,12 @@
     "nativeJsonConfig": "네이티브 JSON 구성",
     "multiAgent": {
       "title": "다중 에이전트 협업",
-      "description": "활성 에이전트가 하위 작업을 다른 에이전트에게 위임할 수 있도록 합니다.",
+      "description": "에이전트가 다른 에이전트를 시작해 작업 일부를 맡길 수 있게 합니다. 끝나면 보고가 자동으로 돌아옵니다.",
       "enable": "위임 사용",
-      "enableHint": "끄면 delegate_to_agent 도구가 에이전트의 MCP 도구 목록에서 숨겨집니다.",
+      "enableHint": "끄면 에이전트가 다른 에이전트를 시작하거나 메시지를 보내는 도구를 받지 않습니다.",
       "withheldByHostTools": "{agents}에는 위임 도구가 제공되지 않습니다. “파일과 명령을 에이전트가 직접 처리” 스위치가 켜져 있습니다.",
       "depthLimit": "최대 위임 깊이",
-      "depthHint": "범위: {min}–{max}. 위임 체인의 최대 깊이를 제한합니다.",
-      "completedCacheLabel": "완료 결과 캐시(MB)",
-      "completedCacheHint": "완료된 하위 에이전트 결과의 메모리 캐시로, 세션이 끝나면 삭제됩니다. 예산을 넘으면 오래된 것부터 삭제됩니다(하위 에이전트 세션에서는 확인 가능). 0은 무제한.",
+      "depthHint": "범위: {min}–{max}. 1이면 시작된 에이전트가 다시 다른 에이전트를 시작할 수 없습니다.",
       "save": "저장",
       "saving": "저장 중…",
       "saved": "위임 설정이 저장되었습니다",
@@ -875,7 +873,7 @@
       "loadFailed": "위임 설정 로드 실패: {detail}",
       "tabGeneral": "일반",
       "tabAgentDefaults": "하위 에이전트 설정",
-      "agentDefaultsDescription": "위임으로 하위 에이전트를 시작할 때 적용되는 재정의 항목입니다. 옵션은 에이전트 실시간 프로브로 가져옵니다.",
+      "agentDefaultsDescription": "다른 에이전트가 시작할 때 사용하는 설정입니다. 옵션은 에이전트에서 실시간으로 읽어옵니다.",
       "agentDefaultsAgentHint": "기본값으로 둔 옵션은 에이전트 자체의 값을 그대로 씁니다.",
       "agentDefaultsDelegationOff": "다중 에이전트 협업이 꺼져 있습니다. 이 설정을 바꾸려면 켜세요.",
       "probing": "에이전트에서 사용 가능한 옵션을 로드 중…",
@@ -974,7 +972,9 @@
       },
       "assistantsMoved": "어시스턴트: 사이드바의 ‘어시스턴트’ 그룹에서 관리",
       "assistantsMovedHint": "대화에서 @하는 어시스턴트는 각자 자기 에이전트와 상시 지침을 가져요.",
-      "assistantsMovedOpen": "열기"
+      "assistantsMovedOpen": "열기",
+      "parallelLimit": "동시에 실행할 하위 대화 수",
+      "parallelHint": "기본 대화마다 {min}–{max}. 한도에 도달하면 하나가 끝나야 새로 시작할 수 있습니다."
     },
     "actions": {
       "dragSort": "드래그하여 순서 변경",
@@ -2327,7 +2327,8 @@
         "toolError": "오류",
         "turnFailed": "턴 실패"
       },
-      "moreActions": "추가 작업"
+      "moreActions": "추가 작업",
+      "worktreeKept": "변경 사항이 있어 워크트리 {count}개를 남겨 두었습니다"
     },
     "sessionDetails": {
       "menuLabel": "세션 세부 정보",
@@ -2540,7 +2541,7 @@
         "binary": "컴패니언",
         "binaryMissing": "찾을 수 없음",
         "sessions": "세션",
-        "activeDelegations": "위임",
+        "activeDelegations": "서브 에이전트",
         "depthLimit": "깊이 제한",
         "start": "서비스 시작",
         "starting": "시작 중…",
@@ -3626,6 +3627,8 @@
         "mentionLoading": "검색 중…",
         "mentionListLabel": "멘션",
         "mentionMore": "결과가 더 있습니다. 계속 입력하여 필터링하세요",
+        "mentionOptions": "{agent} 설정",
+        "mentionOptionDefault": "기본값",
         "mentionCount": "{count, plural, other {결과 #개}}",
         "mentionGroupFile": "파일",
         "mentionGroupAgent": "에이전트",
@@ -3751,7 +3754,9 @@
       "subAgentOverlay": {
         "title": "서브 에이전트",
         "collapsedSummary": "서브 에이전트 {count}",
-        "collapseAria": "서브 에이전트 접기"
+        "collapseAria": "서브 에이전트 접기",
+        "stop": "{name} 중지",
+        "stopFailed": "서브 에이전트를 중지하지 못했습니다"
       },
       "agentPlanOverlay": {
         "title": "에이전트 계획",
@@ -3928,7 +3933,6 @@
           "starting": "시작 중",
           "running": "실행 중",
           "checked": "확인됨",
-          "waiting": "승인 대기 중",
           "ok": "완료",
           "err": {
             "default": "실패",
@@ -3951,8 +3955,7 @@
             "assistants_unsupported": "재시작 필요",
             "assistant_support_unknown": "응답 없음"
           },
-          "paused": "사용 한도, {time}에 계속",
-          "replied": "답변 완료, 명령은 아직 실행 중"
+          "paused": "사용 한도, {time}에 계속"
         },
         "unknownAssistant": "어시스턴트 #{id}",
         "deletedAssistant": "(삭제됨)"
@@ -4195,7 +4198,10 @@
           "rejected": "거부됨",
           "viaChatChannel": "채팅 채널에서",
           "byPolicy": "실행 권한 정책에 따름",
-          "byAssistant": "어시스턴트가 대신 답함"
+          "byAssistant": "어시스턴트가 대신 답함",
+          "unattended": "응답이 없어 거부됨",
+          "afterWaiting": "10분 동안 응답이 없어 자동으로 거부됨",
+          "likeParent": "시작한 세션과 같이 자동으로 허용됨"
         }
       },
       "messageNav": {
@@ -4284,6 +4290,7 @@
         "title": "질문",
         "answeredLabel": "질문과 답변:",
         "awaiting": "답변을 기다리는 중…",
+        "notYet": "이 시점에는 아직 답변이 없었으며, 답변은 따로 전달됩니다",
         "declined": "선택된 답변이 없습니다 — 에이전트가 자체 판단으로 진행했습니다.",
         "noSelection": "선택 없음"
       },
@@ -4363,9 +4370,8 @@
         "stopAll": "모두 중지",
         "count": "{count}개 실행 중",
         "awaiting": "처리를 기다리는 서브 에이전트가 있습니다",
-        "groupDelegations": "위임",
         "background": "백그라운드",
-        "delegatedFallback": "위임한 서브 에이전트"
+        "groupAgents": "하위 대화"
       },
       "remoteControl": {
         "title": "원격 제어 켜짐",
@@ -4394,6 +4400,41 @@
         "textTasks": "Codeg가 종료될 때 백그라운드 작업 {count}개가 아직 실행 중이었습니다.",
         "messageTasks": "Codeg가 다시 시작되어 백그라운드에 남겨 둔 다음 작업도 함께 종료되었습니다.\n{tasks}\n\n이미 처리된 것을 확인하고, 아직 필요한 것은 다시 시작한 다음, 그 결과를 기다리던 일을 이어서 해 주세요.",
         "lostTasks": "다음 백그라운드 작업도 함께 종료되었습니다.\n{tasks}"
+      },
+      "collab": {
+        "status": {
+          "running": "실행 중",
+          "waiting_for_user": "확인 필요",
+          "waiting_for_limit": "사용 한도 대기",
+          "waiting_for_agents": "다른 에이전트 대기",
+          "completed": "완료",
+          "failed": "실패",
+          "stopped": "중지됨",
+          "idle": "대기 중"
+        },
+        "message": {
+          "delivered": "전달됨",
+          "on_its_way": "전달 대기 중",
+          "not_delivered": "전달되지 않음",
+          "unknown": "받지 못했을 수 있음"
+        },
+        "from": {
+          "report": "<agent>{name}</agent>의 보고",
+          "message": "<agent>{name}</agent>의 메시지",
+          "notice": "<agent>{name}</agent> 관련",
+          "answer": "내 답변",
+          "task": "맡은 작업"
+        },
+        "parent": "상위 대화",
+        "toldTo": "보냄",
+        "stopped": "{name} 중지",
+        "wasIdle": "이미 대기 중",
+        "listed": "하위 대화 확인",
+        "agentCount": "대화 {count}개",
+        "denied": "제때 승인되지 않아 거부됨",
+        "again": "이전에 이미 받았을 수 있습니다.",
+        "userSpoke": "작업하는 동안 내가 말을 걸었습니다.",
+        "refused": "제때 승인되지 않아 거부됨: {what}"
       }
     },
     "diffPreview": {
@@ -6147,8 +6188,8 @@
   "AgentTools": {
     "delegation": {
       "label": "위임",
-      "short": "다른 에이전트에게 작업을 맡깁니다.",
-      "hint": "에이전트가 독립적인 하위 작업을 다른 에이전트에게 넘기고, 그 에이전트가 자신의 세션에서 처리한 뒤 결과를 돌려주도록 합니다. 중첩 깊이나 실행할 에이전트 같은 나머지 설정은 바로 위 섹션에 있습니다."
+      "short": "다른 에이전트를 시작하고 메시지를 보냅니다.",
+      "hint": "에이전트가 작업 일부를 위해 다른 에이전트를 시작하고, 작업 중이나 끝난 뒤에 메시지를 보내고, 중지할 수 있게 합니다. 각 에이전트는 자신의 대화에서 작업하며 보고는 자동으로 돌아옵니다. 중첩 깊이, 동시에 실행할 수, 사용할 설정은 바로 위 섹션에 있습니다."
     },
     "feedback": {
       "label": "라이브 피드백 (스티어링)",
@@ -15063,7 +15104,8 @@
       "deleteFailed": "세션을 삭제하지 못했습니다",
       "notFound": "이 세션은 더 이상 없습니다",
       "folderNotFound": "작업 공간에 그 폴더가 없습니다",
-      "terminal": "터미널"
+      "terminal": "터미널",
+      "subAgents": "하위 대화({count})"
     },
     "files": {
       "title": "파일 및 변경 사항",

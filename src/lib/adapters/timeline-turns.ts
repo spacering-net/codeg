@@ -9,6 +9,8 @@
  * the same turn object (and the readers' memos hold).
  */
 
+import { agentToolOf } from "@/lib/agent-tools"
+import { isAgentDelivery } from "@/lib/agent-messages"
 import { noteToolUseChanges } from "@/lib/session-files"
 import { lastUserPrompt } from "@/lib/session-failures"
 import type {
@@ -32,7 +34,10 @@ function toolBlocks(part: AdaptedToolCallPart): ContentBlock[] {
   const use: Extract<ContentBlock, { type: "tool_use" }> = {
     type: "tool_use",
     tool_use_id: part.toolCallId,
-    tool_name: part.toolName,
+    // Behind its server, as a reader of names alone knows it by.
+    tool_name: agentToolOf(part)
+      ? `mcp__codeg-mcp__${part.toolName}`
+      : part.toolName,
     input_preview: part.input,
     status: part.toolStatus ?? null,
     meta: part.meta ?? null,
@@ -106,6 +111,7 @@ function pushPartBlocks(part: AdaptedContentPart, out: ContentBlock[]): void {
     case "tool-result":
     case "segment-boundary":
     case "continuation":
+    case "agent-messages":
       return
   }
 }
@@ -155,11 +161,13 @@ const userTurnCache = new WeakMap<
   { turnId: string | null; turn: MessageTurn }
 >()
 
-/** `null` for a message Codeg sent itself (`ownContentOf`). */
+/** `null` for a message Codeg sent itself (`ownContentOf`), and for one of
+ *  another agent's. */
 function userTurnOfItem(
   item: UserMessageItem,
   turnId: string | null
 ): MessageTurn | null {
+  if (isAgentDelivery(item)) return null
   const cached = userTurnCache.get(item)
   if (cached && cached.turnId === turnId) return cached.turn
   const { content } = ownContentOf(item.content)
@@ -224,9 +232,10 @@ export function lastPromptIdOf(
   return last?.op_id
 }
 
-/** A late answer to a Codex question can start a turn of its own. If that
- * turn fails, the previous prompt (even the composer's cached draft) belongs
- * to a different task. Only a real follow-up makes that turn retryable. */
+/** A turn can begin with no message of the user's: a late answer to a Codex
+ * question, or another agent's message. If that turn fails, the previous
+ * prompt (even the composer's cached draft) belongs to a different task. Only
+ * a real follow-up makes that turn retryable. */
 export function retryPromptOf(
   agent: AgentType,
   views: readonly TimelineTurnView[],
@@ -235,9 +244,9 @@ export function retryPromptOf(
 ): PromptDraft | null {
   const last = views[views.length - 1]
   if (
-    agent === "codex" &&
-    last?.turn?.origin === "agent" &&
-    last.turn.stop_reason === "error" &&
+    last?.turn?.stop_reason === "error" &&
+    ((agent === "codex" && last.turn.origin === "agent") ||
+      last.items.some(isAgentDelivery)) &&
     userTurnsOfTimeline([last]).length === 0
   ) {
     return null

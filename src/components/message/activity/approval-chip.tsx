@@ -9,13 +9,15 @@ import { cn } from "@/lib/utils"
 
 /**
  * Whether a row draws its approval chip. A declined call whose row already
- * says "declined" in the end column would only say it twice.
+ * says "declined" in the end column would only say it twice, unless nobody
+ * was there to decline it.
  */
 export function showsApproval(
   approval: ToolApproval | null | undefined,
   status: StepStatus | undefined
 ): approval is ToolApproval {
   if (!approval) return false
+  if (approval.origin === "unattended") return true
   return !(approval.decision === "rejected" && status === "rejected")
 }
 
@@ -54,7 +56,11 @@ export function ApprovalChip({ approval }: { approval: ToolApproval }) {
         ? t("byPolicy")
         : approval.origin === "assistant"
           ? t("byAssistant")
-          : null
+          : approval.origin === "unattended"
+            ? t("afterWaiting")
+            : approval.origin === "parent"
+              ? t("likeParent")
+              : null
   const title = [
     approval.optionName,
     who,
@@ -74,7 +80,7 @@ export function ApprovalChip({ approval }: { approval: ToolApproval }) {
           rejected ? "text-muted-foreground" : "text-tone-warning"
         )}
       />
-      {t(approval.decision)}
+      {t(approval.origin === "unattended" ? "unattended" : approval.decision)}
     </span>
   )
 }
