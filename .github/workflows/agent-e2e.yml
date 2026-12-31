@@ -25,6 +25,7 @@ on:
   push:
     branches:
       - main
+      - feat/agent-collab
     paths: &paths
       - ".github/workflows/agent-e2e.yml"
       - "scripts/agent-e2e/**"
