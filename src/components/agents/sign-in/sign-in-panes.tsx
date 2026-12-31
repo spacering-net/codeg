@@ -17,6 +17,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { SettingsError } from "@/components/shared/settings-section"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { BrowserLink } from "@/components/ui/browser-link"
 import { Button } from "@/components/ui/button"
@@ -72,11 +73,7 @@ function CopyLink({ url }: { url: string }) {
 
 export function PaneError({ message }: { message: string | null | undefined }) {
   if (!message) return null
-  return (
-    <p role="alert" className="text-sm break-words text-destructive">
-      {message}
-    </p>
-  )
+  return <SettingsError>{message}</SettingsError>
 }
 
 interface BrowserPaneProps {
@@ -141,7 +138,7 @@ export function DeviceCodePane({
         {t(userCode ? "deviceCode.body" : "openPageBody")}
       </p>
       {userCode ? (
-        <code className="rounded-2xl border bg-muted/40 px-4 py-3 text-center font-mono text-2xl font-semibold tracking-widest break-all select-all">
+        <code className="rounded-xl border border-border/70 bg-muted/40 px-4 py-3 text-center font-mono text-2xl font-semibold tracking-widest break-all select-all">
           {userCode}
         </code>
       ) : null}
@@ -155,7 +152,7 @@ export function DeviceCodePane({
         <CopyLink url={url} />
       </div>
       {codex && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs leading-5 text-muted-foreground">
           {t("deviceCode.codexHint")}
         </p>
       )}

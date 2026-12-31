@@ -1,10 +1,10 @@
 "use client"
 
-import { useId, type ReactNode } from "react"
+import { useId } from "react"
 import { useTranslations } from "next-intl"
 
+import { ProviderField } from "@/components/settings/model-provider-choice"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import {
   Select,
   SelectContent,
@@ -57,7 +57,7 @@ export function KeyFields({
     onChange({ ...values, [name]: value })
   return (
     <>
-      <Field id={`${id}-key`} label={t("key")} variable={form.env}>
+      <ProviderField htmlFor={`${id}-key`} label={t("key")} variable={form.env}>
         <Input
           id={`${id}-key`}
           type="password"
@@ -69,15 +69,15 @@ export function KeyFields({
           disabled={disabled}
           onChange={(event) => set(form.env, event.target.value)}
         />
-      </Field>
+      </ProviderField>
       {form.extra?.map((name) => {
         const fieldId = `${id}-${name}`
         const value = values[name] ?? ""
         if (name === CODEBUDDY_REGION) {
           return (
-            <Field
+            <ProviderField
               key={name}
-              id={fieldId}
+              htmlFor={fieldId}
               label={t("region.title")}
               variable={name}
             >
@@ -102,14 +102,14 @@ export function KeyFields({
                   ))}
                 </SelectContent>
               </Select>
-            </Field>
+            </ProviderField>
           )
         }
         const isAddress = /_(URL|HOST)$/.test(name)
         return (
-          <Field
+          <ProviderField
             key={name}
-            id={fieldId}
+            htmlFor={fieldId}
             label={isAddress ? t("address") : name}
             variable={isAddress ? name : undefined}
           >
@@ -122,36 +122,9 @@ export function KeyFields({
               disabled={disabled}
               onChange={(event) => set(name, event.target.value)}
             />
-          </Field>
+          </ProviderField>
         )
       })}
     </>
-  )
-}
-
-function Field({
-  id,
-  label,
-  variable,
-  children,
-}: {
-  id: string
-  label: string
-  /** The variable it is passed in, for those who know the agent by it. */
-  variable?: string
-  children: ReactNode
-}) {
-  return (
-    <div className="grid gap-1.5">
-      <Label htmlFor={id} className="flex-wrap gap-x-2 gap-y-0.5">
-        {label}
-        {variable ? (
-          <span className="font-mono text-2xs font-normal text-muted-foreground">
-            {variable}
-          </span>
-        ) : null}
-      </Label>
-      {children}
-    </div>
   )
 }

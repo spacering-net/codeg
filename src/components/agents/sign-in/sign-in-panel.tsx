@@ -136,7 +136,9 @@ export function SignInPanel({
           <PaneError message={signIn.submitError} />
         )}
         {waiting ? (
-          <p className="text-xs text-muted-foreground">{t("goesOn")}</p>
+          <p className="text-xs leading-5 text-muted-foreground">
+            {t("goesOn")}
+          </p>
         ) : null}
       </div>
       <PanelFooter
@@ -244,7 +246,7 @@ function PanelFooter({
       {others.length > 0 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" className="sm:mr-auto">
+            <Button variant="ghost" className="sm:-ms-3 sm:me-auto">
               {t("otherWays")}
             </Button>
           </DropdownMenuTrigger>

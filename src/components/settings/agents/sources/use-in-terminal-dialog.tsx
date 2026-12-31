@@ -125,14 +125,14 @@ function TerminalQuestion({
                     : t("terminal.to", { to })}
                 </p>
                 {change.files.length > 0 ? (
-                  <div className="space-y-1">
+                  <div className="space-y-2">
                     <p>
                       {/* A login is used once nothing goes before it. */}
                       {source.source_type === "login"
                         ? t("terminal.takenOut")
                         : t("terminal.written")}
                     </p>
-                    <ul className="space-y-1">
+                    <ul className="space-y-1 rounded-lg border border-border/70 bg-muted/40 px-3 py-2">
                       {change.files.map((file) => (
                         <li
                           key={file}

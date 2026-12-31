@@ -16026,7 +16026,6 @@
       "folderPlaceholder": "資料夾的完整路徑",
       "signIn": "登入",
       "starting": "正在開始登入…",
-      "signInTo": "登入到：{place}",
       "change": "變更",
       "placeDefault": "預設資料夾",
       "placeDefaultHint": "終端機裡也會登入這個帳號",

@@ -16026,7 +16026,6 @@
       "folderPlaceholder": "Chemin complet du dossier",
       "signIn": "Se connecter",
       "starting": "Démarrage de la connexion…",
-      "signInTo": "Se connecter dans : {place}",
       "change": "Modifier",
       "placeDefault": "Le dossier par défaut",
       "placeDefaultHint": "Le terminal sera aussi connecté à ce compte",

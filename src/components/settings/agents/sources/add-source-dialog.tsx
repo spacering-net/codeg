@@ -33,7 +33,6 @@ import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { findSource, hasSignIn, sourceLabel } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
-import { cn } from "@/lib/utils"
 import {
   refreshSources,
   useSources,
@@ -44,11 +43,12 @@ import { BuiltInStep, ProviderStep, VendorKeyStep } from "./add-key-steps"
 import { LoginStep } from "./add-login-step"
 import {
   AutoUseQuestion,
+  SignedInMark,
   readAgentsOf,
   toAskAbout,
   type AddedSource,
 } from "./auto-use-question"
-import { SourceWays, waysOf, type AddWay } from "./source-ways"
+import { SourceWays, useWayText, waysOf, type AddWay } from "./source-ways"
 import type { OtherWay } from "./sources-parts"
 
 type Step =
@@ -126,6 +126,7 @@ export function AddSourceDialog({
 }: AddSourceDialogProps) {
   const t = useTranslations("SourceSettings")
   const tLabel = useTranslations("Sources.label")
+  const wayText = useWayText()
   const { current } = useSources(kind)
   const agent = getAgentLabel(kind)
   // `null` until the user went on from where it opened.
@@ -231,20 +232,19 @@ export function AddSourceDialog({
   const back = cameFromWays ? () => setStep({ type: "ways" }) : close
   const backLabel = cameFromWays ? t("add.back") : t("add.cancel")
 
-  let title: string
+  let title = t("add.title", { agent })
   let description: string | null = null
   switch (shown?.type) {
     case "login":
     case "signing_in":
-      title = current?.sources.length
-        ? t("ways.loginAnother")
-        : t("ways.login", { agent })
-      break
     case "provider":
     case "vendor_key":
-    case "built_in":
-      title = t(`ways.${shown.type}.title`, { agent })
+    case "built_in": {
+      if (!current) break
+      const way = shown.type === "signing_in" ? "login" : shown.type
+      ;({ title, hint: description } = wayText(way, current, agent))
       break
+    }
     case "signed_in":
       title = t("add.signedIn", { name: shown.name })
       break
@@ -252,17 +252,13 @@ export function AddSourceDialog({
       title = t("add.sameTitle", { name: named(shown.other) })
       description = t("add.sameHint")
       break
-    default:
-      title = t("add.title", { agent })
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className={cn(
-          "max-h-[90vh] overflow-y-auto sm:max-w-lg has-[[data-slot=sign-in-terminal]]:sm:max-w-2xl",
-          shown?.type === "provider" && "sm:max-w-xl"
-        )}
+        // As wide for every step, but for the one with a terminal in it.
+        className="max-h-[90vh] overflow-y-auto sm:max-w-lg has-[[data-slot=sign-in-terminal]]:sm:max-w-2xl"
         // A stray click must not close it on a user who is about to paste a
         // code.
         onInteractOutside={(event) => {
@@ -272,7 +268,10 @@ export function AddSourceDialog({
         {/* The question has one of its own. */}
         {shown?.type === "question" ? null : (
           <DialogHeader>
-            <DialogTitle>{title}</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              {shown?.type === "signed_in" ? <SignedInMark /> : null}
+              <span className="min-w-0 break-words">{title}</span>
+            </DialogTitle>
             {description ? (
               <DialogDescription>{description}</DialogDescription>
             ) : null}

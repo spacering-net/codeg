@@ -16026,7 +16026,6 @@
       "folderPlaceholder": "The folder’s full path",
       "signIn": "Sign in",
       "starting": "Starting the sign-in…",
-      "signInTo": "Sign in to: {place}",
       "change": "Change",
       "placeDefault": "The agent’s own folder",
       "placeDefaultHint": "The terminal is signed in to this account, too",

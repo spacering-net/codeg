@@ -16026,7 +16026,6 @@
       "folderPlaceholder": "폴더의 전체 경로",
       "signIn": "로그인",
       "starting": "로그인을 시작하는 중…",
-      "signInTo": "로그인 위치: {place}",
       "change": "변경",
       "placeDefault": "기본 폴더",
       "placeDefaultHint": "터미널에서도 이 계정으로 로그인됩니다",

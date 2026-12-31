@@ -16026,7 +16026,6 @@
       "folderPlaceholder": "文件夹的完整路径",
       "signIn": "登录",
       "starting": "正在开始登录…",
-      "signInTo": "登录到：{place}",
       "change": "更改",
       "placeDefault": "默认文件夹",
       "placeDefaultHint": "终端里也会登录这个账号",

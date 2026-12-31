@@ -523,11 +523,9 @@ export function ModelProviderForm({
         <Button
           type="button"
           variant="outline"
-          size="sm"
-          className="h-8 gap-1 text-xs"
           onClick={() => void openUrl(keysUrl)}
         >
-          <ExternalLink className="h-3.5 w-3.5" />
+          <ExternalLink aria-hidden />
           {t("getApiKey")}
         </Button>
       ) : null}
@@ -592,31 +590,36 @@ export function ModelProviderForm({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="icon"
                 disabled={noKey || revealing}
                 onClick={() => void toggleKey()}
                 aria-label={showKey ? t("hideApiKey") : t("showApiKey")}
               >
                 {revealing ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="animate-spin" />
                 ) : showKey ? (
-                  <EyeOff className="h-3.5 w-3.5" />
+                  <EyeOff />
                 ) : (
-                  <Eye className="h-3.5 w-3.5" />
+                  <Eye />
                 )}
               </Button>
             ) : null}
           </div>
           {asksAgain ? (
-            <p role="status" className="text-2xs text-muted-foreground">
+            <p
+              role="status"
+              className="text-xs leading-5 text-muted-foreground"
+            >
               {t("apiKeyAgain")}
             </p>
           ) : keepsStored && !noKey ? (
-            <p className="text-2xs text-muted-foreground">{t("apiKeyKeep")}</p>
+            <p className="text-xs leading-5 text-muted-foreground">
+              {t("apiKeyKeep")}
+            </p>
           ) : null}
           {/* The well-known services that hand out keys all take one. */}
           {!keysUrl || noKey ? (
-            <label className="flex w-fit cursor-pointer items-center gap-2 text-xs">
+            <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
               <Checkbox
                 checked={noKey}
                 onCheckedChange={(on) => setNoKey(on === true)}
@@ -627,14 +630,13 @@ export function ModelProviderForm({
         </ProviderField>
 
         {isShort ? null : (
-          <div className="space-y-2">
+          <div className="grid min-w-0 grid-cols-1 gap-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium">{t("endpoints")}</span>
+              <span className="text-sm font-medium">{t("endpoints")}</span>
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
-                className="h-7 gap-1 text-xs"
+                size="xs"
                 disabled={freeProtocols.length === 0}
                 onClick={() =>
                   setEndpointRows((current) => [
@@ -643,11 +645,11 @@ export function ModelProviderForm({
                   ])
                 }
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus aria-hidden />
                 {t("addEndpoint")}
               </Button>
             </div>
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-xs leading-5 text-muted-foreground">
               {t("endpointsHint")}
             </p>
             {endpointRows.map((row) => {
@@ -664,11 +666,11 @@ export function ModelProviderForm({
               return (
                 <div
                   key={row.key}
-                  className="space-y-1 rounded-md border px-2.5 py-2"
+                  className="space-y-2 rounded-xl border border-border/70 bg-muted/40 p-3"
                 >
-                  {/* A narrow screen: the format and its remove button over
-                      the URL, which gets the full width. */}
-                  <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                  {/* The format and its remove button over the URL, which
+                      gets the full width. */}
+                  <div className="flex flex-wrap items-center gap-2">
                     <Select
                       value={row.protocol}
                       disabled={users.length > 0}
@@ -680,7 +682,7 @@ export function ModelProviderForm({
                       }}
                     >
                       <SelectTrigger
-                        className="h-8 shrink-0 text-xs max-sm:w-auto max-sm:min-w-0 max-sm:flex-1 sm:w-48"
+                        className="min-w-0 flex-1"
                         aria-label={t("protocol")}
                       >
                         <SelectValue />
@@ -695,8 +697,23 @@ export function ModelProviderForm({
                         ))}
                       </SelectContent>
                     </Select>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      className="text-destructive"
+                      disabled={endpointRows.length <= 1 || users.length > 0}
+                      onClick={() =>
+                        setEndpointRows((current) =>
+                          current.filter((r) => r.key !== row.key)
+                        )
+                      }
+                      aria-label={t("removeEndpoint")}
+                    >
+                      <Trash2 aria-hidden />
+                    </Button>
                     <Input
-                      className="h-8 flex-1 font-mono text-xs max-sm:order-last max-sm:basis-full"
+                      className="basis-full font-mono"
                       value={row.baseUrl}
                       onChange={(e) =>
                         updateRow(row.key, { baseUrl: e.target.value })
@@ -708,28 +725,13 @@ export function ModelProviderForm({
                       placeholder={t(`protocolUrlPlaceholder.${row.protocol}`)}
                       aria-label={t("baseUrl")}
                     />
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7 shrink-0 text-destructive"
-                      disabled={endpointRows.length <= 1 || users.length > 0}
-                      onClick={() =>
-                        setEndpointRows((current) =>
-                          current.filter((r) => r.key !== row.key)
-                        )
-                      }
-                      aria-label={t("removeEndpoint")}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
                   </div>
                   {users.length > 0 ? (
-                    <p className="text-2xs text-muted-foreground">
+                    <p className="text-xs leading-5 text-muted-foreground">
                       {t("endpointInUse", { agents: agentNames(users) })}
                     </p>
                   ) : usable ? (
-                    <p className="text-2xs text-muted-foreground">
+                    <p className="text-xs leading-5 text-muted-foreground">
                       {usable.length > 0
                         ? t("usableBy", {
                             agents: agentNames(usable.map((a) => a.kind)),
@@ -749,7 +751,11 @@ export function ModelProviderForm({
             ids={modelIds}
             onChange={setModelIds}
             state={providerModels}
-            title={t("models")}
+            title={
+              <span className="text-sm font-medium text-foreground">
+                {t("models")}
+              </span>
+            }
             hint={t("modelsHint")}
           />
         )}
@@ -769,10 +775,7 @@ export function ModelProviderForm({
                 )
               }}
             >
-              <SelectTrigger
-                id={`${id}-billing`}
-                className="h-8 w-full text-xs sm:w-52"
-              >
+              <SelectTrigger id={`${id}-billing`} className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -851,7 +854,9 @@ function TestResult({ lines }: { lines: readonly TestLine[] }) {
           </span>
         </p>
       ))}
-      <p className="text-2xs text-muted-foreground">{t("testFailedHint")}</p>
+      <p className="text-xs leading-5 text-muted-foreground">
+        {t("testFailedHint")}
+      </p>
     </div>
   )
 }

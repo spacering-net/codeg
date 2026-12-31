@@ -16026,7 +16026,6 @@
       "folderPlaceholder": "フォルダーのフルパス",
       "signIn": "サインイン",
       "starting": "サインインを開始しています…",
-      "signInTo": "サインイン先: {place}",
       "change": "変更",
       "placeDefault": "既定のフォルダー",
       "placeDefaultHint": "ターミナルでもこのアカウントにサインインします",

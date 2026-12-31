@@ -21,6 +21,7 @@ import {
   type ProviderPick,
 } from "@/components/settings/model-provider-choice"
 import { ModelProviderForm } from "@/components/settings/model-provider-form"
+import { SettingCard } from "@/components/shared/setting-card"
 import { SettingsError } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
 import { DialogFooter } from "@/components/ui/dialog"
@@ -324,14 +325,16 @@ export function VendorKeyStep({
     )
   }
   return (
-    <form onSubmit={submit} className="grid min-w-0 gap-4" noValidate>
-      <KeyFields
-        form={form}
-        values={values}
-        disabled={adding}
-        autoFocus
-        onChange={setValues}
-      />
+    <form onSubmit={submit} className="contents" noValidate>
+      <div className="space-y-4">
+        <KeyFields
+          form={form}
+          values={values}
+          disabled={adding}
+          autoFocus
+          onChange={setValues}
+        />
+      </div>
       {error ? <SettingsError>{error}</SettingsError> : null}
       <DialogFooter>
         <Button
@@ -417,7 +420,7 @@ export function BuiltInStep({
       ) : offered.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("none", { agent })}</p>
       ) : (
-        <div className="space-y-2">
+        <SettingCard>
           {offered.map((provider) => (
             <WayButton
               key={provider.id}
@@ -433,7 +436,7 @@ export function BuiltInStep({
               onClick={() => add(provider)}
             />
           ))}
-        </div>
+        </SettingCard>
       )}
       {error ? <SettingsError>{error}</SettingsError> : null}
       <DialogFooter>

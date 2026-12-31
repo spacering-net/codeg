@@ -16026,7 +16026,6 @@
       "folderPlaceholder": "Caminho completo da pasta",
       "signIn": "Entrar",
       "starting": "Iniciando o login…",
-      "signInTo": "Entrar em: {place}",
       "change": "Alterar",
       "placeDefault": "A pasta padrão",
       "placeDefaultHint": "O terminal também entrará nesta conta",

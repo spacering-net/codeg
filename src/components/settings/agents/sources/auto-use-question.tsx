@@ -52,6 +52,13 @@ export function toAskAbout(ids: readonly AgentInstanceId[]): AddedSource[] {
   })
 }
 
+/** In front of a title that says it is signed in. */
+export function SignedInMark() {
+  return (
+    <CheckCircle2 aria-hidden className="size-5 shrink-0 text-emerald-500" />
+  )
+}
+
 /** The model it is gone on with where the usual one is missing. */
 function modelOf({ current, source }: AddedSource): string | null {
   return (
@@ -121,14 +128,11 @@ export function AutoUseQuestion({
   return (
     <>
       <DialogHeader>
-        <DialogTitle className="flex items-center gap-2 break-words">
-          {signedIn ? (
-            <CheckCircle2
-              aria-hidden
-              className="size-5 shrink-0 text-emerald-500"
-            />
-          ) : null}
-          {t(signedIn ? "signedIn" : "questionTitle", { name })}
+        <DialogTitle className="flex items-center gap-2">
+          {signedIn ? <SignedInMark /> : null}
+          <span className="min-w-0 break-words">
+            {t(signedIn ? "signedIn" : "questionTitle", { name })}
+          </span>
         </DialogTitle>
       </DialogHeader>
       {isHere ? (

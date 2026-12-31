@@ -16026,7 +16026,6 @@
       "folderPlaceholder": "Vollständiger Pfad des Ordners",
       "signIn": "Anmelden",
       "starting": "Anmeldung wird gestartet …",
-      "signInTo": "Anmelden in: {place}",
       "change": "Ändern",
       "placeDefault": "Standardordner",
       "placeDefaultHint": "Auch das Terminal wird bei diesem Konto angemeldet",

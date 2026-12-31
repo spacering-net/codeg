@@ -1,22 +1,15 @@
 "use client"
 
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react"
-import { Loader2 } from "lucide-react"
+import { useEffect, useId, useRef, useState, type FormEvent } from "react"
+import { Folder, Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { useSourceName } from "@/components/agents/source-picker"
 import { DirectoryPathInput } from "@/components/shared/directory-path-input"
+import { SettingCard } from "@/components/shared/setting-card"
 import { SettingsError } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
 import { DialogFooter } from "@/components/ui/dialog"
-import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import type { FolderTaken, KindSources } from "@/lib/agent-contract"
 import type { AddLoginInput } from "@/lib/api/sources"
@@ -193,98 +186,120 @@ export function LoginStep({
       </p>
     )
   }
+  /** What there is to know of a place: why it can't be had, or what follows. */
+  const hintOf = (one: Place): string | null => {
+    switch (one) {
+      case "default":
+        return own?.taken ? why(own.taken) : t("placeDefaultHint")
+      case "made":
+        // Folded, it says why it isn't the agent's own.
+        return own?.taken && !open ? why(own.taken) : t("placeMadeHint")
+      case "chosen":
+        return null
+      default:
+        return t("placeSharedHint")
+    }
+  }
+  const textOf = (one: Place) => (
+    <PlaceText
+      label={labelOf(one)}
+      path={one === "default" ? own?.short : undefined}
+      hint={hintOf(one)}
+    />
+  )
   return (
-    <form onSubmit={submit} className="grid min-w-0 gap-4" noValidate>
-      {asks && !open ? (
-        <div className="flex min-w-0 items-start justify-between gap-3 text-sm">
-          <p className="min-w-0 break-words">
-            {t("signInTo", { place: labelOf(place) })}
-            {place === "default" && own?.short ? (
-              <Path>{own.short}</Path>
-            ) : null}
-            {place === "chosen" && folder ? <Path>{folder}</Path> : null}
-            {place === "made" && own?.taken ? (
-              <span className="block text-xs text-muted-foreground">
-                {why(own.taken)}
+    <form onSubmit={submit} className="contents" noValidate>
+      {asks || ends || error ? (
+        <div className="grid min-w-0 grid-cols-1 gap-4">
+          {asks ? (
+            <div className="grid min-w-0 grid-cols-1 gap-2">
+              <span
+                id={`${id}-folder`}
+                className="text-sm leading-none font-medium"
+              >
+                {t("folder")}
               </span>
-            ) : null}
-          </p>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            onClick={() => setOpen(true)}
-          >
-            {t("change")}
-          </Button>
+              <SettingCard>
+                {open ? (
+                  <RadioGroup
+                    value={place}
+                    onValueChange={(next) => setChosen(next as Place)}
+                    aria-labelledby={`${id}-folder`}
+                    className="grid-cols-1 gap-0 divide-y divide-border/60"
+                  >
+                    {places.map((one) => {
+                      const taken = one === "default" && Boolean(own?.taken)
+                      const picked = one === place
+                      return (
+                        <div
+                          key={one}
+                          className={cn(
+                            "transition-colors",
+                            picked && "bg-primary/5",
+                            !picked && !taken && "hover:bg-muted/60"
+                          )}
+                        >
+                          <label
+                            htmlFor={`${id}-${one}`}
+                            className={cn(
+                              "flex min-w-0 items-start gap-3 p-3",
+                              taken
+                                ? "cursor-default text-muted-foreground"
+                                : "cursor-pointer"
+                            )}
+                          >
+                            <RadioGroupItem
+                              id={`${id}-${one}`}
+                              value={one}
+                              disabled={taken}
+                              // It takes the place of the button pressed.
+                              autoFocus={picked}
+                              className="mt-0.5"
+                            />
+                            {textOf(one)}
+                          </label>
+                          {one === "chosen" && picked ? (
+                            <div className="ps-10 pe-3 pb-3">
+                              <DirectoryPathInput
+                                value={folder}
+                                onValueChange={setFolder}
+                                placeholder={t("folderPlaceholder")}
+                                className="bg-background"
+                              />
+                            </div>
+                          ) : null}
+                        </div>
+                      )
+                    })}
+                  </RadioGroup>
+                ) : (
+                  <div className="flex min-w-0 items-center gap-3 p-3">
+                    <Folder
+                      aria-hidden
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
+                    {textOf(place)}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setOpen(true)}
+                    >
+                      {t("change")}
+                    </Button>
+                  </div>
+                )}
+              </SettingCard>
+            </div>
+          ) : null}
+          {ends ? (
+            <p className="text-xs leading-5 text-muted-foreground">
+              {t("endsOther", { name: ends.name || nameOf(ends.id) })}
+            </p>
+          ) : null}
+          {error ? <SettingsError>{error}</SettingsError> : null}
         </div>
       ) : null}
-      {asks && open ? (
-        <fieldset className="grid min-w-0 gap-2">
-          <legend className="pb-2 text-sm font-medium">{t("folder")}</legend>
-          <RadioGroup
-            value={place}
-            onValueChange={(next) => setChosen(next as Place)}
-            className="gap-1"
-          >
-            {places.map((one) => {
-              const taken = one === "default" ? own?.taken : undefined
-              const hint =
-                one === "default"
-                  ? taken
-                    ? why(taken)
-                    : t("placeDefaultHint")
-                  : one === "made"
-                    ? t("placeMadeHint")
-                    : one === "chosen"
-                      ? null
-                      : t("placeSharedHint")
-              return (
-                <Label
-                  key={one}
-                  htmlFor={`${id}-${one}`}
-                  className={cn(
-                    "flex min-w-0 cursor-pointer items-start gap-2.5 rounded-lg px-2 py-1.5 font-normal hover:bg-muted/60",
-                    taken && "cursor-default opacity-60 hover:bg-transparent"
-                  )}
-                >
-                  <RadioGroupItem
-                    id={`${id}-${one}`}
-                    value={one}
-                    disabled={Boolean(taken)}
-                    className="mt-0.5"
-                  />
-                  <span className="min-w-0 flex-1 text-sm leading-5">
-                    {labelOf(one)}
-                    {one === "default" && own?.short ? (
-                      <Path>{own.short}</Path>
-                    ) : null}
-                    {hint ? (
-                      <span className="block text-xs text-muted-foreground">
-                        {hint}
-                      </span>
-                    ) : null}
-                  </span>
-                </Label>
-              )
-            })}
-          </RadioGroup>
-          {place === "chosen" ? (
-            <DirectoryPathInput
-              value={folder}
-              onValueChange={setFolder}
-              placeholder={t("folderPlaceholder")}
-              className="ms-8 w-auto"
-            />
-          ) : null}
-        </fieldset>
-      ) : null}
-      {ends ? (
-        <p className="text-xs text-muted-foreground">
-          {t("endsOther", { name: ends.name || nameOf(ends.id) })}
-        </p>
-      ) : null}
-      {error ? <SettingsError>{error}</SettingsError> : null}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onBack}>
           {backLabel}
@@ -304,10 +319,34 @@ export function LoginStep({
   )
 }
 
-function Path({ children }: { children: ReactNode }) {
+/** One of the places: what it is, where that is, what to know of it. */
+function PlaceText({
+  label,
+  path,
+  hint,
+}: {
+  label: string
+  path?: string
+  hint: string | null
+}) {
   return (
-    <span className="ms-1.5 font-mono text-xs break-all text-muted-foreground">
-      {children}
+    <span className="min-w-0 flex-1">
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm leading-5 font-medium">
+        <span className="min-w-0 break-words">{label}</span>
+        {path ? (
+          <span
+            dir="ltr"
+            className="font-mono text-xs font-normal break-all text-muted-foreground"
+          >
+            {path}
+          </span>
+        ) : null}
+      </span>
+      {hint ? (
+        <span className="block text-xs leading-5 break-words text-muted-foreground">
+          {hint}
+        </span>
+      ) : null}
     </span>
   )
 }

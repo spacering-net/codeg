@@ -71,7 +71,7 @@ function VendorKeyDialog({
         if (!busy) onOpenChange(next)
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <VendorKeyForm
           {...rest}
           busy={busy}
@@ -124,7 +124,8 @@ function VendorKeyForm({
         {goesOn ? <DialogDescription>{t("hint")}</DialogDescription> : null}
       </DialogHeader>
       <form
-        className="space-y-3"
+        className="contents"
+        noValidate
         onSubmit={(event) => {
           event.preventDefault()
           void save()

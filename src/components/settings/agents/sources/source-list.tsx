@@ -99,14 +99,21 @@ export function SourceList({
           )
         })}
       </SortableList>
-      <SigningInRows parts={parts} />
+      <SigningInRows parts={parts} besideHandles={sortable} />
     </SettingCard>
   )
 }
 
 /** The logins on their way, below the sources: nothing is picked among them,
  *  and there is nothing about them to set. */
-export function SigningInRows({ parts }: { parts: AgentSourcesParts }) {
+export function SigningInRows({
+  parts,
+  besideHandles = false,
+}: {
+  parts: AgentSourcesParts
+  /** The rows above can be dragged: these begin where their icons do. */
+  besideHandles?: boolean
+}) {
   const t = useTranslations("SourceSettings.signingIn")
   const lines = parts.current?.signing_in ?? []
   return lines.map((one) => {
@@ -115,7 +122,10 @@ export function SigningInRows({ parts }: { parts: AgentSourcesParts }) {
       <div
         key={one.id}
         data-signing-in={one.id}
-        className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border/60 px-3 py-2.5 first:border-t-0"
+        className={cn(
+          "flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border/60 px-3 py-2.5 first:border-t-0",
+          besideHandles && "ps-10"
+        )}
       >
         <div className="flex min-w-0 flex-[1_1_9rem] items-center gap-3">
           {failed ? (

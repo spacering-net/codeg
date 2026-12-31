@@ -388,9 +388,8 @@ describe("where a login goes", () => {
   it("is the agent's own folder while that is free", async () => {
     serve(claude([WORK], add({ default_folder: own })))
     show("login")
-    expect(
-      await screen.findByText("Sign in to: The agent’s own folder")
-    ).toHaveTextContent("~/.claude")
+    expect(await screen.findByText("The agent’s own folder")).toBeVisible()
+    expect(screen.getByText("~/.claude")).toBeVisible()
     await press("Sign in")
     await waitFor(() =>
       expect(addLoginSource).toHaveBeenCalledWith({
@@ -404,7 +403,7 @@ describe("where a login goes", () => {
     const taken = { type: "login" as const, account: "a@example.com" }
     serve(claude([WORK], add({ default_folder: { ...own, taken } })))
     show("login")
-    expect(await screen.findByText(/^Sign in to: A new folder/)).toBeVisible()
+    expect(await screen.findByText(/^A new folder/)).toBeVisible()
     expect(screen.getByText(/signed in to a@example\.com/)).toBeVisible()
     await press("Change")
     expect(
@@ -619,7 +618,8 @@ describe("a key", () => {
     show("provider")
     const offered = await providers()
     expect(offered[0]).toHaveTextContent(/^Zhipu/)
-    expect(offered[offered.length - 1]).toHaveTextContent("Custom")
+    // An address of the user's own is the first of the new ones.
+    expect(offered[1]).toHaveTextContent("Custom")
     expect(screen.queryByText("Add")).toBeNull()
 
     // One there is, and then a new one after all.

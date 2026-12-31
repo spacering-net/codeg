@@ -16026,7 +16026,6 @@
       "folderPlaceholder": "Ruta completa de la carpeta",
       "signIn": "Iniciar sesión",
       "starting": "Iniciando el inicio de sesión…",
-      "signInTo": "Iniciar sesión en: {place}",
       "change": "Cambiar",
       "placeDefault": "La carpeta predeterminada",
       "placeDefaultHint": "El terminal también iniciará sesión con esta cuenta",
