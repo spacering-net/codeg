@@ -394,7 +394,7 @@ pub async fn should_hold(
         probe.agents_left = true;
     }
     let held_by = probe.waits_for(timing);
-    Some(probe).filter(|_| held_by.is_some_and(|b| b != ConnectionBusy::Turn))
+    held_by.is_some_and(|b| b != ConnectionBusy::Turn).then_some(probe)
 }
 
 /// How a hold ended.

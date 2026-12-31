@@ -88,8 +88,8 @@ pub(super) async fn journal_turn_span(
 /// The single final agent boundary. `delegation_enabled` is this connection's
 /// launch verdict, so routing is appended for EVERY agent that received the
 /// companion's delegation group — that flag is the only gate, and it is already
-/// the injection gate's own verdict (`supports_mcp` + `agent_delivers_wire_mcp`
-/// + the delegation feature being on). What an agent wrote to another asks for
+/// the injection gate's own verdict (`supports_mcp`, `agent_delivers_wire_mcp`
+/// and the delegation feature being on). What an agent wrote to another asks for
 /// no routing: nobody mentioned anyone in it.
 ///
 /// `internal_suffix` (the assistant brief, see [`ConnectionCommand::Prompt`])
