@@ -271,9 +271,12 @@ import {
 import { resetHeldPicksForTest } from "@/stores/held-picks-store"
 import { refreshSources } from "@/stores/sources-store"
 import {
+  addUnsentPrompt,
+  removeUnsentPrompt,
   resetUnsentPrompts,
   selectUnsent,
   useUnsentPromptsStore,
+  type UnsentPrompt,
 } from "@/stores/unsent-prompts-store"
 
 const timelineOf = (conversationId: number) =>
@@ -1467,6 +1470,35 @@ describe("going on with a turn that Codeg's closing cut off", () => {
     await act(async () => onContinue())
     expect(timelineOf(5)).toHaveLength(0)
     expect(selectUnsent(useUnsentPromptsStore.getState(), 5)).toEqual([])
+  })
+
+  const list = (prompt: Partial<UnsentPrompt>) =>
+    act(() =>
+      addUnsentPrompt(5, {
+        opId: "m-1",
+        draft,
+        modeId: null,
+        delivery: "not_sent",
+        reason: null,
+        ...prompt,
+      })
+    )
+
+  it("isn't offered beside that turn's own message, and is once it is dropped", async () => {
+    renderCutOffCard()
+    list({ delivery: "unknown", sentAt: Date.now() })
+    expect(transcript.props?.continueCutOff).toBeNull()
+    act(() => removeUnsentPrompt(5, "m-1"))
+    expect(transcript.props?.continueCutOff).not.toBeNull()
+  })
+
+  it("is offered with what waited behind that turn", () => {
+    renderCutOffCard()
+    list({})
+    expect(transcript.props?.continueCutOff).not.toBeNull()
+    // A note for the turn, which nobody can be asked about.
+    list({ delivery: "unconfirmed" })
+    expect(transcript.props?.continueCutOff).not.toBeNull()
   })
 
   it("leaves an ordinary message ordinary", async () => {

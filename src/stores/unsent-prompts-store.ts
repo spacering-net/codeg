@@ -1,10 +1,15 @@
 import { create } from "zustand"
 
 import type { QueuedMessage } from "@/hooks/use-message-queue"
-import type { TurnId } from "@/lib/agent-contract"
+import type { ItemId, TurnId } from "@/lib/agent-contract"
 import { acpPromptsSent } from "@/lib/api"
 import { asDeliveryUnknownError, isAnswerLost } from "@/lib/prompt-delivery"
-import type { AgentType, PromptDelivery, PromptDraft } from "@/lib/types"
+import {
+  isCustomAgentType,
+  type AgentType,
+  type PromptDelivery,
+  type PromptDraft,
+} from "@/lib/types"
 import {
   forgetWaitingPrompts,
   isOnRecord,
@@ -16,6 +21,7 @@ import {
 } from "@/lib/waiting-prompts"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 import type { ConversationRuntimeSession } from "@/stores/conversation-runtime-store"
+import { agentOf, sessionsOf } from "@/stores/conversation-runtime/transcript"
 import { composerAgentOf } from "@/stores/conversation-source-store"
 
 export type { UnsentDelivery, UnsentPrompt } from "@/lib/waiting-prompts"
@@ -670,6 +676,70 @@ export function transcriptHoldsPrompt(
   return (session?.transcript?.items ?? []).some(
     (item) => item.type === "user_message" && item.op_id === opId
   )
+}
+
+/** How much earlier than `sentAt` a history may have the message: some keep
+ *  whole seconds, and the page's clock isn't quite the server's. No turn comes
+ *  and goes in it, so the message before is an older one. */
+const WRITTEN_EARLIER_MS = 5_000
+
+/** Built-in agents whose history Codeg writes itself, as it does a custom
+ *  one's (Rust `AgentType::uses_acp_transcript`). */
+const CODEG_WRITES: ReadonlySet<AgentType> = new Set<AgentType>([
+  "trae",
+  "command_code",
+  "minimax_code",
+])
+
+function wordsOf(blocks: readonly { type: string; text?: unknown }[]): string {
+  return blocks
+    .flatMap(({ type, text }) => (type === "text" ? [String(text)] : []))
+    .join("\n")
+    .replace(/\r\n/g, "\n")
+    .trim()
+}
+
+/**
+ * Whether the agent's own history has `prompt`, of which nobody can say
+ * whether it arrived: the same words, written down since it was sent, under no
+ * id of ours. Most agents confirm a message only as its turn ends, so nobody
+ * can say of one whose turn Codeg's closing cut off, however long the agent
+ * worked on it.
+ *
+ * What Codeg wrote down says nothing: that is done before the message goes out,
+ * and such an agent may have forgotten the session.
+ */
+export function historyShowsPrompt(
+  session: ConversationRuntimeSession | null | undefined,
+  { agent, delivery, draft, sentAt }: UnsentPrompt
+): boolean {
+  const transcript = session?.transcript
+  if (!transcript || delivery !== "unknown" || sentAt === undefined) {
+    return false
+  }
+  const words = wordsOf(draft.blocks)
+  if (words === "") return false
+  const agentWrote = (id: ItemId) => {
+    // Its session's: the conversation may be with another one by now.
+    const kind = agentOf(sessionsOf(transcript), id) ?? agent
+    return !kind || !(isCustomAgentType(kind) || CODEG_WRITES.has(kind))
+  }
+  return transcript.items.some(
+    (item) =>
+      item.type === "user_message" &&
+      !item.op_id &&
+      item.at !== undefined &&
+      Date.parse(item.at) >= sentAt - WRITTEN_EARLIER_MS &&
+      wordsOf(item.content) === words &&
+      agentWrote(item.id)
+  )
+}
+
+/** Whether `prompt` may be the message of the conversation's last turn, so that
+ *  sending it again is going on with that one. One that never went out waited
+ *  behind that turn, and one without `sentAt` was a note for it. */
+export function mayHaveBegunTurn({ delivery, sentAt }: UnsentPrompt): boolean {
+  return delivery !== "not_sent" && sentAt !== undefined
 }
 
 /** The conversation's last user message as the runtime session shows it. */

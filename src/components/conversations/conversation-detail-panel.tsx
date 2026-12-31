@@ -175,6 +175,7 @@ import {
   addUnsentPrompt,
   deliveryOfFailedSend,
   hasUnansweredPrompt,
+  mayHaveBegunTurn,
 } from "@/stores/unsent-prompts-store"
 import { toErrorMessage } from "@/lib/app-error"
 import { awaitingItemId, blockingPrompts } from "@/lib/blocking-prompts"
@@ -2736,6 +2737,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       sourceHeld ||
       editInFlight ||
       msgQueue.length > 0 ||
+      // Sending that one again goes on as well: one way to choose, not two.
+      unsentPrompts.some(mayHaveBegunTurn) ||
       // It is that one the user goes on with.
       nextAgent !== null,
     connect: handleFocus,
@@ -2780,6 +2783,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           owner={promptOwner}
           prompts={unsentPrompts}
           canSend={canSendAgain}
+          behindCutOff={continueCutOff !== null}
           onSend={handleSendAgain}
           onPutBack={handBackToComposer}
         />
@@ -2788,6 +2792,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     [
       askForMode,
       canSendAgain,
+      continueCutOff,
       effectiveConversationId,
       handBackToComposer,
       handleSendAgain,

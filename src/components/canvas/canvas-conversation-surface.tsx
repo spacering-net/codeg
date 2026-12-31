@@ -103,7 +103,10 @@ import {
 } from "@/stores/conversation-runtime-store"
 import { selectTimelineView } from "@/stores/conversation-runtime/selectors"
 import { settleSourceRefusal } from "@/stores/source-refusals-store"
-import { hasUnansweredPrompt } from "@/stores/unsent-prompts-store"
+import {
+  hasUnansweredPrompt,
+  mayHaveBegunTurn,
+} from "@/stores/unsent-prompts-store"
 import { userTurnsOfTimeline } from "@/lib/adapters/timeline-turns"
 import { useShallow } from "zustand/react/shallow"
 
@@ -1444,6 +1447,8 @@ export function CanvasConversationSurface({
       awaitingHistoricalSessionId ||
       detailError != null ||
       acpLoadError != null ||
+      // Sending that one again goes on as well: one way to choose, not two.
+      unsentPrompts.some(mayHaveBegunTurn) ||
       // It is that one the user goes on with.
       nextAgent !== null,
     connect: handleFocus,
@@ -1488,6 +1493,7 @@ export function CanvasConversationSurface({
             owner={dbConversationId}
             prompts={unsentPrompts}
             canSend={canSendAgain}
+            behindCutOff={continueCutOff !== null}
             onSend={sendAgain}
             onPutBack={putUnsentBack}
           />
@@ -1499,6 +1505,7 @@ export function CanvasConversationSurface({
       askForMode,
       boundFolderId,
       canSendAgain,
+      continueCutOff,
       dbConversationId,
       effectiveConversationId,
       needed.card,

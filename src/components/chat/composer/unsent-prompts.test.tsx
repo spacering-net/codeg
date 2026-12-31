@@ -93,13 +93,20 @@ const optimistic = () => session()?.optimisticTurns ?? []
 const unsent = () => selectUnsent(useUnsentPromptsStore.getState(), ROW)
 const watched = () => selectSent(useUnsentPromptsStore.getState(), ROW)
 
-function Surface({ canSend = true }: { canSend?: boolean }) {
+function Surface({
+  canSend = true,
+  behindCutOff,
+}: {
+  canSend?: boolean
+  behindCutOff?: boolean
+}) {
   const prompts = useUnsentPrompts(ROW, RUNTIME)
   return (
     <UnsentPromptList
       owner={ROW}
       prompts={prompts}
       canSend={canSend}
+      behindCutOff={behindCutOff}
       onSend={onSend}
       onPutBack={onPutBack}
     />
@@ -156,13 +163,13 @@ const FAILED_TURN = {
 } as const
 
 /** The message in the conversation, or a history's copy of it (no `opId`). */
-const message = (id: string, opId?: string): Item => ({
+const message = (id: string, opId?: string, text = "fix it"): Item => ({
   id,
   turn_id: "t1",
   status: "completed",
   type: "user_message",
   source: "prompt",
-  content: [{ type: "text", text: "fix it" }],
+  content: [{ type: "text", text }],
   op_id: opId,
 })
 const MESSAGE = message("u1", OP)
@@ -828,6 +835,116 @@ describe("a message whose conversation has another connection since", () => {
     expect(screen.getByRole("listitem")).toHaveTextContent(
       "This message may not have arrived"
     )
+  })
+})
+
+describe("a message whose turn Codeg's closing cut off", () => {
+  const SENT = Date.parse("2026-12-31T10:00:00Z")
+  const saved = (seconds: number, text?: string): Item => ({
+    ...message("h1", undefined, text),
+    at: new Date(SENT + seconds * 1000).toISOString(),
+  })
+
+  const picture: PromptDraft = {
+    ...draft,
+    blocks: [
+      ...draft.blocks,
+      { type: "image", data: "aGk=", mime_type: "image/png" },
+    ],
+  }
+
+  const code: PromptDraft = {
+    blocks: [{ type: "text", text: "if ok:\n    go()\n" }],
+    displayText: "if ok:\n    go()",
+  }
+
+  it.each<[string, Item, boolean, { sent?: PromptDraft; on?: string }?]>([
+    ["is in the history, and not to be sent again", saved(2), false],
+    ["is found by a time in whole seconds", saved(-0.7), false],
+    ["is listed beside an older one like it", saved(-20), true],
+    ["is listed beside a later one", saved(90, "and the tests"), true],
+    ["is found with its picture", saved(2), false, { sent: picture }],
+    [
+      "is found with its lines and indents",
+      saved(2, "if ok:\r\n    go()"),
+      false,
+      { sent: code },
+    ],
+    [
+      "is listed beside one indented otherwise",
+      saved(2, "if ok:\n  go()"),
+      true,
+      { sent: code },
+    ],
+    // Written before the message goes out, and the agent may remember nothing.
+    [
+      "is listed where only Codeg wrote it down",
+      saved(2),
+      true,
+      { on: "trae" },
+    ],
+    [
+      "is listed where a custom agent has it from Codeg",
+      saved(2),
+      true,
+      { on: "custom:glm" },
+    ],
+  ])("%s", async (_what, item, listed, { sent = draft, on } = {}) => {
+    vi.useFakeTimers({ now: SENT + 300_000, shouldAdvanceTime: true })
+    // The agent had no occasion to confirm it before.
+    const answer = record()
+    leave({ delivery: "unconfirmed", draft: sent, sentAt: SENT })
+    render(wrap(<Surface />))
+    show({
+      session: { instance: on },
+      turns: [{ turn_id: "t1", attempt: 1 }],
+      items: [item],
+    })
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1))
+    await answer("unknown")
+    expect(screen.queryAllByRole("listitem")).toHaveLength(listed ? 1 : 0)
+    expect(unsent()).toHaveLength(listed ? 1 : 0)
+    // It stays in the conversation either way.
+    expect(session()?.transcript?.items).toEqual([item])
+  })
+
+  it("is listed where only Codeg wrote it down, with another agent since", async () => {
+    vi.useFakeTimers({ now: SENT + 300_000, shouldAdvanceTime: true })
+    const answer = record()
+    leave({ delivery: "unconfirmed", sentAt: SENT })
+    render(wrap(<Surface />))
+    const moved: Item = {
+      id: "s1",
+      status: "completed",
+      type: "segment_boundary",
+      from_instance: "trae",
+      to_instance: "codex",
+      method: "fresh_with_handoff",
+      reason: "manual",
+    }
+    show({
+      session: { instance: "codex" },
+      turns: [{ turn_id: "t1", attempt: 1 }],
+      items: [saved(2), moved],
+    })
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1))
+    await answer("unknown")
+    expect(screen.getAllByRole("listitem")).toHaveLength(1)
+    expect(unsent()).toHaveLength(1)
+  })
+
+  it("leaves going on to that turn's button when it waited behind it", async () => {
+    const user = userEvent.setup()
+    leave({ delivery: "not_sent" })
+    render(wrap(<Surface behindCutOff />))
+    expect(await screen.findByRole("listitem")).toHaveTextContent("Not sent")
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull()
+    await user.click(
+      screen.getByRole("button", { name: "Put back in the message box" })
+    )
+    expect(onPutBack).toHaveBeenCalledExactlyOnceWith(draft.blocks)
+    expect(unsent()).toEqual([])
+    expect(onSend).not.toHaveBeenCalled()
   })
 })
 

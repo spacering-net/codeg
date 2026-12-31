@@ -33,6 +33,7 @@ import {
   askAnew,
   deliveryOfFailedSend,
   deliveryOnRecord,
+  historyShowsPrompt,
   lastMessageOf,
   latestTurnOf,
   noteSentPrompt,
@@ -288,8 +289,12 @@ export function useUnsentPrompts(
     if (unsent.length === 0) return ""
     const session = s.byConversationId.get(runtimeConversationId)
     return unsent
+      .filter(
+        (prompt) =>
+          transcriptHoldsPrompt(session, prompt.opId) ||
+          historyShowsPrompt(session, prompt)
+      )
       .map((prompt) => prompt.opId)
-      .filter((opId) => transcriptHoldsPrompt(session, opId))
       .join(" ")
   })
   const arrived = useMemo(
@@ -377,13 +382,16 @@ function useIsUnsettled(owner: PromptOwner | null): boolean {
  * The messages that didn't go through, over the composer: each with "Send
  * again" and a way to drop it. Nothing is sent without that button. One that
  * isn't whole any more (its text kept by the backend, an attachment lost) can
- * be put back into the composer instead. Before that, a line while the server
+ * be put back into the composer instead, and so can one that waited behind a
+ * turn that is offered to go on with (`cut-off-turn.tsx`): one button goes on,
+ * and it is that one. Before that, a line while the server
  * doesn't answer for a message that is still on its way.
  */
 export function UnsentPromptList({
   owner,
   prompts,
   canSend,
+  behindCutOff = false,
   onSend,
   onPutBack,
 }: {
@@ -391,6 +399,8 @@ export function UnsentPromptList({
   prompts: readonly UnsentPrompt[]
   /** The agent can take a message now. */
   canSend: boolean
+  /** "Continue" is offered for the turn before them. */
+  behindCutOff?: boolean
   /** `before`: how it is sent again without going out twice. `false` when it
    *  wasn't taken, and stays listed. */
   onSend: (
@@ -467,7 +477,7 @@ export function UnsentPromptList({
             ) : null}
           </div>
           <div className="ms-auto flex shrink-0 items-center gap-1">
-            {!prompt.held && prompt.draft.blocks.length > 0 ? (
+            {!prompt.held && !behindCutOff && prompt.draft.blocks.length > 0 ? (
               <Button
                 type="button"
                 variant="outline"
@@ -479,7 +489,7 @@ export function UnsentPromptList({
                 {t("sendAgain")}
               </Button>
             ) : null}
-            {(prompt.held || prompt.attachmentsLost) &&
+            {(prompt.held || prompt.attachmentsLost || behindCutOff) &&
             prompt.draft.blocks.length > 0 ? (
               <Button
                 type="button"

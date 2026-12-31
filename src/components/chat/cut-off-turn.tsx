@@ -89,7 +89,8 @@ export interface ContinueCutOffOptions {
   /** The connection takes a message now. */
   ready: boolean
   /** The surface has a reason of its own not to offer it: queued messages
-   *  about to go out, a history that didn't load, nothing to run it on. */
+   *  about to go out, the turn's own message to send again over the composer
+   *  (this comes back once that is dropped), a history that didn't load, nothing to run it on. */
   held: boolean
   /** Connects, as going into the input does. */
   connect: () => void
