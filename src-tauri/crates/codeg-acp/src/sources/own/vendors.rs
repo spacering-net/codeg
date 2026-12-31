@@ -854,6 +854,8 @@ mod tests {
         conn.execute_batch("CREATE TABLE conversations (key TEXT);")
             .unwrap();
         assert_eq!(login_fingerprint(kind, &env), before);
+        // Windows replaces no file that is open.
+        drop(conn);
         users.put_rows("kiro.sqlite3", "CREATE TABLE another (key TEXT);");
         assert_eq!(look(&[]).uses, Uses::Unknown);
         assert!(!has_room(kind, &env));

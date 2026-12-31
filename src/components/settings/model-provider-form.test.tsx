@@ -147,9 +147,9 @@ describe("a new model provider", () => {
     expect(buttons()).toEqual(["Cancel"])
 
     const options = (await openChoice(user)).getAllByRole("option")
-    expect(options[0]).toHaveTextContent("Anthropic")
-    expect(options[options.length - 1]).toHaveTextContent("Custom")
-    await user.click(options[options.length - 1])
+    expect(options[0]).toHaveTextContent("Custom")
+    expect(options[1]).toHaveTextContent("Anthropic")
+    await user.click(options[0])
     expect(screen.getByLabelText("Base URL")).toBeVisible()
     expect(screen.getByRole("combobox", { name: "Billing" })).toBeVisible()
     expect(buttons()).toEqual(expect.arrayContaining(["Test", "Save"]))
@@ -249,10 +249,10 @@ describe("a new model provider", () => {
     const choice = await openChoice(user)
     const options = choice.getAllByRole("option")
     expect(options.map((option) => option.textContent)).toEqual([
-      "Google Gemini",
       "Custom",
+      "Google Gemini",
     ])
-    await user.click(options[1])
+    await user.click(options[0])
     expect(
       screen.getByRole("combobox", { name: "Message format" })
     ).toHaveTextContent("Gemini")
