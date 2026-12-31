@@ -21,6 +21,7 @@ import {
   Puzzle,
   QrCode,
   Rocket,
+  SquareTerminal,
   Zap,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -65,6 +66,7 @@ import {
   useMobileNavActions,
 } from "../mobile-navigator"
 import { MobileTabHeader } from "../mobile-tab-header"
+import { useMobileTerminalActions } from "../mobile-terminal-drawer"
 import { MobileSrnAccountCard } from "./mobile-srn-account-card"
 
 const noSubscribe = () => () => {}
@@ -287,6 +289,8 @@ export function MobileSettingsScreen() {
   const tTokens = useTranslations("TokenUsage")
   const tLimits = useTranslations("UsageLimits")
   const { push } = useMobileNavActions()
+  const { liveCount: terminalLiveCount, openTerminal } =
+    useMobileTerminalActions()
   const quick = useQuickActions()
   const { updatesCount: harnessUpdates } = useHarnessView()
   const { unseenFailures } = useAutomationsView()
@@ -378,6 +382,14 @@ export function MobileSettingsScreen() {
           {settingsGroup("agentsModels")}
 
           <Section title={tMe("workbench")}>
+            <Row
+              icon={SquareTerminal}
+              label={t("conversation.terminal")}
+              trailing={
+                terminalLiveCount > 0 ? <Tag>{terminalLiveCount}</Tag> : null
+              }
+              onClick={() => void openTerminal()}
+            />
             <Row
               icon={LayoutTemplate}
               label={tSidebar("forge")}

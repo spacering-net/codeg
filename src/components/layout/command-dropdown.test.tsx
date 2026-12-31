@@ -1,10 +1,15 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import {
   GLOBAL_COMMANDS_STORAGE_KEY,
   createGlobalCommand,
 } from "@/lib/global-commands"
 import type { FolderCommand } from "@/lib/types"
+import {
+  resetAppWorkspaceStore,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
 import {
   commandLinkKey,
   useCommandTerminalLinkStore,
@@ -102,6 +107,7 @@ describe("CommandDropdown", () => {
     h.isLocal = false
     h.hostCommands = null
     h.tabs = []
+    resetAppWorkspaceStore()
     useCommandTerminalLinkStore.setState({ links: {} })
     localStorage.clear()
   })
@@ -306,5 +312,35 @@ describe("CommandDropdown", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: null }))
     })
     expect(await screen.findByText("addCommand")).toBeInTheDocument()
+  })
+
+  it("falls back to a known regular project folder on mobile outside a project tab", async () => {
+    h.folder = { id: 99, path: "/internal/chat", kind: "chat" } as never
+    useAppWorkspaceStore.setState({
+      activeFolderId: 99,
+      folders: [
+        { id: 12, name: "proj", path: "/work/proj", kind: "regular" },
+      ] as never,
+      allFolders: [
+        { id: 12, name: "proj", path: "/work/proj", kind: "regular" },
+        { id: 99, name: "chat", path: "/internal/chat", kind: "chat" },
+      ] as never,
+      conversations: [],
+    })
+    render(
+      <MobileUiProvider>
+        <CommandDropdown />
+      </MobileUiProvider>
+    )
+    fireEvent.click(await screen.findByTitle("runCommandTitle"))
+    await waitFor(() =>
+      expect(h.create).toHaveBeenCalledWith("dev", "pnpm dev", 5, {
+        workingDir: "/work/proj",
+        folderId: 12,
+      })
+    )
+    expect(useCommandTerminalLinkStore.getState().links).toEqual({
+      [commandLinkKey(12, 5)]: "launched-terminal",
+    })
   })
 })

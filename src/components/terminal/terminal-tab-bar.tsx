@@ -4,12 +4,17 @@ import { useMemo, useRef, useState } from "react"
 import { Keyboard, Minus, Plus, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useActiveFolder } from "@/contexts/active-folder-context"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTerminalContext } from "@/contexts/terminal-context"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useIsMac } from "@/hooks/use-is-mac"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
+import {
+  isRegularProjectFolder,
+  resolveMobileTerminalTarget,
+} from "@/lib/mobile-terminal-target"
 import { cn, handleMiddleClickClose } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import {
@@ -38,6 +43,16 @@ interface TerminalTabBarProps {
   island?: boolean
 }
 
+function tabFolderLabel(
+  tab: { folderId: number; workingDir: string },
+  folderIndex: ReadonlyMap<number, string>
+): string {
+  return (
+    folderIndex.get(tab.folderId) ??
+    (tab.folderId > 0 ? String(tab.folderId) : tab.workingDir || "~")
+  )
+}
+
 export function TerminalTabBar({
   showKeybarToggle = false,
   keybarCollapsed = false,
@@ -57,9 +72,11 @@ export function TerminalTabBar({
     closeAllTerminals,
     renameTerminal,
     createTerminal,
+    createTerminalInDirectory,
     toggle,
   } = useTerminalContext()
-  const { activeFolderId } = useActiveFolder()
+  const mobileUi = useMobileUi()
+  const { activeFolder, activeFolderId } = useActiveFolder()
   const folders = useAppWorkspaceStore((s) => s.folders)
 
   const folderIndex = useMemo(() => {
@@ -68,7 +85,25 @@ export function TerminalTabBar({
     return map
   }, [folders])
 
-  const canCreateTerminal = activeFolderId != null
+  const hasRegularActiveFolder =
+    activeFolderId != null && isRegularProjectFolder(activeFolder)
+  const canCreateTerminal = activeFolderId != null || mobileUi
+
+  const handleCreateTerminal = async () => {
+    if (hasRegularActiveFolder || !mobileUi) {
+      await createTerminal()
+      return
+    }
+    const target = await resolveMobileTerminalTarget()
+    if (target) {
+      await createTerminalInDirectory(
+        target.workingDir,
+        undefined,
+        undefined,
+        target.folderId
+      )
+    }
+  }
 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editValue, setEditValue] = useState("")
@@ -117,7 +152,7 @@ export function TerminalTabBar({
                 if (editingId === tab.id) return
                 handleMiddleClickClose(event, () => closeTerminal(tab.id))
               }}
-              title={`${folderIndex.get(tab.folderId) ?? String(tab.folderId)}  —  ${tab.title}`}
+              title={`${tabFolderLabel(tab, folderIndex)}  —  ${tab.title}`}
             >
               {editingId === tab.id ? (
                 <input
@@ -175,7 +210,7 @@ export function TerminalTabBar({
                 variant="ghost"
                 size="icon"
                 className="h-6 w-6 shrink-0"
-                onClick={() => void createTerminal()}
+                onClick={() => void handleCreateTerminal()}
                 disabled={!canCreateTerminal}
               >
                 <Plus className="h-3 w-3" />

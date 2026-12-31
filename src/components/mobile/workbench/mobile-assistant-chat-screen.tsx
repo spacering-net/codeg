@@ -11,6 +11,7 @@ import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 import type { MobileView } from "../mobile-location"
 import { useMobileNavigator } from "../mobile-navigator"
+import { MobileTerminalButton } from "../mobile-terminal-drawer"
 import {
   MOBILE_CHROME_BUTTON,
   MOBILE_CHROME_ICON,
@@ -64,10 +65,16 @@ export function MobileAssistantChatScreen({
         onBack={nav.back}
         title={<PersonalAgentPageTitle />}
         actions={
-          <PersonalAgentChromeActions
-            buttonClassName={MOBILE_CHROME_BUTTON}
-            iconClassName={MOBILE_CHROME_ICON}
-          />
+          <>
+            <MobileTerminalButton
+              className={MOBILE_CHROME_BUTTON}
+              iconClassName={MOBILE_CHROME_ICON}
+            />
+            <PersonalAgentChromeActions
+              buttonClassName={MOBILE_CHROME_BUTTON}
+              iconClassName={MOBILE_CHROME_ICON}
+            />
+          </>
         }
       />
       <div className="min-h-0 flex-1">

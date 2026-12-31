@@ -56,6 +56,7 @@ import { useTabActions, type TabItem } from "@/stores/tab-store"
 import { MobileActionSheet, type MobileAction } from "../mobile-action-sheet"
 import { MOBILE_ICON_BUTTON } from "../mobile-metrics"
 import { useMobileNavigator } from "../mobile-navigator"
+import { MobileTerminalButton } from "../mobile-terminal-drawer"
 import { MobileTopBar } from "../mobile-top-bar"
 import { setConversationCompleted } from "../rows/set-conversation-completed"
 import { MobileFilesDrawer } from "./mobile-files-drawer"
@@ -144,6 +145,9 @@ export function MobileConversationTopBar({
       : formatConversationTitle(rawTitle) || t("untitled")
   const pinned = summary?.pinned_at != null
   const completed = summary?.status === "completed"
+  const terminalWorkingDir = !tab.isChat && workingDir ? workingDir : null
+  const terminalFolderId =
+    terminalWorkingDir && tab.folderId != null ? tab.folderId : undefined
 
   const actions: MobileAction[] =
     id == null
@@ -265,6 +269,10 @@ export function MobileConversationTopBar({
           // A draft has them too: its folder's files and changes, and a
           // "⋯" that has nothing to act on until its first message.
           <>
+            <MobileTerminalButton
+              workingDir={terminalWorkingDir}
+              folderId={terminalFolderId}
+            />
             <button
               type="button"
               aria-label={t("files")}

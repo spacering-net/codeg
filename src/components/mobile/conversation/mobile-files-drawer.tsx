@@ -1,20 +1,21 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, type ReactNode } from "react"
 import { SquareTerminal, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { AuxPanel, type AuxPanelExtraTab } from "@/components/layout/aux-panel"
-import { TerminalPanel } from "@/components/terminal/terminal-panel"
 import {
   Drawer,
   DrawerContent,
   DrawerTitle,
   SIDE_PANEL_CONTENT_CLASS,
 } from "@/components/ui/drawer"
+import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 import { isAuxTabKey, type AuxTabKey } from "@/lib/aux-panel-tab-order"
+import { isRegularProjectFolder } from "@/lib/mobile-terminal-target"
 import { cn } from "@/lib/utils"
 
 import {
@@ -23,26 +24,24 @@ import {
   MOBILE_ICON,
   MOBILE_ICON_BUTTON,
 } from "../mobile-metrics"
-import { MobileTerminalControl } from "./mobile-terminal-control"
+import { useMobileTerminalActions } from "../mobile-terminal-drawer"
 
 const TERMINAL_TAB = "mobile-terminal"
 const STORAGE_KEY = "codeg:mobile-files-tab"
 const FIRST_TAB: AuxTabKey = "session_details"
 
-type DrawerTab = AuxTabKey | typeof TERMINAL_TAB
-
 /** The tab it last showed, across openings and visits: the session details
  *  until one is picked. */
-function loadTab(): DrawerTab {
+function loadTab(): AuxTabKey {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY)
-    return raw === TERMINAL_TAB || isAuxTabKey(raw) ? raw : FIRST_TAB
+    return isAuxTabKey(raw) ? raw : FIRST_TAB
   } catch {
     return FIRST_TAB
   }
 }
 
-function saveTab(tab: DrawerTab): void {
+function saveTab(tab: AuxTabKey): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, tab)
   } catch {
@@ -78,7 +77,7 @@ export function MobileFilesDrawer({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The terminal's directory; none (a chat), no terminal tab. */
+  /** The conversation's project directory, or null for a folderless chat. */
   workingDir: string | null
 }) {
   const t = useTranslations("Mobile")
@@ -170,17 +169,13 @@ function MobileFilesPanel({
   pinned?: boolean
 }) {
   const t = useTranslations("Mobile")
+  const { activeFolder } = useActiveFolder()
+  const { openTerminal } = useMobileTerminalActions()
   const { isOpen, activeTab, setOpen, setActiveTab } = useAuxPanelContext()
-  const [terminalSelected, setTerminalSelected] = useState(false)
-  // Mounted from the first time the terminal is asked for: until then
-  // nothing here reads the terminals.
-  const [terminalMounted, setTerminalMounted] = useState(false)
-  if (terminalSelected && workingDir && !terminalMounted)
-    setTerminalMounted(true)
 
-  const latest = useRef({ isOpen, activeTab, onClosedInside, workingDir })
+  const latest = useRef({ isOpen, activeTab, onClosedInside })
   useEffect(() => {
-    latest.current = { isOpen, activeTab, onClosedInside, workingDir }
+    latest.current = { isOpen, activeTab, onClosedInside }
   })
 
   // Shown: the panel held open on the remembered tab; gone: put back as it
@@ -190,22 +185,17 @@ function MobileFilesPanel({
       isOpen: latest.current.isOpen,
       activeTab: latest.current.activeTab,
     }
-    const want = loadTab()
-    setTerminalSelected(
-      !pinned && want === TERMINAL_TAB && latest.current.workingDir != null
-    )
-    setActiveTab(want === TERMINAL_TAB ? FIRST_TAB : want)
+    setActiveTab(loadTab())
     setOpen(true)
     return () => {
       setActiveTab(before.activeTab)
       setOpen(before.isOpen)
     }
     // Once, for as long as it is shown.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setActiveTab, setOpen])
 
   const onTabPicked = useCallback((key: string) => {
-    if (key === TERMINAL_TAB || isAuxTabKey(key)) saveTab(key)
+    if (isAuxTabKey(key)) saveTab(key)
   }, [])
 
   // The panel closed from inside (once it has been open here).
@@ -221,62 +211,62 @@ function MobileFilesPanel({
     }
   }, [isOpen])
 
+  const regularFolder = isRegularProjectFolder(activeFolder)
+    ? activeFolder
+    : null
+  const preferredDir =
+    workingDir && (!activeFolder || regularFolder) ? workingDir : null
+  const preferredFolderId =
+    preferredDir && regularFolder ? regularFolder.id : undefined
+
+  const handleOpenTerminal = useCallback(
+    (selected: boolean) => {
+      if (!selected) return
+      if (!pinned) onClose()
+      void openTerminal(preferredDir, preferredFolderId)
+    },
+    [pinned, onClose, openTerminal, preferredDir, preferredFolderId]
+  )
+
   const terminalLabel = t("conversation.terminal")
-  const extraTab: AuxPanelExtraTab | undefined = workingDir
-    ? {
-        key: TERMINAL_TAB,
-        label: terminalLabel,
-        icon: <SquareTerminal className="size-4" />,
-        content: (
-          <div className="h-full min-h-0 overflow-hidden">
-            <TerminalPanel />
-          </div>
-        ),
-        selected: terminalSelected,
-        onSelectedChange: setTerminalSelected,
-      }
-    : undefined
+  const extraTab: AuxPanelExtraTab = {
+    key: TERMINAL_TAB,
+    label: terminalLabel,
+    icon: <SquareTerminal className="size-4" />,
+    content: null,
+    selected: false,
+    onSelectedChange: handleOpenTerminal,
+  }
 
   return (
-    <>
-      <AuxPanel
-        phoneLayout
-        extraTab={extraTab}
-        onTabPicked={onTabPicked}
-        renderHeader={(title) => (
-          // A phone header's measure (`mobile-metrics`): the title on the
-          // 1rem gutter, the ✕ the row's round button — as the tabs under
-          // it and the content (`AuxPanel`'s phone layout).
-          <div
-            className={cn(
-              "flex shrink-0 items-center gap-1",
-              MOBILE_HEADER_ROW
-            )}
+    <AuxPanel
+      phoneLayout
+      extraTab={extraTab}
+      onTabPicked={onTabPicked}
+      renderHeader={(title) => (
+        // A phone header's measure (`mobile-metrics`): the title on the
+        // 1rem gutter, the ✕ the row's round button — as the tabs under
+        // it and the content (`AuxPanel`'s phone layout).
+        <div
+          className={cn("flex shrink-0 items-center gap-1", MOBILE_HEADER_ROW)}
+        >
+          {renderTitle(
+            title,
+            cn(
+              "min-w-0 flex-1 truncate text-base font-semibold",
+              MOBILE_HEADER_TITLE_START
+            )
+          )}
+          <button
+            type="button"
+            aria-label={t("files.close")}
+            onClick={onClose}
+            className={MOBILE_ICON_BUTTON}
           >
-            {renderTitle(
-              title,
-              cn(
-                "min-w-0 flex-1 truncate text-base font-semibold",
-                MOBILE_HEADER_TITLE_START
-              )
-            )}
-            <button
-              type="button"
-              aria-label={t("files.close")}
-              onClick={onClose}
-              className={MOBILE_ICON_BUTTON}
-            >
-              <X className={MOBILE_ICON} aria-hidden />
-            </button>
-          </div>
-        )}
-      />
-      {terminalMounted && workingDir ? (
-        <MobileTerminalControl
-          workingDir={workingDir}
-          open={terminalSelected}
-        />
-      ) : null}
-    </>
+            <X className={MOBILE_ICON} aria-hidden />
+          </button>
+        </div>
+      )}
+    />
   )
 }

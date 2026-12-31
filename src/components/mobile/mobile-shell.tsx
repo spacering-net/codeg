@@ -56,6 +56,10 @@ import {
 } from "./mobile-navigator"
 import { MOBILE_TAB_BAR_INSET, MobileTabBar } from "./mobile-tab-bar"
 import { MobileTabRail } from "./mobile-tab-rail"
+import {
+  MobileTerminalDrawer,
+  useMobileTerminalActions,
+} from "./mobile-terminal-drawer"
 import { MobileSearchScreen } from "./search/mobile-search-screen"
 import { sourceSub } from "./settings/agents/agent-levels"
 import { MobileSettingsScreen } from "./settings/mobile-settings-screen"
@@ -108,6 +112,7 @@ export function MobileShell() {
     <MobileLayoutProvider layout={layout}>
       <MobileNavigatorProvider>
         <MobileShellLayout />
+        <MobileTerminalDrawer />
         <MobileDeepLink />
         <MobileSettingsOpener />
         <MobileRouteBridge />
@@ -251,9 +256,17 @@ function MobileShellLayout() {
   // keyboard): a new conversation, the list, a conversation's files. After
   // whatever handled the key already (a terminal's own).
   const { shortcuts } = useShortcutSettings()
+  const { available: terminalAvailable, toggleTerminalDrawer } =
+    useMobileTerminalActions()
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return
+      if (matchShortcutEvent(e, shortcuts.toggle_terminal)) {
+        if (!terminalAvailable) return
+        e.preventDefault()
+        toggleTerminalDrawer()
+        return
+      }
       if (matchShortcutEvent(e, shortcuts.new_conversation)) {
         e.preventDefault()
         newConversation()
@@ -273,7 +286,16 @@ function MobileShellLayout() {
     }
     document.addEventListener("keydown", onKeyDown)
     return () => document.removeEventListener("keydown", onKeyDown)
-  }, [shortcuts, newConversation, besideList, view, toggleList, onConversation])
+  }, [
+    shortcuts,
+    terminalAvailable,
+    toggleTerminalDrawer,
+    newConversation,
+    besideList,
+    view,
+    toggleList,
+    onConversation,
+  ])
 
   // What is on screen: on a phone, the tab root or the screen over it;
   // side by side, the list (unless put away, or the tasks' settings take
