@@ -108,8 +108,12 @@ fn a_session_goes_along_with_all_that_is_its_own() {
         format!("tasks/{CLAUDE_ID}/1.json"),
         "plans/brave-owl.md".to_owned(),
     ];
+    // As a CLI that kept them a while ago has them.
+    let kept = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     for file in &own {
         write(&a.join(file), file);
+        let file = OpenOptions::new().write(true).open(a.join(file)).unwrap();
+        file.set_modified(kept).unwrap();
     }
     for other in [".credentials.json", "settings.json", "history.jsonl"] {
         write(&a.join(other), "private");
@@ -120,6 +124,8 @@ fn a_session_goes_along_with_all_that_is_its_own() {
     assert_eq!(read(&transcript(&b)), read(&transcript(&a)));
     for file in &own {
         assert_eq!(read(&b.join(file)), *file);
+        let there = std::fs::metadata(b.join(file)).unwrap().modified().unwrap();
+        assert_eq!(there, kept, "{file}: Claude Code goes by its age");
     }
     assert_eq!(files_under(&b).len(), own.len() + 1, "and nothing else");
     assert!(two.is_clean());

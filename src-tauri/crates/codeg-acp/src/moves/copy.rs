@@ -617,13 +617,17 @@ impl Drop for Prepared {
 }
 
 /// Copy `source` to `tmp`, which is new, and have it on the disk. On a disk that
-/// can, the two share their content.
+/// can, the two share their content. The copy is as old as the source, which Linux
+/// doesn't see to: Claude Code takes a file for unchanged when what it kept of it is
+/// as long and newer, and wouldn't put it back.
 fn copy_whole(source: &Path, tmp: &Path) -> io::Result<()> {
     fs::copy(source, tmp)?;
     let mut open = OpenOptions::new();
     // Windows only flushes a file that is open for writing.
     open.read(true).write(cfg!(windows));
-    open.open(tmp)?.sync_all()
+    let copy = open.open(tmp)?;
+    copy.set_modified(fs::metadata(source)?.modified()?)?;
+    copy.sync_all()
 }
 
 /// Remove what the move `move_id`, which was cut off, had written in `store` and
