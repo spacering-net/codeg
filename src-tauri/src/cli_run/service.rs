@@ -1866,7 +1866,22 @@ impl CliRunService {
         let timing = HoldTiming::from_env();
         let probe =
             turn_end_hold::should_hold(&self.manager, conn, &turn.stop_reason, &timing).await;
-        if !probe.is_some_and(|probe| probe.agents_left) {
+        let left = match probe {
+            Some(probe) => probe.agents_left,
+            // Gone right behind the turn: what its agents still do nobody takes
+            // in, and the end of the connection says so.
+            None if turn.stop_reason == "end_turn"
+                && self.manager.turn_end_probe(conn).await.is_none() =>
+            {
+                let id = run.inner.lock().await.conversation_id;
+                match (self.manager.collab(), id) {
+                    (Some(collab), Some(id)) => collab.holds_open(id).await,
+                    _ => false,
+                }
+            }
+            None => false,
+        };
+        if !left {
             return false;
         }
         let mut inner = run.inner.lock().await;

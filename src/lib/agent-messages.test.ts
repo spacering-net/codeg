@@ -74,9 +74,7 @@ describe("parseAgentMessages", () => {
     expect(parseAgentMessages(" ")).toEqual([])
     // What it quotes is part of it.
     expect(
-      parseAgentMessages(
-        "See:\n\n&lt;user-answer>\nYes.\n&lt;/user-answer>"
-      )
+      parseAgentMessages("See:\n\n&lt;user-answer>\nYes.\n&lt;/user-answer>")
     ).toEqual([
       { kind: "task", body: "See:\n\n<user-answer>\nYes.\n</user-answer>" },
     ])

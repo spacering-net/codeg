@@ -185,7 +185,7 @@ mod tests {
         let introduced = "You are `ui`, started by another agent session (`parent`). Your last \
                           reply is sent to it as your report.\n\nBuild the page.\n\nThen <stop>.";
         let task = part(PartKind::Task, "", None, "Build the page.\n\nThen <stop>.");
-        assert_eq!(parts(introduced), [task.clone()]);
+        assert_eq!(parts(introduced), std::slice::from_ref(&task));
         let with_mail =
             format!("{introduced}\n\n<agent-message from=\"api\">\nI am here.\n</agent-message>");
         let mail = part(PartKind::Message, "api", None, "I am here.");
