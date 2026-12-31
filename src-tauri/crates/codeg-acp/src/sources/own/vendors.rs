@@ -9,7 +9,7 @@
 //! | | version | the login | a key |
 //! |---|---|---|---|
 //! | Cline | 3.0.77 | `providers.json`, of the provider used last | there, too |
-//! | Command Code | 1.100.3 | `~/.commandcode/auth.json` | the environment |
+//! | Command Code | 1.100.4 | `~/.commandcode/auth.json` | the environment |
 //! | Hermes | 1.1.2 | `auth.json` | there, `config.yaml`, `.env` |
 //! | Kiro | 3.14.0 | `auth_kv` of its database | the environment |
 //! | MiniMax Code | 0.9.4 | two files for each region | `config.yaml` |

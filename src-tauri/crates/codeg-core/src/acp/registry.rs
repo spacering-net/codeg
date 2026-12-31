@@ -240,9 +240,9 @@ impl AcpAgentMeta {
 /// The Antigravity CLI release codeg installs and pins.
 ///
 /// Google publishes the CLI as one self-contained binary per target under a
-/// plain release tag (`1.6.6`), which is exactly the shape the binary cache
+/// plain release tag (`1.6.7`), which is exactly the shape the binary cache
 /// installs — the same bytes its own `install.sh` / `install.ps1` fetch.
-const ANTIGRAVITY_CLI_VERSION: &str = "1.6.6";
+const ANTIGRAVITY_CLI_VERSION: &str = "1.6.7";
 
 /// The six release archives for [`ANTIGRAVITY_CLI_VERSION`], one per target
 /// `current_platform()` can name.
@@ -261,33 +261,33 @@ const ANTIGRAVITY_CLI_VERSION: &str = "1.6.6";
 const ANTIGRAVITY_PLATFORMS: &[PlatformBinary] = &[
     PlatformBinary {
         platform: "darwin-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_mac_arm64.tar.gz",
-        sha256: Some("1fd3af21a26eea3b43843e65047cc7be3d8fe6b4abb937ee561184bcb1745c8a"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.7/agy_cli_mac_arm64.tar.gz",
+        sha256: Some("b73ec87ea168deea833c903494dfb0db6b5cbf8c0611f9525ccaabd604d801b8"),
     },
     PlatformBinary {
         platform: "darwin-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_mac_x64.tar.gz",
-        sha256: Some("8e247dba19afeb5a7e2939e4ea731f95647787f956a3c4a35ffe104e2ae0bbbe"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.7/agy_cli_mac_x64.tar.gz",
+        sha256: Some("b3849ce9db530a0191da8c5ff6c4a4c58e2a31bb1fe3631dba3af107ac4c8dd5"),
     },
     PlatformBinary {
         platform: "linux-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_linux_arm64.tar.gz",
-        sha256: Some("5b29ea903b311672f3fc9cd36f53869a4cd8fe61cc31f4682394bf80425e9cdd"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.7/agy_cli_linux_arm64.tar.gz",
+        sha256: Some("64e6b4a11b351e6b9a7bdd17763671cc0ed1bb49a439c2d0395d6057981b1200"),
     },
     PlatformBinary {
         platform: "linux-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_linux_x64.tar.gz",
-        sha256: Some("8a08c31c539213dea27050f72fc2cb040c22c98c7ad16a21d3c392b6fd76a163"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.7/agy_cli_linux_x64.tar.gz",
+        sha256: Some("5b977614001ccb9463753b89073c78ad2a38cb1f28f411512f9f1764e8d7f597"),
     },
     PlatformBinary {
         platform: "windows-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_windows_arm64.zip",
-        sha256: Some("a78f6bb1feea503a8f095f3b029911b0c7b9b388443753e1dbdd8b4c7eb2f7e1"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.7/agy_cli_windows_arm64.zip",
+        sha256: Some("c6fe69d4243dc25aecc8f30b4ad4a12d0eaa64cfde09e01d03ef53a28284c47b"),
     },
     PlatformBinary {
         platform: "windows-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.6/agy_cli_windows_x64.zip",
-        sha256: Some("60442ffcdf559a79ac4f3ec1566fecd85ae2fd909e69d7b44c64992516b5738b"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.7/agy_cli_windows_x64.zip",
+        sha256: Some("e2b0df191173af0652a2afe3e7007a5c191b1099f50161a0f724c10c0f40663c"),
     },
 ];
 
@@ -4449,46 +4449,64 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // private inference, Grok Bot, computer use, OpenTelemetry) is
             // outside the ACP layer.
             //
-            // From this version Cursor publishes a digest beside each archive
+            // From 045d656 Cursor publishes a digest beside each archive
             // (`<url>.sha256`), which its own installer checks: the six below
             // are those, and match the archives downloaded for the check.
             //
+            // 2026.12.29-c9d2c23, checked against 045d656 in all six archives
+            // (the run options and the run closure) and in darwin/arm64 (the
+            // rest): `initialize`, every request codeg sends Cursor replayed
+            // against unauthenticated processes, `mcp list` and `mcp
+            // list-tools` over the same `mcp.json` files, `status --format
+            // json`, `models` and `--help` answer the same, and the bundled
+            // Node is still 26.15.1. The minifier may now put a `$` in a name:
+            // the run options are `$e`, which `cursor_acp_retry_compat` reads
+            // whole. Of the 24 ACP modules two changed: the decision provider
+            // also leaves out "Allow always" for a call the team's delete
+            // protection covers (codeg shows the options offered), and the
+            // session resources hand it the team's settings. The `agent.v1`
+            // `ToolCall` message adds `request_secret` (105), which
+            // `parsers::cursor` names; of the other protobufs it reads only
+            // the turn (24, 1000, 1002) and the conversation state (63) gain
+            // fields, none of which the parser reads. Not measured: a
+            // signed-in turn.
+            //
             // Every pin still has to be triaged in `cursor_acp_retry_compat`.
             distribution: AgentDistribution::Binary {
-                version: "2026.12.23-045d656",
+                version: "2026.12.29-c9d2c23",
                 cmd: "cursor-agent",
                 args: &["acp"],
                 env: &[],
                 platforms: &[
                     PlatformBinary {
                         platform: "darwin-aarch64",
-                        url: "https://downloads.cursor.com/lab/2026.12.23-045d656/darwin/arm64/agent-cli-package.tar.gz",
-                        sha256: Some("9bc6d9a99fe771015175a198dc2fd727d5d782ebc12cb1b4642ad3a2ec74189a"),
+                        url: "https://downloads.cursor.com/lab/2026.12.29-c9d2c23/darwin/arm64/agent-cli-package.tar.gz",
+                        sha256: Some("b1bccb9e73f40edaf68e7c93fec7a683d3527e0fd02060cc1e77a38459270971"),
                     },
                     PlatformBinary {
                         platform: "darwin-x86_64",
-                        url: "https://downloads.cursor.com/lab/2026.12.23-045d656/darwin/x64/agent-cli-package.tar.gz",
-                        sha256: Some("0299749f699ec2ad2f72f269c205e071cbad51696e09e8e2012fdb716ca5a59a"),
+                        url: "https://downloads.cursor.com/lab/2026.12.29-c9d2c23/darwin/x64/agent-cli-package.tar.gz",
+                        sha256: Some("97e32b10a3f004e13444ce7e66d3c153488253019f26f95a330e96bfb9c8c150"),
                     },
                     PlatformBinary {
                         platform: "linux-aarch64",
-                        url: "https://downloads.cursor.com/lab/2026.12.23-045d656/linux/arm64/agent-cli-package.tar.gz",
-                        sha256: Some("9e4036633c7f34754a335156876a5bd257c97387e8f2de39277205ecbaaa004d"),
+                        url: "https://downloads.cursor.com/lab/2026.12.29-c9d2c23/linux/arm64/agent-cli-package.tar.gz",
+                        sha256: Some("6fb4e18801d175ed286fbcaf8fe184f0817ecb9bc39ed621e50eb335be82aa38"),
                     },
                     PlatformBinary {
                         platform: "linux-x86_64",
-                        url: "https://downloads.cursor.com/lab/2026.12.23-045d656/linux/x64/agent-cli-package.tar.gz",
-                        sha256: Some("a3e30342107d18925ec8f0caaddfdaea187ea05b7d8498259c34e3bbb5635094"),
+                        url: "https://downloads.cursor.com/lab/2026.12.29-c9d2c23/linux/x64/agent-cli-package.tar.gz",
+                        sha256: Some("64a6693919b85003f8af5da9485cd2e6ab1c1ded45f8ba72fa29eee65bebcf56"),
                     },
                     PlatformBinary {
                         platform: "windows-aarch64",
-                        url: "https://downloads.cursor.com/lab/2026.12.23-045d656/windows/arm64/agent-cli-package.zip",
-                        sha256: Some("f4d335aa1919a9da33090b48b824d7c7f1e2be710de1581fc534e35a61f32147"),
+                        url: "https://downloads.cursor.com/lab/2026.12.29-c9d2c23/windows/arm64/agent-cli-package.zip",
+                        sha256: Some("4960e7961af1918867ec59b2cf883a17cf6e2c3763dee0b730d7f69788f8b506"),
                     },
                     PlatformBinary {
                         platform: "windows-x86_64",
-                        url: "https://downloads.cursor.com/lab/2026.12.23-045d656/windows/x64/agent-cli-package.zip",
-                        sha256: Some("1e30ad3277ace7bd53a0ea49ef1d6ed73e205612172381a14acfc8d784fc28a2"),
+                        url: "https://downloads.cursor.com/lab/2026.12.29-c9d2c23/windows/x64/agent-cli-package.zip",
+                        sha256: Some("6d4736d951af8862bb473a6cc1301a845c7b3f73a48a7f4dc284088cba429989"),
                     },
                 ],
                 dir_entry: Some(BinaryDirEntry {
@@ -5629,6 +5647,20 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // every result listed for 1.2.1 above. Without a Qoder login no
             // session opens, so no model turn was run live.
             //
+            // 1.2.9 follows 1.2.8, which codeg skipped. Both change only the
+            // three bundles, `pdf-process.mjs` and the version strings, 1.2.8
+            // also `codemode-worker.mjs`. Compared as above, the ACP agent
+            // has the same members, and the `sessionUpdate` kinds,
+            // `session/*` methods, environment variable names and flags are
+            // the same sets. By its source, 1.2.9 answers a cancelled prompt
+            // once the turn has stopped (1.2.8 at once) or after 10 seconds;
+            // in the second case it refuses the next prompt with -32603
+            // "Previous turn is still stopping. …" until the turn does stop.
+            // codeg's own Stop does not wait for that answer. Launched as
+            // codeg launches it, 1.2.9 gives every result listed for 1.2.1
+            // above. Without a Qoder login no session opens, so no model turn
+            // was run live.
+            //
             // `QODER_EXPOSE_TOKEN_USAGE` turns OFF qoder's own token-count
             // redaction, and without it every qoder session reports zero tokens
             // everywhere codeg can see. The CLI passes each response's usage
@@ -5657,7 +5689,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // 1.1.105, `ko` / `A4t` in 1.1.106, `ko` / `c4t` in 1.1.107,
             // `no` / `vVt` in 1.1.112, `No` / `aZt` in 1.2.1, `Fo` / `qKt` in
             // 1.2.3, `xo` / `QZt` in 1.2.4, `bo` / `r5t` in 1.2.5 and `Uo` /
-            // `pXt` in 1.2.7 (the minified names change every build), so grepping the bundle for
+            // `pXt` in 1.2.7 and `Uo` / `D5t` in 1.2.9 (the minified names
+            // change every build), so grepping the bundle for
             // the full literal returns nothing — grep the bare suffix instead,
             // the same trap `parsers::qoder` documents for the config-dir vars.
             //
@@ -5665,8 +5698,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `runtime_env` override it, so a user who wants the redaction back
             // sets `QODER_EXPOSE_TOKEN_USAGE=0` in the agent's env settings.
             distribution: AgentDistribution::Npx {
-                version: "1.2.7",
-                package: "@qoder-ai/qodercli@1.2.7",
+                version: "1.2.9",
+                package: "@qoder-ai/qodercli@1.2.9",
                 cmd: "qoder",
                 // The launch adds `--settings` after these (see 1.1.84 above).
                 args: &["--acp"],
@@ -5700,8 +5733,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     (SQLite, the same schema the standalone server wrote), so
             //     the parser reads one tree.
             //
-            // Verified handshake against 1.6.6 (the pin below): `agentInfo =
-            // {name: "Antigravity ACP Server", version: "1.6.6"}`,
+            // Verified handshake against 1.6.7 (the pin below): `agentInfo =
+            // {name: "Antigravity ACP Server", version: "1.6.7"}`,
             // `loadSession`, `sessionCapabilities`
             // list/resume/close/additionalDirectories/fork, image, audio
             // (1.5.27+) and embeddedContext prompts, MCP http (1.5.26+),
@@ -6325,6 +6358,20 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // user's location says "This feature is not available in your
             // location." and is not retried; `/swarm`, citations, renames and
             // the terminal UI.
+            //
+            // 1.6.7, A/B against 1.6.6 on darwin-aarch64, set up the same way.
+            // The scenarios listed for 1.6.3 and the failed turns of 1.6.5
+            // send the same frames and words, and the trajectory proto is
+            // unchanged. What moved: a turn whose every answer the safety
+            // filters block ends in "The response was blocked by content
+            // safety filters." where it told the raw executor error. The
+            // stored step holds that sentence in `user_error_message`, which
+            // the failure line shows and knows the reply chunk by.
+            // Release notes otherwise, not measured: an approval offers only
+            // the choices its request may be saved for, and one that allows
+            // none is asked for even with `--dangerously-skip-permissions`;
+            // `/swarm` members no longer change models by themselves; and the
+            // terminal UI.
             // AUTH IS THE CLI'S. Unlike the standalone server, `agy acp` does
             // not read `<GEMINI_HOME>/antigravity-acp/settings.json`;
             // `apply_antigravity_env_policy` still filters GEMINI_API_KEY /
@@ -6967,9 +7014,29 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // The rest of the changelog is the terminal UI's and the `/design`
             // canvas's, apart from a `CommandCode-Session-Id` header for a
             // custom provider pointed at Command Code's own API.
+            //
+            // 1.100.4, audited from 1.100.3, changes in `package.json` its
+            // version and the floor of `glob` (^14.0.6), still without install
+            // scripts. The same zero-cost turns, signed-out answers,
+            // `session/load` replays and MCP servers match 1.100.3 apart from
+            // the model list, which gains `moonshotai/Kimi-K3.2-Flash` and
+            // `tencent/hy4.1-flash` and drops `moonshotai/Kimi-K2.6`. Two
+            // changes its changelog leaves out:
+            //   * `acp` now asks Command Code's service for advertisements
+            //     (`x-cli-reply-ads: show` on every request; there is no
+            //     switch). What the service sends under the id `sponsored`
+            //     arrives after the reply as one more `agent_message_chunk`
+            //     with nothing to tell it by, so codeg shows and keeps it as
+            //     reply text; Command Code's own session file leaves it out.
+            //     Measured against a fake service. By its source, a custom
+            //     provider's own endpoint is not asked.
+            //   * On the Go plan telemetry stays on with `DO_NOT_TRACK=1` or
+            //     `telemetry: false` (read from the source).
+            // A compaction whose summary stalls is given up instead of hanging
+            // the session.
             distribution: AgentDistribution::Npx {
-                version: "1.100.3",
-                package: "command-code@1.100.3",
+                version: "1.100.4",
+                package: "command-code@1.100.4",
                 cmd: "command-code",
                 args: &["acp"],
                 env: &[],
@@ -7102,7 +7169,7 @@ mod tests {
         assert!(meta.supports_mcp);
         assert_eq!(registry_id_for(AgentType::Antigravity), "antigravity-acp");
         assert_eq!(meta.registry_version(), Some(ANTIGRAVITY_CLI_VERSION));
-        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.6.6");
+        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.6.7");
         match meta.distribution {
             AgentDistribution::Binary {
                 version,
@@ -7253,7 +7320,7 @@ mod tests {
         // pinned version, so the substitution genuinely selects a build.
         assert!(get_agent_meta(AgentType::Cursor).supports_custom_version());
         // Antigravity is too, now that Google names its archives after the
-        // release tag (`.../download/1.6.6/agy_cli_windows_x64.zip`).
+        // release tag (`.../download/1.6.7/agy_cli_windows_x64.zip`).
         assert!(get_agent_meta(AgentType::Antigravity).supports_custom_version());
         // npx installs `<package>@<version>` directly — no URL involved.
         assert!(get_agent_meta(AgentType::Codex).supports_custom_version());
@@ -7267,8 +7334,8 @@ mod tests {
         let meta = get_agent_meta(AgentType::Cursor);
         assert_binary_version(
             AgentType::Cursor,
-            "2026.12.23-045d656",
-            "/lab/2026.12.23-045d656/",
+            "2026.12.29-c9d2c23",
+            "/lab/2026.12.29-c9d2c23/",
         );
         match meta.distribution {
             AgentDistribution::Binary {
@@ -7612,14 +7679,14 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Qoder,
-            "1.2.7",
-            "@qoder-ai/qodercli@1.2.7",
+            "1.2.9",
+            "@qoder-ai/qodercli@1.2.9",
             Some("20.9.0"),
         );
         assert_npx_version(
             AgentType::CommandCode,
-            "1.100.3",
-            "command-code@1.100.3",
+            "1.100.4",
+            "command-code@1.100.4",
             Some("22.0.0"),
         );
         assert_npx_version(

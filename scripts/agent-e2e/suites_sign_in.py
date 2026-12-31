@@ -27,7 +27,7 @@ esac
 # Antigravity: a link, and one code for it.
 AGY = """#!/bin/sh
 case "$1" in
---version) echo "1.6.6" ;;
+--version) echo "1.6.7" ;;
 acp)
   [ "$2" = --login ] || exit 1
   echo "  https://accounts.google.com/o/oauth2/auth?client_id=fixture&n=$$"

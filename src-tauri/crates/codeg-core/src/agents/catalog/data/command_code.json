@@ -5,7 +5,7 @@
   "install": [
     { "type": "npm", "package": "command-code", "min_node": "22.0.0" }
   ],
-  "tested_version": "1.100.3",
+  "tested_version": "1.100.4",
   "account_modes": [],
   "sign_in": ["terminal"],
   "login": { "args": ["login"] },

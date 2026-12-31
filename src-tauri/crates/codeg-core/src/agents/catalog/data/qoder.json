@@ -5,7 +5,7 @@
   "install": [
     { "type": "npm", "package": "@qoder-ai/qodercli", "min_node": "20.9.0" }
   ],
-  "tested_version": "1.2.7",
+  "tested_version": "1.2.9",
   "home_vars": [["QODER_CONFIG_DIR", "QODER_CLI_HOME"]],
   "store_vars": ["QODER_CONFIG_DIR_NAME"],
   "account_modes": ["separate_folder"],
