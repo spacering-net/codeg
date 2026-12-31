@@ -171,11 +171,12 @@ def goes_on_in(r, conv, session, what):
     r.check(there, what, [session, r.session_of(conv)])
 
 
-def turns_of(r):
-    """The messages of each request the model had, by the request's number."""
+def turns_of(r, what="turns"):
+    """The messages of each request the model had, by the request's number; or
+    the `results` of the tools in it (Anthropic's format alone)."""
     with open(r.root / "logs/llm.jsonl.turns", encoding="utf-8") as log:
         # The last one may be half written.
-        return {x["n"]: x["turns"] for x in (json.loads(line) for line in log if line.endswith("\n"))}
+        return {x["n"]: x.get(what, []) for x in (json.loads(line) for line in log if line.endswith("\n"))}
 
 
 def holds(r, word, own, missed=()):

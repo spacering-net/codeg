@@ -158,7 +158,8 @@ class H(BaseHTTPRequestHandler):
         if turns is not None:
             k.update(messages=len(turns), codeg=self.named)
             with open(log_path + ".turns", "a") as f:
-                f.write(json.dumps({"n": self.n, "turns": [turn[:2] for turn in turns]}) + "\n")
+                said = {"turns": [turn[:2] for turn in turns], "results": self.results}
+                f.write(json.dumps({"n": self.n, **said}) + "\n")
         with open(log_path, "a") as f:
             f.write(json.dumps({"t": time.time(), "n": self.n, "path": self.path, "key": self.key(), **k}) + "\n")
 
@@ -263,6 +264,7 @@ class H(BaseHTTPRequestHandler):
             self.note(bad=len(raw)); return self.js(400, {"error": {"message": "json"}})
         N[0] += 1
         self.n = N[0]
+        self.results = []
         self.named = [tool for tool in OF_CODEG if tool.encode() in raw]
         p = urlparse(self.path).path
         try:
@@ -287,6 +289,9 @@ class H(BaseHTTPRequestHandler):
         turns = []
         for m in b.get("messages", []):
             c = m.get("content")
+            for x in c if isinstance(c, list) else []:
+                if x.get("type") == "tool_result":
+                    self.results.append(text_of(x.get("content")))
             tool = isinstance(c, list) and any(x.get("type") == "tool_result" for x in c)
             if tool and self.of_zcode():
                 # What it is told after a command that was cut off is in one

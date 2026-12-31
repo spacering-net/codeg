@@ -80,8 +80,12 @@ def came_to(r, conv, name, state, n=1, secs=60):
 def heard(r, word, mark=0):
     """What wasn't the model's in each request since `mark` that has `word` there."""
     # The requests first: the messages of one are written down before it is.
-    asked, turns = r.asked_since(mark), turns_of(r)
-    texts = ("\n".join(text for role, text in turns[x["n"]] if role != "assistant") for x in asked)
+    asked, turns, results = r.asked_since(mark), turns_of(r), turns_of(r, "results")
+    # What comes during a command may be put with the command's output.
+    texts = (
+        "\n".join([*(text for role, text in turns[x["n"]] if role != "assistant"), *results.get(x["n"], [])])
+        for x in asked
+    )
     return [text for text in texts if word in text]
 
 
@@ -98,7 +102,8 @@ def is_told(r, c, text, what, mark=0, secs=60):
     if not seen:
         # What the last request with tools had instead.
         last = [x["n"] for x in r.asked_since(mark) if x["codeg"]][-1:]
-        seen = ["\n".join(words for _, words in turns_of(r).get(n, [])) for n in last] or [""]
+        texts, results = turns_of(r), turns_of(r, "results")
+        seen = ["\n".join([*(words for _, words in texts.get(n, [])), *results.get(n, [])]) for n in last] or [""]
     r.check(told and told[-1].count(text) == 1, what, seen[-1][-900:])
     r.settled(c, len(r.snap(c)["turns"]), 30)
     return told
