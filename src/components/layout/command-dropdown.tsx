@@ -302,9 +302,17 @@ export function CommandDropdown() {
   )
 
   // The folder's own commands first, then the ones shown in every folder.
+  // On the phone the folder can change by itself (the latest conversation's),
+  // so the last one's are not offered while the new one's load: a tap would
+  // run them there.
   const allCommands = useMemo(
-    () => [...withoutGlobalIds(commands), ...globalCommands],
-    [commands, globalCommands]
+    () => [
+      ...withoutGlobalIds(
+        mobileUi ? commands.filter((c) => c.folder_id === folderId) : commands
+      ),
+      ...globalCommands,
+    ],
+    [commands, folderId, globalCommands, mobileUi]
   )
   const activeCmd = useMemo(
     () =>

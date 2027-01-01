@@ -7,6 +7,8 @@ import {
   PersonalAgentPage,
   PersonalAgentPageTitle,
 } from "@/components/personal-agent/personal-agent-page"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
+import { useOptionalTerminalContext } from "@/contexts/terminal-context"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 import type { MobileView } from "../mobile-location"
@@ -35,6 +37,8 @@ export function MobileAssistantChatScreen({
 }) {
   const nav = useMobileNavigator()
   const viewBot = usePersonalAgentUi((s) => s.viewBot)
+  // The terminal's sheet over it: what it says meanwhile is not seen.
+  const terminalOpen = useOptionalTerminalContext()?.isOpen ?? false
 
   // The address's assistant: on arriving, and whenever the address names
   // another — a row picked in the list beside this screen, or back and
@@ -78,7 +82,9 @@ export function MobileAssistantChatScreen({
         }
       />
       <div className="min-h-0 flex-1">
-        <PersonalAgentPage />
+        <OverlayHostHiddenProvider hidden={terminalOpen}>
+          <PersonalAgentPage />
+        </OverlayHostHiddenProvider>
       </div>
     </>
   )

@@ -51,6 +51,10 @@ import {
   TerminalProvider,
   useTerminalContext,
 } from "@/contexts/terminal-context"
+import {
+  WorkbenchRouteProvider,
+  useWorkbenchRoute,
+} from "@/contexts/workbench-route-context"
 import enMessages from "@/i18n/messages/en.json"
 import {
   __resetMobileTerminalHomeCacheForTests,
@@ -257,7 +261,7 @@ describe("a terminal's directory", () => {
     expect(terminal.tabs).toHaveLength(3)
   })
 
-  it("adds one in a chat's own folder, and a known project's with no folder", async () => {
+  it("adds one in a chat's own folder while it is on screen, else in a known project", async () => {
     const folders = [
       { id: 10, name: "proj", path: "/work/proj", kind: "regular" },
     ]
@@ -270,12 +274,26 @@ describe("a terminal's directory", () => {
       ] as never,
       conversations: [],
     })
-    const { container } = renderWith(<TerminalTabBar />)
+    let setRoute: (id: "away") => void
+    function Away() {
+      const route = useWorkbenchRoute()
+      useEffect(() => {
+        setRoute = route.setRoute
+      })
+      return null
+    }
+    const { container } = renderWith(
+      <WorkbenchRouteProvider keepHome={false}>
+        <TerminalTabBar />
+        <Away />
+      </WorkbenchRouteProvider>
+    )
     const add = container.querySelector("svg.lucide-plus")!.closest("button")!
     fireEvent.click(add)
     await waitFor(() => expect(dirs()).toEqual(["/chats/99"]))
 
-    act(() => useAppWorkspaceStore.setState({ activeFolderId: null }))
+    // Back at a tab's root: the chat's folder is still the active one.
+    act(() => setRoute("away"))
     fireEvent.click(add)
     await waitFor(() => expect(dirs()).toEqual(["/chats/99", "/work/proj"]))
   })

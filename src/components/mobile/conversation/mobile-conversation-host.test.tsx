@@ -29,6 +29,7 @@ const h = vi.hoisted(() => {
     updateStatus: vi.fn(),
     toastError: vi.fn(),
     width: 0,
+    terminalOpen: false,
     store,
     setConnection,
     resetConnections: () => {
@@ -83,6 +84,9 @@ vi.mock("./mobile-files-drawer", () => ({
       </button>
     </div>
   ),
+}))
+vi.mock("@/contexts/terminal-context", () => ({
+  useOptionalTerminalContext: () => ({ isOpen: h.terminalOpen }),
 }))
 // The terminal's button: where it would open one.
 vi.mock("../mobile-terminal-drawer", () => ({
@@ -188,6 +192,7 @@ beforeEach(() => {
   h.updateStatus.mockReset()
   h.toastError.mockReset()
   h.width = 0
+  h.terminalOpen = false
   localStorage.removeItem("codeg:mobile-files-pinned")
   window.history.replaceState(null, "", "/mobile?tab=conversations")
 })
@@ -267,6 +272,14 @@ describe("MobileConversationHost", () => {
     go("?tab=conversations&v=conv&id=5")
     go("?tab=conversations")
     expect(views()).toEqual([["5", "true", "false"]])
+    expect(screen.queryByTestId("read-marker")).toBeNull()
+  })
+
+  it("keeps a conversation on screen but unseen under the terminal's sheet", () => {
+    h.terminalOpen = true
+    renderHost()
+    go("?tab=conversations&v=conv&id=5")
+    expect(views()).toEqual([["5", "true", "true"]])
     expect(screen.queryByTestId("read-marker")).toBeNull()
   })
 

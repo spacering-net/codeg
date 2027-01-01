@@ -51,6 +51,7 @@ import {
 } from "./mobile-location"
 import {
   MobileNavigatorProvider,
+  mobileEntryDepth,
   useMobileNavActions,
   useMobileNavigator,
 } from "./mobile-navigator"
@@ -265,15 +266,19 @@ function MobileShellLayout() {
   // The terminal's sheet stands over every screen: another one brought up
   // under it (a notification tapped, a page's toast), or a page or file
   // opened from a link in it, would be out of sight. Not a draft becoming
-  // its conversation once sent: that is the screen it was opened over.
+  // its conversation once sent (in the same entry; another conversation is
+  // pushed above it): that is the screen it was opened over.
   const place = mobileHref(nav.location)
   const placeView = view?.v ?? null
-  const lastPlace = useRef({ place, placeView })
+  const lastPlace = useRef<{ place: string; draftAt: number | null } | null>(
+    null
+  )
   useEffect(() => {
     const was = lastPlace.current
-    lastPlace.current = { place, placeView }
-    if (was.place === place) return
-    if (was.placeView === "new" && placeView === "conv") return
+    const depth = mobileEntryDepth()
+    lastPlace.current = { place, draftAt: placeView === "new" ? depth : null }
+    if (was === null || was.place === place) return
+    if (placeView === "conv" && was.draftAt === depth) return
     closeTerminalDrawer()
   }, [place, placeView, closeTerminalDrawer])
   useEffect(() => {

@@ -50,7 +50,9 @@ const NAV_EVENT = "codeg:mobile-nav"
  *  goes back itself when the page does not take it. */
 const NATIVE_BACK_EVENT = "codeg:native-back"
 
-function currentDepth(): number {
+/** How many screens above the first entry the current one is: a push goes one
+ *  up, a replace stays. */
+export function mobileEntryDepth(): number {
   const state: unknown = window.history.state
   if (state && typeof state === "object" && DEPTH_KEY in state) {
     const value = (state as Record<string, unknown>)[DEPTH_KEY]
@@ -82,7 +84,7 @@ function go(location: MobileLocation, mode: "push" | "replace") {
   if (mode === "push") {
     // A fresh state, not the current one spread: a layer's back-dismiss
     // entry (`useHistoryBackDismiss`) must not be carried onto a screen.
-    window.history.pushState({ [DEPTH_KEY]: currentDepth() + 1 }, "", href)
+    window.history.pushState({ [DEPTH_KEY]: mobileEntryDepth() + 1 }, "", href)
   } else {
     // The same entry, so its state is kept and only the depth rewritten: a
     // closed layer's leftover marker on it (`useHistoryBackDismiss`) must
@@ -92,7 +94,7 @@ function go(location: MobileLocation, mode: "push" | "replace") {
     window.history.replaceState(
       {
         ...(prev && typeof prev === "object" ? prev : {}),
-        [DEPTH_KEY]: currentDepth(),
+        [DEPTH_KEY]: mobileEntryDepth(),
       },
       "",
       href
@@ -211,7 +213,7 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
       go({ ...now, view: null }, "replace")
       return
     }
-    if (currentDepth() > 0) {
+    if (mobileEntryDepth() > 0) {
       // Over the entries closed layers left (a drawer closed with its ✕, not
       // with a back): a back onto one shows nothing, so this one tap would
       // take two.
@@ -258,7 +260,11 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
     if (now.view !== null) {
       const left: MobileLocation = { ...now, search: false }
       const from = searchedFrom.current
-      if (!from || currentDepth() === 0 || !sameMobileLocation(from, left)) {
+      if (
+        !from ||
+        mobileEntryDepth() === 0 ||
+        !sameMobileLocation(from, left)
+      ) {
         go(left, "replace")
         return
       }
@@ -274,7 +280,7 @@ export function MobileNavigatorProvider({ children }: { children: ReactNode }) {
     // Nothing beside it to keep: as any back. Side by side, one can lead to a
     // conversation opened before and gone from there since: the list is shown
     // with nothing beside it all the same.
-    if (currentDepth() > 0) {
+    if (mobileEntryDepth() > 0) {
       const list: MobileLocation = { tab: "conversations", view: null }
       const settle = () => {
         if (!sameMobileLocation(currentLocation(), list)) go(list, "replace")

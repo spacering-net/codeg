@@ -20,6 +20,7 @@ import {
   useConnectionStore,
   type ConnectionStoreApi,
 } from "@/contexts/acp-connections-context"
+import { useOptionalTerminalContext } from "@/contexts/terminal-context"
 import { useElementWidth } from "@/hooks/use-element-width"
 import { useReleaseEditing } from "@/hooks/use-release-editing"
 import { personalAgentConversationTarget } from "@/lib/api"
@@ -456,6 +457,9 @@ export function MobileConversationHost({
     return () => window.removeEventListener(MOBILE_TOGGLE_FILES_EVENT, toggle)
   }, [shownTabId, canPin, pinPref, setPinned])
 
+  // The terminal's sheet over it: not seen either, whatever ends meanwhile.
+  const terminalOpen = useOptionalTerminalContext()?.isOpen ?? false
+
   const hideFiles = useCallback(() => setFiles(null), [])
   const workingDirOf = (tab: TabItem) =>
     tab.workingDir ??
@@ -504,7 +508,10 @@ export function MobileConversationHost({
                       groupId={groupOf[tab.id] ?? firstLeaf}
                       isVisible={visible}
                     />
-                    {visible && !filesOpen && tab.conversationId != null ? (
+                    {visible &&
+                    !filesOpen &&
+                    !terminalOpen &&
+                    tab.conversationId != null ? (
                       <ConversationReadMarker
                         conversationId={tab.conversationId}
                       />

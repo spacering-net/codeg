@@ -345,8 +345,19 @@ describe("MobileShell", () => {
     // draft, which becomes its conversation once sent.
     go("?tab=conversations&v=conv&id=42")
     expect(setOpen).not.toHaveBeenCalled()
-    // A notification's conversation.
+    // Another conversation (a notification's), pushed over a draft too.
     go("?tab=conversations&v=conv&id=43")
+    expect(setOpen.mock.calls).toEqual([[false]])
+    go("?tab=conversations&v=new&chat=1")
+    setOpen.mockClear()
+    act(() => {
+      window.history.pushState(
+        { codegMobileDepth: 1 },
+        "",
+        "/mobile?tab=conversations&v=conv&id=44"
+      )
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
     expect(setOpen.mock.calls).toEqual([[false]])
     // A page or file opened from a link in the terminal.
     setOpen.mockClear()

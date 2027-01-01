@@ -7,6 +7,7 @@ import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTerminalContext } from "@/contexts/terminal-context"
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useIsMac } from "@/hooks/use-is-mac"
 import { useImeGuard } from "@/hooks/use-ime-guard"
@@ -76,6 +77,7 @@ export function TerminalTabBar({
     toggle,
   } = useTerminalContext()
   const mobileUi = useMobileUi()
+  const onConversation = useOptionalWorkbenchRoute()?.isConversations ?? false
   const { activeFolder, activeFolderId } = useActiveFolder()
   const folders = useAppWorkspaceStore((s) => s.folders)
 
@@ -88,9 +90,11 @@ export function TerminalTabBar({
   const canCreateTerminal = activeFolderId != null || mobileUi
 
   const handleCreateTerminal = async () => {
-    // A chat's own folder counts, as on the desktop: its terminal is there.
+    // A chat's own folder counts while the chat is on screen, as on the
+    // desktop: its terminal is there. It stays the active one after that.
     const inActiveFolder =
-      activeFolder?.kind === "chat" || isRegularProjectFolder(activeFolder)
+      (activeFolder?.kind === "chat" && onConversation) ||
+      isRegularProjectFolder(activeFolder)
     if (inActiveFolder || !mobileUi) {
       await createTerminal()
       return

@@ -1,11 +1,25 @@
-import { act, render } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-vi.mock("@/components/personal-agent/personal-agent-page", () => ({
-  PersonalAgentPage: () => null,
-  PersonalAgentPageTitle: () => null,
-  PersonalAgentChromeActions: () => null,
+const h = vi.hoisted(() => ({ terminalOpen: false }))
+vi.mock("@/components/personal-agent/personal-agent-page", async () => {
+  const { useOverlayHostHidden } =
+    await import("@/components/ui/overlay-host-hidden")
+  return {
+    PersonalAgentPage: () => (
+      <div data-testid="page" data-covered={String(useOverlayHostHidden())} />
+    ),
+    PersonalAgentPageTitle: () => null,
+    PersonalAgentChromeActions: () => null,
+  }
+})
+vi.mock("@/contexts/terminal-context", () => ({
+  useOptionalTerminalContext: () => ({
+    isOpen: h.terminalOpen,
+    tabs: [],
+    exitedTerminals: new Set(),
+  }),
 }))
 
 import enMessages from "@/i18n/messages/en.json"
@@ -30,11 +44,29 @@ function go(search: string) {
 }
 
 beforeEach(() => {
+  h.terminalOpen = false
   act(() => usePersonalAgentUi.getState().setViewBot(null))
   window.history.replaceState(null, "", "/mobile?tab=assistant&v=bot&id=3")
 })
 
 describe("MobileAssistantChatScreen", () => {
+  it.each([false, true])(
+    "is seen unless the terminal's sheet is over it (%s)",
+    (terminalOpen) => {
+      h.terminalOpen = terminalOpen
+      render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <MobileNavigatorProvider>
+            <Screen />
+          </MobileNavigatorProvider>
+        </NextIntlClientProvider>
+      )
+      expect(screen.getByTestId("page").dataset.covered).toBe(
+        String(terminalOpen)
+      )
+    }
+  )
+
   it("follows the address to another assistant, and the address the capsule", () => {
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
