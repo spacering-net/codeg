@@ -1540,7 +1540,7 @@ pub(crate) fn reserve_prompt_handle(
 /// changes.
 pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy {
     use crate::acp::prompt_hydration::{
-        file_uri_to_path, hydrate_prompt_blocks, HYDRATION_TOTAL_MAX_BYTES,
+        file_uri_to_path, hydrate_prompt_blocks, hydration_total_max_bytes,
     };
 
     /// The upload a block stands in for, when it is an image marker
@@ -1585,6 +1585,7 @@ pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy
             "[extensions] a refused prompt's images are read back one by one"
         );
         blocks = original.to_vec();
+        let total_max = hydration_total_max_bytes();
         // Raw bytes taken so far, checked against the per-prompt total
         // before each read.
         let mut total: u64 = 0;
@@ -1595,7 +1596,7 @@ pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy
             let Ok(meta) = tokio::fs::metadata(&path).await else {
                 continue;
             };
-            if total.saturating_add(meta.len()) > HYDRATION_TOTAL_MAX_BYTES {
+            if total.saturating_add(meta.len()) > total_max {
                 continue;
             }
             let mut one = [block.clone()];
@@ -1606,7 +1607,7 @@ pub async fn denied_original(original: &[PromptInputBlock]) -> PromptDisplayCopy
             // Charged what was actually read (the file may have changed since
             // it was looked at); one that no longer fits is left out.
             let read = payload_bytes(&filled);
-            if total.saturating_add(read) > HYDRATION_TOTAL_MAX_BYTES {
+            if total.saturating_add(read) > total_max {
                 continue;
             }
             total = total.saturating_add(read);

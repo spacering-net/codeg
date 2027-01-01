@@ -628,9 +628,10 @@ mod tests {
         let sw_max = widen(codeg_relay_proto::SW_MAX_REQUEST_BODY);
         let named: &[(&str, usize)] = &[
             (
-                "UPLOAD_ATTACHMENT_BODY_LIMIT",
+                "upload_attachment_body_limit",
                 crate::web::router::UPLOAD_ATTACHMENT_BODY_LIMIT,
             ),
+            ("message_body_limit", crate::web::router::MESSAGE_BODY_LIMIT),
             (
                 "BACKGROUND_SET_BODY_LIMIT",
                 crate::web::router::BACKGROUND_SET_BODY_LIMIT,

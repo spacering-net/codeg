@@ -9,7 +9,10 @@ use axum::{
     Json, Router,
 };
 
-use crate::web::handlers::files::UPLOAD_MAX_BYTES;
+use crate::web::upload_limit::{
+    message_body_limit, upload_attachment_body_limit, DEFAULT_MESSAGE_BODY_LIMIT,
+    UPLOAD_ATTACHMENT_MULTIPART_OVERHEAD, UPLOAD_MAX_BYTES,
+};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -19,14 +22,23 @@ use super::{auth, handlers, ws};
 use crate::app_state::AppState;
 use tracing::Instrument;
 
-/// Body limit of `upload_attachment`. `UPLOAD_MAX_BYTES` is the *file
-/// payload* limit; the raw multipart body also carries boundary markers, the
+/// Default body limit of `upload_attachment`. `UPLOAD_MAX_BYTES` is the *file
+/// payload* default; the raw multipart body also carries boundary markers, the
 /// `Content-Disposition` headers, and the `session_id` field — ~256-512 bytes
 /// of overhead. Without a limit of its own, axum's default 2MiB body limit
 /// would reject anything bigger before the handler ever sees a chunk. Padded
 /// by 64KiB so the handler's own chunk-summing check (in `files.rs`) stays the
-/// authoritative size boundary.
-pub const UPLOAD_ATTACHMENT_BODY_LIMIT: usize = UPLOAD_MAX_BYTES as usize + 64 * 1024;
+/// authoritative size boundary. Overridable at runtime via
+/// `CODEG_UPLOAD_MAX_FILE_BYTES`.
+pub const UPLOAD_ATTACHMENT_BODY_LIMIT: usize =
+    UPLOAD_MAX_BYTES as usize + UPLOAD_ATTACHMENT_MULTIPART_OVERHEAD;
+
+/// Default body limit for JSON endpoints that carry multimodal `blocks`
+/// (`/api/personal_agent_send`, `/api/acp_prompt`, `/api/acp_send_prompt`,
+/// `/api/submit_session_feedback`, and work-task endpoints). Stays within
+/// `SW_MAX_REQUEST_BODY` (100 MiB) by default; overridable via
+/// `CODEG_MAX_MESSAGE_BODY_BYTES`.
+pub const MESSAGE_BODY_LIMIT: usize = DEFAULT_MESSAGE_BODY_LIMIT;
 
 /// Body limit of `background_set`. A 64MiB image becomes ~85.4MiB once
 /// base64-encoded and wrapped in the JSON envelope; axum's default 2MiB body
@@ -134,6 +146,8 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
     let web_auth_for_ws = web_auth.clone();
     let web_auth_for_srn = web_auth.clone();
     let token_for_cli_hello = web_auth.token.clone();
+    let upload_attachment_body_limit = upload_attachment_body_limit();
+    let message_body_limit = message_body_limit();
 
     let api = Router::new()
         .route("/health", post(health_check))
@@ -191,7 +205,8 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         .route(
             "/submit_session_feedback",
-            post(handlers::feedback::submit_session_feedback),
+            post(handlers::feedback::submit_session_feedback)
+                .layer(DefaultBodyLimit::max(message_body_limit)),
         )
         .route(
             "/exchange_session_feedback_handle",
@@ -504,7 +519,8 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         .route(
             "/personal_agent_send",
-            post(handlers::personal_agent::personal_agent_send),
+            post(handlers::personal_agent::personal_agent_send)
+                .layer(DefaultBodyLimit::max(message_body_limit)),
         )
         .route(
             "/personal_agent_cancel",
@@ -1160,7 +1176,7 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/upload_attachment",
             // See `UPLOAD_ATTACHMENT_BODY_LIMIT`.
             post(handlers::files::upload_attachment)
-                .layer(DefaultBodyLimit::max(UPLOAD_ATTACHMENT_BODY_LIMIT)),
+                .layer(DefaultBodyLimit::max(upload_attachment_body_limit)),
         )
         // ─── Workspace files (web upload/download) ───
         //
@@ -1610,7 +1626,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/acp_touch_connection",
             post(handlers::acp::acp_touch_connection),
         )
-        .route("/acp_prompt", post(handlers::acp::acp_prompt))
+        .route(
+            "/acp_prompt",
+            post(handlers::acp::acp_prompt).layer(DefaultBodyLimit::max(message_body_limit)),
+        )
         .route(
             "/acp_get_prompt_original",
             post(handlers::acp::acp_get_prompt_original),
@@ -1867,7 +1886,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/opencode_remove_plugin",
             post(handlers::acp::opencode_remove_plugin),
         )
-        .route("/acp_send_prompt", post(handlers::acp::acp_send_prompt))
+        .route(
+            "/acp_send_prompt",
+            post(handlers::acp::acp_send_prompt).layer(DefaultBodyLimit::max(message_body_limit)),
+        )
         .route("/acp_prompts_sent", post(handlers::acp::acp_prompts_sent))
         // ─── Experts ───
         .route("/experts_list", post(handlers::experts::experts_list))
@@ -2458,11 +2480,13 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         .route(
             "/work_task_create",
-            post(handlers::work_task::work_task_create),
+            post(handlers::work_task::work_task_create)
+                .layer(DefaultBodyLimit::max(message_body_limit)),
         )
         .route(
             "/work_task_update",
-            post(handlers::work_task::work_task_update),
+            post(handlers::work_task::work_task_update)
+                .layer(DefaultBodyLimit::max(message_body_limit)),
         )
         .route(
             "/work_task_reorder",
@@ -2482,11 +2506,13 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         .route(
             "/work_task_retry",
-            post(handlers::work_task::work_task_retry),
+            post(handlers::work_task::work_task_retry)
+                .layer(DefaultBodyLimit::max(message_body_limit)),
         )
         .route(
             "/work_task_requeue",
-            post(handlers::work_task::work_task_requeue),
+            post(handlers::work_task::work_task_requeue)
+                .layer(DefaultBodyLimit::max(message_body_limit)),
         )
         .route(
             "/work_task_schedule",
@@ -2494,7 +2520,8 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         .route(
             "/work_task_return",
-            post(handlers::work_task::work_task_return),
+            post(handlers::work_task::work_task_return)
+                .layer(DefaultBodyLimit::max(message_body_limit)),
         )
         .route(
             "/folder_forge_remote",
@@ -2604,7 +2631,8 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         .route(
             "/work_task_guide",
-            post(handlers::work_task::work_task_guide),
+            post(handlers::work_task::work_task_guide)
+                .layer(DefaultBodyLimit::max(message_body_limit)),
         )
         .route(
             "/work_task_add_note",

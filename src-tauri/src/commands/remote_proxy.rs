@@ -502,33 +502,23 @@ pub async fn remote_cache_forge_image(
 
 // ─── Multipart upload proxy ───────────────────────────────────────────
 
-/// Hard ceiling for `read_local_file_for_upload`. Mirrors the server-side
-/// `UPLOAD_MAX_BYTES` in `web/handlers/files.rs`; kept here as a local
-/// constant so this command can reject oversize reads *before* incurring
-/// the file I/O cost — the remote `/api/upload_attachment` enforces the
-/// same cap regardless, but a 100 MB read followed by a base64 encode and
-/// an IPC trip would be a noticeable waste compared to early rejection.
-const UPLOAD_MAX_BYTES: u64 = 20 * 1024 * 1024;
+// Default ceiling for `read_local_file_for_upload`. Shared with
+// `web::upload_limit::UPLOAD_MAX_BYTES` so this command rejects oversize reads
+// *before* incurring the file I/O cost — runtime overrides via
+// `CODEG_UPLOAD_MAX_FILE_BYTES` are honored through `upload_max_file_bytes()`.
+use crate::web::upload_limit::upload_max_file_bytes;
+#[cfg(test)]
+use crate::web::upload_limit::UPLOAD_MAX_BYTES;
 
-/// Maximum tolerated base64 payload length, pre-decode. Exactly
-/// `ceil(UPLOAD_MAX_BYTES / 3) * 4` — that formula already accounts for
-/// padding to the nearest 4-byte boundary, so a legitimate envelope of
-/// exactly `UPLOAD_MAX_BYTES` raw bytes always fits. The current
-/// frontend encoders (`btoa` for Web, `STANDARD.encode` for the Rust
-/// `read_local_file_for_upload` side) emit clean base64 with no embedded
-/// whitespace, so in practice the formula is exact. The `+ 4` slack is
-/// one extra padded quad of headroom for a hypothetical future encoder
-/// that appends a trailing `=`/`\n` (RFC 4648 explicitly permits
-/// optional trailing CRLF). It is *not* load-bearing for any current
-/// caller — the post-decode `bytes.len() > UPLOAD_MAX_BYTES` check
-/// downstream is the authoritative guard, this constant only exists to
-/// reject obviously oversized envelopes before allocating a `Vec<u8>`
-/// the size of the base64 string. Used as a fast guard before
-/// `STANDARD.decode` allocates.
-const REMOTE_UPLOAD_MAX_BASE64_LEN: usize = {
-    let raw = UPLOAD_MAX_BYTES as usize;
-    raw.div_ceil(3) * 4 + 4
-};
+/// Maximum tolerated base64 payload length for a given raw byte ceiling,
+/// pre-decode. Exactly `ceil(max_bytes / 3) * 4 + 4` (with 4 bytes of padding/
+/// CRLF slack). Used as a fast guard before `STANDARD.decode` allocates.
+const fn remote_upload_max_base64_len(max_bytes: usize) -> usize {
+    max_bytes.div_ceil(3).saturating_mul(4).saturating_add(4)
+}
+
+#[cfg(test)]
+const REMOTE_UPLOAD_MAX_BASE64_LEN: usize = remote_upload_max_base64_len(UPLOAD_MAX_BYTES as usize);
 
 fn upload_i18n_params<const N: usize>(pairs: [(&str, String); N]) -> BTreeMap<String, String> {
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
@@ -603,15 +593,16 @@ pub async fn read_local_file_for_upload(
             .with_i18n(UPLOAD_I18N_KEY_NOT_A_FILE, BTreeMap::new()));
     }
     let size = metadata.len();
-    if size > UPLOAD_MAX_BYTES {
+    let max_file = upload_max_file_bytes();
+    if size > max_file {
         return Err(
             AppCommandError::io_error("Local file exceeds the upload size limit")
-                .with_detail(format!("size={size} limit={UPLOAD_MAX_BYTES}"))
+                .with_detail(format!("size={size} limit={max_file}"))
                 .with_i18n(
                     UPLOAD_I18N_KEY_TOO_LARGE,
                     upload_i18n_params([
                         ("size", size.to_string()),
-                        ("limit", UPLOAD_MAX_BYTES.to_string()),
+                        ("limit", max_file.to_string()),
                     ]),
                 ),
         );
@@ -664,21 +655,24 @@ pub async fn remote_upload_attachment(
     // enforces the same cap on the decoded bytes, but a malicious /
     // buggy webview hitting this command directly would otherwise force
     // a `Vec<u8>` allocation roughly equal to the base64 length before
-    // the cap fires server-side. Cap at `ceil(UPLOAD_MAX_BYTES * 4/3) +
+    // the cap fires server-side. Cap at `ceil(max_file * 4/3) +
     // padding slack` so a legitimate maximum-sized file (which encodes
-    // to exactly `ceil(UPLOAD_MAX_BYTES / 3) * 4` bytes) always passes.
-    if data_base64.len() > REMOTE_UPLOAD_MAX_BASE64_LEN {
+    // to exactly `ceil(max_file / 3) * 4` bytes) always passes.
+    let max_file = upload_max_file_bytes();
+    let max_base64_len =
+        remote_upload_max_base64_len(usize::try_from(max_file).unwrap_or(usize::MAX));
+    if data_base64.len() > max_base64_len {
         return Err(
             AppCommandError::io_error("Upload payload exceeds the size limit")
                 .with_detail(format!(
-                    "size={} limit={REMOTE_UPLOAD_MAX_BASE64_LEN}",
+                    "size={} limit={max_base64_len}",
                     data_base64.len()
                 ))
                 .with_i18n(
                     UPLOAD_I18N_KEY_TOO_LARGE,
                     upload_i18n_params([
                         ("size", data_base64.len().to_string()),
-                        ("limit", UPLOAD_MAX_BYTES.to_string()),
+                        ("limit", max_file.to_string()),
                     ]),
                 ),
         );
@@ -689,15 +683,15 @@ pub async fn remote_upload_attachment(
     // Belt-and-suspenders: decoded length must still respect the cap.
     // The base64 check above is a fast pre-filter; this guarantees that
     // any padding quirks can't squeeze through.
-    if bytes.len() as u64 > UPLOAD_MAX_BYTES {
+    if bytes.len() as u64 > max_file {
         return Err(
             AppCommandError::io_error("Upload payload exceeds the size limit")
-                .with_detail(format!("size={} limit={UPLOAD_MAX_BYTES}", bytes.len()))
+                .with_detail(format!("size={} limit={max_file}", bytes.len()))
                 .with_i18n(
                     UPLOAD_I18N_KEY_TOO_LARGE,
                     upload_i18n_params([
                         ("size", bytes.len().to_string()),
-                        ("limit", UPLOAD_MAX_BYTES.to_string()),
+                        ("limit", max_file.to_string()),
                     ]),
                 ),
         );
