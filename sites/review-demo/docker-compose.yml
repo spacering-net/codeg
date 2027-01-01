@@ -9,7 +9,7 @@
 name: codeg-demo
 services:
   codeg:
-    image: ghcr.io/spacering-net/codeg:0.62.0
+    image: ghcr.io/spacering-net/codeg:0.62.1
     container_name: codeg-demo
     restart: unless-stopped
     # Fails closed: the server starts only once ./firewall.sh has set and
