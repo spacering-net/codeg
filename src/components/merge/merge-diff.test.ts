@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { buildResult, computeMergeHunks } from "./merge-diff"
+import { applyToEdited, buildResult, computeMergeHunks } from "./merge-diff"
 
 const text = (...lines: string[]) => lines.join("\n")
 
@@ -66,6 +66,59 @@ describe("computeMergeHunks", () => {
     const theirs = text("a", "b", "c", "d", "e")
     expect(resolve(base, ours, theirs, "left")).toBe(
       text("a", "B", "c", "d", "e")
+    )
+  })
+})
+
+describe("applyToEdited", () => {
+  // One conflict on line 2 (b), one insertion on both sides before the e
+  const base = text("a", "b", "c", "d", "e")
+  const ours = text("a", "B", "c", "d", "x", "e")
+  const theirs = text("a", "b2", "c", "d", "y", "e")
+  const hunks = computeMergeHunks(base, ours, theirs)
+  const accept = (edited: string, ...ids: string[]) =>
+    applyToEdited(
+      base,
+      edited,
+      hunks,
+      new Map(),
+      new Map(ids.map((id) => [id, "left"]))
+    )
+
+  it.each([
+    ["nothing", base, ours],
+    [
+      "lines right before and after the conflict",
+      text("a", "1", "b", "2", "c", "d", "e"),
+      text("a", "1", "B", "2", "c", "d", "x", "e"),
+    ],
+    [
+      "over the conflict and its neighbours",
+      text("a1", "b1", "c1", "d", "e"),
+      text("a1", "B", "c1", "d", "x", "e"),
+    ],
+    [
+      "the conflict away",
+      text("a", "c", "d", "e"),
+      text("a", "B", "c", "d", "x", "e"),
+    ],
+    [
+      "at the place of the insertion",
+      text("a", "b", "c", "d", "1", "e"),
+      text("a", "B", "c", "d", "1", "x", "e"),
+    ],
+    [
+      "with other line endings",
+      "0\r\na\r\nb\r\nc\r\nd\r\ne",
+      "0\r\na\r\nB\nc\r\nd\r\nx\ne",
+    ],
+  ])("accepts both after typing %s", (_what, edited, expected) => {
+    expect(accept(edited, "hunk-0", "hunk-1")).toBe(expected)
+  })
+
+  it("leaves a change that is not accepted as it was typed", () => {
+    expect(accept(text("a", "mine", "c", "d", "e"), "hunk-1")).toBe(
+      text("a", "mine", "c", "d", "x", "e")
     )
   })
 })

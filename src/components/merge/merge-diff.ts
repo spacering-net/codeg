@@ -343,3 +343,132 @@ export function buildResult(
 
   return result.join("\n")
 }
+
+// ---------------------------------------------------------------------------
+// Edits typed into the result
+// ---------------------------------------------------------------------------
+
+/** Where a hunk's text is in the built result, in 0-based lines. */
+export interface HunkRange {
+  hunk: MergeHunk
+  start: number
+  count: number
+}
+
+/** The lines each hunk takes up in `buildResult(base, hunks, applied)`. */
+export function hunkRanges(
+  hunks: MergeHunk[],
+  applied: Map<string, "left" | "right">
+): HunkRange[] {
+  let shift = 0
+  return [...hunks]
+    .sort((a, b) => a.baseStart - b.baseStart)
+    .map((hunk) => {
+      const side = applied.get(hunk.id)
+      const chosen = side === "left" ? hunk.leftHunk : hunk.rightHunk
+      const count = side ? (chosen?.newLines.length ?? 0) : hunk.baseCount
+      const start = hunk.baseStart + shift
+      shift += count - hunk.baseCount
+      return { hunk, start, count }
+    })
+}
+
+/** Line diff that skips what both texts start and end with, and line endings. */
+function diffEdits(built: string, edited: string): DiffHunk[] {
+  const a = built.split(/\r?\n/)
+  const b = edited.split(/\r?\n/)
+  let head = 0
+  while (head < a.length && head < b.length && a[head] === b[head]) head++
+  let tail = 0
+  while (
+    tail < a.length - head &&
+    tail < b.length - head &&
+    a[a.length - 1 - tail] === b[b.length - 1 - tail]
+  ) {
+    tail++
+  }
+  return computeLineDiff(
+    a.slice(head, a.length - tail),
+    b.slice(head, b.length - tail)
+  ).map((edit) => ({ ...edit, baseStart: edit.baseStart + head }))
+}
+
+/**
+ * Find hunks of the built result again in the text the user made of it.
+ * Lines typed right before or after a hunk stay outside of it.
+ */
+export function locateInEdited(
+  ranges: HunkRange[],
+  built: string,
+  edited: string
+): HunkRange[] {
+  if (built === edited) return ranges
+  const edits = diffEdits(built, edited)
+
+  const startInEdited = (line: number) => {
+    let shift = 0
+    for (const { baseStart, baseCount, newLines } of edits) {
+      if (baseStart + baseCount <= line) {
+        shift += newLines.length - baseCount
+      } else {
+        // An edit across the border: its first lines belong before the hunk
+        const before = line - baseStart
+        if (before > 0) shift += Math.min(before, newLines.length) - before
+        break
+      }
+    }
+    return line + shift
+  }
+  const endInEdited = (line: number) => {
+    let shift = 0
+    for (const { baseStart, baseCount, newLines } of edits) {
+      if (baseStart >= line) break
+      shift += newLines.length - baseCount
+      // An edit across the border: its last lines belong after the hunk
+      const after = baseStart + baseCount - line
+      if (after > 0) shift += after - Math.min(after, newLines.length)
+    }
+    return line + shift
+  }
+
+  return ranges.map(({ hunk, start, count }) => {
+    const from = startInEdited(start)
+    const to = Math.max(from, endInEdited(start + count))
+    return { hunk, start: from, count: to - from }
+  })
+}
+
+/**
+ * Accept more hunks in a result the user may have edited: only the lines of
+ * the newly accepted hunks are replaced, everything else stays as typed.
+ *
+ * @param built    `buildResult(base, hunks, before)`, what the edits started from
+ * @param edited   The text as it is now
+ * @param hunks    All merge hunks
+ * @param before   The hunks applied in `built`
+ * @param after    The hunks to have applied
+ */
+export function applyToEdited(
+  built: string,
+  edited: string,
+  hunks: MergeHunk[],
+  before: Map<string, "left" | "right">,
+  after: Map<string, "left" | "right">
+): string {
+  const lines = edited.split("\n")
+  const result: string[] = []
+  let cursor = 0
+  for (const { hunk, start, count } of locateInEdited(
+    hunkRanges(hunks, before),
+    built,
+    edited
+  )) {
+    const side = after.get(hunk.id)
+    if (!side || side === before.get(hunk.id)) continue
+    const chosen = side === "left" ? hunk.leftHunk : hunk.rightHunk
+    result.push(...lines.slice(cursor, start), ...(chosen?.newLines ?? []))
+    cursor = Math.max(cursor, start + count)
+  }
+  result.push(...lines.slice(cursor))
+  return result.join("\n")
+}

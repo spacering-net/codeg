@@ -8,7 +8,9 @@ import enMessages from "@/i18n/messages/en.json"
 type Decoration = MonacoEditorNs.IModelDeltaDecoration
 
 /** Decorations of each pane, in mount order: local, result, remote. */
-const panes = vi.hoisted(() => [] as { decorations: unknown[] }[])
+const panes = vi.hoisted(
+  () => [] as { decorations: unknown[]; type: (text: string) => void }[]
+)
 
 vi.mock("@/lib/monaco-local", () => ({}))
 vi.mock("@monaco-editor/react", () => ({ useMonaco: () => null }))
@@ -34,15 +36,20 @@ vi.mock("next/dynamic", () => ({
       onMount: (editor: unknown) => void
     }) {
       useEffect(() => {
-        const pane = { decorations: [] as unknown[] }
-        panes.push(pane)
         let value = props.value ?? props.defaultValue ?? ""
+        let changed = () => {}
+        const pane = {
+          decorations: [] as unknown[],
+          type: (next: string) => {
+            value = next
+            changed()
+          },
+        }
+        panes.push(pane)
         const nothing = { dispose: () => {} }
         props.onMount({
           getValue: () => value,
-          setValue: (next: string) => {
-            value = next
-          },
+          setValue: pane.type,
           getPosition: () => null,
           getScrollTop: () => 0,
           getScrollLeft: () => 0,
@@ -52,7 +59,10 @@ vi.mock("next/dynamic", () => ({
             height: 18,
           }),
           onDidScrollChange: () => nothing,
-          onDidChangeModelContent: () => nothing,
+          onDidChangeModelContent: (listener: () => void) => {
+            changed = listener
+            return nothing
+          },
           onDidDispose: () => nothing,
           createDecorationsCollection: (initial: unknown[]) => {
             pane.decorations = initial
@@ -133,6 +143,31 @@ describe("ThreePaneMergeEditor result pane", () => {
         },
       },
     ])
+  })
+})
+
+describe("ThreePaneMergeEditor typed edits", () => {
+  beforeEach(() => {
+    panes.length = 0
+  })
+
+  it("keeps what was typed when the next change is accepted", async () => {
+    const onContentChange = renderEditor(
+      text("a", "b", "c", "d", "e"),
+      text("a", "B", "c", "D", "e"),
+      text("a", "b2", "c", "d2", "e")
+    )
+    const title = enMessages.MergePage.acceptLocal
+    fireEvent.click((await screen.findAllByTitle(title))[0])
+    panes[1].type(text("import x", "a", "B by hand", "c", "d", "e"))
+
+    fireEvent.click(await screen.findByTitle(title))
+    expect(onContentChange).toHaveBeenLastCalledWith(
+      text("import x", "a", "B by hand", "c", "D", "e")
+    )
+    expect(
+      resultDecorations().map(({ range }) => range.startLineNumber)
+    ).toEqual([3, 5])
   })
 })
 
