@@ -701,6 +701,38 @@ impl AgentThread {
             }
         }
     }
+
+    /// Have the agent forget the session an option probe opened on it, once the
+    /// process is gone. Not one somebody has sent a message in after all: that
+    /// is a conversation like any other.
+    pub(super) async fn discard_probed_session(&self) {
+        let session_id = {
+            let state = self.state().read().await;
+            if state.owner_window_label != PROBE_OWNER || state.known_conversation_id().is_some() {
+                return;
+            }
+            state.external_id.clone()
+        };
+        let turns = self.shell().turn_status();
+        if turns.open.is_some() || turns.last_terminal.is_some() {
+            return;
+        }
+        let Some(session_id) = session_id else { return };
+        let env = self.recipe.env(&self.host.launch());
+        let spawn = env.spawn(&self.recipe, None);
+        let Some(discard) = env.dialect().discard_session(&spawn, &session_id) else {
+            return;
+        };
+        if self.recipe.ended().await {
+            discard.await;
+        } else {
+            tracing::warn!(target: "codeg_lib::acp::connection",
+                "[ACP][{}] session {session_id} of an option probe is left: \
+                 the agent's process is still running",
+                self.shell().connection_id()
+            );
+        }
+    }
 }
 
 /// The background task `task_id` ended with its process.

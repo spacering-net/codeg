@@ -5,6 +5,7 @@ use super::*;
 use crate::usage_limits::is_exhausted;
 use codeg_protocol::agent::{
     AgentInstanceId, AuthState, CredentialBinding, Failure, FailureClass, LimitScope,
+    ResolvedLaunch,
 };
 use serde_json::{json, Value};
 
@@ -500,6 +501,95 @@ async fn a_probe_with_session_options_opens_no_session() {
     let requests = agent.so_far();
     assert_eq!(methods(&requests), ["initialize", "session/options"]);
     assert!(requests[1].1["cwd"].is_string(), "{requests:?}");
+}
+
+/// #1636: `agy acp` saves a session as soon as it is opened. The one a probe
+/// opened goes with it; one of the user's stays, also with nothing said in it,
+/// and so does a probe's that became a conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_session_a_probe_opened_is_not_left_behind() {
+    const SESSION: &str = "a71b8707-ee99-47c8-a9d4-cb5a7ebdac3f";
+    for (owner, conversation, stays) in [
+        (PROBE_OWNER, None, false),
+        (PROBE_OWNER, Some(7), true),
+        ("main", None, true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let sessions = home.path().join("antigravity-cli").join("conversations");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let saved = sessions.join(format!("{SESSION}.db"));
+        let agents = std::sync::Mutex::new(Vec::new());
+        let scripted: super::super::process::ScriptedAgent = {
+            let saved = saved.clone();
+            Arc::new(move |_launch: &ResolvedLaunch| {
+                let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+                let saved = saved.clone();
+                let agent = RawAgent::start(agent_end, move |_cx, method, _params| match method {
+                    "initialize" => Ok(json!({"protocolVersion": 1, "agentCapabilities": {}})),
+                    "session/new" => {
+                        rusqlite::Connection::open(&saved)
+                            .and_then(|saved| {
+                                saved.execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY)")
+                            })
+                            .unwrap();
+                        Ok(json!({
+                            "sessionId": SESSION,
+                            "configOptions": options(&BTreeMap::new()),
+                        }))
+                    }
+                    _ => Ok(json!({})),
+                });
+                agents.lock().unwrap().push(agent);
+                agent_client_protocol::DynConnectTo::<Client>::new(client_end)
+            })
+        };
+        let mut launch = crate::driver::shell::testing::launch();
+        launch.instance = AgentInstanceId::default_for(AgentType::Antigravity);
+        launch.env_set.insert(
+            "GEMINI_HOME".to_owned(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        let id = format!("conn-1636-{owner}-{conversation:?}");
+        let connections = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        let started = spawn_agent_connection(
+            id.clone(),
+            Some(home.path().to_string_lossy().into_owned()),
+            None,
+            launch,
+            owner.to_owned(),
+            EventEmitter::Noop,
+            Arc::clone(&connections),
+            None,
+            BTreeMap::new(),
+            None,
+            TerminalShellRuntimeConfig::default(),
+            SpawnSeed {
+                scripted: Some(scripted),
+                ..SpawnSeed::default()
+            },
+            None,
+            crate::driver::shell::ORIGINAL_SEGMENT.to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+        started.await.expect("the session opens");
+        assert!(saved.exists());
+
+        let connection = connections.lock().await.remove(&id).expect("it runs");
+        connection.state.write().await.conversation_id = conversation;
+        connection
+            .cmd_tx
+            .send(ConnectionCommand::Disconnect)
+            .await
+            .unwrap();
+        // The last thing its thread lets go of.
+        crate::driver::shell::testing::eventually("the connection is over", || {
+            super::super::session_host::of(&id).is_none()
+        })
+        .await;
+        assert_eq!(saved.exists(), stays, "{owner} {conversation:?}");
+    }
 }
 
 /// Only a session shows what the other options become under a value that is

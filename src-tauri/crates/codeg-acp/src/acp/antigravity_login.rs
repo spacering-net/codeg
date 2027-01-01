@@ -403,6 +403,33 @@ pub(crate) fn resolve_cli() -> Result<std::path::PathBuf, AcpError> {
     )
 }
 
+/// A command of the CLI to run beside a session, in the environment a launch
+/// with `runtime_env` hands it (credential policy included): it sees the
+/// sign-in and the folder the sessions use. Only a tree `GEMINI_HOME` moved is
+/// out of its reach: `acp` alone takes `--gemini-dir`.
+pub(crate) fn cli_command(
+    binary: &std::path::Path,
+    runtime_env: &std::collections::BTreeMap<String, String>,
+) -> tokio::process::Command {
+    let mut command = crate::process::tokio_command(binary);
+    for (key, value) in antigravity_launch_env(runtime_env) {
+        if value.is_empty() {
+            command.env_remove(&key);
+        } else {
+            command.env(&key, &value);
+        }
+    }
+    command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    crate::appimage_env::restore_tokio(&mut command);
+    command
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
 fn spawn_reader<R>(stream: R, tx: mpsc::UnboundedSender<String>) -> JoinHandle<()>
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,

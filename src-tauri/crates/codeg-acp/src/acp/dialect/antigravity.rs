@@ -25,6 +25,7 @@ use crate::acp::session_state::SessionState;
 use crate::acp::types::{AcpEvent, SessionConfigOptionInfo};
 use crate::models::agent::AgentType;
 
+mod discard;
 pub mod launch;
 pub(crate) mod tools;
 
@@ -114,6 +115,20 @@ impl AcpDialect for Antigravity {
             spawn.session_id,
             spawn.runtime_env,
         )))
+    }
+
+    /// `agy acp` saves a session as soon as it is opened, and its own app lists
+    /// it as an untitled conversation (#1636). `session/close` leaves it there,
+    /// and there is no `session/delete` (1.6.7).
+    fn discard_session<'a>(
+        &'a self,
+        spawn: &'a Spawn<'a>,
+        session_id: &'a str,
+    ) -> Option<BoxFuture<'a, ()>> {
+        if spawn.agent.is_custom() {
+            return None;
+        }
+        Some(Box::pin(discard::discard_session(session_id, spawn.runtime_env)))
     }
 
     /// `agy acp` gates its native `ask_question` elicitation on

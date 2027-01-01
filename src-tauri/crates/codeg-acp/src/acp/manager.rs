@@ -5885,7 +5885,9 @@ impl ConnectionManager {
     /// Probe an agent for the modes / config_options it advertises on a fresh
     /// session, then immediately disconnect. An agent with `session/options` is
     /// asked without opening one, unless a preference has to be applied first
-    /// (`connection::show_options_without_a_session`). The probe runs with
+    /// (`connection::show_options_without_a_session`), and one that saves a
+    /// session by opening it is made to forget this one
+    /// (`AcpDialect::discard_session`). The probe runs with
     /// `EventEmitter::Noop` so no event reaches the desktop webview, the
     /// global `WebEventBroadcaster`, or the `InternalEventBus` — the events
     /// land only in this probe connection's own (unsubscribed) per-connection

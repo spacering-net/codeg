@@ -789,6 +789,19 @@ pub trait AcpDialect: Send + Sync {
         None
     }
 
+    /// Remove `session_id` from what the agent saved. It was opened to see what
+    /// the agent offers, and nothing was said in it on its connection; one the
+    /// agent's own app went on in stays. Runs once the process that opened it
+    /// is gone. `None`: the agent saves no such session, or there is no way to
+    /// remove one.
+    fn discard_session<'a>(
+        &'a self,
+        spawn: &'a Spawn<'a>,
+        session_id: &'a str,
+    ) -> Option<BoxFuture<'a, ()>> {
+        None
+    }
+
     // -- handshake ---------------------------------------------------------
 
     /// The prompt capabilities the composer is told (passthrough).
@@ -1656,6 +1669,7 @@ mod tests {
         let mut state = sample_state();
         assert!(!d.seed_session_state(&spawn, &mut state));
         assert!(d.before_spawn(&spawn).is_none());
+        assert!(d.discard_session(&spawn, "s1").is_none());
 
         // handshake
         let caps = PromptCapabilitiesInfo {

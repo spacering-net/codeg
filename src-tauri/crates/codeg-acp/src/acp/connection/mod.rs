@@ -802,6 +802,7 @@ pub async fn spawn_agent_connection(
             // the session it asked for is open, or is known never to be.
             shell.stop_serving();
             thread.host.connection_ended().await;
+            thread.discard_probed_session().await;
             // Connection loop ended; `block_on` returns and the cleanup guard
             // drops next, removing the manager map entry — same as on a
             // panic unwind.

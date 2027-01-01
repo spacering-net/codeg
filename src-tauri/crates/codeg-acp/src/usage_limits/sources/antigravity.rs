@@ -7,11 +7,11 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::acp::antigravity_login::cli_command;
 use crate::usage_limits::http::redact_token_like;
 use crate::usage_limits::model::{UsageFigures, UsageProblem, UsageWindow, WindowKind};
 use crate::usage_limits::ownership::EffectiveEnv;
@@ -42,28 +42,6 @@ impl AntigravityLocation {
     pub fn report_id(&self) -> String {
         report_id("antigravity", &self.gemini_home.display().to_string())
     }
-}
-
-fn command(binary: &std::path::Path, location: &AntigravityLocation) -> tokio::process::Command {
-    let mut command = crate::process::tokio_command(binary);
-    // The env a session launch hands `agy` (credential policy included), so
-    // the read sees the sign-in the sessions use.
-    for (key, value) in crate::acp::connection::antigravity_launch_env(&location.overrides) {
-        if value.is_empty() {
-            command.env_remove(&key);
-        } else {
-            command.env(&key, &value);
-        }
-    }
-    command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-    crate::appimage_env::restore_tokio(&mut command);
-    command
-        .current_dir(std::env::temp_dir())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    command
 }
 
 /// `1.5.25` (possibly with a prefix or suffix) as numbers.
@@ -99,7 +77,7 @@ async fn read(location: &AntigravityLocation) -> Result<Fetched, Failure> {
             min_version: format!("{}.{}.{}", MIN_VERSION.0, MIN_VERSION.1, MIN_VERSION.2),
         })
     };
-    let mut version = command(&binary, location);
+    let mut version = cli_command(&binary, &location.overrides);
     version.arg("--version");
     if let Ok(Ok(output)) = tokio::time::timeout(VERSION_TIMEOUT, version.output()).await {
         if let Some(found) = parse_version(&String::from_utf8_lossy(&output.stdout)) {
@@ -108,7 +86,7 @@ async fn read(location: &AntigravityLocation) -> Result<Fetched, Failure> {
             }
         }
     }
-    let mut usage = command(&binary, location);
+    let mut usage = cli_command(&binary, &location.overrides);
     usage.arg("usage").arg("--json");
     let output = match tokio::time::timeout(USAGE_TIMEOUT, usage.output()).await {
         Err(_) => return Err(Failure::failed("agy usage did not finish in time")),
