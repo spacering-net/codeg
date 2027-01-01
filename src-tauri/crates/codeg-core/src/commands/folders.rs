@@ -4401,12 +4401,52 @@ pub async fn git_conflict_file_versions(
     })
 }
 
+/// Whether an empty result for a conflicted file means the file is deleted:
+/// one side deleted it, and the other did not just leave it empty. The merge
+/// editor shows a deleted side as empty text, so the two look the same there.
+async fn empty_result_is_deletion(path: &str, file: &str) -> Result<bool, AppCommandError> {
+    // :2: = ours (HEAD), :3: = theirs (incoming); no size = not on that side
+    let mut sizes = Vec::with_capacity(2);
+    for stage in ["2", "3"] {
+        let output = crate::process::tokio_command("git")
+            .args(["cat-file", "-s", &format!(":{stage}:{file}")])
+            .current_dir(path)
+            .output()
+            .await
+            .map_err(AppCommandError::io)?;
+        sizes.push(
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()),
+        );
+    }
+    Ok(match (&sizes[0], &sizes[1]) {
+        (None, Some(size)) | (Some(size), None) => size != "0",
+        _ => false,
+    })
+}
+
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_resolve_conflict(
     path: String,
     file: String,
     content: String,
 ) -> Result<(), AppCommandError> {
+    if content.is_empty() && empty_result_is_deletion(&path, &file).await? {
+        // A file in conflict is removed from disk and index without `-f`
+        let output = crate::process::tokio_command("git")
+            .args(["--literal-pathspecs", "rm", "-q", "--", &file])
+            .current_dir(&path)
+            .output()
+            .await
+            .map_err(AppCommandError::io)?;
+        if !output.status.success() {
+            return Err(git_command_error("rm", &output.stderr));
+        }
+        return Ok(());
+    }
+
     let file_path = Path::new(&path).join(&file);
 
     // Write resolved content
@@ -7426,6 +7466,62 @@ mod tests {
             "git {args:?} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// A side that deleted the file is empty text in the merge editor. Accepting
+    /// it has to delete the file, not leave an empty one in the merge commit.
+    #[tokio::test]
+    async fn resolving_with_the_side_that_deleted_the_file_deletes_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let write = |file: &str, text: &str| std::fs::write(root.join(file), text).expect("write");
+        let files = ["ours-gone", "theirs-gone", "kept", "emptied"];
+        git_run(root, &["init", "-q", "-b", "main"]);
+        for file in files {
+            write(file, "base\n");
+        }
+        git_run(root, &["add", "."]);
+        git_run(root, &["commit", "-q", "-m", "base"]);
+        git_run(root, &["checkout", "-q", "-b", "feature"]);
+        git_run(root, &["rm", "-q", "theirs-gone", "kept", "emptied"]);
+        write("ours-gone", "changed\n");
+        git_run(root, &["commit", "-q", "-am", "theirs"]);
+        git_run(root, &["checkout", "-q", "main"]);
+        git_run(root, &["rm", "-q", "ours-gone"]);
+        write("theirs-gone", "changed\n");
+        write("kept", "changed\n");
+        write("emptied", "");
+        git_run(root, &["commit", "-q", "-am", "ours"]);
+        let merge = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["merge", "feature"])
+            .current_dir(root)
+            .output()
+            .expect("spawn git");
+        assert!(!merge.status.success(), "the merge should conflict");
+
+        let path = root.to_string_lossy().to_string();
+        for (file, content, stays) in [
+            ("ours-gone", "", false),
+            ("theirs-gone", "", false),
+            ("kept", "changed\n", true),
+            // Empty is what the other side made of it, so it can be meant
+            ("emptied", "", true),
+        ] {
+            git_resolve_conflict(path.clone(), file.into(), content.into())
+                .await
+                .expect("resolve");
+            assert_eq!(root.join(file).exists(), stays, "{file} on disk");
+        }
+        assert!(git_list_conflicts(path).await.expect("list").is_empty());
+
+        git_run(root, &["commit", "-q", "--no-edit"]);
+        let tree = std::process::Command::new("git")
+            .args(["ls-tree", "--name-only", "HEAD"])
+            .current_dir(root)
+            .output()
+            .expect("spawn git");
+        assert_eq!(String::from_utf8_lossy(&tree.stdout), "emptied\nkept\n");
     }
 
     /// What the merge editor shows is written back as the whole file, so it must
