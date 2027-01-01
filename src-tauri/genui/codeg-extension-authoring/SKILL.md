@@ -534,6 +534,16 @@ void main()
   window's own: `ui/openUrl` (`{ url }`, the user confirms), `ui/open`
   (`{ kind: "conversation" | "task" | "folder", id }`), `ui/launchPanel`
   (`{ panel, placement?, launch? }`), `ui/setPageAction`.
+- `codeg.onFileDrag((drag) => …)`: files dragged from the system over the
+  page in the desktop app, where the DOM has no drag events for them (host
+  API 1.8). `drag.kind` is `enter` or `over` (`x`, `y` as `clientX`,
+  `clientY`), `leave`, or `drop` (`x`, `y`, `paths`: absolute, on the machine
+  Codeg's backend runs on, for the process to read or for a
+  `conversations/sendPrompt` attachment; a folder may be among them). In a
+  remote workspace `leave` comes at the drop, and `drop` once the files are
+  uploaded. In a browser the page gets the DOM's `dragover` and `drop` with
+  `File`s and no paths: handle both where dropping files matters. Listen only
+  while the page takes files, and `dispose()` what it returned after.
 - The sandbox has no links, `localStorage` or toasts: use `ui/openUrl`,
   `storage/*`, `notify/toast`. A frame panel makes the extension a code
   extension even without `runtime`.

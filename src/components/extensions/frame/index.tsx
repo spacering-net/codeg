@@ -32,6 +32,9 @@
  *   connected frame from its `frame/ready` until it is rebuilt, revoked or
  *   closed; the window's chrome sends it `frame/action` and shows the state
  *   it sets.
+ * - File drags (API 1.8, `./file-drag`): on the desktop, a frame that asked
+ *   (`frame/watchFileDrag`) is told of files dragged from the system over it
+ *   (`frame/fileDrag`), which its document gets no DOM events for.
  * - The iframe may write to the clipboard (`allow="clipboard-write"`), on
  *   the user's gesture as the browser rules.
  * - Mount calls (plan §8.5: a file viewer's `fileViewer/read` and
@@ -80,6 +83,10 @@ import {
   useFrameTheme,
   withFrameLaunch,
 } from "@/components/extensions/frame/frame-context"
+import {
+  FrameFileDrag,
+  type FrameFileDragWatch,
+} from "@/components/extensions/frame/file-drag"
 import {
   takeFrameLaunch,
   usePendingFrameLaunch,
@@ -311,6 +318,11 @@ function FramePanel({
     null
   )
 
+  // The connected frame's wish to hear of file drags, while it has one.
+  const [fileDragWatch, setFileDragWatch] = useState<FrameFileDragWatch | null>(
+    null
+  )
+
   const loading = loaded.attempt !== attempt
   const frameDocument = loading ? null : loaded.document
   const failure = loading ? null : loaded.error
@@ -417,6 +429,8 @@ function FramePanel({
     if (!frameDocument) return
     const doc = frameDocument
     let bridge: FrameBridge | null = null
+    // Ended as soon as the frame says so, not when React next renders.
+    let watching: AbortController | null = null
     // No hello in time: say so (the listener stays; a late hello connects).
     const stallTimer = watchStart
       ? window.setTimeout(() => setStalledDocument(doc), FRAME_HELLO_TIMEOUT_MS)
@@ -456,6 +470,14 @@ function FramePanel({
         panelContext: () => panelContextRef.current,
         call: callFrame,
         onResize: setRequestedHeight,
+        onWatchFileDrag: (on) => {
+          if (on === (watching !== null)) return
+          watching?.abort()
+          watching = on ? new AbortController() : null
+          setFileDragWatch(
+            watching ? { bridge: connected, signal: watching.signal } : null
+          )
+        },
         isCurrent: () =>
           (useExtensionsStore.getState().extensions.get(doc.instance)
             ?.activation ?? null) === doc.activation,
@@ -492,6 +514,8 @@ function FramePanel({
             ?.activation ?? null
         bridge.revoke(current === doc.activation ? "closed" : "deactivated")
         if (bridgeRef.current === bridge) bridgeRef.current = null
+        watching?.abort()
+        setFileDragWatch(null)
         // The frame's launch, its open question and its page actions' state
         // go with it.
         launchRef.current = null
@@ -534,6 +558,9 @@ function FramePanel({
           className="block w-full border-0 bg-transparent"
           style={{ height: height ?? "100%", minHeight: "100%" }}
         />
+      ) : null}
+      {fileDragWatch && frameDocument && !revoked ? (
+        <FrameFileDrag iframeRef={iframeRef} watch={fileDragWatch} />
       ) : null}
       {stalled && frameDocument ? (
         <div

@@ -93,7 +93,8 @@ pub const API_MAJOR: u32 = 1;
 /// theme's `decor` (`contributes.themes[].decor`), and its looks for
 /// components in what an iframe panel is told of the theme
 /// ([`crate::frame::FrameTheme::decor`]); `turn.completed`'s `failure`. 8:
-/// `turn.completed`'s `agentsAtWork`.
+/// `turn.completed`'s `agentsAtWork`, and files dragged over an iframe panel
+/// (`frame/watchFileDrag`, `frame/fileDrag`).
 pub const API_MINOR: u32 = 8;
 
 /// Default page size of paged lists.

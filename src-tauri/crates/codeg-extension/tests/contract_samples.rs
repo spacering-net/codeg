@@ -19,9 +19,10 @@ use codeg_extension::contrib::{
 use codeg_extension::error::ExtErrorCode;
 use codeg_extension::events::ExtensionEvent;
 use codeg_extension::frame::{
-    window_method, FrameActionParams, FrameBootstrap, FrameContext, FrameReadyParams,
-    FrameRequestParams, FrameResizeParams, FrameRevokedParams, FrameWindowMessage, OpenUrlParams,
-    OpenUrlResult, SetPageActionParams,
+    window_method, FrameActionParams, FrameBootstrap, FrameContext, FrameFileDragParams,
+    FrameReadyParams, FrameRequestParams, FrameResizeParams, FrameRevokedParams,
+    FrameWatchFileDragParams, FrameWindowMessage, OpenUrlParams, OpenUrlResult,
+    SetPageActionParams,
 };
 use codeg_extension::hooks::{HookPayload, PromptBeforeOutput};
 use codeg_extension::protocol::{
@@ -105,6 +106,7 @@ const ALL_SAMPLES: &[&str] = &[
     "frame-action.json",
     "frame-bootstrap.json",
     "frame-context.json",
+    "frame-file-drag.json",
     "frame-hello.json",
     "frame-host-call-result.json",
     "frame-host-call.json",
@@ -113,6 +115,7 @@ const ALL_SAMPLES: &[&str] = &[
     "frame-request.json",
     "frame-resize.json",
     "frame-revoked.json",
+    "frame-watch-file-drag.json",
     "frame-window-call-result.json",
     "frame-window-call-set-page-action.json",
     "frame-window-call.json",
@@ -368,6 +371,17 @@ fn samples_frame_bridge() {
         &params("frame-action.json", "frame/action"),
     );
     assert_eq!(action.id, "refresh");
+    // API 1.8: files dragged over the frame.
+    let watch: FrameWatchFileDragParams = round_trip(
+        "frame-watch-file-drag.json",
+        &params("frame-watch-file-drag.json", "frame/watchFileDrag"),
+    );
+    assert!(watch.watch);
+    let drag: FrameFileDragParams = round_trip(
+        "frame-file-drag.json",
+        &params("frame-file-drag.json", "frame/fileDrag"),
+    );
+    assert!(matches!(drag, FrameFileDragParams::Drop { ref paths, .. } if paths.len() == 1));
     let _: FrameRequestParams = round_trip(
         "frame-request.json",
         &params("frame-request.json", "frame/request"),

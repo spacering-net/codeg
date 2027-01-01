@@ -42,10 +42,11 @@ use crate::contrib::{
 use crate::error::ExtErrorCode;
 use crate::frame::{
     frame_methods, FrameActionParams, FrameBootstrap, FrameContext, FrameDocument,
-    FrameReadyParams, FrameRequestParams, FrameResizeParams, FrameRevokedParams,
-    FrameWindowMessage, FRAME_ACTION, FRAME_BOOTSTRAP_ELEMENT_ID, FRAME_CONTEXT, FRAME_HELLO_TYPE,
+    FrameFileDragParams, FrameReadyParams, FrameRequestParams, FrameResizeParams,
+    FrameRevokedParams, FrameWatchFileDragParams, FrameWindowMessage, FRAME_ACTION,
+    FRAME_BOOTSTRAP_ELEMENT_ID, FRAME_CONTEXT, FRAME_FILE_DRAG, FRAME_HELLO_TYPE,
     FRAME_PROTOCOL_VERSION, FRAME_READY, FRAME_REQUEST, FRAME_RESIZE, FRAME_REVOKED,
-    MAX_FRAME_HEIGHT, MAX_FRAME_LAUNCH_BYTES, WINDOW_METHODS,
+    FRAME_WATCH_FILE_DRAG, MAX_FRAME_HEIGHT, MAX_FRAME_LAUNCH_BYTES, WINDOW_METHODS,
 };
 use crate::hooks::{
     ConversationCreateInput, ConversationCreateOutput, HostToolBeforeInput, HostToolBeforeOutput,
@@ -505,6 +506,12 @@ pub fn frame_schema() -> Value {
             "params": named::<FrameActionParams>(&mut generator),
         }),
         json!({
+            "name": FRAME_FILE_DRAG,
+            "direction": "hostToFrame",
+            "kind": "notification",
+            "params": named::<FrameFileDragParams>(&mut generator),
+        }),
+        json!({
             "name": FRAME_REQUEST,
             "direction": "frameToHost",
             "kind": "request",
@@ -516,6 +523,12 @@ pub fn frame_schema() -> Value {
             "direction": "frameToHost",
             "kind": "notification",
             "params": named::<FrameResizeParams>(&mut generator),
+        }),
+        json!({
+            "name": FRAME_WATCH_FILE_DRAG,
+            "direction": "frameToHost",
+            "kind": "notification",
+            "params": named::<FrameWatchFileDragParams>(&mut generator),
         }),
     ];
     let mount_calls = mount_frame_calls(&mut generator);

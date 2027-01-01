@@ -2647,6 +2647,58 @@ export type ExtensionStatus1 =
  */
 export type ThemeMode = "light" | "dark"
 /**
+ * Params of `frame/fileDrag` (API 1.8): files dragged from the system over
+ * this frame, in the desktop app (in a browser the page gets the DOM's own
+ * drag events instead). `x` and `y` are in the iframe's CSS pixels, from its
+ * top left corner, as `clientX` and `clientY` are.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "FrameFileDragParams".
+ */
+export type FrameFileDragParams =
+  | {
+      kind: "enter"
+      /**
+       * From the left edge.
+       */
+      x: number
+      /**
+       * From the top edge.
+       */
+      y: number
+    }
+  | {
+      kind: "over"
+      /**
+       * From the left edge.
+       */
+      x: number
+      /**
+       * From the top edge.
+       */
+      y: number
+    }
+  | {
+      kind: "leave"
+    }
+  | {
+      kind: "drop"
+      /**
+       * From the left edge.
+       */
+      x: number
+      /**
+       * From the top edge.
+       */
+      y: number
+      /**
+       * The absolute paths of the files on the machine Codeg's backend
+       * runs on. A folder may be among them, except in a remote
+       * workspace, where files that could not be uploaded are left out.
+       */
+      paths: string[]
+    }
+/**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
 export type InstanceId12 = string
@@ -9820,6 +9872,19 @@ export interface FrameTheme1 {
    * none, and from older Codeg versions.
    */
   decor?: string | null
+}
+/**
+ * Params of `frame/watchFileDrag` (API 1.8): whether the frame wants
+ * `frame/fileDrag`. A frame gets none until it asks.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "FrameWatchFileDragParams".
+ */
+export interface FrameWatchFileDragParams {
+  /**
+   * Whether to send them from now on.
+   */
+  watch: boolean
 }
 /**
  * Params of `conversations/get`.

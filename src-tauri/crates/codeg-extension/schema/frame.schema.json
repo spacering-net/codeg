@@ -52,6 +52,14 @@
       }
     },
     {
+      "name": "frame/fileDrag",
+      "direction": "hostToFrame",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameFileDragParams"
+      }
+    },
+    {
       "name": "frame/request",
       "direction": "frameToHost",
       "kind": "request",
@@ -66,6 +74,14 @@
       "kind": "notification",
       "params": {
         "$ref": "#/$defs/FrameResizeParams"
+      }
+    },
+    {
+      "name": "frame/watchFileDrag",
+      "direction": "frameToHost",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameWatchFileDragParams"
       }
     }
   ],
@@ -415,6 +431,113 @@
       ],
       "description": "A conversation, as a frame sees it."
     },
+    "FrameFileDragParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "enter"
+            },
+            "x": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "From the left edge."
+            },
+            "y": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "From the top edge."
+            }
+          },
+          "required": [
+            "kind",
+            "x",
+            "y"
+          ],
+          "description": "The files came over the frame."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "over"
+            },
+            "x": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "From the left edge."
+            },
+            "y": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "From the top edge."
+            }
+          },
+          "required": [
+            "kind",
+            "x",
+            "y"
+          ],
+          "description": "They moved over the frame."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "leave"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "They left the frame, or the drag was given up."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "drop"
+            },
+            "x": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "From the left edge."
+            },
+            "y": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "description": "From the top edge."
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The absolute paths of the files on the machine Codeg's backend\nruns on. A folder may be among them, except in a remote\nworkspace, where files that could not be uploaded are left out."
+            }
+          },
+          "required": [
+            "kind",
+            "x",
+            "y",
+            "paths"
+          ],
+          "description": "They were dropped on the frame, which ends the drag without a\n`leave`. In a window of a remote workspace the files are uploaded\nfirst: the frame gets `leave` at once and `drop` when they are there."
+        }
+      ],
+      "description": "Params of `frame/fileDrag` (API 1.8): files dragged from the system over\nthis frame, in the desktop app (in a browser the page gets the DOM's own\ndrag events instead). `x` and `y` are in the iframe's CSS pixels, from its\ntop left corner, as `clientX` and `clientY` are."
+    },
     "FrameFont": {
       "type": "object",
       "properties": {
@@ -604,6 +727,19 @@
         "variables"
       ],
       "description": "Codeg's theme, for the panel to match."
+    },
+    "FrameWatchFileDragParams": {
+      "type": "object",
+      "properties": {
+        "watch": {
+          "type": "boolean",
+          "description": "Whether to send them from now on."
+        }
+      },
+      "required": [
+        "watch"
+      ],
+      "description": "Params of `frame/watchFileDrag` (API 1.8): whether the frame wants\n`frame/fileDrag`. A frame gets none until it asks."
     },
     "FrameWindowMessage": {
       "oneOf": [

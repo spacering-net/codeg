@@ -18,10 +18,7 @@ import {
   isEmptyAttachmentError,
   readFileBase64,
   uploadAttachment,
-  uploadLocalPathToRemote,
-  UPLOAD_I18N_KEY_NOT_A_FILE,
   UPLOAD_I18N_KEY_QUOTA_EXCEEDED,
-  UPLOAD_I18N_KEY_TOO_LARGE,
   UPLOAD_MAX_BYTES,
 } from "@/lib/api"
 // Local-IPC file read (never proxied to a remote workspace). Used for the
@@ -30,6 +27,7 @@ import {
 // transport and try to read the local path on the wrong machine.
 import { readFileBase64 as readLocalFileBase64 } from "@/lib/tauri"
 import { extractAppCommandError } from "@/lib/app-error"
+import { uploadLocalPathsToRemote } from "@/lib/remote-path-upload"
 import { readPageHandoffBlock } from "@/lib/browser/page-handoff-block"
 import { usePageHandoffName } from "@/lib/browser/use-page-handoff-name"
 import {
@@ -794,120 +792,38 @@ export function useComposerAttachments({
       )
       if (normalized.length === 0) return
 
-      const limitMb = Math.round(UPLOAD_MAX_BYTES / (1024 * 1024))
       const succeeded: string[] = []
-      const failed: Array<{ name: string; reason: unknown }> = []
-      const oversize: string[] = []
-      const directories: string[] = []
-      const quotaRejected: string[] = []
       const imageAttachmentsToAdd: ImageInputAttachment[] = []
-
-      const CONCURRENCY = 3
-      let cursor = 0
-      const workers = Array.from(
-        { length: Math.min(CONCURRENCY, normalized.length) },
-        async () => {
-          while (cursor < normalized.length) {
-            const idx = cursor++
-            const path = normalized[idx]
-            const name = path.split(/[/\\]/).pop() || path
-            try {
-              const r = await uploadLocalPathToRemote(
-                path,
-                attachmentTabId ?? null
-              )
-              // A dropped image keeps its image-ness: attach it as a
-              // thumbnail whose uri is the uploaded server-side file, so the
-              // agent receives a real image block (hydrated server-side)
-              // instead of a ResourceLink it may never open. The local path
-              // is only readable on THIS desktop — the thumbnail preview
-              // reads it via local IPC; the remote agent reads the upload.
-              const mimeType = r.mimeType ?? mimeTypeFromPath(name) ?? ""
-              if (canAttachImages && mimeType.startsWith("image/")) {
-                const previewData = await readLocalFileBase64(
-                  path,
-                  UPLOAD_MAX_BYTES
-                )
-                imageAttachmentsToAdd.push({
-                  id: `image:${Date.now()}:${idx}:${randomUUID()}`,
-                  type: "image",
-                  data: previewData,
-                  uri: buildFileUri(r.path),
-                  name,
-                  mimeType,
-                })
-                continue
-              }
-              succeeded.push(r.path)
-            } catch (error) {
-              if (isEmptyAttachmentError(error)) {
-                console.warn(
-                  `[${logLabel}] skipping empty remote-drop attachment: ${name}`
-                )
-                continue
-              }
-              // The Rust side tags structured upload errors with an
-              // `i18n_key` (see `app_error::UPLOAD_I18N_KEY_*`); branch
-              // on the key so each user-visible category lands in its own
-              // toast instead of the generic "upload failed" bucket.
-              // Falling back to the bare message would couple us to the
-              // exact English phrasing in `remote_proxy.rs`.
-              const appError = extractAppCommandError(error)
-              const i18nKey = appError?.i18n_key ?? null
-              if (i18nKey === UPLOAD_I18N_KEY_TOO_LARGE) {
-                oversize.push(name)
-              } else if (i18nKey === UPLOAD_I18N_KEY_NOT_A_FILE) {
-                // Dragging a directory or a special file (FIFO, device
-                // node) lands here. The Rust guard short-circuits before
-                // we even read bytes; surface a dedicated toast so the
-                // user understands why nothing was attached.
-                directories.push(name)
-              } else if (i18nKey === UPLOAD_I18N_KEY_QUOTA_EXCEEDED) {
-                quotaRejected.push(name)
-              } else {
-                failed.push({ name, reason: error })
-              }
-            }
+      await uploadLocalPathsToRemote(normalized, {
+        sessionId: attachmentTabId ?? null,
+        logLabel,
+        t: tAttach,
+        onUploaded: async ({ index, localPath, name, result }) => {
+          // A dropped image keeps its image-ness: attach it as a
+          // thumbnail whose uri is the uploaded server-side file, so the
+          // agent receives a real image block (hydrated server-side)
+          // instead of a ResourceLink it may never open. The local path
+          // is only readable on THIS desktop — the thumbnail preview
+          // reads it via local IPC; the remote agent reads the upload.
+          const mimeType = result.mimeType ?? mimeTypeFromPath(name) ?? ""
+          if (canAttachImages && mimeType.startsWith("image/")) {
+            const previewData = await readLocalFileBase64(
+              localPath,
+              UPLOAD_MAX_BYTES
+            )
+            imageAttachmentsToAdd.push({
+              id: `image:${Date.now()}:${index}:${randomUUID()}`,
+              type: "image",
+              data: previewData,
+              uri: buildFileUri(result.path),
+              name,
+              mimeType,
+            })
+            return
           }
-        }
-      )
-      await Promise.all(workers)
-
-      if (oversize.length > 0) {
-        toast.error(
-          tAttach("attachUploadTooLarge", {
-            limit: limitMb,
-            names: oversize.join(", "),
-          })
-        )
-      }
-      if (directories.length > 0) {
-        toast.error(
-          tAttach("attachUploadNotAFile", {
-            names: directories.join(", "),
-          })
-        )
-      }
-      if (quotaRejected.length > 0) {
-        toast.error(
-          tAttach("attachUploadQuotaExceeded", {
-            names: quotaRejected.join(", "),
-          })
-        )
-      }
-      if (failed.length > 0) {
-        for (const f of failed) {
-          console.error(
-            `[${logLabel}] remote path upload failed (${f.name}):`,
-            f.reason
-          )
-        }
-        toast.error(
-          tAttach("attachUploadFailed", {
-            names: failed.map((f) => f.name).join(", "),
-          })
-        )
-      }
+          succeeded.push(result.path)
+        },
+      })
       if (imageAttachmentsToAdd.length > 0) {
         setAttachments((prev) => [...prev, ...imageAttachmentsToAdd])
       }
