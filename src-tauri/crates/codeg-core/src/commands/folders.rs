@@ -4402,12 +4402,14 @@ pub async fn git_conflict_file_versions(
 }
 
 /// Whether an empty result for a conflicted file means the file is deleted:
-/// one side deleted it, and the other did not just leave it empty. The merge
-/// editor shows a deleted side as empty text, so the two look the same there.
+/// one side does not have it, and the other did not just leave it empty. The
+/// merge editor shows a side without the file as empty text, so the two look
+/// the same there. Neither side has the old path of a file both renamed.
 async fn empty_result_is_deletion(path: &str, file: &str) -> Result<bool, AppCommandError> {
-    // :2: = ours (HEAD), :3: = theirs (incoming); no size = not on that side
-    let mut sizes = Vec::with_capacity(2);
-    for stage in ["2", "3"] {
+    // :1: = base, :2: = ours (HEAD), :3: = theirs (incoming); no size = the
+    // file is not in that version
+    let mut sizes = Vec::with_capacity(3);
+    for stage in ["1", "2", "3"] {
         let output = crate::process::tokio_command("git")
             .args(["cat-file", "-s", &format!(":{stage}:{file}")])
             .current_dir(path)
@@ -4421,9 +4423,11 @@ async fn empty_result_is_deletion(path: &str, file: &str) -> Result<bool, AppCom
                 .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()),
         );
     }
-    Ok(match (&sizes[0], &sizes[1]) {
+    Ok(match (&sizes[1], &sizes[2]) {
         (None, Some(size)) | (Some(size), None) => size != "0",
-        _ => false,
+        // Without a base either, the file is not in conflict (any more)
+        (None, None) => sizes[0].is_some(),
+        (Some(_), Some(_)) => false,
     })
 }
 
@@ -7522,6 +7526,49 @@ mod tests {
             .output()
             .expect("spawn git");
         assert_eq!(String::from_utf8_lossy(&tree.stdout), "emptied\nkept\n");
+    }
+
+    /// Each side gave the file another name: its old path is in conflict too,
+    /// with only a base version. Both sides of the editor are empty then, and
+    /// accepting that must not bring the old path back as an empty file.
+    #[tokio::test]
+    async fn resolving_the_old_path_of_a_file_both_sides_renamed_deletes_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        git_run(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("old"), "one\ntwo\nthree\n").expect("write");
+        git_run(root, &["add", "."]);
+        git_run(root, &["commit", "-q", "-m", "base"]);
+        git_run(root, &["checkout", "-q", "-b", "feature"]);
+        git_run(root, &["mv", "old", "theirs"]);
+        git_run(root, &["commit", "-q", "-m", "theirs"]);
+        git_run(root, &["checkout", "-q", "main"]);
+        git_run(root, &["mv", "old", "ours"]);
+        git_run(root, &["commit", "-q", "-m", "ours"]);
+        let merge = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "merge.renames=true", "merge", "feature"])
+            .current_dir(root)
+            .output()
+            .expect("spawn git");
+        assert!(!merge.status.success(), "the merge should conflict");
+
+        let path = root.to_string_lossy().to_string();
+        let conflicts = git_list_conflicts(path.clone()).await.expect("list");
+        assert_eq!(conflicts, ["old", "ours", "theirs"]);
+        git_resolve_conflict(path.clone(), "old".into(), String::new())
+            .await
+            .expect("resolve");
+        assert!(!root.join("old").exists());
+        // Only the old path is resolved, and it is not in the index any more
+        let conflicts = git_list_conflicts(path).await.expect("list");
+        assert_eq!(conflicts, ["ours", "theirs"]);
+        let index = std::process::Command::new("git")
+            .args(["ls-files", "--", "old"])
+            .current_dir(root)
+            .output()
+            .expect("spawn git");
+        assert!(index.status.success() && index.stdout.is_empty());
     }
 
     /// What the merge editor shows is written back as the whole file, so it must
