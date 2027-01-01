@@ -352,7 +352,10 @@ async fn an_agent_is_started_as_an_assistant_told_listed_and_stopped() {
     let tools = listed.result.unwrap()["tools"].clone();
     let start = &tools[0];
     assert_eq!(start["name"], "start_agent");
-    assert_eq!(start["inputSchema"]["required"], json!(["name", "task"]));
+    assert_eq!(
+        start["inputSchema"]["required"],
+        json!(["name", "title", "task"])
+    );
     let bot = start["inputSchema"]["properties"]["bot"]["description"].as_str();
     assert!(
         bot.unwrap()
