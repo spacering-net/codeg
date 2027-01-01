@@ -17,7 +17,8 @@ from suites_restart import comes_back
 # Who has the suite. Pi's model gets Codeg's tools another way.
 AGENTS = ("claude_code", "codex", "open_code", "zcode")
 # No agent gets these any more.
-OLD = {"delegate_to_agent", "get_delegation_status", "cancel_delegation", "resume_delegation", "steer_delegation"}
+# Without the first of them, whose name `start_agent` mentions.
+OLD = {"get_delegation_status", "cancel_delegation", "resume_delegation", "steer_delegation"}
 NEW = {"start_agent", "tell_agent", "list_agents", "stop_agent"}
 
 

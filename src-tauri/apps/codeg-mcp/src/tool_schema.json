@@ -1,7 +1,7 @@
 [
   {
     "name": "start_agent",
-    "description": "Start a coding agent on a task, as an agent of its own that lasts. It cannot see this chat. Its report comes back to you as a new message.",
+    "description": "Start a coding agent on a task, as an agent of its own that lasts. It cannot see this chat. Its report comes back to you as a new message. Formerly `delegate_to_agent`.",
     "inputSchema": {
       "type": "object",
       "required": ["name", "title", "agent_type", "task"],
