@@ -84,6 +84,22 @@ vi.mock("./mobile-files-drawer", () => ({
     </div>
   ),
 }))
+// The terminal's button: where it would open one.
+vi.mock("../mobile-terminal-drawer", () => ({
+  MobileTerminalButton: ({
+    workingDir,
+    folderId,
+  }: {
+    workingDir?: string | null
+    folderId?: number
+  }) => (
+    <div
+      data-testid="terminal-button"
+      data-dir={workingDir ?? ""}
+      data-folder={folderId}
+    />
+  ),
+}))
 vi.mock("@/contexts/acp-connections-context", () => ({
   useConnectionStore: () => h.store,
 }))
@@ -209,6 +225,41 @@ describe("MobileConversationHost", () => {
     expect(screen.getByTestId("tab-view").dataset.dir).toBe("/repo")
     expect(screen.getByTestId("read-marker").dataset.conversation).toBe("5")
     expect(screen.getByRole("heading", { name: "Conversation 5" })).toBeTruthy()
+  })
+
+  it("opens its terminal in the conversation's directory, a chat's in its own folder", () => {
+    useAppWorkspaceStore.setState({
+      allFolders: [
+        { id: 1, name: "repo", path: "/repo", kind: "regular" },
+        { id: 9, name: "chat", path: "/chats/9", kind: "chat" },
+      ] as never,
+      conversations: [
+        ...conversations,
+        { ...conversations[0], id: 90, folder_id: 9 },
+      ] as never,
+    })
+    renderHost()
+    const terminal = () => ({
+      ...screen.getByTestId("terminal-button").dataset,
+    })
+    go("?tab=conversations&v=conv&id=5")
+    expect(terminal()).toMatchObject({ dir: "/repo", folder: "1" })
+    go("?tab=conversations&v=conv&id=90")
+    expect(terminal()).toMatchObject({ dir: "/chats/9", folder: "9" })
+    // One just sent from here, still marked a chat's draft.
+    go("?tab=conversations&v=new&chat=1")
+    const draft = useTabStore
+      .getState()
+      .tabs.find((tab) => tab.conversationId === null)
+    act(() =>
+      useTabStore
+        .getState()
+        .bindConversationTab(draft!.id, 91, "codex", "Sent", undefined, 9)
+    )
+    expect(useTabStore.getState().tabs).toContainEqual(
+      expect.objectContaining({ conversationId: 91, isChat: true })
+    )
+    expect(terminal()).toMatchObject({ dir: "/chats/9", folder: "9" })
   })
 
   it("keeps a conversation open, hidden and unseen, behind a tab root", () => {

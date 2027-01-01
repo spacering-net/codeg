@@ -929,6 +929,37 @@ describe("AuxPanel", () => {
     )
   })
 
+  it("picks a host's own tab on a press or Enter, never on the focus reaching it", async () => {
+    scene.mobile = true
+    const user = userEvent.setup()
+    const onSelectedChange = vi.fn()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <AuxPanel
+          extraTab={{
+            key: "extra",
+            label: "Terminal",
+            icon: <span />,
+            content: null,
+            selected: false,
+            onSelectedChange,
+          }}
+        />
+      </NextIntlClientProvider>
+    )
+    const tab = screen.getByRole("tab", { name: "Terminal" })
+    // What it opened gives the focus back as it closes.
+    act(() => tab.focus())
+    expect(tab).toHaveFocus()
+    expect(onSelectedChange).not.toHaveBeenCalled()
+    await user.keyboard("{Enter}")
+    expect(onSelectedChange.mock.calls).toEqual([[true]])
+    act(() => tab.blur())
+    onSelectedChange.mockClear()
+    await user.click(tab)
+    expect(onSelectedChange.mock.calls).toEqual([[true]])
+  })
+
   it("opens a work tab from the rail, mounting its body on first view", () => {
     renderPanel()
     // Lazy, like the folder tabs: nothing behind a tab never opened.

@@ -52,7 +52,10 @@ export function useMobileTerminalActions() {
 
       const dir = preferredWorkingDir?.trim() || null
       if (dir) {
-        const existing = current.tabs.find((tab) => tab.workingDir === dir)
+        // The one shown last, if it is there; else the first that is.
+        const there = current.tabs.filter((tab) => tab.workingDir === dir)
+        const existing =
+          there.find((tab) => tab.id === current.activeTabId) ?? there[0]
         if (existing) {
           current.switchTerminal(existing.id)
           current.setOpen(true)

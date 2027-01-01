@@ -256,8 +256,30 @@ function MobileShellLayout() {
   // keyboard): a new conversation, the list, a conversation's files. After
   // whatever handled the key already (a terminal's own).
   const { shortcuts } = useShortcutSettings()
-  const { available: terminalAvailable, toggleTerminalDrawer } =
-    useMobileTerminalActions()
+  const {
+    available: terminalAvailable,
+    toggleTerminalDrawer,
+    closeTerminalDrawer,
+  } = useMobileTerminalActions()
+
+  // The terminal's sheet stands over every screen: another one brought up
+  // under it (a notification tapped, a page's toast), or a page or file
+  // opened from a link in it, would be out of sight. Not a draft becoming
+  // its conversation once sent: that is the screen it was opened over.
+  const place = mobileHref(nav.location)
+  const placeView = view?.v ?? null
+  const lastPlace = useRef({ place, placeView })
+  useEffect(() => {
+    const was = lastPlace.current
+    lastPlace.current = { place, placeView }
+    if (was.place === place) return
+    if (was.placeView === "new" && placeView === "conv") return
+    closeTerminalDrawer()
+  }, [place, placeView, closeTerminalDrawer])
+  useEffect(() => {
+    if (viewerOpen) closeTerminalDrawer()
+  }, [viewerOpen, closeTerminalDrawer])
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return

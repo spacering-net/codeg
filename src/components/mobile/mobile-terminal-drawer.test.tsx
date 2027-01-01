@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
+import { useEffect, type ReactNode } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const h = vi.hoisted(() => ({
@@ -44,6 +45,7 @@ vi.mock("@/components/terminal/terminal-panel", async () => {
   }
 })
 
+import { TerminalTabBar } from "@/components/terminal/terminal-tab-bar"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import {
   TerminalProvider,
@@ -204,5 +206,77 @@ describe("MobileTerminalDrawer", () => {
       "/work/proj-b"
     )
     expect(screen.getByTestId("tab-count")).toHaveTextContent("2")
+  })
+})
+
+describe("a terminal's directory", () => {
+  let terminal: ReturnType<typeof useTerminalContext>
+  function Probe() {
+    const value = useTerminalContext()
+    useEffect(() => {
+      terminal = value
+    })
+    return null
+  }
+  const dirs = () => terminal.tabs.map((tab) => tab.workingDir)
+
+  function renderWith(ui: ReactNode) {
+    return render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TerminalProvider>
+          <MobileUiProvider>
+            {ui}
+            <Probe />
+          </MobileUiProvider>
+        </TerminalProvider>
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("opens on the terminal shown last when it is in the directory asked for", async () => {
+    renderWith(<MobileTerminalButton workingDir="/work/a" folderId={1} />)
+    await act(async () => {
+      await terminal.createTerminalInDirectory("/work/a")
+      await terminal.createTerminalInDirectory("/work/a")
+      await terminal.createTerminalInDirectory("/work/b")
+    })
+    const [first, second] = terminal.tabs
+    act(() => {
+      terminal.switchTerminal(second!.id)
+      terminal.setOpen(false)
+    })
+    const button = screen.getByRole("button", { name: "Terminal" })
+    fireEvent.click(button)
+    expect(terminal.isOpen).toBe(true)
+    expect(terminal.activeTabId).toBe(second!.id)
+
+    // Another directory's shown last: the first one there.
+    act(() => terminal.switchTerminal(terminal.tabs[2]!.id))
+    fireEvent.click(button)
+    expect(terminal.activeTabId).toBe(first!.id)
+    expect(terminal.tabs).toHaveLength(3)
+  })
+
+  it("adds one in a chat's own folder, and a known project's with no folder", async () => {
+    const folders = [
+      { id: 10, name: "proj", path: "/work/proj", kind: "regular" },
+    ]
+    useAppWorkspaceStore.setState({
+      activeFolderId: 99,
+      folders: folders as never,
+      allFolders: [
+        ...folders,
+        { id: 99, name: "chat", path: "/chats/99", kind: "chat" },
+      ] as never,
+      conversations: [],
+    })
+    const { container } = renderWith(<TerminalTabBar />)
+    const add = container.querySelector("svg.lucide-plus")!.closest("button")!
+    fireEvent.click(add)
+    await waitFor(() => expect(dirs()).toEqual(["/chats/99"]))
+
+    act(() => useAppWorkspaceStore.setState({ activeFolderId: null }))
+    fireEvent.click(add)
+    await waitFor(() => expect(dirs()).toEqual(["/chats/99", "/work/proj"]))
   })
 })

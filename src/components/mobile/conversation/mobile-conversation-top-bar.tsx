@@ -66,12 +66,12 @@ const ICON_BUTTON = MOBILE_ICON_BUTTON
 
 /**
  * A conversation's header on the phone: back, its title (where it is — the
- * project and branch — is the input box's to show), "files & changes" (a
- * drawer from the side, its terminal one of its tabs), and "⋯" — new
- * conversation here, rename, pin, mark completed, export, delete (the desktop
- * header's menu and the panel's export, which a phone cannot right-click for;
- * the session details are the first tab of "files & changes"). A draft has the
- * same buttons, its "⋯" off until its first message makes it a conversation.
+ * project and branch — is the input box's to show), the terminal, "files &
+ * changes" (a drawer from the side), and "⋯" — new conversation here, rename,
+ * pin, mark completed, export, delete (the desktop header's menu and the
+ * panel's export, which a phone cannot right-click for; the session details
+ * are the first tab of "files & changes"). A draft has the same buttons, its
+ * "⋯" off until its first message makes it a conversation.
  */
 export function MobileConversationTopBar({
   tab,
@@ -83,7 +83,9 @@ export function MobileConversationTopBar({
   onFilesPinnedChange,
 }: {
   tab: TabItem
-  /** Where its terminal opens: the conversation's working directory. */
+  /** Where its terminal opens: the conversation's working directory — a
+   *  chat's, its own hidden folder. None (an unsent chat): where any other
+   *  screen's terminal opens. */
   workingDir: string | null
   onBack: () => void
   /** "Files & changes" is open (the host's to know: it covers the
@@ -126,7 +128,7 @@ export function MobileConversationTopBar({
 
   const [sheetOpen, setSheetOpen] = useState(false)
   // Mounted from the first time it is asked for: until then nothing here
-  // reads the panel or the terminals.
+  // reads the panel.
   const [filesMounted, setFilesMounted] = useState(false)
   if (filesOpen && !filesMounted) setFilesMounted(true)
   const [renaming, setRenaming] = useState<{
@@ -145,9 +147,6 @@ export function MobileConversationTopBar({
       : formatConversationTitle(rawTitle) || t("untitled")
   const pinned = summary?.pinned_at != null
   const completed = summary?.status === "completed"
-  const terminalWorkingDir = !tab.isChat && workingDir ? workingDir : null
-  const terminalFolderId =
-    terminalWorkingDir && tab.folderId != null ? tab.folderId : undefined
 
   const actions: MobileAction[] =
     id == null
@@ -270,8 +269,8 @@ export function MobileConversationTopBar({
           // "⋯" that has nothing to act on until its first message.
           <>
             <MobileTerminalButton
-              workingDir={terminalWorkingDir}
-              folderId={terminalFolderId}
+              workingDir={workingDir}
+              folderId={tab.folderId}
             />
             <button
               type="button"

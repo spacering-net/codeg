@@ -85,12 +85,13 @@ export function TerminalTabBar({
     return map
   }, [folders])
 
-  const hasRegularActiveFolder =
-    activeFolderId != null && isRegularProjectFolder(activeFolder)
   const canCreateTerminal = activeFolderId != null || mobileUi
 
   const handleCreateTerminal = async () => {
-    if (hasRegularActiveFolder || !mobileUi) {
+    // A chat's own folder counts, as on the desktop: its terminal is there.
+    const inActiveFolder =
+      activeFolder?.kind === "chat" || isRegularProjectFolder(activeFolder)
+    if (inActiveFolder || !mobileUi) {
       await createTerminal()
       return
     }

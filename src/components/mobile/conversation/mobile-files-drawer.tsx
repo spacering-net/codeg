@@ -11,11 +11,9 @@ import {
   DrawerTitle,
   SIDE_PANEL_CONTENT_CLASS,
 } from "@/components/ui/drawer"
-import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 import { isAuxTabKey, type AuxTabKey } from "@/lib/aux-panel-tab-order"
-import { isRegularProjectFolder } from "@/lib/mobile-terminal-target"
 import { cn } from "@/lib/utils"
 
 import {
@@ -53,17 +51,16 @@ function saveTab(tab: AuxTabKey): void {
  * A conversation's — or a draft's — "files & changes" on the phone: the aux
  * panel itself (session details, files, changes, commits, the project's
  * tasks, automations, issues and pull requests, an extension's panels) in its
- * phone layout, a row of tabs over the selected one, with the conversation's
- * terminal as one more tab at the end; in a drawer (on the phone a sheet from
+ * phone layout, a row of tabs over the selected one, with one more at the end
+ * that opens the terminal (`MobileTerminalDrawer`); in a drawer (on the phone a sheet from
  * the bottom, see `Drawer`), titled with the tab shown. The panel reads the
  * active tab and folder, which the
  * conversation host has already made this conversation's.
  *
  * It opens on the tab picked last time it was open — in any conversation —
- * the session details at first; one this conversation does not have (the
- * terminal with no working directory, a tab since hidden) shows the session
- * details without forgetting the one picked: only a tab picked is
- * remembered.
+ * the session details at first; one this conversation does not have (a tab
+ * since hidden) shows the session details without forgetting the one picked:
+ * only a tab picked is remembered.
  *
  * While the drawer is open the panel is held open; closing it puts the panel
  * back as it was. What closes the panel from inside — a tap on the selected
@@ -77,7 +74,8 @@ export function MobileFilesDrawer({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The conversation's project directory, or null for a folderless chat. */
+  /** The conversation's working directory — a chat's, its own hidden
+   *  folder; null for a chat not sent yet. */
   workingDir: string | null
 }) {
   const t = useTranslations("Mobile")
@@ -118,9 +116,7 @@ export function MobileFilesDrawer({
 /**
  * "Files & changes" pinned beside a conversation with the room for it (a
  * tablet): the drawer's panel as a column of its own, kept while the
- * conversations on screen change — it follows the active one. Opening it
- * shows the session details rather than a terminal picked last: a terminal
- * is started (and takes the focus) only when its tab is picked here.
+ * conversations on screen change — it follows the active one.
  */
 export function MobileFilesColumn({
   workingDir,
@@ -165,11 +161,10 @@ function MobileFilesPanel({
   /** The panel closed from inside, once it has been open. */
   onClosedInside: () => void
   renderTitle: (title: string, className: string) => ReactNode
-  /** Opened by itself, beside the conversation: not on the terminal. */
+  /** A column beside the conversation: it stays when the terminal opens. */
   pinned?: boolean
 }) {
   const t = useTranslations("Mobile")
-  const { activeFolder } = useActiveFolder()
   const { openTerminal } = useMobileTerminalActions()
   const { isOpen, activeTab, setOpen, setActiveTab } = useAuxPanelContext()
 
@@ -211,21 +206,15 @@ function MobileFilesPanel({
     }
   }, [isOpen])
 
-  const regularFolder = isRegularProjectFolder(activeFolder)
-    ? activeFolder
-    : null
-  const preferredDir =
-    workingDir && (!activeFolder || regularFolder) ? workingDir : null
-  const preferredFolderId =
-    preferredDir && regularFolder ? regularFolder.id : undefined
-
+  // Not a tab to stay on: it opens the phone's one terminal sheet, in the
+  // conversation's directory (the active folder's), in the drawer's place.
   const handleOpenTerminal = useCallback(
     (selected: boolean) => {
       if (!selected) return
       if (!pinned) onClose()
-      void openTerminal(preferredDir, preferredFolderId)
+      void openTerminal(workingDir)
     },
-    [pinned, onClose, openTerminal, preferredDir, preferredFolderId]
+    [pinned, onClose, openTerminal, workingDir]
   )
 
   const terminalLabel = t("conversation.terminal")
