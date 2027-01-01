@@ -732,6 +732,16 @@ def running_task(r, c, secs=20):
     return until(one, secs)
 
 
+def running_command(r, c, secs=20):
+    """A command left running, by the number it keeps: Codex's has another one
+    for a moment, and can't be stopped until Codex says which process it is."""
+    def one():
+        task = running_task(r, c, 1)
+        return task if task and task.get("can_stop") else None
+
+    return until(one, secs)
+
+
 def task_ends(r, c, task_id, secs=15):
     def ended():
         for t in r.items(c, "background_task"):
@@ -750,8 +760,8 @@ def background_command(r):
     command = f"sleep {r.port}"
     running = lambda: [p for p, (_, line) in processes().items() if runs(line, command)]
     r.turn(c, conv, "BG " + command, "a turn leaves a command running", answering=True)
-    task = running_task(r, c)
-    r.check(task and task.get("can_stop"), "it shows as running", r.items(c, "background_task"))
+    task = running_command(r, c)
+    r.check(task, "it shows as running", r.items(c, "background_task"))
     r.check(until(running, 5), "and is", [line for _, line in processes().values() if command in line])
     n = r.streaming(c, conv)
     r.must("acp_cancel", {"connectionId": c})
@@ -862,7 +872,7 @@ def command_comes_back(r):
     c, _ = r.connect(conv)
     command = "sleep 8; echo 42 passed"
     r.turn(c, conv, "BG " + command, "a turn leaves a command running", answering=True)
-    task = running_task(r, c, 5)
+    task = running_command(r, c, 5)
     if not r.check(task, "it shows as running", [brief(i) for i in r.snap(c)["items"][-4:]]):
         return
     named = lambda: [w["name"] for w in r.row(conv).get("background_work") or []]
